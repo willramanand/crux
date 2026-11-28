@@ -35386,6 +35386,141 @@ fn main(): i32 {
             "ok((false, _))",
         )
 
+    def test_l2_match_tuple_variant_patterns(self):
+        # Variant patterns (`.ping`, `.flag { on: true }`, `ok(x)`) are sub-patterns: tuple
+        # elements, nested tuples, enum payload fields, `if let`. Exhaustiveness sees the enum
+        # column inside the tuple. Old parser: E0003 at the `.` of `(true, .ping)`.
+        program = (
+            "module main;\n"
+            "enum Sig { ping, pong }\n"
+            "enum Msg { flag { on: bool, n: i32 }, wrap { inner: Sig }, none }\n"
+            "enum E { fail }\n"
+            "fn pick(b: bool, s: Sig): i32 {\n"
+            "    return match (b, s) { (true, .ping) => 1, (true, .pong) => 2, (false, .ping) => 3,"
+            " (false, .pong) => 4, };\n"
+            "}\n"
+            "fn mixed(b: bool, s: Sig): i32 {\n"
+            "    return match (b, s) { (true, .ping) => 10, (_, .pong) => 20, (false, _) => 30, };\n"
+            "}\n"
+            "fn payload(p: (Msg, i32)): i32 {\n"
+            "    return match p {\n"
+            "        (.flag { on: true, n }, k) => n + k,\n"
+            "        (.flag { on: false }, _) => -1,\n"
+            "        (.wrap { inner: .ping }, _) => 100,\n"
+            "        (.wrap { inner: .pong }, k) => 200 + k,\n"
+            "        (.none, _) => 0,\n"
+            "    };\n"
+            "}\n"
+            "fn nested(p: ((Sig, bool), Sig)): i32 {\n"
+            "    return match p { ((.ping, true), _) => 1, ((.ping, false), .pong) => 2, ((_, _), _) => 3, };\n"
+            "}\n"
+            "fn borrowed(p: &(Msg, bool)): i32 {\n"
+            "    return match p { (.flag { n }, true) => *n, (_, _) => 7, };\n"
+            "}\n"
+            "fn wrap_arm(m: Msg): i32 {\n"
+            "    return match m { .wrap { inner: .pong } => 5, .wrap { inner: .ping } => 6, _ => 0, };\n"
+            "}\n"
+            "fn res(n: i32): i32 fails E {\n"
+            "    if (n < 0) { return err(E.fail); }\n"
+            "    return ok(n);\n"
+            "}\n"
+            "fn sig_of(n: i32): Sig fails E {\n"
+            "    if (n < 0) { return err(E.fail); }\n"
+            "    return ok(Sig.pong);\n"
+            "}\n"
+            "fn sig_res(n: i32): i32 { return match sig_of(n) { ok(.pong) => 1, ok(.ping) => 2, err(_) => 3, }; }\n"
+            "fn results(n: i32, b: bool): i32 {\n"
+            "    return match (res(n), b) { (ok(v), true) => v, (ok(v), false) => 0 - v, (err(_), _) => 99, };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    if (pick(true, Sig.ping) != 1) { return 1; }\n"
+            "    if (pick(true, Sig.pong) != 2) { return 2; }\n"
+            "    if (pick(false, Sig.ping) != 3) { return 3; }\n"
+            "    if (pick(false, Sig.pong) != 4) { return 4; }\n"
+            "    if (mixed(true, Sig.pong) != 20) { return 5; }\n"
+            "    if (mixed(false, Sig.ping) != 30) { return 6; }\n"
+            "    if (payload((Msg.flag { on: true, n: 4 }, 3)) != 7) { return 7; }\n"
+            "    if (payload((Msg.flag { on: false, n: 4 }, 3)) != -1) { return 8; }\n"
+            "    if (payload((Msg.wrap { inner: Sig.ping }, 3)) != 100) { return 9; }\n"
+            "    if (payload((Msg.wrap { inner: Sig.pong }, 3)) != 203) { return 10; }\n"
+            "    if (payload((Msg.none, 3)) != 0) { return 11; }\n"
+            "    if (nested(((Sig.ping, false), Sig.pong)) != 2) { return 12; }\n"
+            "    if (nested(((Sig.ping, false), Sig.ping)) != 3) { return 13; }\n"
+            "    if (nested(((Sig.ping, true), Sig.ping)) != 1) { return 14; }\n"
+            "    let bp = (Msg.flag { on: true, n: 41 }, true);\n"
+            "    if (borrowed(&bp) != 41) { return 15; }\n"
+            "    if (wrap_arm(Msg.wrap { inner: Sig.ping }) != 6) { return 16; }\n"
+            "    if (results(5, false) != -5) { return 17; }\n"
+            "    if (results(-1, true) != 99) { return 18; }\n"
+            "    if (sig_res(1) != 1 || sig_res(-1) != 3) { return 21; }\n"
+            "    var hits = 0;\n"
+            "    if let (true, .pong) = (true, Sig.pong) { hits += 1; }\n"
+            "    if let (true, .pong) = (true, Sig.ping) { return 19; }\n"
+            "    if (hits != 1) { return 20; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Owned payload inside a tuple: bound payload moves out, an unbound one drops once.
+        drops = (
+            "struct Item { v: i32; }\n"
+            "drop fn Item(self: &mut Item) {}\n"
+            "enum Bx { item { it: own Item }, none }\n"
+            "fn take(p: (bool, Bx)): i32 {\n"
+            "    return match move p { (true, .item { it }) => it.v, (false, .item { it: _ }) => 1, (_, .none) => 0, };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return take((true, Bx.item { it: new Item { v: 40 } })) + take((false, Bx.item { it: new Item { v: 9 } })) + 1;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode, case="drops"):
+                self.resources(drops, exit_code=42, frees=[1, 2], drops=["Item", "Item"], mode=mode)
+        # A generic enum instance and an open c enum (raw value test) as tuple elements.
+        others = (
+            "module main;\n"
+            "enum Opt<T> { some { v: T }, none }\n"
+            "c enum Color: i32 { red = 1, green = 2 }\n"
+            "fn g<T: Copy>(p: (Opt<T>, bool), d: T): T { return match p { (.some { v }, true) => v, (_, _) => d, }; }\n"
+            "fn c(p: (Color, i32)): i32 { return match p { (.red, n) => n, (.green, n) => n * 2, _ => 0, }; }\n"
+            "fn main(): i32 {\n"
+            "    let o: Opt<i32> = Opt<i32>.some { v: 40 };\n"
+            "    if (g((Opt<i32>.none, true), 7) != 7) { return 1; }\n"
+            "    return g((o, true), 1) + c((Color.green, 1));\n"
+            "}\n"
+        )
+        self.native(others, exit_code=42)
+
+        def missing(text, witness):
+            data = self.reject("module main;\n" + text, "E0310")
+            messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0310"]
+            self.assertTrue(any("`" + witness + "`" in m for m in messages), messages)
+
+        sig = "enum Sig { ping, pong }\n"
+        missing(
+            sig + "fn f(b: bool, s: Sig): i32 { return match (b, s) { (true, _) => 1, (false, .ping) => 2, }; }\n",
+            "(false, .pong)",
+        )
+        missing(
+            sig + "fn f(p: ((Sig, bool), bool)): i32 { return match p { ((.ping, _), _) => 1, ((.pong, true), _) => 2, }; }\n",
+            "((.pong, false), _)",
+        )
+        missing(
+            sig + "enum M { wrap { inner: Sig }, none }\n"
+            "fn f(p: (M, bool)): i32 { return match p { (.wrap { inner: .ping }, _) => 1, (.none, _) => 2, }; }\n",
+            "(.wrap { inner: .pong }, _)",
+        )
+        # Wrong shapes: unknown variant, variant pattern on a non-enum element, result form mixup.
+        self.reject("module main;\n" + sig + "fn main(): i32 { return match (true, Sig.ping) { (true, .pang) => 1, _ => 0, }; }\n", "E0100")
+        self.reject("module main; fn main(): i32 { return match (1, 2) { (.ping, _) => 1, _ => 0, }; }\n", "E0102")
+        self.reject("module main;\n" + sig + "fn main(): i32 { return match (true, Sig.ping) { (true, ok(x)) => 1, _ => 0, }; }\n", "E0102")
+        # `let` needs an irrefutable pattern: a variant element says to use `match` / `if let`.
+        data = self.reject("module main;\n" + sig + "fn main(): i32 { let (a, .ping) = (1, Sig.ping); return a; }\n", "E0003")
+        self.assertIn("if let", data["diagnostics"][0]["message"])
+
+
     def test_l2_generic_match_wildcard_drops(self):
         # L2 review blocker: a wildcard / unlisted element / omitted payload field whose type is
         # a generic parameter must drop in the instance where it needs cleanup. Old code recorded

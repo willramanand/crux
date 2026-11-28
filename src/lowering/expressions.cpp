@@ -2078,7 +2078,14 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
 }
 Addr Backend::match_field_path(Addr base, const std::vector<size_t>& path, size_t from) {
     for (size_t i = from; i < path.size(); ++i) {
-        base = fn.field(base, path[i]);
+        if ((path[i] & MatchArm::match_variant_step) != 0 && i + 1 < path.size()) {
+            // A nested variant pattern: payload field path[i + 1] of variant v.
+            const size_t variant = path[i] & ~MatchArm::match_variant_step;
+            base = fn.field(base, variant + 1, path[i + 1]);
+            ++i;
+        } else {
+            base = fn.field(base, path[i]);
+        }
     }
     return base;
 }
@@ -2094,9 +2101,12 @@ void Backend::test_match_fields(const MatchArm& arm, const Addr& base, bool vari
             variant_payload
                 ? match_field_path(fn.field(base, arm.variant_index + 1, ft.path[0]), ft.path, 1)
                 : match_field_path(base, ft.path, 0);
-        const Value val = fn.load(field_addr);
+        const Value val = fn.load(ft.is_tag ? fn.field(field_addr, 0) : field_addr);
         const std::string next_test = t + 1 < arm.field_tests.size() ? label() : pass_label;
-        if (ft.is_bool) {
+        if (ft.is_tag) {
+            const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, std::to_string(ft.tag)));
+            fn.br(eq, next_test, fail_label);
+        } else if (ft.is_bool) {
             const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, ft.bool_val ? "1" : "0"));
             fn.br(eq, next_test, fail_label);
         } else {

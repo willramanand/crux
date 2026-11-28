@@ -5166,7 +5166,10 @@ class BorrowChecker {
             proj.push_back(arm.variant_index);
         }
         if (index < arm.field_paths.size()) {
-            proj.insert(proj.end(), arm.field_paths[index].begin(), arm.field_paths[index].end());
+            // A nested variant step is the variant's projection (an enum payload is [v, i]).
+            for (const size_t step : arm.field_paths[index]) {
+                proj.push_back(step & ~MatchArm::match_variant_step);
+            }
         } else {
             proj.push_back(arm.field_indices[index]);
         }

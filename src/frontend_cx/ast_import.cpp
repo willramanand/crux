@@ -49,7 +49,7 @@ template <> constexpr uint32_t enum_max<Stmt::Kind>() {
     return Stmt::Discard;
 }
 template <> constexpr uint32_t enum_max<MatchPattern::Kind>() {
-    return static_cast<uint32_t>(MatchPattern::Kind::Bool);
+    return static_cast<uint32_t>(MatchPattern::Kind::Variant);
 }
 
 [[noreturn]] void malformed(const std::string& what) {
@@ -994,7 +994,7 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
     } else if (which == "recipe") {
         a.subs[named] = ast::ty_tuple + 1;
     } else if (which == "pattern-kind") {
-        a.subs[pattern] = static_cast<uint8_t>(MatchPattern::Kind::Bool) + 1;
+        a.subs[pattern] = static_cast<uint8_t>(MatchPattern::Kind::Variant) + 1;
     } else if (which == "tuple-arity") {
         a.lens[tuple] = 1; // a tuple type keeps one element
     } else if (which == "ref") {

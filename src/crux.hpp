@@ -1381,8 +1381,11 @@ struct MatchValuePattern {
     }
 };
 // L2.2c: recursive tuple/struct/literal/bool pattern tree inside a `match` / `if let` arm.
+// Variant (tuple-variant fix): `.v` / `.v { f: p, g }` / `ok(p)` / `err(p)` as a sub-pattern;
+// `name` = the variant as written (`.v`, or `ok` / `err` without a dot = the positional
+// result form); `entries` = the payload fields (`payload` for `ok` / `err`).
 struct MatchPattern {
-    enum class Kind { Wildcard, Binding, Tuple, Struct, Value, Bool };
+    enum class Kind { Wildcard, Binding, Tuple, Struct, Value, Bool, Variant };
     Kind kind = Kind::Wildcard;
     Span span;
     std::string name;
@@ -1430,7 +1433,13 @@ struct MatchArm {
         bool is_bool = false;
         bool bool_val = false;
         Span span;
+        // A nested variant pattern: the enum at `path` holds variant `tag`.
+        bool is_tag = false;
+        size_t tag = 0;
     };
+    // A path step `match_variant_step | v` followed by `i` = payload field `i` of variant `v`
+    // of the enum reached so far (a variant sub-pattern inside a tuple / struct / payload).
+    static constexpr size_t match_variant_step = size_t{1} << (sizeof(size_t) * 8 - 1);
     std::vector<FieldTest> field_tests;
     std::vector<std::pair<std::vector<size_t>, Type>> drop_paths;
     // L8 (D649): `pattern if cond =>`; evaluated after the bindings, never counts for

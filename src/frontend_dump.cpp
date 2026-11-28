@@ -713,6 +713,8 @@ class Dumper {
             return "Value";
         case MatchPattern::Kind::Bool:
             return "Bool";
+        case MatchPattern::Kind::Variant:
+            return "Variant";
         }
         return "?";
     }

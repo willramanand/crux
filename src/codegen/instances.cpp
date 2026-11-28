@@ -1073,6 +1073,8 @@ class Instantiator {
             copy_ft.is_bool = ft.is_bool;
             copy_ft.bool_val = ft.bool_val;
             copy_ft.span = ft.span;
+            copy_ft.is_tag = ft.is_tag;
+            copy_ft.tag = ft.tag;
             c->field_tests.push_back(std::move(copy_ft));
         }
         for (const auto& dp : arm.drop_paths) {

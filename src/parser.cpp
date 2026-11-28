@@ -2469,9 +2469,14 @@ class Parser {
         st->span.end = ts[pos - 1].span.end;
         return st;
     }
+    // `ok(` / `err(`: the positional result variant form (a bare `ok` stays an identifier).
+    bool result_pattern_follows() const {
+        return (at("ok") || at("err")) && pos + 1 < ts.size() && ts[pos + 1].text == "(";
+    }
     bool sub_pattern_follows() const {
         return at("(") || at("{") || typed_struct_pattern_follows() || at("true") || at("false") ||
-               at("-") || peek().kind == Token::Number || peek().kind == Token::Char;
+               at("-") || peek().kind == Token::Number || peek().kind == Token::Char || at(".") ||
+               result_pattern_follows();
     }
     std::vector<MatchValuePattern> parse_value_patterns() {
         std::vector<MatchValuePattern> list;
@@ -2586,6 +2591,52 @@ class Parser {
             }
             const auto closing = need("}");
             p->span.end = closing.span.end;
+            return p;
+        }
+        if (result_pattern_follows()) {
+            // `ok(p)` / `err(p)` / `ok()`: the payload is the variant's one `payload` field.
+            p->kind = MatchPattern::Kind::Variant;
+            const auto word = take();
+            p->span.start = word.span.start;
+            p->name = word.text;
+            mark(need("("), SyntaxLayout::Tight);
+            if (!at(")")) {
+                auto sub = parse_match_pattern(out_bindings);
+                p->entries.push_back(MatchPattern::Entry{"payload", sub->span, sub});
+            }
+            p->span.end = need(")").span.end;
+            return p;
+        }
+        if (at(".")) {
+            // `.v` / `.v { f, f: p }`: the same payload forms as a variant arm (D-C221).
+            p->kind = MatchPattern::Kind::Variant;
+            const auto dot = need(".");
+            mark(dot, SyntaxLayout::Prefix);
+            p->span.start = dot.span.start;
+            const auto name = identifier();
+            p->name = '.' + name.text;
+            p->span.end = name.span.end;
+            if (eat("{")) {
+                mark_previous(SyntaxLayout::List);
+                while (!at("}")) {
+                    const auto field = identifier();
+                    if (eat(":")) {
+                        auto sub = parse_match_pattern(out_bindings);
+                        p->entries.push_back(MatchPattern::Entry{field.text, field.span, sub});
+                    } else {
+                        auto leaf = std::make_shared<MatchPattern>();
+                        leaf->kind = MatchPattern::Kind::Binding;
+                        leaf->span = field.span;
+                        leaf->name = field.text;
+                        out_bindings.push_back(field.text);
+                        p->entries.push_back(MatchPattern::Entry{field.text, field.span, leaf});
+                    }
+                    if (!eat(",")) {
+                        break;
+                    }
+                }
+                p->span.end = need("}").span.end;
+            }
             return p;
         }
         if (at("var")) {
@@ -3440,6 +3491,12 @@ class Parser {
             el.kind = BindingPattern::Kind::Wildcard;
             el.span = ts[pos - 1].span;
             return el;
+        }
+        if (at(".") || result_pattern_follows()) {
+            s.fail("E0003",
+                   "a variant pattern can fail to match: destructure it with `match` or `if let`, "
+                   "not `let` / `for`",
+                   peek().span);
         }
         const Span start = peek().span;
         const bool mut = eat("var") || default_mut;
