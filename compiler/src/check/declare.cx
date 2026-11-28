@@ -118,6 +118,8 @@ pub struct C {
     t_node: ArrayList<u32>;
     t_kind: ArrayList<u8>;
     t_poison: ArrayList<u8>;
+    /// Per template: its first parameter in the s5 pool (Generic.tp_*).
+    t_tp: ArrayList<u32>;
     /// The bounds pass: next unit, per unit its text in `b_out` and punt reason (0 = none).
     next_bound: u32;
     b_out: ArrayList<u8>;
@@ -169,6 +171,9 @@ pub struct C {
     seen_names: ArrayList<u32>;
     /// One template parameter's interfaces (global interface index).
     bound_ifs: ArrayList<u32>;
+    /// Per entry of ound_ifs: its written args (TypeIds) from ound_arg_first on.
+    bound_args: ArrayList<u32>;
+    bound_arg_first: ArrayList<u32>;
     /// The index pass (before any declare): per unit its interface names (first, count;
     /// count = no_index for a unit without an arena), so a path names another unit's interface
     /// before that unit declares.
@@ -248,6 +253,15 @@ struct Generic {
     /// Template parameters: name id, flags (tp_ref | tp_const | tp_linear | tp_bounded).
     tp_name: ArrayList<u32>;
     tp_flags: ArrayList<u8>;
+    /// Per template parameter its resolved bounds (bounds pass): marks (tpm_*), interfaces
+    /// (i_if from 	p_if_first; each its written args in i_args).
+    tp_marks: ArrayList<u8>;
+    tp_if_first: ArrayList<u32>;
+    tp_if_count: ArrayList<u32>;
+    bi_if: ArrayList<u32>;
+    bi_arg_first: ArrayList<u32>;
+    bi_arg_count: ArrayList<u32>;
+    bi_args: ArrayList<u32>;
     /// Per nominal (parallel to C.n_*): home unit, declared `linear`, parameters.
     n_unit: ArrayList<u32>;
     n_linear: ArrayList<u8>;
@@ -291,6 +305,8 @@ struct Generic {
     /// parameter is `linear` (1); names resolve from `sc_base` on.
     sc_bound: ArrayList<u32>;
     sc_linear: ArrayList<u8>;
+    /// The frame's template parameter (pool index; its bounds for check_instance_bounds).
+    sc_tp: ArrayList<u32>;
     sc_base: usize;
     /// Alias result positions spent and the open alias resolutions (checker.cpp
     /// alias_result_positions / alias_targets_resolving); TypeId -> positions + 1.
@@ -304,6 +320,12 @@ const tp_const: u8 = 2;
 const tp_linear: u8 = 4;
 const tp_bounded: u8 = 8;
 
+// Generic.tp_marks bits.
+const tpm_copy: u8 = 1;
+const tpm_plain: u8 = 2;
+const tpm_share: u8 = 4;
+const tpm_transfer: u8 = 8;
+
 const al_unresolved: u8 = 0;
 const al_active: u8 = 1;
 const al_resolved: u8 = 2;
@@ -316,6 +338,13 @@ fn Generic.new(): Generic {
         ast_count: 0,
         tp_name: ArrayList<u32>.new(),
         tp_flags: ArrayList<u8>.new(),
+        tp_marks: ArrayList<u8>.new(),
+        tp_if_first: ArrayList<u32>.new(),
+        tp_if_count: ArrayList<u32>.new(),
+        bi_if: ArrayList<u32>.new(),
+        bi_arg_first: ArrayList<u32>.new(),
+        bi_arg_count: ArrayList<u32>.new(),
+        bi_args: ArrayList<u32>.new(),
         n_unit: ArrayList<u32>.new(),
         n_linear: ArrayList<u8>.new(),
         n_tp_first: ArrayList<u32>.new(),
@@ -348,6 +377,7 @@ fn Generic.new(): Generic {
         job_base: 0,
         sc_bound: ArrayList<u32>.new(),
         sc_linear: ArrayList<u8>.new(),
+        sc_tp: ArrayList<u32>.new(),
         sc_base: 0,
         positions: 0,
         resolving: 0,
@@ -360,6 +390,13 @@ fn Generic.reset(self: &mut Generic) {
     self.ast_count = 0;
     self.tp_name.clear();
     self.tp_flags.clear();
+    self.tp_marks.clear();
+    self.tp_if_first.clear();
+    self.tp_if_count.clear();
+    self.bi_if.clear();
+    self.bi_arg_first.clear();
+    self.bi_arg_count.clear();
+    self.bi_args.clear();
     self.n_unit.clear();
     self.n_linear.clear();
     self.n_tp_first.clear();
@@ -392,6 +429,7 @@ fn Generic.reset(self: &mut Generic) {
     self.job_base = 0;
     self.sc_bound.clear();
     self.sc_linear.clear();
+    self.sc_tp.clear();
     self.sc_base = 0;
     self.positions = 0;
     self.resolving = 0;
@@ -450,6 +488,7 @@ pub fn C.new(): C {
         t_node: ArrayList<u32>.new(),
         t_kind: ArrayList<u8>.new(),
         t_poison: ArrayList<u8>.new(),
+        t_tp: ArrayList<u32>.new(),
         next_bound: 0,
         b_out: ArrayList<u8>.new(),
         u_b_start: ArrayList<u64>.new(),
@@ -491,6 +530,8 @@ pub fn C.new(): C {
         tname: ArrayList<u8>.new(),
         seen_names: ArrayList<u32>.new(),
         bound_ifs: ArrayList<u32>.new(),
+        bound_args: ArrayList<u32>.new(),
+        bound_arg_first: ArrayList<u32>.new(),
         next_index: 0,
         x_first: ArrayList<u32>.new(),
         x_count: ArrayList<u32>.new(),
@@ -591,6 +632,7 @@ fn C.reset(self: &mut C) {
     self.t_node.clear();
     self.t_kind.clear();
     self.t_poison.clear();
+    self.t_tp.clear();
     self.next_bound = 0;
     self.b_out.clear();
     self.u_b_start.clear();
@@ -3172,6 +3214,7 @@ fn record_template(c: &mut C, v: &View, k: usize, kind: u8) {
         c.t_kind.push(kind);
         let poisoned = poisoned_of(c, k);
         c.t_poison.push(poisoned);
+        c.t_tp.push(0);
     }
 }
 
@@ -3299,7 +3342,8 @@ fn bounds_run(c: &mut C, v: &View, u: u32) {
         if (poisoned) {
             continue;
         }
-        let r = template_bounds(c, v, v.root, node);
+        let tp = c.t_tp[t] as usize;
+        let r = template_bounds(c, v, v.root, node, tp);
         if (c.punt) {
             c.b_out.truncate(start);
             c.b_out.extend_from_slice(c.punt_reason.as_slice());
@@ -3339,15 +3383,15 @@ fn generics_head(c: &mut C, v: &View, node: u32, kind: u8, poisoned: bool) {
 }
 
 // checker.cpp resolve_bounds(unit, generics, false) over one template's parameters; each
-// parameter's line goes to `b_out`.
-fn template_bounds(c: &mut C, v: &View, root: u32, node: u32): u8 {
+// parameter's line goes to `b_out` and its bounds to the pool from `tp` on.
+fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
     let count = view::count(v, node, CxfTag.generics);
     for (var i: u32 = 0; i < count; i += 1) {
         let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
         if (g == 0) {
             return stop;
         }
-        let r = parameter_bounds(c, v, root, g);
+        let r = parameter_bounds(c, v, root, g, tp + i as usize);
         if (r != ok) {
             return r;
         }
@@ -3358,7 +3402,7 @@ fn template_bounds(c: &mut C, v: &View, root: u32, node: u32): u8 {
 // Traits states of a parameter's type: none, else the copyable / borrows / mutable digits.
 const traits_none: u8 = 255;
 
-fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32): u8 {
+fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, tp: usize): u8 {
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
@@ -3369,6 +3413,8 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32): u8 {
     let linear = flag(v, g, CxfTag.linear);
     var traits = traits_none;
     c.bound_ifs.clear();
+    c.bound_args.clear();
+    c.bound_arg_first.clear();
     if (view::has(v, g, CxfTag.default_type)) {
         msg_start(c);
         msg_text(c, "type parameter '");
@@ -3461,6 +3507,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32): u8 {
             traits = 3;
         }
     }
+    keep_bounds(c, tp, copy, plain, share, transfer);
     c.b_out.extend_from_slice("    bound ".bytes());
     quote(&mut c.b_out, name);
     let marks: bool[5] = [copy, plain, share, transfer, linear];
@@ -3488,6 +3535,39 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32): u8 {
     }
     c.b_out.push(b'\n');
     return ok;
+}
+
+// Parameter `tp`'s checked bounds into the pool (check_instance_bounds reads them).
+fn keep_bounds(c: &mut C, tp: usize, copy: bool, plain: bool, share: bool, transfer: bool) {
+    var marks: u8 = 0;
+    if (copy) {
+        marks |= tpm_copy;
+    }
+    if (plain) {
+        marks |= tpm_plain;
+    }
+    if (share) {
+        marks |= tpm_share;
+    }
+    if (transfer) {
+        marks |= tpm_transfer;
+    }
+    c.g.tp_marks[tp] = marks;
+    c.g.tp_if_first[tp] = c.g.bi_if.len() as u32;
+    c.g.tp_if_count[tp] = c.bound_ifs.len() as u32;
+    for (var k: usize = 0; k < c.bound_ifs.len(); k += 1) {
+        c.g.bi_if.push(c.bound_ifs[k]);
+        let from = c.bound_arg_first[k] as usize;
+        var to = c.bound_args.len();
+        if (k + 1 < c.bound_ifs.len()) {
+            to = c.bound_arg_first[k + 1] as usize;
+        }
+        c.g.bi_arg_first.push(c.g.bi_args.len() as u32);
+        c.g.bi_arg_count.push((to - from) as u32);
+        for (var j = from; j < to; j += 1) {
+            c.g.bi_args.push(c.bound_args[j]);
+        }
+    }
 }
 
 fn duplicate_bound(c: &mut C, path: Slice<u8>, start: u32, end: u32): u8 {
@@ -3624,6 +3704,13 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
             return punt(c, "bound-args");
         }
     }
+    let arg_first = c.bound_args.len();
+    for (var k: u32 = 0; k < given; k += 1) {
+        let a = child(c, v, list, CxfTag.item, k, ast::k_type_argument);
+        let t = child(c, v, a, CxfTag.type_, 0, ast::k_type);
+        let id = c.names.intern(type_name(v, t));
+        c.bound_args.push(c.types.make(table::k_scalar, id, 0));
+    }
     if (given < c.if_needs[i]) {
         msg_start(c);
         msg_text(c, "bound ");
@@ -3645,6 +3732,7 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         }
     }
     c.bound_ifs.push(i as u32);
+    c.bound_arg_first.push(arg_first as u32);
     return ok;
 }
 
@@ -3716,6 +3804,7 @@ fn exact_member(c: &mut C, prefix: u32, member: u32): u64 {
 // After record_unit's tables: the unit's structs and enums, alias and pub(std) names.
 fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, alias_first: usize, aliases: usize) {
     let root = v.root;
+    var t = c.u_t_first[u] as usize;
     c.u_n_first[u] = c.n_name.len() as u32;
     for (var k: usize = 0; k < structs + enums; k += 1) {
         let node = c.d_node[k];
@@ -3740,7 +3829,7 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         c.g.n_unit.push(u as u32);
         c.g.n_linear.push(bit(node != 0 && flag(v, node, CxfTag.linear)));
         c.g.n_tp_first.push(c.g.tp_name.len() as u32);
-        record_params(c, v, node);
+        template_params(c, v, node, &mut t);
         c.g.n_tp_count.push(c.g.tp_name.len() as u32 - c.g.n_tp_first[c.g.n_tp_first.len() - 1]);
         let t = c.d_type[k];
         if (t != 0) {
@@ -3768,7 +3857,7 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
             c.g.al_depth.push(0);
             c.g.al_positions.push(0);
             c.g.al_tp_first.push(c.g.tp_name.len() as u32);
-            record_params(c, v, node);
+            template_params(c, v, node, &mut t);
             c.g.al_tp_count.push(c.g.tp_name.len() as u32 - c.g.al_tp_first[c.g.al_tp_first.len() - 1]);
         }
     }
@@ -3782,6 +3871,15 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         }
     }
     c.u_so_count[u] = c.so_name.len() as u32 - c.u_so_first[u];
+}
+
+// record_params, and a generic template's 	_tp (record_template's order: the 	-th).
+fn template_params(c: &mut C, v: &View, node: u32, t: &mut usize) {
+    if (node != 0 && view::count(v, node, CxfTag.generics) != 0) {
+        c.t_tp[*t] = c.g.tp_name.len() as u32;
+        *t += 1;
+    }
+    record_params(c, v, node);
 }
 
 // A template's generic parameters into the pool (s5).
@@ -3810,6 +3908,9 @@ fn record_params(c: &mut C, v: &View, node: u32) {
         }
         c.g.tp_name.push(c.names.intern(view::name(v, g)));
         c.g.tp_flags.push(flags);
+        c.g.tp_marks.push(0);
+        c.g.tp_if_first.push(c.g.bi_if.len() as u32);
+        c.g.tp_if_count.push(0);
     }
 }
 
@@ -3934,12 +4035,13 @@ fn fields_run(c: &mut C, v: &View, u: u32) {
 }
 
 // The template's parameters as resolve_type's `type_parameters` (TemplateFields).
-fn template_scope(c: &mut C, v: &View, node: u32): bool {
+fn template_scope(c: &mut C, v: &View, node: u32, tp: u32): bool {
     c.sc_name.clear();
     c.sc_ref.clear();
     c.sc_const.clear();
     c.g.sc_bound.clear();
     c.g.sc_linear.clear();
+    c.g.sc_tp.clear();
     c.g.sc_base = 0;
     let count = view::count(v, node, CxfTag.generics);
     for (var i: u32 = 0; i < count; i += 1) {
@@ -3957,6 +4059,7 @@ fn template_scope(c: &mut C, v: &View, node: u32): bool {
         c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
         c.g.sc_bound.push(0);
         c.g.sc_linear.push(linear);
+        c.g.sc_tp.push(tp + i);
     }
     return true;
 }
@@ -3981,6 +4084,7 @@ fn push_frame(c: &mut C, first: usize, count: usize, base: usize, bound: bool): 
         c.sc_const.push(bit((flags & tp_const) != 0));
         c.g.sc_bound.push(arg);
         c.g.sc_linear.push(linear);
+        c.g.sc_tp.push((first + i) as u32);
     }
     return outer;
 }
@@ -3992,6 +4096,7 @@ fn pop_frame(c: &mut C, outer: usize) {
     c.sc_const.truncate(at);
     c.g.sc_bound.truncate(at);
     c.g.sc_linear.truncate(at);
+    c.g.sc_tp.truncate(at);
     c.g.sc_base = outer;
 }
 
@@ -4026,7 +4131,8 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             return punt(c, "fields-annotation");
         }
     }
-    if (!template_scope(c, v, node)) {
+    let tp = c.g.n_tp_first[k];
+    if (!template_scope(c, v, node, tp)) {
         return stop;
     }
     let ref_struct = c.n_borrows[k] == 1;
@@ -4093,7 +4199,8 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     if (view::count(v, node, CxfTag.target_conditions) != 0) {
         return punt(c, "fields-target");
     }
-    if (!template_scope(c, v, node)) {
+    let tp = c.g.n_tp_first[k];
+    if (!template_scope(c, v, node, tp)) {
         return stop;
     }
     let ref_enum = c.n_borrows[k] == 1;
@@ -5134,15 +5241,17 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         concrete = concrete && !mentions_param(c, arg);
         c.g.args.push(arg);
     }
-    // check_instance_bounds runs now when an arg is parametric (concrete sets wait): it skips
-    // a parametric composite and checks a parameter or a concrete arg (not ported: a punt).
+    // check_instance_bounds runs now when an arg is parametric (concrete sets wait).
     if (bounded && !concrete) {
-        for (var i: usize = 0; i < count; i += 1) {
-            let arg = c.g.args[base + i];
-            if ((c.g.tp_flags[first + i] & tp_bounded) != 0 &&
-                (c.types.kind(arg) == table::k_param || !mentions_param(c, arg))) {
-                return punt(c, "instance-bounds");
-            }
+        var template: u32 = 0;
+        if (n != 0) {
+            template = c.n_name[n - 1];
+        } else {
+            template = c.al_name[a - 1];
+        }
+        let r = instance_bounds(c, first, count, base, template, start, end);
+        if (r != ok) {
+            return r;
         }
     }
     if (a != 0) {
@@ -5155,6 +5264,139 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return r;
     }
     return make_instance(c, n - 1, base);
+}
+
+// checker.cpp check_instance_bounds over the args at g.args[base..]: a parameter arg meets each
+// bound of template parameter `first + i` through its own declaration in the scope, a
+// parametric composite waits for its concrete instance; a concrete arg needs conformances (s7:
+// a punt). `template` = the template's declared name (the message's "in <name>").
+fn instance_bounds(c: &mut C, first: usize, count: usize, base: usize, template: u32, start: u32, end: u32): u8 {
+    for (var i: usize = 0; i < count; i += 1) {
+        let p = first + i;
+        if ((c.g.tp_flags[p] & tp_bounded) == 0) {
+            continue;
+        }
+        let arg = c.g.args[base + i];
+        if (c.types.kind(arg) != table::k_param) {
+            if (mentions_param(c, arg)) {
+                continue;
+            }
+            return punt(c, "instance-bounds");
+        }
+        let id = c.types.operand(arg);
+        let d = scope_param(c, id);
+        if (d == no_index) {
+            continue;
+        }
+        let marks = c.g.tp_marks[p];
+        let held = c.g.tp_marks[d as usize];
+        if ((marks & tpm_copy) != 0 && (held & (tpm_copy | tpm_plain)) == 0) {
+            return unmet_bound(c, id, "Copy".bytes(), p, template, "E0102", start, end);
+        }
+        if ((marks & tpm_plain) != 0 && (held & tpm_plain) == 0) {
+            return unmet_bound(c, id, "Plain".bytes(), p, template, "E0832", start, end);
+        }
+        if ((marks & tpm_share) != 0 && (held & tpm_share) == 0) {
+            return unmet_bound(c, id, "Share".bytes(), p, template, "E0863", start, end);
+        }
+        if ((marks & tpm_transfer) != 0 && (held & tpm_transfer) == 0) {
+            return unmet_bound(c, id, "Transfer".bytes(), p, template, "E0863", start, end);
+        }
+        let ifs = c.g.tp_if_first[p] as usize;
+        for (var j = ifs; j < ifs + c.g.tp_if_count[p] as usize; j += 1) {
+            if (!param_meets(c, id, j)) {
+                c.f_tmp.clear();
+                c.f_tmp.extend_from_slice(c.names.bytes_of(c.if_name[c.g.bi_if[j] as usize]));
+                let af = c.g.bi_arg_first[j] as usize;
+                for (var k = af; k < af + c.g.bi_arg_count[j] as usize; k += 1) {
+                    if (k == af) {
+                        c.f_tmp.push(b'<');
+                    } else {
+                        c.f_tmp.extend_from_slice(", ".bytes());
+                    }
+                    c.f_tmp.extend_from_slice(c.names.bytes_of(c.types.operand(c.g.bi_args[k])));
+                }
+                if (c.g.bi_arg_count[j] != 0) {
+                    c.f_tmp.push(b'>');
+                }
+                var shown = ArrayList<u8>.new();
+                shown.extend_from_slice(c.f_tmp.as_slice());
+                return unmet_bound(c, id, shown.as_slice(), p, template, "E0414", start, end);
+            }
+        }
+    }
+    return ok;
+}
+
+// checker.cpp scope_type_parameter: the frame's last non-const parameter named `id` (its pool
+// index), else no_index.
+fn scope_param(c: &mut C, id: u32): u32 {
+    var found = no_index;
+    for (var k = c.g.sc_base; k < c.sc_name.len(); k += 1) {
+        if (c.sc_name[k] == id && c.sc_const[k] == 0) {
+            found = c.g.sc_tp[k];
+        }
+    }
+    return found;
+}
+
+// checker.cpp satisfies_bound for a parameter `id`: a frame parameter of that name declares
+// bound `j`'s interface (with the same written args when the interface is generic).
+fn param_meets(c: &mut C, id: u32, j: usize): bool {
+    let want = c.g.bi_if[j];
+    let generic = c.if_generics[want as usize] != 0;
+    for (var k = c.g.sc_base; k < c.sc_name.len(); k += 1) {
+        if (c.sc_name[k] != id) {
+            continue;
+        }
+        let d = c.g.sc_tp[k] as usize;
+        let first = c.g.tp_if_first[d] as usize;
+        for (var e = first; e < first + c.g.tp_if_count[d] as usize; e += 1) {
+            if (c.g.bi_if[e] == want && (!generic || same_bound_args(c, e, j))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn same_bound_args(c: &mut C, x: usize, y: usize): bool {
+    let n = c.g.bi_arg_count[x];
+    if (n != c.g.bi_arg_count[y]) {
+        return false;
+    }
+    let fx = c.g.bi_arg_first[x] as usize;
+    let fy = c.g.bi_arg_first[y] as usize;
+    for (var k: usize = 0; k < n as usize; k += 1) {
+        if (c.g.bi_args[fx + k] != c.g.bi_args[fy + k]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The check_instance_bounds `unmet` diagnostic for parameter arg `id`; a builtin structural
+// bound's tail names the missing declaration (copy_reason / plain_rule / marker_rule).
+fn unmet_bound(c: &mut C, id: u32, bound: Slice<u8>, p: usize, template: u32, code: StringView, start: u32, end: u32): u8 {
+    msg_start(c);
+    msg_text(c, "type ");
+    c.msg.extend_from_slice(c.names.bytes_of(id));
+    msg_text(c, " does not implement ");
+    c.msg.extend_from_slice(bound);
+    msg_text(c, ", required by the bound of '");
+    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+    msg_text(c, "' in ");
+    c.msg.extend_from_slice(c.names.bytes_of(template));
+    if (!slice::eq<u8>(code.bytes(), "E0414".bytes())) {
+        msg_text(c, ": `");
+        c.msg.extend_from_slice(c.names.bytes_of(id));
+        msg_text(c, "` has no `");
+        c.msg.extend_from_slice(c.names.bytes_of(id));
+        msg_text(c, ": ");
+        c.msg.extend_from_slice(bound);
+        msg_text(c, "` bound");
+    }
+    return fail(c, code, start, end);
 }
 
 const instance_depth_limit: u32 = 256;

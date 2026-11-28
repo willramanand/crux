@@ -1133,6 +1133,115 @@ type Hidden = Cell<u8>;
 }
 
 
+# P3.4b s5 carry: check_instance_bounds for parameter args (the bounds a scope parameter
+# declares meet the template's; a parametric composite waits for its concrete instance).
+INSTANCE_BOUND_FILES = {
+    "main.cx": """module main;
+
+import util;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+interface Scale<R> {
+    fn scale(self: &Self, r: R): i32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+struct Need<T: Copy> {
+    t: T;
+}
+
+struct Flat<T: Plain> {
+    t: T;
+}
+
+struct Shared<T: Share + Transfer> {
+    t: T;
+}
+
+struct Shown<T: Show> {
+    t: T;
+}
+
+struct Scaled<T: Scale<f32>> {
+    t: T;
+}
+
+type Twin<T: Copy> = Pair<T, T>;
+
+struct Good<C: Copy, P: Plain, S: Share + Transfer, W: Show, F: Scale<f32>, K: util::Key> {
+    a: Need<C>;
+    b: Need<P>;
+    c: Flat<P>;
+    d: Shared<S>;
+    e: Shown<W>;
+    f: Scaled<F>;
+    g: Twin<C>;
+    h: Need<Pair<W, W>>?;
+    i: util::Keyed<K>;
+    j: own Need<C>?;
+}
+
+struct NoCopy<U> {
+    n: Need<U>;
+}
+
+struct NoPlain<U: Copy> {
+    n: Flat<U>;
+}
+
+struct NoShare<U: Transfer> {
+    n: Shared<U>;
+}
+
+struct NoTransfer<U: Share> {
+    n: Shared<U>;
+}
+
+struct NoShow<U> {
+    n: Shown<U>;
+}
+
+struct WrongArgs<U: Scale<f64>> {
+    n: Scaled<U>;
+}
+
+struct NoAlias<U> {
+    n: Twin<U>;
+}
+
+struct NoRemote<U> {
+    n: util::Keyed<U>;
+}
+
+enum Later<U> {
+    none,
+    some { n: Need<U> },
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub interface Key {
+    fn key(self: &Self): u64;
+}
+
+pub struct Keyed<T: Key> {
+    t: T;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no unit (or unit tail) unsupported, and it holds
@@ -1214,6 +1323,15 @@ def crux_checker(cruxc, work):
         "type alias 'util.Hidden' is private", "c opaque type 'Handle'",
         'field "t" "((i32, bool), main.Pair<u8, T>)?"', 'field "r" "(&(i32), u8)"',
         "a ref struct can only be a field of another ref struct", "tuple elements must be value types"])
+    types_parity(cruxc, work, "instance-bounds", INSTANCE_BOUND_FILES, [
+        'fields struct "Good" 0', 'field "f" "main.Scaled<F>"', 'field "h" "main.Need<main.Pair<W, W>>?"',
+        "type U does not implement Copy, required by the bound of 'T' in Need: `U` has no `U: Copy` bound",
+        "does not implement Plain, required by the bound of 'T' in Flat: `U` has no `U: Plain` bound",
+        "`U` has no `U: Share` bound", "`U` has no `U: Transfer` bound",
+        "type U does not implement Show, required by the bound of 'T' in Shown",
+        "type U does not implement Scale<f32>, required by the bound of 'T' in Scaled",
+        "required by the bound of 'T' in Twin", "type U does not implement Key, required by the bound of 'T' in Keyed",
+        'fields enum "Later" 1'])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
