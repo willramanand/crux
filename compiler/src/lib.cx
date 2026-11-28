@@ -12,6 +12,7 @@ import abi::CxfHost;
 import abi::CxfLexStatus;
 import abi::CxfParseInput;
 import abi::CxfParseStatus;
+import abi::CxfTag;
 import abi::CxfTokens;
 import std::collection::ArrayList;
 import std::memory;
@@ -43,6 +44,11 @@ struct CxfSession {
 /// The library's ABI revision, for the host's startup handshake.
 export C fn cxf_version(): CxfAbiVersion {
     return CxfAbiVersion.current;
+}
+
+/// One past the last AST field tag (puts `CxfTag` in cxf_abi.h; the importer bounds tags by it).
+export C fn cxf_tag_limit(): CxfTag {
+    return CxfTag.tag_limit;
 }
 
 /// A new session, or null when the host's ABI revision or table size differs from this
