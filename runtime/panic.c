@@ -242,8 +242,12 @@ uint64_t crux_rt_claim_main_thread(uint64_t id) {
 // __libfuzzer_is_present, so a non-null address means the fuzzer is linked in. The weak probe is
 // ELF only: Mach-O ld64 refuses an undefined weak data reference without -U, so Darwin exits 3
 // unconditionally until a macOS host runs the fuzzer (H9).
+// A host that embeds a Crux static library and reports aborts itself (cruxc's Crux frontend,
+// frontend-crux.md D-P3.18: its SIGABRT crash report is the E9000 ICE) defines
+// crux_panic_host_abort, so a panic raises SIGABRT there too.
 #if defined(__linux__)
 extern int __libfuzzer_is_present __attribute__((weak));
+extern const int crux_panic_host_abort __attribute__((weak));
 #endif
 static _Noreturn void crux_panic_exit(void) {
 #ifdef _WIN32
@@ -251,7 +255,7 @@ static _Noreturn void crux_panic_exit(void) {
     abort();
 #else
 #if defined(__linux__)
-    if (&__libfuzzer_is_present != NULL) {
+    if (&__libfuzzer_is_present != NULL || &crux_panic_host_abort != NULL) {
         abort();
     }
 #endif

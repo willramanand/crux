@@ -298,6 +298,10 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
         // H2.4a (D581): appended only when not the default, so existing manifests stay valid.
         fields.push_back("unsafe-checks=" + request.unsafe_checks);
     }
+    if (request.frontend != "cxx") {
+        // P3.0 (D-P3.7): a crux-frontend build never takes a cxx manifest or the reverse.
+        fields.push_back("frontend=" + request.frontend);
+    }
     // D-C37: the test-only vendored metadata / root overrides change the link; appended only
     // when set, so manifests written without them stay valid.
     for (const char* name : {"CRUX_INTERNAL_VENDOR_LINKS", "CRUX_INTERNAL_VENDOR_ROOT"}) {
@@ -475,6 +479,11 @@ std::string sanitizers_json(const TargetDescription& target) {
         json += (json.size() > 1 ? "," : "") + json_string(set);
     }
     return json + "]";
+}
+
+std::string frontend_from_environment() {
+    auto value = environment_value("CRUX_FRONTEND");
+    return value && !value->empty() ? *value : std::string("cxx");
 }
 
 bool incremental_disabled_by_environment() {

@@ -388,8 +388,41 @@ target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend crux_noop ${CMAKE_DL_LIBS})
 target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(cruxc src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
-target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
+# The driver objects, shared by cruxc0 and cruxc (P3.0, frontend-crux.md "Bootstrap build").
+add_library(cruxc_driver OBJECT src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
+target_link_libraries(cruxc_driver PUBLIC crux_frontend crux_codegen crux_runtime)
+target_compile_options(cruxc_driver PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+# P3 (S2): the frontend in Crux (compiler/). ON: cruxc0 (the driver, C++ frontend only) builds
+# the cxfront static library + cxf_abi.h (D-P3.4, D-P3.5), linked into cruxc. OFF = C++-only fast
+# loop: cruxc is cruxc0 and `--frontend=crux` is E0005.
+option(CRUX_FRONTEND_CX "Link the Crux frontend (compiler/) into cruxc" ON)
+if(CRUX_FRONTEND_CX)
+  add_executable(cruxc0 src/frontend_cx/absent.cpp)
+  target_link_libraries(cruxc0 PRIVATE cruxc_driver)
+  target_compile_options(cruxc0 PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+  file(GLOB_RECURSE CRUX_CXFRONT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/compiler/*.cx")
+  file(GLOB_RECURSE CRUX_CXFRONT_STD CONFIGURE_DEPENDS "${CRUX_STDLIB_DIR}/*.cx")
+  if(WIN32)
+    set(CRUX_CXFRONT_LIB "${CMAKE_CURRENT_BINARY_DIR}/cxfront.lib")
+  else()
+    set(CRUX_CXFRONT_LIB "${CMAKE_CURRENT_BINARY_DIR}/libcxfront.a")
+  endif()
+  set(CRUX_CXF_ABI_H "${CMAKE_CURRENT_BINARY_DIR}/generated/cxf_abi.h")
+  # D-P3.6: rebuilt on any cruxc0 change (each C++ edit changes the build id, so cold).
+  add_custom_command(OUTPUT "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}"
+    COMMAND cruxc0 build "${CMAKE_CURRENT_SOURCE_DIR}/compiler/src/lib.cx" --lib static
+      "$<$<NOT:$<CONFIG:Debug>>:--release>" -o "${CRUX_CXFRONT_LIB}" --emit-header "${CRUX_CXF_ABI_H}"
+      --cache-root "${CMAKE_CURRENT_BINARY_DIR}/.crux/cxfront"
+    DEPENDS cruxc0 ${CRUX_CXFRONT_SOURCES} ${CRUX_CXFRONT_STD}
+    COMMENT "Building cxfront (Crux frontend library) with cruxc0" VERBATIM COMMAND_EXPAND_LISTS)
+  add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
+  add_executable(cruxc src/frontend_cx/host.cpp "${CRUX_CXF_ABI_H}")
+  add_dependencies(cruxc cxfront-lib)
+  target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
+else()
+  add_executable(cruxc src/frontend_cx/absent.cpp)
+  target_link_libraries(cruxc PRIVATE cruxc_driver)
+endif()
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared
 # with the LSP fuzz harness (tests/fuzz/fuzz_lsp.cpp).
@@ -1041,6 +1074,14 @@ if(BUILD_TESTING)
   # AX (D-C250): docs/std-index.md (every `pub` std item) in sync with stdlib/.
   add_test(NAME std-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_std_index.py" --check)
   set_tests_properties(std-index PROPERTIES LABELS fast)
+  if(CRUX_FRONTEND_CX)
+    # P3.0 (frontend-crux.md): the Crux frontend seam (handshake, 8 pool threads, panic -> E9000,
+    # ABI mismatch, forged handles, identity) + the differential harness (version mode until the
+    # stage modes land; frontend-diff-full = diags over the whole corpus).
+    add_test(NAME frontend-cx COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frontend_cx.py"
+      "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-cx")
+    set_tests_properties(frontend-cx PROPERTIES LABELS fast TIMEOUT 300)
+  endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
   target_link_libraries(crux-debug-unit-tests PRIVATE crux_frontend)

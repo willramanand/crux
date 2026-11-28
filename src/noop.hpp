@@ -127,6 +127,10 @@ std::filesystem::path cache_slot(const std::string& source_path,
 void check_cache_links(const std::filesystem::path& cache_root, const std::filesystem::path& slot);
 
 // One cruxc build request, as cruxc would see it.
+// P3.0 (frontend-crux.md D-P3.7): the frontend a build runs, from CRUX_FRONTEND when set and
+// non-empty, else `cxx`. Read by cruxc (where `--frontend=` overrides it) and by the crux driver,
+// whose spawned cruxc inherits the variable; values other than cxx / crux are E0005 in cruxc.
+std::string frontend_from_environment();
 struct NoopRequest {
     std::string source_path;                 // absolute, lexically normal
     std::filesystem::path module_root;       // as resolved by cruxc
@@ -156,6 +160,8 @@ struct NoopRequest {
     // RF2.b1: its --emit-header path (absolute, lexically normal), empty = none.
     std::string library;
     std::string header;
+    // P3.0: `cxx` / `crux` (frontend_from_environment, cruxc's --frontend=); keyed when not cxx.
+    std::string frontend = frontend_from_environment();
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.

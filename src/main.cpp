@@ -17,6 +17,7 @@
 #include "doc/check.hpp"
 #include "doc/html.hpp"
 #include "doc/model.hpp"
+#include "frontend_cx/bridge.hpp"
 #include "natvis.hpp"
 #include "noop.hpp"
 #include "process_tuning.hpp"
@@ -96,7 +97,8 @@ void help() {
               << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
                  "thread), --no-incremental (build: read no cache, like a clean build; "
                  "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
-                 "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1)\n";
+                 "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
+                 "--frontend=cxx|crux (default cxx; CRUX_FRONTEND)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -488,6 +490,8 @@ static int run_compiler(int argc, char** argv) {
     // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
     // would; the records are still written.
     bool no_incremental = incremental_disabled_by_environment();
+    // P3.0 (frontend-crux.md): `--frontend=cxx|crux`, else CRUX_FRONTEND, else cxx.
+    std::string frontend = frontend_from_environment();
     // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
     // never import, loaded anyway so their tests run.
     std::string test_modules_path;
@@ -629,6 +633,8 @@ static int run_compiler(int argc, char** argv) {
                                 "at most " + std::to_string(max_build_features) + " --feature",
                                 {0, 0});
                 }
+            } else if (arg.starts_with("--frontend=")) {
+                frontend = arg.substr(11);
             } else if (arg.starts_with("--opt-level=")) {
                 const auto level = arg.substr(12);
                 if (level != "0" && level != "1" && level != "2") {
@@ -811,6 +817,15 @@ static int run_compiler(int argc, char** argv) {
         }
         if (!header_path.empty() && !library) {
             source.fail("E0005", "--emit-header needs --lib shared|static", {0, 0});
+        }
+        if (frontend != "cxx" && frontend != "crux") {
+            source.fail("E0005", "--frontend / CRUX_FRONTEND must be cxx or crux", {0, 0});
+        }
+        if (frontend == "crux" && !frontend_cx::linked()) {
+            source.fail("E0005",
+                        "--frontend=crux needs a cruxc built with the Crux frontend "
+                        "(CRUX_FRONTEND_CX=ON)",
+                        {0, 0});
         }
         if (emit_obj && (emit_llvm || !sanitize.empty() || test_build)) {
             source.fail("E0005",
@@ -1005,7 +1020,9 @@ static int run_compiler(int argc, char** argv) {
         }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         std::string llvm_identity, toolchain, runtime_context, link_identity;
-        const std::string compiler_identity = CRUX_BUILD_ID;
+        // D-P3.7: the frontend joins the compiler identity (summary context, CGU keys, link
+        // identity), so cxx and crux builds never share cache entries.
+        const std::string compiler_identity = CRUX_BUILD_ID "\nfrontend=" + frontend;
         // The build environment as crux reads it before spawning this compiler (D70 / D71).
         NoopRequest request;
         request.toolchain = noop_toolchain(executable_path());
@@ -1071,6 +1088,7 @@ static int run_compiler(int argc, char** argv) {
         request.debug = debug_name;
         request.remap = remap_text;
         request.sanitize = sanitize_key;
+        request.frontend = frontend;
         request.unsafe_checks = unsafe_checks_key;
         if (!source_plan) {
             request.conditions = build_conditions_key(build); // with a plan: in its identity
@@ -1194,6 +1212,23 @@ static int run_compiler(int argc, char** argv) {
                 });
             }
             summaries->index();
+        }
+        if (frontend == "crux") {
+            // P3.0: the ABI handshake + selftest (no stage ported yet: the C++ frontend runs
+            // on). A Crux panic inside it ends the process with this E9000 report (D-P3.18).
+            timings.measure("cx.start", [&] {
+                auto failed = checks;
+                failed[active] = "failed";
+                source.diagnostics.push_back(
+                    {"E9000",
+                     "internal compiler error: the Crux frontend panicked; please report",
+                     {0, 0},
+                     std::nullopt});
+                std::ostringstream text;
+                source.report(json, failed, command, target, text, text);
+                source.diagnostics.pop_back();
+                frontend_cx::start(source, text.str(), json);
+            });
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,
