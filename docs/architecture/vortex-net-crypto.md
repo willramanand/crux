@@ -281,7 +281,7 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
    - the Identity cert parses with AWS-LC X509 (SAN, validity);
    - loopback async + pump, Win + Linux;
    - size: quic links ngtcp2 + ssl + crypto; a crypto-only program links no ssl.
-7. [O] QUIC II: datagrams, limits, Retry, stateless reset, migration, stale ids, fuzz, interop. **Security review:
+7. [X] QUIC II: datagrams, limits, Retry, stateless reset, migration, stale ids, fuzz, interop. **Security review:
    net.**
    Check:
    - datagram rows: too_large, lost events on a 30% loss link, disabled -> `.unsupported`;

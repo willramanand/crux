@@ -6,6 +6,7 @@ module std::net::quic::engine;
 
 import std::collection::ArrayList;
 import std::collection::Map;
+import std::crypto;
 import std::hash::Hash;
 import std::hash::SipHash13;
 import std::memory;
@@ -36,6 +37,15 @@ const SCID_LEN: usize = 16;
 const TS_OFFSET_NANOS: u64 = 1000000000;
 const U64_MAX: u64 = 18446744073709551615;
 const TX_PACKET_CAP: usize = 1452;
+const MAX_DGRAM_PAYLOAD: usize = 1200;
+const MAX_INBOUND_DGRAMS: usize = 256;
+const MAX_RAW_TX_QUEUE: usize = 256;
+const RETRY_TOKEN_LIFETIME_NS: u64 = 10000000000;
+
+struct RawTx {
+    pub to: net::SocketAddr;
+    pub payload: ArrayList<u8>;
+}
 
 struct CidKey impl Eq, Hash {
     len: u8;
@@ -141,6 +151,7 @@ struct ConnSlot impl unsafe Transfer {
     pub next_dgram_id: u64;
     pub stream_index: Map<i64, usize>;
     pub streams: ArrayList<own StreamState>;
+    pub cids: ArrayList<CidKey>;
     pub close_pkt: ArrayList<u8>;
     pub dgram_out: ArrayList<DgramItem>;
     pub dgram_in: ArrayList<ArrayList<u8>>;
@@ -174,13 +185,21 @@ struct EngineState impl unsafe Transfer {
     pub tls: TlsContext;
     pub limits: TransportLimits;
     pub local_addr: net::SocketAddr;
+    pub retry_secret: u8[32];
+    pub stateless_reset_secret: u8[32];
     pub epoch: Instant?;
     pub active_count: u32;
     pub slots: ArrayList<SlotEntry>;
     pub cid_routes: Map<CidKey, u64>;
+    pub pending_raw_tx: ArrayList<RawTx>;
     pub events: ArrayList<Event>;
     pub event_head: usize;
     pub tx_cursor: usize;
+}
+
+drop fn EngineState(self: &mut EngineState) {
+    crypto::cleanse(&mut self.retry_secret[..]);
+    crypto::cleanse(&mut self.stateless_reset_secret[..]);
 }
 
 /// Sans-IO QUIC v1 state machine engine driving connections, streams, datagrams, and events.
@@ -341,6 +360,17 @@ fn register_cid(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid, slot_idx: u32, g
     let key = cid_key_from_ng(cid);
     let packed = ((gen as u64) << 32) | (slot_idx as u64);
     discard st.cid_routes.insert(key, packed);
+    if ((slot_idx as usize) < st.slots.len()) {
+        if let slot = &mut st.slots[slot_idx as usize].slot {
+            slot.cids.push(key);
+        }
+    }
+}
+
+fn register_cid_map_only(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid, slot_idx: u32, gen: u32) {
+    let key = cid_key_from_ng(cid);
+    let packed = ((gen as u64) << 32) | (slot_idx as u64);
+    discard st.cid_routes.insert(key, packed);
 }
 
 fn unregister_cid(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid) {
@@ -386,14 +416,34 @@ extern C fn cb_get_new_cid2(
             *c_out = random_cid(n);
             if let ud = user_data {
                 let slot = ud.cast<ConnSlot>();
+                (*slot).cids.push(cid_key_from_ng(&*c_out));
                 if let eng = (*slot).engine_raw {
                     let st = eng.cast<EngineState>();
-                    register_cid(&mut *st, &*c_out, (*slot).slot_idx, (*slot).generation);
+                    register_cid_map_only(&mut *st, &*c_out, (*slot).slot_idx, (*slot).generation);
                 }
             }
         }
         if let t_out = token {
-            os_rand::fill(&mut (*t_out).data[0..16]);
+            var wrote_tok = false;
+            if let ud = user_data {
+                let slot = ud.cast<ConnSlot>();
+                if let eng = (*slot).engine_raw {
+                    let st = eng.cast<EngineState>();
+                    if let c_in = cid {
+                        if (ngtcp2::ngtcp2_crypto_generate_stateless_reset_token(
+                            &raw mut (*t_out).data[0],
+                            &raw (*st).stateless_reset_secret[0],
+                            32 as c_size,
+                            c_in.cast_const()
+                        ) == 0) {
+                            wrote_tok = true;
+                        }
+                    }
+                }
+            }
+            if (!wrote_tok) {
+                os_rand::fill(&mut (*t_out).data[0..16]);
+            }
         }
         return 0;
     }
@@ -688,6 +738,9 @@ extern C fn cb_recv_datagram(
     unsafe {
         if let ud = user_data {
             let slot = ud.cast<ConnSlot>();
+            if ((*slot).dgram_in.len() >= MAX_INBOUND_DGRAMS) {
+                return 0;
+            }
             let n = datalen as usize;
             var buf = ArrayList<u8>.new();
             if (n > 0) {
@@ -790,6 +843,12 @@ fn fill_settings_and_params(
     ts: ngtcp2::ngtcp2_tstamp,
     is_server: bool,
     odcid: &ngtcp2::ngtcp2_cid,
+    scid: &ngtcp2::ngtcp2_cid,
+    reset_secret: &u8[32],
+    retry_scid: &ngtcp2::ngtcp2_cid,
+    has_retry: bool,
+    retry_token: (const u8*)?,
+    retry_tokenlen: c_size,
     settings: &mut ngtcp2::ngtcp2_settings,
     params: &mut ngtcp2::ngtcp2_transport_params
 ) {
@@ -801,8 +860,8 @@ fn fill_settings_and_params(
     if let hns = limits.handshake_timeout.as_nanos() {
         settings.handshake_timeout = hns;
     }
-    settings.max_window = 6291456;
-    settings.max_stream_window = 6291456;
+    settings.max_window = limits.initial_max_data;
+    settings.max_stream_window = limits.initial_max_stream_data_bidi;
     params.initial_max_streams_bidi = limits.max_streams_bidi;
     params.initial_max_streams_uni = limits.max_streams_uni;
     params.initial_max_data = limits.initial_max_data;
@@ -817,6 +876,23 @@ fn fill_settings_and_params(
     if (is_server) {
         params.original_dcid = *odcid;
         params.original_dcid_present = 1;
+        if (has_retry) {
+            params.retry_scid = *retry_scid;
+            params.retry_scid_present = 1;
+            settings.token = retry_token;
+            settings.tokenlen = retry_tokenlen;
+            settings.token_type = ngtcp2::ngtcp2_token_type.NGTCP2_TOKEN_TYPE_RETRY;
+        }
+        unsafe {
+            if (ngtcp2::ngtcp2_crypto_generate_stateless_reset_token(
+                &raw mut params.stateless_reset_token[0],
+                &raw (*reset_secret)[0],
+                32 as c_size,
+                &raw *scid
+            ) == 0) {
+                params.stateless_reset_token_present = 1;
+            }
+        }
     }
 }
 
@@ -846,6 +922,7 @@ fn alloc_conn_slot(
                 next_dgram_id: 1,
                 stream_index: Map<i64, usize>.new(),
                 streams: ArrayList<own StreamState>.new(),
+                cids: ArrayList<CidKey>.new(),
                 close_pkt: ArrayList<u8>.new(),
                 dgram_out: ArrayList<DgramItem>.new(),
                 dgram_in: ArrayList<ArrayList<u8>>.new(),
@@ -873,6 +950,7 @@ fn alloc_conn_slot(
         next_dgram_id: 1,
         stream_index: Map<i64, usize>.new(),
         streams: ArrayList<own StreamState>.new(),
+        cids: ArrayList<CidKey>.new(),
         close_pkt: ArrayList<u8>.new(),
         dgram_out: ArrayList<DgramItem>.new(),
         dgram_in: ArrayList<ArrayList<u8>>.new(),
@@ -884,12 +962,49 @@ fn alloc_conn_slot(
 }
 
 fn free_conn_slot(st: &mut EngineState, idx: usize) {
-    if (idx < st.slots.len() && st.slots[idx].slot != null) {
-        st.slots[idx].slot = null;
-        if (st.active_count > 0) {
-            st.active_count -= 1;
+    if (idx < st.slots.len()) {
+        var drop_keys = ArrayList<CidKey>.new();
+        if let slot = &st.slots[idx].slot {
+            var ci: usize = 0;
+            while (ci < slot.cids.len()) {
+                drop_keys.push(slot.cids[ci]);
+                ci += 1;
+            }
+        }
+        let gen = st.slots[idx].generation;
+        var ki: usize = 0;
+        while (ki < drop_keys.len()) {
+            let k = drop_keys[ki];
+            if let packed_ref = st.cid_routes.get(&k) {
+                let p_idx = (*packed_ref & 0xFFFFFFFF) as usize;
+                let p_gen = (*packed_ref >> 32) as u32;
+                if (p_idx == idx && p_gen == gen) {
+                    discard st.cid_routes.remove(&k);
+                }
+            }
+            ki += 1;
+        }
+        if (st.slots[idx].slot != null) {
+            st.slots[idx].slot = null;
+            if (st.active_count > 0) {
+                st.active_count -= 1;
+            }
         }
     }
+}
+
+fn count_half_open(st: &EngineState): u32 {
+    var count: u32 = 0;
+    var i: usize = 0;
+    while (i < st.slots.len()) {
+        if let slot = &st.slots[i].slot {
+            if (slot.active && !slot.handshake_done && !slot.closing) {
+                count += 1;
+            }
+        }
+        i += 1;
+    }
+    return count;
 }
 
 fn lookup_live_slot_idx(st: &EngineState, conn: ConnId): usize? {
@@ -911,15 +1026,22 @@ fn lookup_live_slot_idx(st: &EngineState, conn: ConnId): usize? {
 /// Creates a sans-IO server QUIC `Engine` configured from `config`.
 pub fn Engine.server(config: ServerConfig): Self fails Error {
     let tls = try TlsContext.new_server(&config);
+    var rsec: u8[32] = [0; 32];
+    var srsec: u8[32] = [0; 32];
+    os_rand::fill(&mut rsec[..]);
+    os_rand::fill(&mut srsec[..]);
     let st = new EngineState {
         is_server: true,
         tls: move tls,
         limits: config.limits,
         local_addr: config.local_addr,
+        retry_secret: rsec,
+        stateless_reset_secret: srsec,
         epoch: null,
         active_count: 0,
         slots: ArrayList<SlotEntry>.new(),
         cid_routes: Map<CidKey, u64>.new(),
+        pending_raw_tx: ArrayList<RawTx>.new(),
         events: ArrayList<Event>.new(),
         event_head: 0,
         tx_cursor: 0,
@@ -930,15 +1052,22 @@ pub fn Engine.server(config: ServerConfig): Self fails Error {
 /// Creates a sans-IO client QUIC `Engine` configured from `config`.
 pub fn Engine.client(config: ClientConfig): Self fails Error {
     let tls = try TlsContext.new_client(&config);
+    var rsec: u8[32] = [0; 32];
+    var srsec: u8[32] = [0; 32];
+    os_rand::fill(&mut rsec[..]);
+    os_rand::fill(&mut srsec[..]);
     let st = new EngineState {
         is_server: false,
         tls: move tls,
         limits: config.limits,
         local_addr: config.local_addr,
+        retry_secret: rsec,
+        stateless_reset_secret: srsec,
         epoch: null,
         active_count: 0,
         slots: ArrayList<SlotEntry>.new(),
         cid_routes: Map<CidKey, u64>.new(),
+        pending_raw_tx: ArrayList<RawTx>.new(),
         events: ArrayList<Event>.new(),
         event_head: 0,
         tx_cursor: 0,
@@ -977,7 +1106,20 @@ pub fn Engine.connect(
     fill_callbacks(&mut cb, false);
     var settings = memory::c_zeroed<ngtcp2::ngtcp2_settings>();
     var params = memory::c_zeroed<ngtcp2::ngtcp2_transport_params>();
-    fill_settings_and_params(&st.limits, ts, false, &dcid, &mut settings, &mut params);
+    fill_settings_and_params(
+        &st.limits,
+        ts,
+        false,
+        &dcid,
+        &scid,
+        &st.stateless_reset_secret,
+        &dcid,
+        false,
+        null,
+        0 as c_size,
+        &mut settings,
+        &mut params
+    );
 
     var fail_err: Error? = null;
     var ok_gen: u32 = 0;
@@ -1038,7 +1180,9 @@ fn spawn_server_conn(
     st: &mut EngineState,
     ts: ngtcp2::ngtcp2_tstamp,
     from: net::SocketAddr,
-    hd: &ngtcp2::ngtcp2_pkt_hd
+    hd: &ngtcp2::ngtcp2_pkt_hd,
+    odcid: &ngtcp2::ngtcp2_cid,
+    has_retry: bool
 ): usize? {
     if (st.active_count >= st.limits.max_connections) {
         return null;
@@ -1053,7 +1197,20 @@ fn spawn_server_conn(
     fill_callbacks(&mut cb, true);
     var settings = memory::c_zeroed<ngtcp2::ngtcp2_settings>();
     var params = memory::c_zeroed<ngtcp2::ngtcp2_transport_params>();
-    fill_settings_and_params(&st.limits, ts, true, &hd.dcid, &mut settings, &mut params);
+    fill_settings_and_params(
+        &st.limits,
+        ts,
+        true,
+        odcid,
+        &scid,
+        &st.stateless_reset_secret,
+        &hd.dcid,
+        has_retry,
+        hd.token,
+        hd.tokenlen,
+        &mut settings,
+        &mut params
+    );
 
     var ok_new = false;
     var ok_id = ConnId.from_parts(0, 0);
@@ -1117,7 +1274,7 @@ fn handle_conn_fatal(st: &mut EngineState, slot_idx: usize, rc: c_int, ts: ngtcp
                 slot.close_emitted = true;
                 slot.closing = true;
                 close_cid = slot_conn_id(&**slot);
-                if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE) {
+                if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE || rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
                     close_reason = CloseReason.idle_timeout;
                 } else {
                     unsafe {
@@ -1131,7 +1288,10 @@ fn handle_conn_fatal(st: &mut EngineState, slot_idx: usize, rc: c_int, ts: ngtcp
             unsafe {
                 let in_close = ngtcp2::ngtcp2_conn_in_closing_period2(conn.cast_const()) != 0
                     || ngtcp2::ngtcp2_conn_in_draining_period2(conn.cast_const()) != 0;
-                if (rc != ngtcp2::NGTCP2_ERR_DROP_CONN && rc != ngtcp2::NGTCP2_ERR_IDLE_CLOSE && !in_close) {
+                if (rc != ngtcp2::NGTCP2_ERR_DROP_CONN
+                    && rc != ngtcp2::NGTCP2_ERR_IDLE_CLOSE
+                    && rc != ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT
+                    && !in_close) {
                     var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                     var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                     var path = make_ng_path(slot.local, slot.remote, &mut local_u, &mut remote_u);
@@ -1181,7 +1341,9 @@ fn expire_connections(st: &mut EngineState, now: Instant) {
                         let exp = ngtcp2::ngtcp2_conn_get_expiry(conn);
                         if (exp <= ts) {
                             let rc = ngtcp2::ngtcp2_conn_handle_expiry(conn, ts);
-                            if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE || rc == ngtcp2::NGTCP2_ERR_DROP_CONN) {
+                            if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE
+                                || rc == ngtcp2::NGTCP2_ERR_DROP_CONN
+                                || rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
                                 expired_rc = rc;
                                 drop_idle = true;
                             } else if (rc != 0) {
@@ -1199,6 +1361,108 @@ fn expire_connections(st: &mut EngineState, now: Instant) {
             }
         }
         i += 1;
+    }
+}
+
+fn queue_retry_packet(
+    st: &mut EngineState,
+    ts: ngtcp2::ngtcp2_tstamp,
+    from: net::SocketAddr,
+    hd: &ngtcp2::ngtcp2_pkt_hd
+) {
+    if (st.pending_raw_tx.len() >= MAX_RAW_TX_QUEUE) {
+        return;
+    }
+    var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+    let rlen = fill_ng_sockaddr(from, &mut remote_u);
+    let retry_scid = random_cid(SCID_LEN);
+    var tok: u8[128] = [0; 128];
+    var pkt: u8[TX_PACKET_CAP] = [0; TX_PACKET_CAP];
+    unsafe {
+        let sa_ptr = (&raw remote_u).cast<ngtcp2::ngtcp2_sockaddr>();
+        let toklen = ngtcp2::ngtcp2_crypto_generate_retry_token2(
+            &raw mut tok[0],
+            &raw st.retry_secret[0],
+            32 as c_size,
+            hd.version,
+            sa_ptr,
+            rlen,
+            &raw retry_scid,
+            &raw hd.dcid,
+            ts
+        );
+        if (toklen <= 0) {
+            return;
+        }
+        let nwrite = ngtcp2::ngtcp2_crypto_write_retry(
+            &raw mut pkt[0],
+            TX_PACKET_CAP as c_size,
+            hd.version,
+            &raw hd.scid,
+            &raw retry_scid,
+            &raw hd.dcid,
+            &raw tok[0],
+            toklen as c_size
+        );
+        if (nwrite > 0) {
+            var copy = ArrayList<u8>.new();
+            let n = nwrite as usize;
+            copy.reserve(n);
+            var i: usize = 0;
+            while (i < n) {
+                copy.push(pkt[i]);
+                i += 1;
+            }
+            st.pending_raw_tx.push(RawTx { to: from, payload: move copy });
+        }
+    }
+}
+
+fn queue_stateless_reset_packet(
+    st: &mut EngineState,
+    from: net::SocketAddr,
+    dcid: &ngtcp2::ngtcp2_cid,
+    in_len: usize
+) {
+    if (in_len < 22 || st.pending_raw_tx.len() >= MAX_RAW_TX_QUEUE) {
+        return;
+    }
+    var out_len: usize = 41;
+    if (in_len <= 41) {
+        out_len = in_len - 1;
+    }
+    let rand_len = out_len - 16;
+    var token = memory::c_zeroed<ngtcp2::ngtcp2_stateless_reset_token>();
+    var rand_buf: u8[32] = [0; 32];
+    os_rand::fill(&mut rand_buf[0..rand_len]);
+    var pkt: u8[64] = [0; 64];
+    unsafe {
+        if (ngtcp2::ngtcp2_crypto_generate_stateless_reset_token(
+            &raw mut token.data[0],
+            &raw st.stateless_reset_secret[0],
+            32 as c_size,
+            &raw *dcid
+        ) != 0) {
+            return;
+        }
+        let nwrite = ngtcp2::ngtcp2_pkt_write_stateless_reset2(
+            &raw mut pkt[0],
+            out_len as c_size,
+            &raw token,
+            &raw rand_buf[0],
+            rand_len as c_size
+        );
+        if (nwrite > 0) {
+            var copy = ArrayList<u8>.new();
+            let n = nwrite as usize;
+            copy.reserve(n);
+            var i: usize = 0;
+            while (i < n) {
+                copy.push(pkt[i]);
+                i += 1;
+            }
+            st.pending_raw_tx.push(RawTx { to: from, payload: move copy });
+        }
     }
 }
 
@@ -1249,17 +1513,90 @@ pub fn Engine.handle_datagram(
     }
     if (target_idx == null && st.is_server) {
         var hd = memory::c_zeroed<ngtcp2::ngtcp2_pkt_hd>();
+        var accept_rc: c_int = -1;
         unsafe {
-            if (ngtcp2::ngtcp2_accept(&raw mut hd, &raw bytes[0], bytes.len() as c_size) == 0) {
-                target_idx = spawn_server_conn(st, ts, from, &hd);
+            accept_rc = ngtcp2::ngtcp2_accept(&raw mut hd, &raw bytes[0], bytes.len() as c_size);
+        }
+        if (accept_rc == 0) {
+            let need_retry = st.limits.retry_threshold > 0 && count_half_open(&*st) >= st.limits.retry_threshold;
+            if (hd.tokenlen > 0) {
+                var odcid = memory::c_zeroed<ngtcp2::ngtcp2_cid>();
+                var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+                let rlen = fill_ng_sockaddr(from, &mut remote_u);
+                var vrc: c_int = -1;
+                unsafe {
+                    let sa_ptr = (&raw remote_u).cast<ngtcp2::ngtcp2_sockaddr>();
+                    vrc = ngtcp2::ngtcp2_crypto_verify_retry_token2(
+                        &raw mut odcid,
+                        hd.token,
+                        hd.tokenlen,
+                        &raw st.retry_secret[0],
+                        32 as c_size,
+                        hd.version,
+                        sa_ptr,
+                        rlen,
+                        &raw hd.dcid,
+                        RETRY_TOKEN_LIFETIME_NS,
+                        ts
+                    );
+                }
+                if (vrc == 0) {
+                    target_idx = spawn_server_conn(st, ts, from, &hd, &odcid, true);
+                } else {
+                    return;
+                }
+            } else if (need_retry) {
+                queue_retry_packet(st, ts, from, &hd);
+                return;
+            } else {
+                target_idx = spawn_server_conn(st, ts, from, &hd, &hd.dcid, false);
             }
         }
+    }
+    if (target_idx == null && (bytes[0] & 0x80) == 0) {
+        if (bytes.len() >= 21) {
+            var matched_sr_idx: usize? = null;
+            var si: usize = 0;
+            while (si < st.slots.len()) {
+                if let slot = &mut st.slots[si].slot {
+                    if (slot.active && !slot.closing && slot.remote == from) {
+                        if let conn = slot.conn {
+                            var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+                            var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+                            let path = make_ng_path(slot.local, from, &mut local_u, &mut remote_u);
+                            let pi = ngtcp2::ngtcp2_pkt_info { ecn: ecn };
+                            unsafe {
+                                discard ngtcp2::ngtcp2_conn_read_pkt_versioned(
+                                    conn,
+                                    &raw path,
+                                    ngtcp2::NGTCP2_PKT_INFO_VERSION,
+                                    &raw pi,
+                                    &raw bytes[0],
+                                    bytes.len() as c_size,
+                                    ts
+                                );
+                            }
+                            if (slot.close_emitted && slot.closing) {
+                                matched_sr_idx = si;
+                                break;
+                            }
+                        }
+                    }
+                }
+                si += 1;
+            }
+            if let sr_i = matched_sr_idx {
+                free_conn_slot(st, sr_i);
+                return;
+            }
+        }
+        queue_stateless_reset_packet(st, from, &dcid, bytes.len());
+        return;
     }
     if let idx = target_idx {
         var read_rc: c_int = 0;
         if let slot = &mut st.slots[idx].slot {
             if let conn = slot.conn {
-                slot.remote = from;
                 var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                 var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                 let path = make_ng_path(slot.local, from, &mut local_u, &mut remote_u);
@@ -1274,11 +1611,23 @@ pub fn Engine.handle_datagram(
                         bytes.len() as c_size,
                         ts
                     );
+                    if (read_rc == 0) {
+                        if let vp = ngtcp2::ngtcp2_conn_get_path2(conn.cast_const()) {
+                            if let a = (*vp).remote.addr {
+                                slot.remote = read_ng_sockaddr(a.cast_const(), (*vp).remote.addrlen);
+                            }
+                        }
+                    }
                 }
             }
         }
         if (read_rc != 0) {
             handle_conn_fatal(st, idx, read_rc, ts);
+            if (read_rc == ngtcp2::NGTCP2_ERR_DROP_CONN
+                || read_rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE
+                || read_rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
+                free_conn_slot(st, idx);
+            }
         }
     }
 }
@@ -1519,6 +1868,11 @@ fn try_poll_slot_transmit(
 pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): bool {
     let st = &mut *self.state;
     expire_connections(st, now);
+    if (st.pending_raw_tx.len() > 0) {
+        let item = st.pending_raw_tx.remove(0);
+        fill_transmit_from_buf(out, item.to, 0, item.payload.as_slice());
+        return true;
+    }
     if (st.slots.len() == 0) {
         return false;
     }
@@ -1754,7 +2108,7 @@ pub fn Engine.read(
         if (strm.recv_head >= strm.recv_buf.len()) {
             strm.recv_buf.clear();
             strm.recv_head = 0;
-        } else if (strm.recv_head >= 65536) {
+        } else if (strm.recv_head >= 4096) {
             let rem = strm.recv_buf.len() - strm.recv_head;
             var compacted = ArrayList<u8>.new();
             compacted.reserve(rem);
@@ -1918,7 +2272,7 @@ pub fn Engine.send_datagram(self: &mut Self, conn: ConnId, bytes: Slice<u8>): u6
     if (st.limits.max_datagram_frame_size == 0) {
         return err(Error.new(.unsupported));
     }
-    if ((bytes.len() as u64) > st.limits.max_datagram_frame_size) {
+    if (bytes.len() > MAX_DGRAM_PAYLOAD || (bytes.len() as u64) > st.limits.max_datagram_frame_size) {
         return err(Error.new(.too_large));
     }
     var idx: usize = 0;

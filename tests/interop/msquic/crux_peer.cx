@@ -1,0 +1,342 @@
+module nc7_msquic_crux_peer;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::env;
+import std::fmt::Buffer;
+import std::io;
+import std::net::addr as net;
+import std::net::quic;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::task::reactor::OsReactor;
+import std::time::Duration;
+import std::time::Instant;
+
+fn parse_u64_bytes(b: Slice<u8>): u64? {
+    if (b.len() == 0) { return null; }
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c < 48 || c > 57) { return null; }
+        v = v * 10 + ((c - 48) as u64);
+        i += 1;
+    }
+    return v;
+}
+
+fn hex_val(c: u8): u8? {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    return null;
+}
+
+fn parse_hex32(b: Slice<u8>): u8[32]? {
+    if (b.len() != 64) { return null; }
+    var out: u8[32] = [0; 32];
+    var i: usize = 0;
+    while (i < 32) {
+        if let hi = hex_val(b[i * 2]) {
+            if let lo = hex_val(b[i * 2 + 1]) {
+                out[i] = (hi << 4) | lo;
+            } else { return null; }
+        } else { return null; }
+        i += 1;
+    }
+    return out;
+}
+
+fn format_hex32(h: u8[32], out: &mut u8[64]) {
+    let digits = "0123456789abcdef".bytes();
+    var i: usize = 0;
+    while (i < 32) {
+        (*out)[i * 2] = digits[((h[i] >> 4) & 0xF) as usize];
+        (*out)[i * 2 + 1] = digits[(h[i] & 0xF) as usize];
+        i += 1;
+    }
+}
+
+fn run_server(alpn: StringView, expected_streams: usize, expected_close: u64): i32 fails quic::Error {
+    let names: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpns: StringView[1] = [alpn];
+    var scfg = try quic::ServerConfig.new(move id, &alpns[..]);
+    scfg.limits.max_idle_timeout = Duration.from_secs(15);
+    scfg.limits.max_datagram_frame_size = 512;
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let addr = try srv.local_addr();
+
+    var hex_buf: u8[64] = [0; 64];
+    format_hex32(pin, &mut hex_buf);
+    var hex_view = "";
+    unsafe { hex_view = StringView.from_utf8_unchecked(&hex_buf[..]); }
+    var line_mem: u8[256] = [0; 256];
+    var fbuf = Buffer.over(&mut line_mem);
+    match fbuf.try_write($"READY {addr.port} {hex_view}\n") {
+        ok() => {},
+        err(_) => { return ok(10); },
+    }
+    var stdout = io::stdout();
+    discard io::write_all(&mut stdout, fbuf.as_bytes());
+    discard stdout.flush();
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => { return err(quic::Error.from_io(e)); },
+    };
+    var fin_sent: Map<i64, bool> = Map<i64, bool>.new();
+    var rbuf: u8[4096] = [0; 4096];
+    var saw_close = false;
+    var ok_code = false;
+    var streams_done: usize = 0;
+    var iters: usize = 0;
+    while (iters < 4096 && !saw_close) {
+        let out = match rx.block_on(srv.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .readable { conn, stream } => {
+                while (true) {
+                    let nr = try srv.engine().read(conn, stream, &mut rbuf[..]);
+                    if (nr == 0) { break; }
+                    discard try srv.engine().write(conn, stream, &rbuf[0..nr], false);
+                }
+                if (try srv.engine().stream_finished(conn, stream)) {
+                    if (fin_sent.get(&stream.raw) == null) {
+                        var em: u8[1] = [0];
+                        discard try srv.engine().write(conn, stream, &em[0..0], true);
+                        discard fin_sent.insert(stream.raw, true);
+                        streams_done += 1;
+                    }
+                }
+            },
+            .closed { conn: _, reason } => {
+                saw_close = true;
+                if let .application { code } = reason {
+                    if (code == expected_close) { ok_code = true; }
+                }
+            },
+            _ => {},
+        }
+        iters += 1;
+    }
+    if (streams_done != expected_streams || !ok_code) { return ok(11); }
+    return ok(0);
+}
+
+fn drain_echo_step(
+    cli: &mut quic::Endpoint,
+    rx: &mut OsReactor,
+    cid: quic::ConnId,
+    stream: quic::StreamId,
+    expected: Slice<u8>
+): i32 fails quic::Error {
+    var got = ArrayList<u8>.new();
+    var tmp: u8[1024] = [0; 1024];
+    var iter: usize = 0;
+    while (iter < 256) {
+        while (true) {
+            let nr = try cli.engine().read(cid, stream, &mut tmp[..]);
+            if (nr == 0) { break; }
+            var j: usize = 0;
+            while (j < nr) { got.push(tmp[j]); j += 1; }
+        }
+        if (got.len() == expected.len() && try cli.engine().stream_finished(cid, stream)) {
+            if (!slice::eq<u8>(got.as_slice(), expected)) { return ok(22); }
+            return ok(0);
+        }
+        let out = match rx.block_on(cli.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        if let .closed { conn: _, reason: _ } = ev { return ok(23); }
+        iter += 1;
+    }
+    return ok(24);
+}
+
+fn run_client(
+    port: u16,
+    alpn: StringView,
+    pin: u8[32],
+    streams: usize,
+    close_code: u64
+): i32 fails quic::Error {
+    let alpns: StringView[1] = [alpn];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpns[..]);
+    ccfg.limits.max_idle_timeout = Duration.from_secs(15);
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => { return err(quic::Error.from_io(e)); },
+    };
+    let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+    var connected = false;
+    var h_step: usize = 0;
+    while (h_step < 128 && !connected) {
+        let out = match rx.block_on(cli.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .connected { conn: _ } => { connected = true; },
+            .closed { conn: _, reason: _ } => { return ok(20); },
+            _ => {},
+        }
+        h_step += 1;
+    }
+    if (!connected) { return ok(21); }
+
+    var i: usize = 0;
+    while (i < streams) {
+        let s = try cli.engine().open_bidi_stream(cid);
+        var pmem: u8[64] = [0; 64];
+        var fbuf = Buffer.over(&mut pmem);
+        match fbuf.try_write($"crux-c2s-stream-{i}-payload") {
+            ok() => {},
+            err(_) => { return ok(25); },
+        }
+        discard try cli.engine().write(cid, s, fbuf.as_bytes(), true);
+        let rc = try drain_echo_step(&mut cli, &mut rx, cid, s, fbuf.as_bytes());
+        if (rc != 0) { return ok(rc); }
+        i += 1;
+    }
+    try cli.engine().close(Instant.now(), cid, close_code);
+    try cli.pump(Duration.from_millis(20));
+    return ok(0);
+}
+
+fn run_dgram_20hz_loopback(): i32 fails quic::Error {
+    let names: StringView[1] = ["127.0.0.1"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpns: StringView[1] = ["dg20hz"];
+    var scfg = try quic::ServerConfig.new(move id, &alpns[..]);
+    scfg.limits.max_datagram_frame_size = 512;
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let srv_addr = try srv.local_addr();
+
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpns[..]);
+    ccfg.limits.max_datagram_frame_size = 512;
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+    let ccid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+
+    var scid = ccid;
+    var srv_ok = false;
+    var cli_ok = false;
+    var step: usize = 0;
+    while (step < 100 && (!srv_ok || !cli_ok)) {
+        try cli.pump(Duration.from_millis(2));
+        try srv.pump(Duration.from_millis(2));
+        while (true) {
+            if let ev = srv.engine().poll_event() {
+                match ev {
+                    .incoming { conn, remote: _ } => { scid = conn; },
+                    .connected { conn: _ } => { srv_ok = true; },
+                    _ => {},
+                }
+            } else { break; }
+        }
+        while (true) {
+            if let ev = cli.engine().poll_event() {
+                if let .connected { conn: _ } = ev { cli_ok = true; }
+            } else { break; }
+        }
+        step += 1;
+    }
+    if (!srv_ok || !cli_ok) { return ok(30); }
+
+    // 20 Hz bidirectional datagrams (40 bursts across 200ms).
+    var s_rx: usize = 0;
+    var c_rx: usize = 0;
+    var dbuf: u8[64] = [0; 64];
+    var b: usize = 0;
+    while (b < 40) {
+        var cmsg: u8[24] = [0xC1; 24];
+        cmsg[0] = (b & 0xFF) as u8;
+        discard try cli.engine().send_datagram(ccid, &cmsg[..]);
+        var smsg: u8[24] = [0x53; 24];
+        smsg[0] = (b & 0xFF) as u8;
+        discard try srv.engine().send_datagram(scid, &smsg[..]);
+        try cli.pump(Duration.from_millis(2));
+        try srv.pump(Duration.from_millis(2));
+        try cli.pump(Duration.from_millis(2));
+        while (true) {
+            if let dn = try srv.engine().recv_datagram(scid, &mut dbuf[..]) {
+                if (dn == 24 && dbuf[1] == 0xC1) { s_rx += 1; }
+            } else { break; }
+        }
+        while (true) {
+            if let dn = try cli.engine().recv_datagram(ccid, &mut dbuf[..]) {
+                if (dn == 24 && dbuf[1] == 0x53) { c_rx += 1; }
+            } else { break; }
+        }
+        b += 1;
+    }
+    while (true) { if (srv.engine().poll_event() == null) { break; } }
+    while (true) { if (cli.engine().poll_event() == null) { break; } }
+    try cli.engine().close(Instant.now(), ccid, 909);
+    try cli.pump(Duration.from_millis(2));
+    try srv.pump(Duration.from_millis(5));
+    var saw_close_code = false;
+    while (true) {
+        if let ev = srv.engine().poll_event() {
+            if let .closed { conn: _, reason } = ev {
+                if let .application { code } = reason {
+                    if (code == 909) { saw_close_code = true; }
+                }
+            }
+        } else { break; }
+    }
+    if (s_rx < 35 || c_rx < 35 || !saw_close_code) { return ok(31); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    if (args.len() < 2) { return 2; }
+    let mode = args[1].as_bytes();
+    if (slice::eq<u8>(mode, "dgram-loopback".bytes())) {
+        return match run_dgram_20hz_loopback() { ok(c) => c, err(_) => 91, };
+    }
+    if (slice::eq<u8>(mode, "server".bytes())) {
+        if (args.len() < 5) { return 3; }
+        var alpn = "";
+        unsafe { alpn = StringView.from_utf8_unchecked(args[2].as_bytes()); }
+        let n_streams = parse_u64_bytes(args[3].as_bytes()) ?? 0;
+        let exp_close = parse_u64_bytes(args[4].as_bytes()) ?? 0;
+        return match run_server(alpn, n_streams as usize, exp_close) { ok(c) => c, err(_) => 92, };
+    }
+    if (slice::eq<u8>(mode, "client".bytes())) {
+        if (args.len() < 7) { return 4; }
+        let port = parse_u64_bytes(args[2].as_bytes()) ?? 0;
+        var alpn = "";
+        unsafe { alpn = StringView.from_utf8_unchecked(args[3].as_bytes()); }
+        if let pin = parse_hex32(args[4].as_bytes()) {
+            let n_streams = parse_u64_bytes(args[5].as_bytes()) ?? 0;
+            let close_code = parse_u64_bytes(args[6].as_bytes()) ?? 0;
+            return match run_client(port as u16, alpn, pin, n_streams as usize, close_code) { ok(c) => c, err(_) => 93, };
+        }
+        return 5;
+    }
+    return 6;
+}

@@ -40534,6 +40534,826 @@ fn main(): i32 {
                 self.assertNotIn("aws-lc-ssl", mods)
                 self.assertNotIn("ssl__", mods)
 
+    def test_nc7_quic_hardening(self):
+        # NC.7: QUIC II — datagrams (30% loss / too_large / unsupported), limits & Counting
+        # buffer cap, Retry at 65th handshake, stateless reset, NAT rebind mid-transfer,
+        # stale ConnId/StreamId errors, 10^6 server packet fuzz, and 10^5 lossy-link fuzz.
+        nc7_src = """module nc7_quic_hardening;
+import std::collection::ArrayList;
+import std::memory::AllocRef;
+import std::memory::Heap;
+import std::memory::testing::Counting;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::sync::AtomicShared;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump_pair(
+    cli: &mut quic::Engine,
+    srv: &mut quic::Engine,
+    cli_addr: net::SocketAddr,
+    srv_addr: net::SocketAddr,
+    now: Instant
+): (usize, usize) {
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    var c_pkts: usize = 0;
+    var s_pkts: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            c_pkts += 1;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            s_pkts += 1;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+    return (c_pkts, s_pkts);
+}
+
+fn connect_pair(limits: quic::TransportLimits): (quic::Engine, quic::Engine, quic::ConnId, quic::ConnId, Instant) fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["nc7"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = limits;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = limits;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let t0 = Instant.now();
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let ccid = try cli.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0);
+    var scid = ccid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { scid = conn; }
+        } else { break; }
+    }
+    while (true) { if (cli.poll_event() == null) { break; } }
+    return ok((move cli, move srv, ccid, scid, t0));
+}
+
+fn check_datagrams(): i32 fails quic::Error {
+    // 1. Disabled -> .unsupported
+    var (cli0, srv0, c0, _, t0) = try connect_pair(quic::TransportLimits.default());
+    var empty: u8[4] = [1, 2, 3, 4];
+    var dis_ok = false;
+    match cli0.send_datagram(c0, &empty[..]) {
+        ok(_) => { return ok(10); },
+        err(e) => { if (e.kind == .unsupported) { dis_ok = true; } },
+    }
+    if (!dis_ok) { return ok(11); }
+
+    // 2. Enabled with max_datagram_frame_size = 512: too_large, round-trip, 30% loss link.
+    var lim = quic::TransportLimits.default();
+    lim.max_datagram_frame_size = 512;
+    var (cli, srv, cid, scid, ts) = try connect_pair(lim);
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+
+    var big: u8[600] = [9; 600];
+    var large_ok = false;
+    match cli.send_datagram(cid, &big[..]) {
+        ok(_) => { return ok(12); },
+        err(e) => { if (e.kind == .too_large) { large_ok = true; } },
+    }
+    if (!large_ok) { return ok(13); }
+
+    var msg: u8[16] = [0x5A; 16];
+    msg[0] = 0x11;
+    msg[15] = 0xEE;
+    discard try cli.send_datagram(cid, &msg[..]);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, ts);
+
+    var tiny: u8[8] = [0; 8];
+    var small_buf_ok = false;
+    match srv.recv_datagram(scid, &mut tiny[..]) {
+        ok(_) => { return ok(14); },
+        err(e) => { if (e.kind == .too_large) { small_buf_ok = true; } },
+    }
+    if (!small_buf_ok) { return ok(15); }
+
+    var got: u8[32] = [0; 32];
+    let n = try srv.recv_datagram(scid, &mut got[..]) ?? 0;
+    if (n != 16 || got[0] != 0x11 || got[15] != 0xEE) { return ok(16); }
+
+    // 30% lossy link across 100 datagrams: verify both deliveries and datagram_lost notifications.
+    var d_recv: usize = 0;
+    var d_lost: usize = 0;
+    var tx = quic::Transmit.new();
+    var prng: u64 = 0x123456789ABCDEF1;
+    var round: usize = 0;
+    while (round < 140) {
+        let now = ts.checked_add(Duration.from_millis((round as u64) * 35)) ?? ts;
+        if (round < 100) {
+            var dg: u8[64] = [0x77; 64];
+            dg[0] = (round & 0xFF) as u8;
+            discard try cli.send_datagram(cid, &dg[..]);
+        }
+        var pstep: usize = 0;
+        while (pstep < 16) {
+            var any_tx = false;
+            while (cli.poll_transmit(now, &mut tx)) {
+                any_tx = true;
+                prng = prng *% 6364136223846793005 +% 1442695040888963407;
+                if (round >= 100 || ((prng >> 32) % 10) >= 3) {
+                    srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+                }
+            }
+            while (srv.poll_transmit(now, &mut tx)) {
+                any_tx = true;
+                cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+            }
+            if (!any_tx) { break; }
+            pstep += 1;
+        }
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .datagram { conn } = ev {
+                    var dgbuf: u8[128] = [0; 128];
+                    if let dn = try srv.recv_datagram(conn, &mut dgbuf[..]) {
+                        if (dn > 0) { d_recv += 1; }
+                    }
+                }
+            } else { break; }
+        }
+        while (true) {
+            if let ev = cli.poll_event() {
+                if let .datagram_lost { conn: _, id } = ev {
+                    if (id > 0) { d_lost += 1; }
+                }
+            } else { break; }
+        }
+        round += 1;
+    }
+    if (d_recv < 20 || d_lost == 0) { return ok(17); }
+    return ok(0);
+}
+
+fn check_limits_and_counting(): i32 fails quic::Error {
+    var lim = quic::TransportLimits.default();
+    lim.max_connections = 3;
+    lim.initial_max_stream_data_bidi = 8192;
+    lim.initial_max_data = 16384;
+    lim.max_recv_buf_per_stream = 8192;
+
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["lim"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    var clim = lim;
+    clim.max_connections = 16;
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = clim;
+    var cli = try quic::Engine.client(move ccfg);
+
+    let t0 = Instant.now();
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    // Open 4 client connections to a server capped at max_connections = 3.
+    var k: usize = 0;
+    while (k < 4) {
+        let c_addr = net::SocketAddr.v4(127, 0, 0, 1, (51000 + k) as u16);
+        cli.set_local_addr(c_addr);
+        discard try cli.connect(t0, srv_addr, "localhost");
+        var tx = quic::Transmit.new();
+        while (cli.poll_transmit(t0, &mut tx)) {
+            srv.handle_datagram(t0, c_addr, tx.payload.as_slice(), 0);
+        }
+        while (srv.poll_transmit(t0, &mut tx)) {
+            cli.handle_datagram(t0, srv_addr, tx.payload.as_slice(), 0);
+        }
+        k += 1;
+    }
+    var inc_cnt: usize = 0;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn: _, remote: _ } = ev {
+                inc_cnt += 1;
+            }
+        } else { break; }
+    }
+    if (inc_cnt != 3) { return ok(20); }
+
+    // Counting-tracked receive buffer across 64 KiB transfer stays bounded by window (8192 B).
+    var (c2, s2, cid2, scid2, ts2) = try connect_pair(lim);
+    let c2_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let sid = try c2.open_bidi_stream(cid2);
+    var big = ArrayList<u8>.new();
+    big.resize_zeroed(65536);
+    discard try c2.write(cid2, sid, big.as_slice(), true);
+
+    let counter = AtomicShared.new(Counting.new(Heap {}));
+    var total_read: usize = 0;
+    var step: usize = 0;
+    while (step < 128 && total_read < 65536) {
+        let now = ts2.checked_add(Duration.from_millis((step as u64) * 5)) ?? ts2;
+        discard pump_pair(&mut c2, &mut s2, c2_addr, srv_addr, now);
+        var chunk: ArrayList<u8> = ArrayList.using(AllocRef.shared(counter.clone()));
+        chunk.resize_zeroed(4096);
+        let nr = try s2.read(scid2, sid, chunk.as_mut_slice());
+        total_read += nr;
+        if (counter.get().peak_bytes() > 16384) { return ok(21); }
+        step += 1;
+    }
+    if (total_read != 65536 || counter.get().live_bytes() != 0) { return ok(22); }
+    return ok(0);
+}
+
+fn check_retry_65(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["rty"];
+    var lim = quic::TransportLimits.default();
+    lim.max_connections = 128;
+    lim.retry_threshold = 64;
+
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = lim;
+    var cli_pool = try quic::Engine.client(move ccfg);
+
+    var ccfg65 = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg65.limits = lim;
+    var cli65 = try quic::Engine.client(move ccfg65);
+
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let t0 = Instant.now();
+    var tx = quic::Transmit.new();
+
+    // Feed 64 incomplete Initials -> 64 half-open slots, zero Retry packets.
+    var k: usize = 0;
+    while (k < 64) {
+        let ca = net::SocketAddr.v4(127, 0, 0, 1, (40000 + k) as u16);
+        cli_pool.set_local_addr(ca);
+        discard try cli_pool.connect(t0, srv_addr, "localhost");
+        while (cli_pool.poll_transmit(t0, &mut tx)) {
+            srv.handle_datagram(t0, ca, tx.payload.as_slice(), 0);
+        }
+        while (srv.poll_transmit(t0, &mut tx)) {
+            if (tx.payload.len() > 0 && (tx.payload[0] & 0xF0) == 0xF0) {
+                return ok(30);
+            }
+        }
+        k += 1;
+    }
+    var inc64: usize = 0;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn: _, remote: _ } = ev { inc64 += 1; }
+        } else { break; }
+    }
+    if (inc64 != 64) { return ok(31); }
+
+    // 65th Initial -> server emits Retry without creating a slot yet.
+    let ca65 = net::SocketAddr.v4(127, 0, 0, 1, 49065);
+    cli65.set_local_addr(ca65);
+    let cid65 = try cli65.connect(t0, srv_addr, "localhost");
+    var captured_init: ArrayList<u8> = ArrayList<u8>.new();
+    while (cli65.poll_transmit(t0, &mut tx)) {
+        if (captured_init.len() == 0) {
+            var ci: usize = 0;
+            while (ci < tx.payload.len()) {
+                captured_init.push(tx.payload[ci]);
+                ci += 1;
+            }
+        }
+        srv.handle_datagram(t0, ca65, tx.payload.as_slice(), 0);
+    }
+    var saw_retry = false;
+    while (srv.poll_transmit(t0, &mut tx)) {
+        if (tx.payload.len() > 0 && (tx.payload[0] & 0xF0) == 0xF0) {
+            saw_retry = true;
+        }
+        cli65.handle_datagram(t0, srv_addr, tx.payload.as_slice(), 0);
+    }
+    if (!saw_retry) { return ok(32); }
+    // Verify no 65th slot was allocated on Initial #1.
+    if (srv.poll_event() != null) { return ok(33); }
+
+    // Finish Retry handshake for cli65 and confirm data flows.
+    let t1 = t0.checked_add(Duration.from_millis(5)) ?? t0;
+    discard pump_pair(&mut cli65, &mut srv, ca65, srv_addr, t1);
+    var srv65 = cid65;
+    var saw_inc65 = false;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev {
+                srv65 = conn;
+                saw_inc65 = true;
+            }
+        } else { break; }
+    }
+    if (!saw_inc65) { return ok(34); }
+    let sid = try cli65.open_bidi_stream(cid65);
+    discard try cli65.write(cid65, sid, "after-retry".bytes(), true);
+    discard pump_pair(&mut cli65, &mut srv, ca65, srv_addr, t1);
+    var rb: u8[32] = [0; 32];
+    let nr = try srv.read(srv65, sid, &mut rb[..]);
+    if (nr != 11) { return ok(35); }
+    return ok(0);
+}
+
+fn check_stateless_reset_migration_and_stale(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["sr"];
+
+    var slim = quic::TransportLimits.default();
+    slim.max_idle_timeout = Duration.from_millis(200);
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = slim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    var clim = quic::TransportLimits.default();
+    clim.max_idle_timeout = Duration.from_secs(30);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = clim;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let t0 = Instant.now();
+    let c1 = try cli.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0);
+    var s1 = c1;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { s1 = conn; }
+        } else { break; }
+    }
+    while (true) { if (cli.poll_event() == null) { break; } }
+
+    // Advance server clock by 500ms -> server expires & drops slot s1.
+    let t_exp = t0.checked_add(Duration.from_millis(500)) ?? t0;
+    var tx = quic::Transmit.new();
+    discard srv.poll_transmit(t_exp, &mut tx);
+
+    // Server slot s1 is now dead: verify all operations on s1 return .stale!
+    match srv.open_bidi_stream(s1) { ok(_) => { return ok(40); }, err(e) => { if (e.kind != .stale) { return ok(40); } } }
+    match srv.open_uni_stream(s1) { ok(_) => { return ok(41); }, err(e) => { if (e.kind != .stale) { return ok(41); } } }
+    var dummy_b: u8[4] = [0; 4];
+    match srv.write(s1, quic::StreamId.from_raw(0), &dummy_b[..], false) { ok(_) => { return ok(42); }, err(e) => { if (e.kind != .stale) { return ok(42); } } }
+    match srv.read(s1, quic::StreamId.from_raw(0), &mut dummy_b[..]) { ok(_) => { return ok(43); }, err(e) => { if (e.kind != .stale) { return ok(43); } } }
+    match srv.stream_finished(s1, quic::StreamId.from_raw(0)) { ok(_) => { return ok(44); }, err(e) => { if (e.kind != .stale) { return ok(44); } } }
+    match srv.reset_stream(s1, quic::StreamId.from_raw(0), 1) { ok() => { return ok(45); }, err(e) => { if (e.kind != .stale) { return ok(45); } } }
+    match srv.stop_sending(s1, quic::StreamId.from_raw(0), 1) { ok() => { return ok(46); }, err(e) => { if (e.kind != .stale) { return ok(46); } } }
+    match srv.close(t_exp, s1, 1) { ok() => { return ok(47); }, err(e) => { if (e.kind != .stale) { return ok(47); } } }
+
+    // Client sends 64B 1-RTT packet -> server sends Stateless Reset -> client closes with .stateless_reset.
+    let sid1 = try cli.open_bidi_stream(c1);
+    var pad: u8[64] = [0x33; 64];
+    discard try cli.write(c1, sid1, &pad[..], false);
+    while (cli.poll_transmit(t0.checked_add(Duration.from_millis(20)) ?? t0, &mut tx)) {
+        let pkt_len = tx.payload.len();
+        srv.handle_datagram(t_exp, cli_addr, tx.payload.as_slice(), 0);
+        while (srv.poll_transmit(t_exp, &mut tx)) {
+            if (tx.payload.len() >= pkt_len) { return ok(48); }
+            cli.handle_datagram(t0.checked_add(Duration.from_millis(25)) ?? t0, srv_addr, tx.payload.as_slice(), 0);
+        }
+    }
+    var saw_sr = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .closed { conn: _, reason } = ev {
+                if (reason == quic::CloseReason.stateless_reset) { saw_sr = true; }
+            }
+        } else { break; }
+    }
+    if (!saw_sr) { return ok(49); }
+
+    // New connection reuses slot 0 with bumped generation; stale s1 must still be rejected.
+    let c2 = try cli.connect(t_exp, srv_addr, "localhost");
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t_exp);
+    match srv.open_bidi_stream(s1) { ok(_) => { return ok(50); }, err(e) => { if (e.kind != .stale) { return ok(50); } } }
+
+    // Bogus StreamId on live c2 -> .stale.
+    match cli.write(c2, quic::StreamId.from_raw(9999), &dummy_b[..], false) {
+        ok(_) => { return ok(51); },
+        err(e) => { if (e.kind != .stale) { return ok(51); } },
+    }
+
+    // NAT rebind mid-transfer on a fresh connection with normal idle timeout.
+    var (mc, ms, mcid, mscid, mt0) = try connect_pair(quic::TransportLimits.default());
+    let msid = try mc.open_bidi_stream(mcid);
+    let m_len: usize = 262144;
+    var m_pay = ArrayList<u8>.new();
+    m_pay.resize_zeroed(m_len);
+    var i: usize = 0;
+    while (i < m_len) { m_pay[i] = ((i *% 17 + 3) & 0xFF) as u8; i += 1; }
+    discard try mc.write(mcid, msid, m_pay.as_slice(), true);
+
+    var m_got = ArrayList<u8>.new();
+    var m_buf = ArrayList<u8>.new();
+    m_buf.resize_zeroed(16384);
+    var cur_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let new_addr = net::SocketAddr.v4(127, 0, 0, 1, 50099);
+    var rebind_done = false;
+    var srv_fin = false;
+    var ticks: usize = 0;
+    while (ticks < 160) {
+        let now = mt0.checked_add(Duration.from_millis((ticks as u64) * 3)) ?? mt0;
+        if (!rebind_done && m_got.len() >= 32768) {
+            cur_addr = new_addr;
+            rebind_done = true;
+        }
+        discard pump_pair(&mut mc, &mut ms, cur_addr, srv_addr, now);
+        while (true) {
+            let nr = try ms.read(mscid, msid, m_buf.as_mut_slice());
+            if (nr == 0) { break; }
+            discard try ms.write(mscid, msid, &m_buf.as_slice()[0..nr], false);
+        }
+        if (!srv_fin && try ms.stream_finished(mscid, msid)) {
+            let em: u8[1] = [0];
+            discard try ms.write(mscid, msid, &em[0..0], true);
+            srv_fin = true;
+        }
+        discard pump_pair(&mut mc, &mut ms, cur_addr, srv_addr, now);
+        while (true) {
+            let nr = try mc.read(mcid, msid, m_buf.as_mut_slice());
+            if (nr == 0) { break; }
+            var j: usize = 0;
+            while (j < nr) { m_got.push(m_buf[j]); j += 1; }
+        }
+        if (m_got.len() == m_len && try mc.stream_finished(mcid, msid)) { break; }
+        ticks += 1;
+    }
+    if (!rebind_done || m_got.len() != m_len) { return ok(52); }
+    i = 0;
+    while (i < m_len) {
+        if (m_got[i] != m_pay[i]) { return ok(53); }
+        i += 1;
+    }
+    return ok(0);
+}
+
+fn err_kind_num(e: quic::Error): i32 {
+    return match e.kind {
+        .invalid_input => 1,
+        .tls => 2,
+        .pin_mismatch => 3,
+        .alpn_mismatch => 4,
+        .protocol => 5,
+        .closed => 6,
+        .stale => 7,
+        .stream_limit => 8,
+        .conn_limit => 9,
+        .too_large => 10,
+        .unsupported => 11,
+        .io => 12,
+        .internal => 13,
+    };
+}
+
+fn main(): i32 {
+    match check_datagrams() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 1000 + err_kind_num(e); },
+    }
+    match check_limits_and_counting() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 2000 + err_kind_num(e); },
+    }
+    match check_retry_65() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 3000 + err_kind_num(e); },
+    }
+    match check_stateless_reset_migration_and_stale() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 4000 + err_kind_num(e); },
+    }
+    return 0;
+}
+"""
+        nc7_fuzz_src = """module nc7_quic_fuzz;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn fuzz_server_packets_1m(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["fz"];
+    var lim = quic::TransportLimits.default();
+    lim.max_connections = 8;
+    lim.retry_threshold = 4;
+    lim.max_idle_timeout = Duration.from_millis(100);
+
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    // Seed packet: real Client Initial.
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    let t0 = Instant.now();
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    discard try cli.connect(t0, srv_addr, "localhost");
+    var tx = quic::Transmit.new();
+    var seed = ArrayList<u8>.new();
+    if (cli.poll_transmit(t0, &mut tx)) {
+        var si: usize = 0;
+        while (si < tx.payload.len()) { seed.push(tx.payload[si]); si += 1; }
+    }
+    if (seed.len() < 1200) { return ok(80); }
+
+    var pkt: u8[1452] = [0; 1452];
+    var rng: u64 = 0x9E3779B97F4A7C15;
+    var iter: usize = 0;
+    var now = t0;
+    while (iter < 1000000) {
+        if ((iter & 0x3FFF) == 0) {
+            now = now.checked_add(Duration.from_millis(60)) ?? t0;
+            while (srv.poll_transmit(now, &mut tx)) {}
+            while (true) { if (srv.poll_event() == null) { break; } }
+        }
+        rng = rng *% 6364136223846793005 +% 1442695040888963407;
+        let kind = (rng >> 60) & 7;
+        var plen: usize = 0;
+        if (kind < 4) {
+            // Mutate Initial seed at random byte positions & truncate.
+            plen = 1 + (((rng >> 40) as usize) % seed.len());
+            var k: usize = 0;
+            while (k < plen) { pkt[k] = seed[k]; k += 1; }
+            var fl: usize = 0;
+            while (fl < 3) {
+                rng = rng *% 6364136223846793005 +% 1;
+                let pos = ((rng >> 32) as usize) % plen;
+                pkt[pos] = pkt[pos] ^ (((rng >> 24) & 0xFF) as u8);
+                fl += 1;
+            }
+        } else if (kind < 6) {
+            // Short-header fuzz (triggers CID miss + stateless reset checks).
+            plen = 18 + (((rng >> 40) as usize) % 96);
+            var k: usize = 0;
+            while (k < plen) {
+                rng = rng *% 6364136223846793005 +% 1;
+                pkt[k] = ((rng >> 48) & 0xFF) as u8;
+                k += 1;
+            }
+            pkt[0] = pkt[0] & 0x7F;
+        } else {
+            // Random arbitrary packet 0..1452 B.
+            plen = ((rng >> 44) as usize) % 256;
+            var k: usize = 0;
+            while (k < plen) {
+                rng = rng *% 6364136223846793005 +% 1;
+                pkt[k] = ((rng >> 48) & 0xFF) as u8;
+                k += 1;
+            }
+        }
+        let port = (50000 + (((rng >> 16) as usize) % 16)) as u16;
+        let from = net::SocketAddr.v4(127, 0, 0, 1, port);
+        srv.handle_datagram(now, from, &pkt[0..plen], ((rng >> 8) & 3) as u8);
+        iter += 1;
+    }
+    return ok(0);
+}
+
+fn fuzz_lossy_link_100k(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["fzl"];
+    var lim = quic::TransportLimits.default();
+    lim.max_datagram_frame_size = 512;
+    lim.initial_max_stream_data_bidi = 16384;
+    lim.initial_max_data = 32768;
+    lim.max_recv_buf_per_stream = 16384;
+
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits = lim;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50001);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50001);
+    let t0 = Instant.now();
+    let ccid = try cli.connect(t0, srv_addr, "localhost");
+    var scid = ccid;
+    var connected = false;
+    var scid_set = false;
+    var tx = quic::Transmit.new();
+    var now = t0;
+    while (!connected) {
+        while (cli.poll_transmit(now, &mut tx)) {
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), 0);
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), 0);
+        }
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .incoming { conn, remote: _ } = ev { scid = conn; scid_set = true; }
+            } else { break; }
+        }
+        while (true) {
+            if let ev = cli.poll_event() {
+                if let .connected { conn: _ } = ev { connected = true; }
+            } else { break; }
+        }
+        now = now.checked_add(Duration.from_millis(5)) ?? t0;
+    }
+    if (!scid_set) { return ok(85); }
+
+    let sid = try cli.open_bidi_stream(ccid);
+    var rng: u64 = 0xA0761D6478BD642F;
+    var sent_seq: usize = 0;
+    var recv_seq: usize = 0;
+    var delay_c2s: ArrayList<u8> = ArrayList<u8>.new();
+    var delay_s2c: ArrayList<u8> = ArrayList<u8>.new();
+    var has_dc2s = false;
+    var has_ds2c = false;
+    var wbuf: u8[128] = [0; 128];
+    var rbuf: u8[256] = [0; 256];
+    var dgram_buf: u8[64] = [0; 64];
+
+    var step: usize = 0;
+    while (step < 100000) {
+        if ((step & 7) == 0) {
+            now = now.checked_add(Duration.from_millis(2)) ?? t0;
+        }
+        rng = rng *% 6364136223846793005 +% 1442695040888963407;
+        let op = (rng >> 56) & 15;
+        if (op < 4 && (sent_seq - recv_seq) < 12000 && sent_seq < 5000000) {
+            var n: usize = 1 + (((rng >> 48) as usize) % 96);
+            var j: usize = 0;
+            while (j < n) {
+                wbuf[j] = (((sent_seq + j) *% 29 + 5) & 0xFF) as u8;
+                j += 1;
+            }
+            discard try cli.write(ccid, sid, &wbuf[0..n], false);
+            sent_seq += n;
+        } else if (op == 4) {
+            var dg: u8[32] = [0x42; 32];
+            discard cli.send_datagram(ccid, &dg[..]);
+        } else if (op == 5) {
+            if (((rng >> 40) & 1) == 0) {
+                cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50001);
+            } else {
+                cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50002);
+            }
+        }
+
+        // Flush c2s with loss (15%), reorder (15%), dup (10%), corrupt (5%), MTU drop (>1100 at 5%).
+        while (cli.poll_transmit(now, &mut tx)) {
+            rng = rng *% 6364136223846793005 +% 1;
+            let mtu_drop = tx.payload.len() > 1100 && (((rng >> 12) % 20) == 19);
+            if (!mtu_drop) {
+                let r = (rng >> 32) % 20;
+                if (r < 3) {
+                    // Drop
+                } else if (r < 6 && !has_dc2s) {
+                    delay_c2s.clear();
+                    var k: usize = 0;
+                    while (k < tx.payload.len()) { delay_c2s.push(tx.payload[k]); k += 1; }
+                    has_dc2s = true;
+                } else if (r == 6 && tx.payload.len() > 20) {
+                    // Corrupt 1 bit (alternate DCID byte 12 vs AEAD tag tail) and feed
+                    if ((step & 1) == 0) {
+                        tx.payload[12] = tx.payload[12] ^ 1;
+                    } else {
+                        let last_i = tx.payload.len() - 1;
+                        tx.payload[last_i] = tx.payload[last_i] ^ 1;
+                    }
+                    srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), 0);
+                } else {
+                    srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), 0);
+                    if (r < 8) {
+                        srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), 0);
+                    }
+                }
+            }
+        }
+        if (has_dc2s && ((rng >> 20) & 3) == 0) {
+            srv.handle_datagram(now, cli_addr, delay_c2s.as_slice(), 0);
+            has_dc2s = false;
+        }
+
+        while (srv.poll_transmit(now, &mut tx)) {
+            rng = rng *% 6364136223846793005 +% 1;
+            let mtu_drop = tx.payload.len() > 1100 && (((rng >> 12) % 20) == 19);
+            if (!mtu_drop) {
+                let r = (rng >> 32) % 20;
+                if (r < 3) {
+                    // Drop
+                } else if (r < 6 && !has_ds2c) {
+                    delay_s2c.clear();
+                    var k: usize = 0;
+                    while (k < tx.payload.len()) { delay_s2c.push(tx.payload[k]); k += 1; }
+                    has_ds2c = true;
+                } else {
+                    cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), 0);
+                    if (r < 8) {
+                        cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), 0);
+                    }
+                }
+            }
+        }
+        if (has_ds2c && ((rng >> 22) & 3) == 0) {
+            cli.handle_datagram(now, srv_addr, delay_s2c.as_slice(), 0);
+            has_ds2c = false;
+        }
+
+        while (true) {
+            var nr: usize = 0;
+            match srv.read(scid, sid, &mut rbuf[..]) {
+                ok(n) => { nr = n; },
+                err(e) => {
+                    if (e.kind == .stale) { break; }
+                    return err(e);
+                },
+            }
+            if (nr == 0) { break; }
+            var k: usize = 0;
+            while (k < nr) {
+                let exp = (((recv_seq + k) *% 29 + 5) & 0xFF) as u8;
+                if (rbuf[k] != exp) { return ok(88); }
+                k += 1;
+            }
+            recv_seq += nr;
+        }
+        discard srv.recv_datagram(scid, &mut dgram_buf[..]);
+        while (true) { if (srv.poll_event() == null) { break; } }
+        while (true) { if (cli.poll_event() == null) { break; } }
+        step += 1;
+    }
+    if (recv_seq == 0) { return ok(89); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match fuzz_server_packets_1m() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(_) => { return 90; },
+    }
+    match fuzz_lossy_link_100k() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(_) => { return 91; },
+    }
+    return 0;
+}
+"""
+        src = self.fixture(nc7_src, name="nc7_quic_hardening.cx")
+        exe = ".exe" if os.name == "nt" else ""
+        dbg_exe = src.with_name(f"nc7_dbg{exe}")
+        rel_exe = src.with_name(f"nc7_rel{exe}")
+        b_dbg = self.invoke("build", src, "--debug=full", "-o", dbg_exe, "--format", "json")
+        self.assertEqual(b_dbg.returncode, 0, self.envelope(b_dbg))
+        r_dbg = subprocess.run([str(dbg_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_dbg.returncode, 0, f"dbg rc={r_dbg.returncode} stdout={r_dbg.stdout} stderr={r_dbg.stderr}")
+
+        b_rel = self.invoke("build", src, "--release", "-o", rel_exe, "--format", "json")
+        self.assertEqual(b_rel.returncode, 0, self.envelope(b_rel))
+        r_rel = subprocess.run([str(rel_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_rel.returncode, 0, f"rel rc={r_rel.returncode} stdout={r_rel.stdout} stderr={r_rel.stderr}")
+
+        fz_src = self.fixture(nc7_fuzz_src, name="nc7_quic_fuzz.cx")
+        fz_exe = fz_src.with_name(f"nc7_fuzz{exe}")
+        b_fz = self.invoke("build", fz_src, "--release", "-o", fz_exe, "--format", "json")
+        self.assertEqual(b_fz.returncode, 0, self.envelope(b_fz))
+        r_fz = subprocess.run([str(fz_exe)], capture_output=True, text=True, timeout=180)
+        self.assertEqual(r_fz.returncode, 0, f"fuzz rc={r_fz.returncode} stdout={r_fz.stdout} stderr={r_fz.stderr}")
+
     def test_ua1_user_annotations(self):
         # UA.1: @meta::annotation declarations, attachment on struct / enum / field / variant / fn,
         # const-eval (scalars, char, StringView literal, payload-free enum, arrays, nested structs,
