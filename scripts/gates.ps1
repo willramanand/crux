@@ -34,7 +34,9 @@ here); no prompts. Exit code 0 only if every requested gate passed.
 G12, G3 and G4 (heavy suites) start together once the gates before them are done, each with its own timeout and kill;
 G10 runs alone after both finished (D132: TSan wall-time-bound tests). Lines still print in the fixed order with
 each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry); for a load flake lower that gate's
-CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
+CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4) or -Jobs. -GateEnv CRUX_TEST_JOBS does not reach the conformance-* /
+ir-sink-equivalence-* shards: their ctest ENVIRONMENT pins it to 2 (CRUX_SUITE_SHARD_JOBS); lower -Jobs for those.
+-Serial runs all three one after another, as before.
 -Jobs (T2, gate-speed-t1.md `### T2`): ctest -j for G2 and G3; default $env:CRUX_GATE_JOBS, else a quarter of the
 logical CPUs (min 1). Tests that run their own workers carry a CTest PROCESSORS weight (conformance-* and
 ir-sink-equivalence-* shards 2 = their worker count, borrow-diff / borrow-model / fmt-cx 4), so -j packs by CPU need,
