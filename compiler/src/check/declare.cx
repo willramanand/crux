@@ -4803,7 +4803,7 @@ fn storage_fit(c: &mut C, v: &View, t: u32, written: u32): u8 {
     if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return fit_yes;
     }
-    if (k == table::k_optional || k == table::k_fn) {
+    if (k == table::k_optional || k == table::k_fn || k == table::k_dyn) {
         return fit_no;
     }
     if (k == table::k_scalar) {
@@ -6594,7 +6594,7 @@ fn c_compat(c: &mut C, t: u32): u8 {
     if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return fit_yes;
     }
-    if (k == table::k_optional || k == table::k_fn) {
+    if (k == table::k_optional || k == table::k_fn || k == table::k_dyn) {
         return fit_no; // a native `fn(..)` has the Crux convention
     }
     if (k == table::k_array) {
@@ -7089,6 +7089,10 @@ fn compose(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let form = view::num(v, t, CxfTag.form, 0);
     let element = sub_type(c, v, t, CxfTag.element);
     if (element != 0 && v.subs[element as usize] == ast::ty_fn_interface &&
+        (form == form_shared || form == form_mut || form == form_owner)) {
+        return closure_type(c, v, element, form, start, end);
+    }
+    if (element != 0 && v.subs[element as usize] == ast::ty_fn_interface &&
         form != form_optional && form != form_pointer && form != form_const_pointer) {
         return punt(c, "type-fn");
     }
@@ -7107,9 +7111,17 @@ fn compose(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return ok;
     }
     if (form == form_shared || form == form_mut) {
-        let dyn = reference_interface(c, v, element);
-        if (dyn) {
-            return punt(c, "type-dyn");
+        let dyn = reference_interface(c, v, element, start, end);
+        if (dyn != dyn_none) {
+            if (dyn != ok) {
+                return dyn;
+            }
+            var made = table::k_shared;
+            if (form == form_mut) {
+                made = table::k_mut;
+            }
+            c.rt = c.types.make(made, c.rt, 0);
+            return ok;
         }
         let r = resolve(c, v, element, start, end);
         if (r != ok) {
@@ -7301,7 +7313,8 @@ fn fn_pointer(c: &mut C, v: &View, t: u32, start: u32, end: u32, base: usize): u
 
 // A fn pointer TypeId's index + 1 into the Generic.f_* tables (0 = not a fn pointer).
 fn fn_of(c: &mut C, t: u32): usize {
-    if (c.types.kind(t) != table::k_fn || t as usize >= c.g.ty_fn.len()) {
+    let k = c.types.kind(t);
+    if ((k != table::k_fn && k != table::k_dyn) || t as usize >= c.g.ty_fn.len()) {
         return 0;
     }
     return c.g.ty_fn[t as usize] as usize;
@@ -7380,32 +7393,195 @@ fn fn_c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32
     return fail(c, "E0609", start, end);
 }
 
-// checker.cpp reference_interface: whether a `&X` / `&mut X` referent names an interface (a
-// fat interface reference this slice does not port; unknown = true, so it punts).
-fn reference_interface(c: &mut C, v: &View, element: u32): bool {
+// reference_interface's "not an interface" answer (beside ok / stop).
+const dyn_none: u8 = 3;
+
+// checker.cpp reference_interface (R4d d1): a `&X` / `&mut X` referent naming an interface
+// (`I`, `m.I`, an imported `I`) is ok with c.rt = its Interface referent `module.Name` (a fat
+// {data, vtable} borrow); dyn_none = not an interface; stop = E0111 private / E0901 generic,
+// or a punt when the home unit's interfaces were not recorded here.
+fn reference_interface(c: &mut C, v: &View, element: u32, start: u32, end: u32): u8 {
     if (element == 0 || v.subs[element as usize] != ast::ty_named || view::num(v, element, CxfTag.form, 0) != 0) {
-        return false;
+        return dyn_none;
     }
     let name = view::name(v, element);
     let dot = last_dot(name, name.len());
+    var home = c.unit;
+    var real = c.names.intern(name);
     if (dot < name.len()) {
         let prefix = c.names.intern(name[0..dot]);
         let member = c.names.intern(name[dot + 1..name.len()]);
         let found = exact_member(c, prefix, member);
-        let home = (found >> 32) as u32;
+        home = (found >> 32) as u32;
         if (home == no_unit) {
+            return dyn_none;
+        }
+        real = (found & 0xffffffff) as u32;
+    } else if (local_interface(c, v, v.root, name) == 0) {
+        // imported_interface: a local interface of the same name wins.
+        let here = c.unit;
+        let k = find_symbol(c, here, real);
+        if (k != 0 && c.s_kind[k - 1] as u32 == symbol_interface) {
+            home = c.s_unit[k - 1];
+            real = c.s_name[k - 1];
+        }
+    }
+    var visible = true;
+    var generics: u32 = 0;
+    if (home == c.unit) {
+        var spelled = ArrayList<u8>.new();
+        spelled.extend_from_slice(c.names.bytes_of(real));
+        let node = local_interface(c, v, v.root, spelled.as_slice());
+        if (node == 0) {
+            return dyn_none;
+        }
+        generics = view::count(v, node, CxfTag.generics);
+    } else {
+        if (c.u_ok[home as usize] == 0) {
+            if (indexed_interface(c, home, real) == written_no) {
+                return dyn_none;
+            }
+            return punt(c, "type-dyn"); // its unit's interfaces were not recorded here
+        }
+        var found: usize = 0;
+        let first = c.u_if_first[home as usize] as usize;
+        let count = c.u_if_count[home as usize] as usize;
+        for (var k: usize = first; k < first + count; k += 1) {
+            if (c.if_name[k] == real) {
+                found = k + 1;
+                break;
+            }
+        }
+        if (found == 0) {
+            if (indexed_interface(c, home, real) == written_no) {
+                return dyn_none;
+            }
+            return punt(c, "type-dyn");
+        }
+        visible = c.if_public[found - 1] == 1;
+        generics = c.if_generics[found - 1];
+    }
+    if (!visible) {
+        msg_start(c);
+        msg_text(c, "interface '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' is private to module ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+        return fail(c, "E0111", start, end);
+    }
+    if (generics != 0 || view::has(v, element, CxfTag.args)) {
+        msg_start(c);
+        msg_text(c, "a reference to generic interface '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' (dynamic dispatch) is not implemented");
+        return fail(c, "E0901", start, end);
+    }
+    c.tname.clear();
+    if (home == c.unit) {
+        c.tname.extend_from_slice(c.names.bytes_of(c.module_name));
+    } else {
+        c.tname.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+    }
+    c.tname.push(b'.');
+    c.tname.extend_from_slice(c.names.bytes_of(real));
+    let id = c.names.intern(c.tname.as_slice());
+    c.rt = c.types.make(table::k_dyn, id, 0);
+    return ok;
+}
+
+// checker.cpp resolve_type_shape's closure types (R4d d3 slice 3, d4 slice 3): `&Fn(A): R`,
+// `&mut FnMut(A): R`, `own Fn(..)` / `own FnMut(..)` / `own FnOnce(..)`. The signature
+// resolves (and is refused) like a `fn(A): R` pointer's; the referent is an Interface leaf
+// named `Fn(..)` (fn_interface_type) carrying the same parts.
+fn closure_type(c: &mut C, v: &View, element: u32, form: u32, start: u32, end: u32): u8 {
+    let kind = view::name(v, element);
+    if (slice::eq<u8>(kind, "FnOnce".bytes()) && form != form_owner) {
+        msg_start(c);
+        msg_text(c, "`&FnOnce(..)` is not implemented (FnOnce consumes its closure: take `own FnOnce(..)` or a bound `<F: FnOnce(..)>`)");
+        return fail(c, "E0901", start, end);
+    }
+    let base = c.g.args.len();
+    let r = fn_pointer(c, v, element, start, end, base);
+    c.g.args.truncate(base);
+    if (r != ok) {
+        return r;
+    }
+    let pointer = c.rt;
+    let f = fn_of(c, pointer);
+    if (f == 0) {
+        return punt(c, "type-fn");
+    }
+    var spelled = ArrayList<u8>.new();
+    spelled.extend_from_slice(kind);
+    let id_name = c.types.operand(pointer);
+    let whole = c.names.bytes_of(id_name);
+    spelled.extend_from_slice(whole[2..whole.len()]);
+    c.tname.clear();
+    c.tname.extend_from_slice(spelled.as_slice());
+    let id = c.names.intern(c.tname.as_slice());
+    let tid = c.types.make(table::k_dyn, id, 0);
+    if (fn_of(c, tid) == 0) {
+        c.g.name_bytes = saturating_add(c.g.name_bytes, c.tname.len() as u64);
+        if (c.g.name_bytes > c.type_name_budget) {
+            return punt(c, "instance-budget");
+        }
+        let k = c.g.f_first.len();
+        let first = c.g.f_first[f - 1];
+        let count = c.g.f_count[f - 1];
+        let result = c.g.f_result[f - 1];
+        let flags = c.g.f_flags[f - 1];
+        c.g.f_first.push(first);
+        c.g.f_count.push(count);
+        c.g.f_result.push(result);
+        c.g.f_flags.push(flags);
+        while (c.g.ty_fn.len() <= tid as usize) {
+            c.g.ty_fn.push(0);
+        }
+        c.g.ty_fn[tid as usize] = (k + 1) as u32;
+    }
+    var made = table::k_owner;
+    if (form == form_shared) {
+        made = table::k_shared;
+    } else if (form == form_mut) {
+        made = table::k_mut;
+    }
+    c.rt = c.types.make(made, tid, 0);
+    return ok;
+}
+
+// display_type's fn interface: `Fn(A, B): R`; a named one is its display_name.
+fn display_dyn(c: &mut C, t: u32): bool {
+    let f = fn_of(c, t);
+    let name = c.names.bytes_of(c.types.operand(t));
+    var copy = ArrayList<u8>.new();
+    copy.extend_from_slice(name);
+    if (f == 0) {
+        return display_name(c, copy.as_slice());
+    }
+    var open: usize = 0;
+    while (open < copy.len() && copy[open] != b'(') {
+        open += 1;
+    }
+    c.msg.extend_from_slice(copy.as_slice()[0..open]);
+    c.msg.push(b'(');
+    let first = c.g.f_first[f - 1] as usize;
+    let count = c.g.f_count[f - 1] as usize;
+    for (var i = first; i < first + count; i += 1) {
+        if (i != first) {
+            msg_text(c, ", ");
+        }
+        let p = c.g.f_pool[i];
+        if (!display_type(c, p)) {
             return false;
         }
-        let real = (found & 0xffffffff) as u32;
-        return indexed_interface(c, home, real) != written_no;
     }
-    let id = c.names.intern(name);
-    let here = c.unit;
-    if (indexed_interface(c, here, id) != written_no) {
-        return true;
+    c.msg.push(b')');
+    let result = c.g.f_result[f - 1];
+    if (!is_void(c, result)) {
+        msg_text(c, ": ");
+        return display_type(c, result);
     }
-    let k = find_symbol(c, here, id);
-    return k != 0 && c.s_kind[k - 1] as u32 == symbol_interface;
+    return true;
 }
 
 // The last `.` of name[0..before] (name.len() = none).
@@ -8772,6 +8948,15 @@ fn linear_of(c: &mut C, t: u32): u8 {
     if (k == table::k_scalar || is_pointer(c, t) || is_reference(c, t)) {
         return 0;
     }
+    if (k == table::k_dyn) {
+        // An Interface leaf: contains_linear walks a closure's element (its result).
+        let f = fn_of(c, t);
+        if (f == 0) {
+            return 0;
+        }
+        let result = c.g.f_result[f - 1];
+        return linear_of(c, result);
+    }
     if (k == table::k_fn) {
         // holds_linear_parameter walks a fn pointer's element (its result): a parametric
         // result answers through it; a parameter-free one reads type_facts (contains_linear =
@@ -9295,7 +9480,7 @@ fn references_borrowing(c: &mut C, t: u32): bool {
 fn type_text(c: &mut C, t: u32) {
     let k = c.types.kind(t);
     let a = c.types.operand(t);
-    if ((k >= table::k_struct && k <= table::k_scalar) || k == table::k_fn) {
+    if ((k >= table::k_struct && k <= table::k_scalar) || k == table::k_fn || k == table::k_dyn) {
         c.tname.extend_from_slice(c.names.bytes_of(a));
         return;
     }
@@ -9397,6 +9582,9 @@ fn display_type(c: &mut C, t: u32): bool {
     }
     if (k == table::k_fn) {
         return display_fn(c, t);
+    }
+    if (k == table::k_dyn) {
+        return display_dyn(c, t);
     }
     let ek = c.types.kind(a);
     if (k == table::k_optional) {

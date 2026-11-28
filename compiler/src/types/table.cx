@@ -26,6 +26,9 @@ pub const k_result: u8 = 12;
 /// A function pointer (`fn(A): R`, `extern C fn(..)`): a = its C++ Type name id (the whole
 /// signature, so it is the identity), b = 0; the checker keeps its parts beside the table.
 pub const k_fn: u8 = 13;
+/// An Interface referent (`&I`, `&Fn(A): R`, `own FnOnce(..)`): a = its C++ Type name id
+/// (`module.I` / `Fn(..)`), b = 0; a closure one keeps its signature parts like a k_fn.
+pub const k_dyn: u8 = 14;
 pub const unsized: u32 = 0xffffffff;
 
 /// TypeId k (1-based) = (kinds[k - 1], a[k - 1], b[k - 1]); 0 = no type. Open addressing over

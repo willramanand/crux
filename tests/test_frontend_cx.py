@@ -2172,6 +2172,88 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b: interface references `&I` / `&mut I` (local, imported, dotted; private and generic
+# refusals) and closure types `&Fn(..)` / `&mut FnMut(..)` / `own FnOnce(..)` (Interface
+# referents named `module.I` / `Fn(..)`), with their displays and refusals.
+DYN_FILES = {
+    "main.cx": """module main;
+import util;
+import util::Shape;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+ref struct Views {
+    a: &Show;
+    b: &mut Show;
+    c: &Shape;
+    d: &util::Shape;
+    e: (&Show)?;
+    f: &Fn(i32): i32;
+    g: &mut FnMut(u8);
+    h: &Fn();
+}
+
+struct Owns {
+    once: own FnOnce(): u32;
+    many: own Fn(i32, bool): i64;
+    each: own FnMut();
+}
+
+struct Hold {
+    v: &Show;
+}
+
+ref struct Once {
+    f: &FnOnce(): i32;
+}
+
+ref struct Private {
+    p: &util::Hidden;
+}
+
+ref struct Generic {
+    g: &util::Gen;
+}
+
+ref struct Args {
+    s: &Show<i32>;
+}
+
+ref struct LendsBack {
+    f: &Fn(): &i32;
+}
+
+c struct Native {
+    f: own Fn(i32): i32;
+}
+
+fn call(f: &Fn(i32): i32, s: &Show): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub interface Shape {
+    fn area(self: &Self): i32;
+}
+
+interface Hidden {
+    fn hide(self: &Self): i32;
+}
+
+pub interface Gen<T> {
+    fn get(self: &Self): i32;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -2407,6 +2489,17 @@ def crux_checker(cruxc, work):
         "tuple type '(i32, u8)' cannot be exposed in a C function pointer type; use a `c struct`",
         "C function pointer types over generic parameters are not implemented",
         "a function pointer returning a borrow is not implemented (R4d d3 closures)"])
+    types_parity(cruxc, work, "dyn-references", DYN_FILES, [
+        'field "a" "&(main.Show)"', 'field "b" "&mut (main.Show)"', 'field "c" "&(util.Shape)"',
+        'field "d" "&(util.Shape)"', 'field "e" "&(main.Show)?"', 'field "f" "&(Fn(i32):i32)"',
+        'field "g" "&mut (FnMut(u8))"', 'field "h" "&(Fn())"', 'field "once" "own (FnOnce():u32)"',
+        'field "many" "own (Fn(i32,bool):i64)"', 'param "s" "&(main.Show)"',
+        "borrowed references can only be stored in ref struct fields",
+        "`&FnOnce(..)` is not implemented", "interface 'util.Hidden' is private to module util",
+        "a reference to generic interface 'util.Gen' (dynamic dispatch) is not implemented",
+        "a reference to generic interface 'Show' (dynamic dispatch) is not implemented",
+        "a function pointer returning a borrow is not implemented",
+        "c struct field 'f' has type own Fn(i32): i32, which has no C layout"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
