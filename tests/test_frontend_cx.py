@@ -295,6 +295,22 @@ struct Wide {
     v: i32;
 }
 
+struct Holder<T> {
+    v: T;
+}
+
+fn Holder<T: Copy>.get(self: &Self): T {
+    return self.v;
+}
+
+struct Lin<linear T> {
+    v: T;
+}
+
+fn Lin<T>.peek(self: &Self): i32 {
+    return 0;
+}
+
 @codegen::target_feature("avx2", "fma")
 fn fast(): i32 {
     return 1;
