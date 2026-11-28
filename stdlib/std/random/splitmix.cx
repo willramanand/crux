@@ -1,0 +1,30 @@
+/// SplitMix64 fast 64-bit PRNG and seed mixer (VG, G2a; Steele, Lea, Flood 2014).
+/// Layer: core.
+module std::random::splitmix;
+
+import std::random::rng::Rng;
+
+const GAMMA: u64 = 0x9e3779b97f4a7c15;
+
+/// SplitMix64 generator (`next_u64`) and static bit-mixer (`SplitMix64.mix`).
+pub struct SplitMix64 impl Rng {
+    state: u64;
+}
+
+/// Creates a `SplitMix64` generator initialized with `seed`.
+pub fn SplitMix64.new(seed: u64): SplitMix64 {
+    return SplitMix64 { state: seed };
+}
+
+/// Applies the SplitMix64 / Stafford Mix13 finalizer to `x`.
+pub fn SplitMix64.mix(x: u64): u64 {
+    var z = (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+}
+
+/// Advances the internal state and returns the next 64-bit pseudo-random word.
+pub fn SplitMix64.next_u64(self: &mut Self): u64 {
+    self.state = self.state +% GAMMA;
+    return SplitMix64.mix(self.state);
+}

@@ -1,0 +1,91 @@
+/// Xoshiro256** 256-bit state PRNG (VG, G2a; Blackman & Vigna 2018).
+/// Layer: core.
+module std::random::xoshiro;
+
+import std::random::rng::Rng;
+import std::random::splitmix::SplitMix64;
+
+fn rotl(x: u64, k: u64): u64 {
+    return (x << k) | (x >> (64 - k));
+}
+
+/// `xoshiro256**` generator: fast 256-bit non-cryptographic PRNG with `jump` support.
+pub struct Xoshiro256StarStar impl Rng {
+    state: u64[4];
+}
+
+/// Seeds a `Xoshiro256StarStar` generator from a single 64-bit `seed` via `SplitMix64`.
+pub fn Xoshiro256StarStar.from_seed(seed: u64): Xoshiro256StarStar {
+    var sm = SplitMix64.new(seed);
+    let s0 = sm.next_u64();
+    let s1 = sm.next_u64();
+    let s2 = sm.next_u64();
+    let s3 = sm.next_u64();
+    return Xoshiro256StarStar { state: [s0, s1, s2, s3] };
+}
+
+/// Constructs a `Xoshiro256StarStar` directly from a 4-word `u64[4]` state.
+pub fn Xoshiro256StarStar.from_state(state: u64[4]): Xoshiro256StarStar {
+    return Xoshiro256StarStar { state: state };
+}
+
+/// Advances the generator and returns the next 64-bit pseudo-random word.
+pub fn Xoshiro256StarStar.next_u64(self: &mut Self): u64 {
+    let s0 = self.state[0];
+    let s1 = self.state[1];
+    let result = rotl(s1 *% 5, 7) *% 9;
+    let t = s1 << 17;
+    self.state[2] = self.state[2] ^ s0;
+    self.state[3] = self.state[3] ^ s1;
+    self.state[1] = self.state[1] ^ self.state[2];
+    self.state[0] = self.state[0] ^ self.state[3];
+    self.state[2] = self.state[2] ^ t;
+    self.state[3] = rotl(self.state[3], 45);
+    return result;
+}
+
+fn apply_jump(self: &mut Xoshiro256StarStar, c0: u64, c1: u64, c2: u64, c3: u64) {
+    let jump_words: u64[4] = [c0, c1, c2, c3];
+    var s0: u64 = 0;
+    var s1: u64 = 0;
+    var s2: u64 = 0;
+    var s3: u64 = 0;
+    for (i in 0..4) {
+        let word = jump_words[i as usize];
+        for (b in 0..64) {
+            if ((word & ((1 as u64) << (b as u64))) != 0) {
+                s0 = s0 ^ self.state[0];
+                s1 = s1 ^ self.state[1];
+                s2 = s2 ^ self.state[2];
+                s3 = s3 ^ self.state[3];
+            }
+            discard self.next_u64();
+        }
+    }
+    self.state[0] = s0;
+    self.state[1] = s1;
+    self.state[2] = s2;
+    self.state[3] = s3;
+}
+
+/// Advances the state by `2^128` calls to `next_u64`, producing non-overlapping streams.
+pub fn Xoshiro256StarStar.jump(self: &mut Self) {
+    apply_jump(
+        self,
+        0x180ec6d33cfd0aba,
+        0xd5a61266f0c9392c,
+        0xa9582618e03fc9aa,
+        0x39abdc4529b1661c
+    );
+}
+
+/// Advances the state by `2^192` calls to `next_u64`, producing non-overlapping streams.
+pub fn Xoshiro256StarStar.long_jump(self: &mut Self) {
+    apply_jump(
+        self,
+        0x76e15d3efefdcbbf,
+        0xc5004e441c522fb3,
+        0x77710069854ee241,
+        0x39109bb02acbe635
+    );
+}

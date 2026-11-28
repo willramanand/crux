@@ -36087,6 +36087,91 @@ fn main(): i32 {
         ir_text = "".join(slot_ir(slot) for slot in slots)
         self.assertIn("asm sideeffect", ir_text)
 
+    def test_vg_g2a_std_random_core(self):
+        # Reference sequence check for SplitMix64 and Xoshiro256** (including jump) plus distributions.
+        def sm_mix(x):
+            z = ((x ^ (x >> 30)) * 0xbf58476d1ce4e5b9) & 0xFFFFFFFFFFFFFFFF
+            z = ((z ^ (z >> 27)) * 0x94d049bb133111eb) & 0xFFFFFFFFFFFFFFFF
+            return (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+        def sm_seq(seed, n):
+            s = seed & 0xFFFFFFFFFFFFFFFF
+            out = []
+            for _ in range(n):
+                s = (s + 0x9e3779b97f4a7c15) & 0xFFFFFFFFFFFFFFFF
+                out.append(sm_mix(s))
+            return out
+
+        def xosh_next(st):
+            s0, s1 = st[0], st[1]
+            x = (s1 * 5) & 0xFFFFFFFFFFFFFFFF
+            res = (((x << 7) | (x >> 57)) & 0xFFFFFFFFFFFFFFFF) * 9 & 0xFFFFFFFFFFFFFFFF
+            t = (s1 << 17) & 0xFFFFFFFFFFFFFFFF
+            st[2] ^= s0
+            st[3] ^= s1
+            st[1] ^= st[2]
+            st[0] ^= st[3]
+            st[2] ^= t
+            st[3] = ((st[3] << 45) | (st[3] >> 19)) & 0xFFFFFFFFFFFFFFFF
+            return res
+
+        sm_vals = sm_seq(42, 6)
+        x_st = list(sm_vals[:4])
+        x_v0 = xosh_next(x_st)
+        x_v1 = xosh_next(x_st)
+        jump_c = [0x180ec6d33cfd0aba, 0xd5a61266f0c9392c, 0xa9582618e03fc9aa, 0x39abdc4529b1661c]
+        acc = [0, 0, 0, 0]
+        for c in jump_c:
+            for b in range(64):
+                if c & (1 << b):
+                    for k in range(4):
+                        acc[k] ^= x_st[k]
+                xosh_next(x_st)
+        x_st = acc
+        x_after_jump = xosh_next(x_st)
+
+        program = (
+            "module main;\n"
+            "import std::random;\n"
+            "fn main(): i32 {\n"
+            "    var sm = random::SplitMix64.new(42);\n"
+            f"    if (sm.next_u64() != {sm_vals[0]}) {{ return 1; }}\n"
+            f"    if (sm.next_u64() != {sm_vals[1]}) {{ return 2; }}\n"
+            f"    if (random::SplitMix64.mix(12345) != {sm_mix(12345)}) {{ return 3; }}\n"
+            "    var rng = random::Xoshiro256StarStar.from_seed(42);\n"
+            f"    if (rng.next_u64() != {x_v0}) {{ return 4; }}\n"
+            f"    if (rng.next_u64() != {x_v1}) {{ return 5; }}\n"
+            "    rng.jump();\n"
+            f"    if (rng.next_u64() != {x_after_jump}) {{ return 6; }}\n"
+            "    for (i in 0..64) {\n"
+            "        let b = random::below<random::Xoshiro256StarStar>(&mut rng, 13);\n"
+            "        if (b >= 13) { return 7; }\n"
+            "        let ru = random::range_u64<random::Xoshiro256StarStar>(&mut rng, 100, 125);\n"
+            "        if (ru < 100 || ru >= 125) { return 8; }\n"
+            "        let ri = random::range_i64<random::Xoshiro256StarStar>(&mut rng, -50, 50);\n"
+            "        if (ri < -50 || ri >= 50) { return 9; }\n"
+            "        let f = random::unit_f64<random::Xoshiro256StarStar>(&mut rng);\n"
+            "        if (f < 0.0 || f >= 1.0) { return 10; }\n"
+            "        let f3 = random::unit_f32<random::Xoshiro256StarStar>(&mut rng);\n"
+            "        if (f3 < (0.0 as f32) || f3 >= (1.0 as f32)) { return 11; }\n"
+            "    }\n"
+            "    var arr: i32[6] = [1, 2, 3, 4, 5, 6];\n"
+            "    random::shuffle<random::Xoshiro256StarStar, i32>(&mut rng, &mut arr[..]);\n"
+            "    var sum: i32 = 0;\n"
+            "    for (v in arr) { sum = sum + *v; }\n"
+            "    if (sum != 21) { return 12; }\n"
+            "    var bytes: u8[11] = [0; 11];\n"
+            "    random::fill_bytes<random::Xoshiro256StarStar>(&mut rng, &mut bytes[..]);\n"
+            "    var any_nz = false;\n"
+            "    for (byte in bytes) { if (*byte != 0) { any_nz = true; } }\n"
+            "    if (!any_nz) { return 13; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
 
 
 
