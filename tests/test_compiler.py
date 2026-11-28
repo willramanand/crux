@@ -2068,6 +2068,19 @@ class CompilerTests(unittest.TestCase):
                 result = self.envelope(self.invoke("check", source, f"--debug={level}", "--format", "json"))
                 self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
 
+    def test_opt_level_refusals(self):
+        # D-P2.35: cruxc takes --opt-level=0|1|2 on build only; any other level, or the flag on
+        # check (no code emitted), is one E0005.
+        source = WORK / "opt_level_refusals.cx"
+        source.write_text("module opt_level_refusals;\nfn main(): i32 { return 0; }\n")
+        for command, level, message in (("build", "3", "--opt-level must be 0, 1 or 2"),
+                                        ("check", "1", "--opt-level is a build option")):
+            with self.subTest(command=command, level=level):
+                result = self.envelope(self.invoke(command, source, f"--opt-level={level}",
+                                                   "--format", "json"))
+                self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
+                self.assertIn(message, result["diagnostics"][0]["message"])
+
     # Seeds whose feature landed after the advertised list was written: they run against their
     # expected outcome (the capabilities list is not part of this pin).
     LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars
