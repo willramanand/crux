@@ -1,0 +1,5 @@
+module lex;
+
+fn f() {
+    let a = b"""x""";
+}

@@ -2432,6 +2432,13 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 // tokens before it exactly (a comment or literal across its start).
 inline constexpr std::string_view lazy_body_text = "\x01{..}";
 std::optional<std::vector<Token>> lex_skipping(Source& source, const std::vector<Span>& skips);
+// P3.1 hybrid hook (frontend-crux.md): when set, lex() without trivia, lex_skipping and
+// parse_lazy_body lex `[from, to)` through it (`skips` null = a plain range; else lex_skipping's
+// list, with nullopt = refused). Set once by cruxc --frontend=crux before any lex. The test-only
+// CRUX_INTERNAL_DUMP=tokens:<path> appends every such lex's tokens to <path> (either lexer).
+using LexHook = std::optional<std::vector<Token>> (*)(Source& source, size_t from, size_t to,
+                                                      const std::vector<Span>* skips);
+void set_lex_hook(LexHook hook);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);

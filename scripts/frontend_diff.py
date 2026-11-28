@@ -8,14 +8,17 @@ Modes:
   version   the ABI handshake + the 8-thread selftest (CRUX_INTERNAL_FRONTEND_SELFTEST=threads),
             the corpus collected (counts per source), pending.txt parsed. Works from P3.0.
   diags     `check <file> --format json` under both frontends: stdout + exit status identical.
-            Until a stage is ported both run the C++ frontend, so this proves the plumbing.
-  tokens, ast, resolve, types, summaries
-            the per-stage dumps; stubs until their step (P3.1 tokens, P3.2 ast, P3.3 resolve +
-            summaries, P3.4 types): print "not ported" and exit 0.
+            From P3.1 the crux side lexes with the Crux lexer, so lex errors must match exactly.
+  tokens    diags plus CRUX_INTERNAL_DUMP=tokens:<file>: every file / skipping / lazy-body lex
+            of the run (the entry and each module it loads), compared as sorted blocks.
+  ast, resolve, types, summaries
+            the per-stage dumps; stubs until their step (P3.2 ast, P3.3 resolve + summaries,
+            P3.4 types): print "not ported" and exit 0.
 
 Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
 (`case:<file>/<id>`, materialized under --scratch as first_diag_parity.py does), every .cx under
-stdlib/, examples/, tools/fmt-cx/, compiler/ and tests/fuzz/*/ (repo-relative path), and every
+stdlib/, examples/, tools/fmt-cx/, compiler/, tests/frontend_diff/ (the lex-error fixtures) and
+tests/fuzz/*/ (repo-relative path), and every
 */main.cx under each --corpus DIR (a tests/test_compiler.py run dir; `corpus:<n>/<rel>`). The
 generated 10k / 100k / Vortex shapes join from P3.1 (--gen, not yet).
 
@@ -35,9 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_diag_parity import case_fixtures  # noqa: E402
 
-STUB_MODES = {"tokens": "P3.1", "ast": "P3.2", "resolve": "P3.3", "summaries": "P3.3",
-              "types": "P3.4"}
-TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler"]
+STUB_MODES = {"ast": "P3.2", "resolve": "P3.3", "summaries": "P3.3", "types": "P3.4"}
+COMPARE_MODES = ["diags", "tokens"]
+TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler", "tests/frontend_diff"]
 PENDING = ROOT / "tests" / "frontend_diff" / "pending.txt"
 
 
@@ -73,20 +76,47 @@ def read_pending(path):
         if not text:
             continue
         parts = text.split(None, 2)
-        if len(parts) != 3 or (parts[0] not in STUB_MODES and parts[0] != "diags"):
+        if len(parts) != 3 or (parts[0] not in STUB_MODES and parts[0] not in COMPARE_MODES):
             raise ValueError(f"{path}:{number}: want '<mode> <corpus id> <port-queue feature>'")
         entries.append(tuple(parts))
     return entries
 
 
-def run(cruxc, path, frontend, scratch, env=None):
+def run(cruxc, path, frontend, scratch, env=None, dump=None):
     # Each run gets its own cache root so the two frontends never meet in one cache.
     cache = Path(scratch) / "cache" / frontend
+    if dump is not None:
+        dump.parent.mkdir(parents=True, exist_ok=True)
+        dump.unlink(missing_ok=True)
+        env = dict(env or os.environ, CRUX_INTERNAL_DUMP=f"tokens:{dump}")
     result = subprocess.run(
         [cruxc, "check", str(path), "--format", "json", f"--frontend={frontend}",
          "--cache-root", str(cache)],
         cwd=path.parent, capture_output=True, timeout=300, env=env)
-    return result.returncode, result.stdout
+    if dump is None:
+        return result.returncode, result.stdout
+    return result.returncode, result.stdout, dump_blocks(dump, frontend)
+
+
+def dump_blocks(dump, frontend):
+    """The token dump's blocks (`file ...` header + token lines), sorted: modules load on pool
+    threads, so their order is not stable. Each header's last field names the lexer that ran;
+    one that is not `frontend`'s is kept, so it shows up as a diff. Removes the dump."""
+    if not dump.exists():
+        return []
+    blocks, current = [], []
+    for line in dump.read_bytes().splitlines():
+        if line.startswith(b"file "):
+            if current:
+                blocks.append(b"\n".join(current))
+                current = []
+            head, _, lexer = line.rpartition(b" ")
+            line = head if lexer == frontend.encode() else line
+        current.append(line)
+    if current:
+        blocks.append(b"\n".join(current))
+    dump.unlink()
+    return sorted(blocks)
 
 
 def mode_version(args, items, counts, scratch):
@@ -111,14 +141,24 @@ def mode_compare(args, items, scratch, pending):
     ids = {item_id for item_id, _ in items}
     known = {(e[0], e[1]) for e in pending if e[0] == args.mode}
 
+    index = {item_id: n for n, (item_id, _) in enumerate(items)}
+
     def one(item):
         item_id, path = item
-        cxx = run(args.cruxc, path, "cxx", scratch)
-        crux = run(args.cruxc, path, "crux", scratch)
+        dumps = Path(scratch) / "dump"
+        tokens = args.mode == "tokens"
+        cxx = run(args.cruxc, path, "cxx", scratch,
+                  dump=dumps / f"{index[item_id]}.cxx" if tokens else None)
+        crux = run(args.cruxc, path, "crux", scratch,
+                   dump=dumps / f"{index[item_id]}.crux" if tokens else None)
         return item_id, cxx != crux, cxx, crux
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = list(pool.map(one, limit))
+    if args.mode == "tokens" and results and not any(r[2][2] for r in results):
+        # A lex error dumps nothing, but a whole corpus without one block = broken plumbing.
+        print("frontend_diff: tokens: no run dumped any tokens (CRUX_INTERNAL_DUMP ignored?)")
+        return 1
     new, still = [], set()
     for item_id, differs, cxx, crux in results:
         if not differs:
@@ -127,7 +167,15 @@ def mode_compare(args, items, scratch, pending):
             still.add((args.mode, item_id))
             continue
         new.append(item_id)
-        print(f"DIFF {args.mode} {item_id}: cxx exit {cxx[0]}, crux exit {crux[0]}")
+        detail = ""
+        if args.mode == "tokens":
+            detail = f", blocks {len(cxx[2])} vs {len(crux[2])}"
+            for a, b in zip(cxx[2], crux[2]):
+                if a != b:
+                    detail += ", first differing block " + a.split(b"\n", 1)[0].decode(
+                        "utf-8", "replace")
+                    break
+        print(f"DIFF {args.mode} {item_id}: cxx exit {cxx[0]}, crux exit {crux[0]}{detail}")
     checked = {item_id for item_id, _ in limit}
     stale = [key for key in sorted(known) if key not in still and
              (key[1] not in ids or key[1] in checked)]
@@ -141,7 +189,8 @@ def mode_compare(args, items, scratch, pending):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("cruxc")
-    parser.add_argument("--mode", required=True, choices=["version", "diags", *STUB_MODES])
+    parser.add_argument("--mode", required=True,
+                        choices=["version", *COMPARE_MODES, *STUB_MODES])
     parser.add_argument("--corpus", action="append", default=[])
     parser.add_argument("--scratch")
     parser.add_argument("--limit", type=int, default=0, help="compare the first N ids only")

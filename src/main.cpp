@@ -1156,6 +1156,25 @@ static int run_compiler(int argc, char** argv) {
         }
         source.text = std::move(entry.text);
         active = "syntax";
+        if (frontend == "crux") {
+            // P3.0: the ABI handshake + selftest, then P3.1's lexer hook (every later file lex,
+            // the entry's first, runs the Crux lexer; the rest of the frontend is still C++). A
+            // Crux panic inside the handshake ends the process with this E9000 report (D-P3.18).
+            timings.measure("cx.start", [&] {
+                auto failed = checks;
+                failed[active] = "failed";
+                source.diagnostics.push_back(
+                    {"E9000",
+                     "internal compiler error: the Crux frontend panicked; please report",
+                     {0, 0},
+                     std::nullopt});
+                std::ostringstream text;
+                source.report(json, failed, command, target, text, text);
+                source.diagnostics.pop_back();
+                frontend_cx::start(source, text.str(), json);
+                frontend_cx::install_lexer();
+            });
+        }
         auto tokens = timings.measure("lex", [&] {
             source.validate();
             return lex(source);
@@ -1212,23 +1231,6 @@ static int run_compiler(int argc, char** argv) {
                 });
             }
             summaries->index();
-        }
-        if (frontend == "crux") {
-            // P3.0: the ABI handshake + selftest (no stage ported yet: the C++ frontend runs
-            // on). A Crux panic inside it ends the process with this E9000 report (D-P3.18).
-            timings.measure("cx.start", [&] {
-                auto failed = checks;
-                failed[active] = "failed";
-                source.diagnostics.push_back(
-                    {"E9000",
-                     "internal compiler error: the Crux frontend panicked; please report",
-                     {0, 0},
-                     std::nullopt});
-                std::ostringstream text;
-                source.report(json, failed, command, target, text, text);
-                source.diagnostics.pop_back();
-                frontend_cx::start(source, text.str(), json);
-            });
         }
         auto program = timings.measure("load_modules", [&] {
             return load_program(source, std::move(module), module_root,

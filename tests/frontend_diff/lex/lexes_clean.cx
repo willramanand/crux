@@ -1,0 +1,5 @@
+module lex;
+
+fn f() {
+    let a = $"x {1 + 2} y" +"\u{41}" + c"z" + b"\x41" + '\n' + b'a' + 0x1f + 1.5e3;
+}

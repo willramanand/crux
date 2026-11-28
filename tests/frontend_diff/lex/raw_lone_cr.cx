@@ -1,0 +1,7 @@
+module lex;
+
+fn f() {
+    let a = """
+abcd
+""";
+}

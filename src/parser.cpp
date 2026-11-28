@@ -2,10 +2,13 @@
 #include "crux.hpp"
 #include "stack.hpp"
 
+#include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <deque>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace crux {
@@ -403,6 +406,51 @@ std::vector<Token> lex_interpolation_hole(Source& s, size_t from, size_t to) {
     InterpolationScans scans;
     return lex_range(s, from, to, nullptr, &scans);
 }
+static std::atomic<LexHook> lex_hook{nullptr};
+void set_lex_hook(LexHook hook) {
+    lex_hook.store(hook);
+}
+// CRUX_INTERNAL_DUMP=tokens:<path> (scripts/frontend_diff.py tokens mode): one block per lex,
+// `file <path> <what> <from> <count> <lexer>` (crux = through the hook, else cxx) then
+// `<kind> <start> <end>` per token, `~` marking a token
+// whose text is not its source bytes (End, lazy bodies). Blocks append under a lock; the script
+// sorts them, so thread order does not matter.
+static void dump_tokens(const Source& s, const char* what, size_t from,
+                        const std::vector<Token>& tokens) {
+    static const std::string path = [] {
+        const auto value = environment_value("CRUX_INTERNAL_DUMP").value_or("");
+        return value.starts_with("tokens:") ? value.substr(7) : std::string();
+    }();
+    if (path.empty()) {
+        return;
+    }
+    std::string block = "file " + s.path + " " + what + " " + std::to_string(from) + " " +
+                        std::to_string(tokens.size()) + (lex_hook.load() ? " crux\n" : " cxx\n");
+    for (const auto& token : tokens) {
+        const bool own = token.span.end <= s.text.size() &&
+                         std::string_view(s.text).substr(
+                             token.span.start, token.span.end - token.span.start) == token.text;
+        block += std::to_string(static_cast<int>(token.kind)) + " " +
+                 std::to_string(token.span.start) + " " + std::to_string(token.span.end) +
+                 (own ? "\n" : " ~\n");
+    }
+    static std::mutex lock;
+    const std::lock_guard<std::mutex> held(lock);
+    if (FILE* out = std::fopen(path.c_str(), "ab")) {
+        std::fwrite(block.data(), 1, block.size(), out);
+        std::fclose(out);
+    }
+}
+static std::vector<Token> lex_hooked(Source& s, size_t from, size_t to, const char* what) {
+    std::vector<Token> tokens;
+    if (const auto hook = lex_hook.load()) {
+        tokens = std::move(*hook(s, from, to, nullptr));
+    } else {
+        tokens = lex_range(s, from, to, nullptr);
+    }
+    dump_tokens(s, what, from, tokens);
+    return tokens;
+}
 std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     size_t i = 0;
     if (s.text.starts_with("\xef\xbb\xbf")) {
@@ -411,9 +459,24 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
             trivia->push_back({Trivia::ByteOrderMark, {0, i}});
         }
     }
+    if (!trivia) {
+        return lex_hooked(s, i, s.text.size(), "file");
+    }
     return lex_range(s, i, s.text.size(), trivia);
 }
+static std::optional<std::vector<Token>> lex_skipping_cpp(Source& s,
+                                                          const std::vector<Span>& skips);
 std::optional<std::vector<Token>> lex_skipping(Source& s, const std::vector<Span>& skips) {
+    const size_t from = s.text.starts_with("\xef\xbb\xbf") ? 3 : 0;
+    const auto hook = lex_hook.load();
+    auto tokens = hook ? hook(s, from, s.text.size(), &skips) : lex_skipping_cpp(s, skips);
+    if (tokens) {
+        dump_tokens(s, "skipping", from, *tokens);
+    }
+    return tokens;
+}
+static std::optional<std::vector<Token>> lex_skipping_cpp(Source& s,
+                                                          const std::vector<Span>& skips) {
     size_t i = s.text.starts_with("\xef\xbb\xbf") ? 3 : 0;
     std::vector<Token> out;
     for (const auto& skip : skips) {
@@ -4761,7 +4824,7 @@ bool parse_lazy_body(Source& source, Function& f) {
     const size_t diagnostics = source.diagnostics.size(), warnings = source.warnings.size();
     S body;
     try {
-        const auto tokens = lex_range(source, span.start, span.end, nullptr);
+        const auto tokens = lex_hooked(source, span.start, span.end, "lazy");
         if (tokens.back().span.start == span.end) {
             Parser parser(source, tokens, nullptr);
             body = parser.lazy_body(f);

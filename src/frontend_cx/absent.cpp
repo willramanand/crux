@@ -11,4 +11,5 @@ void start(Source& source, const std::string& /*crash_report*/, bool /*json*/) {
     source.fail("E0005", "this cruxc was built without the Crux frontend (CRUX_FRONTEND_CX=OFF)",
                 {0, 0});
 }
+void install_lexer() {}
 } // namespace crux::frontend_cx

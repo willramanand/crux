@@ -416,7 +416,7 @@ if(CRUX_FRONTEND_CX)
     DEPENDS cruxc0 ${CRUX_CXFRONT_SOURCES} ${CRUX_CXFRONT_STD}
     COMMENT "Building cxfront (Crux frontend library) with cruxc0" VERBATIM COMMAND_EXPAND_LISTS)
   add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
-  add_executable(cruxc src/frontend_cx/host.cpp "${CRUX_CXF_ABI_H}")
+  add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp "${CRUX_CXF_ABI_H}")
   add_dependencies(cruxc cxfront-lib)
   target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
 else()
@@ -1077,7 +1077,8 @@ if(BUILD_TESTING)
   if(CRUX_FRONTEND_CX)
     # P3.0 (frontend-crux.md): the Crux frontend seam (handshake, 8 pool threads, panic -> E9000,
     # ABI mismatch, forged handles, identity) + the differential harness (version mode until the
-    # stage modes land; frontend-diff-full = diags over the whole corpus).
+    # stage modes land; frontend-diff-full = diags over the whole corpus). P3.1: frontend-cx also
+    # covers the Crux lexer hook.
     add_test(NAME frontend-cx COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frontend_cx.py"
       "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-cx")
     set_tests_properties(frontend-cx PROPERTIES LABELS fast TIMEOUT 300)
@@ -1087,6 +1088,10 @@ if(BUILD_TESTING)
     add_test(NAME frontend-diff-full COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode diags --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-full")
     set_tests_properties(frontend-diff-full PROPERTIES TIMEOUT 900)
+    # P3.1: diags + every lex's token dump (C++ vs Crux lexer) over the same corpus.
+    add_test(NAME frontend-diff-tokens COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
+      "$<TARGET_FILE:cruxc>" --mode tokens --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-tokens")
+    set_tests_properties(frontend-diff-tokens PROPERTIES TIMEOUT 900)
   endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)

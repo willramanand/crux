@@ -9,6 +9,8 @@
   panic ends cruxc with the E9000 crash report, exit 70, human and JSON).
 - D-P3.7: a crux build never takes the cxx input manifest (no `(cache hit)` across frontends).
 - The crux driver passes CRUX_FRONTEND through to cruxc.
+- P3.1 lexer: selftest `lex` (cxf_lex bounds + skip refusals), every lex of a crux run goes through the
+  hook (token dump), lex errors / E0002 nesting identical to C++, skipping + lazy-body lexes hooked.
 """
 import json
 import os
@@ -37,6 +39,84 @@ def run(command, cwd, **env):
     environment.update(env)
     return subprocess.run([str(part) for part in command], cwd=cwd, capture_output=True,
                           text=True, timeout=300, env=environment)
+
+
+def both(cruxc, path, work, *extra, **env):
+    """(cxx run, crux run) of `check path`, each with its own cache."""
+    return tuple(run([cruxc, "check", path, f"--frontend={side}", "--cache-root",
+                      work / ("cache-" + side), *extra], work, **env) for side in ("cxx", "crux"))
+
+
+def lexer(cruxc, work):
+    """P3.1: the Crux lexer behind the hook (src/frontend_cx/tokens.cpp)."""
+    hello = work / "hello.cx"
+    # The cxf_lex boundary: u32 offsets (2^32 length), from/to order, null pointers, more skips
+    # than bytes, refused skips (comment across a span, out of order, past the end, not `{..}`).
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="lex")
+    check(result.returncode == 0 and "cxfront selftest lex: ok" in result.stderr,
+          "selftest lex (cxf_lex bounds + refusals)", result)
+
+    # The hook really runs: every lex of a crux run dumps as `crux`, of a cxx run as `cxx`.
+    dump = work / "tokens.dump"
+    for side in ("cxx", "crux"):
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", hello, f"--frontend={side}"], work,
+                     CRUX_INTERNAL_DUMP=f"tokens:{dump}")
+        heads = [line for line in dump.read_text(encoding="utf-8").splitlines()
+                 if line.startswith("file ")] if dump.exists() else []
+        check(result.returncode == 0 and heads and all(h.endswith(" " + side) for h in heads),
+              f"--frontend={side} lexes with the {side} lexer", result)
+
+    # Lex errors: same code, span, message and note (the lifetime note) as C++.
+    errors = {"unterminated.cx": 'module m;\nfn f() {\n    let a = "abc',
+              "lifetime.cx": "module m;\nfn f(x: &'a i32) {}\n",
+              "comment.cx": "module m;\n/* open"}
+    for name, text in errors.items():
+        path = work / name
+        path.write_text(text, encoding="utf-8")
+        cxx, crux = both(cruxc, path, work)
+        check(cxx.returncode == 1 and (cxx.returncode, cxx.stderr) == (crux.returncode,
+                                                                         crux.stderr),
+              f"lex error parity {name}", crux)
+    # E0002 past the stack-derived nesting limit (lowered so the fixture stays small).
+    nested = work / "nested.cx"
+    nested.write_text('module m;\nfn f() {\n    let a = ' + '$"{' * 64 + "1" + '}"' * 64 +
+                      ";\n}\n", encoding="utf-8")
+    cxx, crux = both(cruxc, nested, work, CRUX_INTERNAL_STACK_SIZE="4194304")
+    check("nesting exceeds" in cxx.stderr and (cxx.returncode, cxx.stderr) ==
+          (crux.returncode, crux.stderr), "nesting limit parity", crux)
+
+    # A rebuild reads summaries: the imported module lexes with skips through the hook.
+    project = work / "lazy"
+    project.mkdir(exist_ok=True)
+    out = project / ("main" + (".exe" if os.name == "nt" else ""))
+    entry = project / "main.cx"
+    main_text = "module app; import lib; fn main(): i32 { let a = lib::twice(3); return a - 6; }\n"
+    entry.write_text(main_text, encoding="utf-8")
+    (project / "lib.cx").write_text(
+        "module lib; import leaf;\npub fn twice(x: i32): i32 { let y = leaf::one(x) * 2; "
+        "return y; }\n", encoding="utf-8")
+    leaf = project / "leaf.cx"
+    leaf.write_text("module leaf; pub fn one(x: i32): i32 { let z = x; return z; }\n",
+                    encoding="utf-8")
+    build = [cruxc, "build", entry, "-o", out, "--cache-root", project / "cache",
+             "--frontend=crux"]
+    first = run(build, project)
+    entry.write_text(main_text + "// edit\n", encoding="utf-8")
+    dump.unlink(missing_ok=True)
+    again = run(build, project, CRUX_INTERNAL_DUMP=f"tokens:{dump}")
+    text = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    check(first.returncode == 0 and again.returncode == 0 and " skipping " in text and
+          " cxx" not in text, "crux rebuild lexes with skips", again)
+    # leaf's surface changes: lib's prediction misses, so its skipped bodies parse lazily.
+    leaf.write_text(leaf.read_text(encoding="utf-8") +
+                    "pub fn extra(): i32 { let q = 1; return q; }\n", encoding="utf-8")
+    dump.unlink(missing_ok=True)
+    lazy = run(build, project, CRUX_INTERNAL_DUMP=f"tokens:{dump}")
+    text = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    check(lazy.returncode == 0 and " lazy " in text and " cxx" not in text,
+          "crux lazy bodies lex through the hook", lazy)
 
 
 def main():
@@ -71,7 +151,7 @@ def main():
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="abi-mismatch")
     check(result.returncode == 1 and "E9000" in result.stderr and
-          "refused the handshake (host ABI 2, library ABI 1)" in result.stderr,
+          "refused the handshake (host ABI 3, library ABI 2)" in result.stderr,
           "ABI mismatch is E9000", result)
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="panic")
@@ -111,6 +191,8 @@ def main():
                  CRUX_INTERNAL_FRONTEND_SELFTEST="abi-mismatch")
     check(result.returncode != 0 and "refused the handshake" in result.stdout + result.stderr,
           "crux passes CRUX_FRONTEND to cruxc", result)
+
+    lexer(cruxc, work)
 
     for failure in failures:
         print("FAIL", failure)
