@@ -541,7 +541,9 @@ displayed path; rest of c5 (fn bounds, conformances, instance requests), c6, c7.
 run after `Phases::constants` inside `Phases::signatures` / bodies, interleaved with resolve_type and
 constant evaluation, so they wait for P3.4a carry (b) (resolve_type, composite type kinds, constants,
 signatures) and (c) (expression checking for const items): plan that port first (planner), then
-fn bounds ride the signatures slice.
+fn bounds ride the signatures slice. Update (s3): resolve_type core landed in the fields pass; carry
+left = plan s4-s8 below + the s3 tail reasons (type args, foreign / punted home units, field
+annotations, named array lengths, C layouts, fn / tuple / SIMD / lang / alias / projection types).
 
 Plan (`p3-4bc`, order = C++ `Phases::signatures` order; each slice its own commit + dump facts):
 - s3 (D-P3.37) fields point: `crux-types-3` writes at the end of the signatures unit loop; per unit
