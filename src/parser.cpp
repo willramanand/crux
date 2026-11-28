@@ -4,8 +4,8 @@
 
 #include <atomic>
 #include <cctype>
-#include <cstdio>
 #include <deque>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -436,10 +436,8 @@ static void dump_tokens(const Source& s, const char* what, size_t from,
     }
     static std::mutex lock;
     const std::lock_guard<std::mutex> held(lock);
-    if (FILE* out = std::fopen(path.c_str(), "ab")) {
-        std::fwrite(block.data(), 1, block.size(), out);
-        std::fclose(out);
-    }
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    out.write(block.data(), static_cast<std::streamsize>(block.size()));
 }
 static std::vector<Token> lex_hooked(Source& s, size_t from, size_t to, const char* what) {
     std::vector<Token> tokens;
