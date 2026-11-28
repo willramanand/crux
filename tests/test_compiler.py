@@ -21543,6 +21543,20 @@ fn main(): i32 {
                     " ok(w) => { return w; }, err(e) => { return 2; }, } },"
                     " err(e) => { return 1; }, } }\n", 42)
 
+    def test_explicit_result_shape(self):
+        # CX-490: the same with explicit type arguments (`f<i32>(7)`) and an enum error, the
+        # friction repro (`Map.try_insert(..): V? fails AllocError` shape); was E9000 "invalid
+        # map<K, T> key" in check_match.
+        program = ("module main; enum E { a }\n"
+                   "fn f<V>(v: V): V fails E { return ok(move v); }\n"
+                   "fn g<V>(v: V): V? fails E { return ok(move v); }\n"
+                   "fn main(): i32 { match f<i32>(40) { ok(o) => { match g<i32>(2) {"
+                   " ok(p) => { return o + (p ?? 0); }, err(e) => { return 2; }, } },"
+                   " err(e) => { return 1; }, } }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+
     def test_offset_of_paths(self):
         # D669: offset_of<T>(.field.path) walks by-value struct fields only; any other step,
         # unknown field, non-path operand or generic T is E0834. Old compilers: E0901 / E0100.
