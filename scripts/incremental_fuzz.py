@@ -370,13 +370,15 @@ class Project:
 
 
 PROFILE = "dev"  # --release (P2 a3: O2 per-module CGUs) -> "release"
+OPT_LEVEL = None  # --opt-level N (P2 a7: O1 fast-dev CGUs + copies, D-P2.35) -> forwarded to crux
 
 
 def build(crux, app, timings):
     timings.unlink(missing_ok=True)
     run = subprocess.run([str(crux), "build", "--manifest-path", str(app / "crux.toml"), "--offline",
                           "--timings", str(timings), "--debug=none",  # D506: exe bytes compared
-                          *(["--release"] if PROFILE == "release" else [])],
+                          *(["--release"] if PROFILE == "release" else []),
+                          *([f"--opt-level={OPT_LEVEL}"] if OPT_LEVEL is not None else [])],
                          capture_output=True, text=True, timeout=900)
     result = {"crux_exit": run.returncode}
     if run.returncode:
@@ -516,9 +518,12 @@ def main(argv=None):
                              "(value toggles seen only through a generic bound)")
     parser.add_argument("--release", action="store_true",
                         help="P2 a3: build every state with --release (O2 CGUs), compare as at O0")
+    parser.add_argument("--opt-level", type=int, choices=(0, 1, 2),
+                        help="P2 a7: build every state with --opt-level=N (1 = fast-dev O1 CGUs + copies)")
     args = parser.parse_args(argv)
-    global PROFILE
+    global PROFILE, OPT_LEVEL
     PROFILE = "release" if args.release else "dev"
+    OPT_LEVEL = args.opt_level
     crux = Path(args.crux).resolve()
     if not crux.is_file():
         print(f"incremental_fuzz: no crux at {crux}", file=sys.stderr)
