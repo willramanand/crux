@@ -1040,8 +1040,9 @@ class NearBudgetTests(unittest.TestCase):
     def test_budgets_json_equals_the_fast_builds_table(self):
         text = (ROOT / "docs" / "architecture" / "fast-builds.md").read_text(encoding="utf-8")
         table = budget_table(text)
-        self.assertEqual(len(table), 30)
+        self.assertEqual(len(table), 35, "3 sizes x O0 / O2 + 100k O1 (P2 a6), 5 scenarios each")
         self.assertEqual(cache.load_budgets(cache.DEFAULT_BUDGETS), table)
+        self.assertEqual(table[("100k", "O1", "one-body")], table[("100k", "O2", "one-body")])
         self.assertEqual(table[("100k", "O0", "cold")], 1000)
         self.assertEqual(table[("100k", "O2", "one-body")], 400, "leading integer: `400 (was 600)`")
         self.assertEqual(table[("1M", "O2", "cold")], 40000, "leading integer: `40000 (was 60000) p`")

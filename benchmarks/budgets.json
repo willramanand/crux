@@ -33,6 +33,13 @@
     "public": 500,
     "cold": 5000,
     "link-only": 60
+   },
+   "O1": {
+    "noop": 40,
+    "one-body": 400,
+    "public": 500,
+    "cold": 5000,
+    "link-only": 60
    }
   },
   "1M": {

@@ -27,13 +27,17 @@ Scenarios:
 All scenarios: no debug info (IR has no `!dbg`, no `/DEBUG`; reference twins built to match). Same host, Release
 `cruxc`, warm OS cache, all cores. Wall ms:
 
-| Scenario | 10k O0 | 100k O0 | 1M O0 | 10k O2 | 100k O2 | 1M O2 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| no-op | 20 | 40 | 250 | 20 | 40 | 250 |
-| one-body | 100 | 150 | 500 | 300 | 400 (was 600) | 600 (was 2000) p |
-| public | 150 | 400 | 2000 | 400 (was 600) | 500 (was 2500) | 2500 (was 15000) p |
-| cold | 300 | 1000 | 5000 | 700 (was 1000) | 5000 (was 6000) | 40000 (was 60000) p |
-| link-only | 30 | 60 | 300 | 30 | 60 | 300 |
+| Scenario | 10k O0 | 100k O0 | 1M O0 | 10k O2 | 100k O2 | 1M O2 | 100k O1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| no-op | 20 | 40 | 250 | 20 | 40 | 250 | 40 |
+| one-body | 100 | 150 | 500 | 300 | 400 (was 600) | 600 (was 2000) p | 400 |
+| public | 150 | 400 | 2000 | 400 (was 600) | 500 (was 2500) | 2500 (was 15000) p | 500 |
+| cold | 300 | 1000 | 5000 | 700 (was 1000) | 5000 (was 6000) | 40000 (was 60000) p | 5000 |
+| link-only | 30 | 60 | 300 | 30 | 60 | 300 | 60 |
+
+100k O1 (P2 a6, D-P2.36: `--opt-level=1`, fast-dev) = the 100k O2 cells: O1 never may cost more than
+O2. The clang++ -O1 twin is no tighter (LLVM O1 cliff: cold 41 s, one-body 1.5 s; fast-builds-p2.md Notes
+`### a6`). First data (contended): one-body 461, public 559, cold 1987, no-op 96, link-only 434 ms.
 
 Re-fit at step 2 (baselines `benchmarks/performance/2026-11-17/{windows,linux}-builds-baseline*.json`, all rows
 quiet): budget tightened to the smallest of 1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 7 / 8 x 10^k at or above the
