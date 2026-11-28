@@ -8,6 +8,7 @@
 #include "cxf_abi.h"
 #include "frontend_cx/bridge.hpp"
 #include "stack.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,24 @@ uint64_t host_now_ns(void* /*context*/) {
                                      .count());
 }
 
+std::string_view host_bytes(const uint8_t* bytes, uint64_t len) {
+    return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), len)
+                 : std::string_view();
+}
+
+// The target predicate tables (target.hpp) for the Crux parser's `@if` checks.
+uint32_t host_predicate(void* /*context*/, const uint8_t* name, uint64_t name_len,
+                        const uint8_t* value, uint64_t value_len, uint32_t mode) {
+    if (mode == 0) {
+        return condition_predicate(host_bytes(name, name_len)) ? 1 : 0;
+    }
+    if (mode == 1) {
+        return target_predicate_value(host_bytes(name, name_len), host_bytes(value, value_len))
+                   ? 1
+                   : 0;
+    }
+    return 0;
+}
 } // namespace
 
 CxfHost host_table() {
@@ -43,6 +62,7 @@ CxfHost host_table() {
     host.size = static_cast<uint32_t>(sizeof(CxfHost));
     host.context = nullptr;
     host.now_ns = host_now_ns;
+    host.predicate = host_predicate;
     return host;
 }
 
@@ -310,6 +330,10 @@ void start(Source& source, const std::string& crash_report, bool json) {
     } else if (mode == "lex-bench") {
         if (!lex_bench()) {
             internal_error(source, "lexer bench found token mismatches");
+        }
+    } else if (mode == "ast" || mode.rfind("ast:", 0) == 0) {
+        if (!ast_selftest(source, mode == "ast" ? std::string() : mode.substr(4))) {
+            internal_error(source, "AST import selftest failed");
         }
     } else if (mode != "abi-mismatch") {
         source.fail("E0005", "unknown CRUX_INTERNAL_FRONTEND_SELFTEST mode '" + mode + "'", {0, 0});

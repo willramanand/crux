@@ -416,7 +416,8 @@ if(CRUX_FRONTEND_CX)
     DEPENDS cruxc0 ${CRUX_CXFRONT_SOURCES} ${CRUX_CXFRONT_STD}
     COMMENT "Building cxfront (Crux frontend library) with cruxc0" VERBATIM COMMAND_EXPAND_LISTS)
   add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
-  add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp "${CRUX_CXF_ABI_H}")
+  add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp
+    src/frontend_cx/ast_export.cpp src/frontend_cx/ast_import.cpp "${CRUX_CXF_ABI_H}")
   add_dependencies(cruxc cxfront-lib)
   target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
 else()

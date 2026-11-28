@@ -24,5 +24,8 @@ void start(Source& source, const std::string& crash_report, bool json);
 // P3.1: routes the file lexes (crux.hpp set_lex_hook) through the Crux lexer, one session per
 // thread. No-op without the library.
 void install_lexer();
+// P3.2: routes parse() / parse_lazy_body (crux.hpp set_parse_hook) through the Crux parser;
+// `unsupported` falls back to the C++ parser. No-op without the library.
+void install_parser();
 } // namespace frontend_cx
 } // namespace crux

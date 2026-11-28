@@ -45,10 +45,11 @@ from first_diag_parity import case_fixtures  # noqa: E402
 STUB_MODES = {"resolve": "P3.3", "summaries": "P3.3", "types": "P3.4"}
 COMPARE_MODES = ["diags", "tokens", "ast"]
 DUMP_MODES = ("tokens", "ast")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
-# False until --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): until
-# then both sides run the C++ parser, so an ast header naming `cxx` on the crux side is no diff.
-# Flip it with the hook: a crux run whose blocks are not headed `crux` then shows up as a diff.
-PARSER_HOOKED = False
+# --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): a crux run whose
+# ast blocks are not headed `crux` shows up as a diff. CRUX_INTERNAL_AST_ROUNDTRIP=1 in the
+# environment makes the crux side export the C++ parse and import it back (the arena-format
+# proof: 0 ast diffs); CRUX_INTERNAL_PARSE_STATS=1 counts the files that fell back to C++.
+PARSER_HOOKED = True
 TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler", "tests/frontend_diff"]
 PENDING = ROOT / "tests" / "frontend_diff" / "pending.txt"
 

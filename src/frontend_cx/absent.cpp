@@ -12,4 +12,5 @@ void start(Source& source, const std::string& /*crash_report*/, bool /*json*/) {
                 {0, 0});
 }
 void install_lexer() {}
+void install_parser() {}
 } // namespace crux::frontend_cx
