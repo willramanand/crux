@@ -2672,6 +2672,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 ## P3.0 frontend-in-Crux skeleton (`p3-0`, fast mode)
 - skipped: quiet profile rerun (P3.0 item 1) deferred to the user's quiet window; committed evidence is CONTENDED | benchmarks/performance/p3-profile/.
 - skipped: cost rows (noop / link-only / one-body CPU vs cruxc0) measured CONTENDED only; quiet paired rerun with the profile | frontend-crux.md `### P3.0`.
-- skipped: Linux panic path (`crux_panic_host_abort` -> abort -> E9000 report) not run on Linux in this step (Windows host; G4 skipped) | runtime/panic.c, tests/test_frontend_cx.py.
+- skipped: Linux panic path (`crux_panic_host_abort` -> abort -> E9000 report) run only under G10 TSan (frontend-cx passed, Linux TSan build); plain Linux G4 skipped | runtime/panic.c, tests/test_frontend_cx.py.
+- gap: G10 hit its 60 min timeout at 125 / 164 tests (123 passed, 2 failed) (host contended, another lane's WSL ctest); failures seen: link-size `fs: no write / atomic / remove / stream code` (TSan build keeps std::fs write fns) + conformance `test_borrow_work_ceiling` 33.2 s > 30 s (TSan timing); neither touches P3.0 code; rerun G10 in a quiet window | scripts/gates.ps1 G10.
 - gap: frontend_diff corpus lacks gen 10k / 100k / Vortex shapes (only --corpus run dirs) -> add from P3.1 when stages diff | scripts/frontend_diff.py.
 - skipped: G3 / G4 not run (fast mode exit G1 G8 G2 G7 G10) | scripts/gates.ps1.
