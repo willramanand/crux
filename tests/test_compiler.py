@@ -34649,6 +34649,307 @@ fn main(): i32 {
             with self.subTest(declarations=declarations):
                 self.reject("module main; " + declarations + " fn main() {}", "E0108")
 
+    def test_l2_1_tuples_basics_and_multi_return(self):
+        # L2.1 (D633, D634): tuple types, literals, index access, nested .0.1/.0.x places,
+        # multiple return (incl. fails/try), aliases, Copy vs non-Copy ownership/drop, O0 + O2.
+        program = (
+            "module main;\n"
+            "import std::memory;\n"
+            "enum MathErr { div_zero }\n"
+            "struct Pt { x: i32; y: i32; }\n"
+            "type Pair = (i32, i64);\n"
+            "fn divmod(a: i32, b: i32): (i32, i32) { return (a / b, a % b); }\n"
+            "fn checked_divmod(a: i32, b: i32): (i32, i32) fails MathErr {\n"
+            "    if (b == 0) { return err(MathErr.div_zero); }\n"
+            "    return ok((a / b, a % b));\n"
+            "}\n"
+            "fn use_try(a: i32, b: i32): i32 fails MathErr {\n"
+            "    let qr = try checked_divmod(a, b);\n"
+            "    return ok(qr.0 * 10 + qr.1);\n"
+            "}\n"
+            "fn bump(x: &mut i32) { *x += 5; }\n"
+            "fn take_nested(t: ((i32, i32), Pt)): i32 { return t.0.0 + t.0.1 + t.1.x + t.1.y; }\n"
+            "fn main(): i32 {\n"
+            "    let q = divmod(17, 5);\n"
+            "    if (q.0 != 3 || q.1 != 2) { return 1; }\n"
+            "    let a: Pair = (10, 20);\n"
+            "    let b: (i32, i64) = a;\n"
+            "    let c = a;\n"
+            "    if (b.0 != 10 || c.1 != 20) { return 2; }\n"
+            "    var p = (Pt { x: 1, y: 2 }, 30);\n"
+            "    p.0.x += 3;\n"
+            "    bump(&mut p.1);\n"
+            "    if (p.0.x != 4 || p.0.y != 2 || p.1 != 35) { return 3; }\n"
+            "    if (take_nested(((1, 2), Pt { x: 3, y: 4 })) != 10) { return 4; }\n"
+            "    match (use_try(19, 4)) {\n"
+            "        ok(v) => { if (v != 43) { return 5; } },\n"
+            "        err(_) => { return 6; },\n"
+            "    }\n"
+            "    match (checked_divmod(1, 0)) {\n"
+            "        ok(_) => { return 7; },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Non-Copy tuple with `own` and custom destructor drops elements cleanly once.
+        drop_body = (
+            "struct Res { v: i32; }\n"
+            "drop fn Res(self: &mut Res) {}\n"
+            "fn make(x: i32): (i32, own Res) { return (x + 1, new Res { v: x }); }\n"
+            "fn consume(p: (i32, own Res)): i32 { return p.0 + p.1.v; }\n"
+            "fn main(): i32 {\n"
+            "    let p = make(20);\n"
+            "    let sum = consume(move p);\n"
+            "    if (sum != 41) { return 1; }\n"
+            "    return 42;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(drop_body, exit_code=42, frees=[1], drops=["Res"], mode=mode)
+
+    def test_l2_1_tuple_destructuring_and_diagnostics(self):
+        # L2.1 (D635, D-C202, D-C204, D-C206): tuple destructuring patterns and negative tests.
+        program = (
+            "module main;\n"
+            "fn pair(x: i32): (i32, i32) { return (x, x + 1); }\n"
+            "fn nested(): ((i32, i32, i32), (i32, i32)) { return ((1, 2, 3), (4, 5)); }\n"
+            "fn main(): i32 {\n"
+            "    let (a, b) = pair(10);\n"
+            "    if (a != 10 || b != 11) { return 1; }\n"
+            "    var (x, y) = (20, 30);\n"
+            "    x += 1; y += 2;\n"
+            "    if (x != 21 || y != 32) { return 2; }\n"
+            "    let (k, var v) = (3, 4);\n"
+            "    v += 5;\n"
+            "    if (k + v != 12) { return 3; }\n"
+            "    let (_, right) = (99, 77);\n"
+            "    if (right != 77) { return 4; }\n"
+            "    let (head, ..) = (8, 9, 10);\n"
+            "    if (head != 8) { return 5; }\n"
+            "    let ((n0, ..), (_, n1)) = nested();\n"
+            "    if (n0 != 1 || n1 != 5) { return 6; }\n"
+            "    let (t0, t1): (u8, i64) = (2, 40);\n"
+            "    if ((t0 as i64) + t1 != 42) { return 7; }\n"
+            "    let ((p0, var p1), p2) = ((3, 4), 5);\n"
+            "    p1 += p0 + p2;\n"
+            "    if (p1 != 12) { return 8; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Non-Copy partial destructure with `..` drops rest elements cleanly.
+        partial_drop = (
+            "struct Item { v: i32; }\n"
+            "drop fn Item(self: &mut Item) {}\n"
+            "fn main(): i32 {\n"
+            "    let (keep, ..) = (42, new Item { v: 1 }, new Item { v: 2 });\n"
+            "    return keep;\n"
+            "}\n"
+        )
+        self.resources(partial_drop, exit_code=42, drops=["Item", "Item"])
+        # Negative tests: arity / unit / named tuple / assign destructure / let _ / _ & .. rules.
+        self.reject("module main; fn f(): () {}\nfn main() {}\n", "E0003")
+        self.reject("module main; fn main() { let x = (); }\n", "E0003")
+        self.reject("module main; fn f(x: (i32,)) {}\nfn main() {}\n", "E0003")
+        self.reject("module main; fn main() { let x = (1,); }\n", "E0003")
+        named_type = self.reject("module main; fn f(x: (x: i32, y: i32)) {}\nfn main() {}\n", "E0003")
+        self.assertIn("struct", json.dumps(named_type))
+        named_lit = self.reject("module main; fn main() { let p = (x: 1, y: 2); }\n", "E0003")
+        self.assertIn("struct", json.dumps(named_lit))
+        let_under = self.reject("module main; fn main() { let _ = 42; }\n", "E0003")
+        self.assertIn("discard", json.dumps(let_under))
+        assign_tup = self.reject("module main; fn main() { var a = 1; var b = 2; (a, b) = (b, a); }\n", "E0106")
+        self.assertIn("swap", json.dumps(assign_tup))
+        self.reject("module main; fn main() { let (a) = (1, 2); }\n", "E0003")
+        self.reject("module main; fn main() { let (a, b, c) = (1, 2); }\n", "E0102")
+        self.reject("module main; fn main() { let (a, b) = (1, 2, 3); }\n", "E0102")
+        self.reject("module main; fn main() { let (a, b) = 42; }\n", "E0102")
+        self.reject("module main; fn main() { let x = (1, 2); let y = x.2; }\n", "E0100")
+        self.reject("module main; fn main() { let x = (1, 2); let y = x.foo; }\n", "E0100")
+        self.reject("module main; fn main() { let x: (i32, i32) = { a: 1, b: 2 }; }\n", "E0102")
+        self.reject("module main; fn u() {}\nfn main() { let x = (1, u()); }\n", "E0102")
+        self.reject("module main; fn f(x: (i32, void)) {}\nfn main() {}\n", "E0102")
+        self.reject(
+            "module main;\nlinear struct Tok { v: i32; }\n"
+            "fn consume(t: Tok) {}\n"
+            "fn main() { let (_, y) = (Tok { v: 1 }, 2); discard y; }\n",
+            "E0208",
+        )
+        self.reject(
+            "module main;\nlinear struct Tok { v: i32; }\n"
+            "fn main() { let (y, ..) = (2, Tok { v: 1 }); discard y; }\n",
+            "E0208",
+        )
+        self.reject(
+            "module main;\nenum E { fail }\n"
+            "fn mk(): i32 fails E { return ok(1); }\n"
+            "fn main() { let (_, y) = (mk(), 2); discard y; }\n",
+            "E0301",
+        )
+        self.reject(
+            "module main;\nenum E { fail }\n"
+            "fn mk(): i32 fails E { return ok(1); }\n"
+            "fn main() { let (y, ..) = (2, mk()); discard y; }\n",
+            "E0301",
+        )
+        self.reject(
+            "module main;\nenum Bad { t wraps (i32, i32), }\nfn main() {}\n",
+            "E0305",
+        )
+
+    def test_l2_1_tuples_borrows_plain_c_abi_generics(self):
+        # L2.1: borrow-carrying tuples (D-C207), Plain (D691), C-ABI E0609 (D633), generics.
+        ok_program = (
+            "module main;\n"
+            "import std::memory;\n"
+            "ref struct BorrowBox { pair: (&i32, i32); }\n"
+            "interface PairWith {\n"
+            "    fn with_num(self: &Self, n: i32): (Self, i32);\n"
+            "}\n"
+            "struct Boxed impl PairWith { x: i32; }\n"
+            "fn Boxed.with_num(self: &Boxed, n: i32): (Boxed, i32) { return (Boxed { x: self.x }, n); }\n"
+            "fn take_plain<T: Plain>(v: T): usize { return memory::size_of<T>(); }\n"
+            "fn swap_pair<A: Copy, B: Copy>(p: (A, B)): (B, A) {\n"
+            "    let (a, b) = p;\n"
+            "    return (b, a);\n"
+            "}\n"
+            "struct Hold<T> { pair: (T, i32); }\n"
+            "fn mk_ref(a: &i32, b: &i32): (&i32, &i32) from a, b { return (a, b); }\n"
+            "fn mk_mut(a: &mut i32, b: i32): (&mut i32, i32) from a { return (move a, b); }\n"
+            "fn main(): i32 {\n"
+            "    let x = 10; let y = 32;\n"
+            "    let rp = mk_ref(&x, &y);\n"
+            "    let (r0, r1) = rp;\n"
+            "    if (*r0 + *r1 != 42) { return 1; }\n"
+            "    let rb = BorrowBox { pair: (&x, 5) };\n"
+            "    if (*rb.pair.0 + rb.pair.1 != 15) { return 2; }\n"
+            "    var z = 1;\n"
+            "    let mp = mk_mut(&mut z, 4);\n"
+            "    let mp1 = mp.1;\n"
+            "    *mp.0 = 40;\n"
+            "    if (z + mp1 != 44) { return 3; }\n"
+            "    let plain_bits = memory::bitcast<u64>((1 as u32, 2 as u32));\n"
+            "    if (plain_bits == 0 || take_plain<(u32, u32)>((1, 2)) != 8) { return 4; }\n"
+            "    if (take_plain<((u16, u16), u32)>(((1, 2), 3)) != 8) { return 5; }\n"
+            "    let sw = swap_pair((10, 20));\n"
+            "    if (sw.0 != 20 || sw.1 != 10) { return 6; }\n"
+            "    let h = Hold<bool> { pair: (true, 9) };\n"
+            "    if (!h.pair.0 || h.pair.1 != 9) { return 7; }\n"
+            "    let bx = Boxed { x: 11 };\n"
+            "    let wp = bx.with_num(31);\n"
+            "    if (wp.0.x + wp.1 != 42) { return 8; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(ok_program, exit_code=0, mode=mode)
+        # Borrow-carrying tuple storage and loan rejections.
+        self.reject("module main; struct Bad { p: (&i32, i32); }\nfn main() {}\n", "E0207")
+        self.reject(
+            "module main;\nref struct R { x: &i32; }\n"
+            "struct Bad { p: (R, i32); }\nfn main() {}\n",
+            "E0207",
+        )
+        self.reject(
+            "module main;\nfn mk(x: &i32): (&i32, i32) from x { return (x, 1); }\n"
+            "fn main() {\n"
+            "    var v = 1;\n"
+            "    let t = mk(&v);\n"
+            "    v = 2;\n"
+            "    let a = *t.0;\n"
+            "    discard a;\n"
+            "}\n",
+            "E0202",
+        )
+        # Plain padding and destructor rejection (D691).
+        pad = self.reject(
+            "module main; import std::memory;\n"
+            "fn main() { let x = memory::bitcast<u64>((1 as u8, 2 as u32)); discard x; }\n",
+            "E0832",
+        )
+        self.assertIn("padding", json.dumps(pad))
+        self.reject(
+            "module main; import std::memory;\n"
+            "struct D { v: i32; }\n"
+            "drop fn D(self: &mut D) {}\n"
+            "fn f<T: Plain>(x: T) {}\n"
+            "fn main() { f((D { v: 1 }, 2)); }\n",
+            "E0832",
+        )
+        # Extern C rejects tuples with E0609 and "use a `c struct`" fix.
+        for code in (
+            "module main; extern C fn f(p: (i32, i32)); fn main() {}\n",
+            "module main; extern C fn g(): (i32, i32); fn main() {}\n",
+            "module main; c struct S { p: (i32, i32); } fn main() {}\n",
+            "module main; extern C let x: (i32, i32); fn main() {}\n",
+            "module main; fn f(cb: extern C fn((i32, i32)): i32) {} fn main() {}\n",
+        ):
+            with self.subTest(code=code):
+                data = self.reject(code, "E0609")
+                self.assertIn("use a `c struct`", json.dumps(data))
+
+    def test_l2_1_tuples_incremental(self):
+        # L2.1 incremental build verification across tuple return signatures, bodies, and nested layouts.
+        source = self.module_fixture({
+            "main.cx": (
+                "module app; import lib; import types;\n"
+                "fn main(): i32 {\n"
+                "    let (n, item) = lib::make(5);\n"
+                "    return n + (item.a as i32) + (item.b as i32);\n"
+                "}\n"
+            ),
+            "lib.cx": (
+                "module lib; import types;\n"
+                "pub fn make(x: i32): (i32, types::Item) {\n"
+                "    return (x + 1, types::Item { a: 2, b: 3 });\n"
+                "}\n"
+            ),
+            "types.cx": (
+                "module types;\n"
+                "pub struct Item { pub a: u8; pub b: u32; }\n"
+            ),
+        })
+        executable = source.parent / "tup.exe"
+        cache = source.parent / "cache"
+        temp = source.parent / "tmp"
+        temp.mkdir()
+        env = {"TMP": str(temp), "TEMP": str(temp), "TMPDIR": str(temp)}
+
+        def build():
+            result = self.invoke("build", source, "-o", executable, "--cache-root", cache,
+                                 "--verify-incremental", env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("matches a clean build", result.stderr)
+            self.assertEqual(list(temp.iterdir()), [])
+
+        def edit(name, old, new):
+            path = source.parent / name
+            path.write_text(path.read_text().replace(old, new))
+
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 11)
+        build()  # no-op
+        edit("lib.cx", "x + 1", "x + 4")  # body edit
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 14)
+        edit("lib.cx", "pub fn make(x: i32): (i32, types::Item) {\n    return (x + 4",
+             "pub fn make(x: i32): (i64, types::Item) {\n    return ((x as i64) + 10")
+        edit("main.cx", "return n +", "return (n as i32) +")  # tuple element type change
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 20)
+        edit("types.cx", "pub a: u8;", "pub a: u32;")  # nested struct layout change inside tuple
+        build()
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 20)
+
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
