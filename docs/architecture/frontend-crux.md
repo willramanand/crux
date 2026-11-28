@@ -204,6 +204,13 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   the program interner (remap, unit order) and runs the Loader walk (`visit` / `enter` / `follow` / `request` /
   `symbol`). Import path "available" <=> the program holds a unit under that key (clean loads: same answer as
   the C++ file probes). Real I/O walk + E01xx on failing loads + summary facts = P3.3b.
+- D-P3.33 (P3.4a) Checker shadow over exported arenas: before `Phases::prepare` the host exports every unit's
+  C++ `Module` with `ast::export_module` (no Crux re-parse, no arena kept from parse) plus program facts (error
+  limit, prior budgets, source bytes; per unit exported / std / base diagnostic count / import aliases / builtin
+  types) to `cxf_check`; the Crux declare pass writes `crux-types-1`, the C++ side writes the same text after
+  `declare`. A unit using an unported construct (or unexportable) prints `unsupported <reason>` and the harness
+  takes that section from the crux side (counted per reason, not a diff); later units with C fns follow
+  (`c-symbols`: the program-wide C symbol table is no longer the C++ one).
 
 ## Format-bump plan
 
@@ -263,7 +270,7 @@ Phase P3a:
   tables. (4) `resolve` dump vs `ResolutionIndex`. (5) Summary facts in / out, lazy bodies; `<slot>/summaries`
   bytes identical. (6) E01xx diags identical. Check: resolve + summaries diff 0; `incremental_fuzz.py` both
   frontends green; load + resolve <= 20 ms (100k); security review (summary facts).
-- P3.4a [O] Checker 1 (shadow). c1 type table + Phases prepare..layouts (`src/checker.cpp:19171-20253`, `:22672`);
+- P3.4a [O] Checker 1 (shadow; slice 1 done: prepare + declare, D-P3.33; rest = P3.4a carry, Notes `### P3.4a`). c1 type table + Phases prepare..layouts (`src/checker.cpp:19171-20253`, `:22672`);
   c2 literals / numerics / operators / casts / let / assign / if / while / for / ranges (spec section 5, 7); c3 structs /
   enums / match / patterns / destructure / optionals / defer (section 7, 9); c4 fails / try / wrap + text / bytes / arrays /
   views / interpolation (section 8, 10). `types` dump (Expr type, link_name, instance_call). Check per slice: diags JSON
@@ -425,3 +432,33 @@ C++) + selftest `resolve`; ctest `frontend-diff-resolve`.
 Carries (P3.3b): (2) loader walk over `CxfHost` I/O (plan, prefetch waves), (5) summary facts in / out +
 `summaries` mode + security review, (6) E01xx parity on failing loads (C++ stops before the dump), `ResolutionIndex`
 references (checker-made, with P3.4), perf row load + resolve <= 20 ms (100k), `incremental_fuzz.py` both frontends.
+
+### P3.4a
+
+Slice 1 built (`p3-4a`, D-P3.33): `compiler/src/check/declare.cx` (port of `Phases::prepare` full-check budgets +
+`Phases::declare`: item namespace with placeholders D227, struct / enum nominal types + traits, `@runtime::lang_item`
+D780, `declare_type_generics` / `declare_generics` (module alias, builtin shadow, const params), interface params +
+members, `adopt_owner_generics` (local owners + sealed view / optional owners via builtin aliases), H6.1
+`local_abi_fn`, R6a.7 `c_symbol` (plain identifier, runtime prefix, cross-module duplicate + import twins, generic),
+link names; C++ `enter` / `each` / `recover` incl. the error-limit escape), `compiler/src/check/view.cx` (arena view,
+validated once), `compiler/src/types/table.cx` (hash-consed TypeId table: nominal + param kinds). ABI 5:
+`cxf_check(session, CxfCheckInput{units, words, bytes}, CxfChecked{dump, unsupported, diag_count})`. Host:
+`src/frontend_cx/check.cpp` (export + facts) behind `set_check_hook`; `src/types_dump.cpp` (`begin_types_dump` before
+prepare, `end_types_dump` after declare, run_phases; full checks only).
+
+Bounds at the boundary (selftest `check`, one check each): format, 0 units, units past `unit_limit`, units vs
+facts, exported / std flag > 1, alias / builtin count past words, string past bytes, empty string, truncated,
+trailing, exported unit without columns, root not a module, root past nodes, pairs past `extra`, null session /
+input / out / words / units -> `invalid`. Unexported unit without columns -> checked, unsupported 1.
+Host contract (not checked): `strings` holds `string_ends.back()` bytes (the host owns both).
+
+Results: `frontend_diff.py --mode types` 255 runs, 188 program blocks, 0 diffs; units 916 checked, 647
+unsupported (conformance-statement 320, owner-bounds 105, marker-override 61, qualified-member 61, c-symbols 50,
+owner-args 47, associated-definition 3). Tests: test_frontend_cx `crux_checker` (every declare diagnostic family +
+traits + owner generics, dump == C++, 0 unsupported) + selftest `check`; ctest `frontend-diff-types`.
+
+Carries (P3.4a): (a) unsupported constructs -> 0: `desugar_statements` (conformance statements), `register_marker_overrides`,
+`reject_explicit_owner_args`, qualified members (D701 / D721), owner bounds, associated definitions for an
+interface, statement-member loop; (b) Phases constants / signatures / layout_constants / layouts + composite type kinds
+in `types/table.cx`; (c) c2-c4 body slices + the `types` dump's Expr type / instance_call; (d) Crux diagnostics
+replacing the C++ ones (shadow today: `diag` lines in the dump).

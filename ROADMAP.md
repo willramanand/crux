@@ -1135,6 +1135,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [ ] P3.3b carry: loader walk over `CxfHost` I/O, summary facts in / out + `summaries` mode + security review,
         E01xx parity on failing loads, `ResolutionIndex`, load + resolve <= 20 ms (100k), incremental_fuzz both
 - [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
+  - [x] P3.4a slice 1: Crux declare pass shadow (`compiler/src/check/declare.cx`, D-P3.33), `frontend_diff.py --mode
+        types` 0 diffs, 916 / 1563 units checked (frontend-crux.md `### P3.4a`)
+  - [ ] P3.4a carry: unsupported constructs -> 0 (conformance statements, marker overrides, owner args / bounds,
+        qualified members), constants..layouts, c2-c4 body slices (frontend-crux.md `### P3.4a` Carries)
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
