@@ -235,7 +235,7 @@ bool space_between(const Item* previous, const Item& current) {
         return false;
     }
     if (right == "." && current.role != SyntaxLayout::Prefix) {
-        return previous->kind == Token::Number || previous->kind == Token::FloatNumber;
+        return previous->kind == Token::Number;
     }
     if (left == "." || left == "::" || left == "(" || left == "[" ||
         previous->role == SyntaxLayout::AngleOpen) {
@@ -248,7 +248,26 @@ bool space_between(const Item* previous, const Item& current) {
         return false;
     }
     if (right == "(") {
-        return current.role != SyntaxLayout::List && current.role != SyntaxLayout::Tight;
+        if (current.role == SyntaxLayout::Tight) {
+            return false;
+        }
+        if (current.role == SyntaxLayout::List) {
+            if (left == ")" || left == "]" || previous->role == SyntaxLayout::AngleClose) {
+                return false;
+            }
+            if (previous->kind == Token::FloatNumber && !left.empty() &&
+                (std::isalpha(static_cast<unsigned char>(left.back())) || left.back() == '_')) {
+                return false;
+            }
+            if (previous->kind != Token::Word) {
+                return true;
+            }
+            static constexpr std::array<std::string_view, 18> spaced_words{
+                "let", "var",   "return", "match", "in", "yield", "discard", "defer", "move",
+                "try", "await", "spawn",  "else",  "as", "if",    "while",   "for",   "fails"};
+            return std::find(spaced_words.begin(), spaced_words.end(), left) != spaced_words.end();
+        }
+        return true;
     }
     // Array suffixes and indexes attach to their operand; array literals are spaced operands.
     if (right == "[") {
@@ -459,7 +478,8 @@ class Formatter {
             }
             if (item.text == "-" && item.role == SyntaxLayout::None && before &&
                 (before->text == "..=" || before->text == ".." || before->text == "|" ||
-                 before->text == "," || before->text == "{") &&
+                 before->text == "," || before->text == "{" || before->text == "(" ||
+                 before->text == ":") &&
                 i + 1 < items.size() && items[i + 1].kind == Token::Number) {
                 item.role = SyntaxLayout::Prefix;
             }

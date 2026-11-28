@@ -553,5 +553,34 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b'1_000u32',formatted)
         self.assertIn(b'1.00e+02f64',formatted)
 
+    def test_tuples_and_destructuring_patterns(self):
+        source=(
+            'module test;\n'
+            'struct Point{x:i32;y:i32;}\n'
+            'fn pair():(i32,(i32,Point)){return(1,(2,Point{x:3,y:4}));}\n'
+            'fn f(xs:Slice<i32>){\n'
+            '    let(a,(var b,p))=pair();\n'
+            '    let{x,y:py}=p;\n'
+            '    let v=pair().1.0+pair().1.1.x+pair().1.1.y;\n'
+            '    var t=((1,2),(3,4));\n'
+            '    t.0.1=5;\n'
+            '    for((i,elem)in xs.enumerate()){discard i;discard elem;}\n'
+            '    match (a,b) {\n'
+            '        (-1,{x:-2})=>{}\n'
+            '        (0,1..=3)=>{}\n'
+            '        _=>{discard x;discard py;discard v;}\n'
+            '    }\n'
+            '}\n'
+        )
+        formatted=self.stable(source)
+        self.assertIn(b'fn pair(): (i32, (i32, Point)) {',formatted)
+        self.assertIn(b'return (1, (2, Point { x: 3, y: 4 }));',formatted)
+        self.assertIn(b'let (a, (var b, p)) = pair();',formatted)
+        self.assertIn(b'let { x, y: py } = p;',formatted)
+        self.assertIn(b'pair().1.0 + pair().1.1.x + pair().1.1.y;',formatted)
+        self.assertIn(b't.0.1 = 5;',formatted)
+        self.assertIn(b'for ((i, elem) in xs.enumerate()) {',formatted)
+        self.assertIn(b'(-1, { x: -2 }) => {}',formatted)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

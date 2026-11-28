@@ -523,6 +523,16 @@ LAYOUT_SNIPPETS = {
                          b"fn Box<u8, Box<T>>.n(self: &Self) {}\n"),
     "conditional-conformance": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
                                 b"Box<T: ops::Eq + ops::Order, U: ops::Eq> impl ops::Eq;\n"),
+    "tuples-and-patterns": (b"module m;\nstruct Point { x: i32; y: i32; }\n"
+                            b"fn pair(): (i32, (i32, Point)) { return (1, (2, Point { x: 3, y: 4 })); }\n"
+                            b"fn f(xs: Slice<i32>) {\n    let (a, (var b, p)) = pair();\n"
+                            b"    let { x, y: py } = p;\n    let Point { x: qx, .. } = p;\n"
+                            b"    let v = pair().1.0 + pair().1.1.x;\n"
+                            b"    var t = ((1, 2), (3, 4)); t.0.1 = 5;\n"
+                            b"    for ((i, elem) in xs.enumerate()) { }\n"
+                            b"    for ({ x: fx, .. } in pts) { }\n"
+                            b"    match (a, p) { (-1, { x: -2, .. }) => { }, (0, { y: 1..=3, .. }) => 1, _ => 2, }\n"
+                            b"    if let (1, true) = opt { }\n}\n"),
 }
 
 # Large tables (slice 7: growable, no capacity caps): 1000 `>>=` splits of nested generics,
@@ -548,6 +558,13 @@ RENDER_SNIPPETS = {
     "render-wrap": (b"module m;\nfn f() {\n    g(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccccc,"
                     b" dddddddddddddddddddddd, eeeeeeeeeeee);\n    h(1, [2, 3], S { a: 1 });\n}\n"),
     "render-crlf": b"module m;\r\nfn f() {\r\n    // c\r\n    match x { -5..=-1 | 3 => 1, _ => 2, }\r\n}\r\n",
+    "render-tuples-and-patterns": (b"module m;\nstruct Pt { x: i32; y: i32; }\n"
+                                   b"fn f(xs: Slice<i32>): (i32, Pt) {\n"
+                                   b"    let (a, var b) = (1, 2); let { x, y: py } = Pt { x: 1, y: 2 };\n"
+                                   b"    let v = n.0.1.2 + n.0.x;\n"
+                                   b"    for ((i, elem) in xs.enumerate()) { }\n"
+                                   b"    match (a, b) { (-1, { x: -2 }) => { }, _ => 1, }\n"
+                                   b"    return (a, Pt { x: b, y: v });\n}\n"),
     # R5.8b: C++ E0124 refusals (`params` not last, not exactly `Slice<T>`, in a closure).
     "params-not-last": b"module m;\nfn f(params xs: Slice<i32>, y: i32) { }\n",
     "params-slice-mut": b"module m;\nfn f(params xs: SliceMut<i32>) { }\n",

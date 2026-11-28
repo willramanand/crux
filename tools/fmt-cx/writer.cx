@@ -326,7 +326,7 @@ fn space_between(src: StringView, left: Item, right: Item): bool {
         return false;
     }
     if (is(src, right, ".") && role(right) != layout::prefix) {
-        return kind(left) == 1 || kind(left) == 2;
+        return kind(left) == 1;
     }
     if (is(src, left, ".") || is(src, left, "::") || is(src, left, "(") ||
         is(src, left, "[") || role(left) == layout::angle_open) {
@@ -339,7 +339,31 @@ fn space_between(src: StringView, left: Item, right: Item): bool {
         return false;
     }
     if (is(src, right, "(")) {
-        return role(right) != layout::list && role(right) != layout::tight;
+        if (role(right) == layout::tight) {
+            return false;
+        }
+        if (role(right) == layout::list) {
+            if (is(src, left, ")") || is(src, left, "]") || role(left) == layout::angle_close) {
+                return false;
+            }
+            if (kind(left) == 2 && left.end > left.start) {
+                let tail = src.byte(left.end as usize - 1);
+                if ((tail >= b'a' && tail <= b'z') || (tail >= b'A' && tail <= b'Z') ||
+                    tail == b'_') {
+                    return false;
+                }
+            }
+            if (kind(left) != 0) {
+                return true;
+            }
+            return is(src, left, "let") || is(src, left, "var") || is(src, left, "return") ||
+                is(src, left, "match") || is(src, left, "in") || is(src, left, "yield") ||
+                is(src, left, "discard") || is(src, left, "defer") || is(src, left, "move") ||
+                is(src, left, "try") || is(src, left, "await") || is(src, left, "spawn") ||
+                is(src, left, "else") || is(src, left, "as") || is(src, left, "if") ||
+                is(src, left, "while") || is(src, left, "for") || is(src, left, "fails");
+        }
+        return true;
     }
     if (is(src, right, "[")) {
         return role(right) != layout::tight;
@@ -732,8 +756,8 @@ fn mark_pattern_signs(src: StringView, f: &mut Format) {
         if (is(src, it, "-") && role(it) == 0 && has_before && i + 1 < f.item_count) {
             let b = f.items[before];
             if ((is(src, b, "..=") || is(src, b, "..") || is(src, b, "|") ||
-                is(src, b, ",") ||
-                is(src, b, "{")) && kind(f.items[i + 1]) == 1) {
+                is(src, b, ",") || is(src, b, "{") || is(src, b, "(") ||
+                is(src, b, ":")) && kind(f.items[i + 1]) == 1) {
                 f.items[i].info = it.info | layout::prefix;
             }
         }

@@ -581,10 +581,27 @@ fn bound(src: StringView, p: &mut Layout) {
 
 fn type_atom(src: StringView, p: &mut Layout) {
     if (eat(src, p, "(")) {
+        if (at(src, p, ")")) {
+            fail(p);
+            return;
+        }
         // D591: `x as (u8*)` parses the pointer suffix (C++ `CastTypeScope` false).
         let outer = p.in_cast;
         p.in_cast = false;
         parse_type(src, p);
+        if (eat(src, p, ",")) {
+            if (at(src, p, ")")) {
+                fail(p);
+                p.in_cast = outer;
+                return;
+            }
+            while (p.failed == 0) {
+                parse_type(src, p);
+                if (eat(src, p, ",") == false || at(src, p, ")")) {
+                    break;
+                }
+            }
+        }
         p.in_cast = outer;
         need(src, p, ")");
         return;
@@ -2219,6 +2236,115 @@ fn match_arm(src: StringView, p: &mut Layout): bool {
     return false;
 }
 
+// `T {`, `m::T {`, `Pair<u8> {` struct pattern prefix (C++ `typed_struct_pattern_follows`).
+fn typed_struct_pattern_follows(src: StringView, p: &mut Layout): bool {
+    let next = following(src, p);
+    return lex::code(p.tok.kind) == 0 &&
+        (is(src, next, "{") || is(src, next, "::") || is(src, next, "<"));
+}
+
+// Nested match subpattern starter (C++ `sub_pattern_follows`).
+fn sub_pattern_follows(src: StringView, p: &mut Layout): bool {
+    let kind = lex::code(p.tok.kind);
+    return at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p) ||
+        at(src, p, "true") || at(src, p, "false") || at(src, p, "-") ||
+        kind == 1 || kind == 6;
+}
+
+// Recursive match pattern (C++ `parse_match_pattern`).
+fn sub_match_pattern(src: StringView, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    let kind = lex::code(p.tok.kind);
+    if (eat(src, p, "_")) {
+        p.depth -= 1;
+        return;
+    }
+    if (eat(src, p, "true") || eat(src, p, "false")) {
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, "-") || kind == 1 || kind == 6) {
+        while (p.failed == 0) {
+            pattern_literal(src, p);
+            if (eat(src, p, "..") || eat(src, p, "..=")) {
+                pattern_literal(src, p);
+            }
+            if (eat(src, p, "|") == false) {
+                break;
+            }
+        }
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, "(")) {
+        mark_need(src, p, "(", list);
+        if (at(src, p, ")")) {
+            fail(p);
+            p.depth -= 1;
+            return;
+        }
+        var arity: usize = 0;
+        var rest = false;
+        while (p.failed == 0 && at(src, p, ")") == false) {
+            if (eat(src, p, "..")) {
+                rest = true;
+                if (eat(src, p, ",") && at(src, p, ")") == false) {
+                    fail(p);
+                }
+                break;
+            }
+            arity += 1;
+            sub_match_pattern(src, p);
+            if (eat(src, p, ",") == false) {
+                break;
+            }
+        }
+        need(src, p, ")");
+        if (arity == 0 || (arity == 1 && rest == false)) {
+            fail(p);
+        }
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
+        if (at(src, p, "{") == false) {
+            parse_type(src, p);
+        }
+        mark_need(src, p, "{", list);
+        while (p.failed == 0 && at(src, p, "}") == false) {
+            if (eat(src, p, "..")) {
+                if (eat(src, p, ",") && at(src, p, "}") == false) {
+                    fail(p);
+                }
+                break;
+            }
+            if (at(src, p, "var")) {
+                fail(p);
+                break;
+            }
+            identifier(src, p);
+            if (eat(src, p, ":")) {
+                sub_match_pattern(src, p);
+            }
+            if (eat(src, p, ",") == false) {
+                break;
+            }
+        }
+        need(src, p, "}");
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, "var")) {
+        fail(p);
+        p.depth -= 1;
+        return;
+    }
+    identifier(src, p);
+    p.depth -= 1;
+}
+
 // C++ `match_pattern`: one arm pattern (also the `if let PATTERN =` form, D-C221).
 fn match_pattern(src: StringView, p: &mut Layout) {
     if (eat(src, p, "_")) {
@@ -2226,9 +2352,15 @@ fn match_pattern(src: StringView, p: &mut Layout) {
         take(src, p);
         mark_need(src, p, "(", tight);
         if (at(src, p, ")") == false) {
-            identifier(src, p);
+            if (sub_pattern_follows(src, p)) {
+                sub_match_pattern(src, p);
+            } else {
+                identifier(src, p);
+            }
         }
         need(src, p, ")");
+    } else if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
+        sub_match_pattern(src, p);
     } else if (at(src, p, ".") == false) {
         // Integer / char literal, `a..=b` and half-open `a..b` (D-C220) range patterns,
         // `|`-separated (D650).
@@ -2251,7 +2383,11 @@ fn match_pattern(src: StringView, p: &mut Layout) {
                 while (p.failed == 0) {
                     identifier(src, p);
                     if (eat(src, p, ":")) {
-                        identifier(src, p);
+                        if (sub_pattern_follows(src, p)) {
+                            sub_match_pattern(src, p);
+                        } else {
+                            identifier(src, p);
+                        }
                     }
                     if (eat(src, p, ",") == false || at(src, p, "}")) {
                         break;
@@ -2398,9 +2534,36 @@ fn primary(src: StringView, p: &mut Layout, named: bool, statement_match: bool):
         expression(src, p, 12, named, false);
         return shape_other;
     }
-    if (eat(src, p, "(")) {
+    if (at(src, p, "(")) {
+        let opening = p.tok.start;
+        take(src, p);
+        if (at(src, p, ")")) {
+            fail(p);
+            return shape_other;
+        }
+        if (lex::code(p.tok.kind) == 0 && is(src, following(src, p), ":")) {
+            fail(p);
+        }
         // C++ returns the inner node: `(a)` stays a Name (`(a) { x: 1 }`, `(a).b` folds).
         var inner = expression(src, p, 1, true, false);
+        if (eat(src, p, ",")) {
+            if (at(src, p, ")")) {
+                fail(p);
+                return shape_other;
+            }
+            mark(p, opening, list);
+            while (p.failed == 0 && at(src, p, ")") == false) {
+                if (lex::code(p.tok.kind) == 0 && is(src, following(src, p), ":")) {
+                    fail(p);
+                }
+                expression(src, p, 1, true, false);
+                if (eat(src, p, ",") == false) {
+                    break;
+                }
+            }
+            need(src, p, ")");
+            return shape_other;
+        }
         need(src, p, ")");
         if (inner == shape_statement_match) {
             inner = shape_match;
@@ -2656,6 +2819,82 @@ fn expression(src: StringView, p: &mut Layout, lowest: u32, named: bool, stateme
             continue;
         }
         if (eat(src, p, ".")) {
+            let member_kind = lex::code(p.tok.kind);
+            if (member_kind == 1 || member_kind == 2) {
+                let tok = p.tok;
+                var ident = false;
+                if (member_kind == 1) {
+                    var idx = tok.start;
+                    while (idx < tok.end) {
+                        if (ascii::is_digit(src.byte(idx)) == false) {
+                            fail(p);
+                            break;
+                        }
+                        idx += 1;
+                    }
+                    take(src, p);
+                } else {
+                    var dot = tok.start;
+                    while (dot < tok.end && src.byte(dot) != b'.') {
+                        dot += 1;
+                    }
+                    if (dot == tok.start || dot + 1 >= tok.end) {
+                        fail(p);
+                    } else {
+                        var idx = tok.start;
+                        while (idx < dot) {
+                            if (ascii::is_digit(src.byte(idx)) == false) {
+                                fail(p);
+                                break;
+                            }
+                            idx += 1;
+                        }
+                        var digits_after = true;
+                        idx = dot + 1;
+                        while (idx < tok.end) {
+                            if (ascii::is_digit(src.byte(idx)) == false) {
+                                digits_after = false;
+                                break;
+                            }
+                            idx += 1;
+                        }
+                        if (digits_after == false) {
+                            let s0 = src.byte(dot + 1);
+                            let valid_start = ascii::is_alpha(s0) || s0 == b'_';
+                            var valid_rest = valid_start;
+                            idx = dot + 2;
+                            while (idx < tok.end && valid_rest) {
+                                let c = src.byte(idx);
+                                if (ascii::is_alpha(c) == false && ascii::is_digit(c) == false &&
+                                    c != b'_') {
+                                    valid_rest = false;
+                                }
+                                idx += 1;
+                            }
+                            if (valid_rest) {
+                                let saved = p.tok;
+                                p.tok = lex::Token { kind: saved.kind, start: dot + 1, end: tok.end,
+                                                     error: 0 };
+                                let ok_word = reserved(src, p) == false || at(src, p, "new");
+                                p.tok = saved;
+                                if (ok_word) {
+                                    ident = true;
+                                } else {
+                                    fail(p);
+                                }
+                            } else {
+                                fail(p);
+                            }
+                        }
+                    }
+                    take(src, p);
+                    if (ident && type_arguments_follow(src, p)) {
+                        type_arguments(src, p);
+                    }
+                }
+                shape = shape_member;
+                continue;
+            }
             member_name(src, p); // a name path stays a name (C++ folds `a.b` into the Name)
             // D468 / H2.2a: a generic method's explicit args (`value.m<T>(..)`, `f().cast<U>()`).
             if (shape == shape_name) {
@@ -2977,16 +3216,109 @@ fn assignment(src: StringView, p: &mut Layout): bool {
         at(src, p, "-%=") || at(src, p, "*%=");
 }
 
+// Destructuring element (C++ `parse_binding_element`).
+fn binding_element(src: StringView, p: &mut Layout) {
+    if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
+        binding_pattern(src, p);
+        return;
+    }
+    eat(src, p, "var");
+    if (at(src, p, "_")) {
+        take(src, p);
+        return;
+    }
+    let name = p.tok;
+    identifier(src, p);
+    p.locals.push(name);
+}
+
+// Tuple / struct destructuring pattern (C++ `parse_binding_pattern`).
+fn binding_pattern(src: StringView, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    if (at(src, p, "(")) {
+        mark_need(src, p, "(", list);
+        if (at(src, p, ")")) {
+            fail(p);
+            p.depth -= 1;
+            return;
+        }
+        var arity: usize = 0;
+        var rest = false;
+        while (p.failed == 0 && at(src, p, ")") == false) {
+            if (eat(src, p, "..")) {
+                rest = true;
+                if (eat(src, p, ",") && at(src, p, ")") == false) {
+                    fail(p);
+                }
+                break;
+            }
+            arity += 1;
+            binding_element(src, p);
+            if (eat(src, p, ",") == false) {
+                break;
+            }
+        }
+        need(src, p, ")");
+        if (arity == 0 || (arity == 1 && rest == false)) {
+            fail(p);
+        }
+        p.depth -= 1;
+        return;
+    }
+    if (at(src, p, "{") == false) {
+        parse_type(src, p);
+    }
+    mark_need(src, p, "{", list);
+    while (p.failed == 0 && at(src, p, "}") == false) {
+        if (eat(src, p, "..")) {
+            if (eat(src, p, ",") && at(src, p, "}") == false) {
+                fail(p);
+            }
+            break;
+        }
+        let saw_var = eat(src, p, "var");
+        let field = p.tok;
+        identifier(src, p);
+        if (eat(src, p, ":")) {
+            if (saw_var) {
+                fail(p);
+            }
+            binding_element(src, p);
+        } else {
+            p.locals.push(field);
+        }
+        if (eat(src, p, ",") == false) {
+            break;
+        }
+    }
+    need(src, p, "}");
+    p.depth -= 1;
+}
+
 /// `Parser::simple`: a binding, an expression or an assignment, `;` when `semicolon`.
 fn simple(src: StringView, p: &mut Layout, semicolon: bool) {
     if (eat(src, p, "let") || eat(src, p, "var")) {
-        p.locals.push(p.tok);
-        identifier(src, p);
-        if (eat(src, p, ":")) {
-            parse_type(src, p);
+        if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
+            binding_pattern(src, p);
+            if (eat(src, p, ":")) {
+                parse_type(src, p);
+            }
+            need(src, p, "=");
+            expression(src, p, 1, true, false);
+            if (semicolon == false) {
+                fail(p);
+            }
+        } else {
+            p.locals.push(p.tok);
+            identifier(src, p);
+            if (eat(src, p, ":")) {
+                parse_type(src, p);
+            }
+            need(src, p, "=");
+            expression(src, p, 1, true, false);
         }
-        need(src, p, "=");
-        expression(src, p, 1, true, false);
     } else {
         let shape = expression(src, p, 1, true, false);
         if (assignment(src, p)) {
@@ -3035,6 +3367,58 @@ fn statement(src: StringView, p: &mut Layout) {
     }
     statement_body(src, p);
     p.depth -= 1;
+}
+
+// True when `for (` begins a `PATTERN in` loop (C++ `for_in_pattern_follows`).
+fn for_in_pattern_follows(src: StringView, p: &mut Layout): bool {
+    let next = following(src, p);
+    if (lex::code(p.tok.kind) == 0 && (is(src, next, "in") || is(src, next, ","))) {
+        return true;
+    }
+    if (at(src, p, "(") == false && at(src, p, "{") == false &&
+        typed_struct_pattern_follows(src, p) == false) {
+        return false;
+    }
+    var t = p.tok;
+    var paren: i64 = 0;
+    var brace: i64 = 0;
+    var angle: i64 = 0;
+    var saw_delim = false;
+    while (lex::code(t.kind) != 4 && lex::code(t.kind) != 7) {
+        if (is(src, t, ";")) {
+            return false;
+        }
+        if (is(src, t, "(")) {
+            paren += 1;
+            saw_delim = true;
+        } else if (is(src, t, ")")) {
+            if (paren == 0) {
+                return false;
+            }
+            paren -= 1;
+        } else if (is(src, t, "{")) {
+            brace += 1;
+            saw_delim = true;
+        } else if (is(src, t, "}")) {
+            if (brace == 0) {
+                return false;
+            }
+            brace -= 1;
+        } else if (is(src, t, "<")) {
+            angle += 1;
+        } else if (lex::code(t.kind) == 3 && src.byte(t.start) == b'>' && angle > 0) {
+            var k = t.start;
+            while (k < t.end && src.byte(k) == b'>' && angle > 0) {
+                angle -= 1;
+                k += 1;
+            }
+        }
+        t = lex::next(src, t.end);
+        if (saw_delim && paren == 0 && brace == 0 && angle == 0) {
+            return is(src, t, "in");
+        }
+    }
+    return false;
 }
 
 fn statement_body(src: StringView, p: &mut Layout) {
@@ -3108,19 +3492,29 @@ fn statement_body(src: StringView, p: &mut Layout) {
     }
     if (eat(src, p, "for")) {
         mark_need(src, p, "(", control);
-        let next = following(src, p);
-        if (lex::code(p.tok.kind) == 0 && (is(src, next, "in") || is(src, next, ","))) {
-            // L1 (D627): `for (x in xs)` / `for (i in a..b)` / `a..=b`.
-            let name = p.tok;
-            identifier(src, p);
+        if (for_in_pattern_follows(src, p)) {
+            // L1 / L2: `for (x in xs)` / `for ((i, x) in xs.enumerate())` / `for ({ x, y } in pts)`.
+            let outer_locals = p.locals.len();
+            if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
+                binding_pattern(src, p);
+            } else {
+                let name = p.tok;
+                identifier(src, p);
+                if (at(src, p, ",")) {
+                    fail(p);
+                }
+                p.locals.push(name);
+            }
             need(src, p, "in");
             expression(src, p, 1, true, false);
             if (eat(src, p, "..") || eat(src, p, "..=")) {
                 expression(src, p, 1, true, false);
             }
             need(src, p, ")");
-            p.locals.push(name);
             block_stmt(src, p);
+            if (p.locals.len() > outer_locals) {
+                p.locals.truncate(outer_locals);
+            }
             return;
         }
         if (at(src, p, ";") == false) {
