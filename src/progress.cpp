@@ -46,6 +46,18 @@ struct Renderer {
     int console = -1; // /dev/tty
 #endif
 };
+// Mirrors for clear_after_fault, which runs in a crash handler (no lock, no allocation): the
+// width on the terminal line now, and where the line is drawn (null / -1 = stderr). `faulted`
+// stops every later draw once the crash report owns the terminal.
+std::atomic<size_t> fault_width{0};
+std::atomic<bool> faulted{false};
+std::atomic<bool> eager_draw{false};
+#ifdef _WIN32
+std::atomic<HANDLE> fault_console{nullptr};
+#else
+std::atomic<int> fault_console{-1};
+#endif
+
 Renderer& renderer() {
     static Renderer instance;
     return instance;
@@ -205,10 +217,11 @@ void clear_locked(Renderer& r) {
     }
     write_terminal(r, "\r" + std::string(r.drawn, ' ') + "\r");
     r.drawn = 0;
+    fault_width.store(0, std::memory_order_relaxed);
     r.shown.clear();
 }
 void draw_locked(Renderer& r) {
-    if (r.mode != Mode::tty || r.holds) {
+    if (r.mode != Mode::tty || r.holds || faulted.load(std::memory_order_relaxed)) {
         return;
     }
     auto text = line_locked(r);
@@ -226,6 +239,7 @@ void draw_locked(Renderer& r) {
     }
     write_terminal(r, out);
     r.drawn = std::max(r.drawn, text.size());
+    fault_width.store(r.drawn, std::memory_order_relaxed);
     r.shown = std::move(text);
 }
 // The plain line for the stage that just ended. Render lock held.
@@ -335,6 +349,12 @@ bool start(Mode mode, bool console) {
         r.holds = 0;
         r.drawn = 0;
         r.shown.clear();
+        fault_width.store(0, std::memory_order_relaxed);
+#ifdef _WIN32
+        fault_console.store(r.console == INVALID_HANDLE_VALUE ? nullptr : r.console);
+#else
+        fault_console.store(r.console);
+#endif
         state.stage.store(static_cast<uint8_t>(Stage::none), std::memory_order_relaxed);
         state.on.store(true, std::memory_order_relaxed);
     }
@@ -370,6 +390,12 @@ void stop_progress() {
     }
     const std::lock_guard lock(r.mutex);
     r.mode = Mode::off;
+    fault_width.store(0, std::memory_order_relaxed);
+#ifdef _WIN32
+    fault_console.store(nullptr);
+#else
+    fault_console.store(-1);
+#endif
 #ifdef _WIN32
     if (r.console != INVALID_HANDLE_VALUE) {
         CloseHandle(r.console);
@@ -402,6 +428,56 @@ void begin(Stage stage, uint64_t total) {
     state.cached.store(0, std::memory_order_relaxed);
     r.stage_start = Clock::now();
     state.stage.store(static_cast<uint8_t>(stage), std::memory_order_relaxed);
+    if (eager_draw.load(std::memory_order_relaxed)) {
+        draw_locked(r);
+    }
+}
+void draw_at_begin(bool on) {
+    eager_draw.store(on, std::memory_order_relaxed);
+}
+void clear_after_fault() noexcept {
+    faulted.store(true);
+    auto width = fault_width.exchange(0);
+    if (width == 0) {
+        return;
+    }
+    static constexpr char blanks[] =
+        "\r                                                               ";
+    static constexpr size_t chunk = sizeof blanks - 2; // the blanks after the leading `\r`
+#ifdef _WIN32
+    auto* target = fault_console.load();
+    if (target == nullptr) {
+        target = GetStdHandle(STD_ERROR_HANDLE);
+    }
+    const auto put = [target](const char* data, size_t size) {
+        DWORD written = 0;
+        if (target != nullptr && target != INVALID_HANDLE_VALUE) {
+            WriteFile(target, data, static_cast<DWORD>(size), &written, nullptr);
+        }
+    };
+#else
+    auto target = fault_console.load();
+    if (target < 0) {
+        target = 2;
+    }
+    const auto put = [target](const char* data, size_t size) {
+        while (size > 0) {
+            const auto wrote = ::write(target, data, size);
+            if (wrote <= 0) {
+                return;
+            }
+            data += wrote;
+            size -= static_cast<size_t>(wrote);
+        }
+    };
+#endif
+    put(blanks, 1);
+    while (width > 0) {
+        const auto count = width < chunk ? width : chunk;
+        put(blanks + 1, count);
+        width -= count;
+    }
+    put(blanks, 1);
 }
 void end(Stage stage) noexcept {
     if (!enabled()) {

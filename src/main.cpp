@@ -853,12 +853,15 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "provide a .cx source file; use crux for manifest builds", {0, 0});
         }
         // Under `crux` (stderr captured) the driver decides: CRUX_PROGRESS=always plus
-        // CRUX_INTERNAL_PROGRESS_CONSOLE=1 = draw on the terminal itself.
+        // CRUX_INTERNAL_PROGRESS_CONSOLE=1 = draw on the terminal itself. Test-only: =stderr =
+        // draw the terminal line on stderr anyway, at every stage start.
         if (const auto mode = progress::resolve(progress_flag, json)) {
-            const bool console =
-                *mode == progress::Mode::plain &&
-                environment_value("CRUX_INTERNAL_PROGRESS_CONSOLE").value_or("") == "1";
-            progress::start(console ? progress::Mode::tty : *mode, console);
+            const auto console_value = environment_value("CRUX_INTERNAL_PROGRESS_CONSOLE");
+            const bool plain = *mode == progress::Mode::plain;
+            const bool console = plain && console_value.value_or("") == "1";
+            const bool on_stderr = plain && console_value.value_or("") == "stderr";
+            progress::draw_at_begin(on_stderr);
+            progress::start(console || on_stderr ? progress::Mode::tty : *mode, console);
         }
         source.path = fs::absolute(input).lexically_normal().string();
         const auto* selected = find_target(target);

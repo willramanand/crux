@@ -2520,6 +2520,27 @@ class CompilerTests(unittest.TestCase):
                 self.assertIn("cruxc: internal compiler error: crashed while reporting", result.stderr)
                 self.assertEqual(build().returncode, 0)
 
+    # An internal compiler error (a crash, an LLVM fatal error) blanks the terminal progress line
+    # before its report: the report starts on a clean line (old: right after `[0/1] codegen`).
+    def test_internal_error_clears_progress_line(self):
+        source = self.fixture("module main; fn main():i32{return 42;}", "ice progress line")
+        output = source.parent / ("program.exe" if os.name == "nt" else "program")
+        for fault in ("llvm-crash", "llvm-fatal"):
+            with self.subTest(fault=fault):
+                env = {**os.environ, "CRUX_INTERNAL_IR_FAULT": fault,
+                       "CRUX_INTERNAL_PROGRESS_CONSOLE": "stderr"}
+                result = subprocess.run(
+                    [str(COMPILER), "build", str(source), "-o", str(output), "--progress=always",
+                     "--cache-root", str(source.parent / "cache")],
+                    cwd=WORK, env=env, capture_output=True, timeout=60 * SCALE)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                stderr = result.stderr
+                report = stderr.find(b"E9001")
+                self.assertGreater(report, 0, stderr)
+                drawn = stderr.rfind(b"\r[", 0, report)
+                self.assertGreaterEqual(drawn, 0, stderr)
+                self.assertRegex(stderr[drawn:report], rb"^\r\[[^\r]*codegen[^\r]*\r +\r", stderr)
+
     # P1c 13 (D37): a program of several CGUs, each module calling the next.
     PARALLEL_MODULES = {"main.cx": "module app; import m1; fn main():i32{return m1::f(0);}"}
     for index in range(1, 8):

@@ -125,6 +125,12 @@ class Hold {
   private:
     bool active_;
 };
+// Crash handlers (crash.cpp): blanks the terminal line before the report and stops every later
+// draw. Async-signal safe: atomics and WriteFile / write only; no lock, no allocation.
+void clear_after_fault() noexcept;
+// Test-only (CRUX_INTERNAL_PROGRESS_CONSOLE=stderr): draws the line at every stage start too,
+// not only on the ticker, so a short build shows it.
+void draw_at_begin(bool on);
 // Prints one whole line to stderr (cleared terminal line first): a final summary.
 void print_line(const std::string& line);
 // RAII for a compiler run: stops progress on every exit path.
