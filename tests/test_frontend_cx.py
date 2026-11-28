@@ -490,39 +490,216 @@ CHECK_FILES = {
     ),
 }
 
+# P3.4a carry samples: (main.cx, dump lines it must hold).
+CARRY_FILES = {
+    "statements": ("""module main;
+
+struct Box<T> {
+    x: T;
+}
+
+struct Local {
+    x: i32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+i32 impl Show;
+
+u8 impl Show;
+
+Local impl Show;
+
+Box<i32> impl Show;
+
+Box<T: Show> impl Show;
+
+Pair<X: Show, Y> impl Show;
+
+fn i32.show(self: &Self): i32 {
+    return 1;
+}
+
+fn i32.show(self: &Self): i32 {
+    return 2;
+}
+
+fn u8.show<T>(self: &Self): i32 {
+    return 3;
+}
+
+fn Local.show(self: &Self): i32 {
+    return 4;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""", ["a bounded statement head", "in its own module; list it on the declaration",
+      "names one instance of generic type 'Box'", "is already defined for this type",
+      'fn "u8.show" "crux_fn_main$u8.show" 1 0 0 "T"',
+      'fn "Local.show" "crux_fn_main$Local.show" 1 0 0']),
+    "owner_bounds": ("""module main;
+
+struct Box<T> {
+    x: T;
+}
+
+struct Local {
+    x: i32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+fn Box<T: Show>.get(self: &Self): i32 {
+    return 5;
+}
+
+fn Local<T: Show>.bad(self: &Self): i32 {
+    return 6;
+}
+
+fn Pair<A: Show>.short(self: &Self): i32 {
+    return 7;
+}
+
+fn Pair<A: Show, B>.full(self: &Self): i32 {
+    return 8;
+}
+
+fn Pair<X: Show, B>.renamed(self: &Self): i32 {
+    return 9;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""", ['fn "Box.get" "crux_fn_main$Box.get" 0 0 1 "T"',
+      'fn "Pair.full" "crux_fn_main$Pair.full" 0 0 2 "A" "B"',
+      "`Local` takes no parameters here", "re-spells every parameter of Pair<A, B>"]),
+    "markers": ("""module main;
+
+/// Raw handle, never shared mutably.
+struct Handle impl unsafe Share {
+    p: i32;
+}
+
+struct NoDoc impl unsafe Transfer {
+    p: i32;
+}
+
+struct Wrap<T> {
+    x: T;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+enum Tag {
+    One,
+}
+
+/// Wrap guards its value.
+Wrap<T: Share> impl unsafe Share;
+
+/// Twice.
+Wrap<T> impl unsafe Share;
+
+/// Wrong bound.
+Pair<A: Copy, B> impl unsafe Transfer;
+
+/// Wrong name.
+Pair<X, B> impl unsafe Share;
+
+/// Not unsafe.
+Tag impl Share;
+
+/// Foreign.
+i32 impl unsafe Share;
+
+/// Instance.
+Wrap<i32> impl unsafe Transfer;
+
+Tag impl unsafe Transfer;
+
+fn Wrap.get(self: &Self): i32 {
+    return 1;
+}
+
+fn Tag.get(self: &Self): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""", ["comment directly above the declaration", "'Wrap' already opts in to Share",
+      "'A: Copy' is not a marker condition", "as declared: 'A', not 'X'",
+      "is inferred from the type's parts", "`i32 impl unsafe Share;` belongs in the module",
+      "as declared: 'T', not 'i32'", "comment directly above the statement",
+      'fn "Tag.get" "crux_fn_main$Tag.get" 1 0 0', 'fn "Wrap.get" "crux_fn_main$Wrap.get" 1 0 0']),
+}
+
+
+def types_parity(cruxc, work, name, files, want):
+    """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
+    `crux-types-1` dump equals the C++ one, no unit unsupported, and it holds every `want`."""
+    project = work / name
+    project.mkdir()
+    for file, text in files.items():
+        (project / file).write_text(text, encoding="utf-8")
+    dumps, results = {}, {}
+    for side in ("cxx", "crux"):
+        dump = work / f"types-{name}-{side}.dump"
+        dump.unlink(missing_ok=True)
+        results[side] = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                             "--cache-root", work / (f"cache-{name}-" + side)], project,
+                            CRUX_INTERNAL_DUMP=f"types:{dump}")
+        dumps[side] = resolve_text(dump)
+    check(results["cxx"].returncode == 1 and results["crux"].returncode == 1 and
+          results["cxx"].stderr == results["crux"].stderr,
+          f"types {name}: same diagnostics both sides", results["crux"])
+    bodies, heads = dumps["crux"]
+    check(bodies != [] and set(heads) == {"crux"} and set(dumps["cxx"][1]) == {"cxx"},
+          f"types {name}: both sides dump, headed by their checker")
+    check(bodies == dumps["cxx"][0], f"types {name}: crux dump == cxx dump")
+    text = "".join(bodies)
+    missing = [w for w in want if w not in text]
+    check(not missing and " unsupported " not in text,
+          f"types {name}: sample covers {missing or want}")
+
 
 def crux_checker(cruxc, work):
     """P3.4a checker part 1 (compiler/src/check/declare.cx): the declare pass over duplicates,
     placeholders' namespace, struct / enum traits, lang items, type / fn generics (module alias,
     builtin shadow), owner generics adopted by `fn P.get`, interface members, C symbols (runtime
     prefix, cross-module duplicate, generic) sets what the C++ one does (`crux-types-1` dump)."""
-    project = work / "check"
-    project.mkdir()
-    for name, text in CHECK_FILES.items():
-        (project / name).write_text(text, encoding="utf-8")
-    dumps, results = {}, {}
-    for side in ("cxx", "crux"):
-        dump = work / f"types-{side}.dump"
-        dump.unlink(missing_ok=True)
-        results[side] = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
-                             "--cache-root", work / ("cache-check-" + side)], project,
-                            CRUX_INTERNAL_DUMP=f"types:{dump}")
-        dumps[side] = resolve_text(dump)
-    check(results["cxx"].returncode == 1 and results["crux"].returncode == 1 and
-          results["cxx"].stderr == results["crux"].stderr, "types: same diagnostics both sides",
-          results["crux"])
-    bodies, heads = dumps["crux"]
-    check(bodies != [] and set(heads) == {"crux"} and set(dumps["cxx"][1]) == {"cxx"},
-          "types: both sides dump, headed by their checker")
-    check(bodies == dumps["cxx"][0], "types: crux dump == cxx dump")
-    text = "".join(bodies)
     want = ['struct "S" "void" - - 1 0', 'struct "R" "main.R" 1 0 0 0', 'struct "L" "main.L" 0 1',
             'struct "V" "main.V" 1 0 1 0', 'fn "P.get" "crux_fn_main$P.get" 0 0 1 "T"',
             "named like the module alias", "shadows a builtin type", "duplicate interface member",
             "conflicts with the Crux runtime", "also declared in module main",
             "cannot be generic", 'const "K" "crux_const_main$K" 0 0']
-    missing = [w for w in want if w not in text]
-    check(not missing and " unsupported " not in text, f"types: sample covers {missing or want}")
+    types_parity(cruxc, work, "check", CHECK_FILES, want)
+    # P3.4a carry: conformance statements (desugar_statements), bounded members (owner bounds)
+    # and marker overrides (register_marker_overrides over the unit's source text).
+    for name, (text, want) in CARRY_FILES.items():
+        types_parity(cruxc, work, name, {"main.cx": text}, want)
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

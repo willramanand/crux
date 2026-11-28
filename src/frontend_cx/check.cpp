@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 1;
+constexpr uint32_t facts_format = 2;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -69,6 +69,8 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
             facts.global(alias);
             facts.global(name);
         }
+        // Format 2: the unit's source text (doc_comment_above, marker overrides).
+        facts.global(unit.source->text);
     }
     return facts;
 }
@@ -153,6 +155,7 @@ Facts sample_facts() {
     facts.words.push_back(1);                            // 16: builtins
     facts.global("Vec");                                 // 17, 18
     facts.global("Slice");                               // 19, 20
+    facts.global("module m;");                           // 21, 22: source text
     return facts;
 }
 
@@ -210,7 +213,7 @@ bool check_selftest() {
         uint32_t value;
     };
     const Bad cases[] = {
-        {0, 2},           // facts format
+        {0, 1},           // facts format
         {1, 0},           // no unit
         {1, 0x10000000},  // past unit_limit
         {1, 2},           // more units than words / arenas
@@ -221,6 +224,8 @@ bool check_selftest() {
         {14, 3},          // an empty / inverted string (3..3)
         {16, 0x7fffffff}, // a builtin count past the words left
         {20, 200},        // a builtin name past the bytes
+        {22, 200},        // the source text past the bytes
+        {21, 30},         // an inverted source text (30..22)
     };
     for (const auto& bad : cases) {
         auto facts = sample;
