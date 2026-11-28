@@ -154,6 +154,17 @@ bool module_name_slot(const std::string& text, size_t start) {
     }
     return true;
 }
+// The statement being typed at the end of `head` is a `for (` head: the text after the last
+// `{`, `}` or `;` starts with the `for` keyword.
+bool in_for_head(const std::string& head) {
+    const auto cut = head.find_last_of("{};");
+    size_t at = cut == std::string::npos ? 0 : cut + 1;
+    while (at < head.size() && std::isspace(static_cast<unsigned char>(head[at]))) {
+        ++at;
+    }
+    return head.compare(at, 3, "for") == 0 && at + 3 < head.size() &&
+           !identifier_char(head[at + 3]);
+}
 // Probe texts tried in order until the checker records the probe (D232): in place; as an
 // initializer field name (`name: 0`); with the open calls / indexes closed and the statement
 // ended, for a statement still being typed.
@@ -177,7 +188,7 @@ std::vector<std::string> probe_texts(const std::string& text, size_t start, size
     }
     if (std::find(lexical.open.begin(), lexical.open.end(), '{') != lexical.open.end()) {
         texts.push_back(head + closers + ";" + tail);
-        if (!closers.empty() && closers.find(')') != std::string::npos) {
+        if (!closers.empty() && closers.find(')') != std::string::npos && in_for_head(head)) {
             texts.push_back(head + closers + " {}" + tail);
             size_t tail_after = 0;
             while (tail_after < tail.size() &&
