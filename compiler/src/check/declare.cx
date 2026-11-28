@@ -4886,6 +4886,9 @@ fn storage_fit(c: &mut C, v: &View, t: u32, written: u32): u8 {
     if (k == table::k_optional || k == table::k_fn || k == table::k_dyn) {
         return fit_no;
     }
+    if (is_simd(c, t)) {
+        return fit_punt;
+    }
     if (k == table::k_scalar) {
         let id = c.types.operand(t);
         let n = bits(c.names.bytes_of(id));
@@ -5922,6 +5925,9 @@ fn sig_member(c: &mut C, v: &View, record: u32, method_id: u32, qualified: bool,
         return ok;
     }
     // impl_target: an enum or a number / bool / char.
+    if (is_simd(c, target)) {
+        return punt(c, "type-simd");
+    }
     if (kind == table::k_scalar) {
         if (bits(c.names.bytes_of(c.types.operand(target))) == 0) {
             return poison;
@@ -6122,7 +6128,7 @@ fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, e
     if (k == table::k_optional) {
         return punt(c, "sig-c-optional");
     }
-    if (k != table::k_scalar) {
+    if (k != table::k_scalar || is_simd(c, t)) {
         return punt(c, "sig-c-abi");
     }
     let id = c.types.operand(t);
@@ -6322,7 +6328,7 @@ fn c_size_zero(c: &mut C, t: u32, depth: u32): u8 {
         return size_some;
     }
     if (k == table::k_scalar) {
-        if (bits(c.names.bytes_of(c.types.operand(t))) != 0) {
+        if (bits(c.names.bytes_of(c.types.operand(t))) != 0 || is_simd(c, t)) {
             return size_some;
         }
         return size_unknown;
@@ -6390,6 +6396,9 @@ fn c_record_holds(c: &mut C, t: u32, simd: bool, depth: u32): u8 {
     if (k == table::k_scalar) {
         let n = c.names.bytes_of(c.types.operand(t));
         if (slice::eq<u8>(n, "f16".bytes()) || slice::eq<u8>(n, "bf16".bytes())) {
+            return 1;
+        }
+        if (simd && has_prefix(n, "Simd<")) {
             return 1;
         }
         return 0;
@@ -6986,6 +6995,9 @@ fn c_compat_in(c: &mut C, t: u32, open: usize): u8 {
         let n = c.names.bytes_of(c.types.operand(t));
         if (bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !slice::eq<u8>(n, "char".bytes())) {
             return fit_yes;
+        }
+        if (has_prefix(n, "Simd<")) {
+            return fit_yes; // H7.3: Simd = clang `vector_size` / `__m128` field layout
         }
         return fit_no;
     }
@@ -7869,6 +7881,9 @@ fn fn_c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32
     if (is_pointer(c, t) || c_fn(c, t) || null_niche(c, t)) {
         return ok;
     }
+    if (is_simd(c, t)) {
+        return punt(c, "type-simd");
+    }
     if (k == table::k_scalar) {
         let name = c.names.bytes_of(c.types.operand(t));
         let n = bits(name);
@@ -8127,24 +8142,122 @@ fn has_prefix(name: Slice<u8>, prefix: StringView): bool {
     return name.len() >= p.len() && slice::eq<u8>(name[0..p.len()], p);
 }
 
-// H7.3 simd_alias spellings (`f32x4`): a punt (over-approximate: any scalar lane + digits).
-fn simd_like(name: Slice<u8>): bool {
-    if (name.len() > 8) {
-        return false;
+// checker.cpp simd_alias (H7.3, spec SIMD rule 1): `TxN` names `Simd<T, N>` when N * bits(T)
+// is 64, 128, 256 or 512 and T is an integer, float or half lane type. The lane count, 0 for
+// every other name (the lane is `name[0..x]`, x = the first `x`).
+fn simd_alias(name: Slice<u8>): u64 {
+    var x: usize = 0;
+    while (x < name.len() && name[x] != b'x') {
+        x += 1;
     }
-    for (var x: usize = 2; x + 1 < name.len(); x += 1) {
-        if (name[x] != b'x' || bits(name[0..x]) == 0) {
-            continue;
-        }
-        var digits = true;
-        for (var k = x + 1; k < name.len(); k += 1) {
-            digits = digits && name[k] >= b'0' && name[k] <= b'9';
-        }
-        if (digits) {
-            return true;
-        }
+    if (x == name.len() || x < 2 || x + 1 >= name.len() || name.len() > 8) {
+        return 0;
     }
-    return false;
+    var lanes: u64 = 0;
+    for (var i = x + 1; i < name.len(); i += 1) {
+        if (name[i] < b'0' || name[i] > b'9' || (i == x + 1 && name[i] == b'0')) {
+            return 0;
+        }
+        lanes = lanes * 10 + (name[i] - b'0') as u64;
+    }
+    let lane = name[0..x];
+    if (!simd_lane(lane)) {
+        return 0;
+    }
+    let total = lanes * bits(lane) as u64;
+    if (total != 64 && total != 128 && total != 256 && total != 512) {
+        return 0;
+    }
+    return lanes;
+}
+
+// An integer, float or half scalar name (`Type::integer() || floating()`, not `char`).
+fn simd_lane(lane: Slice<u8>): bool {
+    return bits(lane) != 0 && !slice::eq<u8>(lane, "bool".bytes()) && !slice::eq<u8>(lane, "char".bytes());
+}
+
+// Type::simd_of: the scalar-kind type named `Simd<lane, lanes>` (the C++ primitive's name).
+fn simd_of(c: &mut C, lane: Slice<u8>, lanes: u64): u32 {
+    var spelled = ArrayList<u8>.new();
+    spelled.extend_from_slice("Simd<".bytes());
+    spelled.extend_from_slice(lane);
+    spelled.extend_from_slice(", ".bytes());
+    number(&mut spelled, lanes);
+    spelled.push(b'>');
+    let id = c.names.intern(spelled.as_slice());
+    return c.types.make(table::k_scalar, id, 0);
+}
+
+// Type::simd(): a `Simd<T, N>` (a scalar-kind type named `Simd<..>`).
+fn is_simd(c: &mut C, t: u32): bool {
+    return c.types.kind(t) == table::k_scalar && has_prefix(c.names.bytes_of(c.types.operand(t)), "Simd<");
+}
+
+// resolve_type_shape's `Simd<T, N>` (H7.3: compiler-known, no import) after simd_type's D-H7.1
+// checks (E0850).
+fn simd_instance(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let list = view::node_of(v, view::num(v, t, CxfTag.args, 0), ast::k_list, &mut c.bad);
+    if (list == 0) {
+        return stop;
+    }
+    var shape = view::count(v, list, CxfTag.item) == 2;
+    var lane_arg: u32 = 0;
+    var count_arg: u32 = 0;
+    if (shape) {
+        lane_arg = child(c, v, list, CxfTag.item, 0, ast::k_type_argument);
+        count_arg = child(c, v, list, CxfTag.item, 1, ast::k_type_argument);
+        if (lane_arg == 0 || count_arg == 0) {
+            return stop;
+        }
+        shape = !view::has(v, lane_arg, CxfTag.value) && view::has(v, count_arg, CxfTag.value);
+    }
+    if (!shape) {
+        msg_start(c);
+        msg_text(c, "Simd takes a lane type and a lane count: Simd<T, N>");
+        return fail(c, "E0102", start, end);
+    }
+    if (flag(v, lane_arg, CxfTag.resolved)) {
+        return punt(c, "type-arg-resolved");
+    }
+    let at = child(c, v, lane_arg, CxfTag.type_, 0, ast::k_type);
+    if (at == 0) {
+        return stop;
+    }
+    let r = resolve(c, v, at, v.starts[lane_arg as usize], v.ends[lane_arg as usize]);
+    if (r != ok) {
+        return r;
+    }
+    let lane = c.rt;
+    let x = child(c, v, count_arg, CxfTag.value, 0, ast::k_expr);
+    if (x == 0) {
+        return stop;
+    }
+    let folded = fold_length(c, v, x);
+    if (folded != ok) {
+        return folded;
+    }
+    let lanes = c.length;
+    let cs = v.starts[count_arg as usize];
+    let ce = v.ends[count_arg as usize];
+    let lane_name = c.types.operand(lane);
+    var lane_text = ArrayList<u8>.new();
+    lane_text.extend_from_slice(c.names.bytes_of(lane_name));
+    if (c.types.kind(lane) != table::k_scalar || !simd_lane(lane_text.as_slice())) {
+        msg_start(c);
+        msg_text(c, "Simd lane type must be an integer, float, f16 or bf16 type, found ");
+        if (!display_type(c, lane)) {
+            return punt(c, "type-display");
+        }
+        return fail(c, "E0850", cs, ce);
+    }
+    if (lanes < 1 || lanes > 64) {
+        msg_start(c);
+        msg_text(c, "Simd lane count must be 1 to 64 (D-H7.1), found ");
+        number(&mut c.msg, lanes);
+        return fail(c, "E0850", cs, ce);
+    }
+    c.rt = simd_of(c, lane_text.as_slice(), lanes);
+    return ok;
 }
 
 fn lang_name(name: Slice<u8>): bool {
@@ -8220,8 +8333,14 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             return punt(c, "sig-self");
         }
     }
-    if (simd_like(name)) {
-        return punt(c, "type-simd");
+    let simd_lanes = simd_alias(name);
+    if (simd_lanes != 0) {
+        var x: usize = 0;
+        while (name[x] != b'x') {
+            x += 1;
+        }
+        c.rt = simd_of(c, name[0..x], simd_lanes);
+        return ok;
     }
     if (bits(name) != 0 || slice::eq<u8>(name, "void".bytes())) {
         let id = c.names.intern(name);
@@ -8778,7 +8897,7 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let name = view::name(v, t);
     if (slice::eq<u8>(name, "Simd".bytes()) || slice::eq<u8>(name, "simd.Simd".bytes()) ||
         slice::eq<u8>(name, "std.simd.Simd".bytes())) {
-        return punt(c, "type-simd");
+        return simd_instance(c, v, t, start, end);
     }
     let id = c.names.intern(name);
     if (lang_name(name) || builtin_import(c, id)) {

@@ -2498,6 +2498,30 @@ fn main(): i32 {
 """,
 }
 
+SIMD_FILES = {
+    "main.cx": """module main;
+
+struct Lanes {
+    quad: f32x4;
+    wide: Simd<i32, 8>;
+}
+
+fn mix(a: f32x4, b: Simd<f32, 4>): u8x16 {
+    return u8x16(0);
+}
+
+fn bad_lane(a: Simd<bool, 4>) {
+}
+
+fn bad_count(a: Simd<f32, 65>) {
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
@@ -2776,6 +2800,11 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "async-signatures", ASYNC_FILES, [
         'sig "tick" 0\n    param "n" "&(i32)"\n    param "m" "&mut (u8)"\n    result "i32" 0',
         'sig "plain_from" 1', "'from' requires a borrowed result"])
+    types_parity(cruxc, work, "simd-types", SIMD_FILES, [
+        'field "quad" "Simd<f32, 4>"', 'field "wide" "Simd<i32, 8>"',
+        'param "b" "Simd<f32, 4>"', 'result "Simd<u8, 16>" 0',
+        "Simd lane type must be an integer, float, f16 or bf16 type, found bool",
+        "Simd lane count must be 1 to 64 (D-H7.1), found 65"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
