@@ -366,7 +366,7 @@ class Loader final : public LoadHost {
     }
 
   public:
-    ~Loader() {
+    ~Loader() override {
         for (const auto& [path, parsed] : prefetched) {
             release(*parsed.source);
         }
@@ -1377,17 +1377,20 @@ class Loader final : public LoadHost {
         // reaches error_limit() (which first appends the E0002 note).
         try {
             source.fail(std::move(diagnostic));
-        } catch (const Stop&) {}
-        if (limit_code) {
+        } catch (const Stop&) {
+            if (limit_code) {
+                return 1;
+            }
+        }
+        const size_t limit = error_limit();
+        if (limit == 0 || source.diagnostics.size() < limit) {
+            return 0;
+        }
+        try {
+            source.fail("E0002", error_limit_note(limit), source.diagnostics.back().span);
+        } catch (const Stop&) {
             return 1;
         }
-        if (const size_t limit = error_limit(); limit != 0 && source.diagnostics.size() >= limit) {
-            try {
-                source.fail("E0002", error_limit_note(limit), source.diagnostics.back().span);
-            } catch (const Stop&) {}
-            return 1;
-        }
-        return 0;
     }
     bool forget(uint32_t kept) override {
         if (kept == 0 || kept > program.units.size()) {
@@ -1487,7 +1490,10 @@ WalkResult shadow_walk(const Source& entry, size_t entry_start, const std::vecto
         copy.validate();
         auto tokens = lex(copy);
         module = parse(copy, tokens);
-    } catch (const Stop&) {}
+    } catch (const Stop&) {
+        result.status = walk_not_run; // the entry parsed before; no walk without its module
+        return result;
+    }
     module.imports = imports;
     copy.diagnostics.assign(entry.diagnostics.begin(),
                             entry.diagnostics.begin() + static_cast<ptrdiff_t>(entry_start));
