@@ -3,6 +3,7 @@
 Analysis never generates code; every test checks the server stays alive after bounded input.
 """
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -1895,11 +1896,19 @@ class LspTests(unittest.TestCase):
         client.diagnostics(path,client.version)
         before=client.result('crux/stats',{})
         at=position(self.COMPLETION_LIBRARY,self.COMPLETION_LIBRARY.index('b.width')+2,False)
+        start=time.monotonic()
         for _ in range(12): # idle gaps; the stream outlasts workspace_debounce (200 ms)
             client.result('textDocument/completion',{'textDocument':{'uri':uri(lib)},'position':at})
             time.sleep(0.04)
         mid=client.result('crux/stats',{})
-        self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],2,mid)
+        # Load-proof bound: the backoff doubles from 250 ms per cancel, so k cancelled builds need
+        # 250 ms * (2^(k-1) - 1) between the first and the last -> k <= 1 + log2(1 + stream/250 ms).
+        # Nominal stream (~0.6 s) -> 2; a host-load-stretched stream allows the doublings it spans.
+        # Old (no backoff): one cancel per idle gap (7 of 12).
+        stream_ms=(time.monotonic()-start)*1000
+        allowed=1+int(math.log2(1+stream_ms/250))
+        self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],allowed,
+                             {'stream_ms':round(stream_ms),'allowed':allowed,**mid})
         self.assertGreater(mid['workspace_holds'],before['workspace_holds'],mid)
         self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
         self.wait_stats(client,lambda s: s['workspace_fresh'])
