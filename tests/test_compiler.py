@@ -37753,6 +37753,200 @@ fn main(): i32 {
         self.assertEqual(len(allocs), 1, host_run.stderr)
         self.assertEqual(len(frees), 1, host_run.stderr)
 
+    def test_ro8_hot_reload_end_to_end(self):
+        import time
+
+        work_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))
+        try:
+            guest_src = work_dir / "guest.cx"
+            dll_out = work_dir / ("guest.dll" if os.name == "nt" else "libguest.so")
+            v1_code = (
+                "module guest;\n"
+                "import std::dylib::reload;\n"
+                "import std::memory::core as memory;\n"
+                "pub struct GameState { pub counter: u64; }\n"
+                "type StateOwn = own GameState;\n"
+                "pub reflect c struct GameApi {\n"
+                "    pub state_create: extern C fn(): u8*;\n"
+                "    pub state_step: extern C fn(u8*): u64;\n"
+                "    pub state_destroy: extern C fn(u8*);\n"
+                "    pub state_migrate_from: extern C fn(u64): u8*;\n"
+                "}\n"
+                "export C fn reload_info(): reload::ReloadInfo {\n"
+                "    return reload::info<GameApi, GameState>();\n"
+                "}\n"
+                "export C fn state_create(): u8* {\n"
+                "    unsafe { return memory::transmute<u8*>(new GameState { counter: 0 }); }\n"
+                "}\n"
+                "export C fn state_step(raw: u8*): u64 {\n"
+                "    unsafe {\n"
+                "        let st = raw.cast<GameState>();\n"
+                "        (*st).counter += 1;\n"
+                "        return (*st).counter;\n"
+                "    }\n"
+                "}\n"
+                "export C fn state_destroy(raw: u8*) {\n"
+                "    unsafe { let _owned: StateOwn = memory::transmute<StateOwn>(raw); }\n"
+                "}\n"
+                "export C fn state_migrate_from(c: u64): u8* {\n"
+                "    unsafe { return memory::transmute<u8*>(new GameState { counter: c }); }\n"
+                "}\n"
+            )
+            guest_src.write_text(v1_code, encoding="utf-8")
+            r1 = self.invoke("build", guest_src, "--lib", "reloadable", "--debug=full", "--trace-resources", "-o", dll_out, "--format", "json")
+            self.assertEqual(r1.returncode, 0, self.envelope(r1))
+
+            host_src = work_dir / "host.cx"
+            host_exe = work_dir / ("host.exe" if os.name == "nt" else "host")
+            a1 = work_dir / "at_1"
+            a2 = work_dir / "at_2"
+            a3 = work_dir / "at_3"
+            t2_flag = work_dir / "v2.ready"
+            t3_flag = work_dir / "v3.ready"
+            t4_flag = work_dir / "v4.ready"
+            esc = lambda p: str(p).replace("\\", "\\\\")
+            host_src.write_text(
+                "module main;\n"
+                "import std::dylib::reload::ReloadInfo;\n"
+                "import std::dylib::reload::ReloadOutcome;\n"
+                "import std::dylib::reload::Reloadable;\n"
+                "import std::fs;\n"
+                "import std::string::StringView;\n"
+                "import std::thread;\n"
+                "import std::time::Duration;\n"
+                "pub reflect c struct GameApi {\n"
+                "    pub state_create: extern C fn(): u8*;\n"
+                "    pub state_step: extern C fn(u8*): u64;\n"
+                "    pub state_destroy: extern C fn(u8*);\n"
+                "    pub state_migrate_from: extern C fn(u64): u8*;\n"
+                "}\n"
+                "fn wait_file(path: StringView) {\n"
+                "    while (true) {\n"
+                "        var ok_flag = false;\n"
+                "        match fs::exists(path) { ok(v) => { ok_flag = v; }, err(_) => {} }\n"
+                "        if (ok_flag) { return; }\n"
+                "        thread::sleep(Duration.from_millis(50));\n"
+                "    }\n"
+                "}\n"
+                "fn do_migrate(old_api: &GameApi, new_api: &GameApi, _oi: &ReloadInfo, _ni: &ReloadInfo, raw: u8*): bool {\n"
+                "    unsafe {\n"
+                "        let slot = raw.cast<u8*>();\n"
+                "        let cur = *slot;\n"
+                "        let prev = (old_api.state_step)(cur) - 10;\n"
+                "        *slot = (new_api.state_migrate_from)(prev);\n"
+                "        (old_api.state_destroy)(cur);\n"
+                "    }\n"
+                "    return true;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    unsafe {\n"
+                f"        var rel = match Reloadable<GameApi>.open(\"{esc(dll_out)}\") {{\n"
+                "            ok(v) => move v,\n"
+                "            err(_) => { return 1; },\n"
+                "        };\n"
+                "        var state = (rel.fns().state_create)();\n"
+                "        let s1 = (rel.fns().state_step)(state);\n"
+                "        let s2 = (rel.fns().state_step)(state);\n"
+                "        if (s1 != 1 || s2 != 2) { return 2; }\n"
+                f"        discard fs::write_file(\"{esc(a1)}\", \"1\".bytes());\n"
+                f"        wait_file(\"{esc(t2_flag)}\");\n"
+                "        match rel.poll() {\n"
+                "            ok(maybe) => {\n"
+                "                if let o = move maybe {\n"
+                "                    match move o { .swapped => {}, .refused { reason: _ } => { return 3; } }\n"
+                "                } else { return 4; }\n"
+                "            },\n"
+                "            err(_) => { return 5; },\n"
+                "        }\n"
+                "        let s3 = (rel.fns().state_step)(state);\n"
+                "        if (s3 != 12) { return 6; }\n"
+                f"        discard fs::write_file(\"{esc(a2)}\", \"2\".bytes());\n"
+                f"        wait_file(\"{esc(t3_flag)}\");\n"
+                "        match rel.poll() {\n"
+                "            ok(maybe) => {\n"
+                "                if let o = move maybe {\n"
+                "                    match move o { .swapped => { return 7; }, .refused { reason: _ } => {} }\n"
+                "                } else { return 8; }\n"
+                "            },\n"
+                "            err(_) => { return 9; },\n"
+                "        }\n"
+                "        let s4 = (rel.fns().state_step)(state);\n"
+                "        if (s4 != 22) { return 10; }\n"
+                f"        discard fs::write_file(\"{esc(a3)}\", \"3\".bytes());\n"
+                f"        wait_file(\"{esc(t4_flag)}\");\n"
+                "        var next_state = state;\n"
+                "        match rel.poll_migrating((&raw mut next_state).cast<u8>(), do_migrate) {\n"
+                "            ok(maybe) => {\n"
+                "                if let o = move maybe {\n"
+                "                    match move o { .swapped => {}, .refused { reason: _ } => { return 11; } }\n"
+                "                } else { return 12; }\n"
+                "            },\n"
+                "            err(_) => { return 13; },\n"
+                "        }\n"
+                "        state = next_state;\n"
+                "        let s5 = (rel.fns().state_step)(state);\n"
+                "        (rel.fns().state_destroy)(state);\n"
+                "        if (s5 != 122) { return 14; }\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            hr = self.invoke("build", host_src, "--trace-resources", "-o", host_exe, "--format", "json")
+            self.assertEqual(hr.returncode, 0, self.envelope(hr))
+
+            host_stdout = work_dir / "host.stdout"
+            host_stderr = work_dir / "host.stderr"
+            with open(host_stdout, "w", encoding="utf-8") as fout, open(host_stderr, "w", encoding="utf-8") as ferr:
+                proc = subprocess.Popen([str(host_exe)], stdout=fout, stderr=ferr, text=True)
+                try:
+                    def wait_marker(p: Path):
+                        deadline = time.monotonic() + 15 * SCALE
+                        while not p.exists():
+                            if proc.poll() is not None or time.monotonic() > deadline:
+                                ferr.flush()
+                                err_txt = host_stderr.read_text(encoding="utf-8", errors="replace")
+                                raise AssertionError(f"host ended early ({proc.returncode}) or timed out waiting for {p}\nstderr={err_txt}")
+                            time.sleep(0.02)
+
+                    wait_marker(a1)
+                    guest_src.write_text(v1_code.replace("+= 1;", "+= 10;"), encoding="utf-8")
+                    r2 = self.invoke("build", guest_src, "--lib", "reloadable", "--debug=full", "--trace-resources", "--no-incremental", "-o", dll_out, "--format", "json")
+                    self.assertEqual(r2.returncode, 0, self.envelope(r2))
+                    t2_flag.write_text("1", encoding="utf-8")
+
+                    wait_marker(a2)
+                    v3_code = (
+                        v1_code
+                        .replace("pub struct GameState { pub counter: u64; }", "pub struct GameState { pub counter: u64; pub bonus: u64; }")
+                        .replace("new GameState { counter: 0 }", "new GameState { counter: 0, bonus: 1 }")
+                        .replace("+= 1;", "+= 100;")
+                        .replace("new GameState { counter: c }", "new GameState { counter: c, bonus: 7 }")
+                    )
+                    guest_src.write_text(v3_code, encoding="utf-8")
+                    r3 = self.invoke("build", guest_src, "--lib", "reloadable", "--debug=full", "--trace-resources", "--no-incremental", "-o", dll_out, "--format", "json")
+                    self.assertEqual(r3.returncode, 0, self.envelope(r3))
+                    t3_flag.write_text("1", encoding="utf-8")
+
+                    wait_marker(a3)
+                    Path(str(dll_out) + ".reload").write_text("force-mig-nonce\n" + dll_out.name + "\n", encoding="utf-8")
+                    t4_flag.write_text("1", encoding="utf-8")
+
+                    proc.wait(timeout=15 * SCALE)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+            out = host_stdout.read_text(encoding="utf-8", errors="replace")
+            err = host_stderr.read_text(encoding="utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, f"stdout={out}\nstderr={err}")
+            allocs = [l for l in err.splitlines() if l.startswith("crux.alloc ")]
+            frees = [l for l in err.splitlines() if l.startswith("crux.free ")]
+            self.assertEqual(len(allocs), len(frees), err)
+            self.assertEqual(len(allocs), 2, err)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
 
 
 

@@ -1,0 +1,52 @@
+module main;
+
+import std::dylib::reload::ReloadOutcome;
+import std::dylib::reload::Reloadable;
+import std::env;
+import std::io;
+import std::path::PathView;
+import std::thread;
+import std::time::Duration;
+
+pub reflect c struct GameApi {
+    pub state_create: extern C fn(): u8*;
+    pub state_step: extern C fn(u8*): u64;
+    pub state_destroy: extern C fn(u8*);
+}
+
+fn main(): i32 {
+    let args = env::args();
+    if (args.len() < 2) {
+        discard io::println($"usage: host <guest.dll/.so>");
+        return 1;
+    }
+    unsafe {
+        var rel = match Reloadable<GameApi>.open(PathView.from_bytes(args[1].as_bytes())) {
+            ok(v) => move v,
+            err(_) => { return 2; },
+        };
+        let state = (rel.fns().state_create)();
+        var i: i32 = 0;
+        while (i < 5) {
+            match rel.poll() {
+                ok(maybe) => {
+                    if let outcome = move maybe {
+                        match move outcome {
+                            .swapped => { discard io::println($"reloaded!"); },
+                            .refused { reason } => { discard io::println($"refused: {reason}"); },
+                        }
+                    }
+                },
+                err(e) => {
+                    discard io::println($"poll error: {e.os_message}");
+                },
+            }
+            let val = (rel.fns().state_step)(state);
+            discard io::println($"step={val}");
+            thread::sleep(Duration.from_millis(50));
+            i += 1;
+        }
+        (rel.fns().state_destroy)(state);
+    }
+    return 0;
+}

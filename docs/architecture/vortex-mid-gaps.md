@@ -392,6 +392,20 @@ pub fn Reloadable.fns(self: &Self): &Api from self;
 - D-GX.54 `Command.start` instead of `Command.spawn` (`spawn` is a reserved keyword in Crux; matches
   `thread::Builder.start` and `jobs::Scope.start`). Alternative: parser context keyword exception (breaks
   uniform keyword rule).
+- D-GX.55 Shared runtime state across hot-reloaded guest DLLs uses a host-bound `CruxHostRt` forwarding table
+  (`crux_rt_bind_host` / `crux_rt_host_table` exported only on `--lib reloadable`, bound once by
+  `Library.bind_host_runtime()`) instead of splitting `std` into a `crux_std.dll` shared runtime DLL;
+  `Reloadable<Api>` lives in `std::dylib::reload` (separate submodule because `pub import std::dylib::reload::*`
+  from `std::dylib` triggers `E0901` cyclic import), and the guest metadata export is named `reload_info`
+  instead of `crux_reload_info` because user `extern "C"` names starting with `crux_` are reserved (`E0611`).
+  Alternative: split `crux_std.dll` + relax `crux_*` export prefix checks for macros; deferred to a dedicated
+  dynamic-stdlib phase.
+- D-GX.56 `Reloadable<Api>.poll_migrating(self: &mut Self, ctx: u8*, migrate: fn(&Api, &Api, &ReloadInfo, &ReloadInfo, u8*): bool)`
+  takes an opaque `ctx: u8*` and a plain `fn(...)` callback instead of a `&mut FnMut` closure, because Crux
+  forbids borrowing `self` (`&mut Reloadable<Api>`) alongside a closure that mutably borrows caller state across
+  the generic call (`E0204`). Alternative: split borrow / closure-less two-phase poll; kept single atomic
+  swap+migrate helper with explicit `unsafe` around raw context pointer.
+
 
 ## Implementation notes
 (filled when done)

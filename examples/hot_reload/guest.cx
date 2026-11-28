@@ -1,0 +1,40 @@
+module guest;
+
+import std::dylib::reload;
+import std::memory::core as memory;
+
+pub struct GameState {
+    pub counter: u64;
+}
+
+type StateOwn = own GameState;
+
+pub reflect c struct GameApi {
+    pub state_create: extern C fn(): u8*;
+    pub state_step: extern C fn(u8*): u64;
+    pub state_destroy: extern C fn(u8*);
+}
+
+export C fn reload_info(): reload::ReloadInfo {
+    return reload::info<GameApi, GameState>();
+}
+
+export C fn state_create(): u8* {
+    unsafe {
+        return memory::transmute<u8*>(new GameState { counter: 0 });
+    }
+}
+
+export C fn state_step(raw: u8*): u64 {
+    unsafe {
+        let st = raw.cast<GameState>();
+        (*st).counter += 1;
+        return (*st).counter;
+    }
+}
+
+export C fn state_destroy(raw: u8*) {
+    unsafe {
+        let _owned: StateOwn = memory::transmute<StateOwn>(raw);
+    }
+}

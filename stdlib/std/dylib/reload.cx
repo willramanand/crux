@@ -1,0 +1,373 @@
+/// Safe dev-only hot-reload loader built on `--lib reloadable` and `std::dylib` (`docs/architecture/vortex-mid-gaps.md`, RO.8).
+///
+/// Layer: os.
+module std::dylib::reload;
+
+import std::collection::ArrayList;
+import std::dylib::DylibError;
+import std::dylib::DylibErrorKind;
+import std::dylib::Library;
+import std::dylib::Loaded;
+import std::ffi::OsString;
+import std::fs;
+import std::memory::AllocRef;
+import std::memory::core as memory;
+import std::path::Path;
+import std::path::PathLike;
+import std::path::PathView;
+import std::reflect;
+import std::reflect::LayoutId;
+import std::string::String;
+import std::string::StringView;
+
+/// ABI and state-layout header exported by reloadable guest DLLs (`reload_info`).
+pub c struct ReloadInfo {
+    pub version: u32;
+    pub reserved: u32;
+    pub api_layout_hi: u64;
+    pub api_layout_lo: u64;
+    pub state_layout_hi: u64;
+    pub state_layout_lo: u64;
+}
+
+/// Computes a guest module's `ReloadInfo` encoding both its `Api` table and `ReloadSafe` state `S`.
+pub fn info<Api, S: ReloadSafe>(): ReloadInfo {
+    let api_id = reflect::layout_id<Api>();
+    let state_id = reflect::layout_id<S>();
+    return ReloadInfo {
+        version: 1,
+        reserved: 0,
+        api_layout_hi: api_id.hi,
+        api_layout_lo: api_id.lo,
+        state_layout_hi: state_id.hi,
+        state_layout_lo: state_id.lo,
+    };
+}
+
+/// Outcome returned by `Reloadable.poll()` / `Reloadable.poll_migrating()`.
+pub enum ReloadOutcome {
+    swapped,
+    refused {
+        pub reason: String,
+    },
+}
+
+/// Live hot-reloadable library wrapper keeping retired DLL images mapped for safety in dev builds.
+pub struct Reloadable<Api> {
+    dll_path: Path;
+    hot_dir: Path;
+    stamp_path: Path;
+    last_stamp: ArrayList<u8>;
+    has_stamp: bool;
+    generation: u64;
+    current: Loaded<Api>;
+    cur_info: ReloadInfo;
+    retired: ArrayList<Loaded<Api>>;
+}
+
+fn os_from_slice(bytes: Slice<u8>): OsString {
+    var out = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    return OsString.from_bytes(move out);
+}
+
+fn path_copy(view: PathView): Path {
+    return Path.from_os(os_from_slice(view.as_bytes()));
+}
+
+fn read_stamp(stamp_path: &Path): ArrayList<u8>? {
+    match fs::read_file(stamp_path.view(), AllocRef.heap()) {
+        ok(b) => { return move b; },
+        err(_) => { return null; },
+    }
+}
+
+fn bytes_equal(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn dylib_missing(name: Slice<u8>, msg: StringView): DylibError {
+    return DylibError {
+        kind: DylibErrorKind.missing,
+        name: String.from_utf8_lossy(name),
+        os_message: String.from(msg),
+    };
+}
+
+fn push_u64_dec(out: &mut ArrayList<u8>, val: u64) {
+    var digits = ArrayList<u8>.new();
+    var v = val;
+    if (v == 0) {
+        out.push(48);
+        return;
+    }
+    while (v > 0) {
+        digits.push((48 + (v % 10)) as u8);
+        v /= 10;
+    }
+    while (digits.len() > 0) {
+        if let d = digits.pop() {
+            out.push(d);
+        }
+    }
+}
+
+fn copy_to_hot(src: &Path, hot_dir: &Path, gen: u64): Path fails DylibError {
+    match fs::create_dir_all(hot_dir.view()) {
+        ok() => {},
+        err(_) => {
+            return err(dylib_missing(src.as_bytes(), "failed to create .hot directory"));
+        },
+    }
+    var name = ArrayList<u8>.new();
+    for (var i: usize = 0; i < 4; i += 1) {
+        name.push("hot_".bytes()[i]);
+    }
+    push_u64_dec(&mut name, gen);
+    let sview = src.view();
+    if let e = sview.extension() {
+        let eb = e.as_bytes();
+        if (eb.len() > 0) {
+            name.push(46); // '.'
+            for (var i: usize = 0; i < eb.len(); i += 1) {
+                name.push(eb[i]);
+            }
+        }
+    }
+    let hview = hot_dir.view();
+    let dst = hview.join(PathView.from_bytes(name.as_slice()));
+    let bytes = match fs::read_file(src.view(), AllocRef.heap()) {
+        ok(b) => move b,
+        err(_) => {
+            return err(dylib_missing(src.as_bytes(), "failed to read reloadable library"));
+        },
+    };
+    match fs::write_file(dst.view(), bytes.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return err(dylib_missing(dst.as_bytes(), "failed to stage hot-reload copy"));
+        },
+    }
+    return ok(move dst);
+}
+
+unsafe fn load_candidate<Api>(staged_dll: &Path): (Loaded<Api>, ReloadInfo) fails DylibError {
+    unsafe {
+        let lib = try Library.open(staged_dll.view());
+        lib.bind_host_runtime();
+        let sym = try lib.symbol<extern C fn(): ReloadInfo>("reload_info");
+        let loaded_info = sym.get()();
+        if (loaded_info.version != 1) {
+            return err(dylib_missing(staged_dll.as_bytes(), "unsupported ReloadInfo version"));
+        }
+        let expected_api = reflect::layout_id<Api>();
+        if (loaded_info.api_layout_hi != expected_api.hi ||
+            loaded_info.api_layout_lo != expected_api.lo) {
+            return err(dylib_missing(staged_dll.as_bytes(), "Reloadable API table layout mismatch"));
+        }
+        let loaded = try (move lib).load_table<Api>();
+        return ok((move loaded, loaded_info));
+    }
+}
+
+/// Opens a reloadable library built with `--lib reloadable`, copying it to a `.hot/` sibling so
+/// rebuilds are never blocked by Windows file locking, binding host runtime hooks, and loading
+/// the `Api` symbol table.
+pub unsafe fn Reloadable.open<ref P: PathLike>(dll: P): Self fails DylibError {
+    let view = dll.as_path_view();
+    let src = path_copy(view);
+    var hot_dir = Path.from_os(os_from_slice(".hot".bytes()));
+    let sview = src.view();
+    if let parent = sview.parent() {
+        hot_dir = parent.join(PathView.from_bytes(".hot".bytes()));
+    }
+    let sb = src.as_bytes();
+    var stamp_bytes = ArrayList<u8>.new();
+    for (var i: usize = 0; i < sb.len(); i += 1) {
+        stamp_bytes.push(sb[i]);
+    }
+    let suffix = ".reload".bytes();
+    for (var i: usize = 0; i < suffix.len(); i += 1) {
+        stamp_bytes.push(suffix[i]);
+    }
+    let stamp_path = Path.from_os(OsString.from_bytes(move stamp_bytes));
+
+    var initial_stamp = ArrayList<u8>.new();
+    var has_s = false;
+    if let s = read_stamp(&stamp_path) {
+        initial_stamp = move s;
+        has_s = true;
+    }
+
+    let gen: u64 = 1;
+    let staged = try copy_to_hot(&src, &hot_dir, gen);
+    unsafe {
+        let (loaded, info_val) = try load_candidate<Api>(&staged);
+        return ok(Reloadable<Api> {
+            dll_path: move src,
+            hot_dir: move hot_dir,
+            stamp_path: move stamp_path,
+            last_stamp: move initial_stamp,
+            has_stamp: has_s,
+            generation: gen,
+            current: move loaded,
+            cur_info: info_val,
+            retired: ArrayList<Loaded<Api>>.new(),
+        });
+    }
+}
+
+/// Returns the active guest function table.
+pub fn Reloadable.fns(self: &Self): &Api from self {
+    return self.current.fns();
+}
+
+/// Returns the active guest's state `LayoutId`.
+pub fn Reloadable.state_layout(self: &Self): LayoutId {
+    return LayoutId {
+        hi: self.cur_info.state_layout_hi,
+        lo: self.cur_info.state_layout_lo,
+    };
+}
+
+/// Returns the active guest's full `ReloadInfo`.
+pub fn Reloadable.info(self: &Self): ReloadInfo {
+    return self.cur_info;
+}
+
+unsafe fn Reloadable.stage_next(self: &mut Self): (Loaded<Api>?, ReloadInfo?, ReloadOutcome?) fails DylibError {
+    var next_stamp = ArrayList<u8>.new();
+    if let st = read_stamp(&self.stamp_path) {
+        next_stamp = move st;
+    } else {
+        return ok((null, null, null));
+    }
+    if (self.has_stamp && bytes_equal(next_stamp.as_slice(), self.last_stamp.as_slice())) {
+        return ok((null, null, null));
+    }
+    self.last_stamp = move next_stamp;
+    self.has_stamp = true;
+
+    self.generation += 1;
+    let staged = try copy_to_hot(&self.dll_path, &self.hot_dir, self.generation);
+    unsafe {
+        let lib = match Library.open(staged.view()) {
+            ok(v) => move v,
+            err(e) => {
+                return ok((null, null, ReloadOutcome.refused { reason: move e.os_message }));
+            },
+        };
+        lib.bind_host_runtime();
+        let sym = match lib.symbol<extern C fn(): ReloadInfo>("reload_info") {
+            ok(s) => s,
+            err(e) => {
+                return ok((null, null, ReloadOutcome.refused { reason: move e.os_message }));
+            },
+        };
+        let next_info = sym.get()();
+        if (next_info.version != 1) {
+            return ok((
+                null,
+                null,
+                ReloadOutcome.refused { reason: String.from("unsupported ReloadInfo version") }
+            ));
+        }
+        let expected_api = reflect::layout_id<Api>();
+        if (next_info.api_layout_hi != expected_api.hi ||
+            next_info.api_layout_lo != expected_api.lo) {
+            return ok((
+                null,
+                null,
+                ReloadOutcome.refused { reason: String.from("API layout mismatch") }
+            ));
+        }
+        var next_loaded = match (move lib).load_table<Api>() {
+            ok(v) => move v,
+            err(e) => {
+                return ok((null, null, ReloadOutcome.refused { reason: move e.os_message }));
+            },
+        };
+        return ok((move next_loaded, next_info, null));
+    }
+}
+
+/// Polls for a newly published `.reload` stamp and swaps to the new guest if API and state
+/// layouts match (refusing state layout changes without migration).
+pub unsafe fn Reloadable.poll(self: &mut Self): ReloadOutcome? fails DylibError {
+    unsafe {
+        let (maybe_loaded, maybe_info, maybe_err) = try self.stage_next();
+        if let r = move maybe_err {
+            return ok(move r);
+        }
+        if let nl = move maybe_loaded {
+            if let ni = maybe_info {
+                let state_changed =
+                    ni.state_layout_hi != self.cur_info.state_layout_hi ||
+                    ni.state_layout_lo != self.cur_info.state_layout_lo;
+                if (state_changed) {
+                    var drop_nl = move nl;
+                    self.retired.push(move drop_nl);
+                    return ok(ReloadOutcome.refused {
+                        reason: String.from("state layout changed without migration"),
+                    });
+                }
+                var swap_nl = move nl;
+                memory::swap(&mut self.current, &mut swap_nl);
+                self.retired.push(move swap_nl);
+                self.cur_info = ni;
+                return ok(ReloadOutcome.swapped);
+            }
+        }
+        return ok(null);
+    }
+}
+
+/// Polls for a newly published `.reload` stamp; if `state_layout` differs, invokes
+/// `migrate(old_fns, new_fns, old_info, new_info, ctx)` and commits the swap only when it returns `true`.
+pub unsafe fn Reloadable.poll_migrating(
+    self: &mut Self,
+    ctx: u8*,
+    migrate: fn(&Api, &Api, &ReloadInfo, &ReloadInfo, u8*): bool
+): ReloadOutcome? fails DylibError {
+    unsafe {
+        let (maybe_loaded, maybe_info, maybe_err) = try self.stage_next();
+        if let r = move maybe_err {
+            return ok(move r);
+        }
+        if let nl = move maybe_loaded {
+            if let ni = maybe_info {
+                var cand = move nl;
+                let state_changed =
+                    ni.state_layout_hi != self.cur_info.state_layout_hi ||
+                    ni.state_layout_lo != self.cur_info.state_layout_lo;
+                if (state_changed) {
+                    if (!migrate(self.current.fns(), cand.fns(), &self.cur_info, &ni, ctx)) {
+                        self.retired.push(move cand);
+                        return ok(ReloadOutcome.refused {
+                            reason: String.from("state layout migration declined"),
+                        });
+                    }
+                }
+                memory::swap(&mut self.current, &mut cand);
+                self.retired.push(move cand);
+                self.cur_info = ni;
+                return ok(ReloadOutcome.swapped);
+            }
+        }
+        return ok(null);
+    }
+}

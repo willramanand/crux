@@ -1554,7 +1554,8 @@ D-H8.1..12 in doc.
       Check: TM attrs per knob; objdump: no red-zone use, no SSE in soft-float build
 - [ ] H8.2 [O] Runtime hooks `@runtime::entry/panic/allocate/deallocate/reallocate`, hosted panic override, library
       rejection (E0810-E0814), freestanding runtime variant (split `runtime/panic.c`). Check: override test;
-      test per error code
+      test per error code *(RO.5 delivered hosted `@runtime::panic`, `std::panic::set_hook`, `E0810` exe-only &
+      uniqueness checks; remaining hooks/freestanding split stay open)*
 - [ ] H8.3 [O] QEMU harness (ctest label `freestanding`; QEMU absent -> skip with reason, skip != pass): x86-64
       serial via port-I/O asm, aarch64 virt PL011 via volatile; exit via isa-debug-exit / semihosting
 - [ ] H8.4 [O] `uefi-x64`: PE32+ EFI app, `efiapi`, ConOut hello under OVMF. Check: QEMU output
@@ -2062,7 +2063,8 @@ only (goals, roadmap, design, test scenarios, sample output, perf baseline), nev
         L-3 test skip, H9-2 SAL / vk.xml pointer contracts, L-7 `const fn` + `reflect`, R4-12 field iteration,
         R9-2 / R9-3 leaf futures + cancel on drop (R9 async design first; Ptah P-004 shares it), H7.4-H7.10
 - [ ] Small game loop demo on Rhift (input, timing, arena/frame allocators); perf vs C on game-like workload
-- [ ] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration
+- [x] Hot reload of game module (shared library swap via `std::dylib`, H9) for fast iteration *(RO.7-RO.8:
+      `--lib reloadable`, `std::reflect::layout_id<T>()`, `ReloadSafe`, `CruxHostRt`, `std::dylib::reload::Reloadable<Api>`)*
 Next-gen tiers (V0b gap list, `docs/architecture/vortex-rewrite.md` §10.3; after G4, each = own Rhift step 0 + per-feature
 cap token, conformance both backends, A/B vs fallback on lowest class):
 - [ ] G-T2 Scale tier (V0b, D-V13): bindless heap + indirect count + BDA + async compute queue built and tested;

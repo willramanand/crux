@@ -17,13 +17,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::array_list` (32 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
-- `std::dylib` (12 items, `stdlib/std/dylib.cx`)
+- `std::crash` (6 items, `stdlib/std/crash.cx`)
+- `std::dylib` (13 items, `stdlib/std/dylib.cx`)
+- `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
-- `std::ffi` (32 items, `stdlib/std/ffi.cx`)
+- `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
 - `std::fmt` (19 items, `stdlib/std/fmt.cx`)
-- `std::fs` (27 items, `stdlib/std/fs.cx`)
+- `std::fs` (34 items, `stdlib/std/fs.cx`)
+- `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
+- `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::io` (20 items, `stdlib/std/io.cx`)
@@ -48,13 +52,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
-- `std::os` (2 items, `stdlib/std/os.cx`)
+- `std::os` (6 items, `stdlib/std/os.cx`)
+- `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
+- `std::panic` (3 items, `stdlib/std/panic.cx`)
 - `std::path` (48 items, `stdlib/std/path.cx`)
-- `std::process` (2 items, `stdlib/std/process.cx`)
+- `std::process` (13 items, `stdlib/std/process.cx`)
+- `std::process::child` (20 items, `stdlib/std/process/child.cx`)
+- `std::process::command` (16 items, `stdlib/std/process/command.cx`)
+- `std::process::pipe` (6 items, `stdlib/std/process/pipe.cx`)
 - `std::random` (11 items, `stdlib/std/random.cx`)
 - `std::random::dist` (8 items, `stdlib/std/random/dist.cx`)
 - `std::random::normal_tables` (3 items, `stdlib/std/random/normal_tables.cx`)
@@ -62,7 +71,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::rng` (1 items, `stdlib/std/random/rng.cx`)
 - `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
-- `std::reflect` (33 items, `stdlib/std/reflect.cx`)
+- `std::reflect` (36 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
@@ -78,13 +87,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
-- `std::sys::windows::cmdline` (1 items, `stdlib/std/sys/windows/cmdline.cx`)
+- `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
 - `std::task::local` (13 items, `stdlib/std/task/local.cx`)
 - `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
-- `std::thread` (22 items, `stdlib/std/thread.cx`)
+- `std::thread` (23 items, `stdlib/std/thread.cx`)
 - `std::time` (2 items, `stdlib/std/time.cx`)
 - `std::time::duration` (18 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
@@ -274,6 +283,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |
 | `Difference.next` | fn | `pub fn Difference.next(self: &mut Self): &T? from self.inner` | The next value not in the other set, or `null` at the end. |
 
+## `std::crash`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DumpKind` | enum | `pub enum DumpKind` | Level of process memory written by `std::crash` minidumps on Windows. |
+| `CrashConfig` | struct | `pub struct CrashConfig` | Configuration passed to `std::crash::install`. |
+| `CrashConfig.new` | fn | `pub fn CrashConfig.new<ref P: PathLike>(dir: P): Self` | Default configuration: `.mini` dumps in `dir`, keeping the 5 newest dumps. |
+| `CrashGuard` | struct | `pub struct CrashGuard` | Process-wide crash handler registration guard; dropping uninstalls the handler. |
+| `install` | fn | `pub fn install(config: CrashConfig): CrashGuard fails io::Error` | Installs the process-wide crash dump/report handler (executable-only). |
+| `dump_now` | fn | `pub fn dump_now<ref P: PathLike>(dir: P, kind: DumpKind, keep_last: u32) fails io::Error` | Writes an on-demand crash dump/report to `dir` and prunes older entries past `keep_last`. |
+
 ## `std::dylib`
 
 | Item | Kind | Signature | Doc |
@@ -281,6 +301,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DylibErrorKind` | enum | `pub enum DylibErrorKind` | Why a load or a lookup failed. |
 | `DylibError` | struct | `pub struct DylibError` | A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`. |
 | `Library` | struct | `pub struct Library` | A loaded shared library; unloaded when dropped. |
+| `Library.bind_host_runtime` | fn | `pub unsafe fn Library.bind_host_runtime(self: &Self)` | Binds this process's runtime allocator, stdout, and panic hooks into a reloadable library built with `--lib reloadable` (`crux_rt_bind_host`). |
 | `Symbol` | ref struct | `pub ref struct Symbol<F>` | A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872). |
 | `Library.open` | fn | `pub unsafe fn Library.open<ref P: PathLike>(path: P): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
 | `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
@@ -290,6 +311,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Library.load_table` | fn | `pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError` | Resolves every field of the `reflect c struct` table `T` (each `pub` and an `extern C fn(..)` pointer, a raw pointer or an optional of either; E0872 names any other field) from this library and kee... |
 | `Loaded.fns` | fn | `pub fn Loaded.fns(self: &Self): &T from self` | The resolved table; it borrows this `Loaded`, so the library stays loaded while it is used. |
 | `resolve_table` | fn | `pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fails DylibError` | Fills the table `T` (same shape and rules as `Library.load_table`) from any resolver, such as Vulkan's `vkGetInstanceProcAddr` or GL's `wglGetProcAddress`: `lookup` gets each symbol as a NUL-termin... |
+
+## `std::dylib::reload`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ReloadInfo` | c struct | `pub c struct ReloadInfo` | ABI and state-layout header exported by reloadable guest DLLs (`reload_info`). |
+| `info` | fn | `pub fn info<Api, S: ReloadSafe>(): ReloadInfo` | Computes a guest module's `ReloadInfo` encoding both its `Api` table and `ReloadSafe` state `S`. |
+| `ReloadOutcome` | enum | `pub enum ReloadOutcome` | Outcome returned by `Reloadable.poll()` / `Reloadable.poll_migrating()`. |
+| `Reloadable` | struct | `pub struct Reloadable<Api>` | Live hot-reloadable library wrapper keeping retired DLL images mapped for safety in dev builds. |
+| `Reloadable.open` | fn | `pub unsafe fn Reloadable.open<ref P: PathLike>(dll: P): Self fails DylibError` | Opens a reloadable library built with `--lib reloadable`, copying it to a `.hot/` sibling so rebuilds are never blocked by Windows file locking, binding host runtime hooks, and loading the `Api` sy... |
+| `Reloadable.fns` | fn | `pub fn Reloadable.fns(self: &Self): &Api from self` | Returns the active guest function table. |
+| `Reloadable.state_layout` | fn | `pub fn Reloadable.state_layout(self: &Self): LayoutId` | Returns the active guest's state `LayoutId`. |
+| `Reloadable.info` | fn | `pub fn Reloadable.info(self: &Self): ReloadInfo` | Returns the active guest's full `ReloadInfo`. |
+| `Reloadable.poll` | fn | `pub unsafe fn Reloadable.poll(self: &mut Self): ReloadOutcome? fails DylibError` | Polls for a newly published `.reload` stamp and swaps to the new guest if API and state layouts match (refusing state layout changes without migration). |
+| `Reloadable.poll_migrating` | fn | `pub unsafe fn Reloadable.poll_migrating(self: &mut Self, ctx: u8*, migrate: fn(&Api, &Api, &ReloadInfo, &ReloadInfo, u8*): bool ): ReloadOutcome? fails DylibError` | Polls for a newly published `.reload` stamp; if `state_layout` differs, invokes `migrate(old_fns, new_fns, old_info, new_info, ctx)` and commits the swap only when it returns `true`. |
 
 ## `std::env`
 
@@ -335,6 +371,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `WString.as_wstr` | fn | `pub fn WString.as_wstr(self: &Self): WStr from self` | A borrowed `WStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`. |
 | `StringView.to_cstring` | fn | `pub fn StringView.to_cstring(self: Self): CString fails NulError` | The text copied into an owned `CString` (`CString.from`): where the first NUL sits when the text holds one; stops the program when the allocator fails. |
 | `StringView.to_wstring` | fn | `pub fn StringView.to_wstring(self: Self): WString fails NulError` | The text as an owned UTF-16 `WString` (`WString.from`). |
+| `UserData` | struct | `pub struct UserData<T: Share>` | Owned heap-allocated callback context for passing `&T` across C FFI / foreign threads (RO.4). |
+| `UserData.new` | fn | `pub fn UserData.new(value: T): Self` | Boxes `value` on the global heap (`std::memory::alloc`). |
+| `UserData.as_raw` | fn | `pub fn UserData.as_raw(self: &Self): void*` | Raw opaque pointer to pass as the `void*` context argument of a C callback. |
+| `UserData.borrow_raw` | fn | `pub unsafe fn UserData.borrow_raw(raw: void*): &T` | Re-borrows `&T` inside a C callback from a `raw` pointer produced by `UserData.as_raw`. |
 
 ## `std::ffi::cstr`
 
@@ -401,6 +441,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Debouncer` | re-export | `pub import std::fs::debounce::Debouncer` |  |
+| `WatchEvent` | re-export | `pub import std::fs::debounce::WatchEvent` |  |
+| `WatchKind` | re-export | `pub import std::fs::debounce::WatchKind` |  |
+| `WatchNext` | re-export | `pub import std::fs::watch::WatchNext` |  |
+| `WatchOptions` | re-export | `pub import std::fs::watch::WatchOptions` |  |
+| `WatchOutcome` | re-export | `pub import std::fs::watch::WatchOutcome` |  |
+| `Watcher` | re-export | `pub import std::fs::watch::Watcher` |  |
 | `OpenOptions` | struct | `pub struct OpenOptions` | How `File.open_with` opens a file (all false from `OpenOptions.new()`). |
 | `OpenOptions.new` | fn | `pub fn OpenOptions.new(): Self` | No access, no creation. |
 | `File` | struct | `pub struct File impl io::Read, io::Write` | An open file. |
@@ -428,6 +475,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `remove_dir` | fn | `pub fn remove_dir<ref P: PathLike>(path: P) fails io::Error` | Removes the empty directory `path` (`directory_not_empty` otherwise). |
 | `DirEntry` | struct | `pub struct DirEntry` | One entry of `read_dir`: its file name (no directory part) and kind (a symlink is `symlink`, not followed). |
 | `read_dir` | fn | `pub fn read_dir<ref P: PathLike>(path: P): ArrayList<DirEntry> fails io::Error` | The entries of directory `path`, `.` and `..` left out, in no set order (the OS's). |
+
+## `std::fs::debounce`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WatchKind` | enum | `pub enum WatchKind` | Kind of filesystem change observed by a `Watcher`. |
+| `WatchEvent` | struct | `pub struct WatchEvent` | One filesystem watch event. |
+| `Debouncer` | struct | `pub struct Debouncer` | Coalesces rapid bursts of watch events over a sliding per-path `Duration` window. |
+| `Debouncer.new` | fn | `pub fn Debouncer.new(window: Duration): Self` | Creates a `Debouncer` that holds non-overflow events for `window` before emitting. |
+| `Debouncer.push` | fn | `pub fn Debouncer.push(self: &mut Self, event: WatchEvent, now: Instant)` | Pushes a raw `WatchEvent` recorded at timestamp `now` and folds coalesced transitions. |
+| `Debouncer.ready` | fn | `pub fn Debouncer.ready(self: &mut Self, now: Instant): WatchEvent?` | Pops the earliest event whose dwell time `now - at >= window` (always `now >= at` monotonic). |
+
+## `std::fs::watch`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Debouncer` | re-export | `pub import std::fs::debounce::Debouncer` |  |
+| `WatchEvent` | re-export | `pub import std::fs::debounce::WatchEvent` |  |
+| `WatchKind` | re-export | `pub import std::fs::debounce::WatchKind` |  |
+| `WatchOptions` | struct | `pub struct WatchOptions` | Options controlling `Watcher.new`. |
+| `WatchOptions.new` | fn | `pub fn WatchOptions.new(): Self` | Default watch options (`recursive = true`, `max_queued_events = 4096`). |
+| `Watcher` | struct | `pub struct Watcher` | Native or polling recursive filesystem watcher. |
+| `Watcher.new` | fn | `pub fn Watcher.new<ref P: PathLike>(root: P, options: WatchOptions): Self fails io::Error` | Opens a native filesystem watcher rooted at `root`. |
+| `Watcher.polling` | fn | `pub fn Watcher.polling<ref P: PathLike>(root: P, interval: Duration): Self fails io::Error` | Opens a stat-scanning polling watcher for filesystems without kernel events (e.g., drvfs/NFS). |
+| `Watcher.next` | fn | `pub fn Watcher.next(self: &mut Self, timeout: Duration?): WatchEvent? fails io::Error` | Returns the next filesystem event, waiting at most `timeout` (`null` waits indefinitely). |
+| `WatchOutcome` | enum | `pub enum WatchOutcome` | Outcome of `Watcher.changed()`. |
+| `WatchNext` | ref struct | `pub ref struct WatchNext impl task::Operation` | Async wait operation returned by `Watcher.changed()`. |
+| `WatchNext.poll` | fn | `pub fn WatchNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<WatchOutcome>` | Polls until a filesystem event is ready or registers with the reactor. |
+| `Watcher.changed` | fn | `pub fn Watcher.changed(self: &mut Self): WatchNext from self` | Returns an async `task::Operation` resolving to the next watch event. |
 
 ## `std::hash`
 
@@ -1353,6 +1429,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `WaitResult` | re-export | `pub import std::os::wait::WaitResult` |  |
 | `WaitHandle` | re-export | `pub import std::os::wait::WaitHandle` |  |
+| `Signal` | re-export | `pub import std::os::signal::Signal` |  |
+| `SignalOutcome` | re-export | `pub import std::os::signal::SignalOutcome` |  |
+| `SignalNext` | re-export | `pub import std::os::signal::SignalNext` |  |
+| `SignalListener` | re-export | `pub import std::os::signal::SignalListener` |  |
+
+## `std::os::signal`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Signal` | enum | `pub enum Signal` | OS process/console signal delivered by `SignalListener`. |
+| `SignalListener` | struct | `pub struct SignalListener` | Process-wide signal listener (executable-only, single active instance). |
+| `SignalListener.listen` | fn | `pub fn SignalListener.listen(): Self fails io::Error` | Installs the process-wide signal listener. |
+| `SignalListener.try_next` | fn | `pub fn SignalListener.try_next(self: &mut Self): Signal?` | Pops one queued signal without blocking, returning `null` if none is pending. |
+| `SignalListener.next_timeout` | fn | `pub fn SignalListener.next_timeout(self: &mut Self, timeout: Duration): Signal? fails io::Error` | Waits up to `timeout` for the next signal (`null` on timeout). |
+| `SignalListener.wait` | fn | `pub fn SignalListener.wait(self: &mut Self): Signal fails io::Error` | Blocks until the next signal arrives. |
+| `SignalOutcome` | enum | `pub enum SignalOutcome` | Outcome of async `SignalListener.next()`. |
+| `SignalNext` | ref struct | `pub ref struct SignalNext impl task::Operation` | Async wait operation returned by `SignalListener.next()`. |
+| `SignalNext.poll` | fn | `pub fn SignalNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<SignalOutcome>` | Polls until a signal arrives or registers with the reactor. |
+| `SignalListener.next` | fn | `pub fn SignalListener.next(self: &mut Self): SignalNext from self` | Returns an async `task::Operation` resolving to the next signal. |
 
 ## `std::os::wait`
 
@@ -1443,6 +1538,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `initialize` | fn | `pub fn initialize(): Apartment fails HResult` | Joins this thread to the multithreaded apartment (`CoInitializeEx(COINIT_MULTITHREADED)`); `S_FALSE` (already joined) succeeds too. |
 | `create_instance` | fn | `pub fn create_instance<U: Interface>(clsid: &Guid): Com<U> fails HResult` | Creates an in-process object of class `clsid` and asks it for interface `U` (`CoCreateInstance(CLSCTX_INPROC_SERVER)`); needs `initialize` on this thread. |
 
+## `std::panic`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `PanicInfo` | ref struct | `pub ref struct PanicInfo` | Panic payload passed by `&PanicInfo` to a `@runtime::panic` function. |
+| `report` | fn | `pub fn report(info: &PanicInfo)` | Prints the standard runtime panic line, thread label (if any), and stack trace to `stderr`. |
+| `exit_panicked` | fn | `pub fn exit_panicked(): never` | Terminates the process in the panicked state (status 3 / abort under libFuzzer). |
+
 ## `std::path`
 
 | Item | Kind | Signature | Doc |
@@ -1500,8 +1603,76 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Child` | re-export | `pub import std::process::child::Child` |  |
+| `ChildExit` | re-export | `pub import std::process::child::ChildExit` |  |
+| `ChildOutcome` | re-export | `pub import std::process::child::ChildOutcome` |  |
+| `ExitStatus` | re-export | `pub import std::process::child::ExitStatus` |  |
+| `Command` | re-export | `pub import std::process::command::Command` |  |
+| `Output` | re-export | `pub import std::process::command::Output` |  |
+| `Stdio` | re-export | `pub import std::process::command::Stdio` |  |
+| `find_program` | re-export | `pub import std::process::command::find_program` |  |
+| `ChildStderr` | re-export | `pub import std::process::pipe::ChildStderr` |  |
+| `ChildStdin` | re-export | `pub import std::process::pipe::ChildStdin` |  |
+| `ChildStdout` | re-export | `pub import std::process::pipe::ChildStdout` |  |
 | `exit` | fn | `pub fn exit(code: i64): never` | Ends the process at once with exit status `code`. |
 | `cpu_time` | fn | `pub fn cpu_time(): Duration` | Returns cumulative CPU time (user + system across process threads) consumed by this process. |
+
+## `std::process::child`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ExitStatus` | struct | `pub struct ExitStatus` | Exit status of a completed child process. |
+| `ExitStatus.success` | fn | `pub fn ExitStatus.success(self: &Self): bool` | True when the child exited normally with status code `0`. |
+| `ExitStatus.success` | fn | `pub fn ExitStatus.success(self: &Self): bool` | True when the child exited normally with status code `0`. |
+| `ExitStatus.code` | fn | `pub fn ExitStatus.code(self: &Self): i32?` | Process exit code, or `null` if terminated by a signal (POSIX). |
+| `ExitStatus.code` | fn | `pub fn ExitStatus.code(self: &Self): i32?` | Process exit code, or `null` if terminated by a signal (POSIX). |
+| `ExitStatus.signal` | fn | `pub fn ExitStatus.signal(self: &Self): i32?` | Terminating signal number (POSIX), or `null` on normal exit / Windows. |
+| `ExitStatus.signal` | fn | `pub fn ExitStatus.signal(self: &Self): i32?` | Terminating signal number (POSIX), or `null` on normal exit / Windows. |
+| `Child` | struct | `pub struct Child` | Handle to a running or completed child process. |
+| `Child.take_stdin` | fn | `pub fn Child.take_stdin(self: &mut Self): ChildStdin?` | Takes ownership of the piped child `stdin` stream (or `null` if already taken / not piped). |
+| `Child.take_stdout` | fn | `pub fn Child.take_stdout(self: &mut Self): ChildStdout?` | Takes ownership of the piped child `stdout` stream (or `null` if already taken / not piped). |
+| `Child.take_stderr` | fn | `pub fn Child.take_stderr(self: &mut Self): ChildStderr?` | Takes ownership of the piped child `stderr` stream (or `null` if already taken / not piped). |
+| `Child.id` | fn | `pub fn Child.id(self: &Self): u32` | OS process identifier (`PID`) of the child. |
+| `Child.wait` | fn | `pub fn Child.wait(self: &mut Self): ExitStatus fails io::Error` | Blocks until the child finishes and returns its `ExitStatus`. |
+| `Child.try_wait` | fn | `pub fn Child.try_wait(self: &mut Self): ExitStatus? fails io::Error` | Non-blocking check for whether the child has exited; returns `null` if still running. |
+| `Child.kill` | fn | `pub fn Child.kill(self: &mut Self) fails io::Error` | Forces immediate termination of the child process (`TerminateProcess` / `SIGKILL`). |
+| `Child.wait_handle` | fn | `pub fn Child.wait_handle(self: &Self): &WaitHandle from self` | Waitable OS handle for this child (process handle on Windows). |
+| `ChildOutcome` | enum | `pub enum ChildOutcome` | Completion outcome of `Child.exited()`. |
+| `ChildExit` | ref struct | `pub ref struct ChildExit impl task::Operation` | Async wait operation returned by `Child.exited()`. |
+| `ChildExit.poll` | fn | `pub fn ChildExit.poll(self: &mut Self, cx: &mut task::Context): task::Poll<ChildOutcome>` | Polls until the child exits, registering its `WaitHandle` with the reactor when pending. |
+| `Child.exited` | fn | `pub fn Child.exited(self: &mut Self): ChildExit from self` | Returns an async `task::Operation` waiting for this child to exit. |
+
+## `std::process::command`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Output` | struct | `pub struct Output` | Exit status and captured stdout/stderr bytes from `Command.output`. |
+| `Stdio` | enum | `pub enum Stdio` | Configuration for one standard stream (`stdin`, `stdout`, `stderr`) of a spawned child. |
+| `Command` | struct | `pub struct Command` | Builder for spawning a child process with explicit arguments, environment, and working dir. |
+| `Command.new` | fn | `pub fn Command.new<ref P: PathLike>(program: P): Self` | Starts a `Command` targeting `program` literally (no shell, no implicit PATH search). |
+| `Command.arg` | fn | `pub fn Command.arg<ref T: Text>(self: Self, arg: T): Self` | Appends one argument `arg` (`Text`) verbatim. |
+| `Command.arg_os` | fn | `pub fn Command.arg_os(self: Self, arg: OsStr): Self` | Appends one OS-native argument `arg` (`OsStr`) verbatim. |
+| `Command.env` | fn | `pub fn Command.env<ref K: Text, ref V: Text>(self: Self, key: K, value: V): Self` | Sets environment variable `key = value` in the child process. |
+| `Command.env_remove` | fn | `pub fn Command.env_remove<ref K: Text>(self: Self, key: K): Self` | Removes environment variable `key` from the child process environment. |
+| `Command.env_clear` | fn | `pub fn Command.env_clear(self: Self): Self` | Clears inherited environment variables (only explicit `.env(...)` remain). |
+| `Command.cwd` | fn | `pub fn Command.cwd<ref P: PathLike>(self: Self, dir: P): Self` | Sets the child process working directory to `dir`. |
+| `Command.stdin` | fn | `pub fn Command.stdin(self: Self, s: Stdio): Self` | Configures child standard input. |
+| `Command.stdout` | fn | `pub fn Command.stdout(self: Self, s: Stdio): Self` | Configures child standard output. |
+| `Command.stderr` | fn | `pub fn Command.stderr(self: Self, s: Stdio): Self` | Configures child standard error. |
+| `Command.start` | fn | `pub fn Command.start(self: &Self): Child fails io::Error` | Validates inputs and starts the child process (`start` matches `thread::Builder.start`; `spawn` is a keyword). |
+| `Command.output` | fn | `pub fn Command.output(self: &Self, allocator: AllocRef): Output fails io::Error` | Runs the command with null stdin and piped stdout/stderr, drains both without deadlock, and waits. |
+| `find_program` | fn | `pub fn find_program<ref T: Text>(name: T): Path? fails io::Error` | Explicitly searches `PATH` entries (never cwd and skipping empty/`.` entries) for `name`. |
+
+## `std::process::pipe`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ChildStdin` | struct | `pub struct ChildStdin impl io::Write` | Write end of a child's piped `stdin`; closes when dropped. |
+| `ChildStdin.write` | fn | `pub fn ChildStdin.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Writes bytes into the child's standard input pipe. |
+| `ChildStdout` | struct | `pub struct ChildStdout impl io::Read` | Read end of a child's piped `stdout`; closes when dropped. |
+| `ChildStdout.read` | fn | `pub fn ChildStdout.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads bytes from the child's standard output pipe. |
+| `ChildStderr` | struct | `pub struct ChildStderr impl io::Read` | Read end of a child's piped `stderr`; closes when dropped. |
+| `ChildStderr.read` | fn | `pub fn ChildStderr.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads bytes from the child's standard error pipe. |
 
 ## `std::random`
 
@@ -1578,6 +1749,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `LayoutId` | struct | `pub struct LayoutId impl ops::Eq, hash::Hash` | 128-bit structural layout identity returned by `reflect::layout_id<T>()`. |
+| `LayoutId.eq` | fn | `pub fn LayoutId.eq(self: &Self, other: &LayoutId): bool` | Equality check between two structural layout identifiers. |
+| `LayoutId.hash` | fn | `pub fn LayoutId.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds both halves of `LayoutId` into `state`. |
 | `FieldKind` | enum | `pub enum FieldKind impl ops::Eq` | The closed kind of a reflected field (`isize` / `usize` are the fixed-width kind of the target's pointer width). |
 | `FieldKind.eq` | fn | `pub fn FieldKind.eq(self: &FieldKind, other: &FieldKind): bool` | `a == b` on two kinds. |
 | `StructInfo` | struct | `pub struct StructInfo<T>` | The shape of reflect struct `T` (`reflect::info<T>()`). |
@@ -1916,6 +2090,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `split` | fn | `pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError` | Appends the arguments of `units` (a command line, no NUL) to `out`; an empty line gives none. |
+| `join` | fn | `pub fn join(program: Slice<u8>, args: Slice<OsString>, out: &mut ArrayList<u16> ): bool fails AllocError` | Encodes `program` and `args` (WTF-8 bytes, inverse of `split`) into a NUL-terminated UTF-16 Windows command line in `out`. |
 
 ## `std::task`
 
@@ -2014,6 +2189,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MainThread` | struct | `pub struct MainThread<T>` | State only the main thread may touch (R8.5, D-C128 / D-C129, game-ergonomics.md GE.1): a `static UI: MainThread<Ui> = MainThread.new(..)` holds a `T` that need not be `Share` or `Transfer` (a windo... |
 | `MainThread.new` | fn | `pub fn MainThread.new(value: T): Self` | A main-thread cell holding `value` (const: fits a `static`). |
 | `MainThread.with` | fn | `pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with `&mut T`. |
+| `adopt_current` | fn | `pub fn adopt_current(name: StringView)` | Adopts a foreign-created OS thread into Crux runtime diagnostics: sets OS thread name (when non-empty) and initializes per-thread stack guard / sigaltstack if `std::crash` is active. |
 
 ## `std::time`
 
