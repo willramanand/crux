@@ -35238,6 +35238,21 @@ fn main(): i32 {
             exit_code=42,
         )
 
+    def test_l2_deep_patterns_reject_with_e0002(self):
+        # L2 review blocker: tuple / struct patterns nest without bound; the recursive pattern
+        # parsers need the depth guard -> E0002, not a stack overflow (old code: 0xC00000FD crash).
+        depth = 200000
+        tuple_pat = "(" * depth + "a" + ", b)" * depth
+        struct_pat = "{ x: " * depth + "a" + " }" * depth
+        cases = [
+            "module main; fn main(): i32 { let " + tuple_pat + " = 1; return 0; }\n",
+            "module main; fn main(): i32 { return match 1 { " + tuple_pat + " => 0, }; }\n",
+            "module main; fn main(): i32 { let " + struct_pat + " = 1; return 0; }\n",
+        ]
+        for source in cases:
+            with self.subTest(shape=source[30:60]):
+                self.reject(source, "E0002", env={"CRUX_INTERNAL_STACK_SIZE": str(8 << 20)})
+
 
 
 

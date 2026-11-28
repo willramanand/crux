@@ -2482,6 +2482,7 @@ class Parser {
         return list;
     }
     std::shared_ptr<MatchPattern> parse_match_pattern(std::vector<std::string>& out_bindings) {
+        Guard guard(*this);
         auto p = std::make_shared<MatchPattern>();
         if (eat("_")) {
             p->kind = MatchPattern::Kind::Wildcard;
@@ -3337,6 +3338,7 @@ class Parser {
                (ts[pos + 1].text == "{" || ts[pos + 1].text == "::" || ts[pos + 1].text == "<");
     }
     BindingPattern parse_binding_pattern(bool default_mut) {
+        Guard guard(*this);
         BindingPattern result;
         if (at("(")) {
             result.kind = BindingPattern::Kind::Tuple;
