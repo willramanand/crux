@@ -3217,14 +3217,18 @@ fn assignment(src: StringView, p: &mut Layout): bool {
 }
 
 // Destructuring element (C++ `parse_binding_element`).
-fn binding_element(src: StringView, p: &mut Layout) {
+// `default_mut`: the pattern follows `var` (C++ `parse_binding_element(default_mut)`).
+fn binding_element(src: StringView, p: &mut Layout, default_mut: bool) {
     if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
-        binding_pattern(src, p);
+        binding_pattern(src, p, default_mut);
         return;
     }
-    eat(src, p, "var");
+    let saw_var = eat(src, p, "var");
     if (at(src, p, "_")) {
         take(src, p);
+        if (saw_var && default_mut == false) {
+            fail(p); // C++ E0003: wildcard '_' cannot be bound with 'var'
+        }
         return;
     }
     let name = p.tok;
@@ -3233,7 +3237,7 @@ fn binding_element(src: StringView, p: &mut Layout) {
 }
 
 // Tuple / struct destructuring pattern (C++ `parse_binding_pattern`).
-fn binding_pattern(src: StringView, p: &mut Layout) {
+fn binding_pattern(src: StringView, p: &mut Layout, default_mut: bool) {
     if (p.failed != 0 || enter(p) == false) {
         return;
     }
@@ -3255,7 +3259,7 @@ fn binding_pattern(src: StringView, p: &mut Layout) {
                 break;
             }
             arity += 1;
-            binding_element(src, p);
+            binding_element(src, p, default_mut);
             if (eat(src, p, ",") == false) {
                 break;
             }
@@ -3285,7 +3289,7 @@ fn binding_pattern(src: StringView, p: &mut Layout) {
             if (saw_var) {
                 fail(p);
             }
-            binding_element(src, p);
+            binding_element(src, p, default_mut);
         } else {
             p.locals.push(field);
         }
@@ -3297,27 +3301,40 @@ fn binding_pattern(src: StringView, p: &mut Layout) {
     p.depth -= 1;
 }
 
+/// C++ `value_expr` (D628): a binding / assignment / `return` / `yield` value may be a range
+/// `a..b` / `a..=b`.
+fn value_expression(src: StringView, p: &mut Layout) {
+    expression(src, p, 1, true, false);
+    if (eat(src, p, "..") || eat(src, p, "..=")) {
+        expression(src, p, 1, true, false);
+    }
+}
+
 /// `Parser::simple`: a binding, an expression or an assignment, `;` when `semicolon`.
 fn simple(src: StringView, p: &mut Layout, semicolon: bool) {
+    let is_var = at(src, p, "var");
     if (eat(src, p, "let") || eat(src, p, "var")) {
         if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
-            binding_pattern(src, p);
+            binding_pattern(src, p, is_var);
             if (eat(src, p, ":")) {
                 parse_type(src, p);
             }
             need(src, p, "=");
-            expression(src, p, 1, true, false);
+            value_expression(src, p);
             if (semicolon == false) {
                 fail(p);
             }
         } else {
+            if (at(src, p, "_")) {
+                fail(p); // C++ E0003: 'let _ = ...' is not valid; use 'discard ...;'
+            }
             p.locals.push(p.tok);
             identifier(src, p);
             if (eat(src, p, ":")) {
                 parse_type(src, p);
             }
             need(src, p, "=");
-            expression(src, p, 1, true, false);
+            value_expression(src, p);
         }
     } else {
         let shape = expression(src, p, 1, true, false);
@@ -3326,7 +3343,7 @@ fn simple(src: StringView, p: &mut Layout, semicolon: bool) {
                 fail(p); // C++ E0106: assignment requires an addressable place
             }
             take(src, p);
-            expression(src, p, 1, true, false);
+            value_expression(src, p);
         }
     }
     if (semicolon) {
@@ -3496,7 +3513,7 @@ fn statement_body(src: StringView, p: &mut Layout) {
             // L1 / L2: `for (x in xs)` / `for ((i, x) in xs.enumerate())` / `for ({ x, y } in pts)`.
             let outer_locals = p.locals.len();
             if (at(src, p, "(") || at(src, p, "{") || typed_struct_pattern_follows(src, p)) {
-                binding_pattern(src, p);
+                binding_pattern(src, p, false);
             } else {
                 let name = p.tok;
                 identifier(src, p);
@@ -3538,13 +3555,13 @@ fn statement_body(src: StringView, p: &mut Layout) {
         return;
     }
     if (p.generator_body && eat(src, p, "yield")) {
-        expression(src, p, 1, true, false); // R9 step 8: `yield e;` (C++ Parser::statement)
+        value_expression(src, p); // R9 step 8: `yield e;` (C++ Parser::statement)
         need(src, p, ";");
         return;
     }
     if (eat(src, p, "return")) {
         if (at(src, p, ";") == false) {
-            expression(src, p, 1, true, false);
+            value_expression(src, p);
         }
         need(src, p, ";");
         return;
