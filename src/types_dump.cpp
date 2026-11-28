@@ -180,6 +180,133 @@ void types_sections(const Program& program, TypesDump& dump) {
 }
 } // namespace
 
+// P3.4a c2 bodies block (docs/architecture/frontend-crux.md D-P3.70): after Phases::bodies,
+// `file <entry path> bodies <frontend>`, then
+//   crux-bodies-1
+//   unit <i> <module name>
+//     body <name> [skipped | failed]  (each module fn; skipped = Checker::run checked none)
+//       s <Stmt::Kind> <name> <type>   (a checked body's tree in preorder, 2 spaces a level:
+//         e <Expr::Kind> <text> <start>..<end> <type>   Stmt children init, condition,
+//                                       place, expr, statements, body, otherwise, increment)
+//     diag <code> <span> <message>     (the bodies diagnostics inside the fn's span)
+//     rest                             (diagnostics inside no fn's span follow)
+// Kinds are the enum numbers; the tree is the checked one (coerce casts, compound-assign
+// Binary + PlaceValue in place). The Crux checker writes `body <name> unsupported <reason>`
+// where it punts (frontend_diff takes the C++ section).
+namespace {
+// The Crux text after the declare / bounds / fields / signatures text goes to the bodies
+// block (crux side: compiler/src/check/body.cx appends it after a marker line).
+void split_bodies(TypesDump& dump) {
+    static constexpr std::string_view marker = "crux-bodies-1\n";
+    const auto at = dump.body.starts_with(marker) ? 0 : dump.body.find("\ncrux-bodies-1\n");
+    if (at == std::string::npos) {
+        return;
+    }
+    const size_t from = at == 0 ? 0 : at + 1;
+    dump.bodies = dump.body.substr(from);
+    dump.body.resize(from);
+}
+
+void expr_lines(std::string& out, const Expr& e, size_t depth) {
+    out.append(depth * 2, ' ');
+    out += "e " + std::to_string(static_cast<int>(e.kind)) + ' ' + quote_text(e.text) + ' ' +
+           std::to_string(e.span.start) + ".." + std::to_string(e.span.end) + ' ' +
+           quote_text(e.type.name.str()) + '\n';
+    for (const auto& a : e.args) {
+        if (a) {
+            expr_lines(out, *a, depth + 1);
+        }
+    }
+}
+
+void stmt_lines(std::string& out, const Stmt& st, size_t depth) {
+    out.append(depth * 2, ' ');
+    out += "s " + std::to_string(static_cast<int>(st.kind)) + ' ' + quote_text(st.name) + ' ' +
+           quote_text(st.type.name.str()) + '\n';
+    if (st.init) {
+        stmt_lines(out, *st.init, depth + 1);
+    }
+    for (const auto* e : {st.condition.get(), st.place.get(), st.expr.get()}) {
+        if (e) {
+            expr_lines(out, *e, depth + 1);
+        }
+    }
+    for (const auto& child : st.statements) {
+        stmt_lines(out, *child, depth + 1);
+    }
+    for (const auto* child : {st.body.get(), st.otherwise.get(), st.increment.get()}) {
+        if (child) {
+            stmt_lines(out, *child, depth + 1);
+        }
+    }
+}
+
+// The innermost module fn whose span holds `span` (closures nest in their parent), else none.
+const Function* owner_of(const Module& module, Span span) {
+    const Function* best = nullptr;
+    for (const auto& f : module.functions) {
+        if (f.span.start <= span.start && span.end <= f.span.end &&
+            (!best || best->span.end - best->span.start > f.span.end - f.span.start)) {
+            best = &f;
+        }
+    }
+    return best;
+}
+
+std::string bodies_text(const Program& program, const TypesDump& dump) {
+    std::string out = "crux-bodies-1\n";
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        const auto& unit = *program.units[i];
+        out += "unit " + std::to_string(i) + ' ' + quote_text(unit.module.name) + '\n';
+        const auto& diagnostics = unit.source->diagnostics;
+        const size_t first = i < dump.body_starts.size() ? dump.body_starts[i] : diagnostics.size();
+        std::vector<const Function*> owners;
+        for (size_t k = first; k < diagnostics.size(); ++k) {
+            owners.push_back(owner_of(unit.module, diagnostics[k].span));
+        }
+        const auto diag = [&](size_t k) {
+            const auto& d = diagnostics[k];
+            out += "  diag " + d.code + ' ' + std::to_string(d.span.start) + ".." +
+                   std::to_string(d.span.end) + ' ' + quote_text(d.message) + '\n';
+        };
+        const auto* log = i < dump.body_logs.size() ? &dump.body_logs[i] : nullptr;
+        for (const auto& f : unit.module.functions) {
+            out += "  body " + quote_text(f.name);
+            const std::pair<const Function*, bool>* entry = nullptr;
+            for (size_t k = 0; log && k < log->size(); ++k) {
+                if ((*log)[k].first == &f) {
+                    entry = &(*log)[k];
+                }
+            }
+            if (!entry || !f.body) {
+                out += " skipped\n";
+            } else if (!entry->second) {
+                out += " failed\n";
+            } else {
+                out += '\n';
+                stmt_lines(out, *f.body, 2);
+            }
+            for (size_t k = first; k < diagnostics.size(); ++k) {
+                if (owners[k - first] == &f) {
+                    diag(k);
+                }
+            }
+        }
+        bool rest = false;
+        for (size_t k = first; k < diagnostics.size(); ++k) {
+            if (!owners[k - first]) {
+                if (!rest) {
+                    out += "  rest\n";
+                    rest = true;
+                }
+                diag(k);
+            }
+        }
+    }
+    return out;
+}
+} // namespace
+
 void set_check_hook(CheckHook hook) {
     check_hook = hook;
 }
@@ -202,6 +329,7 @@ TypesDump begin_types_dump(const Program& program, bool root_only) {
                                                error + "; please report",
                                            {0, 0});
         }
+        split_bodies(dump);
     }
     return dump;
 }
@@ -328,6 +456,30 @@ void end_fields_dump(const Program& program, const TypesDump& dump) {
     }
     const auto block = "file " + program.units[0]->source->path + " program " +
                        (dump.crux ? "crux" : "cxx") + '\n' + body;
+    static std::mutex lock;
+    const std::lock_guard<std::mutex> held(lock);
+    std::ofstream out(dump_path(), std::ios::binary | std::ios::app);
+    out.write(block.data(), static_cast<std::streamsize>(block.size()));
+}
+
+void begin_bodies_dump(const Program& program, TypesDump& dump) {
+    if (!dump.active || dump.crux) {
+        return;
+    }
+    dump.body_starts.clear();
+    for (const auto& unit : program.units) {
+        dump.body_starts.push_back(unit->source->diagnostics.size());
+    }
+    dump.body_logs.assign(program.units.size(), {});
+}
+
+void end_bodies_dump(const Program& program, const TypesDump& dump) {
+    if (!dump.active || (dump.crux && dump.bodies.empty())) {
+        return;
+    }
+    const auto block = "file " + program.units[0]->source->path + " bodies " +
+                       (dump.crux ? "crux" : "cxx") + '\n' +
+                       (dump.crux ? dump.bodies : bodies_text(program, dump));
     static std::mutex lock;
     const std::lock_guard<std::mutex> held(lock);
     std::ofstream out(dump_path(), std::ios::binary | std::ios::app);

@@ -2634,8 +2634,17 @@ struct TypesDump {
     // The C++ side's head and per-unit sections (declare, then bounds, then fields).
     std::string head;
     std::vector<std::string> sections;
+    // P3.4a c2 (bodies block): the Crux side's `crux-bodies-1` text (split off `body`), each
+    // unit's diagnostic count before Phases::bodies and the bodies its Checker::run checked
+    // (true) or stopped in (false), in check order.
+    std::string bodies;
+    std::vector<size_t> body_starts;
+    std::vector<std::vector<std::pair<const Function*, bool>>> body_logs;
 };
 TypesDump begin_types_dump(const Program& program, bool root_only);
+// P3.4a c2: around Phases::bodies (full checks only; a stopped check writes no block).
+void begin_bodies_dump(const Program& program, TypesDump& dump);
+void end_bodies_dump(const Program& program, const TypesDump& dump);
 void end_types_dump(const Program& program, TypesDump& dump);
 void begin_bounds_dump(const Program& program, TypesDump& dump);
 void end_bounds_dump(const Program& program, TypesDump& dump);

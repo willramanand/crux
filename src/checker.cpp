@@ -18889,6 +18889,8 @@ class Checker {
   public:
     Checker(Program& program, Unit& unit)
         : s(*unit.source), module(unit.module), unit(unit), program(program) {}
+    // P3.4a c2 (types dump bodies block): each body `run` checks, with whether it finished.
+    std::vector<std::pair<const Function*, bool>>* body_log = nullptr;
     // Runs before signatures resolve (units deps first) so array lengths can name constants
     // declared anywhere in a module or in its imports. Forward const-to-const references stay
     // unsupported.
@@ -19863,6 +19865,9 @@ class Checker {
             const auto mark = plain ? body_effect_mark(program, s) : 0;
             const Unwind restore(*this);
             const bool checked = recover(s, [&] { body(f); });
+            if (body_log) {
+                body_log->emplace_back(&f, checked);
+            }
             if (f.const_fn && checked) {
                 recover(s, [&] { const_fn_subset(f); });
             }
@@ -24878,6 +24883,9 @@ class Phases {
             if (program.body_summaries) {
                 program.body_summaries->enter_unit(program, index); // P2 b4
             }
+            if (types_dump && index < types_dump->body_logs.size()) {
+                checkers[index]->body_log = &types_dump->body_logs[index];
+            }
             checkers[index]->run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 recover(*unit.source, [&] {
@@ -25083,7 +25091,9 @@ void run_phases(Program& program, bool executable, bool root_only) {
         timed("layouts", [&] { phases.layouts(); });
         timed("propagate", [&] { phases.propagate(); });
         timed("traits", [&] { phases.traits(); });
+        begin_bodies_dump(program, types_dump);
         timed("bodies", [&] { phases.bodies(); });
+        end_bodies_dump(program, types_dump);
         program.phases_complete = true;
     } catch (const Stop&) {
         merge_diagnostics(root, root_start, starts);
