@@ -266,7 +266,7 @@ Plan: `docs/architecture/fast-builds.md` (22 steps). Sub-phases (detail + checks
         per change measured (`lsp_rebuild_bench.py`, D376: 25 s at 1000 modules, reuse = design note)
         [x] T1.16n (C batch 20): rename comment scan lexer-style (`// src/*.cx` no longer hides an
         import); borrow flag on inlay hints; doc-warning quick fixes W0701 / W0703 / W0707 / E0702 (D377)
-        [x] T2 gate speed (user 2026-11-28 "gates stalling work", D-T2.1-D-T2.8): parallel clang-tidy (G8 1555-1759 -> 572 s
+        [x] T2 gate speed (user 2026-11-28 "gates stalling work", D-T2.1-D-T2.9): parallel clang-tidy (G8 1555-1759 -> 572 s
         contended), G2 / G3 `ctest -j <Jobs>` + suite shards + PROCESSORS + COST hints (G3 5106 -> 3066 s contended),
         machine-wide heavy-gate slot (G3 + full G8), perf-target report-only phase_end stage T4 (gate-speed-t1.md `### T2`)
 - [ ] Sign-off: user edits a 100k-line generated project; one-body edit rebuild codegen + link part <= 150 ms

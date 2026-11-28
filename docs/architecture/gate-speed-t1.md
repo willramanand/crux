@@ -491,7 +491,7 @@ Reviewers at medium effort; step 5 at high (phase-end-class verdict claim).
   sequences, 1385 edits, 1059 root rechecks, 0 failures, 147 s alone / 166 s paired. Both far under ctest
   TIMEOUT; no scaling bug -> no fix. Load arriving mid-run stays unseen (D337 residual).
 
-### T2 (branch gate-speed) - parallel G3, parallel tidy, perf tier split (D-T2.1-D-T2.8)
+### T2 (branch gate-speed) - parallel G3, parallel tidy, perf tier split (D-T2.1-D-T2.9)
 User 2026-11-28: "gates are stalling work completely". Same tests, same checks; only scheduling changed.
 Host 32 logical CPUs, 90-100% busy from other lanes all session -> every "after" number is CONTENDED (a quiet
 host can only be faster). Before numbers come from earlier lane logs.
@@ -518,7 +518,7 @@ run 2: a load-dependent race, pre-existing, debt row).
 - D-T2.2 G3 = `ctest -j <Jobs>` (default cpu/4 = 8; `-Jobs`, `CRUX_GATE_JOBS`; `-Jobs 1` = old serial).
   Long suites sharded through `tests/ctest_shard.py` (`CRUX_TEST_SHARD=i/n`, sorted names, i::n):
   ir-sink-equivalence-0..7 and conformance-0..5, each shard 2 workers + PROCESSORS 2. Own-pool tests declare
-  a PROCESSORS 4 weight (borrow-diff / borrow-model / fmt-cx-*) but keep their main pool sizes: a first cut capped fmt-cx at 4 workers (CRUX_TEST_JOBS, default still all CPUs) and borrow-model at 4 -> fmt-cx-layout 55 -> 205 s, reverted. No RESOURCE_LOCK / RUN_SERIAL:
+  a PROCESSORS 4 weight (borrow-diff / borrow-model / fmt-cx-*) but keep their main pool sizes: a first cut capped fmt-cx at 4 workers (CRUX_TEST_JOBS, default still all CPUs) and borrow-model at 4 -> fmt-cx-layout 55 -> 205 s, reverted. No RESOURCE_LOCK (RUN_SERIAL: D-T2.9 only):
   each test has its own work dir; vendor cache is content-addressed (mkstemp + os.replace). Vendor tests stay
   in G3, run under -j, never skipped.
 - D-T2.3 G2: manual-doctest-0..3 (chapters dealt by doctest count, round robin), conformance-smoke-0..2,
@@ -539,6 +539,10 @@ run 2: a load-dependent race, pre-existing, debt row).
   starts first (run 2: the long tests finish in the first 16 results). History overrides them after a run.
 - D-T2.8 conformance-* / ir-sink-equivalence-* TIMEOUT 3000 (was the 1500 default). Outer hang bound only;
   each test keeps its own SCALE-d guard.
+- D-T2.9 RUN_SERIAL for litmus, borrow-scaling, lsp-rename-cap: each read the machine (thread rounds in a
+  time box, a CPU ratio, a 100000-edit rename wait) and each failed once in the tip -j 8 G3 (3684 s, 183/186) beside
+  the shards; alone they keep the same checks (9 / 17 / 21 s serial). borrow-scaling also flaked in older -j logs.
+- Tip G3 runs: first died on ENOSPC (C: 0 GB, every lane; 46 failures, not a verdict), second 183/186 (D-T2.9).
 - Shard balance data: run_parallel prints the ten slowest batches. Pole = test_vendor_intrinsics_every_row
   (461 s alone; conformance-5 1027 s vs 400-550 s for the rest). Debt row: cost-balanced split.
 - Debt: hardening-debt.md `## T2 gate speed`.

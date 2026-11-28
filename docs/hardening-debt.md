@@ -2693,6 +2693,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 ## T2 gate speed (`gate-speed`, fast mode)
 - gap: `.githooks/pre-push` still runs G2-style ctest at `-j 4` (shares the host with lanes; not moved to -Jobs) | .githooks/pre-push.
 - gap: conformance-smoke shards uneven (contended 50 / 119 / 32 s); split is by name, not cost | tests/ctest_shard.py.
+- gap: 14 suite shards = 14 work dirs (~0.3 GB each, ~4.5 GB per Debug build vs 2 before); a tip G3 died on ENOSPC (C: 0 GB, all lanes) - shards could share one content-addressed cache | CMakeLists.txt conformance-* / ir-sink-equivalence-*.
 - gap: test_vendor_intrinsics_every_row (461 s) makes conformance-5 / ir-sink-equivalence-5 the suite poles (1027 / 907 s vs ~400); split by measured cost (run_parallel `slow:` lines) | tests/ctest_shard.py.
 - bug: lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` under a 100%-busy host (G3 run 1); passes alone and in run 2 = load-dependent race, pre-existing | tests/test_lsp_incremental.py run_shapes, src/lsp.
 - gap: fmt-cx-render (~150 s, 4 workers) is now the G2 pole; shard it or trim its fuzz count | tests/test_fmt_cx.py.
