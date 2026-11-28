@@ -1,0 +1,7 @@
+// L2 tuples (P3.2c) error case: one C++ E0003 / E0106 path (the Crux parser bails).
+module tuple_err_let_wildcard;
+
+fn f(): i32 {
+    let _ = 5;
+    return 0;
+}

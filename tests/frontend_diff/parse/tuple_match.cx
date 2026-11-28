@@ -1,0 +1,103 @@
+// L2 tuples (P3.2c): tuple / struct / value / bool patterns in `match`, `if let`, `while let`,
+// sub-patterns under `ok(..)` / `err(..)` and variant fields, guards, wildcards and `..` rest.
+module tuple_match;
+
+struct Pt {
+    x: i32;
+    y: i32;
+    ok_flag: bool;
+}
+
+enum E {
+    fail,
+}
+
+enum Msg {
+    pair { pt: Pt, code: i32 },
+    flag { on: bool, n: i32 },
+    none,
+}
+
+fn divmod(a: i32, b: i32): (i32, i32) fails E {
+    if (b == 0) {
+        return err(E.fail);
+    }
+    return ok((a / b, a % b));
+}
+
+fn pick_first<A: Copy, B: Copy>(p: (A, B)): A {
+    return match p {
+        (a, _) => a,
+    };
+}
+
+fn main(): i32 {
+    let a = match (0, 5) {
+        (0, y) => y * 10,
+        (x, y) => x + y,
+    };
+    let b = match (3, 7) {
+        (0, y) => y,
+        (1..=4, y) if y > 5 => y + 10,
+        (-3 | 9, _) => 1,
+        (x, y) => x + y,
+    };
+    let pt = Pt { x: 4, y: 9, ok_flag: true };
+    let c = match &pt {
+        { x: 0, .. } => 0,
+        Pt { x, y, ok_flag: true } => *x + *y,
+        { x, .. } => *x,
+    };
+    let d = match divmod(17, 5) {
+        ok((3, r)) => r + 100,
+        ok((q, r)) => q + r,
+        err(_) => 0,
+    };
+    let m = Msg.pair { pt: Pt { x: 2, y: 6, ok_flag: false }, code: 8 };
+    let mv = match m {
+        .pair { pt: { x, y, ok_flag: _ }, code } => x + y + code,
+        .flag { on: true, n } => n,
+        .flag { on: _, n: _ } => 0,
+        .none => 0,
+    };
+    let nested = match ((1, 2), (true, 3)) {
+        ((1, _), (true, z)) => z,
+        ((_, w), (false, _)) => w,
+        ((x, ..), _) => x,
+    };
+    let rest = match (1, 2, 3) {
+        (1, ..) => 1,
+        (2, _, 3) => 3,
+        _ => 0,
+    };
+    var il_sum = 0;
+    if let (0, v) = (0, 21) {
+        il_sum += v;
+    } else {
+        return 6;
+    }
+    if let { x: 1, .. } = (Pt { x: 2, y: 3, ok_flag: true }) {
+        return 7;
+    }
+    var k = 15;
+    var wl_sum = 0;
+    while let ok((q, r)) = divmod(k, 4) {
+        wl_sum += r + q;
+        k -= 5;
+        if (k <= 0) {
+            break;
+        }
+    }
+    let chars = match ('a', 'z') {
+        ('a'..='c', 'z') => 1,
+        (_, _) => 0,
+    };
+    let bools = match (true, false) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, _) => 1,
+        _ => 0,
+    };
+    return a + b + c + d + mv + nested + rest + il_sum + wl_sum + bools + chars +
+           pick_first((42, false));
+}

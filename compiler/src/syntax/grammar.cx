@@ -106,6 +106,8 @@ pub ref struct G {
     open: ArrayList<i64>;
     /// Child ids collected before their parent is built (each user restores its length).
     list: ArrayList<u32>;
+    /// Binding-pattern records (`bp_*` words; each user restores its length).
+    pats: ArrayList<usize>;
     hidden_loops: usize;
     hidden_destructures: usize;
     /// Inside a generator body (`yield` is a statement).
@@ -174,6 +176,7 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         verdicts: ArrayList<u8>.new(),
         open: ArrayList<i64>.new(),
         list: ArrayList<u32>.new(),
+        pats: ArrayList<usize>.new(),
         hidden_loops: 0,
         hidden_destructures: 0,
         generator: false,
@@ -929,7 +932,7 @@ fn scan_type_arguments(g: &mut G, from: usize) {
             let b = i > from;
             if (b && (tok(g, i - 1, "<") || tok(g, i - 1, ",") || tok(g, i - 1, "(") ||
                 tok(g, i - 1, "&") || tok(g, i - 1, "mut") || tok(g, i - 1, "own") ||
-                tok(g, i - 1, "fn"))) {
+                tok(g, i - 1, "fn") || tok(g, i - 1, ":"))) {
                 parens += 1;
             } else {
                 fail_open(g, head);
@@ -1029,14 +1032,46 @@ fn type_list(g: &mut G): bool fails Stop {
     return ok(true);
 }
 
+/// A tuple type element written `name: T` (C++ `reject_named_element`).
+fn named_element_follows(g: &mut G): bool {
+    let k = g.pos;
+    return g.rem == false && valid_identifier(g, k) && next_is(g, 1, ":");
+}
+
 fn type_atom(g: &mut G): u32 fails Stop {
     if (eat(g, "(")) {
+        // L2: `(T)` groups, `(T, U, ..)` is a tuple (E0003 for `()`, a 1-tuple, a named element).
         let outer = g.in_cast;
         g.in_cast = false;
-        let result = try type_of(g);
+        if (at(g, ")") || named_element_follows(g)) {
+            return err(bail(g));
+        }
+        let first = try type_of(g);
+        if (eat(g, ",") == false) {
+            g.in_cast = outer;
+            discard try need(g, ")");
+            return ok(first);
+        }
+        if (at(g, ")")) {
+            return err(bail(g));
+        }
+        let from = g.list.len();
+        g.list.push(first);
+        while (at(g, ")") == false) {
+            if (named_element_follows(g)) {
+                return err(bail(g));
+            }
+            let element = try type_of(g);
+            g.list.push(element);
+            if (eat(g, ",") == false) {
+                break;
+            }
+        }
         g.in_cast = outer;
         discard try need(g, ")");
-        return ok(result);
+        let id = leaf(g, ast::k_type, ast::ty_tuple, 0, 0, 0);
+        add_list(g, id, CxfTag.params, from);
+        return ok(id);
     }
     var c_abi = false;
     var abi: u32 = 0;
@@ -1694,6 +1729,7 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         verdicts: ArrayList<u8>.new(),
         open: ArrayList<i64>.new(),
         list: ArrayList<u32>.new(),
+        pats: ArrayList<usize>.new(),
         hidden_loops: 0,
         hidden_destructures: 0,
         generator: false,
@@ -1886,6 +1922,182 @@ fn pattern_literal(g: &mut G): u32 fails Stop {
     return ok(unary);
 }
 
+// C++ `MatchPattern::Kind` (the k_match_pattern `sub`).
+const mp_wildcard: u8 = 0;
+const mp_binding: u8 = 1;
+const mp_tuple: u8 = 2;
+const mp_struct: u8 = 3;
+const mp_value: u8 = 4;
+const mp_bool: u8 = 5;
+
+/// C++ `typed_struct_pattern_follows`: `T {` / `a::T {` / `T<A> {` heads.
+fn typed_struct_follows(g: &mut G): bool {
+    if (g.rem || peek_kind(g) != lex::word) {
+        return false;
+    }
+    return next_is(g, 1, "{") || next_is(g, 1, "::") || next_is(g, 1, "<");
+}
+
+/// C++ `sub_pattern_follows`.
+fn sub_pattern_follows(g: &mut G): bool {
+    let kind = peek_kind(g);
+    return at(g, "(") || at(g, "{") || typed_struct_follows(g) || at(g, "true") ||
+        at(g, "false") || at(g, "-") || kind == lex::number || kind == lex::char_literal;
+}
+
+/// C++ `parse_value_patterns`: each k_value_pattern goes to `owner` (an arm or a pattern).
+fn value_patterns(g: &mut G, owner: u32) fails Stop {
+    while (true) {
+        let start = peek_start(g);
+        let low = try pattern_literal(g);
+        var high: u32 = 0;
+        var exclusive = false;
+        if (eat(g, "..")) {
+            exclusive = true;
+            high = try pattern_literal(g);
+        } else if (eat(g, "..=")) {
+            high = try pattern_literal(g);
+        }
+        let end = prev_end(g);
+        let p = leaf(g, ast::k_value_pattern, 0, start, end, 0);
+        add(g, p, CxfTag.low, low);
+        add_some(g, p, CxfTag.high, high);
+        add_flag(g, p, CxfTag.exclusive, exclusive);
+        add(g, owner, CxfTag.values, p);
+        if (eat(g, "|") == false) {
+            break;
+        }
+    }
+    return ok();
+}
+
+/// One k_pattern_entry (key `key`, span `start..end`) over sub-pattern `sub`, onto `list`.
+fn pattern_entry(g: &mut G, key: u32, start: usize, end: usize, sub: u32) {
+    let entry = leaf(g, ast::k_pattern_entry, 0, start, end, key);
+    add(g, entry, CxfTag.sub, sub);
+    g.list.push(entry);
+}
+
+/// A binding leaf `name` (span `start..end`) of arm `arm`: listed in its bindings + `locals`.
+fn pattern_binding(g: &mut G, arm: u32, name: u32, start: usize, end: usize): u32 {
+    add(g, arm, CxfTag.bindings, name);
+    g.locals.push(name);
+    return leaf(g, ast::k_match_pattern, mp_binding, start, end, name);
+}
+
+/// C++ `parse_match_pattern` (L2 tuple / struct sub-patterns); bindings go to arm `arm`.
+fn match_sub_pattern(g: &mut G, arm: u32): u32 fails Stop {
+    discard try enter(g);
+    let start = peek_start(g);
+    let kind = peek_kind(g);
+    var p: u32 = 0;
+    if (eat(g, "_")) {
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_wildcard, start, end, 0);
+    } else if (at(g, "true") || at(g, "false")) {
+        let on = at(g, "true");
+        discard take(g);
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_bool, start, end, 0);
+        add_flag(g, p, CxfTag.bool_val, on);
+    } else if (at(g, "-") || kind == lex::number || kind == lex::char_literal) {
+        p = leaf(g, ast::k_match_pattern, mp_value, start, start, 0);
+        try value_patterns(g, p);
+        let end = prev_end(g);
+        set_end(g, p, end);
+    } else if (at(g, "(")) {
+        discard take(g);
+        if (at(g, ")")) {
+            return err(bail(g));
+        }
+        let from = g.list.len();
+        var arity: usize = 0;
+        var rest = false;
+        while (at(g, ")") == false) {
+            if (eat(g, "..")) {
+                rest = true;
+                if (eat(g, ",") && at(g, ")") == false) {
+                    return err(bail(g));
+                }
+                break;
+            }
+            let key = number_text(g, arity as u64);
+            arity += 1;
+            let sub = try match_sub_pattern(g, arm);
+            let ss = start_of(g, sub);
+            let se = end_of(g, sub);
+            pattern_entry(g, key, ss, se, sub);
+            if (eat(g, ",") == false) {
+                break;
+            }
+        }
+        discard try need(g, ")");
+        if (arity == 0 || (arity == 1 && rest == false)) {
+            return err(bail(g));
+        }
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_tuple, start, end, 0);
+        add_list(g, p, CxfTag.entries, from);
+        add_some(g, p, CxfTag.arity, arity as u32);
+        add_flag(g, p, CxfTag.rest, rest);
+    } else if (at(g, "{") || typed_struct_follows(g)) {
+        var ty: u32 = 0;
+        if (at(g, "{") == false) {
+            ty = try type_of(g);
+        }
+        discard try need(g, "{");
+        let from = g.list.len();
+        var rest = false;
+        while (at(g, "}") == false) {
+            if (eat(g, "..")) {
+                rest = true;
+                if (eat(g, ",") && at(g, "}") == false) {
+                    return err(bail(g));
+                }
+                break;
+            }
+            if (at(g, "var")) {
+                return err(bail(g));
+            }
+            let field = try identifier(g);
+            let key = str_at(g, field);
+            let fs = start_at(g, field);
+            let fe = end_at(g, field);
+            var sub: u32 = 0;
+            if (eat(g, ":")) {
+                sub = try match_sub_pattern(g, arm);
+            } else {
+                sub = pattern_binding(g, arm, key, fs, fe);
+            }
+            pattern_entry(g, key, fs, fe, sub);
+            if (eat(g, ",") == false) {
+                break;
+            }
+        }
+        discard try need(g, "}");
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_struct, start, end, 0);
+        add_some(g, p, CxfTag.struct_type, ty);
+        add_list(g, p, CxfTag.entries, from);
+        add_flag(g, p, CxfTag.rest, rest);
+    } else {
+        if (at(g, "var")) {
+            return err(bail(g));
+        }
+        let id = try identifier(g);
+        let is = start_at(g, id);
+        let ie = end_at(g, id);
+        if (tok(g, id, "_")) {
+            p = leaf(g, ast::k_match_pattern, mp_wildcard, is, ie, 0);
+        } else {
+            let name = str_at(g, id);
+            p = pattern_binding(g, arm, name, is, ie);
+        }
+    }
+    leave(g);
+    return ok(p);
+}
+
 /// C++ `match_pattern` into arm node `arm`; the arm's bindings are pushed to `locals`.
 fn match_pattern(g: &mut G, arm: u32) fails Stop {
     if (eat(g, "_")) {
@@ -1902,34 +2114,23 @@ fn match_pattern(g: &mut G, arm: u32) fails Stop {
         if (at(g, ")") == false) {
             let payload = intern(g, "payload");
             add(g, arm, CxfTag.fields, payload);
-            let name = try identifier(g);
-            let name_id = str_at(g, name);
-            add(g, arm, CxfTag.bindings, name_id);
-            g.locals.push(name_id);
+            if (sub_pattern_follows(g)) {
+                let sub = try match_sub_pattern(g, arm);
+                add(g, arm, CxfTag.payload_patterns, sub);
+            } else {
+                let name = try identifier(g);
+                let name_id = str_at(g, name);
+                add(g, arm, CxfTag.bindings, name_id);
+                g.locals.push(name_id);
+            }
         }
         discard try need(g, ")");
+    } else if (at(g, "(") || at(g, "{") || typed_struct_follows(g)) {
+        add(g, arm, CxfTag.is_struct_pattern, 1);
+        let sub = try match_sub_pattern(g, arm);
+        add(g, arm, CxfTag.pattern, sub);
     } else if (at(g, ".") == false) {
-        while (true) {
-            let start = peek_start(g);
-            let low = try pattern_literal(g);
-            var high: u32 = 0;
-            var exclusive = false;
-            if (eat(g, "..")) {
-                exclusive = true;
-                high = try pattern_literal(g);
-            } else if (eat(g, "..=")) {
-                high = try pattern_literal(g);
-            }
-            let end = prev_end(g);
-            let p = leaf(g, ast::k_value_pattern, 0, start, end, 0);
-            add(g, p, CxfTag.low, low);
-            add_some(g, p, CxfTag.high, high);
-            add_flag(g, p, CxfTag.exclusive, exclusive);
-            add(g, arm, CxfTag.values, p);
-            if (eat(g, "|") == false) {
-                break;
-            }
-        }
+        try value_patterns(g, arm);
     } else {
         discard try need(g, ".");
         let name = try identifier(g);
@@ -1939,24 +2140,52 @@ fn match_pattern(g: &mut G, arm: u32) fails Stop {
         let variant = buf_done(g);
         add(g, arm, CxfTag.variant, variant);
         if (eat(g, "{")) {
+            let from = g.list.len();
+            var has_sub = false;
             if (at(g, "}") == false) {
                 while (true) {
                     let field = try identifier(g);
                     let field_id = str_at(g, field);
                     add(g, arm, CxfTag.fields, field_id);
-                    var binding = field_id;
+                    var sub: u32 = 0;
                     if (eat(g, ":")) {
-                        let other = try identifier(g);
-                        binding = str_at(g, other);
+                        if (sub_pattern_follows(g)) {
+                            has_sub = true;
+                            sub = try match_sub_pattern(g, arm);
+                        } else {
+                            let other = try identifier(g);
+                            let binding = str_at(g, other);
+                            let bs = start_at(g, other);
+                            let be = end_at(g, other);
+                            add(g, arm, CxfTag.bindings, binding);
+                            g.locals.push(binding);
+                            var leaf_kind = mp_binding;
+                            var leaf_name = binding;
+                            if (tok(g, other, "_")) {
+                                leaf_kind = mp_wildcard;
+                                leaf_name = 0;
+                            }
+                            sub = leaf(g, ast::k_match_pattern, leaf_kind, bs, be, leaf_name);
+                        }
+                    } else {
+                        add(g, arm, CxfTag.bindings, field_id);
+                        g.locals.push(field_id);
+                        let fs = start_at(g, field);
+                        let fe = end_at(g, field);
+                        sub = leaf(g, ast::k_match_pattern, mp_binding, fs, fe, field_id);
                     }
-                    add(g, arm, CxfTag.bindings, binding);
-                    g.locals.push(binding);
+                    g.list.push(sub);
                     if (eat(g, ",") == false || at(g, "}")) {
                         break;
                     }
                 }
             }
             discard try need(g, "}");
+            if (has_sub) {
+                add_list(g, arm, CxfTag.payload_patterns, from);
+            } else {
+                g.list.truncate(from);
+            }
         }
     }
     return ok();
@@ -2098,6 +2327,11 @@ fn embedding(g: &mut G, start: usize): u32 fails Stop {
 }
 
 /// The primary expression at token `t` (already taken).
+/// A tuple literal element written `name: value` (C++ `check_named`: any word).
+fn named_literal_element(g: &mut G): bool {
+    return g.rem == false && g.t.kinds[g.pos] == lex::word && next_is(g, 1, ":");
+}
+
 fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     let start = start_at(g, t);
     let kind = kind_at(g, t);
@@ -2175,7 +2409,41 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
         return prefix(g, e_unary, text, start, named_initializer);
     }
     if (tok(g, t, "(")) {
+        // L2: `(a, b, ..)` is a tuple literal (`$tuple` initializer with fields "0".."n-1");
+        // `()`, a 1-tuple and a named element are E0003 in C++.
+        if (at(g, ")") || named_literal_element(g)) {
+            return err(bail(g));
+        }
         let inner = try expr(g, 1, true, false);
+        if (eat(g, ",")) {
+            if (at(g, ")")) {
+                return err(bail(g));
+            }
+            let tuple = intern(g, "$tuple");
+            let id = expr_node(g, e_initializer, start, start, tuple);
+            let from = g.list.len();
+            g.list.push(inner);
+            while (at(g, ")") == false) {
+                if (named_literal_element(g)) {
+                    return err(bail(g));
+                }
+                let next = try expr(g, 1, true, false);
+                g.list.push(next);
+                if (eat(g, ",") == false) {
+                    break;
+                }
+            }
+            discard try need(g, ")");
+            let n = g.list.len() - from;
+            add_list(g, id, CxfTag.args, from);
+            for (var i: usize = 0; i < n; i += 1) {
+                buf_clear(g);
+                buf_number(g, i as u64);
+                let name = buf_done(g);
+                add(g, id, CxfTag.field_names, name);
+            }
+            return ok(id);
+        }
         discard try need(g, ")");
         // Once per expression: `((x))` reaches here per paren level (C++ sets a bool).
         set(g, inner, CxfTag.parenthesized, 1);
@@ -2409,6 +2677,34 @@ fn closure_literal(g: &mut G, t: usize): u32 fails Stop {
     return ok(expr_node(g, e_name, start, h.end, name));
 }
 
+/// Source bytes `s..e` are 1+ ASCII digits (C++ `pure_digits`).
+/// Source `s..e` is an identifier shape (C++ `valid_identifier` minus the reserved check).
+fn word_bytes(g: &mut G, s: usize, e: usize): bool {
+    if (s >= e) {
+        return false;
+    }
+    for (var i = s; i < e; i += 1) {
+        let c = g.src[i];
+        let alpha = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_';
+        if (alpha == false && (i == s || c < b'0' || c > b'9')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn digits_only(g: &mut G, s: usize, e: usize): bool {
+    if (s >= e) {
+        return false;
+    }
+    for (var i = s; i < e; i += 1) {
+        if (g.src[i] < b'0' || g.src[i] > b'9') {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// C++ `expr`.
 fn expr(g: &mut G, lowest: u32, named_initializer: bool, statement_match: bool): u32 fails Stop {
     discard try enter(g);
@@ -2500,6 +2796,56 @@ fn expr(g: &mut G, lowest: u32, named_initializer: bool, statement_match: bool):
             add(g, cast, CxfTag.args, left);
             try tree_limit(g, cast);
             left = cast;
+            continue;
+        }
+        let after = g.pos + 1;
+        if (at(g, ".") && lowest <= 13 && g.rem == false &&
+            (kind_at(g, after) == lex::number || kind_at(g, after) == lex::float_number)) {
+            // L2: `t.0` (a Number) and `t.0.1` (one FloatNumber `0.1`: two Member nodes).
+            discard take(g);
+            let index = take(g);
+            let is = start_at(g, index);
+            let ie = end_at(g, index);
+            let ls = start_of(g, left);
+            if (kind_at(g, index) == lex::number) {
+                if (digits_only(g, is, ie) == false) {
+                    return err(bail(g));
+                }
+                let text = str_at(g, index);
+                let member = expr_node(g, e_member, ls, ie, text);
+                add(g, member, CxfTag.args, left);
+                try tree_limit(g, member);
+                left = member;
+                continue;
+            }
+            var dot = is;
+            while (dot < ie && g.src[dot] != b'.') {
+                dot += 1;
+            }
+            if (dot >= ie || digits_only(g, is, dot) == false) {
+                return err(bail(g));
+            }
+            // `t.1.a`: the lexer reads `1.a` as one FloatNumber (C++ `second_ident`).
+            let second = (*g.a).string(g.src[dot + 1..ie]);
+            let second_ident = (word_bytes(g, dot + 1, ie) && (second < 1 || second > 45)) ||
+                str_is(g, second, "new");
+            if (digits_only(g, dot + 1, ie) == false && second_ident == false) {
+                return err(bail(g));
+            }
+            let first = (*g.a).string(g.src[is..dot]);
+            let outer = expr_node(g, e_member, ls, dot, first);
+            add(g, outer, CxfTag.args, left);
+            try tree_limit(g, outer);
+            var targs: u32 = 0;
+            if (second_ident && type_arguments_follow(g)) {
+                targs = try type_arguments(g);
+            }
+            let inner_end = prev_end(g);
+            let inner = expr_node(g, e_member, ls, inner_end, second);
+            add_some(g, inner, CxfTag.type_args, targs);
+            add(g, inner, CxfTag.args, outer);
+            try tree_limit(g, inner);
+            left = inner;
             continue;
         }
         if (at(g, ".") && kind == e_name) {
@@ -2721,50 +3067,305 @@ fn block(g: &mut G): u32 fails Stop {
     return ok(b);
 }
 
-/// C++ `destructure_follows`.
+/// C++ `destructure_follows`: `let (` / `let {` / `let T {` / `let a::T {` / `let T<A> {`.
 fn destructure_follows(g: &mut G): bool {
-    if ((at(g, "let") || at(g, "var")) == false || g.rem || g.pos + 2 >= count(g)) {
+    if ((at(g, "let") || at(g, "var")) == false || g.rem || g.pos + 1 >= count(g)) {
         return false;
     }
+    if (next_is(g, 1, "(") || next_is(g, 1, "{")) {
+        return true;
+    }
     let k = g.pos + 1;
-    if (kind_at(g, k) != lex::word) {
+    if (g.pos + 2 >= count(g) || kind_at(g, k) != lex::word) {
         return false;
     }
     return next_is(g, 2, "{") || next_is(g, 2, "::") || next_is(g, 2, "<");
 }
 
-/// C++ `destructure`: the head binding; the field bindings + end marker go to `list`.
-fn destructure(g: &mut G, semicolon: bool): u32 fails Stop {
-    let keyword = take(g);
-    let mutable_binding = tok(g, keyword, "var");
-    let ty = try type_of(g);
-    discard try need(g, "{");
-    let pattern = leaf(g, ast::k_destructure, 0, 0, 0, 0);
-    add(g, pattern, CxfTag.type_, ty);
-    var fields = ArrayList<u32>.new();
-    if (at(g, "}") == false) {
-        while (true) {
+// C++ `BindingPattern`: one record of `bp_size` words in `pats` at its index; its fields are
+// `bf_size` words each (key string id, span start, span end, sub record index) from `bp_from`.
+const bp_kind: usize = 0;
+const bp_start: usize = 1;
+const bp_end: usize = 2;
+const bp_name: usize = 3;
+const bp_mut: usize = 4;
+const bp_type: usize = 5;
+const bp_arity: usize = 6;
+const bp_rest: usize = 7;
+const bp_from: usize = 8;
+const bp_count: usize = 9;
+const bp_size: usize = 10;
+const bf_size: usize = 4;
+const bk_name: usize = 0;
+const bk_wildcard: usize = 1;
+const bk_tuple: usize = 2;
+const bk_struct: usize = 3;
+
+/// Appends one pattern record; `fields` (bf_size words each) go first, then the record.
+fn bp_push(g: &mut G, kind: usize, start: usize, end: usize, name: u32, is_mut: bool, ty: u32, arity: usize, rest: bool, fields: &ArrayList<usize>): usize {
+    let from = g.pats.len();
+    g.pats.extend_from_slice(fields.as_slice());
+    let at_index = g.pats.len();
+    g.pats.push(kind);
+    g.pats.push(start);
+    g.pats.push(end);
+    g.pats.push(name as usize);
+    g.pats.push(b(is_mut) as usize);
+    g.pats.push(ty as usize);
+    g.pats.push(arity);
+    g.pats.push(b(rest) as usize);
+    g.pats.push(from);
+    g.pats.push(fields.len() / bf_size);
+    return at_index;
+}
+
+fn bp_leaf(g: &mut G, kind: usize, start: usize, end: usize, name: u32, is_mut: bool): usize {
+    let none = ArrayList<usize>.new();
+    return bp_push(g, kind, start, end, name, is_mut, 0, 0, false, &none);
+}
+
+/// C++ `parse_binding_pattern` (at `(`, `{` or a typed struct head).
+fn binding_pattern(g: &mut G, default_mut: bool): usize fails Stop {
+    discard try enter(g);
+    var fields = ArrayList<usize>.new();
+    var rest = false;
+    var at_index: usize = 0;
+    if (at(g, "(")) {
+        let open = take(g);
+        let os = start_at(g, open);
+        if (at(g, ")")) {
+            return err(bail(g));
+        }
+        var arity: usize = 0;
+        while (at(g, ")") == false) {
             if (eat(g, "..")) {
-                add(g, pattern, CxfTag.rest, 1);
+                rest = true;
+                if (eat(g, ",") && at(g, ")") == false) {
+                    return err(bail(g));
+                }
                 break;
             }
-            let field = try identifier(g);
-            let field_id = str_at(g, field);
-            var name = field_id;
-            if (eat(g, ":")) {
-                let other = try identifier(g);
-                name = str_at(g, other);
-            }
-            fields.push(field_id);
-            fields.push(name);
-            fields.push(start_at(g, field) as u32);
-            fields.push(end_at(g, field) as u32);
-            if (eat(g, ",") == false || at(g, "}")) {
+            let key = number_text(g, arity as u64);
+            arity += 1;
+            let sub = try binding_element(g, default_mut);
+            let ss = g.pats[sub + bp_start];
+            let se = g.pats[sub + bp_end];
+            fields.push(key as usize);
+            fields.push(ss);
+            fields.push(se);
+            fields.push(sub);
+            if (eat(g, ",") == false) {
                 break;
             }
         }
+        discard try need(g, ")");
+        if (arity == 0 || (arity == 1 && rest == false)) {
+            return err(bail(g));
+        }
+        let end = prev_end(g);
+        at_index = bp_push(g, bk_tuple, os, end, 0, false, 0, arity, rest, &fields);
+    } else {
+        let start = peek_start(g);
+        var ty: u32 = 0;
+        if (at(g, "{") == false) {
+            ty = try type_of(g);
+        }
+        discard try need(g, "{");
+        while (at(g, "}") == false) {
+            if (eat(g, "..")) {
+                rest = true;
+                if (eat(g, ",") && at(g, "}") == false) {
+                    return err(bail(g));
+                }
+                break;
+            }
+            let saw_var = eat(g, "var");
+            let field = try identifier(g);
+            let key = str_at(g, field);
+            let fs = start_at(g, field);
+            let fe = end_at(g, field);
+            var sub: usize = 0;
+            if (eat(g, ":")) {
+                if (saw_var) {
+                    return err(bail(g));
+                }
+                sub = try binding_element(g, default_mut);
+            } else {
+                sub = bp_leaf(g, bk_name, fs, fe, key, saw_var || default_mut);
+            }
+            fields.push(key as usize);
+            fields.push(fs);
+            fields.push(fe);
+            fields.push(sub);
+            if (eat(g, ",") == false) {
+                break;
+            }
+        }
+        discard try need(g, "}");
+        let end = prev_end(g);
+        at_index = bp_push(g, bk_struct, start, end, 0, false, ty, 0, rest, &fields);
     }
-    discard try need(g, "}");
+    leave(g);
+    return ok(at_index);
+}
+
+/// C++ `parse_binding_element`.
+fn binding_element(g: &mut G, default_mut: bool): usize fails Stop {
+    if (at(g, "(") || at(g, "{") || typed_struct_follows(g)) {
+        return binding_pattern(g, default_mut);
+    }
+    let start = peek_start(g);
+    if (eat(g, "_")) {
+        let end = prev_end(g);
+        return ok(bp_leaf(g, bk_wildcard, start, end, 0, false));
+    }
+    let saw_var = eat(g, "var");
+    let is_mut = saw_var || default_mut;
+    let id = try identifier(g);
+    let is = start_at(g, id);
+    let ie = end_at(g, id);
+    if (tok(g, id, "_")) {
+        if (is_mut && default_mut == false) {
+            return err(bail(g));
+        }
+        return ok(bp_leaf(g, bk_wildcard, is, ie, 0, false));
+    }
+    let name = str_at(g, id);
+    return ok(bp_leaf(g, bk_name, start, ie, name, is_mut));
+}
+
+/// C++ `collect_binding_names` into `locals`.
+fn binding_names(g: &mut G, bp: usize) {
+    if (g.pats[bp + bp_kind] == bk_name) {
+        let name = g.pats[bp + bp_name] as u32;
+        g.locals.push(name);
+        return;
+    }
+    let from = g.pats[bp + bp_from];
+    let n = g.pats[bp + bp_count];
+    for (var i: usize = 0; i < n; i += 1) {
+        let sub = g.pats[from + i * bf_size + 3];
+        binding_names(g, sub);
+    }
+}
+
+/// C++ `build_destructure_info`: a k_destructure node.
+fn destructure_info(g: &mut G, bp: usize, allow_ref: bool): u32 {
+    let d = leaf(g, ast::k_destructure, 0, 0, 0, 0);
+    let tuple = g.pats[bp + bp_kind] == bk_tuple;
+    let ty = g.pats[bp + bp_type] as u32;
+    add_some(g, d, CxfTag.type_, ty);
+    let from = g.pats[bp + bp_from];
+    let n = g.pats[bp + bp_count];
+    let underscore = intern(g, "_");
+    let nested = intern(g, "$nested");
+    // Kept fields (C++ skips a tuple's wildcards): key, name, span, index.
+    var kept = ArrayList<usize>.new();
+    for (var i: usize = 0; i < n; i += 1) {
+        let f = from + i * bf_size;
+        let sub = g.pats[f + 3];
+        let sub_kind = g.pats[sub + bp_kind];
+        let wild = sub_kind == bk_wildcard;
+        if (tuple && wild) {
+            continue;
+        }
+        var name = nested;
+        if (wild) {
+            name = underscore;
+        } else if (sub_kind == bk_name) {
+            name = g.pats[sub + bp_name] as u32;
+        }
+        kept.push(g.pats[f]);
+        kept.push(name as usize);
+        kept.push(g.pats[f + 1]);
+        kept.push(g.pats[f + 2]);
+        kept.push(i);
+    }
+    let k = kept.len() / 5;
+    for (var i: usize = 0; i < k; i += 1) {
+        add(g, d, CxfTag.fields, kept[i * 5] as u32);
+    }
+    for (var i: usize = 0; i < k; i += 1) {
+        add(g, d, CxfTag.names, kept[i * 5 + 1] as u32);
+    }
+    for (var i: usize = 0; i < k; i += 1) {
+        add(g, d, CxfTag.spans, kept[i * 5 + 2] as u32);
+        add(g, d, CxfTag.spans_end, kept[i * 5 + 3] as u32);
+    }
+    let rest = g.pats[bp + bp_rest] != 0;
+    add_flag(g, d, CxfTag.rest, rest);
+    if (tuple) {
+        for (var i: usize = 0; i < k; i += 1) {
+            add(g, d, CxfTag.indices, kept[i * 5 + 4] as u32);
+        }
+    }
+    let arity = g.pats[bp + bp_arity];
+    add_some(g, d, CxfTag.arity, arity as u32);
+    add_flag(g, d, CxfTag.tuple, tuple);
+    add_flag(g, d, CxfTag.allow_ref, allow_ref);
+    return d;
+}
+
+/// C++ `splice_pattern_elements`: the element bindings + end marker of `hidden`, onto `list`.
+fn splice_pattern(g: &mut G, hidden: u32, bp: usize, es: usize, ee: usize, allow_ref: bool, record_locals: bool) {
+    let from = g.pats[bp + bp_from];
+    let n = g.pats[bp + bp_count];
+    for (var i: usize = 0; i < n; i += 1) {
+        let f = from + i * bf_size;
+        let key = g.pats[f] as u32;
+        let fs = g.pats[f + 1];
+        let fe = g.pats[f + 2];
+        let sub = g.pats[f + 3];
+        let sub_kind = g.pats[sub + bp_kind];
+        if (sub_kind == bk_wildcard) {
+            continue;
+        }
+        let member = synthetic_id(g, e_member, key, fs, fe);
+        let base = synthetic_id(g, e_name, hidden, fs, fe);
+        add(g, member, CxfTag.args, base);
+        let moved = synthetic(g, e_move, "move", fs, fe);
+        add(g, moved, CxfTag.args, member);
+        if (sub_kind == bk_name) {
+            let name = g.pats[sub + bp_name] as u32;
+            let is_mut = g.pats[sub + bp_mut] != 0;
+            let ss = g.pats[sub + bp_start];
+            let se = g.pats[sub + bp_end];
+            let part = hidden_binding(g, name, is_mut, moved, ss, se);
+            add(g, part, CxfTag.destructure_part, 1);
+            if (record_locals) {
+                g.locals.push(name);
+            }
+            g.list.push(part);
+        } else {
+            g.hidden_destructures += 1;
+            let dn = g.hidden_destructures;
+            let sub_hidden = hidden_name(g, "$d", dn);
+            let part = hidden_binding(g, sub_hidden, false, moved, fs, fe);
+            add(g, part, CxfTag.destructure_part, 1);
+            let info = destructure_info(g, sub, allow_ref);
+            add(g, part, CxfTag.destructure, info);
+            g.list.push(part);
+            splice_pattern(g, sub_hidden, sub, fs, fe, allow_ref, record_locals);
+        }
+    }
+    let marker = stmt_node(g, s_discard, es, ee, 0);
+    let named = synthetic_id(g, e_name, hidden, es, ee);
+    add(g, marker, CxfTag.expr, named);
+    add(g, marker, CxfTag.destructure_part, 1);
+    add(g, marker, CxfTag.destructure_end, 1);
+    g.list.push(marker);
+}
+
+/// C++ `destructure`: the head binding; the element bindings + end marker go to `list`.
+fn destructure(g: &mut G, semicolon: bool): u32 fails Stop {
+    let mark = g.pats.len();
+    let keyword = take(g);
+    let default_mut = tok(g, keyword, "var");
+    let pattern = try binding_pattern(g, default_mut);
+    var annotation: u32 = 0;
+    if (eat(g, ":")) {
+        annotation = try type_of(g);
+    }
     discard try need(g, "=");
     let value = try value_expr(g);
     if (semicolon == false) {
@@ -2777,43 +3378,11 @@ fn destructure(g: &mut G, semicolon: bool): u32 fails Stop {
     let n = g.hidden_destructures;
     let hidden = hidden_name(g, "$d", n);
     let head = hidden_binding(g, hidden, false, value, start, end);
-    let fn_count = fields.len() / 4;
-    for (var i: usize = 0; i < fn_count; i += 1) {
-        let field_id = fields[i * 4];
-        add(g, pattern, CxfTag.fields, field_id);
-    }
-    for (var i: usize = 0; i < fn_count; i += 1) {
-        let name = fields[i * 4 + 1];
-        add(g, pattern, CxfTag.names, name);
-    }
-    for (var i: usize = 0; i < fn_count; i += 1) {
-        let fs = fields[i * 4 + 2];
-        let fe = fields[i * 4 + 3];
-        add(g, pattern, CxfTag.spans, fs);
-        add(g, pattern, CxfTag.spans_end, fe);
-    }
-    for (var i: usize = 0; i < fn_count; i += 1) {
-        let field_id = fields[i * 4];
-        let name = fields[i * 4 + 1];
-        let fs = fields[i * 4 + 2] as usize;
-        let fe = fields[i * 4 + 3] as usize;
-        let member = synthetic_id(g, e_member, field_id, fs, fe);
-        let base = synthetic_id(g, e_name, hidden, fs, fe);
-        add(g, member, CxfTag.args, base);
-        let moved = synthetic(g, e_move, "move", fs, fe);
-        add(g, moved, CxfTag.args, member);
-        let part = hidden_binding(g, name, mutable_binding, moved, fs, fe);
-        add(g, part, CxfTag.destructure_part, 1);
-        g.locals.push(name);
-        g.list.push(part);
-    }
-    let marker = stmt_node(g, s_discard, start, end, 0);
-    let named = synthetic_id(g, e_name, hidden, start, end);
-    add(g, marker, CxfTag.expr, named);
-    add(g, marker, CxfTag.destructure_part, 1);
-    add(g, marker, CxfTag.destructure_end, 1);
-    g.list.push(marker);
-    add(g, head, CxfTag.destructure, pattern);
+    add_some(g, head, CxfTag.annotation, annotation);
+    let info = destructure_info(g, pattern, false);
+    add(g, head, CxfTag.destructure, info);
+    splice_pattern(g, hidden, pattern, start, end, false, true);
+    g.pats.truncate(mark);
     return ok(head);
 }
 
@@ -2833,6 +3402,9 @@ fn simple(g: &mut G, semicolon: bool): u32 fails Stop {
     if (at(g, "let") || at(g, "var")) {
         let keyword = take(g);
         let mutable_binding = tok(g, keyword, "var");
+        if (at(g, "_")) {
+            return err(bail(g));
+        }
         let name = try identifier(g);
         let name_id = str_at(g, name);
         g.locals.push(name_id);
@@ -3002,12 +3574,124 @@ fn literal_bound(g: &mut G, e: u32): bool {
     return k == e_integer && get(g, e, CxfTag.literal) == 0;
 }
 
-/// C++ `range_for` (after `for (`, at the loop name).
-fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
-    let name = try identifier(g);
-    if (at(g, ",")) {
-        return err(bail(g));
+/// C++ `for_in_pattern_follows` (after `for (`): `x in` / `x,` or a pattern head whose
+/// balanced delimiters are followed by `in`.
+fn for_in_follows(g: &mut G): bool {
+    if (g.rem || g.pos >= count(g)) {
+        return false;
     }
+    if (peek_kind(g) == lex::word && (next_is(g, 1, "in") || next_is(g, 1, ","))) {
+        return true;
+    }
+    if (at(g, "(") == false && at(g, "{") == false && typed_struct_follows(g) == false) {
+        return false;
+    }
+    var i = g.pos;
+    var paren: usize = 0;
+    var brace: usize = 0;
+    var angle: usize = 0;
+    var saw_delim = false;
+    let n = count(g);
+    while (i < n) {
+        if (tok(g, i, ";") || kind_at(g, i) == lex::end) {
+            return false;
+        }
+        if (tok(g, i, "(")) {
+            paren += 1;
+            saw_delim = true;
+        } else if (tok(g, i, ")")) {
+            if (paren == 0) {
+                return false;
+            }
+            paren -= 1;
+        } else if (tok(g, i, "{")) {
+            brace += 1;
+            saw_delim = true;
+        } else if (tok(g, i, "}")) {
+            if (brace == 0) {
+                return false;
+            }
+            brace -= 1;
+        } else if (tok(g, i, "<")) {
+            angle += 1;
+        } else if (tok(g, i, ">") && angle > 0) {
+            angle -= 1;
+        }
+        i += 1;
+        if (saw_delim && paren == 0 && brace == 0 && angle == 0) {
+            return i < n && tok(g, i, "in");
+        }
+    }
+    return false;
+}
+
+/// C++ `is_method_enum` / `is_call_enum`: `xs.enumerate()` / `a::T.enumerate()` loses its
+/// call (`first` becomes the iterated value); true when it was one.
+fn enumerate_base(g: &mut G, first: &mut u32): bool {
+    let e = *first;
+    let k = sub_of(g, e);
+    let text = text_of(g, e);
+    if (get(g, e, CxfTag.type_args) != 0) {
+        return false;
+    }
+    var args = ArrayList<u32>.new();
+    (*g.a).values(e, CxfTag.args, &mut args);
+    if (k == e_method_call && str_is(g, text, "enumerate") && args.len() == 1) {
+        let receiver = args[0];
+        if (sub_of(g, receiver) == e_borrow && get(g, receiver, CxfTag.parenthesized) != 0) {
+            set(g, receiver, CxfTag.parenthesized, 0);
+        }
+        *first = receiver;
+        return true;
+    }
+    if (k != e_call || args.len() != 0) {
+        return false;
+    }
+    let suffix = ".enumerate";
+    let sl = suffix.bytes().len();
+    let n = (*g.a).string_bytes(text).len();
+    if (n <= sl) {
+        return false;
+    }
+    for (var i: usize = 0; i < sl; i += 1) {
+        let c = (*g.a).string_bytes(text)[n - sl + i];
+        if (c != suffix.bytes()[i]) {
+            return false;
+        }
+    }
+    buf_clear(g);
+    for (var i: usize = 0; i < n - sl; i += 1) {
+        let c = (*g.a).string_bytes(text)[i];
+        buf_byte(g, c);
+    }
+    let name = buf_done(g);
+    let es = start_of(g, e);
+    let ee = end_of(g, e);
+    let base = synthetic_id(g, e_name, name, es, ee);
+    let segments = get(g, e, CxfTag.module_segments);
+    add_some(g, base, CxfTag.module_segments, segments);
+    *first = base;
+    return true;
+}
+
+/// C++ `range_for` (after `for (`, at the loop pattern).
+fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
+    let mark = g.pats.len();
+    var bp: usize = 0;
+    if (at(g, "(") || at(g, "{") || typed_struct_follows(g)) {
+        bp = try binding_pattern(g, false);
+    } else {
+        let name = try identifier(g);
+        if (at(g, ",")) {
+            return err(bail(g));
+        }
+        let name_id = str_at(g, name);
+        let s0 = start_at(g, name);
+        let e0 = end_at(g, name);
+        bp = bp_leaf(g, bk_name, s0, e0, name_id, false);
+    }
+    let ns = g.pats[bp + bp_start];
+    let ne = g.pats[bp + bp_end];
     discard try need(g, "in");
     g.hidden_loops += 1;
     let tag = g.hidden_loops;
@@ -3019,15 +3703,14 @@ fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
         discard take(g);
         last = try expr(g, 1, true, false);
     }
+    let enumerate = range == false && enumerate_base(g, &mut first);
     let hs = start_of(g, first);
     let he = peek_start(g);
     discard try need(g, ")");
-    let name_id = str_at(g, name);
-    let ns = start_at(g, name);
-    let ne = end_at(g, name);
-    g.locals.push(name_id);
+    let outer = g.locals.len();
+    binding_names(g, bp);
     let user = try block(g);
-    discard g.locals.pop();
+    g.locals.truncate(outer);
     let index = hidden_name(g, "$i", tag);
     let end_name = hidden_name(g, "$end", tag);
     var statements = ArrayList<u32>.new();
@@ -3108,8 +3791,18 @@ fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
         add(g, at_index, CxfTag.args, vi);
         element_value = synthetic(g, e_borrow, borrow, ns, ne);
         add(g, element_value, CxfTag.args, at_index);
+        if (enumerate) {
+            let pair = synthetic(g, e_initializer, "$tuple", ns, ne);
+            let pi = synthetic_id(g, e_name, index, ns, ne);
+            add(g, pair, CxfTag.args, pi);
+            add(g, pair, CxfTag.args, element_value);
+            let zero_name = intern(g, "0");
+            let one_name = intern(g, "1");
+            add(g, pair, CxfTag.field_names, zero_name);
+            add(g, pair, CxfTag.field_names, one_name);
+            element_value = pair;
+        }
     }
-    let element = hidden_binding(g, name_id, false, element_value, ns, ne);
     let step_place = synthetic_id(g, e_name, index, hs, he);
     let one = synthetic(g, e_integer, "1", hs, he);
     var increment = stmt_node(g, s_assign, hs, he, 0);
@@ -3150,7 +3843,23 @@ fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
     let us = start_of(g, user);
     let ue = end_of(g, user);
     let body = stmt_node(g, s_block, us, ue, 0);
-    add(g, body, CxfTag.statements, element);
+    if (g.pats[bp + bp_kind] == bk_name) {
+        let name_id = g.pats[bp + bp_name] as u32;
+        let element = hidden_binding(g, name_id, false, element_value, ns, ne);
+        add(g, body, CxfTag.statements, element);
+    } else {
+        g.hidden_destructures += 1;
+        let dn = g.hidden_destructures;
+        let hidden = hidden_name(g, "$d", dn);
+        let head_bind = hidden_binding(g, hidden, false, element_value, ns, ne);
+        let info = destructure_info(g, bp, true);
+        add(g, head_bind, CxfTag.destructure, info);
+        add(g, body, CxfTag.statements, head_bind);
+        let from = g.list.len();
+        splice_pattern(g, hidden, bp, ns, ne, true, false);
+        add_list(g, body, CxfTag.statements, from);
+    }
+    g.pats.truncate(mark);
     add(g, body, CxfTag.statements, user);
     let loop = stmt_node(g, s_for, start, ue, 0);
     add_some(g, loop, CxfTag.label, label);
@@ -3162,6 +3871,7 @@ fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
     add_flag(g, wrapper, CxfTag.range_for, range);
     add_flag(g, wrapper, CxfTag.for_in, for_in);
     add_flag(g, wrapper, CxfTag.for_exclusive, exclusive);
+    add_flag(g, wrapper, CxfTag.for_enumerate, enumerate);
     for (var i: usize = 0; i < statements.len(); i += 1) {
         let part = statements[i];
         add(g, wrapper, CxfTag.statements, part);
@@ -3286,7 +3996,7 @@ fn stmt_inner(g: &mut G): u32 fails Stop {
         add(g, st, CxfTag.body, body);
     } else if (eat(g, "for")) {
         discard try need(g, "(");
-        if (peek_kind(g) == lex::word && (next_is(g, 1, "in") || next_is(g, 1, ","))) {
+        if (for_in_follows(g)) {
             return range_for(g, start, label);
         }
         var init: u32 = 0;

@@ -1,0 +1,85 @@
+// L2 tuples (P3.2c): `for` binding patterns: tuple / struct / nested heads, `.enumerate()` in
+// the method and the dotted-call form, the Iterator path and a labeled loop.
+module tuple_for;
+
+import std::collection::ArrayList;
+import std::iter;
+
+const TABLE: i32[2] = [7, 8];
+
+struct Pt {
+    x: i32;
+    y: i32;
+}
+
+struct Counter impl iter::Iterator {
+    cur: i32;
+    end: i32;
+}
+
+type Counter.Item = (i32, i32);
+
+fn Counter.next(self: &mut Counter): (i32, i32)? {
+    if (self.cur >= self.end) {
+        return null;
+    }
+    let c = self.cur;
+    self.cur += 1;
+    return (c, c * 2);
+}
+
+fn main(): i32 {
+    let nums: i32[3] = [10, 20, 30];
+    var sum: usize = 0;
+    for ((i, v) in nums.enumerate()) {
+        sum += i * 100 + ((*v) as usize);
+    }
+    var pairs: (i32, i32)[2] = [(1, 2), (3, 4)];
+    var psum = 0;
+    for ((a, b) in pairs) {
+        psum += *a + *b;
+    }
+    for ((i, (a, b)) in (&mut pairs).enumerate()) {
+        *a += (i as i32) + 1;
+        *b *= 2;
+    }
+    let pts: Pt[2] = [Pt { x: 1, y: 2 }, Pt { x: 3, y: 4 }];
+    var pt_sum = 0;
+    for ({ x, y } in pts) {
+        pt_sum += *x + *y;
+    }
+    for (Pt { x, .. } in pts) {
+        pt_sum += *x;
+    }
+    var xs = ArrayList<i32>.new();
+    xs.push(5);
+    xs.push(6);
+    var al_sum: usize = 0;
+    for ((i, v) in (&mut xs).enumerate()) {
+        *v += 1;
+        al_sum += i + ((*v) as usize);
+    }
+    var csum = 0;
+    for ((k, v) in Counter { cur: 1, end: 4 }) {
+        csum += k + v;
+    }
+    var esum: usize = 0;
+    outer: for ((idx, (k, _)) in Counter { cur: 1, end: 3 }.enumerate()) {
+        if (idx == 0) {
+            continue outer;
+        }
+        esum += idx + (k as usize);
+    }
+    let r = 10..13;
+    var rsum: usize = 0;
+    for ((i, n) in r.enumerate()) {
+        rsum += i + (n as usize);
+    }
+    for ((i, v) in TABLE.enumerate()) {
+        rsum += i + ((*v) as usize);
+    }
+    for (v in nums) {
+        rsum += (*v) as usize;
+    }
+    return (sum as i32) + psum + pt_sum + (al_sum as i32) + csum + (esum as i32) + (rsum as i32);
+}

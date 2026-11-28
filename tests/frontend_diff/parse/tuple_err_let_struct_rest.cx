@@ -1,0 +1,12 @@
+// L2 tuples (P3.2c) error case: one C++ E0003 / E0106 path (the Crux parser bails).
+module tuple_err_let_struct_rest;
+
+struct P {
+    x: i32;
+    y: i32;
+}
+
+fn f(): i32 {
+    let { .., x } = P { x: 1, y: 2 };
+    return x;
+}

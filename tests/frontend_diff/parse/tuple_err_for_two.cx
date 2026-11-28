@@ -1,0 +1,8 @@
+// L2 tuples (P3.2c) error case: one C++ E0003 / E0106 path (the Crux parser bails).
+module tuple_err_for_two;
+
+fn f(xs: i32[2]): i32 {
+    for (i, v in xs) {
+    }
+    return 0;
+}

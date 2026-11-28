@@ -1,0 +1,57 @@
+// L2 tuples (P3.2c): tuple types, tuple literals, nesting and `.N` / `.N.M` element access.
+module tuple_values;
+
+struct Item {
+    a: u8;
+    b: u32;
+}
+
+struct Bag {
+    pair: (i32, Item);
+    triple: (i32, (bool, i64), u8);
+}
+
+fn make(x: i32): (i32, Item) {
+    return (x + 1, Item { a: 2, b: 3 });
+}
+
+fn swap<A: Copy, B: Copy>(p: (A, B)): (B, A) {
+    return (p.1, p.0);
+}
+
+fn pick(p: ((i32, i32), (i32, (i32, i32)))): i32 {
+    return p.0.1 + p.1.1.0 + (p.1).1.1;
+}
+
+fn wide(t: (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)): i32 {
+    return t.0 + t.11 + t.10;
+}
+
+fn flip(p: (i32, i32)): (i32, i32) {
+    return (p.1, p.0);
+}
+
+fn pointer(f: fn((i32, i32)): (i32, i32), x: (i32, i32)): (i32, i32) {
+    return f(x);
+}
+
+fn main(): i32 {
+    let t: (i32, bool) = (1, true);
+    let n = (((1, 2), 3), (4, (5, 6)));
+    let m = make(5);
+    let s = swap((7, false));
+    var v: (i32, i32)[2] = [(1, 2), (3, 4)];
+    v[1].0 = 9;
+    let opt: (i32, i32)? = null;
+    let r = &n.0.0;
+    let trailing = (1, 2,);
+    let cast = (1 as i64, 2 as u8);
+    let call = pick(((1, 2), (3, (4, 5))));
+    let w = wide((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+    let paren = (t.0);
+    let p = pointer(flip, (1, 2));
+    if (t.1 && s.1 == 7 && m.1.a == 2 && opt == null && trailing.1 == 2 && cast.1 == 2) {
+        return n.0.0.1 + n.1.1.0 + v[1].0 + r.1 + call + w + paren + p.0;
+    }
+    return 0;
+}

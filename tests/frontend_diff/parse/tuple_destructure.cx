@@ -1,0 +1,59 @@
+// L2 tuples (P3.2c): `let` / `var` binding patterns: tuple and struct destructuring, nesting,
+// wildcards, `..` rest, per-field `var`, typed struct heads and a `: Type` annotation.
+module tuple_destructure;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+struct Line {
+    start: Point;
+    end: Point;
+    tag: i32;
+}
+
+struct Bag {
+    pair: (i32, Point);
+    label: i32;
+}
+
+fn make_pt(x: i32, y: i32): Point {
+    return Point { x: x, y: y };
+}
+
+fn three(): (i32, i32, i32) {
+    return (1, 2, 3);
+}
+
+fn main(): i32 {
+    let (a, b) = (1, 2);
+    var (c, d) = (3, 4);
+    c += d;
+    let (e, var f) = (5, 6);
+    f += e;
+    let (g, _) = (7, 8);
+    let (h, ..) = three();
+    let (i, j, ..) = three();
+    let (k, (l, m)) = (1, (2, 3));
+    let ((n, o), _) = ((4, 5), 6);
+    let (p, q): (i32, i64) = (1, 2);
+    let { x, y } = make_pt(3, 4);
+    let { x: px, y: var py } = Point { x: 10, y: 20 };
+    py += px;
+    var { x: vx, y: vy } = make_pt(5, 6);
+    vx += 1;
+    vy += 2;
+    let { start: { x: x0, y: _ }, end: Point { x: x1, .. }, .. } = Line {
+        start: Point { x: 1, y: 2 },
+        end: Point { x: 8, y: 9 },
+        tag: 99,
+    };
+    let { pair: (s, { x: bx, y: by }), .. } = Bag { pair: (5, Point { x: 6, y: 7 }), label: 1 };
+    let (p0, { x: p1, y: _ }) = (11, Point { x: 31, y: 0 });
+    let Point { x: tx, y: ty } = make_pt(1, 1);
+    let Line { var tag, .. } = Line { start: make_pt(0, 0), end: make_pt(1, 1), tag: 2 };
+    tag += 1;
+    return a + b + c + f + g + h + i + j + k + l + m + n + o + p + (q as i32) + x + y + py + vx +
+           vy + x0 + x1 + s + bx + by + p0 + p1 + tx + ty + tag;
+}
