@@ -18,9 +18,12 @@ Modes:
             resolution (src/resolve_dump.cpp `crux-resolve-1`: every unit's imports / paths /
             imported symbols / builtins, the import order), the Crux side from
             compiler/src/names/resolve.cx over the program's facts (shadow mode, D-P3.32).
-  types, summaries
-            the per-stage dumps; stubs until their step (P3.3b summaries, P3.4 types): print
-            "not ported" and exit 0.
+  types     diags plus CRUX_INTERNAL_DUMP=types:<file> (P3.4a): what each full check's declare
+            pass set (src/types_dump.cpp `crux-types-1`: nominal types + traits, link names, fn
+            generics, poisoned / placeholder flags, the unit's diagnostics, the budgets), the Crux
+            side from compiler/src/check/declare.cx (shadow mode, D-P3.33). A unit the Crux side
+            marks `unsupported` takes the crux section on both sides (a counted skip, printed).
+  summaries the per-stage dump; a stub until P3.3b: prints "not ported" and exits 0.
 
 Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
 (`case:<file>/<id>`, materialized under --scratch as first_diag_parity.py does), every .cx under
@@ -46,9 +49,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_diag_parity import case_fixtures  # noqa: E402
 
-STUB_MODES = {"summaries": "P3.3b", "types": "P3.4"}
-COMPARE_MODES = ["diags", "tokens", "ast", "resolve"]
-DUMP_MODES = ("tokens", "ast", "resolve")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
+STUB_MODES = {"summaries": "P3.3b"}
+COMPARE_MODES = ["diags", "tokens", "ast", "resolve", "types"]
+DUMP_MODES = ("tokens", "ast", "resolve", "types")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
 # --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): a crux run whose
 # ast blocks are not headed `crux` shows up as a diff. CRUX_INTERNAL_AST_ROUNDTRIP=1 in the
 # environment makes the crux side export the C++ parse and import it back (the arena-format
@@ -134,6 +137,45 @@ def dump_blocks(dump, frontend, strict=True):
     return sorted(blocks)
 
 
+def unit_sections(block):
+    """(head lines, [unit section lines]) of one types block."""
+    head, units = [], []
+    for line in block.split(b"\n"):
+        if line.startswith(b"unit "):
+            units.append([line])
+        elif units:
+            units[-1].append(line)
+        else:
+            head.append(line)
+    return head, units
+
+
+def splice_unsupported(cxx_blocks, crux_blocks, stats):
+    """The cxx types blocks with each unit the matching crux block marks `unsupported` replaced
+    by the crux section (D-P3.33: a counted skip, not a diff); counts units into `stats`."""
+    by_head = {}
+    for block in crux_blocks:
+        by_head.setdefault(block.split(b"\n", 1)[0], []).append(block)
+    out = []
+    for block in cxx_blocks:
+        twins = by_head.get(block.split(b"\n", 1)[0])
+        if not twins:
+            out.append(block)
+            continue
+        head, units = unit_sections(block)
+        _, crux_units = unit_sections(twins.pop(0))
+        for n, section in enumerate(crux_units):
+            stats["units"] += 1
+            if b" unsupported " in section[0]:
+                stats["unsupported"] += 1
+                reason = section[0].rsplit(b" ", 1)[1].decode()
+                stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
+                if n < len(units):
+                    units[n] = section
+        out.append(b"\n".join(head + [line for section in units for line in section]))
+    return out
+
+
 def first_difference(a, b):
     """` at line N: <cxx line> | <crux line>` for the first line where two AST blocks differ (the
     indentation path above it is what places the field)."""
@@ -170,7 +212,7 @@ def mode_compare(args, items, scratch, pending):
     index = {item_id: n for n, (item_id, _) in enumerate(items)}
 
     dumped = args.mode in DUMP_MODES
-    stats = {"runs": 0, "blocks": 0, "bytes": 0}
+    stats = {"runs": 0, "blocks": 0, "bytes": 0, "units": 0, "unsupported": 0, "reasons": {}}
 
     def one(item):
         item_id, path = item
@@ -179,6 +221,8 @@ def mode_compare(args, items, scratch, pending):
                   dump=dumps / f"{index[item_id]}.cxx" if dumped else None)
         crux = run(args.cruxc, path, "crux", scratch, kind=args.mode,
                    dump=dumps / f"{index[item_id]}.crux" if dumped else None)
+        if args.mode == "types":
+            cxx = cxx[:2] + (splice_unsupported(cxx[2], crux[2], stats),)
         differs = cxx != crux
         any_dump = dumped and bool(cxx[2])
         if dumped:
@@ -199,6 +243,10 @@ def mode_compare(args, items, scratch, pending):
     if dumped:
         print(f"frontend_diff: {args.mode} dumps: {stats['blocks']} blocks, "
               f"{stats['bytes'] / 1e6:.1f} MB over {stats['runs']} runs (cxx side)")
+    if args.mode == "types":
+        print(f"frontend_diff: types units: {stats['units'] - stats['unsupported']} checked, "
+              f"{stats['unsupported']} unsupported (taken from the crux side: " +
+              ", ".join(f"{k} {v}" for k, v in sorted(stats["reasons"].items())) + ")")
     new, still = [], set()
     for item_id, differs, cxx, crux, _ in results:
         if not differs:
@@ -214,7 +262,7 @@ def mode_compare(args, items, scratch, pending):
                 if a != b:
                     detail += ", first differing block " + a.split(b"\n", 1)[0].decode(
                         "utf-8", "replace")
-                    if args.mode in ("ast", "resolve"):
+                    if args.mode in ("ast", "resolve", "types"):
                         detail += first_difference(a, b)
                     break
         print(f"DIFF {args.mode} {item_id}: cxx exit {cxx[0]}, crux exit {crux[0]}{detail}")

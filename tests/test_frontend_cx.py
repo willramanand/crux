@@ -21,6 +21,8 @@
 - P3.3 resolver: CRUX_INTERNAL_DUMP=resolve:<path> from the Crux resolver (module / symbol /
   re-exported / builtin imports, a package plan) equals the C++ loader's; selftest `resolve`:
   every cxf_resolve facts bound (`invalid`).
+- P3.4a checker: CRUX_INTERNAL_DUMP=types:<path> from the Crux declare pass equals the C++
+  checker's; selftest `check`: every cxf_check facts + arena bound (`invalid`).
 """
 import json
 import os
@@ -395,6 +397,139 @@ def crux_resolver(cruxc, crux, work):
     check(result.returncode == 0 and "cxfront selftest resolve: ok" in result.stderr,
           "selftest resolve (cxf_resolve facts bounds)", result)
 
+CHECK_FILES = {
+    "main.cx": (
+        "module main;\n"
+        "import util as u;\n"
+        "\n"
+        "struct S {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "struct S {\n"
+        "    y: i32;\n"
+        "}\n"
+        "\n"
+        "ref struct R {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "linear struct L {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "enum E {\n"
+        "    A,\n"
+        "    B,\n"
+        "}\n"
+        "\n"
+        "struct G<T, T> {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "struct H<i32> {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "@runtime::lang_item(\"StringView\")\n"
+        "ref struct V {\n"
+        "    x: i32;\n"
+        "}\n"
+        "\n"
+        "const K: i32 = 1;\n"
+        "\n"
+        "interface I {\n"
+        "    fn f(self: &Self): i32;\n"
+        "    fn f(self: &Self): i32;\n"
+        "}\n"
+        "\n"
+        "struct P<T> {\n"
+        "    x: T;\n"
+        "}\n"
+        "\n"
+        "fn P.get(self: &P<T>): i32 {\n"
+        "    return 0;\n"
+        "}\n"
+        "\n"
+        "fn same<u>(x: i32): i32 {\n"
+        "    return x;\n"
+        "}\n"
+        "\n"
+        "fn shadow<void>(x: i32): i32 {\n"
+        "    return x;\n"
+        "}\n"
+        "\n"
+        "export C fn crux_bad(): i32 {\n"
+        "    return 0;\n"
+        "}\n"
+        "\n"
+        "export C fn twice(): i32 {\n"
+        "    return 0;\n"
+        "}\n"
+        "\n"
+        "export C fn pick<T>(): i32 {\n"
+        "    return 0;\n"
+        "}\n"
+        "\n"
+        "extern C fn puts(s: u8*): i32;\n"
+        "\n"
+        "fn main(): i32 {\n"
+        "    return u::one();\n"
+        "}\n"
+    ),
+    "util.cx": (
+        "module util;\n"
+        "\n"
+        "pub fn one(): i32 {\n"
+        "    return 1;\n"
+        "}\n"
+        "\n"
+        "export C fn twice(): i32 {\n"
+        "    return 2;\n"
+        "}\n"
+    ),
+}
+
+
+def crux_checker(cruxc, work):
+    """P3.4a checker part 1 (compiler/src/check/declare.cx): the declare pass over duplicates,
+    placeholders' namespace, struct / enum traits, lang items, type / fn generics (module alias,
+    builtin shadow), owner generics adopted by `fn P.get`, interface members, C symbols (runtime
+    prefix, cross-module duplicate, generic) sets what the C++ one does (`crux-types-1` dump)."""
+    project = work / "check"
+    project.mkdir()
+    for name, text in CHECK_FILES.items():
+        (project / name).write_text(text, encoding="utf-8")
+    dumps, results = {}, {}
+    for side in ("cxx", "crux"):
+        dump = work / f"types-{side}.dump"
+        dump.unlink(missing_ok=True)
+        results[side] = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                             "--cache-root", work / ("cache-check-" + side)], project,
+                            CRUX_INTERNAL_DUMP=f"types:{dump}")
+        dumps[side] = resolve_text(dump)
+    check(results["cxx"].returncode == 1 and results["crux"].returncode == 1 and
+          results["cxx"].stderr == results["crux"].stderr, "types: same diagnostics both sides",
+          results["crux"])
+    bodies, heads = dumps["crux"]
+    check(bodies != [] and set(heads) == {"crux"} and set(dumps["cxx"][1]) == {"cxx"},
+          "types: both sides dump, headed by their checker")
+    check(bodies == dumps["cxx"][0], "types: crux dump == cxx dump")
+    text = "".join(bodies)
+    want = ['struct "S" "void" - - 1 0', 'struct "R" "main.R" 1 0 0 0', 'struct "L" "main.L" 0 1',
+            'struct "V" "main.V" 1 0 1 0', 'fn "P.get" "crux_fn_main$P.get" 0 0 1 "T"',
+            "named like the module alias", "shadows a builtin type", "duplicate interface member",
+            "conflicts with the Crux runtime", "also declared in module main",
+            "cannot be generic", 'const "K" "crux_const_main$K" 0 0']
+    missing = [w for w in want if w not in text]
+    check(not missing and " unsupported " not in text, f"types: sample covers {missing or want}")
+
+    hello = work / "hello.cx"
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="check")
+    check(result.returncode == 0 and "cxfront selftest check: ok" in result.stderr,
+          "selftest check (cxf_check facts + arena bounds)", result)
+
 
 def main():
     cruxc, crux, work =Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
@@ -477,6 +612,7 @@ def main():
     ast_import(cruxc, work)
     crux_parser(cruxc, work)
     crux_resolver(cruxc, crux, work)
+    crux_checker(cruxc, work)
 
     for failure in failures:
         print("FAIL", failure)
