@@ -6,6 +6,7 @@
 #include "hash.hpp"
 #include "lsp.hpp"
 #include "noop.hpp"
+#include "process_tuning.hpp"
 #include "project.hpp"
 #include "stack.hpp"
 
@@ -1676,6 +1677,7 @@ int run_project(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     driver_start = std::chrono::steady_clock::now();
+    crux::tune_process();
     try {
         // `crux fmt` parses in process: run every command on the frontend stack (stack.hpp).
         return crux::run_on_frontend_stack([&] { return run_project(argc, argv); });

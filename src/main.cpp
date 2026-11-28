@@ -19,6 +19,7 @@
 #include "doc/model.hpp"
 #include "natvis.hpp"
 #include "noop.hpp"
+#include "process_tuning.hpp"
 #include "runtime_embed.hpp"
 #include "stack.hpp"
 #include "summary.hpp"
@@ -2456,6 +2457,7 @@ static int run_compiler(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    crux::tune_process();
     try {
         // The whole invocation, destructors included, runs on the frontend stack (stack.hpp).
         // P2 b4: a stale module summary throws before anything is published; the build then
