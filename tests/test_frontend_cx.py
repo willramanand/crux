@@ -1932,6 +1932,63 @@ fn main(): i32 {
 """,
 }
 
+# c struct / c union fields: c_compatible and its E0609s, the empty union, bits on a union.
+C_LAYOUT_FILES = {
+    "main.cx": """module main;
+
+c struct Point {
+    x: i32;
+    y: f32;
+}
+
+c union Word {
+    whole: u32;
+    bytes: u8[4];
+}
+
+c enum Mode: i32 {
+    A = 0,
+}
+
+c struct Holder {
+    p: Point*;
+    q: (const u8*)?;
+    inner: Point;
+    w: Word;
+    grid: Point[2];
+    m: Mode;
+}
+
+c union Empty {
+}
+
+c struct BadBool {
+    flag: bool;
+}
+
+struct Native {
+    a: i32;
+}
+
+c struct BadNative {
+    n: Native;
+}
+
+c struct BadTuple {
+    t: (i32, u8);
+}
+
+c union BadBits {
+    @layout::bits(3)
+    a: u8;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 # Named array lengths (s6 subset): literal const items, `-` and `+ - * /` over them, and the
 # fold_length_value refusals.
 LENGTH_FILES = {
@@ -2196,6 +2253,12 @@ def crux_checker(cruxc, work):
         'field "wide" "u32"', "@layout::bits(9) on field 'a' of type u8 needs a width from 1 to 8",
         "@layout::bits needs an integer field type; field 'a' has type f32",
         "'@layout::align' on a bitfield field is not modelled yet (H3.3b)"])
+    types_parity(cruxc, work, "c-layout", C_LAYOUT_FILES, [
+        'fields struct "Point" 0', 'field "y" "f32"', 'field "bytes" "u8[4]"', 'fields struct "Holder" 0',
+        'field "grid"', "a c union needs at least one member (C)",
+        "c struct field 'flag' has type bool, which has no C layout", "c struct field 'n' has type ",
+        "c struct field 't' has tuple type (i32, u8); use a `c struct`",
+        "@layout::bits attaches to fields of struct, c struct"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])

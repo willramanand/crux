@@ -150,6 +150,8 @@ pub struct C {
     n_poison: ArrayList<u8>;
     n_generic: ArrayList<u8>;
     n_opaque: ArrayList<u8>;
+    /// C layout: 0 native, n_c_struct / n_c_union / n_c_enum / n_distinct.
+    n_c: ArrayList<u8>;
     n_borrows: ArrayList<u8>;
     n_node: ArrayList<u32>;
     u_n_first: ArrayList<u32>;
@@ -660,6 +662,7 @@ pub fn C.new(): C {
         n_poison: ArrayList<u8>.new(),
         n_generic: ArrayList<u8>.new(),
         n_opaque: ArrayList<u8>.new(),
+        n_c: ArrayList<u8>.new(),
         n_borrows: ArrayList<u8>.new(),
         n_node: ArrayList<u32>.new(),
         u_n_first: ArrayList<u32>.new(),
@@ -806,6 +809,7 @@ fn C.reset(self: &mut C) {
     self.n_poison.clear();
     self.n_generic.clear();
     self.n_opaque.clear();
+    self.n_c.clear();
     self.n_borrows.clear();
     self.n_node.clear();
     self.u_n_first.clear();
@@ -4230,6 +4234,30 @@ fn exact_member(c: &mut C, prefix: u32, member: u32): u64 {
 // (frontend_diff.py takes the rest of the section from the C++ side) and the punted declaration
 // and every later one of the unit become poison-unknown (a use of one punts in turn).
 
+const n_c_struct: u8 = 1;
+const n_c_union: u8 = 2;
+const n_c_enum: u8 = 3;
+const n_distinct: u8 = 4;
+
+fn c_form(v: &View, node: u32): u8 {
+    if (node == 0) {
+        return 0;
+    }
+    if (flag(v, node, CxfTag.c_enum)) {
+        return n_c_enum; // a c enum is also distinct over its repr
+    }
+    if (flag(v, node, CxfTag.distinct_)) {
+        return n_distinct;
+    }
+    if (flag(v, node, CxfTag.c_union)) {
+        return n_c_union;
+    }
+    if (flag(v, node, CxfTag.c_layout)) {
+        return n_c_struct;
+    }
+    return 0;
+}
+
 // After record_unit's tables: the unit's structs and enums, alias and pub(std) names.
 fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, alias_first: usize, aliases: usize) {
     let root = v.root;
@@ -4253,6 +4281,7 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         c.n_poison.push(poisoned);
         c.n_generic.push(bit(node != 0 && view::count(v, node, CxfTag.generics) != 0));
         c.n_opaque.push(bit(structure && node != 0 && flag(v, node, CxfTag.c_opaque)));
+        c.n_c.push(c_form(v, node));
         c.n_borrows.push(bit(borrows));
         c.n_node.push(node);
         c.g.n_unit.push(u as u32);
@@ -6385,7 +6414,7 @@ fn repeated(c: &mut C, id: u32): bool {
 // check_bitfield on a native struct field: `@layout::bits(W)` needs an integer (or bool) field
 // type and 1 <= W <= its width (E0842); `@layout::align` beside it is not modelled (E0901).
 // A spelling other than a built-in scalar name punts (the alias display is not ported).
-fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32): u8 {
+fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool): u8 {
     var at: u32 = 0;
     var align = false;
     let count = view::count(v, f, CxfTag.annotations);
@@ -6408,6 +6437,11 @@ fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32): u8 {
     }
     let start = v.starts[at as usize];
     let end = v.ends[at as usize];
+    if (c_union) {
+        msg_start(c);
+        msg_text(c, "@layout::bits attaches to fields of struct, c struct");
+        return fail(c, "E0801", start, end);
+    }
     if (align) {
         msg_start(c);
         msg_text(c, "'@layout::align' on a bitfield field is not modelled yet (H3.3b)");
@@ -6455,11 +6489,125 @@ fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32): u8 {
     return ok;
 }
 
+fn c_integer(n: Slice<u8>): bool {
+    return bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !floating(n) && !slice::eq<u8>(n, "char".bytes());
+}
+
+// c_compatible: fit_yes / fit_no, or fit_punt (a nominal this side did not record, an instance,
+// a distinct, an optional of a non-pointer niche).
+fn c_compat(c: &mut C, t: u32): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_ptr || k == table::k_cptr) {
+        return fit_yes;
+    }
+    if (k == table::k_optional) {
+        let e = c.types.kind(c.types.operand(t));
+        if (e == table::k_ptr || e == table::k_cptr) {
+            return fit_yes;
+        }
+        if (e > table::k_result) {
+            return fit_punt; // a fn pointer's null niche
+        }
+        return fit_no;
+    }
+    if (k == table::k_array) {
+        if (c.types.second(t) == table::unsized) {
+            return fit_no;
+        }
+        let inner = c.types.operand(t);
+        return c_compat(c, inner);
+    }
+    if (k == table::k_scalar) {
+        let n = c.names.bytes_of(c.types.operand(t));
+        if (bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !slice::eq<u8>(n, "char".bytes())) {
+            return fit_yes;
+        }
+        return fit_no;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
+            return fit_no;
+        }
+        let n = nominal_of(c, t);
+        if (i != 0 || n == 0 || c.n_poison[n - 1] == 2 || c.n_opaque[n - 1] == 1) {
+            return fit_punt;
+        }
+        let form = c.n_c[n - 1];
+        if (form == n_distinct) {
+            return fit_punt;
+        }
+        if (form != 0) {
+            return fit_yes;
+        }
+        return fit_no;
+    }
+    if (k > table::k_result) {
+        return fit_punt;
+    }
+    return fit_no;
+}
+
+// The c struct / c union field E0609: no C layout (display(T); an alias or C scalar spelling
+// punts, its `X (= T)` display is not ported), or a tuple (names a `c struct`).
+fn c_field(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool, start: u32, end: u32): u8 {
+    let fit = c_compat(c, t);
+    if (fit == fit_yes) {
+        return ok;
+    }
+    if (fit == fit_punt) {
+        return punt(c, "fields-c-layout");
+    }
+    let i = instance_of(c, t);
+    let tuple = c.types.kind(t) == table::k_struct && i != 0 && c.g.i_nom[i - 1] == tuple_nom;
+    let written = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+    if (written == 0) {
+        return stop;
+    }
+    if (!tuple && v.subs[written as usize] == ast::ty_named) {
+        let w = view::name(v, written);
+        if (view::has(v, written, CxfTag.args) || !direct_name(c, v, v.root, w)) {
+            return punt(c, "fields-c-spelling");
+        }
+    }
+    msg_start(c);
+    if (c_union) {
+        msg_text(c, "c union field '");
+    } else {
+        msg_text(c, "c struct field '");
+    }
+    c.msg.extend_from_slice(name);
+    if (tuple) {
+        msg_text(c, "' has tuple type ");
+    } else {
+        msg_text(c, "' has type ");
+    }
+    if (!display_type(c, t)) {
+        return punt(c, "type-display");
+    }
+    if (tuple) {
+        msg_text(c, "; use a `c struct`");
+    } else {
+        msg_text(c, ", which has no C layout (use fixed-width numbers, raw pointers, fixed arrays or a c struct / c union)");
+    }
+    return fail(c, "E0609", start, end);
+}
+
 fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     let node = c.n_node[k];
-    if (flag(v, node, CxfTag.c_layout) || flag(v, node, CxfTag.c_union) || flag(v, node, CxfTag.c_enum) ||
-        flag(v, node, CxfTag.distinct_)) {
+    let form = c.n_c[k];
+    if (form == n_distinct) {
         return punt(c, "fields-c-layout");
+    }
+    let c_union = form == n_c_union;
+    let c_enum = form == n_c_enum;
+    if (form != 0 && view::count(v, node, CxfTag.generics) != 0) {
+        return punt(c, "fields-c-generic");
+    }
+    if (c_union && view::count(v, node, CxfTag.fields) == 0) {
+        msg_start(c);
+        msg_text(c, "a c union needs at least one member (C)");
+        return fail(c, "E0609", v.starts[node as usize], v.ends[node as usize]);
     }
     if (view::count(v, node, CxfTag.target_conditions) != 0) {
         return punt(c, "fields-target");
@@ -6475,7 +6623,10 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         if (view::has(v, a, CxfTag.constant)) {
             return punt(c, "fields-annotation");
         }
-
+        // layout::gpu_field_check (std140 / std430 rules) is not ported.
+        if (slice::eq<u8>(view::name(v, a), "gpu".bytes())) {
+            return punt(c, "fields-gpu");
+        }
     }
     let tp = c.g.n_tp_first[k];
     if (!template_scope(c, v, node, tp, false)) {
@@ -6525,7 +6676,10 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             msg_start(c);
             msg_text(c, "borrowed references can only be stored in ref struct fields");
             return fail(c, "E0204", start, end);
-
+        } else if (ref_struct && form != 0) {
+            msg_start(c);
+            msg_text(c, "a ref struct cannot have C layout");
+            return fail(c, "E0207", start, end);
         } else if (references_borrowing(c, t)) {
             msg_start(c);
             let kind = c.types.kind(t);
@@ -6544,9 +6698,21 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             msg_text(c, "struct fields cannot have type void");
             return fail(c, "E0102", start, end);
         }
-        let rb = bitfield(c, v, f, name, t);
+        let rb = bitfield(c, v, f, name, t, c_union);
         if (rb != ok) {
             return rb;
+        }
+        if (c_enum) {
+            // The `repr` field of a c enum: an integer repr has nothing to check here (a
+            // non-integer one is refused elsewhere).
+            if (c.types.kind(t) != table::k_scalar || !c_integer(c.names.bytes_of(c.types.operand(t)))) {
+                return punt(c, "fields-c-layout");
+            }
+        } else if (form != 0) {
+            let rc = c_field(c, v, f, name, t, c_union, start, end);
+            if (rc != ok) {
+                return rc;
+            }
         }
         field_line(c, "    field ", name, t);
         c.s.nf_name.push(fid);
