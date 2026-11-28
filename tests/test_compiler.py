@@ -13785,6 +13785,31 @@ fn main():i32{
         ("extern fn link name", {"b.cx": 'module b; @link::name("abs") pub extern C fn f(x: i32): i32;'},
          "fn main(): i32 { var r: i32 = 0; unsafe { r = b::f(97); } return r; }",
          ("b.cx", '"abs"', '"toupper"')),
+        # Verifier gap (stale on d34a3b01): a conformance const without `pub` is still read by
+        # importers through a bound (`T.N` in an instance main builds).
+        ("private conformance const", {"b.cx": "module b; pub interface L { const N: u32; }"
+                                               " pub struct S impl L { pub a: u32; } const S.N: u32 = 4;"},
+         "fn get<T: b::L>(): u32 { let q = 0; return T.N; } fn main(): i32 { return get<b::S>() as i32; }",
+         ("b.cx", "= 4", "= 5")),
+        ("conformance const visibility", {"b.cx": "module b; pub interface L { const N: usize; }"
+                                                  " pub struct S impl L { pub a: u32; } pub const S.N: usize = 4;"},
+         "fn main(): i32 { return b::S.N as i32; }", ("b.cx", "pub const S.N", "const S.N")),
+        # Same pattern, other kinds an instance reaches through a bound: guards (a private assoc
+        # type is on the assoc line; an impl method of a pub interface for a pub type must be
+        # `pub` (E0417), and its body is not surface: a plain one lives in b's object, a generic
+        # one is instantiated in main through the providers fold).
+        ("private assoc type", {"b.cx": "module b; pub interface K { type Item; }"
+                                        " pub struct S impl K { pub a: u32; } type S.Item = u8;"},
+         "fn id<T: b::K>(v: T.Item): T.Item { let q = 0; return move v; }"
+         " fn main(): i32 { let x = id<b::S>(200); return x as i32; }", ("b.cx", "= u8", "= i8")),
+        ("impl method body", {"b.cx": "module b; pub interface M { fn v(self: &Self): i32; }"
+                                         " pub struct S impl M { pub a: i32; } pub fn S.v(self: &S): i32 { return 4; }"},
+         "fn get<T: b::M>(x: &T): i32 { let q = 0; return x.v(); }"
+         " fn main(): i32 { let s = b::S { a: 1 }; return get(&s); }", ("b.cx", "return 4", "return 5")),
+        ("generic impl method body", {"b.cx": "module b; pub interface M { fn v(self: &Self): i32; }"
+                                                 " pub struct G<T> impl M { pub a: T; } pub fn G.v(self: &Self): i32 { return 4; }"},
+         "fn get<T: b::M>(x: &T): i32 { let q = 0; return x.v(); }"
+         " fn main(): i32 { let s = b::G<u8> { a: 1 }; return get(&s); }", ("b.cx", "return 4", "return 5")),
         # Printed by the audit too; on 17f59778 these already ended right (main's declaration
         # check reruns, or another surface field moved), kept so a refactor cannot drop them.
         ("struct generic bound", {"b.cx": "module b; pub interface Tag { } pub struct Box<T> { pub v: T; }"},

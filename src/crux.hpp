@@ -2561,7 +2561,7 @@ std::string interface_text(const Module& module);
 const Expr* inline_projection(const Function& f);
 std::string projection_text(const Function& f, const Expr& body);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-13\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-14\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).
@@ -2569,7 +2569,7 @@ std::string projection_text(const Function& f, const Expr& body);
 // cycle (load_program rejects them first) throws std::logic_error.
 const std::string& deep_interface_hash(const Program& program, size_t unit);
 // P2 b5 early cutoff (D-P2.3): the part of the program a direct importer of `unit` can observe
-// through it. BLAKE3("crux-iface-3\n" + <text byte count> + "\n" + text) + the sorted surface
+// through it. BLAKE3("crux-iface-4\n" + <text byte count> + "\n" + text) + the sorted surface
 // hashes of every unit the text names, 64 hex digits; text = interface_text + "reexports\n" +
 // the `pub import` identities. A unit is named when a `module.Item` spelling in interface_text
 // has its module name as a dot prefix or its first segment is one of the unit's import aliases

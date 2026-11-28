@@ -23678,8 +23678,13 @@ std::string interface_text(const Module& module) {
         out << "}\n";
     }
     for (const auto& c : module.constants) {
-        if (c.public_symbol) {
-            out << "const " << c.name << ':' << constant_value_text(c) << '\n';
+        // D-P2.20 (b5 verifier): a conformance's `const X.NAME` (the only dotted constant
+        // name) is read by importers through a bound (`T.NAME` in an instance they build)
+        // whatever its visibility, so a private one is surface too; ` private` keeps a pub
+        // -> private edit rekeying the importers that name `b::X.NAME` directly.
+        if (c.public_symbol || c.name.find('.') != std::string::npos) {
+            out << "const " << c.name << ':' << constant_value_text(c)
+                << (c.public_symbol ? "" : " private") << '\n';
         }
     }
     for (const auto& alias : module.aliases) {
@@ -24019,7 +24024,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-13\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-14\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
@@ -24156,7 +24161,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         std::ranges::sort(folded);
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
         Hasher hasher;
-        hasher.update("crux-iface-3\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-iface-4\n").update(std::to_string(text.size()) + '\n').update(text);
         for (const auto digest : folded) {
             hasher.update(digest);
         }
