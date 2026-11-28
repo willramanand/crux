@@ -215,6 +215,7 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   `imported_symbol` sees them (alias keys, then path keys no alias shadows; key + `ImportedSymbol::Kind` 0..6), so
   the pass reads interface-ness without the C++ tables. A unit whose spelling the pass cannot compare (alias /
   import / path qualifier) punts: output rewinds to the unit mark, diag count restores, `unsupported <reason>`.
+- D-P3.35 (P3.4b) Types dump `crux-types-2`, written at the bounds point (end of the D478 loop in`n  `Phases::signatures`; a check stopped before it writes no block): per unit the declare section, then`n  `generics <kind> <name> <poisoned>` + `bound` lines per template + that loop's diags. Facts format 3 (+ alias`n  target, symbol unit / real name / flags, logical name, import paths) so `exact_member` runs without C++ tables.`n  Bounds unit punts rewind only its bounds text (`unsupported <reason>` replaces the whole unit section).
 
 ## Format-bump plan
 
@@ -476,3 +477,9 @@ Carries (P3.4a): (a) rest: path qualifiers (`exact_member` across modules), spel
 (b) Phases constants / signatures / layout_constants / layouts + composite type kinds
 in `types/table.cx`; (c) c2-c4 body slices + the `types` dump's Expr type / instance_call; (d) Crux diagnostics
 replacing the C++ ones (shadow today: `diag` lines in the dump).
+
+### P3.4b
+
+Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias`ngenerics (Plain / Copy / Share / Transfer / `ref` traits, duplicate / default / Fn-signature / Linear / plain+linear /`nunknown / missing-args / too-many-args / private refusals, error-limit recover) + cross-module `exact_unit` /`n`exact_member` / `imported_interface`. Facts format 3 (new words bounded: alias target, symbol unit / kind / real name /`nflags, logical name, path count / span / unit -> one selftest refusal each). Units 1563 checked, 1 unsupported`n(qualified-display, unchanged), 0 bound punts on the corpus, 0 diffs (tokens / ast / resolve / types). Test:`ntest_frontend_cx `BOUNDS_FILES` (two modules, every refusal + local / imported / dotted bounds).
+
+Carries (P3.4b): bound punts `bound-args` (written type args need resolve_type = carry (b)), `bound-display` (dotted`nname inside a message), `bound-foreign` (interface home not declared by Crux); qualified-display (P3.4a item:`n`Vec2.ops::Mul<f32>.mul` needs `exact_member` in `qualified_match` + `ops::Mul<f32>` display); rest of c5 (fn`nbounds, conformances, instance requests); c6; c7.
