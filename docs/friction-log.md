@@ -281,7 +281,7 @@ Entry format:
   reference-containing storage are not yet supported`.
 - Workaround: a Copy item type, so the bound takes `&I.Item` = `&u32`.
 - Proposal: split `&&` in type position (Rust does); references to references.
-- Outcome:
+- Outcome: `&&T` fixed `ac2e076f` (fric-fix): the parser splits `&&` in type position; `& &T` already worked since DF.3b slice 3 (test_double_ampersand_reference_types).
 
 ## 2026-11-23 R4d d5 (all) severity low: a `Result` has no methods
 - Hurt: `if (report(&mut out).is_err()) { .. }` -> `E0102: type 'Result<void,FormatOverflow>' has no
@@ -467,7 +467,7 @@ Entry format:
   unary `*` binds tighter than the cast).
 - Workaround: `(*self) as u64` everywhere in `std::hash`.
 - Proposal: unary operators bind tighter than `as` (parser precedence table); ROADMAP row.
-- Outcome:
+- Outcome: fixed `e61e39b7` (fric-fix): prefix operands parse at the postfix level, spec 20 grammar; tree-sitter too (test_prefix_operators_bind_tighter_than_as).
 
 ## 2026-11-24 DF.3c severity high: std cannot split one `SliceMut` into two exclusive parts
 - Hurt: `slice::split_first_mut` (P1b IterMut, Q9) has no expressible body, safe or `unsafe`:
@@ -500,7 +500,7 @@ Entry format:
   `try_get_or_insert`; fallible callers `try m.try_reserve(1)` then `insert` / `get_or_insert`.
 - Proposal: register substituted result shapes (the `resolve_type` Result path) in `substitute`;
   ROADMAP R5.10 carry row.
-- Outcome:
+- Outcome: already fixed on main (`73d43a3b`, generic-body result shapes); explicit `f<i32>` form pinned by test_explicit_result_shape (`2341ab93`).
 
 ## 2026-11-24 R5.10b severity medium: `char` has no `ops::Eq`
 
@@ -587,7 +587,10 @@ Entry format:
 - Workaround: none for key-dependent updates inside `iter_mut`; `retain(fn(k, v) ..)` sees both;
   else `get_mut` per key.
 - Proposal: per-field loans for ref struct items (lane A, DF.3c); ROADMAP R5.10 carry row.
-- Outcome:
+- Outcome: feature, not a quick fix (fric-fix triage 2026-11-28). Reduced: `fn get(m: &mut M): KV from m`
+  then `let k = *kv.key;` is E0202: the `from m` result takes a shared loan (key) and an exclusive loan
+  (value) on the same projected path, so the key read conflicts with its sibling. Letting siblings permit
+  each other breaks the permits-closure invariant (I7 crosscheck); needs per-field result paths (DF.3c).
 
 ## 2026-11-24 R5.10b s3 severity medium: no bound on an iterator's `Item` type
 
@@ -690,7 +693,7 @@ Entry format:
   `handle_new(&mut *p)` spelling works.
 - Workaround: write `&mut *p` at every call site inside the `unsafe` block.
 - Proposal: a `&mut` local from a raw-pointer deref is an ordinary reborrow (loan ends at last use).
-- Outcome:
+- Outcome: fixed `4f4c762d` (fric-fix): a reborrow through the raw-pointer anchor loan is mutable per the reference type (test_raw_pointer_reborrow_named_local_passed_on).
 
 ## 2026-11-28 P3.0 (compiler/ skeleton) [P3-F3, feature] no owned value <-> raw pointer conversion
 - Hurt: an opaque C handle (`CxfSession*`) owning a Crux value has no `Box::into_raw` / `from_raw` spelling;
