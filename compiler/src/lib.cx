@@ -451,7 +451,7 @@ export C fn cxf_resolve(
 
 /// Runs the checker's declare pass over one program (P3.4a shadow, D-P3.33;
 /// src/frontend_cx/check.cpp): the program facts (check/declare.cx `begin` format) + one AST arena
-/// per unit in index order -> the `crux-types-1` dump in `out` (valid until the session's next
+/// per unit in index order -> the `crux-types-2` dump in `out` (valid until the session's next
 /// `cxf_check` or `cxf_close`). Bounds first: a null pointer, more than 2^32 - 1 words, bytes or
 /// units, facts past any bound, a unit count other than the facts', an exported unit with a null
 /// column or an arena that breaks the encoding (check/view.cx `valid`, a pair value past the
@@ -477,7 +477,11 @@ export C fn cxf_check(
                                     var status = declare::invalid;
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
                                         for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, units[k]);
+                                            check_unit(&mut (*p).c, units[k], false);
+                                        }
+                                        // P3.4b: the template bounds, once every unit declared.
+                                        for (var k: usize = 0; k < units.len(); k += 1) {
+                                            check_unit(&mut (*p).c, units[k], true);
                                         }
                                         status = declare::finish(&mut (*p).c);
                                     }
@@ -503,7 +507,7 @@ export C fn cxf_check(
 
 // One unit's arena as a View (every column present), else `skip` (a unit the host could not
 // export passes no columns; an exported one without them makes the call invalid).
-fn check_unit(c: &mut C, a: CxfAst) {
+fn check_unit(c: &mut C, a: CxfAst, bounds: bool) {
     let n = a.node_count as usize;
     if let kinds = a.kinds {
         if let subs = a.subs {
@@ -540,7 +544,11 @@ fn check_unit(c: &mut C, a: CxfAst) {
                                                     string_ends: ends_of,
                                                     root: a.root,
                                                 };
-                                                declare::unit(c, &v);
+                                                if (bounds) {
+                                                    declare::bounds_unit(c, &v);
+                                                } else {
+                                                    declare::unit(c, &v);
+                                                }
                                                 return;
                                             }
                                         }
@@ -553,7 +561,11 @@ fn check_unit(c: &mut C, a: CxfAst) {
             }
         }
     }
-    declare::skip(c);
+    if (bounds) {
+        declare::bounds_skip(c);
+    } else {
+        declare::skip(c);
+    }
 }
 
 /// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with

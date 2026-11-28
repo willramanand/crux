@@ -1,6 +1,6 @@
 // P3.4a checker seam (docs/architecture/frontend-crux.md, D-P3.33): exports every unit's Module
 // as an AST arena, builds the program facts (compiler/src/check/declare.cx `begin` has the word
-// format) and runs cxf_check, whose `crux-types-1` dump body src/types_dump.cpp writes under
+// format) and runs cxf_check, whose `crux-types-2` dump body src/types_dump.cpp writes under
 // --frontend=crux. Shadow mode: the C++ checker still checks; a unit the arena format cannot
 // carry goes over as not exported (the Crux side counts it unsupported).
 #include "crux.hpp"
@@ -9,6 +9,7 @@
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -16,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 2;
+constexpr uint32_t facts_format = 3;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -63,6 +64,7 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
         facts.words.push_back(narrow(unit.imports.size()));
         for (const auto& [alias, target] : unit.imports) {
             facts.global(alias);
+            facts.words.push_back(narrow(target)); // format 3: exact_unit
         }
         facts.words.push_back(narrow(unit.builtin_types.size()));
         for (const auto& [alias, name] : unit.builtin_types) {
@@ -71,22 +73,42 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
         }
         // Format 2: the unit's source text (doc_comment_above, marker overrides) and its
         // symbol imports as imported_symbol sees them (alias keys, then path keys no alias
-        // shadows): key + ImportedSymbol::Kind.
+        // shadows): key + ImportedSymbol::Kind. Format 3 (P3.4b exact_member /
+        // imported_interface): + the defining unit, the real name and flags (1 = reexported,
+        // 2 = a symbol_paths key), then the logical module name and the import paths.
         facts.global(unit.source->text);
-        std::vector<std::pair<std::string_view, uint32_t>> symbols;
+        struct Symbol {
+            std::string_view key;
+            const Unit::ImportedSymbol* symbol;
+            uint32_t path;
+        };
+        std::vector<Symbol> symbols;
         symbols.reserve(unit.imported_symbols.size() + unit.symbol_paths.size());
         for (const auto& [key, symbol] : unit.imported_symbols) {
-            symbols.emplace_back(key, static_cast<uint32_t>(symbol.kind));
+            symbols.push_back({key, &symbol, 0});
         }
         for (const auto& [key, symbol] : unit.symbol_paths) {
             if (!unit.imported_symbols.contains(key)) {
-                symbols.emplace_back(key, static_cast<uint32_t>(symbol.kind));
+                symbols.push_back({key, &symbol, 2});
             }
         }
         facts.words.push_back(narrow(symbols.size()));
-        for (const auto& [key, kind] : symbols) {
-            facts.global(key);
-            facts.words.push_back(kind);
+        for (const auto& s : symbols) {
+            facts.global(s.key);
+            facts.words.push_back(static_cast<uint32_t>(s.symbol->kind));
+            facts.words.push_back(narrow(s.symbol->unit));
+            facts.global(s.symbol->name);
+            facts.words.push_back((s.symbol->reexported ? 1U : 0U) | s.path);
+        }
+        std::string_view logical = unit.module.name;
+        if (!unit.package_id.empty()) {
+            logical.remove_prefix(std::min(logical.size(), unit.package_id.size() + 1));
+        }
+        facts.global(logical);
+        facts.words.push_back(narrow(unit.import_paths.size()));
+        for (const auto& [path, target] : unit.import_paths) {
+            facts.global(path);
+            facts.words.push_back(narrow(target));
         }
     }
     return facts;
@@ -168,14 +190,22 @@ Facts sample_facts() {
     facts.wide(1U << 22);                                // 6, 7
     facts.wide(100);                                     // 8, 9: source bytes
     facts.words.insert(facts.words.end(), {1, 0, 0, 1}); // 10..13: exported, std, base, aliases
-    facts.global("lib");                                 // 14, 15
-    facts.words.push_back(1);                            // 16: builtins
-    facts.global("Vec");                                 // 17, 18
-    facts.global("Slice");                               // 19, 20
-    facts.global("module m;");                           // 21, 22: source text
-    facts.words.push_back(1);                            // 23: symbol imports
-    facts.global("Eq");                                  // 24, 25
-    facts.words.push_back(5);                            // 26: ImportedSymbol::Interface
+    facts.global("lib");                                 // 14, 15 (bytes 0..3)
+    facts.words.push_back(0);                            // 16: alias target unit
+    facts.words.push_back(1);                            // 17: builtins
+    facts.global("Vec");                                 // 18, 19 (3..6)
+    facts.global("Slice");                               // 20, 21 (6..11)
+    facts.global("module m;");                           // 22, 23: source text (11..20)
+    facts.words.push_back(1);                            // 24: symbol imports
+    facts.global("Eq");                                  // 25, 26 (20..22)
+    facts.words.push_back(5);                            // 27: ImportedSymbol::Interface
+    facts.words.push_back(0);                            // 28: defining unit
+    facts.global("Eq");                                  // 29, 30: real name (22..24)
+    facts.words.push_back(0);                            // 31: flags
+    facts.global("m");                                   // 32, 33: logical name (24..25)
+    facts.words.push_back(1);                            // 34: import paths
+    facts.global("lib");                                 // 35, 36 (25..28)
+    facts.words.push_back(0);                            // 37: path target unit
     return facts;
 }
 
@@ -242,14 +272,25 @@ bool check_selftest() {
         {13, 0x7fffffff}, // an alias count past the words left
         {15, 200},        // a string past the bytes
         {14, 3},          // an empty / inverted string (3..3)
-        {16, 0x7fffffff}, // a builtin count past the words left
-        {20, 200},        // a builtin name past the bytes
-        {22, 200},        // the source text past the bytes
-        {21, 30},         // an inverted source text (30..20)
-        {23, 0x7fffffff}, // a symbol import count past the words left
-        {25, 200},        // a symbol key past the bytes
-        {24, 22},         // an empty / inverted symbol key (22..22)
-        {26, 7},          // a symbol kind past ImportedSymbol::Static
+        {16, 1},          // an alias target past the units
+        {17, 0x7fffffff}, // a builtin count past the words left
+        {21, 200},        // a builtin name past the bytes
+        {23, 200},        // the source text past the bytes
+        {22, 30},         // an inverted source text (30..20)
+        {24, 0x7fffffff}, // a symbol import count past the words left
+        {26, 200},        // a symbol key past the bytes
+        {25, 22},         // an empty / inverted symbol key (22..22)
+        {27, 7},          // a symbol kind past ImportedSymbol::Static
+        {28, 1},          // a symbol's defining unit past the units
+        {30, 200},        // a symbol's real name past the bytes
+        {29, 24},         // an empty symbol name (24..24)
+        {31, 4},          // symbol flags past reexported | path
+        {33, 200},        // the logical name past the bytes
+        {32, 26},         // an inverted logical name (26..25)
+        {34, 0x7fffffff}, // an import path count past the words left
+        {36, 200},        // an import path past the bytes
+        {35, 28},         // an empty import path (28..28)
+        {37, 1},          // an import path target past the units
     };
     for (const auto& bad : cases) {
         auto facts = sample;

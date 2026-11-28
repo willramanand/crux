@@ -19,7 +19,7 @@ Modes:
             imported symbols / builtins, the import order), the Crux side from
             compiler/src/names/resolve.cx over the program's facts (shadow mode, D-P3.32).
   types     diags plus CRUX_INTERNAL_DUMP=types:<file> (P3.4a): what each full check's declare
-            pass set (src/types_dump.cpp `crux-types-1`: nominal types + traits, link names, fn
+            pass set (src/types_dump.cpp `crux-types-2`: nominal types + traits, link names, fn
             generics, poisoned / placeholder flags, the unit's diagnostics, the budgets), the Crux
             side from compiler/src/check/declare.cx (shadow mode, D-P3.33). A unit the Crux side
             marks `unsupported` takes the crux section on both sides (a counted skip, printed).

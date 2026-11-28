@@ -20133,6 +20133,8 @@ class Phases {
         }
         propagated = poisonings;
     }
+    // P3.4b: the types dump in progress (written after the template bounds), or null.
+    TypesDump* types_dump = nullptr;
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
           checkers(program.units.size()) {
@@ -20523,6 +20525,9 @@ class Phases {
         program.instance_bounds_ready = false;
         program.instance_bound_checks.clear();
         program.alias_bound_checks.clear();
+        if (types_dump) {
+            begin_bounds_dump(program, *types_dump);
+        }
         // D478: every template's bounds resolve before any field / signature makes an instance.
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
@@ -20546,6 +20551,9 @@ class Phases {
                     each(*unit->source, alias, [&] { resolve_bounds(*unit, alias.generics); });
                 }
             }
+        }
+        if (types_dump) {
+            end_bounds_dump(program, *types_dump);
         }
         // H3.1b3 (D702): named const directive arguments, before any field resolves (a generic
         // instance copies its template's directives then).
@@ -24341,11 +24349,12 @@ void run_phases(Program& program, bool executable, bool root_only) {
             StageScope scope(std::string("resolve_and_typecheck.") + name);
             phase();
         };
-        const auto types_dump = begin_types_dump(program, root_only);
+        auto types_dump = begin_types_dump(program, root_only);
         timed("prepare", [&] { phases.prepare(); });
         spent.counting = true;
         timed("declare", [&] { phases.declare(); });
         end_types_dump(program, types_dump);
+        phases.types_dump = types_dump.active ? &types_dump : nullptr;
         timed("constants", [&] { phases.constants(); });
         timed("signatures", [&] { phases.signatures(); });
         timed("layout_constants", [&] { phases.layout_constants(); });

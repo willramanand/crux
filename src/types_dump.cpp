@@ -1,13 +1,15 @@
 // P3.4a types dump (docs/architecture/frontend-crux.md "Differential harness"): the test-only
-// CRUX_INTERNAL_DUMP=types:<path> appends, after Phases::declare of each full check, what the
-// declare pass set (every unit's struct / enum nominal types and traits, constant / global / fn
-// link names, fn generics with the adopted owner parameters, poisoned / placeholder flags and
-// the unit's diagnostics since the check began) plus the prepare budgets as `crux-types-1`
+// CRUX_INTERNAL_DUMP=types:<path> appends, per full check, what the declare pass set (every
+// unit's struct / enum nominal types and traits, constant / global / fn link names, fn generics
+// with the adopted owner parameters, poisoned / placeholder flags and the unit's diagnostics
+// since the check began) plus the prepare budgets, then (P3.4b) each template's resolved bounds
+// after the D478 loop of Phases::signatures with that loop's diagnostics, as `crux-types-2`
 // text, so scripts/frontend_diff.py can diff the C++ checker against the Crux one
 // (compiler/src/check/declare.cx writes the same body; the hook below runs it before prepare).
+// The block is written at the bounds point: a check stopped before it writes none.
 //
 // Block: `file <entry path> program <frontend>`, then the body:
-//   crux-types-1
+//   crux-types-2
 //   budgets <type_name_budget> <alias_result_budget>
 //   units <n>
 //   unit <i> <module name>
@@ -19,8 +21,13 @@
 //     global <name> <link name>
 //     fn <name> <link name> <poisoned> <placeholder> <owner generics> <generic names..>
 //     diag <code> <span> <message>
-// Traits print `- -` while a type has none (declare stopped before it). Strings are quoted as
-// frontend_dump.cpp does. A check the error limit stops (E0002) writes no block.
+//     generics <struct|enum|alias> <name> <poisoned>     (each template with parameters)
+//       bound <param> <copy> <plain> <share> <transfer> <linear> <traits> <interfaces..>
+//     diag <code> <span> <message>                      (the bounds loop's diagnostics)
+// <traits> = `-` or the copyable / borrows / mutable_borrows digits; an interface prints as
+// `<owner module>.<name>`. Traits print `- -` while a type has none (declare stopped before
+// it). Strings are quoted as frontend_dump.cpp does. A check the error limit stops (E0002)
+// writes no block.
 #include "crux.hpp"
 
 #include <fstream>
@@ -72,14 +79,59 @@ void nominal(std::string& out, const char* label, const Nominal& d, bool borrows
     out += flags(d.poisoned, d.placeholder) + '\n';
 }
 
-std::string types_text(const Program& program, const TypesDump& dump) {
-    std::string out = "crux-types-1\nbudgets " + std::to_string(program.type_name_budget) + ' ' +
-                      std::to_string(program.alias_result_budget) + "\nunits " +
-                      std::to_string(program.units.size()) + '\n';
+void diagnostics_since(std::string& out, const Unit& unit, const std::vector<size_t>& starts,
+                       size_t i) {
+    const auto& diagnostics = unit.source->diagnostics;
+    for (size_t k = i < starts.size() ? starts[i] : diagnostics.size(); k < diagnostics.size();
+         ++k) {
+        const auto& d = diagnostics[k];
+        out += "  diag " + d.code + ' ' + std::to_string(d.span.start) + ".." +
+               std::to_string(d.span.end) + ' ' + quote_text(d.message) + '\n';
+    }
+}
+
+// P3.4b: one template's resolve_bounds result (D478); a poisoned one prints no parameters
+// (its parameters stop where the failing bound stopped them).
+template <typename Template>
+void bounds_of(std::string& out, const char* label, const Template& d) {
+    if (d.generics.empty()) {
+        return;
+    }
+    out += std::string("  generics ") + label + ' ' + quote_text(d.name) +
+           (d.poisoned ? " 1\n" : " 0\n");
+    if (d.poisoned) {
+        return;
+    }
+    for (const auto& p : d.generics) {
+        out += "    bound " + quote_text(p.name);
+        for (const bool b :
+             {p.copy_bound, p.plain_bound, p.share_bound, p.transfer_bound, p.linear_bound}) {
+            out += b ? " 1" : " 0";
+        }
+        if (const auto& t = p.type.traits) {
+            out += std::string(" ") + (t->copyable ? '1' : '0') + (t->borrows ? '1' : '0') +
+                   (t->mutable_borrows ? '1' : '0');
+        } else {
+            out += " -";
+        }
+        for (const auto& [owner, interface] : p.interfaces) {
+            out += ' ' + quote_text((owner ? owner->module.name : std::string("?")) + '.' +
+                                    interface->name);
+        }
+        out += '\n';
+    }
+}
+
+// The head and each unit's declare section (after Phases::declare).
+void types_sections(const Program& program, TypesDump& dump) {
+    dump.head = "crux-types-2\nbudgets " + std::to_string(program.type_name_budget) + ' ' +
+                std::to_string(program.alias_result_budget) + "\nunits " +
+                std::to_string(program.units.size()) + '\n';
+    dump.sections.clear();
     for (size_t i = 0; i < program.units.size(); ++i) {
         const auto& unit = *program.units[i];
         const auto& module = unit.module;
-        out += "unit " + std::to_string(i) + ' ' + quote_text(module.name) + '\n';
+        std::string out = "unit " + std::to_string(i) + ' ' + quote_text(module.name) + '\n';
         for (const auto& d : module.structures) {
             nominal(out, "struct", d, d.type.traits && d.type.traits->borrows);
         }
@@ -107,15 +159,9 @@ std::string types_text(const Program& program, const TypesDump& dump) {
             }
             out += '\n';
         }
-        const auto& diagnostics = unit.source->diagnostics;
-        for (size_t k = i < dump.starts.size() ? dump.starts[i] : diagnostics.size();
-             k < diagnostics.size(); ++k) {
-            const auto& d = diagnostics[k];
-            out += "  diag " + d.code + ' ' + std::to_string(d.span.start) + ".." +
-                   std::to_string(d.span.end) + ' ' + quote_text(d.message) + '\n';
-        }
+        diagnostics_since(out, unit, dump.starts, i);
+        dump.sections.push_back(std::move(out));
     }
-    return out;
 }
 } // namespace
 
@@ -145,13 +191,45 @@ TypesDump begin_types_dump(const Program& program, bool root_only) {
     return dump;
 }
 
-void end_types_dump(const Program& program, const TypesDump& dump) {
+void end_types_dump(const Program& program, TypesDump& dump) {
+    if (dump.active && !dump.crux) {
+        types_sections(program, dump);
+    }
+}
+
+void begin_bounds_dump(const Program& program, TypesDump& dump) {
+    dump.bound_starts.clear();
+    for (const auto& unit : program.units) {
+        dump.bound_starts.push_back(unit->source->diagnostics.size());
+    }
+}
+
+void end_bounds_dump(const Program& program, const TypesDump& dump) {
     if (!dump.active) {
         return;
     }
+    std::string body;
+    if (dump.crux) {
+        body = dump.body;
+    } else {
+        body = dump.head;
+        for (size_t i = 0; i < program.units.size() && i < dump.sections.size(); ++i) {
+            const auto& unit = *program.units[i];
+            body += dump.sections[i];
+            for (const auto& d : unit.module.structures) {
+                bounds_of(body, "struct", d);
+            }
+            for (const auto& d : unit.module.enumerations) {
+                bounds_of(body, "enum", d);
+            }
+            for (const auto& d : unit.module.aliases) {
+                bounds_of(body, "alias", d);
+            }
+            diagnostics_since(body, unit, dump.bound_starts, i);
+        }
+    }
     const auto block = "file " + program.units[0]->source->path + " program " +
-                       (dump.crux ? "crux" : "cxx") + '\n' +
-                       (dump.crux ? dump.body : types_text(program, dump));
+                       (dump.crux ? "crux" : "cxx") + '\n' + body;
     static std::mutex lock;
     const std::lock_guard<std::mutex> held(lock);
     std::ofstream out(dump_path(), std::ios::binary | std::ios::app);

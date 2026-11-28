@@ -32,7 +32,7 @@ pub c struct CxfCheckInput {
     pub byte_len: u64;
 }
 
-/// One `cxf_check` result: the `crux-types-1` dump body, the units the port does not cover
+/// One `cxf_check` result: the `crux-types-2` dump body, the units the port does not cover
 /// (counted skips) and the diagnostic count. Valid until the session's next `cxf_check` or
 /// `cxf_close`.
 pub c struct CxfChecked {
