@@ -397,6 +397,18 @@ struct Machine {
                     return *laid;
                 }
             }
+            if (e.text == "type_id") {
+                const Type target = generics ? concrete(e.cast_type) : e.cast_type;
+                if (target.form == Type::Parameter) {
+                    fail("type_id over an unresolved type parameter cannot run at compile time",
+                         e.span);
+                }
+                const auto [hi, lo] = reflect_type_id(target);
+                Value out;
+                out.parts.emplace_back(Wide(hi));
+                out.parts.emplace_back(Wide(lo));
+                return out;
+            }
             break;
         case Expr::Variant: {
             // RF2.d.6 (D1098): an enum value = its tag in `bits`, payload fields in `parts`
@@ -629,6 +641,9 @@ struct Subset {
         case Expr::PointerMethod:
             // L-7 slice 6: `memory::size_of<T>()` / `align_of<T>()` over a type parameter
             // (a concrete one folded above).
+            if (e.text == "type_id") {
+                return;
+            }
             if (e.layout_query && (e.text == "size_of" || e.text == "align_of")) {
                 return;
             }

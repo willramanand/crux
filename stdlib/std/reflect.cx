@@ -22,6 +22,8 @@
 /// scalar kind, so user code needs no `unsafe`; the loan is the caller's `&` / `&mut`.
 module std::reflect;
 
+import std::collection::ArrayList;
+import std::hash as hash;
 import std::memory;
 import std::ops;
 import std::string::StringView;
@@ -344,4 +346,289 @@ pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool {
         memory::transmute<V*>(base.add(self.offset)).write(move v);
     }
     return true;
+}
+
+/// Runtime type identifier: first 128 bits of BLAKE3 over canonical type spelling (VG, G11).
+/// Deterministic across builds and targets for a given compiler version; not a durable wire format.
+pub struct TypeId impl ops::Eq, ops::Order, hash::Hash {
+    pub hi: u64;
+    pub lo: u64;
+}
+
+/// Equality check between two type identifiers.
+pub fn TypeId.eq(self: &Self, other: &TypeId): bool {
+    return self.hi == other.hi && self.lo == other.lo;
+}
+
+/// Total order on `TypeId` by `(hi, lo)`.
+pub fn TypeId.compare(self: &Self, other: &Self): ops::Ordering {
+    if (self.hi < other.hi) {
+        return .less;
+    }
+    if (self.hi > other.hi) {
+        return .greater;
+    }
+    if (self.lo < other.lo) {
+        return .less;
+    }
+    if (self.lo > other.lo) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Feeds both halves of `TypeId` into `state`.
+pub fn TypeId.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_u64(self.hi);
+    state.write_u64(self.lo);
+}
+
+/// Returns the compile-time / runtime `TypeId` of `T`. Compiler-provided (`@runtime::builtin`).
+@runtime::builtin
+pub fn type_id<T>(): TypeId;
+
+/// Returns the human-readable canonical type name of `T`. Compiler-provided (`@runtime::builtin`).
+@runtime::builtin
+pub fn type_name<T>(): StringView;
+
+const TM_EMPTY: u8 = 0;
+const TM_OCCUPIED: u8 = 1;
+const TM_TOMBSTONE: u8 = 2;
+
+struct TypeMapSlot<V> {
+    key: TypeId;
+    value: V?;
+    state: u8;
+}
+
+/// Fast open-addressed map keyed by `TypeId` using direct `id.lo` indexing (no SipHash; VG, G11).
+/// Suited for ECS component stores, asset registries, and event buses.
+pub struct TypeMap<V> {
+    slots: ArrayList<TypeMapSlot<V>>;
+    count: usize;
+    filled: usize;
+}
+
+/// Creates an empty `TypeMap<V>`.
+pub fn TypeMap.new(): Self {
+    return TypeMap<V> { slots: ArrayList<TypeMapSlot<V>>.new(), count: 0, filled: 0 };
+}
+
+/// Number of occupied entries in the map.
+pub fn TypeMap.len(self: &Self): usize {
+    return self.count;
+}
+
+/// True when the map holds zero entries.
+pub fn TypeMap.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+fn TypeMap.rehash(self: &mut Self, new_cap: usize) {
+    var fresh: ArrayList<TypeMapSlot<V>> = ArrayList.new();
+    fresh.reserve(new_cap);
+    var k: usize = 0;
+    while (k < new_cap) {
+        fresh.push(TypeMapSlot<V> {
+            key: TypeId { hi: 0, lo: 0 },
+            value: null,
+            state: TM_EMPTY,
+        });
+        k = k + 1;
+    }
+    let mask = new_cap - 1;
+    var old_slots = ArrayList<TypeMapSlot<V>>.new();
+    memory::swap(&mut self.slots, &mut old_slots);
+    self.count = 0;
+    self.filled = 0;
+    let old_len = old_slots.len();
+    var i: usize = 0;
+    while (i < old_len) {
+        if (old_slots[i].state == TM_OCCUPIED) {
+            var moved_val: V? = null;
+            memory::swap(&mut old_slots[i].value, &mut moved_val);
+            let key = old_slots[i].key;
+            var idx = (key.lo as usize) & mask;
+            while (fresh[idx].state == TM_OCCUPIED) {
+                idx = (idx + 1) & mask;
+            }
+            fresh[idx].key = key;
+            fresh[idx].value = move moved_val;
+            fresh[idx].state = TM_OCCUPIED;
+            self.count = self.count + 1;
+            self.filled = self.filled + 1;
+        }
+        i = i + 1;
+    }
+    self.slots = move fresh;
+}
+
+/// Returns true if an entry for `id` is present.
+pub fn TypeMap.contains(self: &Self, id: TypeId): bool {
+    let cap = self.slots.len();
+    if (cap == 0 || self.count == 0) {
+        return false;
+    }
+    let mask = cap - 1;
+    var idx = (id.lo as usize) & mask;
+    var step: usize = 0;
+    while (step < cap) {
+        let slot = &self.slots[idx];
+        if (slot.state == TM_EMPTY) {
+            return false;
+        }
+        if (slot.state == TM_OCCUPIED && slot.key == id) {
+            return true;
+        }
+        idx = (idx + 1) & mask;
+        step = step + 1;
+    }
+    return false;
+}
+
+/// Borrows the value stored for `id`, or `null` if absent.
+pub fn TypeMap.get(self: &Self, id: TypeId): (&V)? from self {
+    let cap = self.slots.len();
+    if (cap == 0 || self.count == 0) {
+        return null;
+    }
+    let mask = cap - 1;
+    var idx = (id.lo as usize) & mask;
+    var step: usize = 0;
+    while (step < cap) {
+        let slot = &self.slots[idx];
+        if (slot.state == TM_EMPTY) {
+            return null;
+        }
+        if (slot.state == TM_OCCUPIED && slot.key == id) {
+            if let v = &slot.value {
+                return v;
+            }
+            return null;
+        }
+        idx = (idx + 1) & mask;
+        step = step + 1;
+    }
+    return null;
+}
+
+/// Mutably borrows the value stored for `id`, or `null` if absent.
+pub fn TypeMap.get_mut(self: &mut Self, id: TypeId): (&mut V)? from self {
+    let cap = self.slots.len();
+    if (cap == 0 || self.count == 0) {
+        return null;
+    }
+    let mask = cap - 1;
+    var idx = (id.lo as usize) & mask;
+    var step: usize = 0;
+    while (step < cap) {
+        let s_state = self.slots[idx].state;
+        if (s_state == TM_EMPTY) {
+            return null;
+        }
+        if (s_state == TM_OCCUPIED && self.slots[idx].key == id) {
+            if let v = &mut self.slots[idx].value {
+                return move v;
+            }
+            return null;
+        }
+        idx = (idx + 1) & mask;
+        step = step + 1;
+    }
+    return null;
+}
+
+/// Inserts `(id, value)`, returning the previous value if `id` was already present.
+pub fn TypeMap.insert(self: &mut Self, id: TypeId, value: V): V? {
+    let cap = self.slots.len();
+    if (cap == 0) {
+        self.rehash(8);
+    } else if ((self.filled + 1) * 10 >= cap * 7) {
+        var next_cap = cap;
+        if (self.count * 2 >= cap) {
+            next_cap = cap * 2;
+        }
+        self.rehash(next_cap);
+    }
+    let mask = self.slots.len() - 1;
+    var idx = (id.lo as usize) & mask;
+    var first_tomb: usize = self.slots.len();
+    var step: usize = 0;
+    while (step < self.slots.len()) {
+        let s_state = self.slots[idx].state;
+        if (s_state == TM_EMPTY) {
+            var target = idx;
+            if (first_tomb < self.slots.len()) {
+                target = first_tomb;
+            }
+            let was_empty = self.slots[target].state == TM_EMPTY;
+            self.slots[target].key = id;
+            self.slots[target].value = move value;
+            self.slots[target].state = TM_OCCUPIED;
+            self.count = self.count + 1;
+            if (was_empty) {
+                self.filled = self.filled + 1;
+            }
+            return null;
+        }
+        if (s_state == TM_TOMBSTONE && first_tomb == self.slots.len()) {
+            first_tomb = idx;
+        } else if (s_state == TM_OCCUPIED && self.slots[idx].key == id) {
+            var prev: V? = move value;
+            memory::swap(&mut self.slots[idx].value, &mut prev);
+            return move prev;
+        }
+        idx = (idx + 1) & mask;
+        step = step + 1;
+    }
+    if (first_tomb < self.slots.len()) {
+        self.slots[first_tomb].key = id;
+        self.slots[first_tomb].value = move value;
+        self.slots[first_tomb].state = TM_OCCUPIED;
+        self.count = self.count + 1;
+        return null;
+    }
+    let dbl = self.slots.len() * 2;
+    self.rehash(dbl);
+    return self.insert(id, move value);
+}
+
+/// Removes `id` from the map, returning the removed value if present.
+pub fn TypeMap.remove(self: &mut Self, id: TypeId): V? {
+    let cap = self.slots.len();
+    if (cap == 0 || self.count == 0) {
+        return null;
+    }
+    let mask = cap - 1;
+    var idx = (id.lo as usize) & mask;
+    var step: usize = 0;
+    while (step < cap) {
+        let s_state = self.slots[idx].state;
+        if (s_state == TM_EMPTY) {
+            return null;
+        }
+        if (s_state == TM_OCCUPIED && self.slots[idx].key == id) {
+            var prev: V? = null;
+            memory::swap(&mut self.slots[idx].value, &mut prev);
+            self.slots[idx].state = TM_TOMBSTONE;
+            self.count = self.count - 1;
+            return move prev;
+        }
+        idx = (idx + 1) & mask;
+        step = step + 1;
+    }
+    return null;
+}
+
+/// Removes every entry while keeping allocated slot capacity.
+pub fn TypeMap.clear(self: &mut Self) {
+    let cap = self.slots.len();
+    var i: usize = 0;
+    while (i < cap) {
+        self.slots[i].value = null;
+        self.slots[i].state = TM_EMPTY;
+        i = i + 1;
+    }
+    self.count = 0;
+    self.filled = 0;
 }

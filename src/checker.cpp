@@ -2397,6 +2397,34 @@ std::string crux::instance_link_name(const std::string& base, const std::vector<
     }
     return base + "$g" + to_hex(hash_bytes(text)).substr(0, 32);
 }
+std::pair<uint64_t, uint64_t> crux::reflect_type_id(const Type& t) {
+    std::string key = "crux-type-id-1\n";
+    canonical_type_text(t, key);
+    const Digest digest = hash_bytes(key);
+    auto read_be64 = [&](size_t at) -> uint64_t {
+        uint64_t v = 0;
+        for (size_t i = 0; i < 8; ++i) {
+            v = (v << 8) | static_cast<uint64_t>(digest[at + i]);
+        }
+        return v;
+    };
+    return {read_be64(0), read_be64(8)};
+}
+std::string crux::reflect_type_name(const Type& t) {
+    const std::string shown = display_type(t);
+    std::string out;
+    out.reserve(shown.size());
+    for (size_t i = 0; i < shown.size(); ++i) {
+        if (shown[i] == '.' && i > 0 && i + 1 < shown.size() &&
+            (std::isalnum(static_cast<unsigned char>(shown[i - 1])) || shown[i - 1] == '_') &&
+            (std::isalnum(static_cast<unsigned char>(shown[i + 1])) || shown[i + 1] == '_')) {
+            out += "::";
+        } else {
+            out += shown[i];
+        }
+    }
+    return out;
+}
 // H9.2b (D-C69), L-7 slice 2: true when `t` can be a `load_table` / `resolve_table` table: a
 // `reflect c struct` whose fields are all `pub` (std::dylib walks its std::reflect descriptor,
 // which lists only pub fields) and each one pointer word (an `extern C fn` pointer, a raw
@@ -13580,7 +13608,21 @@ class Checker {
         }
         e->kind = Expr::PointerMethod;
         e->text = name;
-        e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program);
+        if (name == "type_id") {
+            Type tid;
+            for (const auto& [sname, st] : *program.structures) {
+                if (st->module_name == "std.reflect" && st->name == "TypeId") {
+                    tid = Type{sname};
+                    break;
+                }
+            }
+            if (tid.name == "void") {
+                s.fail("E9000", "internal error: std::reflect::TypeId not loaded", e->span);
+            }
+            e->type = std::move(tid);
+        } else {
+            e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program);
+        }
         e->cast_type = t;
         e->type_args.reset();
         e->is_place = false;
@@ -13980,7 +14022,8 @@ class Checker {
             has_feature_call(e);
             return true;
         }
-        if (name == "reflect_descriptor" || name == "reflect_kind") {
+        if (name == "reflect_descriptor" || name == "reflect_kind" || name == "type_id" ||
+            name == "type_name") {
             reflect_builtin(e, name);
             return true;
         }
@@ -15459,6 +15502,14 @@ class Checker {
             if (const auto query = memory_intrinsic_name(e->text);
                 query && (*query == "size_of" || *query == "align_of" || *query == "offset_of")) {
                 return Type{"usize"};
+            } else if (query && *query == "type_name") {
+                return string_view_type(program);
+            } else if (query && *query == "type_id") {
+                for (const auto& [sname, st] : *program.structures) {
+                    if (st->module_name == "std.reflect" && st->name == "TypeId") {
+                        return Type{sname};
+                    }
+                }
             } else if (query && *query == "black_box") {
                 if (e->type_args && e->type_args->size() == 1 && !(*e->type_args)[0].value) {
                     return resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
@@ -19077,6 +19128,9 @@ class Checker {
     std::unordered_set<std::string> call_names;
     bool holds_const_call(const Expr& e) {
         if (e.kind == Expr::Call && !local_root(e.text)) {
+            if (const auto m = memory_intrinsic_name(e.text); m && *m == "type_id") {
+                return true;
+            }
             if (const auto found = functions.find(e.text);
                 found != functions.end() && found->second->const_fn) {
                 return true;

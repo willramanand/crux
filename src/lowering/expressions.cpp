@@ -664,9 +664,15 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             fn.black_box_barrier(dest.value(types));
             return;
         }
-        if (e.text == "reflect_descriptor") {
-            // H9.2b: the StringView holds the static text's {ptr, len} as field 0 (D780).
+        if (e.text == "reflect_descriptor" || e.text == "type_name") {
+            // H9.2b / VG G11: the StringView holds the static text's {ptr, len} as field 0 (D780).
             fn.store(pointer_method(e, nullptr), fn.field(dest, 0));
+            return;
+        }
+        if (e.text == "type_id") {
+            const auto [hi, lo] = reflect_type_id(e.cast_type);
+            fn.store(fn.integer(types.i64(), std::to_string(hi)), fn.field(dest, 0));
+            fn.store(fn.integer(types.i64(), std::to_string(lo)), fn.field(dest, 1));
             return;
         }
         if (e.text.starts_with("int.")) {
@@ -1556,6 +1562,17 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "reflect_kind") {
         return fn.integer(ir(e.type), std::to_string(reflect_kind(program, e.cast_type)));
+    }
+    if (op == "type_name") {
+        return text_view(reflect_type_name(e.cast_type));
+    }
+    if (op == "type_id") {
+        const auto [hi, lo] = reflect_type_id(e.cast_type);
+        const auto i64 = types.i64();
+        auto val = fn.poison(ir(e.type));
+        val = fn.insert(val, fn.integer(i64, std::to_string(hi)), 0);
+        val = fn.insert(val, fn.integer(i64, std::to_string(lo)), 1);
+        return val;
     }
     // H2.3a: a layout query the checker could not fold (`T` a generic parameter, substituted
     // per instance into cast_type).

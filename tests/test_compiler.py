@@ -36218,6 +36218,71 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_vg_g11_type_id_name_and_typemap(self):
+        # Verify std::reflect::TypeId (including const fold), type_name<T>(), and TypeMap<V>.
+        program = (
+            "module main;\n"
+            "import std::reflect;\n"
+            "import std::slice;\n"
+            "struct Pos { x: i32; y: i32; }\n"
+            "struct Vel { dx: f32; dy: f32; }\n"
+            "type PosAlias = Pos;\n"
+            "const CONST_POS_ID: reflect::TypeId = reflect::type_id<Pos>();\n"
+            "fn id_of<T>(): reflect::TypeId {\n"
+            "    return reflect::type_id<T>();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let pid = reflect::type_id<Pos>();\n"
+            "    let aid = reflect::type_id<PosAlias>();\n"
+            "    let vid = id_of<Vel>();\n"
+            "    let iid = reflect::type_id<i32>();\n"
+            "    if (pid != CONST_POS_ID) { return 1; }\n"
+            "    if (pid != aid) { return 2; }\n"
+            "    if (pid == vid || pid == iid || vid == iid) { return 3; }\n"
+            "    if (!slice::eq<u8>(reflect::type_name<Pos>().bytes(), \"main::Pos\".bytes())) { return 4; }\n"
+            "    if (!slice::eq<u8>(reflect::type_name<i32>().bytes(), \"i32\".bytes())) { return 5; }\n"
+            "    if (!(pid < vid || vid < pid)) { return 6; }\n"
+            "\n"
+            "    var tm: reflect::TypeMap<i32> = reflect::TypeMap<i32>.new();\n"
+            "    if (!tm.is_empty()) { return 7; }\n"
+            "    if let _prev = tm.insert(pid, 10) { return 8; }\n"
+            "    if let _prev2 = tm.insert(vid, 20) { return 9; }\n"
+            "    if let prev3 = tm.insert(pid, 15) {\n"
+            "        if (prev3 != 10) { return 10; }\n"
+            "    } else {\n"
+            "        return 11;\n"
+            "    }\n"
+            "    if (tm.len() != 2 || !tm.contains(pid) || tm.contains(iid)) { return 12; }\n"
+            "    if let p = tm.get(pid) {\n"
+            "        if (*p != 15) { return 13; }\n"
+            "    } else {\n"
+            "        return 14;\n"
+            "    }\n"
+            "    if let pm = tm.get_mut(vid) {\n"
+            "        *pm = 99;\n"
+            "    } else {\n"
+            "        return 15;\n"
+            "    }\n"
+            "    if let v2 = tm.get(vid) {\n"
+            "        if (*v2 != 99) { return 16; }\n"
+            "    } else {\n"
+            "        return 17;\n"
+            "    }\n"
+            "    if let rem = tm.remove(pid) {\n"
+            "        if (rem != 15) { return 18; }\n"
+            "    } else {\n"
+            "        return 19;\n"
+            "    }\n"
+            "    if (tm.len() != 1 || tm.contains(pid)) { return 20; }\n"
+            "    tm.clear();\n"
+            "    if (!tm.is_empty() || tm.contains(vid)) { return 21; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
 
 
 
