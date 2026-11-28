@@ -1127,6 +1127,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         `parse`; 100k / Vortex AST diff; AST RSS <= 10x source; quiet perf rerun (parse >= 100 MB/s)
 - [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries
       (P2 b4 format) read / written identically
+  - [x] P3.3 slice 1: Crux resolver shadow (`compiler/src/names/resolve.cx`, D-P3.32), interner merge / remap,
+        `frontend_diff.py --mode resolve` 0 diffs (frontend-crux.md `### P3.3`)
+  - [ ] P3.3b carry: loader walk over `CxfHost` I/O, summary facts in / out + `summaries` mode + security review,
+        E01xx parity on failing loads, `ResolutionIndex`, load + resolve <= 20 ms (100k), incremental_fuzz both
 - [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path

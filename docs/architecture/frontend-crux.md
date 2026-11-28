@@ -198,6 +198,12 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   parse (`unsupported` + token index) and the host reparses with the C++ parser -> parse diagnostics stay the
   reference's by construction (no Crux recovery / error-limit port until the C++ parser retires, P3.7). A lazy body
   the full parse would change -> `refused` (C++ `parse_lazy_body` rule).
+- D-P3.32 (P3.3) Resolver shadow first: the C++ loader still loads (I/O, prefetch, summaries); the host passes the
+  loaded program's facts (per unit: own string table, module name, package, std / entry flags, declarations,
+  pub(std) names, imports + the plan's packages) to `cxf_resolve`; the Crux side merges each unit's table into
+  the program interner (remap, unit order) and runs the Loader walk (`visit` / `enter` / `follow` / `request` /
+  `symbol`). Import path "available" <=> the program holds a unit under that key (clean loads: same answer as
+  the C++ file probes). Real I/O walk + E01xx on failing loads + summary facts = P3.3b.
 
 ## Format-bump plan
 
@@ -229,8 +235,8 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   `src/crux.hpp:25-43` Diagnostic, `:2161` Program, `:2400` BodySkips.
 - Build: `CMakeLists.txt:374` (C++ `crux_frontend`, name taken -> Crux lib = `cxfront`), `:391-392`, `:413-424`.
 - New: `compiler/{crux.toml, src/lib.cx, src/abi.cx, src/syntax/, src/names/, src/types/, src/check/, src/borrow/,
-  src/diag/, src/util/}`; `src/frontend_cx/{bridge.hpp, host.cpp, tokens.cpp, ast_import.cpp, program_import.cpp}`;
-  `src/frontend_dump.cpp`; `scripts/frontend_diff.py`; `tests/frontend_diff/pending.txt`; `tests/test_frontend_cx.py`.
+  src/diag/, src/util/}`; `src/frontend_cx/{bridge.hpp, host.cpp, tokens.cpp, ast_import.cpp, resolve.cpp, program_import.cpp}`;
+  `src/frontend_dump.cpp`, `src/resolve_dump.cpp`; `scripts/frontend_diff.py`; `tests/frontend_diff/pending.txt`; `tests/test_frontend_cx.py`.
 
 ## Steps
 
@@ -252,7 +258,7 @@ Phase P3a:
   caps, lazy bodies. (5) `ast` dump C++ (`frontend_dump.cpp`) + Crux. (6) `ast_import.cpp` hybrid. (7) Fuzz stage
   `parse`. Check: AST + parse diags identical on corpus / 100k / Vortex; whole suite crux mode; parse >= 100 MB/s;
   AST RSS <= 10x source.
-- P3.3 [O] Modules + resolver + interner. (1) Interner + merge / remap. (2) Loader walk over `CxfHost` I/O: source plan,
+- P3.3 [O] Modules + resolver + interner (slice 1 done: (1) (3) (4) shadow, D-P3.32; rest = P3.3b). (1) Interner + merge / remap. (2) Loader walk over `CxfHost` I/O: source plan,
   packages, re-exports, cycles, prefetch waves (b3 scheme). (3) Declare + imports / aliases / visibility + scope
   tables. (4) `resolve` dump vs `ResolutionIndex`. (5) Summary facts in / out, lazy bodies; `<slot>/summaries`
   bytes identical. (6) E01xx diags identical. Check: resolve + summaries diff 0; `incremental_fuzz.py` both
@@ -394,3 +400,28 @@ best of 5, single run, CONTENDED: Win CPU 93%):
 
 Carries: P3.2b = Port queue parser rows (fallback -> 0); fuzz stage `parse`; 100k / Vortex AST diff; AST RSS
 <= 10x source; quiet perf rerun incl. import cost.
+
+### P3.3
+
+Slice 1 built (`p3-23`, D-P3.32): `compiler/src/names/resolve.cx` (~1.3k lines, port of C++ `Loader` visit / enter /
+follow / request / load / symbol over facts: program keys incl. `std#` / `<pkg>#entry`, plan dependency aliases,
+`std` root rule, module + symbol imports, `pub import` re-export retries + deferral, E0101 / E0110 / E0111 / E0112 /
+E0901 messages, StringView / CStr / WStr lang-item builtins, `std.atomic` fences, statics) + `Interner.find` /
+`bytes_of` (`syntax/intern.cx`). ABI 4: `cxf_resolve(session, CxfResolveInput{words, bytes}, CxfResolved{dump})` ->
+resolved / invalid. Host: `src/frontend_cx/resolve.cpp` (facts from `Program` + `SourcePlan`; entry flag via
+`fs::equivalent`, host I/O) behind `set_resolve_hook`; `src/resolve_dump.cpp` writes `crux-resolve-1`
+(CRUX_INTERNAL_DUMP=resolve:<path>) from the C++ maps or the hook. Crux diags print as `diag` lines (any = a diff:
+the C++ load succeeded).
+
+Bounds at the boundary (selftest `resolve`, one check each): format, plan flag, packages w/o plan, 0 units, units past
+`unit_limit`, string past bytes, string ends unordered, local id past table, package index w/o plan,
+decl kind > 6, flag > 1, inverted span, count past words left, truncated, trailing words, null session / input /
+out / words -> `invalid`, nothing resolved.
+
+Results: `frontend_diff.py --mode resolve` 252 runs, 188 program blocks, 0 diffs. Tests: test_frontend_cx
+`crux_resolver` (module / symbol / re-exported / aliased / builtin imports + the `examples/packages` plan: dump ==
+C++) + selftest `resolve`; ctest `frontend-diff-resolve`.
+
+Carries (P3.3b): (2) loader walk over `CxfHost` I/O (plan, prefetch waves), (5) summary facts in / out +
+`summaries` mode + security review, (6) E01xx parity on failing loads (C++ stops before the dump), `ResolutionIndex`
+references (checker-made, with P3.4), perf row load + resolve <= 20 ms (100k), `incremental_fuzz.py` both frontends.

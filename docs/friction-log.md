@@ -760,3 +760,13 @@ Entry format:
   schema (compiler/src/abi.cx, `FRICTION(P3.2-6)`).
 - Proposal: raw identifiers (`r#type`-like) or keywords allowed after `.` in member position.
 - Outcome:
+
+## 2026-11-28 P3.3-1 (compiler/ resolver) no `&mut T` -> `&T` reborrow at a call
+- Kind: feature
+- Hurt: `run(r: &mut R)` calls read-only helpers (`units(r)`, `local(r, j)`); a `&R` parameter is E0102
+  for a `&mut R` argument, so every helper takes `&mut R`, and then `f(r, r.col[i])` is E0202 too
+  (P3.2-3).
+- Workaround: read-only helpers take `&mut R`; column reads hoisted into locals
+  (compiler/src/names/resolve.cx, `FRICTION(P3.3-1)`); same as the 2026-11-21 S1 slice 3 entry.
+- Proposal: implicit shared reborrow `&mut T` -> `&T` at argument position + two-phase borrows.
+- Outcome:
