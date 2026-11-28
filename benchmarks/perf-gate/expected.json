@@ -103,7 +103,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083518,
+     "link_input_bytes": 2111664,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -135,7 +135,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1240254,
-     "link_input_bytes": 2083600,
+     "link_input_bytes": 2111746,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -151,14 +151,14 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1175287,
-     "link_input_bytes": 2083863,
+     "link_input_bytes": 2112009,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-28T05:13:53+00:00",
-   "reason": "RF2.d.6 fix(panic-gate) masked casts: a masked or modded cast (x % C) as T keeps no P0004 range guard when the bound fits T; cold ir_instructions -4, object bytes -117 (link_input_bytes, object_bytes_rehashed), other counters unchanged",
+   "recorded_utc": "2026-11-28T12:51:49+00:00",
+   "reason": "Rebase VG G1b + RO.4-RO.7 runtime/panic.c+crash.c (+28146 link_input_bytes) onto main 473b1489",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -432,6 +432,11 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-28T05:13:53+00:00",
    "reason": "RF2.d.6 fix(panic-gate) masked casts: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-28T12:51:49+00:00",
+   "reason": "Rebase VG G1b + RO.4-RO.7 runtime/panic.c+crash.c (+28146 link_input_bytes) onto main 473b1489"
   }
  ]
 }
