@@ -237,6 +237,14 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   the template's home unit with the params bound (scope frames `sc_bound`), via unit arenas from
   `set_units`. Linear = `linear` param flag only (D-C216); a parametric instance is linear on demand.
   Bounded instances with a param or concrete arg punt `instance-bounds` (satisfies_bound not ported).
+- D-P3.39 (P3.4b s4) Signature point: `crux-types-3` adds per unit, after the field lines + field diags,
+  `sig <name> <poisoned>` per fn (C++ `end_signatures_unit`, after the fn loop, before globals) + for a
+  clean fn its `bound` lines, resolved `param` lines, `result <type> <never>`, then the pass's diags
+  (interface requirement diags first, as C++ runs that loop first). The Crux fields pass runs the
+  signature pass on the same unit and output buffer, so one `unsupported-tail` covers both. An interface
+  of a unit that tails before its requirements resolve is not known clean: its later bound uses punt
+  `bound-foreign`. types_parity compares unit by unit like frontend_diff (std units may tail; project
+  units only on the `sig-*` reasons a sample names).
 
 ## Format-bump plan
 
@@ -619,3 +627,20 @@ interface bound args, linear_of 2 (`instance-linear`), display failure (`type-di
 type args (fold_length_value, rides s6), s4 fn signatures + fn bounds + globals, s6 const items + named
 lengths (array-length), fields-annotation (`@layout::align` etc., all std.sys.windows: port layout
 annotation checks), s7 conformances / instance requests, s8 c6 + c7, `p_` path display, bound-foreign.
+
+s4 built (p3-4b7, D-P3.39): `sigs_run` ports the Phases::signatures fn loop: TypeParameters +
+resolve_bounds (owner generics lead, D476), params (E0102 void, E0902 ref-struct ref), result (`never`,
+E0902), method owner / receiver / field clash (E0111 / E0101 / E0102), returned-borrow rules (`from`
+lists, R4-14; E0204 set), interface requirement types (Self.N E0102, Self arrays E0901, `from`, ref-type
+lending), C-ABI part check (fixed-width numbers, raw pointers, native bool / char E0609). Corpus 1610
+checked, 838 tail units, 0 diffs (all 5 modes). Fields tails as before (array-length 21,
+fields-annotation 33, fields-c-layout 12, fields-variant 2, type-fn 5, type-foreign 7, type-form 7,
+type-projection 2); sig tails new: sig-destructor 118, sig-mutable-borrow 110, sig-owner-bounds 103,
+sig-member 101 (conformance statement / qualifier methods), type-c-scalar 81 (C scalar params), sig-target
+66, sig-sealed 57, sig-arena 53, bound-foreign 48, sig-fn-bound 5, sig-c-abi 4 (records / nullable / fn
+pointers / non-C abi), type-dyn 2, sig-owner-generics 1. Test: `SIGS_FILES` (fails on main 18f973b5:
+no `sig` lines). Carry (in order): sig-owner-bounds (merge_owner_bounds, checker.cpp:20060),
+sig-destructor, sig-member (statement_method_type / statement_structure, needs statement targets),
+sig-sealed (sealed std owners), sig-mutable-borrow (contains_mutable_borrow on params / instances),
+type-c-scalar, sig-target, sig-arena, globals (static_signature / c_storage), then s6 const items +
+named lengths, fields-annotation, s7, s8, `p_` display, bound-foreign.
