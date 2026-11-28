@@ -306,7 +306,7 @@ class CompilerTests(unittest.TestCase):
         source.write_bytes(text.encode() if isinstance(text, str) else text)
         return source
 
-    def invoke(self, *args, env=None):
+    def invoke(self, *args, env=None, timeout=20):
         """Run the compiler; `self.last_cpu` = its user + kernel CPU seconds. Cost bounds assert
         CPU, not wall: CPU stays put when ctest -j and other builds share the host, wall does
         not. The 20 s timeout is only the hang guard."""
@@ -320,7 +320,7 @@ class CompilerTests(unittest.TestCase):
                 encoding="utf-8") as process:
             before = children_cpu_seconds() if os.name != "nt" else 0.0
             try:
-                stdout, stderr = process.communicate(timeout=20 * SCALE * ORACLE_FACTOR)
+                stdout, stderr = process.communicate(timeout=timeout * SCALE * ORACLE_FACTOR)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
@@ -365,17 +365,18 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, data)
         return data
 
-    def native(self, text, exit_code=None, panic=None, mode="debug"):
+    def native(self, text, exit_code=None, panic=None, mode="debug", build_timeout=20, run_timeout=10):
+        """Build + run `text`; `build_timeout` / `run_timeout` are hang guards in seconds (x SCALE)."""
         source = self.fixture(text)
         executable = source.parent / ("program.exe" if os.name == "nt" else "program")
         args = ["build", source, "-o", executable, "--format", "json"]
         if mode == "release":
             args.append("--release")
-        result = self.invoke(*args)
+        result = self.invoke(*args, timeout=build_timeout)
         data = self.envelope(result)
         self.assertEqual(result.returncode, 0, data)
         self.assertEqual(data["checks"]["code_generation"], "passed")
-        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=run_timeout * SCALE)
         if panic:
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(panic, run.stderr)
@@ -19900,9 +19901,11 @@ fn main(): i32 {
             " return (move inner).join() + 2; });\n"
             "    return (move outer).join() as i32; }\n")
         self.native(relay, 42)
+        # 1000 start / join steps each wait a scheduler slice on a loaded host (T2 D-T2.4): a 60 s
+        # run guard (x SCALE) instead of the 10 s default; same loop, same result check.
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(program, 42, mode=mode)
+                self.native(program, 42, mode=mode, run_timeout=60)
         self.accept(program, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         linux = self.invoke("check", self.fixture(program), "--target", "linux-x64",
                             "--format", "json")
@@ -33641,9 +33644,10 @@ fn main(): i32 {
             "received() + indexed() + dereferenced() + held()) as i32 + deferred(20) + "
             "dropped(20); }",
             ""])
+        # ~1.6 MB of array literals: the build alone nears the 20 s guard on a loaded host (T2 D-T2.4).
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
-                self.native(text, 91 + 7 + 14 * 8, mode=mode)
+                self.native(text, 91 + 7 + 14 * 8, mode=mode, build_timeout=40)
         functions = ("viewed", "discarded", "deferred", "matched", "bound", "received", "indexed",
                      "held", "dropped")
         for ir in self.generated_ir(text):
