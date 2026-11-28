@@ -46,6 +46,11 @@ GAP_FILES = set()
 os.environ["CRUX_FMT_ENGINE"] = "cxx"
 
 
+def words(values):
+    # A u32 table as little-endian bytes: the harness programs read it via @build::embed + `word`.
+    return b"".join(v.to_bytes(4, "little") for v in values)
+
+
 def corpus(goldens=False):
     # Git-tracked files only: untracked / ignored .cx (scratch, user work in progress) never count.
     # `goldens` (render mode, S1.8b slice 2): the bind-c `*.cx.golden` outputs join the corpus.
@@ -184,21 +189,26 @@ fn view(bytes: Slice<u8>): StringView {{
         return StringView.from_utf8_unchecked(bytes);
     }}
 }}
+fn word(b: Slice<u8>, i: usize): u32 {{
+    return (b[4 * i] as u32) | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16) |
+        ((b[4 * i + 3] as u32) << 24);
+}}
 fn main(): i32 {{
-    var src: u8[{n}] = [{src}];
-    var want: u32[{m}] = [{want}];
-    if (lex::code(lex::check_utf8(&src).kind) != 4) {{
+    let src = @build::embed("src.bin");
+    let want = @build::embed("want.bin");
+    let wants = want.len() / 4;
+    if (lex::code(lex::check_utf8(src).kind) != 4) {{
         return 3;
     }}
     var at: usize = 0;
     var i: usize = 0;
     while (true) {{
-        let t = lex::piece(view(&src), at);
-        if (i + 2 >= want.len()) {{
+        let t = lex::piece(view(src), at);
+        if (i + 2 >= wants) {{
             return 1;
         }}
-        if (lex::code(t.kind) != want[i] || t.start != want[i + 1] as usize ||
-            t.end != want[i + 2] as usize) {{
+        if (lex::code(t.kind) != word(want, i) || t.start != word(want, i + 1) as usize ||
+            t.end != word(want, i + 2) as usize) {{
             let index = i / 3;
             if (index > 200) {{
                 return 210;
@@ -211,7 +221,7 @@ fn main(): i32 {{
         }}
         at = t.end;
     }}
-    if (i != want.len()) {{
+    if (i != wants) {{
         return 2;
     }}
     return 0;
@@ -228,11 +238,11 @@ fn view(bytes: Slice<u8>): StringView {{
     }}
 }}
 fn main(): i32 {{
-    var src: u8[{n}] = [{src}];
-    var t = lex::check_utf8(&src);
+    let src = @build::embed("src.bin");
+    var t = lex::check_utf8(src);
     var at: usize = 0;
     while (lex::code(t.kind) != 7) {{
-        t = lex::piece(view(&src), at);
+        t = lex::piece(view(src), at);
         if (lex::code(t.kind) == 4) {{
             return 3;
         }}
@@ -260,21 +270,25 @@ fn view(bytes: Slice<u8>): StringView {{
         return StringView.from_utf8_unchecked(bytes);
     }}
 }}
+fn word(b: Slice<u8>, i: usize): u32 {{
+    return (b[4 * i] as u32) | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16) |
+        ((b[4 * i + 3] as u32) << 24);
+}}
 fn main(): i32 {{
-    var src: u8[{n}] = [{src}];
-    var roles: u32[{m}] = [{roles}];
-    var splits: u32[{k}] = [{splits}];
-    var ends: u32[{e}] = [{ends}];
+    let src = @build::embed("src.bin");
+    let roles = @build::embed("roles.bin");
+    let splits = @build::embed("splits.bin");
+    let ends = @build::embed("ends.bin");
     var p = layout::empty();
-    layout::parse(view(&src), &mut p);
+    layout::parse(view(src), &mut p);
     if (p.failed != 0) {{
         return (5 + p.failed) as i32;
     }}
     var mine: usize = 0;
     var i: usize = 0;
-    while (i + 2 < roles.len()) {{
-        let at = roles[i] as usize;
-        if (mine >= p.mark_count || p.marks[mine].at != at || p.marks[mine].role != roles[i + 1]) {{
+    while (i + 2 < (roles.len() / 4)) {{
+        let at = word(roles, i) as usize;
+        if (mine >= p.mark_count || p.marks[mine].at != at || p.marks[mine].role != word(roles, i + 1)) {{
             if (mine > 190) {{
                 return 210;
             }}
@@ -288,8 +302,8 @@ fn main(): i32 {{
     }}
     mine = 0;
     i = 0;
-    while (i + 1 < splits.len()) {{
-        let at = splits[i] as usize;
+    while (i + 1 < (splits.len() / 4)) {{
+        let at = word(splits, i) as usize;
         if (mine >= p.split_count || p.splits[mine] != at) {{
             return 9;
         }}
@@ -299,12 +313,12 @@ fn main(): i32 {{
     if (mine != p.split_count) {{
         return 9;
     }}
-    if (p.end_count + 1 != ends.len()) {{
+    if (p.end_count + 1 != (ends.len() / 4)) {{
         return 11;
     }}
     i = 0;
     while (i < p.end_count) {{
-        if (p.ends[i] != ends[i] as usize) {{
+        if (p.ends[i] != word(ends, i) as usize) {{
             return 11;
         }}
         i += 1;
@@ -684,9 +698,9 @@ fn view(bytes: Slice<u8>): StringView {{
     }}
 }}
 fn main(): i32 {{
-    var src: u8[{n}] = [{src}];
+    let src = @build::embed("src.bin");
     var p = layout::empty();
-    layout::parse(view(&src), &mut p);
+    layout::parse(view(src), &mut p);
     if (p.failed == 0) {{
         return 1;
     }}
@@ -723,17 +737,17 @@ def check_layout(cruxc, probe, work, index, path):
         # C++ E0002 (nesting over its limit) or a reject- snippet: Crux must refuse too (any
         # `failed`), not crash.
         why = "rejects" if path.name.startswith("reject-") else "E0002"
-        program = DEEP_PROGRAM.format(n=len(data), src=", ".join(str(b) for b in data))
-        status, detail = build_and_run(cruxc, folder, program)
+        (folder / "src.bin").write_bytes(data)
+        status, detail = build_and_run(cruxc, folder, DEEP_PROGRAM.format())
         if status != 0:
             return f"FAIL {path.name}: refusal input exit {status} {detail}", False, 0
         return f"ok {path.name}: refused (C++ {why})", True, 0
-    # A trailing sentinel keeps every array literal non-empty; the loops stop before it.
-    status, detail = build_and_run(cruxc, folder, LAYOUT_PROGRAM.format(
-        n=len(data), src=", ".join(str(b) for b in data), m=len(roles) + 2,
-        roles=", ".join(str(v) for v in roles + [0, 0]), k=len(splits) + 1,
-        splits=", ".join(str(v) for v in splits + [0]), e=len(ends) + 1,
-        ends=", ".join(str(v) for v in ends + [0])))
+    # A trailing sentinel keeps every table non-empty; the loops stop before it.
+    (folder / "src.bin").write_bytes(data)
+    (folder / "roles.bin").write_bytes(words(roles + [0, 0]))
+    (folder / "splits.bin").write_bytes(words(splits + [0]))
+    (folder / "ends.bin").write_bytes(words(ends + [0]))
+    status, detail = build_and_run(cruxc, folder, LAYOUT_PROGRAM.format())
     if status is None:
         return f"FAIL {path.name}: {detail}", False, 0
     if status != 0:
@@ -1243,7 +1257,9 @@ def check(cruxc, probe, work, index, path):
     folder = work / f"{index:03d}_{path.stem}"
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
-    src = ", ".join(str(b) for b in data)
+    # The bytes and C++ tables ride @build::embed files: a corpus file (declare.cx) outgrows
+    # the 1 MiB cap on one array-literal value.
+    (folder / "src.bin").write_bytes(data)
     expect = path.stem.split("-")[0] + "-" if path.parent.name == "snippets" else ""
     if probe_run.returncode != 0:
         fields = probe_run.stdout.split()
@@ -1257,7 +1273,7 @@ def check(cruxc, probe, work, index, path):
         mismatch = (f"t.error != {code}" if code == 2 else
                     f"t.error != {code} || t.start != {start} || t.end != {end}")
         status, detail = build_and_run(
-            cruxc, folder, ERROR_PROGRAM.format(n=len(data), src=src, mismatch=mismatch))
+            cruxc, folder, ERROR_PROGRAM.format(mismatch=mismatch))
         if status is None:
             return f"FAIL {path.name}: {detail}", False, 0
         if status != 0:
@@ -1266,9 +1282,8 @@ def check(cruxc, probe, work, index, path):
     if expect == "err-":
         return f"FAIL {path.name}: C++ accepts an err- snippet", False, 0
     want = [int(x) for x in probe_run.stdout.split()]
-    status, detail = build_and_run(cruxc, folder,
-                                   PROGRAM.format(n=len(data), src=src, m=len(want),
-                                                  want=", ".join(str(v) for v in want)))
+    (folder / "want.bin").write_bytes(words(want))
+    status, detail = build_and_run(cruxc, folder, PROGRAM.format())
     if status is None:
         return f"FAIL {path.name}: {detail}", False, 0
     if status != 0:
