@@ -1,0 +1,289 @@
+/// UDP-backed async (`OsReactor`) and polling (`pump`) QUIC `Endpoint`
+/// (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os.
+module std::net::quic::endpoint;
+
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic::engine::Engine;
+import std::net::quic::error::Error;
+import std::net::quic::error::ErrorKind;
+import std::net::quic::error::Event;
+import std::net::quic::error::Transmit;
+import std::net::quic::tls::ClientConfig;
+import std::net::quic::tls::ServerConfig;
+import std::net::udp as udp;
+import std::task;
+import std::task::timer;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+const RX_BUF_CAP: usize = 65536;
+const IO_BATCH_CAP: usize = 128;
+
+/// UDP socket + sans-IO QUIC `Engine` bound to a local socket address.
+pub struct Endpoint {
+    sock: udp::UdpSocket;
+    eng: Engine;
+}
+
+/// Binds a non-blocking UDP socket on `addr` and pairs it with `engine`.
+pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Error {
+    var opts = udp::UdpOptions.default();
+    match addr.ip {
+        .v4 { addr: _ } => { opts.dual_stack = false; },
+        .v6 { addr: _ } => {},
+    }
+    let sock = match udp::UdpSocket.bind(addr, opts) {
+        ok(s) => move s,
+        err(e) => { return err(Error.from_io(e)); },
+    };
+    let bound = match sock.local_addr() {
+        ok(a) => a,
+        err(e) => { return err(Error.from_io(e)); },
+    };
+    engine.set_local_addr(bound);
+    return ok(Endpoint { sock: move sock, eng: move engine });
+}
+
+/// Convenience constructor: creates a server `Engine` from `config` and binds it on `addr`.
+pub fn Endpoint.server(addr: net::SocketAddr, config: ServerConfig): Self fails Error {
+    let eng = try Engine.server(move config);
+    return Endpoint.bind(addr, move eng);
+}
+
+/// Convenience constructor: creates a client `Engine` from `config` and binds it on `addr`.
+pub fn Endpoint.client(addr: net::SocketAddr, config: ClientConfig): Self fails Error {
+    let eng = try Engine.client(move config);
+    return Endpoint.bind(addr, move eng);
+}
+
+/// Returns the actual bound local UDP socket address.
+pub fn Endpoint.local_addr(self: &Self): net::SocketAddr fails Error {
+    return match self.sock.local_addr() {
+        ok(a) => ok(a),
+        err(e) => err(Error.from_io(e)),
+    };
+}
+
+/// Borrows the underlying sans-IO QUIC `Engine`.
+pub fn Endpoint.engine(self: &mut Self): &mut Engine from self {
+    return &mut self.eng;
+}
+
+fn flush_tx(sock: &udp::UdpSocket, eng: &mut Engine, tx: &mut Transmit): bool fails Error {
+    var did = false;
+    var n: usize = 0;
+    while (n < IO_BATCH_CAP && eng.poll_transmit(Instant.now(), tx)) {
+        match sock.send_to_ecn(tx.payload.as_slice(), tx.to, tx.ecn) {
+            ok(_) => {
+                did = true;
+                n += 1;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => { break; },
+                    .interrupted => { break; },
+                    .connection_reset => {
+                        did = true;
+                        n += 1;
+                        continue;
+                    },
+                    _ => { return err(Error.from_io(e)); },
+                }
+            },
+        }
+    }
+    return ok(did);
+}
+
+fn feed_recv_packet(eng: &mut Engine, now: Instant, pkt: &udp::RecvPacket, buf: Slice<u8>) {
+    if (pkt.len == 0) {
+        return;
+    }
+    let seg = pkt.segment_size as usize;
+    if (seg == 0 || pkt.len <= seg) {
+        eng.handle_datagram(now, pkt.from, &buf[0..pkt.len], pkt.ecn.as_u8());
+        return;
+    }
+    var off: usize = 0;
+    while (off < pkt.len) {
+        var end = off + seg;
+        if (end > pkt.len) {
+            end = pkt.len;
+        }
+        eng.handle_datagram(now, pkt.from, &buf[off..end], pkt.ecn.as_u8());
+        off = end;
+    }
+}
+
+fn drain_rx(sock: &udp::UdpSocket, eng: &mut Engine, rx: &mut ArrayList<u8>): bool fails Error {
+    var did = false;
+    var n: usize = 0;
+    while (n < IO_BATCH_CAP) {
+        match sock.recv_from(rx.as_mut_slice()) {
+            ok(pkt) => {
+                did = true;
+                n += 1;
+                feed_recv_packet(eng, Instant.now(), &pkt, rx.as_slice());
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => { continue; },
+                    .would_block => { break; },
+                    .connection_reset => { break; },
+                    _ => { return err(Error.from_io(e)); },
+                }
+            },
+        }
+    }
+    return ok(did);
+}
+
+/// Synchronously drains UDP I/O, advances QUIC timers/transmits, and repeats up to `budget`.
+/// Call `endpoint.engine().poll_event()` after `pump` to consume any queued events.
+pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
+    let start = Instant.now();
+    var rx = ArrayList<u8>.new();
+    rx.resize_zeroed(RX_BUF_CAP);
+    var tx = Transmit.new();
+    let b_ns = budget.as_nanos() ?? 0;
+    while (true) {
+        let t1 = try flush_tx(&self.sock, &mut self.eng, &mut tx);
+        let r1 = try drain_rx(&self.sock, &mut self.eng, &mut rx);
+        let t2 = try flush_tx(&self.sock, &mut self.eng, &mut tx);
+        let e_ns = start.elapsed().as_nanos() ?? b_ns;
+        if (e_ns >= b_ns) {
+            break;
+        }
+        if (!t1 && !r1 && !t2) {
+            let rem_ns = b_ns - e_ns;
+            var step_ns: u64 = rem_ns;
+            if (step_ns > 500000) {
+                step_ns = 500000;
+            }
+            thread::sleep(Duration.from_nanos(step_ns));
+        }
+    }
+    return ok();
+}
+
+/// Outcome returned when `NextEvent` finishes (`event` or fatal I/O/engine `error`).
+pub enum NextOutcome {
+    event { pub event: Event },
+    error { pub error: Error },
+}
+
+/// Async operation leaf awaiting the next QUIC connection or stream `Event` on `Endpoint`.
+pub ref struct NextEvent impl task::Operation {
+    ep: &mut Endpoint;
+    sock_reg: udp::WakeSlot;
+    timer: timer::Sleep?;
+    rx_buf: ArrayList<u8>;
+    tx: Transmit;
+}
+
+type NextEvent.Output = NextOutcome;
+
+/// Polls socket readability and engine timers until a QUIC `Event` or `Error` is ready.
+pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextOutcome> {
+    var iter: usize = 0;
+    while (iter < 16) {
+        iter += 1;
+        if let ev = self.ep.eng.poll_event() {
+            self.sock_reg = udp::WakeSlot.new();
+            self.timer = null;
+            return task::Poll<NextOutcome>.ready { value: .event { event: move ev } };
+        }
+        match flush_tx(&self.ep.sock, &mut self.ep.eng, &mut self.tx) {
+            ok(_) => {},
+            err(e) => {
+                return task::Poll<NextOutcome>.ready { value: .error { error: e } };
+            },
+        }
+        var rx_did = false;
+        match drain_rx(&self.ep.sock, &mut self.ep.eng, &mut self.rx_buf) {
+            ok(d) => { rx_did = d; },
+            err(e) => {
+                return task::Poll<NextOutcome>.ready { value: .error { error: e } };
+            },
+        }
+        match flush_tx(&self.ep.sock, &mut self.ep.eng, &mut self.tx) {
+            ok(d) => {
+                if (d) { rx_did = true; }
+            },
+            err(e) => {
+                return task::Poll<NextOutcome>.ready { value: .error { error: e } };
+            },
+        }
+        if let ev = self.ep.eng.poll_event() {
+            self.sock_reg = udp::WakeSlot.new();
+            self.timer = null;
+            return task::Poll<NextOutcome>.ready { value: .event { event: move ev } };
+        }
+        if (rx_did) {
+            continue;
+        }
+        var timer_due = false;
+        var has_dl = false;
+        var wait_span = Duration.from_secs(0);
+        if let dl = self.ep.eng.next_timeout() {
+            has_dl = true;
+            let now = Instant.now();
+            if (dl.compare(&now) != .greater) {
+                timer_due = true;
+            } else {
+                wait_span = dl.duration_since(now);
+            }
+        }
+        if (timer_due) {
+            self.timer = null;
+            continue;
+        }
+        if (has_dl) {
+            self.timer = timer::sleep(wait_span);
+            if let sl = &mut self.timer {
+                match sl.poll(cx) {
+                    .ready { value } => {
+                        self.timer = null;
+                        if let te = value {
+                            return task::Poll<NextOutcome>.ready { value: .error { error: Error.from_io(te) } };
+                        }
+                        continue;
+                    },
+                    .pending => {},
+                }
+            }
+        } else {
+            self.timer = null;
+        }
+        match self.ep.sock.poll_readable(&mut self.sock_reg, cx) {
+            .ready { value } => {
+                if let se = value {
+                    return task::Poll<NextOutcome>.ready { value: .error { error: Error.from_io(se) } };
+                }
+                continue;
+            },
+            .pending => {
+                return task::Poll<NextOutcome>.pending;
+            },
+        }
+    }
+    cx.waker().wake();
+    return task::Poll<NextOutcome>.pending;
+}
+
+/// Returns a `NextEvent` operation awaiting the next QUIC connection or stream `Event`.
+pub fn Endpoint.next(self: &mut Self): NextEvent from self {
+    var rx = ArrayList<u8>.new();
+    rx.resize_zeroed(RX_BUF_CAP);
+    return NextEvent {
+        ep: move self,
+        sock_reg: udp::WakeSlot.new(),
+        timer: null,
+        rx_buf: move rx,
+        tx: Transmit.new(),
+    };
+}

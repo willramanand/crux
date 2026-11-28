@@ -88,6 +88,7 @@ def parse_blocks(text):
 def render_lib(name, built_dir, crux):
     directory = VENDOR / name
     manifest = vendor_c.read_manifest(directory)
+    recipe = vendor_c.read_recipe(directory)
     bind_path = directory / "bind.toml"
     if not bind_path.is_file():
         raise SystemExit(f"gen_vendor_bindings: missing {bind_path}")
@@ -95,9 +96,16 @@ def render_lib(name, built_dir, crux):
     module_name = cfg["module"]
     out_rel = cfg["out"]
     headers = cfg["headers"]
-    include_dir = Path(built_dir).resolve() / "include"
+    built_path = Path(built_dir).resolve()
+    include_dir = built_path / "include"
     if not include_dir.is_dir():
         raise SystemExit(f"gen_vendor_bindings: missing built headers at {include_dir} (run vendor_c.py build {name})")
+    dep_include_dirs = [built_path.parent / dep / "include" for dep in recipe.get("deps", [])]
+    missing_deps = [str(p) for p in dep_include_dirs if not p.is_dir()]
+    if missing_deps:
+        raise SystemExit(
+            f"gen_vendor_bindings: {name} missing dep built headers: {', '.join(missing_deps)}"
+        )
 
     prefix = vendor_c.symbol_prefix(manifest)
     with tempfile.TemporaryDirectory(prefix=f"bind-{name}-") as td:
@@ -116,6 +124,7 @@ def render_lib(name, built_dir, crux):
             "linux-x64",
             "--include",
             str(include_dir),
+            *(arg for p in dep_include_dirs for arg in ("--include", str(p))),
             "--system-include",
             str(BIND_SYS),
             "--strip-prefix",

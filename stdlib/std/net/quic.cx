@@ -1,0 +1,24 @@
+/// QUIC (RFC 9000 / 9001 / 9221) over AWS-LC + ngtcp2 (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os (re-exports sans-IO `Engine`, UDP `Endpoint`, TLS 1.3 `Identity`/`Trust` configs, and
+/// core QUIC stream/event/error types).
+module std::net::quic;
+
+pub import std::net::quic::endpoint::Endpoint;
+pub import std::net::quic::endpoint::NextEvent;
+pub import std::net::quic::endpoint::NextOutcome;
+pub import std::net::quic::engine::Engine;
+pub import std::net::quic::error::CloseReason;
+pub import std::net::quic::error::ConnId;
+pub import std::net::quic::error::Error;
+pub import std::net::quic::error::ErrorKind;
+pub import std::net::quic::error::Event;
+pub import std::net::quic::error::StreamId;
+pub import std::net::quic::error::Transmit;
+pub import std::net::quic::error::TransportLimits;
+pub import std::net::quic::tls::ClientConfig;
+pub import std::net::quic::tls::Identity;
+pub import std::net::quic::tls::ServerConfig;
+pub import std::net::quic::tls::TLS1_2_VERSION;
+pub import std::net::quic::tls::TLS1_3_VERSION;
+pub import std::net::quic::tls::Trust;

@@ -3,6 +3,43 @@
 /// Layer: platform.
 module std::sys::vendor::awslc;
 
+pub type ossl_ssize_t = c_ptrdiff;
+
+pub c struct asn1_string_st {
+    pub length: c_int;
+    pub type_: c_int;
+    pub data: c_uchar*?;
+    pub flags: c_long;
+}
+
+pub type ASN1_INTEGER = asn1_string_st;
+
+pub type ASN1_TIME = asn1_string_st;
+
+pub c opaque X509_name_st;
+
+pub c struct bignum_st {
+    pub d: c_ulong*?;
+    pub width: c_int;
+    pub dmax: c_int;
+    pub neg: c_int;
+    pub flags: c_int;
+}
+
+pub c opaque X509_CRL;
+
+pub c opaque X509_EXTENSION;
+
+pub c opaque x509_st;
+
+pub c opaque evp_pkey_st;
+
+pub type X509_NAME = X509_name_st;
+
+pub c opaque X509_REQ;
+
+pub type BIGNUM = bignum_st;
+
 pub c struct blake2b_state_st {
     pub h: u64[8];
     pub t_low: u64;
@@ -12,6 +49,18 @@ pub c struct blake2b_state_st {
 }
 
 pub type BLAKE2B_CTX = blake2b_state_st;
+
+pub c opaque lhash_st_CONF_VALUE;
+
+pub c struct conf_st {
+    pub data: lhash_st_CONF_VALUE*?;
+}
+
+pub type CONF = conf_st;
+
+pub c opaque CRYPTO_BUFFER;
+
+pub c opaque EC_KEY;
 
 pub c opaque ENGINE;
 
@@ -50,6 +99,8 @@ pub c struct evp_aead_ctx_st {
 }
 
 pub type EVP_AEAD_CTX = evp_aead_ctx_st;
+
+pub type EVP_PKEY = evp_pkey_st;
 
 pub c opaque hmac_methods_st;
 
@@ -106,9 +157,45 @@ pub c struct hmac_ctx_st {
 
 pub type HMAC_CTX = hmac_ctx_st;
 
+pub c opaque stack_st_X509;
+
 pub type SHA256_CTX = sha256_state_st;
 
 pub type SHA512_CTX = sha512_state_st;
+
+pub c opaque SSL_CIPHER;
+
+pub c opaque SSL_CTX;
+
+pub c opaque crux_aws_lc_5_12_ssl_st;
+
+pub c opaque SSL_METHOD;
+
+pub type SSL = crux_aws_lc_5_12_ssl_st;
+
+pub c struct v3_ext_ctx {
+    pub flags: c_int;
+    pub issuer_cert: (const x509_st*)?;
+    pub subject_cert: (const x509_st*)?;
+    pub subject_req: (const X509_REQ*)?;
+    pub crl: (const X509_CRL*)?;
+    pub db: (const CONF*)?;
+}
+
+pub type X509V3_CTX = v3_ext_ctx;
+
+pub type X509 = x509_st;
+
+pub c opaque X509_STORE_CTX;
+
+@link::name("crux_aws_lc_5_12_ERR_get_error")
+pub extern C fn ERR_get_error(): u32;
+
+@link::name("crux_aws_lc_5_12_ERR_error_string_n")
+pub extern C fn ERR_error_string_n(packed_error: u32, buf: c_char*?, len: c_size): c_char*?;
+
+@link::name("crux_aws_lc_5_12_ERR_clear_error")
+pub extern C fn ERR_clear_error();
 
 @link::name("crux_aws_lc_5_12_SHA256_Init")
 pub extern C fn SHA256_Init(sha: SHA256_CTX*?): c_int;
@@ -157,6 +244,9 @@ pub extern C fn SHA512_256_Final(out: c_uchar*?, sha: SHA512_CTX*?): c_int;
 
 @link::name("crux_aws_lc_5_12_SHA512_256")
 pub extern C fn SHA512_256(data: (const u8*)?, len: c_size, out: c_uchar*?): u8*?;
+
+@link::name("crux_aws_lc_5_12_OPENSSL_free")
+pub extern C fn OPENSSL_free(ptr: void*?);
 
 @link::name("crux_aws_lc_5_12_OPENSSL_cleanse")
 pub extern C fn OPENSSL_cleanse(ptr: void*?, len: c_size);
@@ -332,11 +422,49 @@ pub extern C fn EVP_AEAD_CTX_seal(ctx: (const EVP_AEAD_CTX*)?, out: u8*?, out_le
 @link::name("crux_aws_lc_5_12_EVP_AEAD_CTX_open")
 pub extern C fn EVP_AEAD_CTX_open(ctx: (const EVP_AEAD_CTX*)?, out: u8*?, out_len: c_size*?, max_out_len: c_size, nonce: (const u8*)?, nonce_len: c_size, in: (const u8*)?, in_len: c_size, ad: (const u8*)?, ad_len: c_size): c_int;
 
+pub c opaque OPENSSL_STACK;
+
+@link::name("crux_aws_lc_5_12_OPENSSL_sk_new_null")
+pub extern C fn OPENSSL_sk_new_null(): OPENSSL_STACK*?;
+
+@link::name("crux_aws_lc_5_12_OPENSSL_sk_num")
+pub extern C fn OPENSSL_sk_num(sk: (const OPENSSL_STACK*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_OPENSSL_sk_value")
+pub extern C fn OPENSSL_sk_value(sk: (const OPENSSL_STACK*)?, i: c_size): void*?;
+
+@link::name("crux_aws_lc_5_12_OPENSSL_sk_push")
+pub extern C fn OPENSSL_sk_push(sk: OPENSSL_STACK*?, p: void*?): c_size;
+
+@link::name("crux_aws_lc_5_12_BN_free")
+pub extern C fn BN_free(bn: BIGNUM*?);
+
+@link::name("crux_aws_lc_5_12_BN_bin2bn")
+pub extern C fn BN_bin2bn(in: (const u8*)?, len: c_size, ret: BIGNUM*?): BIGNUM*?;
+
+@link::name("crux_aws_lc_5_12_BN_to_ASN1_INTEGER")
+pub extern C fn BN_to_ASN1_INTEGER(bn: (const BIGNUM*)?, ai: ASN1_INTEGER*?): ASN1_INTEGER*?;
+
+@link::name("crux_aws_lc_5_12_ASN1_INTEGER_to_BN")
+pub extern C fn ASN1_INTEGER_to_BN(ai: (const ASN1_INTEGER*)?, bn: BIGNUM*?): BIGNUM*?;
+
+@link::name("crux_aws_lc_5_12_EVP_PKEY_new")
+pub extern C fn EVP_PKEY_new(): EVP_PKEY*?;
+
+@link::name("crux_aws_lc_5_12_EVP_PKEY_free")
+pub extern C fn EVP_PKEY_free(pkey: EVP_PKEY*?);
+
+@link::name("crux_aws_lc_5_12_EVP_PKEY_assign_EC_KEY")
+pub extern C fn EVP_PKEY_assign_EC_KEY(pkey: EVP_PKEY*?, key: EC_KEY*?): c_int;
+
 @link::name("crux_aws_lc_5_12_PKCS5_PBKDF2_HMAC")
 pub extern C fn PKCS5_PBKDF2_HMAC(password: (const c_char*)?, password_len: c_size, salt: (const u8*)?, salt_len: c_size, iterations: u32, digest: (const EVP_MD*)?, key_len: c_size, out_key: u8*?): c_int;
 
 @link::name("crux_aws_lc_5_12_EVP_PBE_scrypt")
 pub extern C fn EVP_PBE_scrypt(password: (const c_char*)?, password_len: c_size, salt: (const u8*)?, salt_len: c_size, N: u64, r: u64, p: u64, max_mem: c_size, out_key: u8*?, key_len: c_size): c_int;
+
+@link::name("crux_aws_lc_5_12_i2d_PrivateKey")
+pub extern C fn i2d_PrivateKey(key: (const EVP_PKEY*)?, outp: u8**?): c_int;
 
 @link::name("crux_aws_lc_5_12_X25519")
 pub extern C fn X25519(out_shared_key: c_uchar*?, private_key: (const c_uchar*)?, peer_public_value: (const c_uchar*)?): c_int;
@@ -352,3 +480,200 @@ pub extern C fn ED25519_verify(message: (const u8*)?, message_len: c_size, signa
 
 @link::name("crux_aws_lc_5_12_ED25519_keypair_from_seed")
 pub extern C fn ED25519_keypair_from_seed(out_public_key: c_uchar*?, out_private_key: c_uchar*?, seed: (const c_uchar*)?);
+
+pub c opaque stack_st_CRYPTO_BUFFER;
+
+@link::name("crux_aws_lc_5_12_EC_KEY_new_by_curve_name")
+pub extern C fn EC_KEY_new_by_curve_name(nid: c_int): EC_KEY*?;
+
+@link::name("crux_aws_lc_5_12_EC_KEY_free")
+pub extern C fn EC_KEY_free(key: EC_KEY*?);
+
+@link::name("crux_aws_lc_5_12_EC_KEY_generate_key")
+pub extern C fn EC_KEY_generate_key(key: EC_KEY*?): c_int;
+
+@link::name("crux_aws_lc_5_12_CRYPTO_BUFFER_free")
+pub extern C fn CRYPTO_BUFFER_free(buf: CRYPTO_BUFFER*?);
+
+@link::name("crux_aws_lc_5_12_CRYPTO_BUFFER_data")
+pub extern C fn CRYPTO_BUFFER_data(buf: (const CRYPTO_BUFFER*)?): (const u8*)?;
+
+@link::name("crux_aws_lc_5_12_CRYPTO_BUFFER_len")
+pub extern C fn CRYPTO_BUFFER_len(buf: (const CRYPTO_BUFFER*)?): c_size;
+
+@link::name("crux_aws_lc_5_12_X509_free")
+pub extern C fn X509_free(x509: X509*?);
+
+@link::name("crux_aws_lc_5_12_d2i_X509")
+pub extern C fn d2i_X509(out: X509**?, inp: (const u8*)*?, len: c_long): X509*?;
+
+@link::name("crux_aws_lc_5_12_i2d_X509")
+pub extern C fn i2d_X509(x509: X509*?, outp: u8**?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_get_subject_name")
+pub extern C fn X509_get_subject_name(x509: (const X509*)?): X509_NAME*?;
+
+@link::name("crux_aws_lc_5_12_X509_get0_pubkey")
+pub extern C fn X509_get0_pubkey(x509: (const X509*)?): EVP_PKEY*?;
+
+@link::name("crux_aws_lc_5_12_X509_get_ext_by_NID")
+pub extern C fn X509_get_ext_by_NID(x: (const X509*)?, nid: c_int, lastpos: c_int): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_get_ext")
+pub extern C fn X509_get_ext(x: (const X509*)?, loc: c_int): X509_EXTENSION*?;
+
+@link::name("crux_aws_lc_5_12_X509_get_ext_d2i")
+pub extern C fn X509_get_ext_d2i(x509: (const X509*)?, nid: c_int, out_critical: c_int*?, out_idx: c_int*?): void*?;
+
+@link::name("crux_aws_lc_5_12_X509_verify")
+pub extern C fn X509_verify(x509: X509*?, pkey: EVP_PKEY*?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_new")
+pub extern C fn X509_new(): X509*?;
+
+@link::name("crux_aws_lc_5_12_X509_set_version")
+pub extern C fn X509_set_version(x509: X509*?, version: c_long): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_getm_notBefore")
+pub extern C fn X509_getm_notBefore(x509: X509*?): ASN1_TIME*?;
+
+@link::name("crux_aws_lc_5_12_X509_getm_notAfter")
+pub extern C fn X509_getm_notAfter(x: X509*?): ASN1_TIME*?;
+
+@link::name("crux_aws_lc_5_12_X509_set_issuer_name")
+pub extern C fn X509_set_issuer_name(x509: X509*?, name: X509_NAME*?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_set_pubkey")
+pub extern C fn X509_set_pubkey(x509: X509*?, pkey: EVP_PKEY*?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_add_ext")
+pub extern C fn X509_add_ext(x: X509*?, ex: (const X509_EXTENSION*)?, loc: c_int): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_sign")
+pub extern C fn X509_sign(x509: X509*?, pkey: EVP_PKEY*?, md: (const EVP_MD*)?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_NAME_add_entry_by_txt")
+pub extern C fn X509_NAME_add_entry_by_txt(name: X509_NAME*?, field: (const c_char*)?, type_: c_int, bytes: (const u8*)?, len: ossl_ssize_t, loc: c_int, set: c_int): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_EXTENSION_free")
+pub extern C fn X509_EXTENSION_free(ex: X509_EXTENSION*?);
+
+@link::name("crux_aws_lc_5_12_X509_digest")
+pub extern C fn X509_digest(x509: (const X509*)?, md: (const EVP_MD*)?, out: u8*?, out_len: c_uint*?): c_int;
+
+@link::name("crux_aws_lc_5_12_X509_gmtime_adj")
+pub extern C fn X509_gmtime_adj(s: ASN1_TIME*?, offset_sec: c_long): ASN1_TIME*?;
+
+@link::name("crux_aws_lc_5_12_X509V3_EXT_conf_nid")
+pub extern C fn X509V3_EXT_conf_nid(conf: lhash_st_CONF_VALUE*?, ctx: (const X509V3_CTX*)?, ext_nid: c_int, value: (const c_char*)?): X509_EXTENSION*?;
+
+@link::name("crux_aws_lc_5_12_X509_get_serialNumber")
+pub extern C fn X509_get_serialNumber(x509: X509*?): ASN1_INTEGER*?;
+
+@link::name("crux_aws_lc_5_12_TLS_method")
+pub extern C fn TLS_method(): (const SSL_METHOD*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_new")
+pub extern C fn SSL_CTX_new(method: (const SSL_METHOD*)?): SSL_CTX*?;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_free")
+pub extern C fn SSL_CTX_free(ctx: SSL_CTX*?);
+
+@link::name("crux_aws_lc_5_12_SSL_new")
+pub extern C fn SSL_new(ctx: SSL_CTX*?): SSL*?;
+
+@link::name("crux_aws_lc_5_12_SSL_free")
+pub extern C fn SSL_free(ssl: SSL*?);
+
+@link::name("crux_aws_lc_5_12_SSL_set_connect_state")
+pub extern C fn SSL_set_connect_state(ssl: SSL*?);
+
+@link::name("crux_aws_lc_5_12_SSL_set_accept_state")
+pub extern C fn SSL_set_accept_state(ssl: SSL*?);
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_min_proto_version")
+pub extern C fn SSL_CTX_set_min_proto_version(ctx: SSL_CTX*?, version: u16): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_max_proto_version")
+pub extern C fn SSL_CTX_set_max_proto_version(ctx: SSL_CTX*?, version: u16): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_get_min_proto_version")
+pub extern C fn SSL_CTX_get_min_proto_version(ctx: (const SSL_CTX*)?): u16;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_get_max_proto_version")
+pub extern C fn SSL_CTX_get_max_proto_version(ctx: (const SSL_CTX*)?): u16;
+
+@link::name("crux_aws_lc_5_12_SSL_version")
+pub extern C fn SSL_version(ssl: (const SSL*)?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_options")
+pub extern C fn SSL_CTX_set_options(ctx: SSL_CTX*?, options: u32): u32;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_use_certificate")
+pub extern C fn SSL_CTX_use_certificate(ctx: SSL_CTX*?, x509: X509*?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_use_PrivateKey")
+pub extern C fn SSL_CTX_use_PrivateKey(ctx: SSL_CTX*?, pkey: EVP_PKEY*?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_check_private_key")
+pub extern C fn SSL_CTX_check_private_key(ctx: (const SSL_CTX*)?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CIPHER_get_name")
+pub extern C fn SSL_CIPHER_get_name(cipher: (const SSL_CIPHER*)?): (const c_char*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_get_peer_cert_chain")
+pub extern C fn SSL_get_peer_cert_chain(ssl: (const SSL*)?): stack_st_X509*?;
+
+@link::name("crux_aws_lc_5_12_SSL_get0_peer_certificates")
+pub extern C fn SSL_get0_peer_certificates(ssl: (const SSL*)?): (const stack_st_CRYPTO_BUFFER*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_get_current_cipher")
+pub extern C fn SSL_get_current_cipher(ssl: (const SSL*)?): (const SSL_CIPHER*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_verify")
+pub extern C fn SSL_CTX_set_verify(ctx: SSL_CTX*?, mode: c_int, callback: (extern C fn(c_int, X509_STORE_CTX*?): c_int)?);
+
+pub c enum ssl_verify_result_t: c_uint {
+    ssl_verify_ok = 0,
+    ssl_verify_invalid = 1,
+    ssl_verify_retry = 2
+}
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_custom_verify")
+pub extern C fn SSL_CTX_set_custom_verify(ctx: SSL_CTX*?, mode: c_int, callback: (extern C fn(SSL*?, u8*?): ssl_verify_result_t)?);
+
+@link::name("crux_aws_lc_5_12_SSL_set_tlsext_host_name")
+pub extern C fn SSL_set_tlsext_host_name(ssl: SSL*?, name: (const c_char*)?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_get_servername")
+pub extern C fn SSL_get_servername(ssl: (const SSL*)?, type_: c_int): (const c_char*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_alpn_protos")
+pub extern C fn SSL_CTX_set_alpn_protos(ctx: SSL_CTX*?, protos: (const u8*)?, protos_len: c_size): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_alpn_select_cb")
+pub extern C fn SSL_CTX_set_alpn_select_cb(ctx: SSL_CTX*?, cb: (extern C fn(SSL*?, (const u8*)*?, u8*?, (const u8*)?, c_uint, void*?): c_int)?, arg: void*?);
+
+@link::name("crux_aws_lc_5_12_SSL_get0_alpn_selected")
+pub extern C fn SSL_get0_alpn_selected(ssl: (const SSL*)?, out_data: (const u8*)*?, out_len: c_uint*?);
+
+@link::name("crux_aws_lc_5_12_SSL_select_next_proto")
+pub extern C fn SSL_select_next_proto(out: u8**?, out_len: u8*?, peer: (const u8*)?, peer_len: c_uint, supported: (const u8*)?, supported_len: c_uint): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_set_ex_data")
+pub extern C fn SSL_set_ex_data(ssl: SSL*?, idx: c_int, data: void*?): c_int;
+
+@link::name("crux_aws_lc_5_12_SSL_get_ex_data")
+pub extern C fn SSL_get_ex_data(ssl: (const SSL*)?, idx: c_int): void*?;
+
+@link::name("crux_aws_lc_5_12_TLS_server_method")
+pub extern C fn TLS_server_method(): (const SSL_METHOD*)?;
+
+@link::name("crux_aws_lc_5_12_TLS_client_method")
+pub extern C fn TLS_client_method(): (const SSL_METHOD*)?;
+
+@link::name("crux_aws_lc_5_12_SSL_get_version")
+pub extern C fn SSL_get_version(ssl: (const SSL*)?): (const c_char*)?;
+
+@link::name("crux_aws_lc_5_12_RAND_bytes")
+pub extern C fn RAND_bytes(buf: u8*?, len: c_size): c_int;

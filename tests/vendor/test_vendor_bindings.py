@@ -13,6 +13,25 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 VENDOR_C = REPO / "scripts" / "vendor_c.py"
 GEN_BIND = REPO / "scripts" / "gen_vendor_bindings.py"
+sys.path.insert(0, str(REPO / "scripts"))
+import vendor_c  # noqa: E402
+
+
+def topo_order(libs):
+    seen, ordered = set(), []
+
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        recipe = vendor_c.read_recipe(vendor_c.lib_dir(name))
+        for dep in recipe.get("deps", []):
+            visit(dep)
+        ordered.append(name)
+
+    for lib in libs:
+        visit(lib)
+    return ordered
 
 
 def main():
@@ -24,7 +43,7 @@ def main():
     bind_libs = sorted(p.parent.name for p in (REPO / "third_party" / "vendor").glob("*/bind.toml"))
     assert bind_libs, "expected at least one third_party/vendor/*/bind.toml"
 
-    for lib in bind_libs:
+    for lib in topo_order(bind_libs):
         subprocess.run([sys.executable, "-I", str(VENDOR_C), "fetch", lib, "--cache", str(cache)], check=True)
         subprocess.run(
             [sys.executable, "-I", str(VENDOR_C), "build", lib, "--out", str(built_root / lib), "--cache", str(cache)],

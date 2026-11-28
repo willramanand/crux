@@ -39784,6 +39784,756 @@ fn main(): i32 {
                 self.assertNotIn("ws2_32", hi)
                 self.assertIn("ws2_32", ni)
 
+    def test_nc6_quic_core(self):
+        # NC.6: ngtcp2 1.26.0 vendored core + std::net::quic (Identity/TLS 1.3/pinning,
+        # sans-IO Engine fake-clock streams/flow-control/resets/idle-timeout, UDP Endpoint
+        # pump + OsReactor.block_on(ep.next()), notice + link hygiene).
+        neg_src = (
+            "module nc6_neg_eq;\n"
+            "import std::net::quic;\n"
+            "import std::string::StringView;\n"
+            "import std::time::Duration;\n"
+            "fn main(): i32 fails quic::Error {\n"
+            "    let names: StringView[1] = [\"localhost\"];\n"
+            "    let a = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));\n"
+            "    let b = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));\n"
+            "    if (a == b) { return ok(1); }\n"
+            "    return ok(0);\n"
+            "}\n"
+        )
+        neg_chk = self.invoke("check", self.fixture(neg_src, name="nc6_neg_eq.cx"), "--format", "json")
+        self.assertNotEqual(neg_chk.returncode, 0, "Identity must not implement Eq")
+        self.assertIn("E0102", neg_chk.stdout + neg_chk.stderr)
+
+        nc6_src = """module nc6_quic_core;
+import std::collection::ArrayList;
+import std::crypto::sha2;
+import std::fmt::Buffer;
+import std::net::addr as net;
+import std::net::quic;
+import std::slice;
+import std::string::StringView;
+import std::sys::vendor::awslc as awslc;
+import std::task::reactor::OsReactor;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump_pair(
+    cli: &mut quic::Engine,
+    srv: &mut quic::Engine,
+    cli_addr: net::SocketAddr,
+    srv_addr: net::SocketAddr,
+    now: Instant
+): (usize, usize) {
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    var c_pkts: usize = 0;
+    var s_pkts: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            c_pkts += 1;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            s_pkts += 1;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) {
+            break;
+        }
+        rounds += 1;
+    }
+    return (c_pkts, s_pkts);
+}
+
+fn check_identity(): i32 {
+    let names: StringView[2] = ["localhost", "127.0.0.1"];
+    let id = match quic::Identity.self_signed(&names[..], Duration.from_secs(3600)) {
+        ok(v) => move v,
+        err(_) => { return 10; },
+    };
+    let h_method = id.cert_hash();
+    let der = id.cert_der();
+    if (der.len() < 100) { return 11; }
+    let h_sha = sha2::sha256(der);
+    var i: usize = 0;
+    while (i < 32) {
+        if (h_method[i] != h_sha[i]) { return 12; }
+        i += 1;
+    }
+    let desc = id.description();
+    if (!slice::eq<u8>(desc.bytes(), "Identity(<redacted>)".bytes())) { return 13; }
+    var fmt_buf_mem: u8[64] = [0; 64];
+    var fbuf = Buffer.over(&mut fmt_buf_mem);
+    match fbuf.try_write($"{id}") {
+        ok() => {},
+        err(_) => { return 14; },
+    }
+    if (!slice::eq<u8>(fbuf.as_bytes(), "Identity(<redacted>)".bytes())) { return 14; }
+    unsafe {
+        var p = &raw der[0];
+        let x509 = awslc::d2i_X509(null, &raw mut p, der.len() as c_long);
+        if let x5 = x509 {
+            let pkey = awslc::X509_get0_pubkey(x5.cast_const());
+            if (pkey == null) {
+                awslc::X509_free(x5);
+                return 16;
+            }
+            let vrc = awslc::X509_verify(x5, pkey);
+            let san_idx = awslc::X509_get_ext_by_NID(x5.cast_const(), 85, -1);
+            awslc::X509_free(x5);
+            if (vrc != 1) { return 17; }
+            if (san_idx < 0) { return 18; }
+        } else {
+            return 15;
+        }
+    }
+    return 0;
+}
+
+fn make_pair(
+    pin_hash: u8[32],
+    srv_alpn: StringView,
+    cli_alpn: StringView,
+    limits: quic::TransportLimits
+): (quic::Engine, quic::Engine) fails quic::Error {
+    let names: StringView[2] = ["localhost", "127.0.0.1"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let salpn: StringView[1] = [srv_alpn];
+    var scfg = try quic::ServerConfig.new(move id, &salpn[..]);
+    scfg.limits = limits;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let srv = try quic::Engine.server(move scfg);
+
+    let trust = quic::Trust.pinned_one(pin_hash);
+    let calpn: StringView[1] = [cli_alpn];
+    var ccfg = try quic::ClientConfig.new(move trust, &calpn[..]);
+    ccfg.limits = limits;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let cli = try quic::Engine.client(move ccfg);
+    return ok((move cli, move srv));
+}
+
+fn check_handshake_and_1mib(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let salpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &salpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    let calpn: StringView[1] = ["cairn-test"];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &calpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let b_cli = cli.tls_version_bounds();
+    let b_srv = srv.tls_version_bounds();
+    if (b_cli.0 != quic::TLS1_3_VERSION || b_cli.1 != quic::TLS1_3_VERSION) { return ok(20); }
+    if (b_srv.0 != quic::TLS1_3_VERSION || b_srv.1 != quic::TLS1_3_VERSION) { return ok(21); }
+
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0);
+
+    var c_conn = false;
+    var s_inc = false;
+    var s_conn = false;
+    var srv_cid = cid;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .connected { conn: _ } = ev { c_conn = true; }
+        } else { break; }
+    }
+    while (true) {
+        if let ev = srv.poll_event() {
+            match ev {
+                .incoming { conn, remote: _ } => { s_inc = true; srv_cid = conn; },
+                .connected { conn: _ } => { s_conn = true; },
+                _ => {},
+            }
+        } else { break; }
+    }
+    if (!c_conn || !s_inc || !s_conn) { return ok(22); }
+
+    // 1 MiB bidi stream echo.
+    let sid = try cli.open_bidi_stream(cid);
+    let total_len: usize = 1048576;
+    var payload = ArrayList<u8>.new();
+    payload.resize_zeroed(total_len);
+    var i: usize = 0;
+    while (i < total_len) {
+        payload[i] = ((i *% 31 + 7) & 0xFF) as u8;
+        i += 1;
+    }
+    let wrote = try cli.write(cid, sid, payload.as_slice(), true);
+    if (wrote != total_len) { return ok(23); }
+
+    var cli_got = ArrayList<u8>.new();
+    cli_got.reserve(total_len);
+    var srv_buf = ArrayList<u8>.new();
+    srv_buf.resize_zeroed(65536);
+    var cli_buf = ArrayList<u8>.new();
+    cli_buf.resize_zeroed(65536);
+    var srv_echoed_fin = false;
+    var ticks: usize = 0;
+    while (ticks < 128) {
+        let now = t0.checked_add(Duration.from_millis((ticks as u64) * 2)) ?? t0;
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, now);
+        while (true) {
+            let n = try srv.read(srv_cid, sid, srv_buf.as_mut_slice());
+            if (n == 0) { break; }
+            discard try srv.write(srv_cid, sid, &srv_buf.as_slice()[0..n], false);
+        }
+        if (!srv_echoed_fin && try srv.stream_finished(srv_cid, sid)) {
+            let empty: u8[1] = [0];
+            discard try srv.write(srv_cid, sid, &empty[0..0], true);
+            srv_echoed_fin = true;
+        }
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, now);
+        while (true) {
+            let n = try cli.read(cid, sid, cli_buf.as_mut_slice());
+            if (n == 0) { break; }
+            var j: usize = 0;
+            while (j < n) {
+                cli_got.push(cli_buf[j]);
+                j += 1;
+            }
+        }
+        if (cli_got.len() == total_len && try cli.stream_finished(cid, sid)) {
+            break;
+        }
+        ticks += 1;
+    }
+    if (cli_got.len() != total_len) { return ok(24); }
+    i = 0;
+    while (i < total_len) {
+        if (cli_got[i] != payload[i]) { return ok(25); }
+        i += 1;
+    }
+
+    // 1000 bidi streams sequentially in batches of 40 (tests MAX_STREAMS credit replenishment).
+    var batch: usize = 0;
+    var s_ok_count: usize = 0;
+    var tmp_in: u8[32] = [0; 32];
+    while (batch < 25) {
+        var opened: ArrayList<quic::StreamId> = ArrayList<quic::StreamId>.new();
+        var k: usize = 0;
+        while (k < 40) {
+            let s = try cli.open_bidi_stream(cid);
+            var tag: u8[8] = [
+                (batch & 0xFF) as u8,
+                (k & 0xFF) as u8,
+                1, 2, 3, 4, 5, 6
+            ];
+            discard try cli.write(cid, s, &tag[..], true);
+            opened.push(s);
+            k += 1;
+        }
+        let bt = t0.checked_add(Duration.from_millis(500 + (batch as u64) * 5)) ?? t0;
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, bt);
+        k = 0;
+        while (k < opened.len()) {
+            let s = opened[k];
+            let nr = try srv.read(srv_cid, s, &mut tmp_in[..]);
+            if (nr == 8) {
+                discard try srv.write(srv_cid, s, &tmp_in[0..8], true);
+            }
+            k += 1;
+        }
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, bt);
+        k = 0;
+        while (k < opened.len()) {
+            let s = opened[k];
+            let nr = try cli.read(cid, s, &mut tmp_in[..]);
+            if (nr == 8 && tmp_in[0] == (batch as u8) && tmp_in[1] == (k as u8)) {
+                s_ok_count += 1;
+            }
+            k += 1;
+        }
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, bt);
+        batch += 1;
+    }
+    if (s_ok_count != 1000) { return ok(26); }
+
+    // Uni stream + FIN.
+    let uni = try cli.open_uni_stream(cid);
+    if (!uni.is_uni() || uni.is_bidi()) { return ok(27); }
+    let umsg = "uni-hello".bytes();
+    discard try cli.write(cid, uni, umsg, true);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0.checked_add(Duration.from_secs(2)) ?? t0);
+    let nu = try srv.read(srv_cid, uni, &mut tmp_in[..]);
+    if (nu != umsg.len() || !(try srv.stream_finished(srv_cid, uni))) { return ok(28); }
+
+    // RESET_STREAM -> peer observes Event.stream_reset.
+    let rs = try cli.open_bidi_stream(cid);
+    discard try cli.write(cid, rs, "ab".bytes(), false);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0.checked_add(Duration.from_secs(3)) ?? t0);
+    try cli.reset_stream(cid, rs, 0x1234);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0.checked_add(Duration.from_secs(3)) ?? t0);
+    var saw_reset = false;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .stream_reset { conn: _, stream, code } = ev {
+                if (stream == rs && code == 0x1234) { saw_reset = true; }
+            }
+        } else { break; }
+    }
+    if (!saw_reset) { return ok(29); }
+
+    // STOP_SENDING -> sender observes Event.stop_sending.
+    let ss = try cli.open_bidi_stream(cid);
+    discard try cli.write(cid, ss, "ping".bytes(), false);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0.checked_add(Duration.from_secs(4)) ?? t0);
+    try srv.stop_sending(srv_cid, ss, 0x5678);
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0.checked_add(Duration.from_secs(4)) ?? t0);
+    var saw_stop = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .stop_sending { conn: _, stream, code } = ev {
+                if (stream == ss && code == 0x5678) { saw_stop = true; }
+            }
+        } else { break; }
+    }
+    if (!saw_stop) { return ok(30); }
+    return ok(0);
+}
+
+fn check_flow_control_and_idle(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    var lim = quic::TransportLimits.default();
+    lim.initial_max_stream_data_bidi = 4096;
+    lim.initial_max_data = 8192;
+    lim.max_idle_timeout = Duration.from_millis(500);
+
+    let salpn: StringView[1] = ["fc"];
+    var scfg = try quic::ServerConfig.new(move id, &salpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+
+    let calpn: StringView[1] = ["fc"];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &calpn[..]);
+    ccfg.limits = lim;
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t0);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    while (true) { if (cli.poll_event() == null) { break; } }
+
+    // Write 16384 bytes (> 4096 stream window): stalls, then Event.writable fires once server reads & extends.
+    let sid = try cli.open_bidi_stream(cid);
+    var big = ArrayList<u8>.new();
+    big.resize_zeroed(16384);
+    var i: usize = 0;
+    while (i < 16384) {
+        big[i] = (i & 0x7F) as u8;
+        i += 1;
+    }
+    discard try cli.write(cid, sid, big.as_slice(), true);
+    let t1 = t0.checked_add(Duration.from_millis(10)) ?? t0;
+    discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, t1);
+
+    var rbuf = ArrayList<u8>.new();
+    rbuf.resize_zeroed(4096);
+    var got: usize = 0;
+    var saw_writable = false;
+    var step: usize = 0;
+    while (step < 32) {
+        let now = t1.checked_add(Duration.from_millis((step as u64) * 5)) ?? t1;
+        while (true) {
+            let n = try srv.read(srv_cid, sid, rbuf.as_mut_slice());
+            if (n == 0) { break; }
+            got += n;
+        }
+        discard pump_pair(&mut cli, &mut srv, cli_addr, srv_addr, now);
+        while (true) {
+            if let ev = cli.poll_event() {
+                if let .writable { conn: _, stream } = ev {
+                    if (stream == sid) { saw_writable = true; }
+                }
+            } else { break; }
+        }
+        if (got == 16384 && saw_writable) { break; }
+        step += 1;
+    }
+    if (got != 16384 || !saw_writable) { return ok(35); }
+
+    // Idle timeout closes connection past 500ms.
+    let t_idle = t1.checked_add(Duration.from_millis(1000)) ?? t1;
+    var dummy = quic::Transmit.new();
+    discard cli.poll_transmit(t_idle, &mut dummy);
+    var saw_idle = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .closed { conn: _, reason } = ev {
+                if (reason == quic::CloseReason.idle_timeout) { saw_idle = true; }
+            }
+        } else { break; }
+    }
+    if (!saw_idle) { return ok(36); }
+    return ok(0);
+}
+
+fn check_pin_and_alpn_refusals(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id_ok = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let real_pin = id_ok.cert_hash();
+    var wrong_pin: u8[32] = real_pin;
+    wrong_pin[0] = wrong_pin[0] ^ 0xFF;
+
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    let t0 = Instant.now();
+
+    // Case 1: Wrong pin -> .pin_mismatch and 0 app events.
+    var (cli1, srv1) = try make_pair(wrong_pin, "proto", "proto", quic::TransportLimits.default());
+    discard try cli1.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli1, &mut srv1, cli_addr, srv_addr, t0);
+    var pin_closed = false;
+    var app_seen = false;
+    while (true) {
+        if let ev = cli1.poll_event() {
+            match ev {
+                .closed { conn: _, reason } => {
+                    if (reason == quic::CloseReason.pin_mismatch) { pin_closed = true; }
+                },
+                .connected { conn: _ } => { app_seen = true; },
+                .readable { conn: _, stream: _ } => { app_seen = true; },
+                _ => {},
+            }
+        } else { break; }
+    }
+    if (!pin_closed || app_seen) { return ok(40); }
+
+    // Case 2: Empty Trust.pinned list -> .pin_mismatch and 0 app events.
+    let id2 = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let alpn2: StringView[1] = ["proto"];
+    var scfg2 = try quic::ServerConfig.new(move id2, &alpn2[..]);
+    scfg2.local_addr = srv_addr;
+    var srv2 = try quic::Engine.server(move scfg2);
+    var ccfg2 = try quic::ClientConfig.new(quic::Trust.pinned { hashes: ArrayList<u8[32]>.new() }, &alpn2[..]);
+    ccfg2.local_addr = cli_addr;
+    var cli2 = try quic::Engine.client(move ccfg2);
+    discard try cli2.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli2, &mut srv2, cli_addr, srv_addr, t0);
+    var empty_closed = false;
+    var empty_app = false;
+    while (true) {
+        if let ev = cli2.poll_event() {
+            match ev {
+                .closed { conn: _, reason } => {
+                    if (reason == quic::CloseReason.pin_mismatch) { empty_closed = true; }
+                },
+                .connected { conn: _ } => { empty_app = true; },
+                _ => {},
+            }
+        } else { break; }
+    }
+    if (!empty_closed || empty_app) { return ok(41); }
+
+    // Case 3: ALPN mismatch -> closed, never connected.
+    let id3 = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin3 = id3.cert_hash();
+    var (cli3, srv3) = try make_pair(pin3, "srv-proto", "cli-proto", quic::TransportLimits.default());
+    discard try cli3.connect(t0, srv_addr, "localhost");
+    discard pump_pair(&mut cli3, &mut srv3, cli_addr, srv_addr, t0);
+    var alpn_closed = false;
+    var alpn_conn = false;
+    while (true) {
+        if let ev = cli3.poll_event() {
+            match ev {
+                .closed { conn: _, reason: _ } => { alpn_closed = true; },
+                .connected { conn: _ } => { alpn_conn = true; },
+                _ => {},
+            }
+        } else { break; }
+    }
+    if (!alpn_closed || alpn_conn) { return ok(42); }
+    return ok(0);
+}
+
+fn check_udp_pump_loopback(): i32 fails quic::Error {
+    let names: StringView[1] = ["127.0.0.1"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["udp-pump"];
+    let scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let srv_addr = try srv.local_addr();
+
+    let ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+    let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+
+    var sent = false;
+    var got_echo = false;
+    var srv_conn = cid;
+    var iter: usize = 0;
+    var buf: u8[64] = [0; 64];
+    var sid = quic::StreamId.from_raw(0);
+    while (iter < 400 && !got_echo) {
+        try cli.pump(Duration.from_millis(1));
+        try srv.pump(Duration.from_millis(1));
+        while (true) {
+            if let ev = srv.engine().poll_event() {
+                match ev {
+                    .incoming { conn, remote: _ } => { srv_conn = conn; },
+                    .readable { conn, stream } => {
+                        let n = try srv.engine().read(conn, stream, &mut buf[..]);
+                        if (n > 0) {
+                            discard try srv.engine().write(conn, stream, &buf[0..n], true);
+                        }
+                    },
+                    _ => {},
+                }
+            } else { break; }
+        }
+        while (true) {
+            if let ev = cli.engine().poll_event() {
+                match ev {
+                    .connected { conn: _ } => {
+                        if (!sent) {
+                            sid = try cli.engine().open_bidi_stream(cid);
+                            discard try cli.engine().write(cid, sid, "pump-ping".bytes(), true);
+                            sent = true;
+                        }
+                    },
+                    .readable { conn, stream } => {
+                        let n = try cli.engine().read(conn, stream, &mut buf[..]);
+                        if (n == 9 && slice::eq<u8>(&buf[0..9], "pump-ping".bytes())) {
+                            got_echo = true;
+                        }
+                    },
+                    _ => {},
+                }
+            } else { break; }
+        }
+        iter += 1;
+    }
+    if (!got_echo) { return ok(50); }
+    return ok(0);
+}
+
+fn srv_reactor_worker(var srv: quic::Endpoint): i32 {
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => { return 60; },
+    };
+    var buf: u8[256] = [0; 256];
+    var step: usize = 0;
+    while (step < 128) {
+        let out = match rx.block_on(srv.next()) {
+            ok(r) => move r,
+            err(_) => { return 61; },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error: _ } => { return 62; },
+        };
+        match ev {
+            .readable { conn, stream } => {
+                match srv.engine().read(conn, stream, &mut buf[..]) {
+                    ok(n) => {
+                        if (n > 0) {
+                            discard srv.engine().write(conn, stream, &buf[0..n], true);
+                        }
+                    },
+                    err(_) => { return 63; },
+                }
+            },
+            .closed { conn: _, reason: _ } => {
+                return 0;
+            },
+            _ => {},
+        }
+        step += 1;
+    }
+    return 64;
+}
+
+fn check_udp_reactor_loopback(): i32 fails quic::Error {
+    let names: StringView[1] = ["127.0.0.1"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["reactor-alpn"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits.max_idle_timeout = Duration.from_secs(5);
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let srv_addr = try srv.local_addr();
+
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.limits.max_idle_timeout = Duration.from_secs(5);
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+
+    var h = thread::start(fn[move srv](): i32 {
+        return srv_reactor_worker(move srv);
+    });
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => {
+            discard (move h).join();
+            return err(quic::Error.from_io(e));
+        },
+    };
+    let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+    var sent = false;
+    var echoed = false;
+    var buf: u8[256] = [0; 256];
+    var step: usize = 0;
+    while (step < 128 && !echoed) {
+        let out = match rx.block_on(cli.next()) {
+            ok(r) => move r,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .connected { conn } => {
+                if (!sent) {
+                    let s = try cli.engine().open_bidi_stream(conn);
+                    discard try cli.engine().write(conn, s, "reactor-ok".bytes(), true);
+                    sent = true;
+                }
+            },
+            .readable { conn, stream } => {
+                let n = try cli.engine().read(conn, stream, &mut buf[..]);
+                if (n == 10 && slice::eq<u8>(&buf[0..10], "reactor-ok".bytes())) {
+                    echoed = true;
+                    try cli.engine().close(Instant.now(), conn, 77);
+                    try cli.pump(Duration.from_millis(5));
+                }
+            },
+            .closed { conn: _, reason: _ } => {
+                break;
+            },
+            _ => {},
+        }
+        step += 1;
+    }
+    let srv_rc = (move h).join();
+    if (!echoed) { return ok(70); }
+    if (srv_rc != 0) { return ok(srv_rc); }
+    return ok(0);
+}
+
+fn err_kind_num(e: quic::Error): i32 {
+    return match e.kind {
+        .invalid_input => 1,
+        .tls => 2,
+        .pin_mismatch => 3,
+        .alpn_mismatch => 4,
+        .protocol => 5,
+        .closed => 6,
+        .stale => 7,
+        .stream_limit => 8,
+        .conn_limit => 9,
+        .too_large => 10,
+        .unsupported => 11,
+        .io => 12,
+        .internal => 13,
+    };
+}
+
+fn run_all(): i32 {
+    let r1 = check_identity();
+    if (r1 != 0) { return r1; }
+    match check_handshake_and_1mib() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 1000 + err_kind_num(e); },
+    }
+    match check_flow_control_and_idle() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 2000 + err_kind_num(e); },
+    }
+    match check_pin_and_alpn_refusals() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 3000 + err_kind_num(e); },
+    }
+    match check_udp_pump_loopback() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 4000 + err_kind_num(e); },
+    }
+    match check_udp_reactor_loopback() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 5000 + err_kind_num(e); },
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    return run_all();
+}
+"""
+        src = self.fixture(nc6_src, name="nc6_quic_core.cx")
+        exe = ".exe" if os.name == "nt" else ""
+        dbg_exe = src.with_name(f"nc6_dbg{exe}")
+        rel_exe = src.with_name(f"nc6_rel{exe}")
+        b_dbg = self.invoke("build", src, "--debug=full", "-o", dbg_exe, "--format", "json")
+        self.assertEqual(b_dbg.returncode, 0, self.envelope(b_dbg))
+        r_dbg = subprocess.run([str(dbg_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_dbg.returncode, 0, f"dbg rc={r_dbg.returncode} stdout={r_dbg.stdout} stderr={r_dbg.stderr}")
+
+        b_rel = self.invoke("build", src, "--release", "-o", rel_exe, "--format", "json")
+        self.assertEqual(b_rel.returncode, 0, self.envelope(b_rel))
+        r_rel = subprocess.run([str(rel_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_rel.returncode, 0, f"rel rc={r_rel.returncode} stdout={r_rel.stdout} stderr={r_rel.stderr}")
+
+        # Notice and link hygiene: QUIC binary lists both ngtcp2 and aws-lc; sha2-only omits ngtcp2 & libssl.
+        q_notices = rel_exe.parent / (rel_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertTrue(q_notices.is_file(), f"missing notices at {q_notices}")
+        q_txt = q_notices.read_text(encoding="utf-8")
+        self.assertIn("==== ngtcp2 ====", q_txt)
+        self.assertIn("==== aws-lc ====", q_txt)
+
+        sha2_src = self.fixture(
+            "module nc6_sha2_only;\n"
+            "import std::crypto::sha2;\n"
+            "fn main(): i32 {\n"
+            "    let d = sha2::sha256(\"abc\".bytes());\n"
+            "    return d[0] as i32;\n"
+            "}\n",
+            name="nc6_sha2_only.cx",
+        )
+        sha2_exe = sha2_src.with_name(f"nc6_sha2_only{exe}")
+        sb = self.invoke("build", sha2_src, "--opt-level=2", "--debug=full", "-o", sha2_exe, "--format", "json")
+        self.assertEqual(sb.returncode, 0, self.envelope(sb))
+        s_notices = sha2_exe.parent / (sha2_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertTrue(s_notices.is_file())
+        s_txt = s_notices.read_text(encoding="utf-8")
+        self.assertIn("==== aws-lc ====", s_txt)
+        self.assertNotIn("==== ngtcp2 ====", s_txt)
+        if os.name == "nt":
+            llvm_pdb = shutil.which("llvm-pdbutil") or r"C:\Program Files\LLVM\bin\llvm-pdbutil.exe"
+            sha2_pdb = sha2_exe.with_suffix(".pdb")
+            if Path(llvm_pdb).is_file() and sha2_pdb.is_file():
+                mods = subprocess.check_output([llvm_pdb, "dump", "-modules", str(sha2_pdb)], text=True).lower()
+                self.assertNotIn("ngtcp2", mods)
+                self.assertNotIn("aws-lc-ssl", mods)
+                self.assertNotIn("ssl__", mods)
+
     def test_ua1_user_annotations(self):
         # UA.1: @meta::annotation declarations, attachment on struct / enum / field / variant / fn,
         # const-eval (scalars, char, StringView literal, payload-free enum, arrays, nested structs,

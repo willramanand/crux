@@ -272,7 +272,7 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
    - `OsReactor.block_on` wakes on a datagram; drop deregisters (`len() == 0`);
    - a 64 KiB GSO send arrives as N segments; GRO / URO coalesce (feature-detect, skip with reason); ECN round trip;
    - TSan with two threads (Linux); readobj: hello has no ws2_32 import, a net program has it; size gate.
-6. [O] QUIC I: ngtcp2 vendoring, Engine, Identity, Trust.pinned, streams, Endpoint (async + pump).
+6. [X] QUIC I: ngtcp2 vendoring, Engine, Identity, Trust.pinned, streams, Endpoint (async + pump).
    Check:
    - `vendor-ngtcp2` (prefixed, on prefixed AWS-LC headers); upstream unit tests;
    - two-Engine in-memory harness, fake clock: handshake, 1 MiB bidi echo, 1000 streams, uni, FIN / RESET /

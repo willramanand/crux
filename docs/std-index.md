@@ -71,6 +71,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::meta` (34 items, `stdlib/std/meta.cx`)
 - `std::net` (11 items, `stdlib/std/net.cx`)
 - `std::net::addr` (55 items, `stdlib/std/net/addr.cx`)
+- `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
+- `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
+- `std::net::quic::engine` (22 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
+- `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
@@ -110,9 +115,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::vendor::argon2` (7 items, `stdlib/std/sys/vendor/argon2.cx`)
-- `std::sys::vendor::awslc` (15 items, `stdlib/std/sys/vendor/awslc.cx`)
+- `std::sys::vendor::awslc` (29 items, `stdlib/std/sys/vendor/awslc.cx`)
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
+- `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
@@ -1925,6 +1931,120 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SocketAddr.format_to` | fn | `pub fn SocketAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted socket address to `out`. |
 | `SocketAddr.to_string` | fn | `pub fn SocketAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
 
+## `std::net::quic`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Endpoint` | re-export | `pub import std::net::quic::endpoint::Endpoint` |  |
+| `NextEvent` | re-export | `pub import std::net::quic::endpoint::NextEvent` |  |
+| `NextOutcome` | re-export | `pub import std::net::quic::endpoint::NextOutcome` |  |
+| `Engine` | re-export | `pub import std::net::quic::engine::Engine` |  |
+| `CloseReason` | re-export | `pub import std::net::quic::error::CloseReason` |  |
+| `ConnId` | re-export | `pub import std::net::quic::error::ConnId` |  |
+| `Error` | re-export | `pub import std::net::quic::error::Error` |  |
+| `ErrorKind` | re-export | `pub import std::net::quic::error::ErrorKind` |  |
+| `Event` | re-export | `pub import std::net::quic::error::Event` |  |
+| `StreamId` | re-export | `pub import std::net::quic::error::StreamId` |  |
+| `Transmit` | re-export | `pub import std::net::quic::error::Transmit` |  |
+| `TransportLimits` | re-export | `pub import std::net::quic::error::TransportLimits` |  |
+| `ClientConfig` | re-export | `pub import std::net::quic::tls::ClientConfig` |  |
+| `Identity` | re-export | `pub import std::net::quic::tls::Identity` |  |
+| `ServerConfig` | re-export | `pub import std::net::quic::tls::ServerConfig` |  |
+| `TLS1_2_VERSION` | re-export | `pub import std::net::quic::tls::TLS1_2_VERSION` |  |
+| `TLS1_3_VERSION` | re-export | `pub import std::net::quic::tls::TLS1_3_VERSION` |  |
+| `Trust` | re-export | `pub import std::net::quic::tls::Trust` |  |
+
+## `std::net::quic::endpoint`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Endpoint` | struct | `pub struct Endpoint` | UDP socket + sans-IO QUIC `Engine` bound to a local socket address. |
+| `Endpoint.bind` | fn | `pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Error` | Binds a non-blocking UDP socket on `addr` and pairs it with `engine`. |
+| `Endpoint.server` | fn | `pub fn Endpoint.server(addr: net::SocketAddr, config: ServerConfig): Self fails Error` | Convenience constructor: creates a server `Engine` from `config` and binds it on `addr`. |
+| `Endpoint.client` | fn | `pub fn Endpoint.client(addr: net::SocketAddr, config: ClientConfig): Self fails Error` | Convenience constructor: creates a client `Engine` from `config` and binds it on `addr`. |
+| `Endpoint.local_addr` | fn | `pub fn Endpoint.local_addr(self: &Self): net::SocketAddr fails Error` | Returns the actual bound local UDP socket address. |
+| `Endpoint.engine` | fn | `pub fn Endpoint.engine(self: &mut Self): &mut Engine from self` | Borrows the underlying sans-IO QUIC `Engine`. |
+| `Endpoint.pump` | fn | `pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error` | Synchronously drains UDP I/O, advances QUIC timers/transmits, and repeats up to `budget`. |
+| `NextOutcome` | enum | `pub enum NextOutcome` | Outcome returned when `NextEvent` finishes (`event` or fatal I/O/engine `error`). |
+| `NextEvent` | ref struct | `pub ref struct NextEvent impl task::Operation` | Async operation leaf awaiting the next QUIC connection or stream `Event` on `Endpoint`. |
+| `NextEvent.poll` | fn | `pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextOutcome>` | Polls socket readability and engine timers until a QUIC `Event` or `Error` is ready. |
+| `Endpoint.next` | fn | `pub fn Endpoint.next(self: &mut Self): NextEvent from self` | Returns a `NextEvent` operation awaiting the next QUIC connection or stream `Event`. |
+
+## `std::net::quic::engine`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CidKey.Eq.eq` | fn | `pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool` |  |
+| `CidKey.Hash.hash` | fn | `pub fn CidKey.Hash.hash(self: &Self, state: &mut SipHash13)` |  |
+| `Engine` | struct | `pub struct Engine impl unsafe Transfer` | Sans-IO QUIC v1 state machine engine driving connections, streams, datagrams, and events. |
+| `Engine.server` | fn | `pub fn Engine.server(config: ServerConfig): Self fails Error` | Creates a sans-IO server QUIC `Engine` configured from `config`. |
+| `Engine.client` | fn | `pub fn Engine.client(config: ClientConfig): Self fails Error` | Creates a sans-IO client QUIC `Engine` configured from `config`. |
+| `Engine.set_local_addr` | fn | `pub fn Engine.set_local_addr(self: &mut Self, local: net::SocketAddr)` | Updates the local bound address advertised on new connections (used by `Endpoint.bind`). |
+| `Engine.connect` | fn | `pub fn Engine.connect(self: &mut Self, now: Instant, remote: net::SocketAddr, server_name: StringView ): ConnId fails Error` | Initiates an outbound QUIC connection to `remote` with SNI `server_name`. |
+| `Engine.handle_datagram` | fn | `pub fn Engine.handle_datagram(self: &mut Self, now: Instant, from: net::SocketAddr, bytes: Slice<u8>, ecn: u8 )` | Feeds an inbound UDP datagram into the QUIC engine. |
+| `Engine.poll_transmit` | fn | `pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): bool` | Polls the next outbound UDP packet (handshake, ACK, stream, datagram, or close) into `out`. |
+| `Engine.next_timeout` | fn | `pub fn Engine.next_timeout(self: &Self): Instant?` | Returns the earliest deadline at which `ngtcp2` requires `poll_transmit`/`handle_datagram`. |
+| `Engine.poll_event` | fn | `pub fn Engine.poll_event(self: &mut Self): Event?` | Pops the next QUIC connection, stream, datagram, or close event, or `null` if empty. |
+| `Engine.open_bidi_stream` | fn | `pub fn Engine.open_bidi_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated bidirectional stream on `conn`. |
+| `Engine.open_uni_stream` | fn | `pub fn Engine.open_uni_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated unidirectional stream on `conn`. |
+| `Engine.write` | fn | `pub fn Engine.write(self: &mut Self, conn: ConnId, stream: StreamId, bytes: Slice<u8>, fin: bool ): usize fails Error` | Queues `bytes` (and optional `fin`) on `stream` for transmission; returns bytes queued. |
+| `Engine.read` | fn | `pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8> ): usize fails Error` | Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows. |
+| `Engine.stream_finished` | fn | `pub fn Engine.stream_finished(self: &Self, conn: ConnId, stream: StreamId): bool fails Error` | Returns `true` when the peer has sent FIN and all buffered stream bytes have been read. |
+| `Engine.reset_stream` | fn | `pub fn Engine.reset_stream(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Abruptly resets the send side of `stream` with application `code`. |
+| `Engine.stop_sending` | fn | `pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Requests the peer to stop sending on `stream` with application `code` (`STOP_SENDING`). |
+| `Engine.close` | fn | `pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fails Error` | Initiates an immediate graceful application close with `code` on `conn`. |
+| `Engine.send_datagram` | fn | `pub fn Engine.send_datagram(self: &mut Self, conn: ConnId, bytes: Slice<u8>): u64 fails Error` | Queues an unreliable RFC 9221 QUIC datagram on `conn`; returns assigned datagram ID. |
+| `Engine.recv_datagram` | fn | `pub fn Engine.recv_datagram(self: &mut Self, conn: ConnId, out: SliceMut<u8>): usize? fails Error` | Dequeues the next received RFC 9221 QUIC datagram on `conn`, or `null` if empty. |
+| `Engine.tls_version_bounds` | fn | `pub fn Engine.tls_version_bounds(self: &Self): (u16, u16)` | Returns the configured minimum/maximum TLS protocol versions `(min, max)` on this engine. |
+
+## `std::net::quic::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ConnId` | struct | `pub struct ConnId impl Eq, Hash` | Opaque generation-tagged handle identifying a QUIC connection inside an `Engine`. |
+| `ConnId.Eq.eq` | fn | `pub fn ConnId.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ConnId`. |
+| `ConnId.Hash.hash` | fn | `pub fn ConnId.Hash.hash(self: &Self, state: &mut SipHash13)` | Hash implementation for `ConnId`. |
+| `StreamId` | struct | `pub struct StreamId impl Eq, Hash` | Identifier of a QUIC stream (RFC 9000 sec 2.1). |
+| `StreamId.from_raw` | fn | `pub fn StreamId.from_raw(raw: i64): Self` | Wraps a raw QUIC 62-bit stream ID. |
+| `StreamId.is_bidi` | fn | `pub fn StreamId.is_bidi(self: &Self): bool` | Returns `true` if the stream is bidirectional (bit 1 clear). |
+| `StreamId.is_uni` | fn | `pub fn StreamId.is_uni(self: &Self): bool` | Returns `true` if the stream is unidirectional (bit 1 set). |
+| `StreamId.is_client_initiated` | fn | `pub fn StreamId.is_client_initiated(self: &Self): bool` | Returns `true` if initiated by the client (bit 0 clear). |
+| `StreamId.is_server_initiated` | fn | `pub fn StreamId.is_server_initiated(self: &Self): bool` | Returns `true` if initiated by the server (bit 0 set). |
+| `StreamId.Eq.eq` | fn | `pub fn StreamId.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `StreamId`. |
+| `StreamId.Hash.hash` | fn | `pub fn StreamId.Hash.hash(self: &Self, state: &mut SipHash13)` | Hash implementation for `StreamId`. |
+| `ErrorKind` | enum | `pub enum ErrorKind impl Eq` | Error category for `std::net::quic` operations. |
+| `ErrorKind.Eq.eq` | fn | `pub fn ErrorKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ErrorKind`. |
+| `Error` | struct | `pub struct Error impl fmt::Describe` | Error returned by `std::net::quic` operations. |
+| `Error.new` | fn | `pub fn Error.new(kind: ErrorKind): Self` | Constructs an `Error` with zero numeric code. |
+| `Error.with_code` | fn | `pub fn Error.with_code(kind: ErrorKind, code: i64): Self` | Constructs an `Error` carrying a specific library or wire code. |
+| `Error.from_io` | fn | `pub fn Error.from_io(err: io::Error): Self` | Wraps a `std::io::Error` into a QUIC `.io` error. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Human-readable description of a QUIC error. |
+| `CloseReason` | enum | `pub enum CloseReason impl Eq` | Reason a QUIC connection transitioned to closed. |
+| `CloseReason.Eq.eq` | fn | `pub fn CloseReason.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CloseReason`. |
+| `Event` | enum | `pub enum Event` | Event emitted by an `Engine` or `Endpoint`. |
+| `Transmit` | struct | `pub struct Transmit` | Outbound UDP packet or coalesced GSO/USO batch emitted by `Engine.poll_transmit`. |
+| `Transmit.new` | fn | `pub fn Transmit.new(): Self` | Returns an empty `Transmit` buffer ready to pass to `Engine.poll_transmit`. |
+| `TransportLimits` | struct | `pub struct TransportLimits` | Resource, concurrency, and flow-control bounds enforced by a QUIC `Engine`. |
+| `TransportLimits.default` | fn | `pub fn TransportLimits.default(): Self` | Safe default bounds suitable for game and RPC servers (`D-GX.60`, security audit caps). |
+
+## `std::net::quic::tls`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TLS1_3_VERSION:` | const | `pub const TLS1_3_VERSION: u16 = 0x0304` | TLS 1.3 protocol version constant (`0x0304`). |
+| `TLS1_2_VERSION:` | const | `pub const TLS1_2_VERSION: u16 = 0x0303` | TLS 1.2 protocol version constant (`0x0303`). |
+| `Identity` | struct | `pub struct Identity impl fmt::Describe, unsafe Transfer` | Server TLS identity holding a P-256 key pair and self-signed or loaded X.509 certificate. |
+| `Identity.description` | fn | `pub fn Identity.description(self: &Self): StringView` | Redacted human-readable description (never discloses private key material). |
+| `Identity.cert_hash` | fn | `pub fn Identity.cert_hash(self: &Self): u8[32]` | Returns the SHA-256 digest of the leaf certificate DER bytes for pinning (`Trust.pinned`). |
+| `Identity.cert_der` | fn | `pub fn Identity.cert_der(self: &Self): Slice<u8> from self` | Returns the DER-encoded X.509 certificate bytes. |
+| `Identity.self_signed` | fn | `pub fn Identity.self_signed(names: Slice<StringView>, validity: Duration): Identity fails Error` | Generates a P-256 EC key pair and self-signed X.509v3 certificate covering `names` (IP addresses or DNS hostnames) for `validity` duration (`D-GX.60`). |
+| `Trust` | enum | `pub enum Trust` | Server verification policy for QUIC clients (`D-GX.60`: strict SHA-256 certificate pinning). |
+| `Trust.pinned_one` | fn | `pub fn Trust.pinned_one(hash: u8[32]): Self` | Creates a `Trust.pinned` containing a single SHA-256 certificate hash. |
+| `ServerConfig` | struct | `pub struct ServerConfig` | QUIC server configuration. |
+| `ServerConfig.new` | fn | `pub fn ServerConfig.new(identity: Identity, alpn: Slice<StringView>): Self fails Error` | Builds a `ServerConfig` with default `TransportLimits` and unspecified bind address. |
+| `ClientConfig` | struct | `pub struct ClientConfig` | QUIC client configuration. |
+| `ClientConfig.new` | fn | `pub fn ClientConfig.new(trust: Trust, alpn: Slice<StringView>): Self fails Error` | Builds a `ClientConfig` with default `TransportLimits` and unspecified local address. |
+
 ## `std::net::udp`
 
 | Item | Kind | Signature | Doc |
@@ -2673,13 +2793,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ossl_ssize_t` | type | `pub type ossl_ssize_t = c_ptrdiff` |  |
+| `asn1_string_st` | c struct | `pub c struct asn1_string_st` |  |
+| `ASN1_INTEGER` | type | `pub type ASN1_INTEGER = asn1_string_st` |  |
+| `ASN1_TIME` | type | `pub type ASN1_TIME = asn1_string_st` |  |
+| `bignum_st` | c struct | `pub c struct bignum_st` |  |
+| `X509_NAME` | type | `pub type X509_NAME = X509_name_st` |  |
+| `BIGNUM` | type | `pub type BIGNUM = bignum_st` |  |
 | `blake2b_state_st` | c struct | `pub c struct blake2b_state_st` |  |
 | `BLAKE2B_CTX` | type | `pub type BLAKE2B_CTX = blake2b_state_st` |  |
+| `conf_st` | c struct | `pub c struct conf_st` |  |
+| `CONF` | type | `pub type CONF = conf_st` |  |
 | `env_md_ctx_st` | c struct | `pub c struct env_md_ctx_st` |  |
 | `EVP_MD_CTX` | type | `pub type EVP_MD_CTX = env_md_ctx_st` |  |
 | `EVP_MD` | type | `pub type EVP_MD = env_md_st` |  |
 | `evp_aead_ctx_st` | c struct | `pub c struct evp_aead_ctx_st` |  |
 | `EVP_AEAD_CTX` | type | `pub type EVP_AEAD_CTX = evp_aead_ctx_st` |  |
+| `EVP_PKEY` | type | `pub type EVP_PKEY = evp_pkey_st` |  |
 | `md5_state_st` | c struct | `pub c struct md5_state_st` |  |
 | `sha_state_st` | c struct | `pub c struct sha_state_st` |  |
 | `sha256_state_st` | c struct | `pub c struct sha256_state_st` |  |
@@ -2688,6 +2818,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HMAC_CTX` | type | `pub type HMAC_CTX = hmac_ctx_st` |  |
 | `SHA256_CTX` | type | `pub type SHA256_CTX = sha256_state_st` |  |
 | `SHA512_CTX` | type | `pub type SHA512_CTX = sha512_state_st` |  |
+| `SSL` | type | `pub type SSL = crux_aws_lc_5_12_ssl_st` |  |
+| `v3_ext_ctx` | c struct | `pub c struct v3_ext_ctx` |  |
+| `X509V3_CTX` | type | `pub type X509V3_CTX = v3_ext_ctx` |  |
+| `X509` | type | `pub type X509 = x509_st` |  |
 
 ## `std::sys::vendor::blake3`
 
@@ -2730,6 +2864,148 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` |  |
 | `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` |  |
 | `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` |  |
+
+## `std::sys::vendor::ngtcp2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ngtcp2_ssize` | type | `pub type ngtcp2_ssize = c_ptrdiff` |  |
+| `ngtcp2_malloc` | type | `pub type ngtcp2_malloc = extern C fn(c_size, void*?): void*?` |  |
+| `ngtcp2_free` | type | `pub type ngtcp2_free = extern C fn(void*?, void*?)` |  |
+| `ngtcp2_calloc` | type | `pub type ngtcp2_calloc = extern C fn(c_size, c_size, void*?): void*?` |  |
+| `ngtcp2_realloc` | type | `pub type ngtcp2_realloc = extern C fn(void*?, c_size, void*?): void*?` |  |
+| `ngtcp2_mem` | c struct | `pub c struct ngtcp2_mem` |  |
+| `ngtcp2_pkt_info` | c struct | `pub c struct ngtcp2_pkt_info` |  |
+| `ngtcp2_tstamp` | type | `pub type ngtcp2_tstamp = u64` |  |
+| `ngtcp2_duration` | type | `pub type ngtcp2_duration = u64` |  |
+| `ngtcp2_cid` | c struct | `pub c struct ngtcp2_cid` |  |
+| `ngtcp2_vec` | c struct | `pub c struct ngtcp2_vec` |  |
+| `ngtcp2_pkt_hd` | c struct | `pub c struct ngtcp2_pkt_hd` |  |
+| `ngtcp2_pkt_stateless_reset` | c struct | `pub c struct ngtcp2_pkt_stateless_reset` |  |
+| `ngtcp2_stateless_reset_token` | c struct | `pub c struct ngtcp2_stateless_reset_token` |  |
+| `ngtcp2_pkt_stateless_reset2` | c struct | `pub c struct ngtcp2_pkt_stateless_reset2` |  |
+| `ngtcp2_sa_family` | type | `pub type ngtcp2_sa_family = c_ushort` |  |
+| `ngtcp2_in_port` | type | `pub type ngtcp2_in_port = u16` |  |
+| `ngtcp2_sockaddr` | c struct | `pub c struct ngtcp2_sockaddr` |  |
+| `ngtcp2_in_addr` | c struct | `pub c struct ngtcp2_in_addr` |  |
+| `ngtcp2_sockaddr_in` | c struct | `pub c struct ngtcp2_sockaddr_in` |  |
+| `ngtcp2_in6_addr` | c struct | `pub c struct ngtcp2_in6_addr` |  |
+| `ngtcp2_sockaddr_in6` | c struct | `pub c struct ngtcp2_sockaddr_in6` |  |
+| `ngtcp2_socklen` | type | `pub type ngtcp2_socklen = u32` |  |
+| `ngtcp2_preferred_addr` | c struct | `pub c struct ngtcp2_preferred_addr` |  |
+| `ngtcp2_version_info` | c struct | `pub c struct ngtcp2_version_info` |  |
+| `ngtcp2_transport_params` | c struct | `pub c struct ngtcp2_transport_params` |  |
+| `ngtcp2_conn_info` | c struct | `pub c struct ngtcp2_conn_info` |  |
+| `ngtcp2_log_write` | type | `pub type ngtcp2_log_write = extern C fn(void*?, c_char*?, c_size)` |  |
+| `ngtcp2_rand_ctx` | c struct | `pub c struct ngtcp2_rand_ctx` |  |
+| `ngtcp2_qlog_write` | type | `pub type ngtcp2_qlog_write = extern C fn(void*?, u32, (const void*)?, c_size)` |  |
+| `ngtcp2_settings` | c struct | `pub c struct ngtcp2_settings` |  |
+| `ngtcp2_addr` | c struct | `pub c struct ngtcp2_addr` |  |
+| `ngtcp2_path` | c struct | `pub c struct ngtcp2_path` |  |
+| `ngtcp2_path_storage` | c struct | `pub c struct ngtcp2_path_storage` |  |
+| `ngtcp2_crypto_aead` | c struct | `pub c struct ngtcp2_crypto_aead` |  |
+| `ngtcp2_crypto_cipher` | c struct | `pub c struct ngtcp2_crypto_cipher` |  |
+| `ngtcp2_crypto_aead_ctx` | c struct | `pub c struct ngtcp2_crypto_aead_ctx` |  |
+| `ngtcp2_crypto_cipher_ctx` | c struct | `pub c struct ngtcp2_crypto_cipher_ctx` |  |
+| `ngtcp2_version_cid` | c struct | `pub c struct ngtcp2_version_cid` |  |
+| `ngtcp2_client_initial` | type | `pub type ngtcp2_client_initial = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
+| `ngtcp2_recv_client_initial` | type | `pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` |  |
+| `ngtcp2_recv_crypto_data` | type | `pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*?): c_int` |  |
+| `ngtcp2_handshake_completed` | type | `pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
+| `ngtcp2_handshake_confirmed` | type | `pub type ngtcp2_handshake_confirmed = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
+| `ngtcp2_recv_version_negotiation` | type | `pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*?): c_int` |  |
+| `ngtcp2_recv_retry` | type | `pub type ngtcp2_recv_retry = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, void*?): c_int` |  |
+| `ngtcp2_encrypt` | type | `pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` |  |
+| `ngtcp2_decrypt` | type | `pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` |  |
+| `ngtcp2_hp_mask` | type | `pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)?): c_int` |  |
+| `ngtcp2_recv_stream_data` | type | `pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*?): c_int` |  |
+| `ngtcp2_stream_open` | type | `pub type ngtcp2_stream_open = extern C fn(ngtcp2_conn*?, i64, void*?): c_int` |  |
+| `ngtcp2_stream_close` | type | `pub type ngtcp2_stream_close = extern C fn(ngtcp2_conn*?, u32, i64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_stream_reset` | type | `pub type ngtcp2_stream_reset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_acked_stream_data_offset` | type | `pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_recv_stateless_reset` | type | `pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*?): c_int` |  |
+| `ngtcp2_extend_max_streams` | type | `pub type ngtcp2_extend_max_streams = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
+| `ngtcp2_extend_max_stream_data` | type | `pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_rand` | type | `pub type ngtcp2_rand = extern C fn(u8*?, c_size, (const ngtcp2_rand_ctx*)?)` |  |
+| `ngtcp2_get_new_connection_id` | type | `pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*?): c_int` |  |
+| `ngtcp2_remove_connection_id` | type | `pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` |  |
+| `ngtcp2_update_key` | type | `pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?): c_int` |  |
+| `ngtcp2_begin_path_validation` | type | `pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*?): c_int` |  |
+| `ngtcp2_path_validation` | type | `pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*?): c_int` |  |
+| `ngtcp2_select_preferred_addr` | type | `pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*?): c_int` |  |
+| `ngtcp2_connection_id_status` | type | `pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*?): c_int` |  |
+| `ngtcp2_recv_new_token` | type | `pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*?): c_int` |  |
+| `ngtcp2_delete_crypto_aead_ctx` | type | `pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*?)` |  |
+| `ngtcp2_delete_crypto_cipher_ctx` | type | `pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*?)` |  |
+| `ngtcp2_recv_datagram` | type | `pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*?): c_int` |  |
+| `ngtcp2_ack_datagram` | type | `pub type ngtcp2_ack_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
+| `ngtcp2_lost_datagram` | type | `pub type ngtcp2_lost_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
+| `ngtcp2_get_path_challenge_data` | type | `pub type ngtcp2_get_path_challenge_data = extern C fn(ngtcp2_conn*?, u8*?, void*?): c_int` |  |
+| `ngtcp2_stream_stop_sending` | type | `pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_recv_stop_sending` | type | `pub type ngtcp2_recv_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_version_negotiation` | type | `pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*?): c_int` |  |
+| `ngtcp2_recv_key` | type | `pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, void*?): c_int` |  |
+| `ngtcp2_tls_early_data_rejected` | type | `pub type ngtcp2_tls_early_data_rejected = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
+| `ngtcp2_recv_stateless_reset2` | type | `pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*?): c_int` |  |
+| `ngtcp2_get_new_connection_id2` | type | `pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*?): c_int` |  |
+| `ngtcp2_connection_id_status2` | type | `pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*?): c_int` |  |
+| `ngtcp2_path_challenge_data` | c struct | `pub c struct ngtcp2_path_challenge_data` |  |
+| `ngtcp2_get_path_challenge_data2` | type | `pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*?): c_int` |  |
+| `ngtcp2_stream_close2` | type | `pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*?): c_int` |  |
+| `ngtcp2_extend_max_data` | type | `pub type ngtcp2_extend_max_data = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
+| `ngtcp2_callbacks` | c struct | `pub c struct ngtcp2_callbacks` |  |
+| `ngtcp2_ccerr` | c struct | `pub c struct ngtcp2_ccerr` |  |
+| `ngtcp2_info` | c struct | `pub c struct ngtcp2_info` |  |
+| `ngtcp2_crypto_conn_ref` | c struct | `pub c struct ngtcp2_crypto_conn_ref` |  |
+| `ngtcp2_crypto_get_conn` | type | `pub type ngtcp2_crypto_get_conn = extern C fn(ngtcp2_crypto_conn_ref*?): ngtcp2_conn*?` |  |
+| `NGTCP2_VERSION_NUM:` | const | `pub const NGTCP2_VERSION_NUM: c_int = 72192` |  |
+| `NGTCP2_PROTO_VER_V1:` | const | `pub const NGTCP2_PROTO_VER_V1: c_uint = 1` |  |
+| `NGTCP2_PROTO_VER_MAX:` | const | `pub const NGTCP2_PROTO_VER_MAX: c_uint = 1` |  |
+| `NGTCP2_PROTO_VER_MIN:` | const | `pub const NGTCP2_PROTO_VER_MIN: c_uint = 1` |  |
+| `NGTCP2_MAX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_UDP_PAYLOAD_SIZE: c_int = 1200` |  |
+| `NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE: c_int = 65527` |  |
+| `NGTCP2_DEFAULT_INITIAL_RTT:` | const | `pub const NGTCP2_DEFAULT_INITIAL_RTT: u64 = 333000000` |  |
+| `NGTCP2_MAX_CIDLEN:` | const | `pub const NGTCP2_MAX_CIDLEN: c_int = 20` |  |
+| `NGTCP2_MIN_CIDLEN:` | const | `pub const NGTCP2_MIN_CIDLEN: c_int = 1` |  |
+| `NGTCP2_MIN_INITIAL_DCIDLEN:` | const | `pub const NGTCP2_MIN_INITIAL_DCIDLEN: c_int = 8` |  |
+| `NGTCP2_PKT_INFO_VERSION:` | const | `pub const NGTCP2_PKT_INFO_VERSION: c_int = 1` |  |
+| `NGTCP2_ERR_INVALID_ARGUMENT:` | const | `pub const NGTCP2_ERR_INVALID_ARGUMENT: c_int = -201` |  |
+| `NGTCP2_ERR_NOBUF:` | const | `pub const NGTCP2_ERR_NOBUF: c_int = -202` |  |
+| `NGTCP2_ERR_PROTO:` | const | `pub const NGTCP2_ERR_PROTO: c_int = -203` |  |
+| `NGTCP2_ERR_INVALID_STATE:` | const | `pub const NGTCP2_ERR_INVALID_STATE: c_int = -204` |  |
+| `NGTCP2_ERR_STREAM_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_ID_BLOCKED: c_int = -206` |  |
+| `NGTCP2_ERR_STREAM_IN_USE:` | const | `pub const NGTCP2_ERR_STREAM_IN_USE: c_int = -207` |  |
+| `NGTCP2_ERR_STREAM_DATA_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_DATA_BLOCKED: c_int = -208` |  |
+| `NGTCP2_ERR_FLOW_CONTROL:` | const | `pub const NGTCP2_ERR_FLOW_CONTROL: c_int = -209` |  |
+| `NGTCP2_ERR_STREAM_LIMIT:` | const | `pub const NGTCP2_ERR_STREAM_LIMIT: c_int = -211` |  |
+| `NGTCP2_ERR_CRYPTO:` | const | `pub const NGTCP2_ERR_CRYPTO: c_int = -213` |  |
+| `NGTCP2_ERR_STREAM_SHUT_WR:` | const | `pub const NGTCP2_ERR_STREAM_SHUT_WR: c_int = -219` |  |
+| `NGTCP2_ERR_STREAM_NOT_FOUND:` | const | `pub const NGTCP2_ERR_STREAM_NOT_FOUND: c_int = -220` |  |
+| `NGTCP2_ERR_STREAM_STATE:` | const | `pub const NGTCP2_ERR_STREAM_STATE: c_int = -221` |  |
+| `NGTCP2_ERR_CLOSING:` | const | `pub const NGTCP2_ERR_CLOSING: c_int = -223` |  |
+| `NGTCP2_ERR_DRAINING:` | const | `pub const NGTCP2_ERR_DRAINING: c_int = -224` |  |
+| `NGTCP2_ERR_DISCARD_PKT:` | const | `pub const NGTCP2_ERR_DISCARD_PKT: c_int = -226` |  |
+| `NGTCP2_ERR_CONN_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_CONN_ID_BLOCKED: c_int = -227` |  |
+| `NGTCP2_ERR_INTERNAL:` | const | `pub const NGTCP2_ERR_INTERNAL: c_int = -228` |  |
+| `NGTCP2_ERR_WRITE_MORE:` | const | `pub const NGTCP2_ERR_WRITE_MORE: c_int = -230` |  |
+| `NGTCP2_ERR_RETRY:` | const | `pub const NGTCP2_ERR_RETRY: c_int = -231` |  |
+| `NGTCP2_ERR_DROP_CONN:` | const | `pub const NGTCP2_ERR_DROP_CONN: c_int = -232` |  |
+| `NGTCP2_ERR_HANDSHAKE_TIMEOUT:` | const | `pub const NGTCP2_ERR_HANDSHAKE_TIMEOUT: c_int = -236` |  |
+| `NGTCP2_ERR_IDLE_CLOSE:` | const | `pub const NGTCP2_ERR_IDLE_CLOSE: c_int = -238` |  |
+| `NGTCP2_ERR_FATAL:` | const | `pub const NGTCP2_ERR_FATAL: c_int = -500` |  |
+| `NGTCP2_ERR_NOMEM:` | const | `pub const NGTCP2_ERR_NOMEM: c_int = -501` |  |
+| `NGTCP2_ERR_CALLBACK_FAILURE:` | const | `pub const NGTCP2_ERR_CALLBACK_FAILURE: c_int = -502` |  |
+| `NGTCP2_TRANSPORT_PARAMS_VERSION:` | const | `pub const NGTCP2_TRANSPORT_PARAMS_VERSION: c_int = 1` |  |
+| `NGTCP2_CONN_INFO_VERSION:` | const | `pub const NGTCP2_CONN_INFO_VERSION: c_int = 2` |  |
+| `NGTCP2_SETTINGS_VERSION:` | const | `pub const NGTCP2_SETTINGS_VERSION: c_int = 5` |  |
+| `NGTCP2_CALLBACKS_VERSION:` | const | `pub const NGTCP2_CALLBACKS_VERSION: c_int = 6` |  |
+| `NGTCP2_WRITE_STREAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_NONE: c_uint = 0` |  |
+| `NGTCP2_WRITE_STREAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_MORE: c_uint = 1` |  |
+| `NGTCP2_WRITE_STREAM_FLAG_FIN:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_FIN: c_uint = 2` |  |
+| `NGTCP2_WRITE_DATAGRAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_NONE: c_uint = 0` |  |
+| `NGTCP2_WRITE_DATAGRAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_MORE: c_uint = 1` |  |
+| `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2:` | const | `pub const NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2: u64 = 90` |  |
+| `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN:` | const | `pub const NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN: u64 = 41` |  |
 
 ## `std::sys::vendor::zstd`
 

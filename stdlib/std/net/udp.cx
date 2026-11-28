@@ -1346,18 +1346,28 @@ pub fn UdpSocket.recv_from(self: &Self, buf: SliceMut<u8>): RecvPacket fails io:
     }
 }
 
+/// Mutable registration slot shared between `Readable` and composite async leaves.
+pub(std) struct WakeSlot {
+    reg: task::Registration?;
+}
+
+/// Returns an empty `WakeSlot`.
+pub(std) fn WakeSlot.new(): WakeSlot {
+    return WakeSlot { reg: null };
+}
+
 /// Async operation leaf waiting for `socket` to become readable on `task::Context.reactor`.
 /// Dropping `Readable` immediately deregisters its reactor watch.
 pub ref struct Readable impl task::Operation {
     socket: &UdpSocket;
-    registration: task::Registration?;
+    registration: WakeSlot;
 }
 
 type Readable.Output = io::Error?;
 
 /// Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`.
 pub fn UdpSocket.readable(self: &Self): Readable from self {
-    return Readable { socket: self, registration: null };
+    return Readable { socket: self, registration: WakeSlot.new() };
 }
 
 fn socket_is_readable(sock: &UdpSocket): bool fails io::Error {
@@ -1390,33 +1400,37 @@ fn socket_is_readable(sock: &UdpSocket): bool fails io::Error {
 }
 
 @target::os("windows")
-fn win_poll_readable(self: &mut Readable, cx: &mut task::Context): task::Poll<io::Error?> {
+fn win_poll_readable(
+    socket: &UdpSocket,
+    registration: &mut WakeSlot,
+    cx: &mut task::Context
+): task::Poll<io::Error?> {
     unsafe {
-        discard wsa_reset_event(self.socket.wait_event.as_raw());
+        discard wsa_reset_event(socket.wait_event.as_raw());
     }
     // Re-check after resetting manual event so a datagram arriving before reset is never missed.
-    match socket_is_readable(self.socket) {
+    match socket_is_readable(socket) {
         ok(ready_after) => {
             if (ready_after) {
-                self.registration = null;
+                registration.reg = null;
                 return task::Poll<io::Error?>.ready { value: null };
             }
         },
         err(e) => {
-            self.registration = null;
+            registration.reg = null;
             return task::Poll<io::Error?>.ready { value: e };
         },
     }
-    self.registration = null;
-    match cx.register(&self.socket.wait_event) {
+    registration.reg = null;
+    match cx.register(&socket.wait_event) {
         ok(reg) => {
             if (reg == null) {
-                match self.socket.wait_event.wait_forever() {
+                match socket.wait_event.wait_forever() {
                     ok() => { return task::Poll<io::Error?>.ready { value: null }; },
                     err(e) => { return task::Poll<io::Error?>.ready { value: e }; },
                 }
             }
-            self.registration = move reg;
+            registration.reg = move reg;
         },
         err(e) => {
             return task::Poll<io::Error?>.ready { value: e };
@@ -1426,17 +1440,21 @@ fn win_poll_readable(self: &mut Readable, cx: &mut task::Context): task::Poll<io
 }
 
 @target::family("posix")
-fn posix_poll_readable(self: &mut Readable, cx: &mut task::Context): task::Poll<io::Error?> {
-    self.registration = null;
-    match cx.register(&self.socket.fd_handle) {
+fn posix_poll_readable(
+    socket: &UdpSocket,
+    registration: &mut WakeSlot,
+    cx: &mut task::Context
+): task::Poll<io::Error?> {
+    registration.reg = null;
+    match cx.register(&socket.fd_handle) {
         ok(reg) => {
             if (reg == null) {
-                match self.socket.fd_handle.wait_forever() {
+                match socket.fd_handle.wait_forever() {
                     ok() => { return task::Poll<io::Error?>.ready { value: null }; },
                     err(e) => { return task::Poll<io::Error?>.ready { value: e }; },
                 }
             }
-            self.registration = move reg;
+            registration.reg = move reg;
         },
         err(e) => {
             return task::Poll<io::Error?>.ready { value: e };
@@ -1445,24 +1463,33 @@ fn posix_poll_readable(self: &mut Readable, cx: &mut task::Context): task::Poll<
     return task::Poll<io::Error?>.pending;
 }
 
-/// Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending.
-pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
-    match socket_is_readable(self.socket) {
+/// Polls socket readability on an external wake slot (for composite leaves such as QUIC).
+pub(std) fn UdpSocket.poll_readable(
+    self: &Self,
+    registration: &mut WakeSlot,
+    cx: &mut task::Context
+): task::Poll<io::Error?> {
+    match socket_is_readable(self) {
         ok(ready_now) => {
             if (ready_now) {
-                self.registration = null;
+                registration.reg = null;
                 return task::Poll<io::Error?>.ready { value: null };
             }
         },
         err(e) => {
-            self.registration = null;
+            registration.reg = null;
             return task::Poll<io::Error?>.ready { value: e };
         },
     }
     @target::os("windows") {
-        return win_poll_readable(self, cx);
+        return win_poll_readable(self, registration, cx);
     }
     @target::family("posix") {
-        return posix_poll_readable(self, cx);
+        return posix_poll_readable(self, registration, cx);
     }
+}
+
+/// Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending.
+pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.socket.poll_readable(&mut self.registration, cx);
 }

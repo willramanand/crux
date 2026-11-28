@@ -1,0 +1,280 @@
+/// Shared error, identity handle, transport limits, and event types for `std::net::quic`
+/// (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: core.
+module std::net::quic::error;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::hash::Hash;
+import std::hash::SipHash13;
+import std::io;
+import std::net::addr as net;
+import std::net::udp as udp;
+import std::ops::Eq;
+import std::string::StringView;
+import std::time::Duration;
+
+/// Opaque generation-tagged handle identifying a QUIC connection inside an `Engine`.
+pub struct ConnId impl Eq, Hash {
+    slot: u32;
+    generation: u32;
+}
+
+/// Constructs a `ConnId` from a slot index and generation tag (internal use in `quic`).
+pub(std) fn ConnId.from_parts(slot: u32, generation: u32): Self {
+    return ConnId { slot: slot, generation: generation };
+}
+
+/// Returns the internal table index.
+pub(std) fn ConnId.slot_index(self: &Self): u32 {
+    return self.slot;
+}
+
+/// Returns the generation counter.
+pub(std) fn ConnId.gen(self: &Self): u32 {
+    return self.generation;
+}
+
+/// Equality check for `ConnId`.
+pub fn ConnId.Eq.eq(self: &Self, other: &Self): bool {
+    return self.slot == other.slot && self.generation == other.generation;
+}
+
+/// Hash implementation for `ConnId`.
+pub fn ConnId.Hash.hash(self: &Self, state: &mut SipHash13) {
+    state.write_u32(self.slot);
+    state.write_u32(self.generation);
+}
+
+/// Identifier of a QUIC stream (RFC 9000 sec 2.1).
+pub struct StreamId impl Eq, Hash {
+    pub raw: i64;
+}
+
+/// Wraps a raw QUIC 62-bit stream ID.
+pub fn StreamId.from_raw(raw: i64): Self {
+    return StreamId { raw: raw };
+}
+
+/// Returns `true` if the stream is bidirectional (bit 1 clear).
+pub fn StreamId.is_bidi(self: &Self): bool {
+    return (self.raw & 2) == 0;
+}
+
+/// Returns `true` if the stream is unidirectional (bit 1 set).
+pub fn StreamId.is_uni(self: &Self): bool {
+    return (self.raw & 2) != 0;
+}
+
+/// Returns `true` if initiated by the client (bit 0 clear).
+pub fn StreamId.is_client_initiated(self: &Self): bool {
+    return (self.raw & 1) == 0;
+}
+
+/// Returns `true` if initiated by the server (bit 0 set).
+pub fn StreamId.is_server_initiated(self: &Self): bool {
+    return (self.raw & 1) != 0;
+}
+
+/// Equality check for `StreamId`.
+pub fn StreamId.Eq.eq(self: &Self, other: &Self): bool {
+    return self.raw == other.raw;
+}
+
+/// Hash implementation for `StreamId`.
+pub fn StreamId.Hash.hash(self: &Self, state: &mut SipHash13) {
+    state.write_u64(self.raw as u64);
+}
+
+/// Error category for `std::net::quic` operations.
+pub enum ErrorKind impl Eq {
+    invalid_input,
+    tls,
+    pin_mismatch,
+    alpn_mismatch,
+    protocol,
+    closed,
+    stale,
+    stream_limit,
+    conn_limit,
+    too_large,
+    unsupported,
+    io,
+    internal,
+}
+
+fn error_kind_id(k: ErrorKind): u32 {
+    return match k {
+        .invalid_input => 0,
+        .tls => 1,
+        .pin_mismatch => 2,
+        .alpn_mismatch => 3,
+        .protocol => 4,
+        .closed => 5,
+        .stale => 6,
+        .stream_limit => 7,
+        .conn_limit => 8,
+        .too_large => 9,
+        .unsupported => 10,
+        .io => 11,
+        .internal => 12,
+    };
+}
+
+/// Equality check for `ErrorKind`.
+pub fn ErrorKind.Eq.eq(self: &Self, other: &Self): bool {
+    return error_kind_id(*self) == error_kind_id(*other);
+}
+
+/// Error returned by `std::net::quic` operations.
+pub struct Error impl fmt::Describe {
+    pub kind: ErrorKind;
+    pub code: i64;
+}
+
+/// Constructs an `Error` with zero numeric code.
+pub fn Error.new(kind: ErrorKind): Self {
+    return Error { kind: kind, code: 0 };
+}
+
+/// Constructs an `Error` carrying a specific library or wire code.
+pub fn Error.with_code(kind: ErrorKind, code: i64): Self {
+    return Error { kind: kind, code: code };
+}
+
+/// Wraps a `std::io::Error` into a QUIC `.io` error.
+pub fn Error.from_io(err: io::Error): Self {
+    return Error { kind: ErrorKind.io, code: err.code as i64 };
+}
+
+/// Human-readable description of a QUIC error.
+pub fn Error.description(self: &Self): StringView {
+    return match self.kind {
+        .invalid_input => "invalid QUIC input or configuration",
+        .tls => "TLS 1.3 handshake or certificate error",
+        .pin_mismatch => "peer certificate SHA-256 hash did not match any pinned trust entry",
+        .alpn_mismatch => "application-layer protocol negotiation failed",
+        .protocol => "QUIC wire protocol violation",
+        .closed => "QUIC connection is closed or draining",
+        .stale => "stale QUIC connection or stream handle",
+        .stream_limit => "peer or local stream concurrency limit reached",
+        .conn_limit => "maximum QUIC connection limit reached",
+        .too_large => "QUIC datagram or certificate buffer exceeds maximum size",
+        .unsupported => "QUIC feature disabled or unsupported by peer",
+        .io => "underlying UDP I/O failure",
+        .internal => "internal QUIC engine failure",
+    };
+}
+
+/// Reason a QUIC connection transitioned to closed.
+pub enum CloseReason impl Eq {
+    application { pub code: u64 },
+    transport { pub code: u64 },
+    idle_timeout,
+    pin_mismatch,
+    alpn_mismatch,
+    tls_error,
+    stateless_reset,
+    local,
+}
+
+fn close_reason_tag(r: &CloseReason): u32 {
+    return match *r {
+        .application { code: _ } => 0,
+        .transport { code: _ } => 1,
+        .idle_timeout => 2,
+        .pin_mismatch => 3,
+        .alpn_mismatch => 4,
+        .tls_error => 5,
+        .stateless_reset => 6,
+        .local => 7,
+    };
+}
+
+/// Equality check for `CloseReason`.
+pub fn CloseReason.Eq.eq(self: &Self, other: &Self): bool {
+    let ta = close_reason_tag(self);
+    if (ta != close_reason_tag(other)) {
+        return false;
+    }
+    if (ta == 0) {
+        if let .application { code: a } = *self {
+            if let .application { code: b } = *other {
+                return a == b;
+            }
+        }
+    }
+    if (ta == 1) {
+        if let .transport { code: a } = *self {
+            if let .transport { code: b } = *other {
+                return a == b;
+            }
+        }
+    }
+    return true;
+}
+
+/// Event emitted by an `Engine` or `Endpoint`.
+pub enum Event {
+    connected { pub conn: ConnId },
+    incoming { pub conn: ConnId, pub remote: net::SocketAddr },
+    stream_opened { pub conn: ConnId, pub stream: StreamId },
+    readable { pub conn: ConnId, pub stream: StreamId },
+    writable { pub conn: ConnId, pub stream: StreamId },
+    stream_reset { pub conn: ConnId, pub stream: StreamId, pub code: u64 },
+    stop_sending { pub conn: ConnId, pub stream: StreamId, pub code: u64 },
+    datagram { pub conn: ConnId },
+    datagram_lost { pub conn: ConnId, pub id: u64 },
+    closed { pub conn: ConnId, pub reason: CloseReason },
+}
+
+/// Outbound UDP packet or coalesced GSO/USO batch emitted by `Engine.poll_transmit`.
+pub struct Transmit {
+    pub to: net::SocketAddr;
+    pub ecn: udp::Ecn;
+    pub segment_size: u16;
+    pub payload: ArrayList<u8>;
+}
+
+/// Returns an empty `Transmit` buffer ready to pass to `Engine.poll_transmit`.
+pub fn Transmit.new(): Self {
+    return Transmit {
+        to: net::SocketAddr.v4(0, 0, 0, 0, 0),
+        ecn: udp::Ecn.not_ect,
+        segment_size: 0,
+        payload: ArrayList<u8>.new(),
+    };
+}
+
+/// Resource, concurrency, and flow-control bounds enforced by a QUIC `Engine`.
+pub struct TransportLimits {
+    pub max_connections: u32;
+    pub max_streams_bidi: u64;
+    pub max_streams_uni: u64;
+    pub initial_max_data: u64;
+    pub initial_max_stream_data_bidi: u64;
+    pub initial_max_stream_data_uni: u64;
+    pub max_idle_timeout: Duration;
+    pub handshake_timeout: Duration;
+    pub max_datagram_frame_size: u64;
+    pub max_recv_buf_per_stream: usize;
+    pub retry_threshold: u32;
+}
+
+/// Safe default bounds suitable for game and RPC servers (`D-GX.60`, security audit caps).
+pub fn TransportLimits.default(): Self {
+    return TransportLimits {
+        max_connections: 1024,
+        max_streams_bidi: 100,
+        max_streams_uni: 100,
+        initial_max_data: 4194304,
+        initial_max_stream_data_bidi: 1048576,
+        initial_max_stream_data_uni: 262144,
+        max_idle_timeout: Duration.from_secs(30),
+        handshake_timeout: Duration.from_secs(10),
+        max_datagram_frame_size: 0,
+        max_recv_buf_per_stream: 1048576,
+        retry_threshold: 64,
+    };
+}

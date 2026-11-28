@@ -1951,6 +1951,17 @@ class Generator {
                         }
                     }
                     mapped = g.map_type(field_type, Use::Field, state.reason);
+                    if (!mapped && canonical.kind == CXType_Pointer) {
+                        const CXType pointee = g.clang_.clang_getCanonicalType(
+                            g.clang_.clang_getPointeeType(canonical));
+                        if (pointee.kind == CXType_FunctionProto &&
+                            g.clang_.clang_isFunctionTypeVariadic(pointee)) {
+                            state.reason.clear();
+                            mapped = "void*?";
+                            state.body
+                                << "    /// Not bound (variadic function pointer); layout only.\n";
+                        }
+                    }
                 }
                 if (!mapped) {
                     state.ok = false;

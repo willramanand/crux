@@ -1,0 +1,12 @@
+# ngtcp2 pin (docs/architecture/vortex-net-crypto.md NC.6). Source = upstream GitHub release tarball,
+# fetched into the content-addressed cache by `scripts/vendor_c.py fetch ngtcp2`, never committed.
+# Compiles lib/ + crypto/shared.c + crypto/boringssl/boringssl.c against prefixed AWS-LC headers.
+name = ngtcp2
+version = 1.26.0
+url = https://github.com/ngtcp2/ngtcp2/releases/download/v1.26.0/ngtcp2-1.26.0.tar.gz
+sha256 = 85174d674e7f8fd911a827c6e483fd417b21b1f54d7853dac464cee446c8d35f
+max_bytes = 4194304
+archive_root = ngtcp2-1.26.0
+license = MIT
+license_file = COPYING
+license_sha256 = 542dd526d2ea23565f0571cc68df6f05ed11248a90ff0f32de19d8ba589db513

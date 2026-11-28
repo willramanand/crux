@@ -1,0 +1,777 @@
+/// TLS 1.3 identity (P-256 self-signed X.509v3), strict SHA-256 certificate pinning (`Trust`),
+/// ALPN configuration, and BoringSSL/AWS-LC context wiring for `std::net::quic`
+/// (`docs/architecture/vortex-net-crypto.md` D-GX.60, D-GX.61).
+///
+/// Layer: os.
+module std::net::quic::tls;
+
+import std::collection::ArrayList;
+import std::crypto;
+import std::crypto::sha2;
+import std::fmt;
+import std::net::addr as net;
+import std::net::quic::error::CloseReason;
+import std::net::quic::error::Error;
+import std::net::quic::error::ErrorKind;
+import std::net::quic::error::TransportLimits;
+import std::random::os as os_rand;
+import std::string::String;
+import std::string::StringView;
+import std::sys::vendor::awslc as awslc;
+import std::sys::vendor::ngtcp2 as ngtcp2;
+import std::time::Duration;
+
+/// TLS 1.3 protocol version constant (`0x0304`).
+pub const TLS1_3_VERSION: u16 = 0x0304;
+/// TLS 1.2 protocol version constant (`0x0303`).
+pub const TLS1_2_VERSION: u16 = 0x0303;
+
+const SSL_VERIFY_PEER: c_int = 1;
+const SSL_OP_NO_TICKET: u32 = 0x4000;
+const SSL_AD_BAD_CERTIFICATE: u8 = 42;
+const SSL_TLSEXT_ERR_OK: c_int = 0;
+const SSL_TLSEXT_ERR_ALERT_FATAL: c_int = 2;
+const OPENSSL_NPN_NEGOTIATED: c_int = 1;
+const NID_X9_62_PRIME256V1: c_int = 415;
+const NID_SUBJECT_ALT_NAME: c_int = 85;
+const NID_BASIC_CONSTRAINTS: c_int = 87;
+const NID_KEY_USAGE: c_int = 83;
+const NID_EXT_KEY_USAGE: c_int = 126;
+const MBSTRING_ASC: c_int = 4097;
+
+/// Server TLS identity holding a P-256 key pair and self-signed or loaded X.509 certificate.
+/// Never implements `Eq`; `fmt::Describe` prints redacted output; secret key DER is scrubbed on drop.
+pub struct Identity impl fmt::Describe, unsafe Transfer {
+    cert_der_bytes: ArrayList<u8>;
+    key_der_bytes: ArrayList<u8>;
+    cert_sha256: u8[32];
+    x509: awslc::X509*?;
+    pkey: awslc::EVP_PKEY*?;
+}
+
+drop fn Identity(self: &mut Identity) {
+    crypto::cleanse(self.key_der_bytes.as_mut_slice());
+    unsafe {
+        if (self.pkey != null) {
+            awslc::EVP_PKEY_free(self.pkey);
+            self.pkey = null;
+        }
+        if (self.x509 != null) {
+            awslc::X509_free(self.x509);
+            self.x509 = null;
+        }
+    }
+}
+
+/// Redacted human-readable description (never discloses private key material).
+pub fn Identity.description(self: &Self): StringView {
+    return "Identity(<redacted>)";
+}
+
+/// Returns the SHA-256 digest of the leaf certificate DER bytes for pinning (`Trust.pinned`).
+pub fn Identity.cert_hash(self: &Self): u8[32] {
+    return self.cert_sha256;
+}
+
+/// Returns the DER-encoded X.509 certificate bytes.
+pub fn Identity.cert_der(self: &Self): Slice<u8> from self {
+    return self.cert_der_bytes.as_slice();
+}
+
+/// Returns the internal X.509 handle (for `TlsContext` configuration only).
+pub(std) fn Identity.x509_handle(self: &Self): awslc::X509*? {
+    return self.x509;
+}
+
+/// Returns the internal EVP_PKEY handle (for `TlsContext` configuration only).
+pub(std) fn Identity.pkey_handle(self: &Self): awslc::EVP_PKEY*? {
+    return self.pkey;
+}
+
+fn is_safe_dns_san(name: StringView): bool {
+    let raw = name.bytes();
+    if (raw.len() == 0 || raw.len() > 253) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let ch = raw[i];
+        let ok_ch = (ch >= 97 && ch <= 122)
+            || (ch >= 65 && ch <= 90)
+            || (ch >= 48 && ch <= 57)
+            || ch == 45
+            || ch == 46
+            || ch == 95;
+        if (!ok_ch) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn append_bytes(dst: &mut ArrayList<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < src.len()) {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+fn build_san_and_cn(names: Slice<StringView>): (ArrayList<u8>, ArrayList<u8>) fails Error {
+    if (names.len() == 0) {
+        return err(Error.new(.invalid_input));
+    }
+    var san = ArrayList<u8>.new();
+    var cn = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < names.len()) {
+        let entry = names[i];
+        if (i > 0) {
+            san.push(44); // ','
+        }
+        match net::IpAddr.parse(entry) {
+            ok(ip) => {
+                let canon = ip.to_string();
+                if (i == 0) {
+                    append_bytes(&mut cn, canon.view().bytes());
+                }
+                append_bytes(&mut san, "IP:".bytes());
+                append_bytes(&mut san, canon.view().bytes());
+            },
+            err(_) => {
+                if (!is_safe_dns_san(entry)) {
+                    return err(Error.new(.invalid_input));
+                }
+                if (i == 0) {
+                    append_bytes(&mut cn, entry.bytes());
+                }
+                append_bytes(&mut san, "DNS:".bytes());
+                append_bytes(&mut san, entry.bytes());
+            },
+        }
+        i += 1;
+    }
+    san.push(0);
+    return ok((move san, move cn));
+}
+
+fn add_x509_ext_nid(cert: awslc::X509*, nid: c_int, val_cstr: (const c_char*)?): bool {
+    unsafe {
+        if let ext = awslc::X509V3_EXT_conf_nid(null, null, nid, val_cstr) {
+            let added = awslc::X509_add_ext(cert, ext.cast_const(), -1);
+            awslc::X509_EXTENSION_free(ext);
+            return added == 1;
+        }
+        return false;
+    }
+}
+
+fn set_random_serial(cert: awslc::X509*): bool {
+    var serial_bytes: u8[16] = [0; 16];
+    os_rand::fill(&mut serial_bytes[..]);
+    serial_bytes[0] = (serial_bytes[0] & 0x7F) | 0x40;
+    unsafe {
+        if let bn = awslc::BN_bin2bn(&raw serial_bytes[0], 16, null) {
+            let s = awslc::X509_get_serialNumber(cert);
+            let res = awslc::BN_to_ASN1_INTEGER(bn.cast_const(), s);
+            awslc::BN_free(bn);
+            return res != null;
+        }
+        return false;
+    }
+}
+
+fn populate_x509_fields(
+    cert: awslc::X509*,
+    pkey: awslc::EVP_PKEY*,
+    secs: u64,
+    cn_bytes: Slice<u8>,
+    san_cstr: Slice<u8>
+): bool {
+    unsafe {
+        var ok_all = awslc::X509_set_version(cert, 2) == 1
+            && set_random_serial(cert)
+            && awslc::X509_gmtime_adj(awslc::X509_getm_notBefore(cert), -60) != null
+            && awslc::X509_gmtime_adj(awslc::X509_getm_notAfter(cert), secs as c_long) != null
+            && awslc::X509_set_pubkey(cert, pkey) == 1;
+        if (!ok_all) {
+            return false;
+        }
+        let subj = awslc::X509_get_subject_name(cert.cast_const());
+        var cn_tag: u8[3] = [67, 78, 0];
+        if (subj == null
+            || awslc::X509_NAME_add_entry_by_txt(
+                subj,
+                (&raw cn_tag[0]).cast<c_char>(),
+                MBSTRING_ASC,
+                &raw cn_bytes[0],
+                cn_bytes.len() as awslc::ossl_ssize_t,
+                -1,
+                0
+            ) != 1
+            || awslc::X509_set_issuer_name(cert, subj) != 1) {
+            return false;
+        }
+        var bc_z = ArrayList<u8>.new();
+        append_bytes(&mut bc_z, "critical,CA:FALSE".bytes());
+        bc_z.push(0);
+        var ku_z = ArrayList<u8>.new();
+        append_bytes(&mut ku_z, "critical,digitalSignature,keyEncipherment".bytes());
+        ku_z.push(0);
+        var eku_z = ArrayList<u8>.new();
+        append_bytes(&mut eku_z, "serverAuth,clientAuth".bytes());
+        eku_z.push(0);
+        return add_x509_ext_nid(cert, NID_BASIC_CONSTRAINTS, (&raw bc_z[0]).cast<c_char>())
+            && add_x509_ext_nid(cert, NID_KEY_USAGE, (&raw ku_z[0]).cast<c_char>())
+            && add_x509_ext_nid(cert, NID_EXT_KEY_USAGE, (&raw eku_z[0]).cast<c_char>())
+            && add_x509_ext_nid(cert, NID_SUBJECT_ALT_NAME, (&raw san_cstr[0]).cast<c_char>())
+            && awslc::X509_sign(cert, pkey, awslc::EVP_sha256()) > 0;
+    }
+}
+
+fn export_cert_der(cert: awslc::X509*): ArrayList<u8> fails Error {
+    unsafe {
+        var raw_ptr: u8*? = null;
+        let n = awslc::i2d_X509(cert, (&raw mut raw_ptr).cast<u8*>());
+        if (n <= 0) {
+            if let p = raw_ptr { awslc::OPENSSL_free(p.cast<void>()); }
+            return err(Error.new(.tls));
+        }
+        if let p = raw_ptr {
+            var out = ArrayList<u8>.new();
+            out.reserve(n as usize);
+            var j: usize = 0;
+            while (j < (n as usize)) {
+                out.push(*p.add(j));
+                j += 1;
+            }
+            awslc::OPENSSL_free(p.cast<void>());
+            return ok(move out);
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+fn export_key_der(pkey: awslc::EVP_PKEY*): ArrayList<u8> fails Error {
+    unsafe {
+        var raw_ptr: u8*? = null;
+        let n = awslc::i2d_PrivateKey(pkey.cast_const(), (&raw mut raw_ptr).cast<u8*>());
+        if (n <= 0) {
+            if let p = raw_ptr { awslc::OPENSSL_free(p.cast<void>()); }
+            return err(Error.new(.tls));
+        }
+        if let p = raw_ptr {
+            var out = ArrayList<u8>.new();
+            out.reserve(n as usize);
+            var j: usize = 0;
+            while (j < (n as usize)) {
+                out.push(*p.add(j));
+                j += 1;
+            }
+            awslc::OPENSSL_cleanse(p.cast<void>(), n as c_size);
+            awslc::OPENSSL_free(p.cast<void>());
+            return ok(move out);
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+/// Generates a P-256 EC key pair and self-signed X.509v3 certificate covering `names`
+/// (IP addresses or DNS hostnames) for `validity` duration (`D-GX.60`).
+pub fn Identity.self_signed(names: Slice<StringView>, validity: Duration): Identity fails Error {
+    unsafe {
+        discard awslc::CRYPTO_library_init();
+    }
+    let (san_cstr, cn_bytes) = try build_san_and_cn(names);
+    var secs = validity.as_secs();
+    if (secs < 60) {
+        secs = 60;
+    }
+    if (secs > 315360000) {
+        secs = 315360000;
+    }
+
+    unsafe {
+        if let ec_nn = awslc::EC_KEY_new_by_curve_name(NID_X9_62_PRIME256V1) {
+            if (awslc::EC_KEY_generate_key(ec_nn) != 1) {
+                awslc::EC_KEY_free(ec_nn);
+                return err(Error.new(.tls));
+            }
+            if let pkey = awslc::EVP_PKEY_new() {
+                if (awslc::EVP_PKEY_assign_EC_KEY(pkey, ec_nn) != 1) {
+                    awslc::EC_KEY_free(ec_nn);
+                    awslc::EVP_PKEY_free(pkey);
+                    return err(Error.new(.tls));
+                }
+                if let cert = awslc::X509_new() {
+                    if (!populate_x509_fields(cert, pkey, secs, cn_bytes.as_slice(), san_cstr.as_slice())) {
+                        awslc::X509_free(cert);
+                        awslc::EVP_PKEY_free(pkey);
+                        return err(Error.new(.tls));
+                    }
+                    var cert_der = ArrayList<u8>.new();
+                    match export_cert_der(cert) {
+                        ok(d) => { cert_der = move d; },
+                        err(e) => {
+                            awslc::X509_free(cert);
+                            awslc::EVP_PKEY_free(pkey);
+                            return err(e);
+                        },
+                    }
+                    var key_der = ArrayList<u8>.new();
+                    match export_key_der(pkey) {
+                        ok(d) => { key_der = move d; },
+                        err(e) => {
+                            awslc::X509_free(cert);
+                            awslc::EVP_PKEY_free(pkey);
+                            return err(e);
+                        },
+                    }
+                    let digest = sha2::sha256(cert_der.as_slice());
+                    return ok(Identity {
+                        cert_der_bytes: move cert_der,
+                        key_der_bytes: move key_der,
+                        cert_sha256: digest,
+                        x509: cert,
+                        pkey: pkey,
+                    });
+                }
+                awslc::EVP_PKEY_free(pkey);
+                return err(Error.new(.tls));
+            }
+            awslc::EC_KEY_free(ec_nn);
+            return err(Error.new(.tls));
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+/// Server verification policy for QUIC clients (`D-GX.60`: strict SHA-256 certificate pinning).
+pub enum Trust {
+    pinned { pub hashes: ArrayList<u8[32]> },
+}
+
+/// Creates a `Trust.pinned` containing a single SHA-256 certificate hash.
+pub fn Trust.pinned_one(hash: u8[32]): Self {
+    var list = ArrayList<u8[32]>.new();
+    list.push(hash);
+    return Trust.pinned { hashes: move list };
+}
+
+/// QUIC server configuration.
+pub struct ServerConfig {
+    pub identity: Identity;
+    pub alpn: ArrayList<String>;
+    pub limits: TransportLimits;
+    pub local_addr: net::SocketAddr;
+}
+
+/// Builds a `ServerConfig` with default `TransportLimits` and unspecified bind address.
+pub fn ServerConfig.new(identity: Identity, alpn: Slice<StringView>): Self fails Error {
+    if (alpn.len() == 0) {
+        return err(Error.new(.invalid_input));
+    }
+    var protos = ArrayList<String>.new();
+    protos.reserve(alpn.len());
+    var i: usize = 0;
+    while (i < alpn.len()) {
+        if (alpn[i].byte_len() == 0 || alpn[i].byte_len() > 255) {
+            return err(Error.new(.invalid_input));
+        }
+        protos.push(String.from(alpn[i]));
+        i += 1;
+    }
+    return ok(ServerConfig {
+        identity: move identity,
+        alpn: move protos,
+        limits: TransportLimits.default(),
+        local_addr: net::SocketAddr.v4(0, 0, 0, 0, 0),
+    });
+}
+
+/// QUIC client configuration.
+pub struct ClientConfig {
+    pub trust: Trust;
+    pub alpn: ArrayList<String>;
+    pub limits: TransportLimits;
+    pub local_addr: net::SocketAddr;
+}
+
+/// Builds a `ClientConfig` with default `TransportLimits` and unspecified local address.
+pub fn ClientConfig.new(trust: Trust, alpn: Slice<StringView>): Self fails Error {
+    if (alpn.len() == 0) {
+        return err(Error.new(.invalid_input));
+    }
+    var protos = ArrayList<String>.new();
+    protos.reserve(alpn.len());
+    var i: usize = 0;
+    while (i < alpn.len()) {
+        if (alpn[i].byte_len() == 0 || alpn[i].byte_len() > 255) {
+            return err(Error.new(.invalid_input));
+        }
+        protos.push(String.from(alpn[i]));
+        i += 1;
+    }
+    return ok(ClientConfig {
+        trust: move trust,
+        alpn: move protos,
+        limits: TransportLimits.default(),
+        local_addr: net::SocketAddr.v4(0, 0, 0, 0, 0),
+    });
+}
+
+/// Heap-owned wire-format ALPN list `[len, bytes..., ...]`.
+pub(std) struct AlpnWire {
+    pub bytes: ArrayList<u8>;
+}
+
+/// Heap-owned SHA-256 certificate pin list for client verification.
+pub(std) struct PinList {
+    pub hashes: ArrayList<u8[32]>;
+}
+
+/// Per-connection bridge connecting `ngtcp2_conn*`, BoringSSL `SSL` ex_data, and pin failure state.
+pub(std) struct TlsBinding impl unsafe Transfer {
+    pub conn_ptr: void*?;
+    pub pin_list: (const PinList*)?;
+    pub pin_failed: bool;
+    pub alpn_failed: bool;
+    pub conn_ref: ngtcp2::ngtcp2_crypto_conn_ref;
+}
+
+extern C fn binding_get_conn_cb(conn_ref: ngtcp2::ngtcp2_crypto_conn_ref*?): ngtcp2::ngtcp2_conn*? {
+    unsafe {
+        if let cref = conn_ref {
+            if let udata = (*cref).user_data {
+                let b = udata.cast<TlsBinding>();
+                if let cptr = (*b).conn_ptr {
+                    return cptr.cast<ngtcp2::ngtcp2_conn>();
+                }
+            }
+        }
+        return null;
+    }
+}
+
+fn mark_alpn_failed(ssl: awslc::SSL*?) {
+    unsafe {
+        if let s = ssl {
+            if let ref_raw = awslc::SSL_get_ex_data(s.cast_const(), 0) {
+                let cref = ref_raw.cast<ngtcp2::ngtcp2_crypto_conn_ref>();
+                if let udata = (*cref).user_data {
+                    let b = udata.cast<TlsBinding>();
+                    (*b).alpn_failed = true;
+                }
+            }
+        }
+    }
+}
+
+extern C fn server_alpn_select_cb(
+    ssl: awslc::SSL*?,
+    out: (const u8*)*?,
+    outlen: u8*?,
+    in_buf: (const u8*)?,
+    inlen: c_uint,
+    arg: void*?
+): c_int {
+    unsafe {
+        if let arg_p = arg {
+            if (in_buf == null || out == null || outlen == null) {
+                return SSL_TLSEXT_ERR_ALERT_FATAL;
+            }
+            let wire = arg_p.cast<AlpnWire>().cast_const();
+            let wslice = (*wire).bytes.as_slice();
+            if (wslice.len() == 0) {
+                return SSL_TLSEXT_ERR_ALERT_FATAL;
+            }
+            var chosen: u8*? = null;
+            let rc = awslc::SSL_select_next_proto(
+                (&raw mut chosen).cast<u8*>(),
+                outlen,
+                &raw wslice[0],
+                wslice.len() as c_uint,
+                in_buf,
+                inlen
+            );
+            if (rc != OPENSSL_NPN_NEGOTIATED) {
+                mark_alpn_failed(ssl);
+                return SSL_TLSEXT_ERR_ALERT_FATAL;
+            }
+            if let out_p = out {
+                if let ch = chosen {
+                    *out_p = ch.cast_const();
+                    return SSL_TLSEXT_ERR_OK;
+                }
+            }
+            mark_alpn_failed(ssl);
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+}
+
+fn reject_pin(out_alert: u8*?): awslc::ssl_verify_result_t {
+    unsafe {
+        if let alert = out_alert {
+            *alert = SSL_AD_BAD_CERTIFICATE;
+        }
+    }
+    return awslc::ssl_verify_result_t.ssl_verify_invalid;
+}
+
+extern C fn client_pin_verify_cb(ssl: awslc::SSL*?, out_alert: u8*?): awslc::ssl_verify_result_t {
+    unsafe {
+        if let s = ssl {
+            if let ref_raw = awslc::SSL_get_ex_data(s.cast_const(), 0) {
+                let cref = ref_raw.cast<ngtcp2::ngtcp2_crypto_conn_ref>();
+                if let udata = (*cref).user_data {
+                    let b = udata.cast<TlsBinding>();
+                    if let pin_ptr = (*b).pin_list {
+                        let pins = &(*pin_ptr).hashes;
+                        if (pins.len() == 0) {
+                            (*b).pin_failed = true;
+                            return reject_pin(out_alert);
+                        }
+                        if let chain = awslc::SSL_get0_peer_certificates(s.cast_const()) {
+                            let sk = chain.cast<awslc::OPENSSL_STACK>();
+                            if (awslc::OPENSSL_sk_num(sk) == 0) {
+                                (*b).pin_failed = true;
+                                return reject_pin(out_alert);
+                            }
+                            if let leaf_raw = awslc::OPENSSL_sk_value(sk, 0) {
+                                let leaf = leaf_raw.cast<awslc::CRYPTO_BUFFER>().cast_const();
+                                let dptr = awslc::CRYPTO_BUFFER_data(leaf);
+                                let dlen = awslc::CRYPTO_BUFFER_len(leaf) as usize;
+                                if (dptr == null || dlen == 0) {
+                                    (*b).pin_failed = true;
+                                    return reject_pin(out_alert);
+                                }
+                                var leaf_digest: u8[32] = [0; 32];
+                                discard awslc::SHA256(dptr, dlen as c_size, &raw mut leaf_digest[0]);
+                                var i: usize = 0;
+                                var matched = false;
+                                while (i < pins.len()) {
+                                    var pin_copy = (*pins)[i];
+                                    if (crypto::constant_time_eq(&leaf_digest[..], &pin_copy[..])) {
+                                        matched = true;
+                                    }
+                                    i += 1;
+                                }
+                                if (!matched) {
+                                    (*b).pin_failed = true;
+                                    return reject_pin(out_alert);
+                                }
+                                return awslc::ssl_verify_result_t.ssl_verify_ok;
+                            }
+                        }
+                    }
+                    (*b).pin_failed = true;
+                    return reject_pin(out_alert);
+                }
+            }
+        }
+        return reject_pin(out_alert);
+    }
+}
+
+fn encode_alpn_wire(alpn: &ArrayList<String>): own AlpnWire fails Error {
+    var wire = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < alpn.len()) {
+        let s = (*alpn)[i].view().bytes();
+        if (s.len() == 0 || s.len() > 255) {
+            return err(Error.new(.invalid_input));
+        }
+        if (wire.len() + 1 + s.len() > 65535) {
+            return err(Error.new(.too_large));
+        }
+        wire.push(s.len() as u8);
+        append_bytes(&mut wire, s);
+        i += 1;
+    }
+    if (wire.len() == 0) {
+        return err(Error.new(.invalid_input));
+    }
+    return ok(new AlpnWire { bytes: move wire });
+}
+
+/// Shared TLS 1.3 `SSL_CTX` wrapper for an `Engine`.
+pub(std) struct TlsContext impl unsafe Transfer {
+    ctx: awslc::SSL_CTX*?;
+    alpn_wire: own AlpnWire;
+    pins: own PinList;
+}
+
+drop fn TlsContext(self: &mut TlsContext) {
+    unsafe {
+        if (self.ctx != null) {
+            awslc::SSL_CTX_free(self.ctx);
+            self.ctx = null;
+        }
+    }
+}
+
+/// Constructs a server-side `TlsContext` enforcing TLS 1.3, ticket-off, ALPN, and `identity`.
+pub(std) fn TlsContext.new_server(cfg: &ServerConfig): Self fails Error {
+    unsafe {
+        discard awslc::CRYPTO_library_init();
+    }
+    var wire = try encode_alpn_wire(&cfg.alpn);
+    var pins = new PinList { hashes: ArrayList<u8[32]>.new() };
+    unsafe {
+        if let ctx = awslc::SSL_CTX_new(awslc::TLS_server_method()) {
+            if (ngtcp2::ngtcp2_crypto_boringssl_configure_server_context(ctx.cast<ngtcp2::SSL_CTX>()) != 0) {
+                awslc::SSL_CTX_free(ctx);
+                return err(Error.new(.tls));
+            }
+            discard awslc::SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+            discard awslc::SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+            discard awslc::SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+            if (awslc::SSL_CTX_use_certificate(ctx, cfg.identity.x509_handle()) != 1
+                || awslc::SSL_CTX_use_PrivateKey(ctx, cfg.identity.pkey_handle()) != 1
+                || awslc::SSL_CTX_check_private_key(ctx.cast_const()) != 1) {
+                awslc::SSL_CTX_free(ctx);
+                return err(Error.new(.tls));
+            }
+            let wire_ptr: &mut AlpnWire = &mut *wire;
+            awslc::SSL_CTX_set_alpn_select_cb(
+                ctx,
+                server_alpn_select_cb,
+                (&raw mut *wire_ptr).cast<void>()
+            );
+            return ok(TlsContext { ctx: ctx, alpn_wire: move wire, pins: move pins });
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+/// Constructs a client-side `TlsContext` enforcing TLS 1.3, ALPN, and strict SHA-256 pinning.
+pub(std) fn TlsContext.new_client(cfg: &ClientConfig): Self fails Error {
+    unsafe {
+        discard awslc::CRYPTO_library_init();
+    }
+    var wire = try encode_alpn_wire(&cfg.alpn);
+    var pin_hashes = ArrayList<u8[32]>.new();
+    match &cfg.trust {
+        .pinned { hashes } => {
+            var i: usize = 0;
+            while (i < hashes.len()) {
+                pin_hashes.push((*hashes)[i]);
+                i += 1;
+            }
+        },
+    }
+    var pins = new PinList { hashes: move pin_hashes };
+    unsafe {
+        if let ctx = awslc::SSL_CTX_new(awslc::TLS_client_method()) {
+            if (ngtcp2::ngtcp2_crypto_boringssl_configure_client_context(ctx.cast<ngtcp2::SSL_CTX>()) != 0) {
+                awslc::SSL_CTX_free(ctx);
+                return err(Error.new(.tls));
+            }
+            discard awslc::SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+            discard awslc::SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+            discard awslc::SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+            let wslice = wire.bytes.as_slice();
+            if (awslc::SSL_CTX_set_alpn_protos(ctx, &raw wslice[0], wslice.len() as c_size) != 0) {
+                awslc::SSL_CTX_free(ctx);
+                return err(Error.new(.tls));
+            }
+            awslc::SSL_CTX_set_custom_verify(ctx, SSL_VERIFY_PEER, client_pin_verify_cb);
+            return ok(TlsContext { ctx: ctx, alpn_wire: move wire, pins: move pins });
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+/// Returns the configured minimum TLS protocol version (`0x0304` = TLS 1.3).
+pub(std) fn TlsContext.min_proto_version(self: &Self): u16 {
+    unsafe {
+        if let ctx = self.ctx {
+            return awslc::SSL_CTX_get_min_proto_version(ctx.cast_const());
+        }
+        return 0;
+    }
+}
+
+/// Returns the configured maximum TLS protocol version (`0x0304` = TLS 1.3).
+pub(std) fn TlsContext.max_proto_version(self: &Self): u16 {
+    unsafe {
+        if let ctx = self.ctx {
+            return awslc::SSL_CTX_get_max_proto_version(ctx.cast_const());
+        }
+        return 0;
+    }
+}
+
+/// Allocates a new `SSL*` bound to `binding` and configured for server or client mode.
+pub(std) fn TlsContext.new_ssl(
+    self: &Self,
+    binding: &mut TlsBinding,
+    is_server: bool,
+    server_name: StringView
+): awslc::SSL*? fails Error {
+    let pins_ptr: &PinList = &*self.pins;
+    binding.pin_list = &raw *pins_ptr;
+    binding.pin_failed = false;
+    binding.alpn_failed = false;
+    binding.conn_ref.get_conn = binding_get_conn_cb;
+    binding.conn_ref.user_data = (&raw mut *binding).cast<void>();
+    unsafe {
+        if let ssl = awslc::SSL_new(self.ctx) {
+            discard awslc::SSL_set_ex_data(ssl, 0, (&raw mut binding.conn_ref).cast<void>());
+            if (is_server) {
+                awslc::SSL_set_accept_state(ssl);
+            } else {
+                awslc::SSL_set_connect_state(ssl);
+                let sbytes = server_name.bytes();
+                if (sbytes.len() > 0 && sbytes.len() <= 255) {
+                    var host_z = ArrayList<u8>.new();
+                    host_z.reserve(sbytes.len() + 1);
+                    append_bytes(&mut host_z, sbytes);
+                    host_z.push(0);
+                    discard awslc::SSL_set_tlsext_host_name(ssl, (&raw host_z[0]).cast<c_char>());
+                }
+            }
+            return ok(ssl);
+        }
+        return err(Error.new(.tls));
+    }
+}
+
+/// Translates `ngtcp2_ccerr` and `TlsBinding` failure flags into a typed `CloseReason`.
+pub(std) fn classify_close_reason(
+    ccerr: &ngtcp2::ngtcp2_ccerr,
+    binding: &TlsBinding
+): CloseReason {
+    if (binding.pin_failed) {
+        return CloseReason.pin_mismatch;
+    }
+    if (binding.alpn_failed) {
+        return CloseReason.alpn_mismatch;
+    }
+    match ccerr.type_ {
+        .NGTCP2_CCERR_TYPE_APPLICATION => {
+            return CloseReason.application { code: ccerr.error_code };
+        },
+        .NGTCP2_CCERR_TYPE_IDLE_CLOSE => {
+            return CloseReason.idle_timeout;
+        },
+        .NGTCP2_CCERR_TYPE_TRANSPORT => {
+            if (ccerr.error_code >= 0x0100 && ccerr.error_code <= 0x01ff) {
+                if (ccerr.error_code == (0x0100 + 120)) {
+                    return CloseReason.alpn_mismatch;
+                }
+                if (ccerr.error_code == (0x0100 + 42)) {
+                    return CloseReason.pin_mismatch;
+                }
+                return CloseReason.tls_error;
+            }
+            return CloseReason.transport { code: ccerr.error_code };
+        },
+        _ => {
+            return CloseReason.transport { code: ccerr.error_code };
+        },
+    }
+}
