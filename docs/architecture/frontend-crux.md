@@ -667,3 +667,19 @@ type-projection 2, sig-async 1, sig-from-field 1. Tests: `DESTRUCTOR_FILES`, `MU
 (each fails on 88af8964). Carry (in order): sig-member (statement_method_type / statement_structure),
 sig-fn-bound (closure bounds), globals, then s6 const items + named lengths, fields-annotation, s7, s8,
 `p_` display, bound-foreign.
+
+s4 sig-member built (p3-4b9): statement targets resolve per unit before its fns (conformance_target:
+a generic template of this unit punts sig-member-local, of another E0901); statement members adopt
+`Self` = the written target, then statement_method_type (scalar / enum targets share one per-unit
+table, E0416 "another conformance"; other non-struct targets poison quietly) or statement_structure
+(another module's struct named `m.S`: a global interface_methods table + that module's `S.m` fns +
+its fields clash E0416; any unit whose statements never reached fields makes it unknown =
+sig-member-struct, as do this-module and qualified struct members); qualified members (`fn T.I.m`) skip
+the sealed owner and the dup check, an unclaimed local one is E0413. `from p.field` (R4b b7): each name
+a ref struct field (E0204), a borrowed one, exclusive for `&mut`. Corpus 1611 checked, 396 -> 195 tail
+units, 0 diffs. Tails now: sig-fn-bound 63, sig-member-struct 33, fields-annotation 33, array-length 21,
+fields-c-layout 13, type-foreign 7, type-form 7, type-fn 6, sig-c-abi 4, fields-variant 2, type-dyn 2,
+type-projection 2, sig-async 1, bound-foreign 1. Tests: `MEMBER_FILES`, `QUALIFIED_FILES`; the
+statements / qualified carry samples and bounds-display lose their sig-member allowance (each fails on
+86511f97). Carry (in order): sig-member-struct (interface_methods across tailed units), sig-fn-bound,
+globals, then s6 const items + named lengths, fields-annotation, s7, s8, `p_` display, bound-foreign.
