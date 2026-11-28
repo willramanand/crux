@@ -279,8 +279,9 @@ void end_fields_unit(const Program& program, TypesDump& dump, size_t unit) {
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
 }
 
-// P3.4b s4: one unit's fn signatures after the interface / impl target / fn loops of
-// Phases::signatures (a poisoned fn prints no bounds, parameters or result).
+// P3.4b s4: one unit's fn signatures after the interface / impl target / fn / globals loops
+// of Phases::signatures (a poisoned fn prints no bounds, parameters or result), then its
+// `extern C let / var` and `static` storage (a poisoned one prints no link name or type).
 void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit) {
     if (!dump.active || dump.crux || unit >= dump.sections.size()) {
         return;
@@ -296,6 +297,18 @@ void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit) {
             out += "    param " + quote_text(p.name) + ' ' + quote_text(p.type.name.str()) + '\n';
         }
         out += "    result " + quote_text(f.result.name.str()) + (f.never_result ? " 1\n" : " 0\n");
+    }
+    for (const auto& g : program.units[unit]->module.globals) {
+        if (!g.c_extern && !g.is_static) {
+            continue;
+        }
+        out += "  storage " + quote_text(g.name);
+        if (g.poisoned) {
+            out += " 1\n";
+            continue;
+        }
+        out += " 0 " + quote_text(g.link_name) + ' ' + quote_text(g.type.name.str()) +
+               (g.dllimport ? " 1\n" : " 0\n");
     }
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
 }

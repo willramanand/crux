@@ -298,6 +298,10 @@ struct Sig {
     /// The unit's statement members with a non-struct method_type: (type, method name id).
     sm_type: ArrayList<u32>;
     sm_method: ArrayList<u32>;
+    /// The unit's storage the globals loop bound (name ids: bind_foreign / bind_static E0101),
+    /// and its next global to check (a tailed unit registers the rest's C symbols quietly).
+    g_bound: ArrayList<u32>;
+    g_next: u32;
     /// Struct interface_methods (every unit so far): (nominal index, method name id); unknown
     /// once a unit with statements did not run its sig pass to the end.
     im_nom: ArrayList<u32>;
@@ -343,6 +347,8 @@ fn Sig.new(): Sig {
         self_node: 0,
         sm_type: ArrayList<u32>.new(),
         sm_method: ArrayList<u32>.new(),
+        g_bound: ArrayList<u32>.new(),
+        g_next: 0,
         im_nom: ArrayList<u32>.new(),
         im_method: ArrayList<u32>.new(),
         im_unknown: false,
@@ -381,6 +387,8 @@ fn Sig.reset(self: &mut Sig) {
     self.self_node = 0;
     self.sm_type.clear();
     self.sm_method.clear();
+    self.g_bound.clear();
+    self.g_next = 0;
     self.im_nom.clear();
     self.im_method.clear();
     self.im_unknown = false;
@@ -3183,40 +3191,68 @@ fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32): u8 {
     for (var i: usize = 0; i < name.len(); i += 1) {
         plain = plain && name[i] != b'.' && name[i] != b'$';
     }
+    var import_unit: u32 = 0;
+    if (abi == abi_extern) {
+        import_unit = c.unit + 1;
+    }
+    let r = c_symbol_name(c, link, plain, "function", import_unit, v.starts[f as usize], v.ends[f as usize]);
+    if (r != ok) {
+        return r;
+    }
+    if (c.d_gcount[k] != 0) {
+        msg_start(c);
+        msg_text(c, "a C function cannot be generic");
+        return fail(c, "E0609", v.starts[f as usize], v.ends[f as usize]);
+    }
+    return ok;
+}
+
+fn c_identifier(link: Slice<u8>): bool {
     var identifier = link.len() != 0 && !(link[0] >= b'0' && link[0] <= b'9');
     for (var i: usize = 0; i < link.len(); i += 1) {
         let x = link[i];
         identifier = identifier && ((x >= b'a' && x <= b'z') || (x >= b'A' && x <= b'Z') ||
             (x >= b'0' && x <= b'9') || x == b'_');
     }
-    let start = v.starts[f as usize];
-    let end = v.ends[f as usize];
-    if (!identifier || !plain) {
+    return identifier;
+}
+
+fn c_reserved(c: &mut C, link: Slice<u8>): bool {
+    let reserved_prefix = link.len() >= 5 && slice::eq<u8>(link[0..5], "crux_".bytes());
+    let runtime_hook = c.u_std[c.unit as usize] == 1 && link.len() >= 8 &&
+        slice::eq<u8>(link[0..8], "crux_rt_".bytes());
+    return slice::eq<u8>(link, "main".bytes()) || (reserved_prefix && !runtime_hook);
+}
+
+fn c_symbol_slot(c: &mut C, link: Slice<u8>): u32 {
+    let id = c.names.intern(link);
+    while (c.sym_module.len() <= id as usize) {
+        c.sym_module.push(0);
+        c.sym_import.push(0);
+    }
+    return id;
+}
+
+// checker.cpp c_symbol_name: a function's or an `extern C let / var`'s C symbol (`what` names
+// it); `import_unit` = unit + 1 of an `extern C fn` import, else 0.
+fn c_symbol_name(c: &mut C, link: Slice<u8>, plain: bool, what: StringView, import_unit: u32, start: u32, end: u32): u8 {
+    if (!c_identifier(link) || !plain) {
         msg_start(c);
-        msg_text(c, "a C function needs a plain ASCII C identifier as its name; '");
+        msg_text(c, "a C ");
+        msg_text(c, what);
+        msg_text(c, " needs a plain ASCII C identifier as its name; '");
         c.msg.extend_from_slice(link);
         msg_text(c, "' is not one (no methods, `$`, `.` or non-ASCII)");
         return fail(c, "E0603", start, end);
     }
-    let reserved_prefix = link.len() >= 5 && slice::eq<u8>(link[0..5], "crux_".bytes());
-    let runtime_hook = c.u_std[c.unit as usize] == 1 && link.len() >= 8 &&
-        slice::eq<u8>(link[0..8], "crux_rt_".bytes());
-    if (slice::eq<u8>(link, "main".bytes()) || (reserved_prefix && !runtime_hook)) {
+    if (c_reserved(c, link)) {
         msg_start(c);
         msg_text(c, "C symbol '");
         c.msg.extend_from_slice(link);
         msg_text(c, "' conflicts with the Crux runtime (`main`, `crux_*` reserved)");
         return fail(c, "E0611", start, end);
     }
-    let id = c.names.intern(link);
-    while (c.sym_module.len() <= id as usize) {
-        c.sym_module.push(0);
-        c.sym_import.push(0);
-    }
-    var import_unit: u32 = 0;
-    if (abi == abi_extern) {
-        import_unit = c.unit + 1;
-    }
+    let id = c_symbol_slot(c, link);
     let found = c.sym_module[id as usize];
     if (found == 0) {
         c.sym_module[id as usize] = c.module_name;
@@ -3233,11 +3269,6 @@ fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32): u8 {
             msg_text(c, ")");
             return fail(c, "E0611", start, end);
         }
-    }
-    if (c.d_gcount[k] != 0) {
-        msg_start(c);
-        msg_text(c, "a C function cannot be generic");
-        return fail(c, "E0609", start, end);
     }
     return ok;
 }
@@ -4362,11 +4393,16 @@ pub fn fields_unit(c: &mut C, v: &View) {
     }
     c.u_f_start.push(c.f_out.len() as u64);
     c.s.done = false;
+    c.s.g_next = 0;
+    c.s.g_bound.clear();
     if (c.u_ok[u as usize] == 1 && c.u_b_punt[u as usize] == 0 && !c.escaped && !c.bad) {
         fields_run(c, v, u);
     }
     if (!c.s.done) {
         forget_interfaces(c, u);
+        if (c.u_ok[u as usize] == 1 && !c.bad) {
+            storage_symbols(c, v, u);
+        }
         // Its statement members' interface_methods entries are unknown here.
         let root = v.root;
         // A unit the declare pass refused (or a refused view) is read no further.
@@ -4384,6 +4420,28 @@ pub fn fields_unit(c: &mut C, v: &View) {
         }
     }
     c.u_f_end.push(c.f_out.len() as u64);
+}
+
+// A unit whose globals loop did not finish here: the C symbols its unchecked `extern C let /
+// var` would claim (c_symbol_name registers a valid, unreserved, fresh name before anything
+// else can fail), so later units see the C++ duplicate table.
+fn storage_symbols(c: &mut C, v: &View, u: u32) {
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    let globals = view::count(v, v.root, CxfTag.globals);
+    for (var i = c.s.g_next; i < globals; i += 1) {
+        let node = child(c, v, v.root, CxfTag.globals, i, ast::k_global);
+        if (node == 0 || !flag(v, node, CxfTag.c_extern)) {
+            continue;
+        }
+        let link = link_symbol(c, v, node);
+        if (c_identifier(link) && !c_reserved(c, link)) {
+            let id = c_symbol_slot(c, link);
+            if (c.sym_module[id as usize] == 0) {
+                c.sym_module[id as usize] = c.module_name;
+            }
+        }
+    }
 }
 
 // Unit `u`'s interfaces the requirement loop reads: their C++ poison state is unknown here.
@@ -4549,9 +4607,241 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
             return;
         }
     }
+    // The globals loop: c_storage + bind_foreign, static_signature + bind_static (`each`).
+    let root = v.root;
+    let globals = view::count(v, root, CxfTag.globals);
+    while (c.s.g_next < globals) {
+        let index = c.s.g_next;
+        let node = child(c, v, root, CxfTag.globals, index, ast::k_global);
+        if (node == 0) {
+            punt(c, "storage-node");
+            sig_tail(c, diags_before);
+            return;
+        }
+        let extern_c = flag(v, node, CxfTag.c_extern);
+        if (!extern_c && !flag(v, node, CxfTag.is_static)) {
+            c.s.g_next += 1;
+            continue;
+        }
+        c.f_tmp.clear();
+        let r = storage(c, v, node, extern_c);
+        if (c.punt) {
+            sig_tail(c, diags_before);
+            return;
+        }
+        c.s.g_next += 1;
+        c.f_out.extend_from_slice("  storage ".bytes());
+        quote(&mut c.f_out, view::name(v, node));
+        if (r != ok) {
+            c.f_out.extend_from_slice(" 1\n".bytes());
+        } else {
+            c.f_out.extend_from_slice(" 0 ".bytes());
+            c.f_out.extend_from_slice(c.f_tmp.as_slice());
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
     c.f_out.extend_from_slice(c.diag_text.as_slice());
     c.u_errors[u as usize] = c.errors;
     c.s.done = true;
+}
+
+// One global of the signatures loop: `f_tmp` gets `"link" "type" dllimport`.
+fn storage(c: &mut C, v: &View, node: u32, extern_c: bool): u8 {
+    let start = v.starts[node as usize];
+    let end = v.ends[node as usize];
+    let name = view::name(v, node);
+    // A constant of the same name may be bound in the module scope already (E0101 twice):
+    // constant binding is s6.
+    let constants = view::count(v, v.root, CxfTag.constants);
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let k = child(c, v, v.root, CxfTag.constants, i, ast::k_constant);
+        if (k == 0 || slice::eq<u8>(view::name(v, k), name)) {
+            return punt(c, "storage-const-name");
+        }
+    }
+    if (extern_c) {
+        let link = link_symbol(c, v, node);
+        let r = c_symbol_name(c, link, true, "global", 0, start, end);
+        if (r != ok) {
+            return r;
+        }
+        quote(&mut c.f_tmp, link);
+    } else {
+        msg_start(c);
+        msg_text(c, "crux_static_");
+        link_tail(c, name);
+        quote(&mut c.f_tmp, c.msg.as_slice());
+    }
+    let written = child(c, v, node, CxfTag.annotation, 0, ast::k_type);
+    if (written == 0) {
+        return punt(c, "storage-node");
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, written, start, end);
+    if (r != ok) {
+        return r;
+    }
+    let t = c.rt;
+    var dllimport = false;
+    if (extern_c) {
+        let fit = storage_fit(c, v, t, written);
+        if (fit == fit_punt) {
+            return stop;
+        }
+        if (fit == fit_no) {
+            return storage_refusal(c, v, t, written, start, end);
+        }
+        let count = view::count(v, node, CxfTag.annotations);
+        for (var i: u32 = 0; i < count; i += 1) {
+            let a = child(c, v, node, CxfTag.annotations, i, ast::k_annotation);
+            dllimport = dllimport || (a != 0 &&
+                slice::eq<u8>(view::text(v, string(c, v, a, CxfTag.space)), "link".bytes()) &&
+                slice::eq<u8>(view::name(v, a), "dllimport".bytes()));
+        }
+    } else if (contains_ref_struct(c, t)) {
+        return sig_span_fail(c, "E0207", "a ref struct cannot be stored in a static", start, end);
+    } else if (contains_borrow(c, t)) {
+        return sig_span_fail(c, "E0204", "borrowed references cannot be stored in a static", start, end);
+    }
+    // bind_foreign / bind_static: the module scope holds this unit's storage bound so far.
+    let id = c.names.intern(name);
+    for (var i: usize = 0; i < c.s.g_bound.len(); i += 1) {
+        if (c.s.g_bound[i] == id) {
+            msg_start(c);
+            msg_text(c, "duplicate module item '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+    }
+    c.s.g_bound.push(id);
+    c.f_tmp.push(b' ');
+    c.tname.clear();
+    type_text(c, t);
+    quote(&mut c.f_tmp, c.tname.as_slice());
+    if (dllimport) {
+        c.f_tmp.extend_from_slice(" 1\n".bytes());
+    } else {
+        c.f_tmp.extend_from_slice(" 0\n".bytes());
+    }
+    return ok;
+}
+
+const fit_yes: u8 = 0;
+const fit_no: u8 = 1;
+const fit_punt: u8 = 2;
+
+// checker.cpp c_storage_fits over resolved `t` and its spelling `written` (0 = behind an alias):
+// C scalars (not a native `bool`), raw / nullable pointers, sized arrays of those. A c record /
+// c enum (layout) and another unit's nominal punt.
+fn storage_fit(c: &mut C, v: &View, t: u32, written: u32): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_array) {
+        if (c.types.second(t) == table::unsized) {
+            return fit_no;
+        }
+        var element: u32 = 0;
+        if (written != 0 && v.subs[written as usize] == ast::ty_array) {
+            element = sub_type(c, v, written, CxfTag.element);
+        }
+        let inner = c.types.operand(t);
+        return storage_fit(c, v, inner, element);
+    }
+    if (k == table::k_ptr || k == table::k_cptr) {
+        return fit_yes;
+    }
+    if (k == table::k_optional) {
+        let e = c.types.kind(c.types.operand(t));
+        if (e == table::k_ptr || e == table::k_cptr) {
+            return fit_yes;
+        }
+        return fit_no;
+    }
+    if (k == table::k_scalar) {
+        let id = c.types.operand(t);
+        let n = bits(c.names.bytes_of(id));
+        if (n == 0 || slice::eq<u8>(c.names.bytes_of(id), "char".bytes())) {
+            return fit_no;
+        }
+        if (!slice::eq<u8>(c.names.bytes_of(id), "bool".bytes())) {
+            return fit_yes;
+        }
+        // spells_native_bool: `bool` as written is native, the target's `c_bool` is not.
+        if (written != 0 && v.subs[written as usize] == ast::ty_named && !view::has(v, written, CxfTag.args)) {
+            let w = view::name(v, written);
+            if (slice::eq<u8>(w, "bool".bytes())) {
+                return fit_no;
+            }
+            if (slice::eq<u8>(w, "c_bool".bytes()) && c_scalar(c.c_target, w).len() != 0 &&
+                !local_alias(c, v, w)) {
+                return fit_yes;
+            }
+        }
+        punt(c, "storage-spelling");
+        return fit_punt;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
+            return fit_no;
+        }
+        let n = nominal_of(c, t);
+        let first = c.u_n_first[c.unit as usize] as usize;
+        if (i != 0 || n == 0 || n - 1 < first || n - 1 >= first + c.u_n_count[c.unit as usize] as usize) {
+            punt(c, "storage-c-record");
+            return fit_punt;
+        }
+        let d = c.n_node[n - 1];
+        if (flag(v, d, CxfTag.c_layout) || flag(v, d, CxfTag.c_union) || flag(v, d, CxfTag.c_enum)) {
+            punt(c, "storage-c-record");
+            return fit_punt;
+        }
+        return fit_no;
+    }
+    return fit_no;
+}
+
+fn local_alias(c: &mut C, v: &View, name: Slice<u8>): bool {
+    let aliases = view::count(v, v.root, CxfTag.aliases);
+    for (var i: u32 = 0; i < aliases; i += 1) {
+        let node = child(c, v, v.root, CxfTag.aliases, i, ast::k_alias);
+        if (node == 0 || slice::eq<u8>(view::name(v, node), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// c_storage's E0609 for a type that does not fit: a tuple names a `c struct`; else display(T)
+// (an alias spelling punts: its `X (= T)` form is not ported).
+fn storage_refusal(c: &mut C, v: &View, t: u32, written: u32, start: u32, end: u32): u8 {
+    let i = instance_of(c, t);
+    let tuple = c.types.kind(t) == table::k_struct && i != 0 && c.g.i_nom[i - 1] == tuple_nom;
+    if (!tuple && v.subs[written as usize] == ast::ty_named) {
+        let w = view::name(v, written);
+        if (view::has(v, written, CxfTag.args) || !direct_name(c, v, v.root, w)) {
+            return punt(c, "storage-spelling");
+        }
+    }
+    msg_start(c);
+    if (tuple) {
+        msg_text(c, "tuple type '");
+    } else {
+        msg_text(c, "type '");
+    }
+    if (!display_type(c, t)) {
+        return punt(c, "type-display");
+    }
+    if (tuple) {
+        msg_text(c, "' cannot be C storage; use a `c struct`");
+    } else {
+        msg_text(c, "' cannot be the type of C storage; use C scalars (`c_int`, ..), `c_bool`, raw pointers, c enum / c struct / c union or fixed arrays of them");
+    }
+    return fail(c, "E0609", start, end);
 }
 
 // One interface's requirement types (c2 slice 3): every non-Self part resolves, `Self.Name`

@@ -21746,9 +21746,6 @@ class Phases {
                     }
                 });
             }
-            if (types_dump) {
-                end_signatures_unit(program, *types_dump, index);
-            }
             for (auto& global : unit->module.globals) {
                 if (global.c_extern && checkers[index]) {
                     each(*unit->source, global, [&] {
@@ -21762,6 +21759,9 @@ class Phases {
                         checkers[index]->bind_static(global, global.name, global.span);
                     });
                 }
+            }
+            if (types_dump) {
+                end_signatures_unit(program, *types_dump, index);
             }
             check_statements(*unit);
             check_conformances(*unit);

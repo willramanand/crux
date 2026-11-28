@@ -1836,6 +1836,60 @@ fn main(): i32 {
 """,
 }
 
+# Statics and `extern C let / var` storage (Phases::signatures' globals loop): resolved types,
+# C symbols (name / runtime / duplicate), C storage types, static borrow rules, rebinding.
+GLOBALS_FILES = {
+    "main.cx": """module main;
+
+import util;
+
+struct S {
+    a: i32;
+}
+
+ref struct R {
+    x: &i32;
+}
+
+static COUNT: i32 = 0;
+static TABLE: u8[4] = [1, 2, 3, 4];
+static HELD: R = R { x: &COUNT };
+static LENT: &i32 = &COUNT;
+static TWICE: i32 = 1;
+static TWICE: i32 = 2;
+
+extern C let errno_x: i32;
+extern C var cursor: u8*;
+extern C let lanes: c_int[4];
+extern C let maybe: (const u8*)?;
+extern C let flag_c: c_bool;
+@link::name("real_sym")
+extern C let renamed: u32;
+@link::dllimport
+extern C let imported: i64;
+extern C let native: bool;
+extern C let letter: char;
+extern C let pair: (i32, u8);
+extern C let view: &i32;
+extern C let whole: S;
+extern C let lost: Nope;
+@link::name("9bad")
+extern C let numbered: i32;
+extern C let crux_mine: i32;
+extern C let shared_sym: i32;
+extern C fn twin_sym(): i32;
+extern C let twin_sym: i32;
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub extern C let shared_sym: i32;
+""",
+}
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -2026,6 +2080,18 @@ def crux_checker(cruxc, work):
         'sig "through" 0', 'sig "keep" 1', "returning a reference to a ref struct is not supported yet",
         "unknown type 'Nope'", "a closure bound 'Fn' combined with other bounds is not implemented",
         "bound 'Fn' needs its signature: write `F: Fn(A): R`"])
+    types_parity(cruxc, work, "globals", GLOBALS_FILES, [
+        'storage "COUNT" 0 "crux_static_main$COUNT" "i32" 0', 'storage "HELD" 1', 'storage "TWICE" 1',
+        'storage "lanes" 0 "lanes" "i32[4]" 0', 'storage "maybe" 0 "maybe" "(const u8*)?" 0',
+        'storage "flag_c" 0 "flag_c" "bool" 0', 'storage "renamed" 0 "real_sym" "u32" 0',
+        'storage "imported" 0 "imported" "i64" 1', 'storage "twin_sym" 0 "twin_sym" "i32" 0',
+        "a ref struct cannot be stored in a static", "borrowed references cannot be stored in a static",
+        "duplicate module item 'TWICE'", "type 'bool' cannot be the type of C storage",
+        "type 'char' cannot be", "tuple type '(i32, u8)' cannot be C storage; use a `c struct`",
+        "type '&i32' cannot be", "type 'main::S' cannot be", "unknown type 'Nope'",
+        "a C global needs a plain ASCII C identifier as its name; '9bad'",
+        "C symbol 'crux_mine' conflicts with the Crux runtime",
+        "duplicate C symbol 'shared_sym' (also declared in module main)"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
