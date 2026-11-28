@@ -22,6 +22,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
 - `std::compress::zstd` (33 items, `stdlib/std/compress/zstd.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
+- `std::crypto` (3 items, `stdlib/std/crypto.cx`)
+- `std::crypto::blake2` (6 items, `stdlib/std/crypto/blake2.cx`)
+- `std::crypto::blake3` (13 items, `stdlib/std/crypto/blake3.cx`)
+- `std::crypto::ed25519` (15 items, `stdlib/std/crypto/ed25519.cx`)
+- `std::crypto::error` (2 items, `stdlib/std/crypto/error.cx`)
+- `std::crypto::hkdf` (3 items, `stdlib/std/crypto/hkdf.cx`)
+- `std::crypto::hmac` (10 items, `stdlib/std/crypto/hmac.cx`)
+- `std::crypto::sha2` (24 items, `stdlib/std/crypto/sha2.cx`)
+- `std::crypto::sha3` (24 items, `stdlib/std/crypto/sha3.cx`)
+- `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
 - `std::env` (3 items, `stdlib/std/env.cx`)
@@ -91,6 +101,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
+- `std::sys::vendor::awslc` (13 items, `stdlib/std/sys/vendor/awslc.cx`)
+- `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
@@ -385,6 +397,169 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CrashGuard` | struct | `pub struct CrashGuard` | Process-wide crash handler registration guard; dropping uninstalls the handler. |
 | `install` | fn | `pub fn install(config: CrashConfig): CrashGuard fails io::Error` | Installs the process-wide crash dump/report handler (executable-only). |
 | `dump_now` | fn | `pub fn dump_now<ref P: PathLike>(dir: P, kind: DumpKind, keep_last: u32) fails io::Error` | Writes an on-demand crash dump/report to `dir` and prunes older entries past `keep_last`. |
+
+## `std::crypto`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Error` | re-export | `pub import std::crypto::error::Error` |  |
+| `constant_time_eq` | fn | `pub fn constant_time_eq(a: Slice<u8>, b: Slice<u8>): bool` | Compares `a` and `b` in time independent of byte contents (delegates to AWS-LC `CRYPTO_memcmp`). |
+| `cleanse` | fn | `pub fn cleanse(bytes: SliceMut<u8>)` | Wipes `bytes` in place using AWS-LC `OPENSSL_cleanse` so the compiler preserves the scrub. |
+
+## `std::crypto::blake2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Blake2b256` | struct | `pub struct Blake2b256` | Streaming BLAKE2b-256 hasher. |
+| `Blake2b256.new` | fn | `pub fn Blake2b256.new(): Self` | Creates a fresh BLAKE2b-256 hasher. |
+| `Blake2b256.update` | fn | `pub fn Blake2b256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Blake2b256.reset` | fn | `pub fn Blake2b256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Blake2b256.finish` | fn | `pub fn Blake2b256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
+| `blake2b_256` | fn | `pub fn blake2b_256(bytes: Slice<u8>): u8[32]` | Computes the one-shot BLAKE2b-256 digest of `bytes`. |
+
+## `std::crypto::blake3`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Blake3` | struct | `pub struct Blake3 impl fmt::Describe` | Streaming BLAKE3 hasher supporting unkeyed hashing, keyed MAC, key derivation, and XOF output. |
+| `Blake3.description` | fn | `pub fn Blake3.description(self: &Self): StringView` | Prints `"Blake3(redacted)"` so keyed or secret-carrying states cannot leak into logs. |
+| `Blake3.new` | fn | `pub fn Blake3.new(): Self` | Creates a fresh standard BLAKE3 hasher. |
+| `Blake3.keyed` | fn | `pub fn Blake3.keyed(key: &u8[32]): Self` | Creates a BLAKE3 keyed-hashing (PRF / MAC) instance under the 32-byte `key`. |
+| `Blake3.derive_key` | fn | `pub fn Blake3.derive_key(context: StringView): Self` | Creates a BLAKE3 key-derivation instance initialized with `context`. |
+| `Blake3.update` | fn | `pub fn Blake3.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hasher state. |
+| `Blake3.reset` | fn | `pub fn Blake3.reset(self: &mut Self)` | Resets the hasher back to its initial chunk state (preserving the mode and key). |
+| `Blake3.finish` | fn | `pub fn Blake3.finish(self: &mut Self): u8[32]` | Finalizes the 32-byte BLAKE3 digest and resets the hasher for reuse. |
+| `Blake3.finish_xof` | fn | `pub fn Blake3.finish_xof(self: &Self, out: SliceMut<u8>)` | Fills `out` with extendable-output bytes without mutating or resetting the hasher. |
+| `Blake3.finish_xof_seek` | fn | `pub fn Blake3.finish_xof_seek(self: &Self, seek: u64, out: SliceMut<u8>)` | Fills `out` with extendable-output bytes starting at byte offset `seek` without mutating state. |
+| `blake3` | fn | `pub fn blake3(bytes: Slice<u8>): u8[32]` | Computes the one-shot 32-byte BLAKE3 digest of `bytes`. |
+| `keyed_hash` | fn | `pub fn keyed_hash(key: &u8[32], bytes: Slice<u8>): u8[32]` | Computes the one-shot 32-byte keyed BLAKE3 digest of `bytes` under `key`. |
+| `derive_key_bytes` | fn | `pub fn derive_key_bytes(context: StringView, material: Slice<u8>, out: SliceMut<u8>)` | Derives `out.len()` key bytes from `context` and input key material `material`. |
+
+## `std::crypto::ed25519`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Signature` | struct | `pub struct Signature impl Eq` | A 64-byte Ed25519 signature. |
+| `Signature.Eq.eq` | fn | `pub fn Signature.Eq.eq(self: &Self, other: &Self): bool` | Equality check for public signature bytes. |
+| `Signature.from_bytes` | fn | `pub fn Signature.from_bytes(bytes: &u8[64]): Self` | Wraps a raw 64-byte Ed25519 signature. |
+| `Signature.as_bytes` | fn | `pub fn Signature.as_bytes(self: &Self): &u8[64] from self` | Views the 64 signature bytes. |
+| `VerifyingKey` | struct | `pub struct VerifyingKey impl Eq` | A 32-byte Ed25519 public verifying key. |
+| `VerifyingKey.Eq.eq` | fn | `pub fn VerifyingKey.Eq.eq(self: &Self, other: &Self): bool` | Equality check for public verifying key bytes. |
+| `VerifyingKey.from_bytes` | fn | `pub fn VerifyingKey.from_bytes(bytes: &u8[32]): Self` | Wraps a raw 32-byte Ed25519 public key. |
+| `VerifyingKey.as_bytes` | fn | `pub fn VerifyingKey.as_bytes(self: &Self): &u8[32] from self` | Views the 32 public key bytes. |
+| `VerifyingKey.verify` | fn | `pub fn VerifyingKey.verify(self: &Self, message: Slice<u8>, signature: &Signature) fails Error` | Verifies `signature` over `message` under pure RFC 8032 (canonical S). |
+| `SigningKey` | struct | `pub struct SigningKey impl fmt::Describe` | An Ed25519 private signing key (32-byte RFC 8032 seed + 32-byte cached public key). |
+| `SigningKey.description` | fn | `pub fn SigningKey.description(self: &Self): StringView` | Prints `"SigningKey(redacted)"` so private key bytes never appear in formatted logs. |
+| `SigningKey.from_seed` | fn | `pub fn SigningKey.from_seed(seed: &u8[32]): Self` | Constructs a signing key deterministically from a 32-byte RFC 8032 seed. |
+| `SigningKey.generate` | fn | `pub fn SigningKey.generate(): SigningKey fails Error` | Generates a fresh Ed25519 signing key seeded exclusively from `std::random::os`. |
+| `SigningKey.sign` | fn | `pub fn SigningKey.sign(self: &Self, message: Slice<u8>): Signature` | Signs `message` with `self`. |
+| `SigningKey.verifying_key` | fn | `pub fn SigningKey.verifying_key(self: &Self): VerifyingKey` | Returns the corresponding public verifying key. |
+
+## `std::crypto::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Error` | enum | `pub enum Error impl fmt::Describe` | Error returned by cryptographic operations. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Human-readable description of a cryptographic error. |
+
+## `std::crypto::hkdf`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `extract` | fn | `pub fn extract(algorithm: Algorithm, salt: Slice<u8>, ikm: Slice<u8>, out: SliceMut<u8> ): usize fails Error` | Computes HKDF-Extract (`PRK = HMAC-Hash(salt, ikm)`), writing `algorithm.digest_len()` bytes into `out` and returning that length. |
+| `expand` | fn | `pub fn expand(algorithm: Algorithm, prk: Slice<u8>, info: Slice<u8>, out: SliceMut<u8>) fails Error` | Computes HKDF-Expand from pseudorandom key `prk` and context `info`, filling `out`. |
+| `derive` | fn | `pub fn derive(algorithm: Algorithm, salt: Slice<u8>, ikm: Slice<u8>, info: Slice<u8>, out: SliceMut<u8> ) fails Error` | Computes full RFC 5869 HKDF (Extract + Expand) into `out`. |
+
+## `std::crypto::hmac`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Algorithm` | enum | `pub enum Algorithm` | Hash algorithm parameterized into HMAC and HKDF. |
+| `Algorithm.digest_len` | fn | `pub fn Algorithm.digest_len(self: &Self): usize` | Digest/tag size in bytes produced by `self`. |
+| `Hmac` | struct | `pub struct Hmac impl fmt::Describe` | Streaming HMAC computation and constant-time tag verification. |
+| `Hmac.description` | fn | `pub fn Hmac.description(self: &Self): StringView` | Prints `"Hmac(redacted)"` so keyed MAC states cannot accidentally enter logs or traces. |
+| `Hmac.new` | fn | `pub fn Hmac.new(algorithm: Algorithm, key: Slice<u8>): Self` | Creates a streaming HMAC instance initialized with `algorithm` and `key`. |
+| `Hmac.update` | fn | `pub fn Hmac.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the running MAC calculation. |
+| `Hmac.finish` | fn | `pub fn Hmac.finish(self: &mut Self, out: SliceMut<u8>): usize fails Error` | Writes the MAC tag into `out`, returns the tag length in bytes, and resets state for reuse under the same key. |
+| `Hmac.verify` | fn | `pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error` | Finalizes the MAC tag, resets state for reuse, and checks equality against `tag` in constant time. |
+| `mac` | fn | `pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8>): usize fails Error` | One-shot HMAC calculation into `out`, returning the tag length in bytes. |
+| `verify_mac` | fn | `pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8>) fails Error` | One-shot constant-time HMAC verification against `tag`. |
+
+## `std::crypto::sha2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Sha256` | struct | `pub struct Sha256` | Streaming SHA-256 hasher. |
+| `Sha256.new` | fn | `pub fn Sha256.new(): Self` | Creates a fresh SHA-256 hasher. |
+| `Sha256.update` | fn | `pub fn Sha256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha256.reset` | fn | `pub fn Sha256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha256.finish` | fn | `pub fn Sha256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
+| `sha256` | fn | `pub fn sha256(bytes: Slice<u8>): u8[32]` | Computes the one-shot SHA-256 digest of `bytes`. |
+| `Sha384` | struct | `pub struct Sha384` | Streaming SHA-384 hasher. |
+| `Sha384.new` | fn | `pub fn Sha384.new(): Self` | Creates a fresh SHA-384 hasher. |
+| `Sha384.update` | fn | `pub fn Sha384.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha384.reset` | fn | `pub fn Sha384.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha384.finish` | fn | `pub fn Sha384.finish(self: &mut Self): u8[48]` | Finalizes the digest, returns the 48-byte hash, and resets the hasher for reuse. |
+| `sha384` | fn | `pub fn sha384(bytes: Slice<u8>): u8[48]` | Computes the one-shot SHA-384 digest of `bytes`. |
+| `Sha512` | struct | `pub struct Sha512` | Streaming SHA-512 hasher. |
+| `Sha512.new` | fn | `pub fn Sha512.new(): Self` | Creates a fresh SHA-512 hasher. |
+| `Sha512.update` | fn | `pub fn Sha512.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha512.reset` | fn | `pub fn Sha512.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha512.finish` | fn | `pub fn Sha512.finish(self: &mut Self): u8[64]` | Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse. |
+| `sha512` | fn | `pub fn sha512(bytes: Slice<u8>): u8[64]` | Computes the one-shot SHA-512 digest of `bytes`. |
+| `Sha512_256` | struct | `pub struct Sha512_256` | Streaming SHA-512/256 hasher. |
+| `Sha512_256.new` | fn | `pub fn Sha512_256.new(): Self` | Creates a fresh SHA-512/256 hasher. |
+| `Sha512_256.update` | fn | `pub fn Sha512_256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha512_256.reset` | fn | `pub fn Sha512_256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha512_256.finish` | fn | `pub fn Sha512_256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
+| `sha512_256` | fn | `pub fn sha512_256(bytes: Slice<u8>): u8[32]` | Computes the one-shot SHA-512/256 digest of `bytes`. |
+
+## `std::crypto::sha3`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Sha3_256` | struct | `pub struct Sha3_256` | Streaming SHA3-256 hasher. |
+| `Sha3_256.new` | fn | `pub fn Sha3_256.new(): Self` | Creates a fresh SHA3-256 hasher. |
+| `Sha3_256.update` | fn | `pub fn Sha3_256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha3_256.reset` | fn | `pub fn Sha3_256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha3_256.finish` | fn | `pub fn Sha3_256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
+| `sha3_256` | fn | `pub fn sha3_256(bytes: Slice<u8>): u8[32]` | Computes the one-shot SHA3-256 digest of `bytes`. |
+| `Sha3_512` | struct | `pub struct Sha3_512` | Streaming SHA3-512 hasher. |
+| `Sha3_512.new` | fn | `pub fn Sha3_512.new(): Self` | Creates a fresh SHA3-512 hasher. |
+| `Sha3_512.update` | fn | `pub fn Sha3_512.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
+| `Sha3_512.reset` | fn | `pub fn Sha3_512.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Sha3_512.finish` | fn | `pub fn Sha3_512.finish(self: &mut Self): u8[64]` | Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse. |
+| `sha3_512` | fn | `pub fn sha3_512(bytes: Slice<u8>): u8[64]` | Computes the one-shot SHA3-512 digest of `bytes`. |
+| `Shake128` | struct | `pub struct Shake128` | Streaming SHAKE128 extendable-output function (XOF). |
+| `Shake128.new` | fn | `pub fn Shake128.new(): Self` | Creates a fresh SHAKE128 XOF state. |
+| `Shake128.update` | fn | `pub fn Shake128.update(self: &mut Self, bytes: Slice<u8>)` | Absorbs `bytes` into the SHAKE128 sponge. |
+| `Shake128.reset` | fn | `pub fn Shake128.reset(self: &mut Self)` | Resets the SHAKE128 state for reuse. |
+| `Shake128.finish_xof` | fn | `pub fn Shake128.finish_xof(self: &mut Self, out: SliceMut<u8>)` | Squeezes `out.len()` output bytes into `out` and resets the XOF state for reuse. |
+| `shake128` | fn | `pub fn shake128(bytes: Slice<u8>, out: SliceMut<u8>)` | Computes one-shot SHAKE128 XOF output into `out`. |
+| `Shake256` | struct | `pub struct Shake256` | Streaming SHAKE256 extendable-output function (XOF). |
+| `Shake256.new` | fn | `pub fn Shake256.new(): Self` | Creates a fresh SHAKE256 XOF state. |
+| `Shake256.update` | fn | `pub fn Shake256.update(self: &mut Self, bytes: Slice<u8>)` | Absorbs `bytes` into the SHAKE256 sponge. |
+| `Shake256.reset` | fn | `pub fn Shake256.reset(self: &mut Self)` | Resets the SHAKE256 state for reuse. |
+| `Shake256.finish_xof` | fn | `pub fn Shake256.finish_xof(self: &mut Self, out: SliceMut<u8>)` | Squeezes `out.len()` output bytes into `out` and resets the XOF state for reuse. |
+| `shake256` | fn | `pub fn shake256(bytes: Slice<u8>, out: SliceMut<u8>)` | Computes one-shot SHAKE256 XOF output into `out`. |
+
+## `std::crypto::x25519`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `PublicKey` | struct | `pub struct PublicKey impl Eq` | A 32-byte X25519 public key. |
+| `PublicKey.Eq.eq` | fn | `pub fn PublicKey.Eq.eq(self: &Self, other: &Self): bool` | Equality check for public key bytes. |
+| `PublicKey.from_bytes` | fn | `pub fn PublicKey.from_bytes(bytes: &u8[32]): Self` | Wraps a raw 32-byte X25519 public key. |
+| `PublicKey.as_bytes` | fn | `pub fn PublicKey.as_bytes(self: &Self): &u8[32] from self` | Views the 32 public key bytes. |
+| `SharedSecret` | struct | `pub struct SharedSecret impl fmt::Describe` | A 32-byte X25519 shared secret produced by Diffie-Hellman key exchange. |
+| `SharedSecret.description` | fn | `pub fn SharedSecret.description(self: &Self): StringView` | Prints `"SharedSecret(redacted)"` so shared secrets never appear in logs. |
+| `SharedSecret.as_bytes` | fn | `pub fn SharedSecret.as_bytes(self: &Self): &u8[32] from self` | Views the raw 32-byte shared secret bytes for KDF input. |
+| `Secret` | struct | `pub struct Secret impl fmt::Describe` | A 32-byte X25519 secret scalar. |
+| `Secret.description` | fn | `pub fn Secret.description(self: &Self): StringView` | Prints `"Secret(redacted)"` so private scalars never appear in logs. |
+| `Secret.from_bytes` | fn | `pub fn Secret.from_bytes(bytes: &u8[32]): Self` | Constructs an X25519 secret from raw 32-byte scalar bytes. |
+| `Secret.generate` | fn | `pub fn Secret.generate(): Secret fails Error` | Generates a fresh X25519 secret seeded exclusively from `std::random::os`. |
+| `Secret.public_key` | fn | `pub fn Secret.public_key(self: &Self): PublicKey` | Derives the corresponding 32-byte X25519 public key. |
+| `Secret.diffie_hellman` | fn | `pub fn Secret.diffie_hellman(self: &Self, peer: &PublicKey): SharedSecret fails Error` | Computes the X25519 shared secret with `peer`. |
 
 ## `std::dylib`
 
@@ -2176,6 +2351,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Once.get_or_init` | fn | `pub fn Once.get_or_init<F: FnOnce(): T>(self: &Self, f: F): &T from self` | The value: runs `f` to make it when no call has yet (other callers block meanwhile), else returns the stored one (`f` is dropped unrun). |
 | `Once.get` | fn | `pub fn Once.get(self: &Self): (&T)? from self` | The value when one is made, else null; never blocks or runs anything (Rust `OnceLock::get`). |
 | `Once.set` | fn | `pub fn Once.set(self: &Self, value: T): T?` | Stores `value` when the cell is empty and returns null; else gives `value` back. |
+
+## `std::sys::vendor::awslc`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `blake2b_state_st` | c struct | `pub c struct blake2b_state_st` |  |
+| `BLAKE2B_CTX` | type | `pub type BLAKE2B_CTX = blake2b_state_st` |  |
+| `env_md_ctx_st` | c struct | `pub c struct env_md_ctx_st` |  |
+| `EVP_MD_CTX` | type | `pub type EVP_MD_CTX = env_md_ctx_st` |  |
+| `EVP_MD` | type | `pub type EVP_MD = env_md_st` |  |
+| `md5_state_st` | c struct | `pub c struct md5_state_st` |  |
+| `sha_state_st` | c struct | `pub c struct sha_state_st` |  |
+| `sha256_state_st` | c struct | `pub c struct sha256_state_st` |  |
+| `sha512_state_st` | c struct | `pub c struct sha512_state_st` |  |
+| `hmac_ctx_st` | c struct | `pub c struct hmac_ctx_st` |  |
+| `HMAC_CTX` | type | `pub type HMAC_CTX = hmac_ctx_st` |  |
+| `SHA256_CTX` | type | `pub type SHA256_CTX = sha256_state_st` |  |
+| `SHA512_CTX` | type | `pub type SHA512_CTX = sha512_state_st` |  |
+
+## `std::sys::vendor::blake3`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `blake3_chunk_state` | c struct | `pub c struct blake3_chunk_state` |  |
+| `blake3_hasher` | c struct | `pub c struct blake3_hasher` |  |
+| `BLAKE3_KEY_LEN:` | const | `pub const BLAKE3_KEY_LEN: c_int = 32` |  |
+| `BLAKE3_OUT_LEN:` | const | `pub const BLAKE3_OUT_LEN: c_int = 32` |  |
+| `BLAKE3_BLOCK_LEN:` | const | `pub const BLAKE3_BLOCK_LEN: c_int = 64` |  |
+| `BLAKE3_CHUNK_LEN:` | const | `pub const BLAKE3_CHUNK_LEN: c_int = 1024` |  |
+| `BLAKE3_MAX_DEPTH:` | const | `pub const BLAKE3_MAX_DEPTH: c_int = 54` |  |
 
 ## `std::sys::vendor::lz4`
 

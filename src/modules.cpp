@@ -1621,10 +1621,12 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
         std::string_view module, os, library;
     };
     // Bare names, resolved by the linker's own SDK search (link_library_argument).
-    static constexpr std::array<Row, 3> table{{
+    static constexpr std::array<Row, 5> table{{
         {"std.os.windows.ole", "windows", "ole32"},
         {"std.os.windows.bstr", "windows", "oleaut32"},
         {"std.random.os", "windows", "bcrypt"},
+        {"std.sys.vendor.awslc", "windows", "advapi32"},
+        {"std.sys.vendor.awslc", "linux", "pthread"},
     }};
     std::vector<std::string_view> libs;
     if (shipped_std) {
@@ -1640,9 +1642,11 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
     // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
     // libraries (names under lib/crux/vendor).
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 2> std_links{{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 4> std_links{{
         {"std.compress.lz4", "lz4"},
         {"std.compress.zstd", "zstd"},
+        {"std.sys.vendor.awslc", "aws-lc"},
+        {"std.sys.vendor.blake3", "blake3"},
     }};
     std::vector<std::string> libs;
     if (shipped_std) {

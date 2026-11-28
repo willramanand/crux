@@ -386,6 +386,9 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
 - D-GX.77 `third_party/vendor/zstd/recipe.toml` allows `"clock"` (used by `dictBuilder/{cover,fastcover}.c`)
   and restores `crux_zstd_1_5_ZSTD_isError` after `zstd_common.c`'s `#undef ZSTD_isError` via `[[generate]]`
   when `CRUX_ZSTD_PREFIX_INTERNAL_H` is active in pass 2.
+- D-GX.78 `third_party/vendor/aws-lc/recipe.toml` defines `BORINGSSL_NO_STATIC_INITIALIZER` so AWS-LC
+  emits zero `.CRT$XCU` / `.init_array` global constructors (no pre-main runtime hooks); `std::crypto`
+  entry points call `CRYPTO_library_init()` (thread-safe `CRYPTO_once`) lazily for CPUID acceleration.
 
 ## Implementation notes
 (filled when done)

@@ -1,0 +1,280 @@
+/// SHA-2 hash functions (`SHA-256`, `SHA-384`, `SHA-512`, `SHA-512/256`) over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::sha2;
+
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+fn data_ptr(bytes: Slice<u8>): (const void*)? {
+    if (bytes.len() == 0) {
+        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+    }
+    unsafe { return (&raw bytes[0]).cast<void>(); }
+}
+
+fn data_u8_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+fn zero_sha256_ctx(): sys::SHA256_CTX {
+    return sys::sha256_state_st {
+        h: [0; 8],
+        Nl: 0,
+        Nh: 0,
+        data: [0; 64],
+        num: 0,
+        md_len: 0,
+    };
+}
+
+fn zero_sha512_ctx(): sys::SHA512_CTX {
+    return sys::sha512_state_st {
+        h: [0; 8],
+        Nl: 0,
+        Nh: 0,
+        p: [0; 128],
+        num: 0,
+        md_len: 0,
+    };
+}
+
+/// Streaming SHA-256 hasher.
+pub struct Sha256 {
+    ctx: sys::SHA256_CTX;
+}
+
+/// Creates a fresh SHA-256 hasher.
+pub fn Sha256.new(): Self {
+    var ctx = zero_sha256_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::SHA256_Init(&raw mut ctx) == 1, "SHA256_Init failed");
+    }
+    return Sha256 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha256.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::SHA256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA256_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha256.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::SHA256_Init(&raw mut self.ctx) == 1, "SHA256_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse.
+pub fn Sha256.finish(self: &mut Self): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        assert(
+            sys::SHA256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "SHA256_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA-256 digest of `bytes`.
+pub fn sha256(bytes: Slice<u8>): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::SHA256(
+            data_u8_ptr(bytes),
+            bytes.len() as c_size,
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}
+
+/// Streaming SHA-384 hasher.
+pub struct Sha384 {
+    ctx: sys::SHA512_CTX;
+}
+
+/// Creates a fresh SHA-384 hasher.
+pub fn Sha384.new(): Self {
+    var ctx = zero_sha512_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::SHA384_Init(&raw mut ctx) == 1, "SHA384_Init failed");
+    }
+    return Sha384 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha384.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::SHA384_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA384_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha384.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::SHA384_Init(&raw mut self.ctx) == 1, "SHA384_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 48-byte hash, and resets the hasher for reuse.
+pub fn Sha384.finish(self: &mut Self): u8[48] {
+    var out: u8[48] = [0; 48];
+    unsafe {
+        assert(
+            sys::SHA384_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "SHA384_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA-384 digest of `bytes`.
+pub fn sha384(bytes: Slice<u8>): u8[48] {
+    var out: u8[48] = [0; 48];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::SHA384(
+            data_u8_ptr(bytes),
+            bytes.len() as c_size,
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}
+
+/// Streaming SHA-512 hasher.
+pub struct Sha512 {
+    ctx: sys::SHA512_CTX;
+}
+
+/// Creates a fresh SHA-512 hasher.
+pub fn Sha512.new(): Self {
+    var ctx = zero_sha512_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::SHA512_Init(&raw mut ctx) == 1, "SHA512_Init failed");
+    }
+    return Sha512 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha512.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::SHA512_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA512_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha512.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::SHA512_Init(&raw mut self.ctx) == 1, "SHA512_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse.
+pub fn Sha512.finish(self: &mut Self): u8[64] {
+    var out: u8[64] = [0; 64];
+    unsafe {
+        assert(
+            sys::SHA512_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "SHA512_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA-512 digest of `bytes`.
+pub fn sha512(bytes: Slice<u8>): u8[64] {
+    var out: u8[64] = [0; 64];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::SHA512(
+            data_u8_ptr(bytes),
+            bytes.len() as c_size,
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}
+
+/// Streaming SHA-512/256 hasher.
+pub struct Sha512_256 {
+    ctx: sys::SHA512_CTX;
+}
+
+/// Creates a fresh SHA-512/256 hasher.
+pub fn Sha512_256.new(): Self {
+    var ctx = zero_sha512_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(sys::SHA512_256_Init(&raw mut ctx) == 1, "SHA512_256_Init failed");
+    }
+    return Sha512_256 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha512_256.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::SHA512_256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA512_256_Update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha512_256.reset(self: &mut Self) {
+    unsafe {
+        assert(sys::SHA512_256_Init(&raw mut self.ctx) == 1, "SHA512_256_Init failed");
+    }
+}
+
+/// Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse.
+pub fn Sha512_256.finish(self: &mut Self): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        assert(
+            sys::SHA512_256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            "SHA512_256_Final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA-512/256 digest of `bytes`.
+pub fn sha512_256(bytes: Slice<u8>): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        sys::CRYPTO_library_init();
+        discard sys::SHA512_256(
+            data_u8_ptr(bytes),
+            bytes.len() as c_size,
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}

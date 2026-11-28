@@ -1,0 +1,85 @@
+/// BLAKE2b-256 hash function over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::blake2;
+
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+fn data_ptr(bytes: Slice<u8>): (const void*)? {
+    if (bytes.len() == 0) {
+        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+    }
+    unsafe { return (&raw bytes[0]).cast<void>(); }
+}
+
+fn data_u8_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+fn zero_blake2b_ctx(): sys::BLAKE2B_CTX {
+    return sys::blake2b_state_st {
+        h: [0; 8],
+        t_low: 0,
+        t_high: 0,
+        block: [0; 128],
+        block_used: 0,
+    };
+}
+
+/// Streaming BLAKE2b-256 hasher.
+pub struct Blake2b256 {
+    ctx: sys::BLAKE2B_CTX;
+}
+
+/// Creates a fresh BLAKE2b-256 hasher.
+pub fn Blake2b256.new(): Self {
+    var ctx = zero_blake2b_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::BLAKE2B256_Init(&raw mut ctx);
+    }
+    return Blake2b256 { ctx: ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Blake2b256.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        sys::BLAKE2B256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size);
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Blake2b256.reset(self: &mut Self) {
+    unsafe {
+        sys::BLAKE2B256_Init(&raw mut self.ctx);
+    }
+}
+
+/// Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse.
+pub fn Blake2b256.finish(self: &mut Self): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        sys::BLAKE2B256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx);
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot BLAKE2b-256 digest of `bytes`.
+pub fn blake2b_256(bytes: Slice<u8>): u8[32] {
+    var out: u8[32] = [0; 32];
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::BLAKE2B256(
+            data_u8_ptr(bytes),
+            bytes.len() as c_size,
+            (&raw mut out[0]).cast<c_uchar>()
+        );
+    }
+    return out;
+}

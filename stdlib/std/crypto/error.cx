@@ -1,0 +1,33 @@
+/// Shared error type for `std::crypto` (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os.
+module std::crypto::error;
+
+import std::fmt;
+import std::io;
+import std::string::StringView;
+
+/// Error returned by cryptographic operations. Secret-dependent failures collapse to a single
+/// variant per failure class so callers never leak timing or padding oracles.
+pub enum Error impl fmt::Describe {
+    invalid_length,
+    bad_signature,
+    authentication_failed,
+    params_out_of_range,
+    malformed,
+    unsupported,
+    entropy { pub error: io::Error },
+}
+
+/// Human-readable description of a cryptographic error.
+pub fn Error.description(self: &Self): StringView {
+    return match self {
+        .invalid_length => "invalid cryptographic input or output length",
+        .bad_signature => "signature verification failed",
+        .authentication_failed => "authentication failed",
+        .params_out_of_range => "cryptographic parameters out of range",
+        .malformed => "malformed cryptographic encoding",
+        .unsupported => "unsupported cryptographic algorithm or parameter",
+        .entropy { error } => error.description(),
+    };
+}

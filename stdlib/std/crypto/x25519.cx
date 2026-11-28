@@ -1,0 +1,132 @@
+/// X25519 Elliptic-Curve Diffie-Hellman key agreement (RFC 7748) over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::x25519;
+
+import std::crypto::error::Error;
+import std::fmt;
+import std::ops::Eq;
+import std::random::os;
+import std::string::StringView;
+import std::sys::vendor::awslc as sys;
+
+/// A 32-byte X25519 public key.
+pub struct PublicKey impl Eq {
+    bytes: u8[32];
+}
+
+/// Equality check for public key bytes.
+pub fn PublicKey.Eq.eq(self: &Self, other: &Self): bool {
+    var i: usize = 0;
+    while (i < 32) {
+        if (self.bytes[i] != other.bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Wraps a raw 32-byte X25519 public key.
+pub fn PublicKey.from_bytes(bytes: &u8[32]): Self {
+    return PublicKey { bytes: *bytes };
+}
+
+/// Views the 32 public key bytes.
+pub fn PublicKey.as_bytes(self: &Self): &u8[32] from self {
+    return &self.bytes;
+}
+
+/// A 32-byte X25519 shared secret produced by Diffie-Hellman key exchange.
+///
+/// Feed this into a KDF such as `std::crypto::hkdf` before using it as a symmetric key.
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and wipes on drop.
+pub struct SharedSecret impl fmt::Describe {
+    bytes: u8[32];
+}
+
+drop fn SharedSecret(self: &mut SharedSecret) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.bytes[0]).cast<void>(), 32);
+    }
+}
+
+/// Prints `"SharedSecret(redacted)"` so shared secrets never appear in logs.
+pub fn SharedSecret.description(self: &Self): StringView {
+    return "SharedSecret(redacted)";
+}
+
+/// Views the raw 32-byte shared secret bytes for KDF input.
+pub fn SharedSecret.as_bytes(self: &Self): &u8[32] from self {
+    return &self.bytes;
+}
+
+/// A 32-byte X25519 secret scalar.
+///
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses its bytes on drop.
+/// Moving a `Secret` may leave prior stack/register copies behind.
+pub struct Secret impl fmt::Describe {
+    bytes: u8[32];
+}
+
+drop fn Secret(self: &mut Secret) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.bytes[0]).cast<void>(), 32);
+    }
+}
+
+/// Prints `"Secret(redacted)"` so private scalars never appear in logs.
+pub fn Secret.description(self: &Self): StringView {
+    return "Secret(redacted)";
+}
+
+/// Constructs an X25519 secret from raw 32-byte scalar bytes.
+pub fn Secret.from_bytes(bytes: &u8[32]): Self {
+    return Secret { bytes: *bytes };
+}
+
+/// Generates a fresh X25519 secret seeded exclusively from `std::random::os`.
+pub fn Secret.generate(): Secret fails Error {
+    var raw: u8[32] = [0; 32];
+    os::fill(&mut raw[..]);
+    let s = Secret.from_bytes(&raw);
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut raw[0]).cast<void>(), 32);
+    }
+    return ok(move s);
+}
+
+/// Derives the corresponding 32-byte X25519 public key.
+pub fn Secret.public_key(self: &Self): PublicKey {
+    var pub_bytes: u8[32] = [0; 32];
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::X25519_public_from_private(
+            (&raw mut pub_bytes[0]).cast<c_uchar>(),
+            (&raw self.bytes[0]).cast<c_uchar>()
+        );
+    }
+    return PublicKey { bytes: pub_bytes };
+}
+
+/// Computes the X25519 shared secret with `peer`. Fails `Error.malformed` if the peer key is
+/// low-order and yields an all-zero output (RFC 7748 sec 6.1).
+pub fn Secret.diffie_hellman(self: &Self, peer: &PublicKey): SharedSecret fails Error {
+    var shared: u8[32] = [0; 32];
+    var rc: c_int = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        rc = sys::X25519(
+            (&raw mut shared[0]).cast<c_uchar>(),
+            (&raw self.bytes[0]).cast<c_uchar>(),
+            (&raw peer.bytes[0]).cast<c_uchar>()
+        );
+    }
+    if (rc != 1) {
+        unsafe {
+            sys::OPENSSL_cleanse((&raw mut shared[0]).cast<void>(), 32);
+        }
+        return err(Error.malformed);
+    }
+    return ok(SharedSecret { bytes: move shared });
+}

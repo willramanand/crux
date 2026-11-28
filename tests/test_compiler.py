@@ -38479,6 +38479,481 @@ fn main(): i32 {
             self.assertNotIn("==== lz4 ====", ntxt)
             self.assertNotIn("aws-lc", ntxt)
 
+    def test_nc3_crypto_core(self):
+        # NC.3 (vortex-net-crypto.md): sha2, sha3, blake2, blake3, hmac, hkdf, ed25519, x25519,
+        # constant_time_eq, secret rules (no Eq, redacted fmt, O2 cleanse), no libssl / .CRT$XCU.
+        def u8_list(data: bytes) -> str:
+            return ", ".join(str(b) for b in data)
+
+        def u8_const(name: str, hex_str: str) -> str:
+            raw = bytes.fromhex(hex_str)
+            return f"let {name}: u8[{len(raw)}] = [{u8_list(raw)}];"
+
+        hmac_vecs = json.loads((ROOT / "tests/vectors/hmac_rfc4231.json").read_text(encoding="utf-8"))["cases"]
+        hkdf_vecs = json.loads((ROOT / "tests/vectors/hkdf_rfc5869.json").read_text(encoding="utf-8"))["cases"]
+        ed_vecs = json.loads((ROOT / "tests/vectors/ed25519_rfc8032.json").read_text(encoding="utf-8"))["cases"]
+        x_vecs = json.loads((ROOT / "tests/vectors/x25519_rfc7748.json").read_text(encoding="utf-8"))
+        b3_json = json.loads((ROOT / "third_party/blake3/test_vectors.json").read_text(encoding="utf-8"))
+
+        # Generate concise Crux test modules/functions covering every vector & rule.
+        sha2_body = []
+        for idx, msg in enumerate((b"", b"abc", b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")):
+            m = f"m_{idx}"
+            sha2_body.append(u8_const(m, msg.hex()))
+            for fn_name, hname, code in (
+                ("sha256", "sha256", 10 + idx * 4),
+                ("sha384", "sha384", 11 + idx * 4),
+                ("sha512", "sha512", 12 + idx * 4),
+            ):
+                want = hashlib.new(hname, msg).hexdigest()
+                w = f"w_{idx}_{hname}"
+                sha2_body.append(u8_const(w, want))
+                sha2_body.append(
+                    f"    let g_{idx}_{hname} = sha2::{fn_name}(&{m}[..]);\n"
+                    f"    if (!eq_arr(&g_{idx}_{hname}[..], &{w}[..])) {{ return {code}; }}"
+                )
+        for idx, msg in enumerate((b"", b"abc")):
+            want = hashlib.new("sha512_256", msg).hexdigest()
+            sha2_body.append(u8_const(f"m5256_{idx}", msg.hex()))
+            sha2_body.append(u8_const(f"w5256_{idx}", want))
+            sha2_body.append(
+                f"    let g5_{idx} = sha2::sha512_256(&m5256_{idx}[..]);\n"
+                f"    if (!eq_arr(&g5_{idx}[..], &w5256_{idx}[..])) {{ return {30 + idx}; }}"
+            )
+        sha2_body.append(
+            "    var sh = sha2::Sha256.new();\n"
+            "    sh.update(\"ab\".bytes()); sh.update(\"c\".bytes());\n"
+            "    let sh_d1 = sh.finish(); let sh_exp = sha2::sha256(\"abc\".bytes());\n"
+            "    if (!eq_arr(&sh_d1[..], &sh_exp[..])) { return 35; }\n"
+            "    sh.update(\"abc\".bytes()); sh.reset(); sh.update(\"abc\".bytes());\n"
+            "    let sh_d2 = sh.finish();\n"
+            "    if (!eq_arr(&sh_d2[..], &sh_exp[..])) { return 36; }\n"
+        )
+
+        sha3_body = []
+        long_msg = bytes((i * 17 + 3) & 0xFF for i in range(200))
+        for idx, msg in enumerate((b"", b"abc", long_msg)):
+            sha3_body.append(u8_const(f"m3_{idx}", msg.hex()))
+            for fn_name, hname, code in (
+                ("sha3_256", "sha3_256", 40 + idx * 4),
+                ("sha3_512", "sha3_512", 41 + idx * 4),
+            ):
+                sha3_body.append(u8_const(f"w3_{idx}_{fn_name}", hashlib.new(hname, msg).hexdigest()))
+                sha3_body.append(
+                    f"    let g3_{idx}_{fn_name} = sha3::{fn_name}(&m3_{idx}[..]);\n"
+                    f"    if (!eq_arr(&g3_{idx}_{fn_name}[..], &w3_{idx}_{fn_name}[..])) {{ return {code}; }}"
+                )
+            for fn_name, cls_name, hname, xlen, code in (
+                ("shake128", "Shake128", "shake_128", 64, 42 + idx * 4),
+                ("shake256", "Shake256", "shake_256", 96, 43 + idx * 4),
+            ):
+                want = hashlib.new(hname, msg).digest(xlen).hex()
+                sha3_body.append(u8_const(f"wx_{idx}_{fn_name}", want))
+                sha3_body.append(
+                    f"    var xout_{idx}_{fn_name}: u8[{xlen}] = [0; {xlen}];\n"
+                    f"    sha3::{fn_name}(&m3_{idx}[..], &mut xout_{idx}_{fn_name}[..]);\n"
+                    f"    if (!eq_arr(&xout_{idx}_{fn_name}[..], &wx_{idx}_{fn_name}[..])) {{ return {code}; }}\n"
+                    f"    var xst_{idx}_{fn_name} = sha3::{cls_name}.new();\n"
+                    f"    if (m3_{idx}.len() > 1) {{\n"
+                    f"        xst_{idx}_{fn_name}.update((&m3_{idx}[..])[0..1]);\n"
+                    f"        xst_{idx}_{fn_name}.update((&m3_{idx}[..])[1..m3_{idx}.len()]);\n"
+                    f"    }} else {{ xst_{idx}_{fn_name}.update(&m3_{idx}[..]); }}\n"
+                    f"    var xout2_{idx}_{fn_name}: u8[{xlen}] = [0; {xlen}];\n"
+                    f"    xst_{idx}_{fn_name}.finish_xof(&mut xout2_{idx}_{fn_name}[..]);\n"
+                    f"    if (!eq_arr(&xout2_{idx}_{fn_name}[..], &wx_{idx}_{fn_name}[..])) {{ return {code}; }}\n"
+                )
+
+        blake2_body = []
+        for idx, msg in enumerate((b"", b"abc", long_msg)):
+            want = hashlib.blake2b(msg, digest_size=32).hexdigest()
+            blake2_body.append(u8_const(f"mb2_{idx}", msg.hex()))
+            blake2_body.append(u8_const(f"wb2_{idx}", want))
+            blake2_body.append(
+                f"    let gb2_{idx} = blake2::blake2b_256(&mb2_{idx}[..]);\n"
+                f"    if (!eq_arr(&gb2_{idx}[..], &wb2_{idx}[..])) {{ return {70 + idx}; }}"
+            )
+        blake2_body.append(
+            "    var b2s = blake2::Blake2b256.new();\n"
+            "    b2s.update(\"ab\".bytes()); b2s.update(\"c\".bytes());\n"
+            "    let b2s_f1 = b2s.finish();\n"
+            "    if (!eq_arr(&b2s_f1[..], &wb2_1[..])) { return 75; }\n"
+            "    b2s.update(&mb2_2[..]); b2s.reset(); b2s.update(&mb2_1[..]);\n"
+            "    let b2s_f2 = b2s.finish();\n"
+            "    if (!eq_arr(&b2s_f2[..], &wb2_1[..])) { return 76; }\n"
+        )
+
+        b3_body = []
+        b3_key = b3_json["key"].encode("ascii")
+        b3_ctx = b3_json["context_string"]
+        b3_body.append(u8_const("b3_key", b3_key.hex()))
+        for idx, c in enumerate(b3_json["cases"]):
+            n = c["input_len"]
+            wh = bytes.fromhex(c["hash"])
+            wk = bytes.fromhex(c["keyed_hash"])
+            wd = bytes.fromhex(c["derive_key"])
+            b3_body.append(f"    let in_{idx} = make_b3_input({n});")
+            b3_body.append(u8_const(f"wh_{idx}", wh.hex()))
+            b3_body.append(u8_const(f"wk_{idx}", wk.hex()))
+            b3_body.append(u8_const(f"wd_{idx}", wd.hex()))
+            b3_body.append(
+                f"    var xh_{idx}: u8[{len(wh)}] = [0; {len(wh)}];\n"
+                f"    var hh_{idx} = blake3::Blake3.new(); hh_{idx}.update(in_{idx}.as_slice()); hh_{idx}.finish_xof(&mut xh_{idx}[..]);\n"
+                f"    let hhf_{idx} = hh_{idx}.finish();\n"
+                f"    if (!eq_arr(&xh_{idx}[..], &wh_{idx}[..]) || !eq_arr(&hhf_{idx}[..], (&wh_{idx}[..])[0..32])) {{ return {100 + idx}; }}\n"
+                f"    var sk_{idx}: u8[33] = [0; 33]; hh_{idx}.update(in_{idx}.as_slice()); hh_{idx}.finish_xof_seek(32, &mut sk_{idx}[..]);\n"
+                f"    if (!eq_arr(&sk_{idx}[..], (&wh_{idx}[..])[32..65])) {{ return {100 + idx}; }}\n"
+                f"    var xk_{idx}: u8[{len(wk)}] = [0; {len(wk)}];\n"
+                f"    var hk_{idx} = blake3::Blake3.keyed(&b3_key); hk_{idx}.update(in_{idx}.as_slice()); hk_{idx}.finish_xof(&mut xk_{idx}[..]);\n"
+                f"    let kh_{idx} = blake3::keyed_hash(&b3_key, in_{idx}.as_slice());\n"
+                f"    if (!eq_arr(&xk_{idx}[..], &wk_{idx}[..]) || !eq_arr(&kh_{idx}[..], (&wk_{idx}[..])[0..32])) {{ return {150 + idx}; }}\n"
+                f"    var xd_{idx}: u8[{len(wd)}] = [0; {len(wd)}];\n"
+                f"    blake3::derive_key_bytes(\"{b3_ctx}\", in_{idx}.as_slice(), &mut xd_{idx}[..]);\n"
+                f"    if (!eq_arr(&xd_{idx}[..], &wd_{idx}[..])) {{ return {200 + idx}; }}\n"
+            )
+
+        hmac_body = []
+        for idx, c in enumerate(hmac_vecs):
+            hmac_body.append(u8_const(f"hk_{idx}", c["key"]))
+            hmac_body.append(u8_const(f"hd_{idx}", c["data"]))
+            for alg, dlen in (("sha256", 32), ("sha384", 48), ("sha512", 64)):
+                hmac_body.append(u8_const(f"ht_{idx}_{alg}", c[alg]))
+                hmac_body.append(
+                    f"    var ho_{idx}_{alg}: u8[{dlen}] = [0; {dlen}];\n"
+                    f"    let hl_{idx}_{alg} = match hmac::mac(hmac::Algorithm.{alg}, &hk_{idx}[..], &hd_{idx}[..], &mut ho_{idx}_{alg}[..]) {{ ok(n) => n, err(_) => {{ return 260; }} }};\n"
+                    f"    if (hl_{idx}_{alg} != {dlen} || !eq_arr(&ho_{idx}_{alg}[..], &ht_{idx}_{alg}[..])) {{ return {270 + idx}; }}\n"
+                    f"    match hmac::verify_mac(hmac::Algorithm.{alg}, &hk_{idx}[..], &hd_{idx}[..], &ht_{idx}_{alg}[..]) {{ ok() => {{}}, err(_) => {{ return {280 + idx}; }} }}\n"
+                )
+        hmac_body.append(
+            "    // Reuse after finish + verify failure + short buffer.\n"
+            "    var hr = hmac::Hmac.new(hmac::Algorithm.sha256, \"k\".bytes());\n"
+            "    var tiny_h: u8[31] = [0; 31];\n"
+            "    match hr.finish(&mut tiny_h[..]) { ok(_) => { return 290; }, err(_) => {} }\n"
+            "    hr.update(\"msg\".bytes());\n"
+            "    var full_h: u8[32] = [0; 32];\n"
+            "    discard match hr.finish(&mut full_h[..]) { ok(n) => n, err(_) => { return 291; } };\n"
+            "    hr.update(\"msg\".bytes());\n"
+            "    match hr.verify(&full_h[..]) { ok() => {}, err(_) => { return 292; } }\n"
+            "    var bad_h = full_h; bad_h[0] = bad_h[0] ^ 1;\n"
+            "    hr.update(\"msg\".bytes());\n"
+            "    var bad_mac_ok = false;\n"
+            "    match hr.verify(&bad_h[..]) { ok() => {}, err(e) => { match e { .authentication_failed => { bad_mac_ok = true; }, _ => {} } } }\n"
+            "    if (!bad_mac_ok) { return 293; }\n"
+        )
+
+        hkdf_body = []
+        for idx, c in enumerate(hkdf_vecs):
+            hkdf_body.append(u8_const(f"ikm_{idx}", c["ikm"]))
+            hkdf_body.append(u8_const(f"salt_{idx}", c["salt"]))
+            hkdf_body.append(u8_const(f"info_{idx}", c["info"]))
+            hkdf_body.append(u8_const(f"prk_{idx}", c["prk"]))
+            hkdf_body.append(u8_const(f"okm_{idx}", c["okm"]))
+            l = c["len"]
+            hkdf_body.append(
+                f"    var got_prk_{idx}: u8[32] = [0; 32];\n"
+                f"    let prk_l_{idx} = match hkdf::extract(hmac::Algorithm.sha256, &salt_{idx}[..], &ikm_{idx}[..], &mut got_prk_{idx}[..]) {{ ok(n) => n, err(_) => {{ return {310 + idx}; }} }};\n"
+                f"    if (prk_l_{idx} != 32 || !eq_arr(&got_prk_{idx}[..], &prk_{idx}[..])) {{ return {315 + idx}; }}\n"
+                f"    var got_okm_{idx}: u8[{l}] = [0; {l}];\n"
+                f"    match hkdf::expand(hmac::Algorithm.sha256, &got_prk_{idx}[..], &info_{idx}[..], &mut got_okm_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {320 + idx}; }} }}\n"
+                f"    if (!eq_arr(&got_okm_{idx}[..], &okm_{idx}[..])) {{ return {325 + idx}; }}\n"
+                f"    var got_d_{idx}: u8[{l}] = [0; {l}];\n"
+                f"    match hkdf::derive(hmac::Algorithm.sha256, &salt_{idx}[..], &ikm_{idx}[..], &info_{idx}[..], &mut got_d_{idx}[..]) {{ ok() => {{}}, err(_) => {{ return {330 + idx}; }} }}\n"
+                f"    if (!eq_arr(&got_d_{idx}[..], &okm_{idx}[..])) {{ return {335 + idx}; }}\n"
+            )
+        hkdf_body.append(
+            "    var too_long = ArrayList<u8>.new(); too_long.resize_zeroed(255 * 32 + 1);\n"
+            "    var hkdf_len_err = false;\n"
+            "    match hkdf::expand(hmac::Algorithm.sha256, &prk_0[..], &info_0[..], too_long.as_mut_slice()) {\n"
+            "        ok() => {}, err(e) => { match e { .invalid_length => { hkdf_len_err = true; }, _ => {} } }\n"
+            "    }\n"
+            "    if (!hkdf_len_err) { return 340; }\n"
+        )
+
+        ed_body = []
+        for idx, c in enumerate(ed_vecs):
+            ed_body.append(u8_const(f"es_{idx}", c["seed"]))
+            ed_body.append(u8_const(f"ep_{idx}", c["pub"]))
+            ed_body.append(u8_const(f"em_{idx}", c["msg"]))
+            ed_body.append(u8_const(f"eg_{idx}", c["sig"]))
+            ed_body.append(
+                f"    let sk_{idx} = ed25519::SigningKey.from_seed(&es_{idx});\n"
+                f"    let vk_{idx} = sk_{idx}.verifying_key();\n"
+                f"    let want_vk_{idx} = ed25519::VerifyingKey.from_bytes(&ep_{idx});\n"
+                f"    if (vk_{idx} != want_vk_{idx}) {{ return {350 + idx}; }}\n"
+                f"    let sig_{idx} = sk_{idx}.sign(&em_{idx}[..]);\n"
+                f"    let want_sig_{idx} = ed25519::Signature.from_bytes(&eg_{idx});\n"
+                f"    if (sig_{idx} != want_sig_{idx}) {{ return {360 + idx}; }}\n"
+                f"    match vk_{idx}.verify(&em_{idx}[..], &sig_{idx}) {{ ok() => {{}}, err(_) => {{ return {370 + idx}; }} }}\n"
+            )
+        ed_body.append(
+            "    let gen_sk = match ed25519::SigningKey.generate() { ok(v) => move v, err(_) => { return 380; } };\n"
+            "    let gen_vk = gen_sk.verifying_key();\n"
+            "    let gen_sig = gen_sk.sign(\"vortex\".bytes());\n"
+            "    match gen_vk.verify(\"vortex\".bytes(), &gen_sig) { ok() => {}, err(_) => { return 381; } }\n"
+            "    var bad_sig_b = *gen_sig.as_bytes(); bad_sig_b[0] = bad_sig_b[0] ^ 1;\n"
+            "    let bad_sig = ed25519::Signature.from_bytes(&bad_sig_b);\n"
+            "    var ed_bad = false;\n"
+            "    match gen_vk.verify(\"vortex\".bytes(), &bad_sig) { ok() => {}, err(e) => { match e { .bad_signature => { ed_bad = true; }, _ => {} } } }\n"
+            "    if (!ed_bad) { return 382; }\n"
+            "    var ed_msg_bad = false;\n"
+            "    match gen_vk.verify(\"Vortex\".bytes(), &gen_sig) { ok() => {}, err(e) => { match e { .bad_signature => { ed_msg_bad = true; }, _ => {} } } }\n"
+            "    if (!ed_msg_bad) { return 383; }\n"
+        )
+
+        x_body = []
+        for idx, c in enumerate(x_vecs["sec5_2"]):
+            x_body.append(u8_const(f"xs_{idx}", c["scalar"]))
+            x_body.append(u8_const(f"xu_{idx}", c["u"]))
+            x_body.append(u8_const(f"xo_{idx}", c["out"]))
+            x_body.append(
+                f"    let k_{idx} = x25519::Secret.from_bytes(&xs_{idx});\n"
+                f"    let u_{idx} = x25519::PublicKey.from_bytes(&xu_{idx});\n"
+                f"    let sh_{idx} = match k_{idx}.diffie_hellman(&u_{idx}) {{ ok(v) => move v, err(_) => {{ return {390 + idx}; }} }};\n"
+                f"    if (!eq_arr(&sh_{idx}.as_bytes()[..], &xo_{idx}[..])) {{ return {395 + idx}; }}\n"
+            )
+        s61 = x_vecs["sec6_1"]
+        x_body.append(u8_const("apriv", s61["alice_priv"]))
+        x_body.append(u8_const("apub", s61["alice_pub"]))
+        x_body.append(u8_const("bpriv", s61["bob_priv"]))
+        x_body.append(u8_const("bpub", s61["bob_pub"]))
+        x_body.append(u8_const("shwant", s61["shared"]))
+        x_body.append(
+            "    let alice = x25519::Secret.from_bytes(&apriv);\n"
+            "    let bob = x25519::Secret.from_bytes(&bpriv);\n"
+            "    let a_pk = alice.public_key();\n"
+            "    let b_pk = bob.public_key();\n"
+            "    if (a_pk != x25519::PublicKey.from_bytes(&apub)) { return 400; }\n"
+            "    if (b_pk != x25519::PublicKey.from_bytes(&bpub)) { return 401; }\n"
+            "    let sab = match alice.diffie_hellman(&b_pk) { ok(v) => move v, err(_) => { return 402; } };\n"
+            "    let sba = match bob.diffie_hellman(&a_pk) { ok(v) => move v, err(_) => { return 403; } };\n"
+            "    if (!eq_arr(&sab.as_bytes()[..], &shwant[..]) || !eq_arr(&sba.as_bytes()[..], &shwant[..])) { return 404; }\n"
+            "    let gx1 = match x25519::Secret.generate() { ok(v) => move v, err(_) => { return 405; } };\n"
+            "    let gx2 = match x25519::Secret.generate() { ok(v) => move v, err(_) => { return 406; } };\n"
+            "    let gpk1 = gx1.public_key(); let gpk2 = gx2.public_key();\n"
+            "    let gs1 = match gx1.diffie_hellman(&gpk2) { ok(v) => move v, err(_) => { return 407; } };\n"
+            "    let gs2 = match gx2.diffie_hellman(&gpk1) { ok(v) => move v, err(_) => { return 408; } };\n"
+            "    if (!crypto::constant_time_eq(&gs1.as_bytes()[..], &gs2.as_bytes()[..])) { return 409; }\n"
+            "    let zero_pk_arr: u8[32] = [0; 32];\n"
+            "    let zero_pk = x25519::PublicKey.from_bytes(&zero_pk_arr);\n"
+            "    var low_rejected = false;\n"
+            "    match alice.diffie_hellman(&zero_pk) { ok(_) => {}, err(e) => { match e { .malformed => { low_rejected = true; }, _ => {} } } }\n"
+            "    if (!low_rejected) { return 410; }\n"
+        )
+
+        code = (
+            "module nc3_vectors;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::crypto;\n"
+            "import std::crypto::blake2;\n"
+            "import std::crypto::blake3;\n"
+            "import std::crypto::ed25519;\n"
+            "import std::crypto::hkdf;\n"
+            "import std::crypto::hmac;\n"
+            "import std::crypto::sha2;\n"
+            "import std::crypto::sha3;\n"
+            "import std::crypto::x25519;\n"
+            "import std::fmt;\n"
+            "import std::string::StringView;\n\n"
+            "fn eq_arr(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn eq_view(a: Slice<u8>, s: StringView): bool { return eq_arr(a, s.bytes()); }\n"
+            "fn make_b3_input(n: usize): ArrayList<u8> {\n"
+            "    var out = ArrayList<u8>.new(); out.reserve(n);\n"
+            "    var i: usize = 0;\n"
+            "    while (i < n) { out.push((i % 251) as u8); i += 1; }\n"
+            "    return move out;\n"
+            "}\n"
+            "fn check_sha2(): i32 {\n" + "\n".join(sha2_body) + "\n    return 0;\n}\n"
+            "fn check_sha3(): i32 {\n" + "\n".join(sha3_body) + "\n    return 0;\n}\n"
+            "fn check_blake2(): i32 {\n" + "\n".join(blake2_body) + "\n    return 0;\n}\n"
+            "fn check_blake3(): i32 {\n" + "\n".join(b3_body) + "\n    return 0;\n}\n"
+            "fn check_hmac(): i32 {\n" + "\n".join(hmac_body) + "\n    return 0;\n}\n"
+            "fn check_hkdf(): i32 {\n" + "\n".join(hkdf_body) + "\n    return 0;\n}\n"
+            "fn check_ed25519(): i32 {\n" + "\n".join(ed_body) + "\n    return 0;\n}\n"
+            "fn check_x25519(): i32 {\n" + "\n".join(x_body) + "\n    return 0;\n}\n"
+            "fn check_splits(): i32 {\n"
+            "    var msg: u8[197] = [0; 197];\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 197) { msg[k] = ((k * 73 + 11) % 256) as u8; k += 1; }\n"
+            "    let w_s256 = sha2::sha256(&msg[..]);\n"
+            "    let w_s512 = sha2::sha512(&msg[..]);\n"
+            "    let w_s3 = sha3::sha3_256(&msg[..]);\n"
+            "    let w_b2 = blake2::blake2b_256(&msg[..]);\n"
+            "    let w_b3 = blake3::blake3(&msg[..]);\n"
+            "    var w_hm: u8[32] = [0; 32];\n"
+            "    discard match hmac::mac(hmac::Algorithm.sha256, \"secret\".bytes(), &msg[..], &mut w_hm[..]) { ok(n) => n, err(_) => { return 420; } };\n"
+            "    var s2 = sha2::Sha256.new(); var s5 = sha2::Sha512.new(); var s3 = sha3::Sha3_256.new();\n"
+            "    var b2 = blake2::Blake2b256.new(); var b3 = blake3::Blake3.new();\n"
+            "    var hm = hmac::Hmac.new(hmac::Algorithm.sha256, \"secret\".bytes());\n"
+            "    var seed: u64 = 0x123456789ABCDEF0;\n"
+            "    var iter: usize = 0;\n"
+            "    while (iter < 1024) {\n"
+            "        var pos: usize = 0;\n"
+            "        while (pos < 197) {\n"
+            "            seed = seed *% 6364136223846793005 +% 1442695040888963407;\n"
+            "            var chunk = ((seed >> 24) % 37) as usize;\n"
+            "            if (pos + chunk > 197) { chunk = 197 - pos; }\n"
+            "            let seg = (&msg[..])[pos..(pos + chunk)];\n"
+            "            s2.update(seg); s5.update(seg); s3.update(seg); b2.update(seg); b3.update(seg); hm.update(seg);\n"
+            "            pos += chunk;\n"
+            "        }\n"
+            "        let f2 = s2.finish(); if (!eq_arr(&f2[..], &w_s256[..])) { return 421; }\n"
+            "        let f5 = s5.finish(); if (!eq_arr(&f5[..], &w_s512[..])) { return 422; }\n"
+            "        let f3 = s3.finish(); if (!eq_arr(&f3[..], &w_s3[..])) { return 423; }\n"
+            "        let fb2 = b2.finish(); if (!eq_arr(&fb2[..], &w_b2[..])) { return 424; }\n"
+            "        let fb3 = b3.finish(); if (!eq_arr(&fb3[..], &w_b3[..])) { return 425; }\n"
+            "        var got_hm: u8[32] = [0; 32];\n"
+            "        discard match hm.finish(&mut got_hm[..]) { ok(n) => n, err(_) => { return 426; } };\n"
+            "        if (!eq_arr(&got_hm[..], &w_hm[..])) { return 427; }\n"
+            "        iter += 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn check_ct_and_redact(): i32 {\n"
+            "    let a = \"abcd\".bytes(); let b = \"abce\".bytes(); let c = \"abc\".bytes();\n"
+            "    let empty: u8[0] = [];\n"
+            "    if (!crypto::constant_time_eq(a, \"abcd\".bytes())) { return 430; }\n"
+            "    if (crypto::constant_time_eq(a, b) || crypto::constant_time_eq(a, c)) { return 431; }\n"
+            "    if (!crypto::constant_time_eq(&empty[..], &empty[..])) { return 432; }\n"
+            "    if (crypto::constant_time_eq(&empty[..], c)) { return 433; }\n"
+            "    var storage: u8[64] = [0; 64]; var buf = fmt::Buffer.over(&mut storage[..]);\n"
+            "    let s32: u8[32] = [7; 32];\n"
+            "    let ed = ed25519::SigningKey.from_seed(&s32);\n"
+            "    discard buf.try_write($\"{ed}\");\n"
+            "    if (!eq_view(buf.as_bytes(), \"SigningKey(redacted)\")) { return 434; }\n"
+            "    buf.clear();\n"
+            "    let xs = x25519::Secret.from_bytes(&s32);\n"
+            "    discard buf.try_write($\"{xs}\");\n"
+            "    if (!eq_view(buf.as_bytes(), \"Secret(redacted)\")) { return 435; }\n"
+            "    buf.clear();\n"
+            "    let xpk = xs.public_key();\n"
+            "    let ss = match xs.diffie_hellman(&xpk) { ok(v) => move v, err(_) => { return 436; } };\n"
+            "    discard buf.try_write($\"{ss}\");\n"
+            "    if (!eq_view(buf.as_bytes(), \"SharedSecret(redacted)\")) { return 437; }\n"
+            "    buf.clear();\n"
+            "    let hm = hmac::Hmac.new(hmac::Algorithm.sha256, &s32[..]);\n"
+            "    discard buf.try_write($\"{hm}\");\n"
+            "    if (!eq_view(buf.as_bytes(), \"Hmac(redacted)\")) { return 438; }\n"
+            "    buf.clear();\n"
+            "    let b3 = blake3::Blake3.keyed(&s32);\n"
+            "    discard buf.try_write($\"{b3}\");\n"
+            "    if (!eq_view(buf.as_bytes(), \"Blake3(redacted)\")) { return 439; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var r = check_sha2(); if (r != 0) { return r; }\n"
+            "    r = check_sha3(); if (r != 0) { return r; }\n"
+            "    r = check_blake2(); if (r != 0) { return r; }\n"
+            "    r = check_blake3(); if (r != 0) { return r; }\n"
+            "    r = check_hmac(); if (r != 0) { return r; }\n"
+            "    r = check_hkdf(); if (r != 0) { return r; }\n"
+            "    r = check_ed25519(); if (r != 0) { return r; }\n"
+            "    r = check_x25519(); if (r != 0) { return r; }\n"
+            "    r = check_splits(); if (r != 0) { return r; }\n"
+            "    return check_ct_and_redact();\n"
+            "}\n"
+        )
+        exe = ".exe" if os.name == "nt" else ""
+        src = self.fixture(code)
+        for dbg_flag in ("--debug=full", "--release"):
+            out_exe = src.with_name(f"nc3_{'rel' if dbg_flag == '--release' else 'dbg'}{exe}")
+            r = self.invoke("build", src, dbg_flag, "-o", out_exe, "--format", "json")
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, f"{dbg_flag} rc={run.returncode} stderr={run.stderr}")
+
+        # Negative compile checks: secret types refuse `==` (no ops::Eq).
+        no_eq_cases = [
+            ("ed25519_sk", "import std::crypto::ed25519;\nfn f(): bool { let s: u8[32] = [1; 32]; let a = ed25519::SigningKey.from_seed(&s); let b = ed25519::SigningKey.from_seed(&s); return a == b; }"),
+            ("x25519_sec", "import std::crypto::x25519;\nfn f(): bool { let s: u8[32] = [1; 32]; let a = x25519::Secret.from_bytes(&s); let b = x25519::Secret.from_bytes(&s); return a == b; }"),
+            ("x25519_sh", "import std::crypto::x25519;\nfn f(): bool { let s: u8[32] = [1; 32]; let a = x25519::Secret.from_bytes(&s); if let ok(x) = a.diffie_hellman(&a.public_key()) { if let ok(y) = a.diffie_hellman(&a.public_key()) { return x == y; } } return false; }"),
+            ("hmac", "import std::crypto::hmac;\nfn f(): bool { let a = hmac::Hmac.new(hmac::Algorithm.sha256, \"k\".bytes()); let b = hmac::Hmac.new(hmac::Algorithm.sha256, \"k\".bytes()); return a == b; }"),
+            ("blake3", "import std::crypto::blake3;\nfn f(): bool { let a = blake3::Blake3.new(); let b = blake3::Blake3.new(); return a == b; }"),
+        ]
+        for label, body in no_eq_cases:
+            neg = self.fixture(f"module neg_{label};\n{body}\nfn main(): i32 {{ return 0; }}\n", name=f"neg_{label}.cx")
+            nr = self.invoke("check", neg, "--format", "json")
+            self.assertNotEqual(nr.returncode, 0, f"{label} should refuse ==")
+            env_json = self.envelope(nr)
+            self.assertTrue(any(d.get("code", "").startswith("E") for d in env_json.get("diagnostics", [])), env_json)
+
+        # -O2 IR cleanse check: drops preserve OPENSSL_cleanse / HMAC_CTX_cleanse calls.
+        ir_src = self.fixture(
+            "module ir_cleanse;\n"
+            "import std::crypto::blake3;\n"
+            "import std::crypto::ed25519;\n"
+            "import std::crypto::hmac;\n"
+            "import std::crypto::x25519;\n"
+            "fn main(): i32 {\n"
+            "    let s: u8[32] = [5; 32];\n"
+            "    let k = ed25519::SigningKey.from_seed(&s);\n"
+            "    let xs = x25519::Secret.from_bytes(&s);\n"
+            "    let hm = hmac::Hmac.new(hmac::Algorithm.sha256, &s);\n"
+            "    let b3 = blake3::Blake3.keyed(&s);\n"
+            "    let sig = k.sign(\"hi\".bytes());\n"
+            "    let xp = xs.public_key();\n"
+            "    if (sig.as_bytes()[0] == xp.as_bytes()[0] && hm.description().bytes().len() == b3.description().bytes().len()) { return 0; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="ir_cleanse.cx",
+        )
+        ir_cache = ir_src.with_name("ir_cache")
+        ir_exe = ir_src.with_name(f"ir_cleanse{exe}")
+        ir_r = self.invoke("build", ir_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", ir_exe, "--format", "json")
+        self.assertEqual(ir_r.returncode, 0, self.envelope(ir_r))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertIn("crux_aws_lc_5_12_OPENSSL_cleanse", ir_text)
+        self.assertIn("crux_aws_lc_5_12_HMAC_CTX_cleanse", ir_text)
+
+        # Binary + notice inspection on sha2-only executable: no .CRT$XCU / .init_array / libssl.
+        sha2_only = self.fixture(
+            "module sha2_only_hygiene;\n"
+            "import std::crypto::sha2;\n"
+            "fn main(): i32 {\n"
+            "    let d = sha2::sha256(\"abc\".bytes());\n"
+            "    if (d[0] == 0xba) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            name="sha2_only_hygiene.cx",
+        )
+        sha2_exe = sha2_only.with_name(f"sha2_only_hygiene{exe}")
+        sr = self.invoke("build", sha2_only, "--opt-level=2", "--debug=full", "-o", sha2_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        notices = sha2_exe.parent / (sha2_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertTrue(notices.is_file(), f"missing notices at {notices}")
+        ntxt = notices.read_text(encoding="utf-8")
+        self.assertIn("==== aws-lc ====", ntxt)
+        for absent in ("==== blake3 ====", "==== lz4 ====", "==== zstd ===="):
+            self.assertNotIn(absent, ntxt)
+
+        llvm_readobj = shutil.which("llvm-readobj") or (
+            r"C:\Program Files\LLVM\bin\llvm-readobj.exe" if os.name == "nt" else None
+        )
+        if llvm_readobj and Path(llvm_readobj).is_file():
+            sec_out = subprocess.check_output([llvm_readobj, "--sections", str(sha2_exe)], text=True)
+            self.assertNotIn(".CRT$XCU", sec_out)
+            self.assertNotIn(".init_array", sec_out)
+        if os.name == "nt":
+            llvm_pdb = shutil.which("llvm-pdbutil") or r"C:\Program Files\LLVM\bin\llvm-pdbutil.exe"
+            sha2_pdb = sha2_exe.with_suffix(".pdb")
+            if Path(llvm_pdb).is_file() and sha2_pdb.is_file():
+                mods = subprocess.check_output([llvm_pdb, "dump", "-modules", str(sha2_pdb)], text=True)
+                self.assertNotIn("aws-lc-ssl", mods.lower())
+                self.assertNotIn("ssl__", mods.lower())
+                pubs = subprocess.check_output([llvm_pdb, "dump", "-publics", str(sha2_pdb)], text=True)
+                self.assertNotIn("library_init_constructor", pubs)
+                self.assertNotIn("SSL_new", pubs)
+        else:
+            llvm_nm = shutil.which("llvm-nm")
+            if llvm_nm:
+                syms = subprocess.run([llvm_nm, str(sha2_exe)], capture_output=True, text=True).stdout
+                self.assertNotIn("SSL_new", syms)
+                self.assertNotIn("library_init_constructor", syms)
+
+
 
 
 

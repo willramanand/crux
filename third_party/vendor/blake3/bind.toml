@@ -1,0 +1,28 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (docs/architecture/vortex-net-crypto.md NC.3).
+module = "std::sys::vendor::blake3"
+out = "stdlib/std/sys/vendor/blake3.cx"
+headers = ["blake3.h"]
+
+constants = [
+  "BLAKE3_KEY_LEN",
+  "BLAKE3_OUT_LEN",
+  "BLAKE3_BLOCK_LEN",
+  "BLAKE3_CHUNK_LEN",
+  "BLAKE3_MAX_DEPTH",
+]
+
+types = [
+  "blake3_chunk_state",
+  "blake3_hasher",
+]
+
+functions = [
+  "blake3_version",
+  "blake3_hasher_init",
+  "blake3_hasher_init_keyed",
+  "blake3_hasher_init_derive_key_raw",
+  "blake3_hasher_update",
+  "blake3_hasher_finalize",
+  "blake3_hasher_finalize_seek",
+  "blake3_hasher_reset",
+]

@@ -859,7 +859,7 @@ if(BUILD_TESTING)
   if(WIN32)
     list(APPEND crux_vendor_net_libs c-ares curl)
   endif()
-  foreach(lib nghttp2 c-ares curl lz4 zstd)
+  foreach(lib nghttp2 c-ares curl lz4 zstd blake3)
     add_test(NAME vendor-${lib}-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
       --check ${lib} --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
     set_tests_properties(vendor-${lib}-check PROPERTIES LABELS fast)
@@ -872,9 +872,13 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-zstd" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-zstd PROPERTIES LABELS "vendor;network" TIMEOUT 600
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
+  add_test(NAME vendor-blake3 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_blake3.py"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-blake3" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
+  set_tests_properties(vendor-blake3 PROPERTIES LABELS "vendor;network" TIMEOUT 300
+    ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_test(NAME vendor-bindings COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_bindings.py"
     "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-bindings" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
-  set_tests_properties(vendor-bindings PROPERTIES LABELS "vendor;network" TIMEOUT 300
+  set_tests_properties(vendor-bindings PROPERTIES LABELS "vendor;network" TIMEOUT 900
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   foreach(lib IN LISTS crux_vendor_net_libs)
     add_test(NAME vendor-${lib} COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_net.py"

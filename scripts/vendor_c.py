@@ -52,6 +52,31 @@ MAX_MEMBERS = 20000
 MAX_UNPACKED = 512 * 1024 * 1024
 CHUNK = 1 << 16
 WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$", re.IGNORECASE)
+ALLOWED_SOURCE_FLAGS = frozenset({"-msse2", "-msse4.1", "-mavx2", "-mavx512f", "-mavx512vl"})
+KNOWN_RECIPE_KEYS = frozenset({
+    "allowed_undefined",
+    "archive",
+    "asm_unix_aarch64",
+    "asm_unix_x86_64",
+    "asm_windows_aarch64",
+    "asm_windows_x86_64",
+    "defines",
+    "defines_unix",
+    "defines_windows",
+    "deps",
+    "extract_paths",
+    "flags",
+    "generate",
+    "include_dirs",
+    "noasm_defines",
+    "prefix_mode",
+    "public_headers",
+    "public_root",
+    "public_symbol_patterns",
+    "source_flags",
+    "sources",
+    "std",
+})
 
 
 class Refused(Exception):
@@ -108,6 +133,9 @@ def read_recipe(directory):
     sources = recipe.get("sources")
     if not isinstance(sources, list) or not sources or not all(isinstance(s, str) for s in sources):
         raise Refused(f"{path}: sources must be a non-empty string list")
+    unknown_keys = sorted(set(recipe) - KNOWN_RECIPE_KEYS)
+    if unknown_keys:
+        raise Refused(f"{path}: unknown recipe key(s): {', '.join(unknown_keys)}")
     extra = recipe.get("archive", [])
     for entry in extra:
         # Extra archives built from the same tree + rename (AWS-LC libssl, D-C24).
@@ -123,6 +151,19 @@ def read_recipe(directory):
         if not isinstance(extract_paths, list) or not extract_paths \
                 or not all(isinstance(p, str) and not p.endswith("/") and safe_relative(p) for p in extract_paths):
             raise Refused(f"{path}: extract_paths must be a non-empty list of safe relative paths")
+    source_flags = recipe.get("source_flags")
+    if source_flags is not None:
+        if not isinstance(source_flags, dict):
+            raise Refused(f"{path}: source_flags must be a table mapping relative source paths to ISA flag lists")
+        for srel, sflags in source_flags.items():
+            if not isinstance(srel, str) or not safe_relative(srel):
+                raise Refused(f"{path}: unsafe source_flags path {srel!r}")
+            if not isinstance(sflags, list) or not sflags or not all(
+                    isinstance(f, str) and f in ALLOWED_SOURCE_FLAGS for f in sflags):
+                raise Refused(
+                    f"{path}: source_flags[{srel!r}] may only use allow-listed ISA flags "
+                    f"({', '.join(sorted(ALLOWED_SOURCE_FLAGS))})"
+                )
     for rel in sources + [s for entry in extra for s in entry["sources"]] \
             + [g.get("output", "") for g in recipe.get("generate", [])]:
         if not safe_relative(rel):
@@ -807,10 +848,11 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None,
                 sanitize_flags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
                 if not windows:
                     sanitize_flags.append("-fsanitize=fuzzer-no-link")
+            per_file_flags = recipe.get("source_flags", {}).get(rel, [])
             command = [clang, f"--target={target}", *lang, "-O2",
                        *SECTION_FLAGS, "-fno-exceptions", prefix_map, "-I", str(src),
                        *includes, *[f"-D{d}" for d in defines], *recipe.get("flags", []),
-                       *sanitize_flags, *extra,
+                       *per_file_flags, *sanitize_flags, *extra,
                        "-c", str(src / rel), "-o", str(obj)]
             # COFF objects carry a build timestamp unless incremental-linker compatibility is off.
             command.insert(-4, "-mno-incremental-linker-compatible" if windows else "-fPIC")

@@ -1,0 +1,161 @@
+/// Pure Ed25519 digital signatures (RFC 8032, canonical-S verification) over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::ed25519;
+
+import std::crypto::error::Error;
+import std::fmt;
+import std::ops::Eq;
+import std::random::os;
+import std::string::StringView;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+fn data_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+/// A 64-byte Ed25519 signature.
+pub struct Signature impl Eq {
+    bytes: u8[64];
+}
+
+/// Equality check for public signature bytes.
+pub fn Signature.Eq.eq(self: &Self, other: &Self): bool {
+    var i: usize = 0;
+    while (i < 64) {
+        if (self.bytes[i] != other.bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Wraps a raw 64-byte Ed25519 signature.
+pub fn Signature.from_bytes(bytes: &u8[64]): Self {
+    return Signature { bytes: *bytes };
+}
+
+/// Views the 64 signature bytes.
+pub fn Signature.as_bytes(self: &Self): &u8[64] from self {
+    return &self.bytes;
+}
+
+/// A 32-byte Ed25519 public verifying key.
+pub struct VerifyingKey impl Eq {
+    bytes: u8[32];
+}
+
+/// Equality check for public verifying key bytes.
+pub fn VerifyingKey.Eq.eq(self: &Self, other: &Self): bool {
+    var i: usize = 0;
+    while (i < 32) {
+        if (self.bytes[i] != other.bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Wraps a raw 32-byte Ed25519 public key.
+pub fn VerifyingKey.from_bytes(bytes: &u8[32]): Self {
+    return VerifyingKey { bytes: *bytes };
+}
+
+/// Views the 32 public key bytes.
+pub fn VerifyingKey.as_bytes(self: &Self): &u8[32] from self {
+    return &self.bytes;
+}
+
+/// Verifies `signature` over `message` under pure RFC 8032 (canonical S).
+/// Fails `Error.bad_signature` if verification fails.
+pub fn VerifyingKey.verify(self: &Self, message: Slice<u8>, signature: &Signature) fails Error {
+    var ok_sig: c_int = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        ok_sig = sys::ED25519_verify(
+            data_ptr(message),
+            message.len() as c_size,
+            (&raw signature.bytes[0]).cast<c_uchar>(),
+            (&raw self.bytes[0]).cast<c_uchar>()
+        );
+    }
+    if (ok_sig != 1) {
+        return err(Error.bad_signature);
+    }
+    return ok();
+}
+
+/// An Ed25519 private signing key (32-byte RFC 8032 seed + 32-byte cached public key).
+///
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses its private key material on
+/// drop. Moving a `SigningKey` may leave prior stack/register copies behind.
+pub struct SigningKey impl fmt::Describe {
+    priv_key: u8[64];
+    pub_key: u8[32];
+}
+
+drop fn SigningKey(self: &mut SigningKey) {
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut self.priv_key[0]).cast<void>(), 64);
+    }
+}
+
+/// Prints `"SigningKey(redacted)"` so private key bytes never appear in formatted logs.
+pub fn SigningKey.description(self: &Self): StringView {
+    return "SigningKey(redacted)";
+}
+
+/// Constructs a signing key deterministically from a 32-byte RFC 8032 seed.
+pub fn SigningKey.from_seed(seed: &u8[32]): Self {
+    var pub_key: u8[32] = [0; 32];
+    var priv_key: u8[64] = [0; 64];
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::ED25519_keypair_from_seed(
+            (&raw mut pub_key[0]).cast<c_uchar>(),
+            (&raw mut priv_key[0]).cast<c_uchar>(),
+            (&raw seed[0]).cast<c_uchar>()
+        );
+    }
+    return SigningKey { priv_key: move priv_key, pub_key: pub_key };
+}
+
+/// Generates a fresh Ed25519 signing key seeded exclusively from `std::random::os`.
+pub fn SigningKey.generate(): SigningKey fails Error {
+    var seed: u8[32] = [0; 32];
+    os::fill(&mut seed[..]);
+    let key = SigningKey.from_seed(&seed);
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut seed[0]).cast<void>(), 32);
+    }
+    return ok(move key);
+}
+
+/// Signs `message` with `self`.
+pub fn SigningKey.sign(self: &Self, message: Slice<u8>): Signature {
+    var sig: u8[64] = [0; 64];
+    unsafe {
+        assert(
+            sys::ED25519_sign(
+                (&raw mut sig[0]).cast<c_uchar>(),
+                data_ptr(message),
+                message.len() as c_size,
+                (&raw self.priv_key[0]).cast<c_uchar>()
+            ) == 1,
+            "ED25519_sign failed"
+        );
+    }
+    return Signature { bytes: sig };
+}
+
+/// Returns the corresponding public verifying key.
+pub fn SigningKey.verifying_key(self: &Self): VerifyingKey {
+    return VerifyingKey { bytes: self.pub_key };
+}

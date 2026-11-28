@@ -1,0 +1,175 @@
+/// HMAC (RFC 2104 / RFC 4231) message authentication codes over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::hmac;
+
+import std::crypto::constant_time_eq;
+import std::crypto::error::Error;
+import std::fmt;
+import std::string::StringView;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+/// Hash algorithm parameterized into HMAC and HKDF.
+pub enum Algorithm {
+    sha256,
+    sha384,
+    sha512,
+}
+
+/// Digest/tag size in bytes produced by `self`.
+pub fn Algorithm.digest_len(self: &Self): usize {
+    return match self {
+        .sha256 => 32,
+        .sha384 => 48,
+        .sha512 => 64,
+    };
+}
+
+fn evp_md(alg: Algorithm): (const sys::EVP_MD*)? {
+    unsafe {
+        return match alg {
+            .sha256 => sys::EVP_sha256(),
+            .sha384 => sys::EVP_sha384(),
+            .sha512 => sys::EVP_sha512(),
+        };
+    }
+}
+
+fn key_ptr(bytes: Slice<u8>): (const void*)? {
+    if (bytes.len() == 0) {
+        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+    }
+    unsafe { return (&raw bytes[0]).cast<void>(); }
+}
+
+fn data_ptr(bytes: Slice<u8>): (const u8*)? {
+    if (bytes.len() == 0) {
+        unsafe { return &raw EMPTY_BYTE; }
+    }
+    unsafe { return &raw bytes[0]; }
+}
+
+fn zero_hmac_ctx(): sys::HMAC_CTX {
+    return sys::hmac_ctx_st {
+        md: null,
+        methods: null,
+        md_ctx: sys::md_ctx_union { sha3: [0; 400] },
+        i_ctx: sys::md_ctx_union { sha3: [0; 400] },
+        o_ctx: sys::md_ctx_union { sha3: [0; 400] },
+        state: 0,
+    };
+}
+
+/// Streaming HMAC computation and constant-time tag verification.
+///
+/// Holds derived key schedule state, so `Hmac` omits `ops::Eq`, prints redacted via
+/// `fmt::Describe`, and cleanses its state on drop. Moving an `Hmac` may leave prior
+/// stack/register copies behind.
+pub struct Hmac impl fmt::Describe {
+    ctx: sys::HMAC_CTX;
+    algorithm: Algorithm;
+}
+
+drop fn Hmac(self: &mut Hmac) {
+    unsafe {
+        sys::HMAC_CTX_cleanse(&raw mut self.ctx);
+    }
+}
+
+/// Prints `"Hmac(redacted)"` so keyed MAC states cannot accidentally enter logs or traces.
+pub fn Hmac.description(self: &Self): StringView {
+    return "Hmac(redacted)";
+}
+
+/// Creates a streaming HMAC instance initialized with `algorithm` and `key`.
+pub fn Hmac.new(algorithm: Algorithm, key: Slice<u8>): Self {
+    var ctx = zero_hmac_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::HMAC_CTX_init(&raw mut ctx);
+        assert(
+            sys::HMAC_Init_ex(&raw mut ctx, key_ptr(key), key.len() as c_size, evp_md(algorithm), null) == 1,
+            "HMAC_Init_ex failed"
+        );
+    }
+    return Hmac { ctx: move ctx, algorithm: algorithm };
+}
+
+/// Feeds `bytes` into the running MAC calculation.
+pub fn Hmac.update(self: &mut Self, bytes: Slice<u8>) {
+    if (bytes.len() == 0) {
+        return;
+    }
+    unsafe {
+        assert(
+            sys::HMAC_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "HMAC_Update failed"
+        );
+    }
+}
+
+fn Hmac.reset_internal(self: &mut Self) {
+    unsafe {
+        assert(
+            sys::HMAC_Init_ex(&raw mut self.ctx, null, 0, null, null) == 1,
+            "HMAC reset failed"
+        );
+    }
+}
+
+/// Writes the MAC tag into `out`, returns the tag length in bytes, and resets state for reuse
+/// under the same key. Fails `Error.invalid_length` if `out.len() < self.algorithm.digest_len()`.
+pub fn Hmac.finish(self: &mut Self, out: SliceMut<u8>): usize fails Error {
+    let need = self.algorithm.digest_len();
+    if (out.len() < need) {
+        return err(Error.invalid_length);
+    }
+    var out_len: c_uint = 0;
+    unsafe {
+        assert(
+            sys::HMAC_Final(&raw mut self.ctx, &raw mut out[0], &raw mut out_len) == 1,
+            "HMAC_Final failed"
+        );
+    }
+    self.reset_internal();
+    return ok(out_len as usize);
+}
+
+/// Finalizes the MAC tag, resets state for reuse, and checks equality against `tag` in constant time.
+/// Fails `Error.authentication_failed` on length mismatch or tag mismatch.
+pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error {
+    let need = self.algorithm.digest_len();
+    var expected: u8[64] = [0; 64];
+    var out_len: c_uint = 0;
+    unsafe {
+        assert(
+            sys::HMAC_Final(&raw mut self.ctx, &raw mut expected[0], &raw mut out_len) == 1,
+            "HMAC_Final failed"
+        );
+    }
+    self.reset_internal();
+    let matches = (out_len as usize) == need && tag.len() == need && constant_time_eq(&expected[0..need], tag);
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut expected[0]).cast<void>(), 64);
+    }
+    if (!matches) {
+        return err(Error.authentication_failed);
+    }
+    return ok();
+}
+
+/// One-shot HMAC calculation into `out`, returning the tag length in bytes.
+pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8>): usize fails Error {
+    var h = Hmac.new(algorithm, key);
+    h.update(data);
+    return h.finish(out);
+}
+
+/// One-shot constant-time HMAC verification against `tag`.
+pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8>) fails Error {
+    var h = Hmac.new(algorithm, key);
+    h.update(data);
+    return h.verify(tag);
+}

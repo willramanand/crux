@@ -1,0 +1,308 @@
+/// SHA-3 (`SHA3-256`, `SHA3-512`) and extendable-output (`SHAKE128`, `SHAKE256`) over AWS-LC.
+///
+/// Layer: os.
+module std::crypto::sha3;
+
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+fn data_ptr(bytes: Slice<u8>): (const void*)? {
+    if (bytes.len() == 0) {
+        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+    }
+    unsafe { return (&raw bytes[0]).cast<void>(); }
+}
+
+fn zero_evp_md_ctx(): sys::EVP_MD_CTX {
+    return sys::env_md_ctx_st {
+        digest: null,
+        md_data: null,
+        update: null,
+        pctx: null,
+        pctx_ops: null,
+        flags: 0,
+    };
+}
+
+/// Streaming SHA3-256 hasher.
+pub struct Sha3_256 {
+    ctx: sys::EVP_MD_CTX;
+}
+
+drop fn Sha3_256(self: &mut Sha3_256) {
+    unsafe {
+        sys::EVP_MD_CTX_cleanse(&raw mut self.ctx);
+    }
+}
+
+/// Creates a fresh SHA3-256 hasher.
+pub fn Sha3_256.new(): Self {
+    var ctx = zero_evp_md_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::EVP_MD_CTX_init(&raw mut ctx);
+        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_256(), null) == 1, "SHA3-256 init failed");
+    }
+    return Sha3_256 { ctx: move ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha3_256.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA3-256 update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha3_256.reset(self: &mut Self) {
+    unsafe {
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut self.ctx, sys::EVP_sha3_256(), null) == 1,
+            "SHA3-256 reset failed"
+        );
+    }
+}
+
+/// Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse.
+pub fn Sha3_256.finish(self: &mut Self): u8[32] {
+    var out: u8[32] = [0; 32];
+    var out_len: c_uint = 0;
+    unsafe {
+        assert(
+            sys::EVP_DigestFinal_ex(&raw mut self.ctx, &raw mut out[0], &raw mut out_len) == 1,
+            "SHA3-256 final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA3-256 digest of `bytes`.
+pub fn sha3_256(bytes: Slice<u8>): u8[32] {
+    var out: u8[32] = [0; 32];
+    var out_len: c_uint = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(
+            sys::EVP_Digest(
+                data_ptr(bytes),
+                bytes.len() as c_size,
+                &raw mut out[0],
+                &raw mut out_len,
+                sys::EVP_sha3_256(),
+                null
+            ) == 1,
+            "SHA3-256 digest failed"
+        );
+    }
+    return out;
+}
+
+/// Streaming SHA3-512 hasher.
+pub struct Sha3_512 {
+    ctx: sys::EVP_MD_CTX;
+}
+
+drop fn Sha3_512(self: &mut Sha3_512) {
+    unsafe {
+        sys::EVP_MD_CTX_cleanse(&raw mut self.ctx);
+    }
+}
+
+/// Creates a fresh SHA3-512 hasher.
+pub fn Sha3_512.new(): Self {
+    var ctx = zero_evp_md_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::EVP_MD_CTX_init(&raw mut ctx);
+        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_512(), null) == 1, "SHA3-512 init failed");
+    }
+    return Sha3_512 { ctx: move ctx };
+}
+
+/// Feeds `bytes` into the hash state.
+pub fn Sha3_512.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHA3-512 update failed"
+        );
+    }
+}
+
+/// Resets the hasher back to its initial state.
+pub fn Sha3_512.reset(self: &mut Self) {
+    unsafe {
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut self.ctx, sys::EVP_sha3_512(), null) == 1,
+            "SHA3-512 reset failed"
+        );
+    }
+}
+
+/// Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse.
+pub fn Sha3_512.finish(self: &mut Self): u8[64] {
+    var out: u8[64] = [0; 64];
+    var out_len: c_uint = 0;
+    unsafe {
+        assert(
+            sys::EVP_DigestFinal_ex(&raw mut self.ctx, &raw mut out[0], &raw mut out_len) == 1,
+            "SHA3-512 final failed"
+        );
+    }
+    self.reset();
+    return out;
+}
+
+/// Computes the one-shot SHA3-512 digest of `bytes`.
+pub fn sha3_512(bytes: Slice<u8>): u8[64] {
+    var out: u8[64] = [0; 64];
+    var out_len: c_uint = 0;
+    unsafe {
+        sys::CRYPTO_library_init();
+        assert(
+            sys::EVP_Digest(
+                data_ptr(bytes),
+                bytes.len() as c_size,
+                &raw mut out[0],
+                &raw mut out_len,
+                sys::EVP_sha3_512(),
+                null
+            ) == 1,
+            "SHA3-512 digest failed"
+        );
+    }
+    return out;
+}
+
+/// Streaming SHAKE128 extendable-output function (XOF).
+pub struct Shake128 {
+    ctx: sys::EVP_MD_CTX;
+}
+
+drop fn Shake128(self: &mut Shake128) {
+    unsafe {
+        sys::EVP_MD_CTX_cleanse(&raw mut self.ctx);
+    }
+}
+
+/// Creates a fresh SHAKE128 XOF state.
+pub fn Shake128.new(): Self {
+    var ctx = zero_evp_md_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::EVP_MD_CTX_init(&raw mut ctx);
+        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake128(), null) == 1, "SHAKE128 init failed");
+    }
+    return Shake128 { ctx: move ctx };
+}
+
+/// Absorbs `bytes` into the SHAKE128 sponge.
+pub fn Shake128.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHAKE128 update failed"
+        );
+    }
+}
+
+/// Resets the SHAKE128 state for reuse.
+pub fn Shake128.reset(self: &mut Self) {
+    unsafe {
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut self.ctx, sys::EVP_shake128(), null) == 1,
+            "SHAKE128 reset failed"
+        );
+    }
+}
+
+/// Squeezes `out.len()` output bytes into `out` and resets the XOF state for reuse.
+pub fn Shake128.finish_xof(self: &mut Self, out: SliceMut<u8>) {
+    if (out.len() == 0) {
+        self.reset();
+        return;
+    }
+    unsafe {
+        assert(
+            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len() as c_size) == 1,
+            "SHAKE128 final failed"
+        );
+    }
+    self.reset();
+}
+
+/// Computes one-shot SHAKE128 XOF output into `out`.
+pub fn shake128(bytes: Slice<u8>, out: SliceMut<u8>) {
+    var x = Shake128.new();
+    x.update(bytes);
+    x.finish_xof(out);
+}
+
+/// Streaming SHAKE256 extendable-output function (XOF).
+pub struct Shake256 {
+    ctx: sys::EVP_MD_CTX;
+}
+
+drop fn Shake256(self: &mut Shake256) {
+    unsafe {
+        sys::EVP_MD_CTX_cleanse(&raw mut self.ctx);
+    }
+}
+
+/// Creates a fresh SHAKE256 XOF state.
+pub fn Shake256.new(): Self {
+    var ctx = zero_evp_md_ctx();
+    unsafe {
+        sys::CRYPTO_library_init();
+        sys::EVP_MD_CTX_init(&raw mut ctx);
+        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake256(), null) == 1, "SHAKE256 init failed");
+    }
+    return Shake256 { ctx: move ctx };
+}
+
+/// Absorbs `bytes` into the SHAKE256 sponge.
+pub fn Shake256.update(self: &mut Self, bytes: Slice<u8>) {
+    unsafe {
+        assert(
+            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            "SHAKE256 update failed"
+        );
+    }
+}
+
+/// Resets the SHAKE256 state for reuse.
+pub fn Shake256.reset(self: &mut Self) {
+    unsafe {
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut self.ctx, sys::EVP_shake256(), null) == 1,
+            "SHAKE256 reset failed"
+        );
+    }
+}
+
+/// Squeezes `out.len()` output bytes into `out` and resets the XOF state for reuse.
+pub fn Shake256.finish_xof(self: &mut Self, out: SliceMut<u8>) {
+    if (out.len() == 0) {
+        self.reset();
+        return;
+    }
+    unsafe {
+        assert(
+            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len() as c_size) == 1,
+            "SHAKE256 final failed"
+        );
+    }
+    self.reset();
+}
+
+/// Computes one-shot SHAKE256 XOF output into `out`.
+pub fn shake256(bytes: Slice<u8>, out: SliceMut<u8>) {
+    var x = Shake256.new();
+    x.update(bytes);
+    x.finish_xof(out);
+}

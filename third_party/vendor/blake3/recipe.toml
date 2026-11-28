@@ -1,0 +1,38 @@
+# BLAKE3 1.8.7 recipe (official C implementation with runtime SIMD dispatch via source_flags).
+std = "c11"
+extract_paths = ["LICENSE_A2", "c"]
+sources = [
+  "c/blake3.c",
+  "c/blake3_dispatch.c",
+  "c/blake3_portable.c",
+]
+asm_windows_x86_64 = [
+  "c/blake3_sse2.c",
+  "c/blake3_sse41.c",
+  "c/blake3_avx2.c",
+  "c/blake3_avx512.c",
+]
+asm_unix_x86_64 = [
+  "c/blake3_sse2.c",
+  "c/blake3_sse41.c",
+  "c/blake3_avx2.c",
+  "c/blake3_avx512.c",
+]
+include_dirs = ["c"]
+defines = ["BLAKE3_USE_NEON=0"]
+defines_windows = ["WIN32_LEAN_AND_MEAN", "NOMINMAX"]
+noasm_defines = [
+  "BLAKE3_USE_NEON=0",
+  "BLAKE3_NO_SSE2",
+  "BLAKE3_NO_SSE41",
+  "BLAKE3_NO_AVX2",
+  "BLAKE3_NO_AVX512",
+]
+public_root = "c"
+public_headers = ["c/blake3.h"]
+
+[source_flags]
+"c/blake3_sse2.c" = ["-msse2"]
+"c/blake3_sse41.c" = ["-msse4.1"]
+"c/blake3_avx2.c" = ["-mavx2"]
+"c/blake3_avx512.c" = ["-mavx512f", "-mavx512vl"]

@@ -325,7 +325,8 @@ asm_unix_x86_64 = [
 ]
 # A target without an asm list (or a --no-asm build) adds these.
 noasm_defines = ["OPENSSL_NO_ASM"]
-defines = ["BORINGSSL_IMPLEMENTATION", "S2N_BN_HIDE_SYMBOLS", "DISABLE_CPU_JITTER_ENTROPY"]
+defines = ["BORINGSSL_IMPLEMENTATION", "S2N_BN_HIDE_SYMBOLS", "DISABLE_CPU_JITTER_ENTROPY",
+           "BORINGSSL_NO_STATIC_INITIALIZER"]
 # _USE_STD_VECTOR_ALGORITHMS=0: MSVC STL std::find stays header-only (else __std_find_trivial_1 from
 # msvcprt, a C++ runtime reference; D-C24).
 defines_windows = ["_HAS_EXCEPTIONS=0", "WIN32_LEAN_AND_MEAN", "NOMINMAX", "_CRT_SECURE_NO_WARNINGS",

@@ -7,5 +7,9 @@
 typedef long ssize_t;
 typedef long off_t;
 typedef long time_t;
+typedef union {
+  char __size[56];
+  long __align;
+} pthread_rwlock_t;
 
 #endif

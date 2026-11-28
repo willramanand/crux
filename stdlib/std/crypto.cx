@@ -1,0 +1,43 @@
+/// Safe cryptography facade over AWS-LC and BLAKE3 (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Import algorithm leaves directly (for example `std::crypto::sha2`, `std::crypto::blake3`,
+/// `std::crypto::ed25519`) so executables only link and credit the primitives they reach.
+///
+/// Layer: os.
+module std::crypto;
+
+pub import std::crypto::error::Error;
+import std::sys::vendor::awslc as sys;
+
+const EMPTY_BYTE: u8 = 0;
+
+/// Compares `a` and `b` in time independent of byte contents (delegates to AWS-LC
+/// `CRYPTO_memcmp`). Returns `false` immediately when `a.len() != b.len()`; lengths are public.
+pub fn constant_time_eq(a: Slice<u8>, b: Slice<u8>): bool {
+    let n = a.len();
+    if (n != b.len()) {
+        return false;
+    }
+    if (n == 0) {
+        return true;
+    }
+    unsafe {
+        let pa = (&raw a[0]).cast<void>();
+        let pb = (&raw b[0]).cast<void>();
+        return sys::CRYPTO_memcmp(pa, pb, n as c_size) == 0;
+    }
+}
+
+/// Wipes `bytes` in place using AWS-LC `OPENSSL_cleanse` so the compiler preserves the scrub.
+pub fn cleanse(bytes: SliceMut<u8>) {
+    if (bytes.len() == 0) {
+        var dummy: u8 = 0;
+        unsafe {
+            sys::OPENSSL_cleanse((&raw mut dummy).cast<void>(), 0);
+        }
+        return;
+    }
+    unsafe {
+        sys::OPENSSL_cleanse((&raw mut bytes[0]).cast<void>(), bytes.len() as c_size);
+    }
+}
