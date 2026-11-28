@@ -1207,9 +1207,20 @@ fn decode_text(g: &mut G, s: usize, e: usize): bool fails Stop {
     if (e - s < 2 || g.src[s] != b'"' || g.src[e - 1] != b'"') {
         return err(bail(g));
     }
-    var i = s + 1;
+    return decode_body(g, s + 1, e - 1, false);
+}
+
+/// The escapes of `src[from..stop)` (a `".."` body) decoded into `buf`; `braces` = an`n/// interpolated segment, where `{{` / `}}` is one brace (C++ `collapse_braces`).
+fn decode_body(g: &mut G, from: usize, stop: usize, braces: bool): bool fails Stop {
+    let e = stop + 1;
+    var i = from;
     while (i + 1 < e) {
         let c = g.src[i];
+        if (braces && (c == b'{' || c == b'}') && i + 2 < e && g.src[i + 1] == c) {
+            g.buf.push(c);
+            i += 2;
+            continue;
+        }
         if (c != b'\\') {
             g.buf.push(c);
             i += 1;
@@ -1478,6 +1489,145 @@ fn set_depth(g: &mut G, id: u32, d: usize) fails Stop {
         set(g, id, CxfTag.tree_depth, d as u32);
     }
     return ok();
+}
+
+/// C++ `interpolated` of the `$".."` token [start, te): a left-nested `+` chain of text
+/// segments and hole expressions (each hole parsed alone, as C++ `Parser inner`). A raw
+/// `$"""` literal or any error: the C++ parser decides.
+fn interpolated(g: &mut G, start: usize, te: usize): u32 fails Stop {
+    if (te - start < 3 || g.src[start + 1] != b'"' || g.src[start + 2] == b'"') {
+        return err(bail(g));
+    }
+    var holes = ArrayList<u32>.new();
+    lex::holes(g.src, start, g.nesting, &mut holes);
+    g.text_literals = true;
+    let n = holes.len() / 3;
+    var at = start + 2;
+    var result: u32 = 0;
+    for (var i: usize = 0; i <= n; i += 1) {
+        var to = te - 1;
+        if (i < n) {
+            to = holes[i * 3] as usize;
+        }
+        if (to < at) {
+            return err(bail(g));
+        }
+        buf_clear(g);
+        try decode_body(g, at, to, true);
+        let empty = g.buf.len() == 0;
+        let text = buf_done(g);
+        if (i == 0 || empty == false) {
+            let segment = expr_node(g, e_integer, start, te, text);
+            add(g, segment, CxfTag.literal, lit_text);
+            if (i == 0) {
+                result = segment;
+            } else {
+                result = try interpolation_join(g, result, segment, start, te);
+            }
+        }
+        if (i < n) {
+            let open = holes[i * 3] as usize;
+            let split = holes[i * 3 + 1] as usize;
+            let close = holes[i * 3 + 2] as usize;
+            let value = try hole_expression(g, open, split);
+            result = try interpolation_join(g, result, value, start, te);
+            if (split != close) {
+                buf_clear(g);
+                g.buf.extend_from_slice(g.src[split..close]);
+                let spec = buf_done(g);
+                add(g, result, CxfTag.link_name, spec);
+                add(g, result, CxfTag.field_indices, split as u32);
+                add(g, result, CxfTag.field_indices, close as u32);
+            }
+            at = close + 1;
+        }
+    }
+    return ok(result);
+}
+
+fn interpolation_join(g: &mut G, left: u32, right: u32, start: usize, te: usize): u32 fails Stop {
+    let plus = intern(g, "+");
+    let e = expr_node(g, e_binary, start, te, plus);
+    add(g, e, CxfTag.args, left);
+    add(g, e, CxfTag.args, right);
+    add(g, e, CxfTag.interpolation, 1);
+    try tree_limit(g, e);
+    return ok(e);
+}
+
+/// One hole's expression `src[open + 1..split)`, lexed and parsed by a fresh parser over the
+/// same AST (C++ `lex_range` + `Parser inner`; its state does not flow back).
+fn hole_expression(g: &mut G, open: usize, split: usize): u32 fails Stop {
+    var toks = Tokens.new();
+    // FRICTION(P3-F5): no empty Slice value -> a 1-element array sliced to 0.
+    let none: u32[1] = [0];
+    let src = g.src;
+    let status = lex::lex(&mut toks, src, open + 1, split, none[0..0], g.nesting);
+    if (status != lex::lexed || toks.kinds.len() <= 1) {
+        return err(bail(g));
+    }
+    let host = g.host;
+    let depth = g.depth;
+    let nesting = g.nesting;
+    let expression = g.expression;
+    let value = hole_parse(src, &toks, &mut *g.a, host, depth, nesting, expression);
+    if (value == 0) {
+        return err(bail(g));
+    }
+    return ok(value);
+}
+
+/// The fresh `G` of `hole_expression`: one expression that ends at End (0 = stopped).
+fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usize, nesting: usize, expression: usize): u32 {
+    var names = ArrayList<u32>.new();
+    names.resize_zeroed(t.names.count() + 1);
+    var h = G {
+        src: src,
+        t: t,
+        a: move a,
+        host: host,
+        pos: 0,
+        rem: false,
+        rem_start: 0,
+        depth: depth,
+        nesting: nesting,
+        expression: expression,
+        in_cast: false,
+        const_ptr: false,
+        bail_at: 0,
+        names: move names,
+        buf: ArrayList<u8>.new(),
+        tparams: ArrayList<u32>.new(),
+        locals: ArrayList<u32>.new(),
+        verdicts: ArrayList<u8>.new(),
+        open: ArrayList<i64>.new(),
+        list: ArrayList<u32>.new(),
+        hidden_loops: 0,
+        hidden_destructures: 0,
+        generator: false,
+        owners_scanned: false,
+        owner_names: ArrayList<u32>.new(),
+        conds: ArrayList<u32>.new(),
+        cond_blocks: ArrayList<u32>.new(),
+        builtins: ArrayList<u32>.new(),
+        builtin_bits: ArrayList<u32>.new(),
+        fn_notes: ArrayList<u32>.new(),
+        std_start: 0,
+        std_end: 0,
+        refused: false,
+        text_literals: false,
+        c_text_literals: false,
+        range_value_used: false,
+        inclusive_range_used: false,
+    };
+    let value = match expr(&mut h, 1, true, false) {
+        ok(v) => v,
+        err(e) => 0,
+    };
+    if (value == 0 || peek_kind(&mut h) != lex::end) {
+        return 0;
+    }
+    return value;
 }
 
 /// C++ `tree_limit`.
@@ -1920,8 +2070,7 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     if (kind == lex::text) {
         let first = g.src[start];
         if (first == b'$') {
-            // An interpolated text literal: not ported yet.
-            return err(bail(g));
+            return interpolated(g, start, te);
         }
         buf_clear(g);
         var literal = lit_text;

@@ -332,6 +332,7 @@ fn main(): i32 {
     if (shade == Shade.light) {
         return 1;
     }
+    let label = $"p={p.x} {{x}} \\u{41}{p.y,4:x}";
     let total = p.size() + helper() + BASE;
     return total - 7;
 }
