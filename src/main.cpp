@@ -1526,7 +1526,9 @@ static int run_compiler(int argc, char** argv) {
                                 std::string(triple),
                             {0, 0});
             }
+            const progress::Scope codegen_stage(progress::Stage::codegen, cgus.cgus.size());
             for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
+                const progress::Step step(nullptr);
                 LlvmModule built(llvm_api());
                 built.module = lower_to_llvm(program, cgus, cgu, lowering_options, built.context,
                                              false, nullptr);

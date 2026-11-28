@@ -18838,6 +18838,19 @@ fn main(): i32 {
         self.assertEqual(emitted.returncode, 0, emitted.stderr)
         stored = sorted(p.read_bytes() for p in (cache / "objects").glob("*.o"))
         self.assertEqual(stored, sorted(p.read_bytes() for p in (source.parent / "obj-host").glob("*.o")))
+        # --progress counts the emitted objects in a codegen stage, debug and release (old: no
+        # codegen line; the stage ended at borrow).
+        for mode in ((), ("--release",)):
+            with self.subTest(progress=mode):
+                emitted = self.invoke("build", source, "--emit-obj", "-o", source.parent / "obj-progress",
+                                      "--progress=always", *mode)
+                self.assertEqual(emitted.returncode, 0, emitted.stderr)
+                objects = len(list((source.parent / "obj-progress").glob("*.o")))
+                self.assertGreater(objects, 0)
+                lines = re.findall(r"^progress: (\w+) (\d+)/(\d+) ", emitted.stderr, re.M)
+                self.assertEqual([line[0] for line in lines], ["load", "check", "borrow", "codegen"],
+                                 emitted.stderr)
+                self.assertEqual(lines[-1][1:], (str(objects), str(objects)), emitted.stderr)
         # Objects only: run / check refuse it, and a linking cross build stays E0901.
         refused = self.invoke("run", source, "--emit-obj")
         self.assertNotEqual(refused.returncode, 0)
