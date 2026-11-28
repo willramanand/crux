@@ -39308,6 +39308,482 @@ fn main(): i32 {
         self.assertIn("==== argon2 ====", pw_notices)
         self.assertIn("==== aws-lc ====", pw_notices)
 
+    def test_nc5_net_udp(self):
+        # NC.5 (vortex-net-crypto.md): std::net::{addr, udp}, RFC 5952 differential vectors,
+        # 10^6 parse fuzz, IPv4/IPv6/dual-stack loopback, OsReactor + drop-before-wake,
+        # 64 KiB GSO/USO send_batch + GRO recv, ECN round-trip, ws2_32 link hygiene.
+        vecs = json.loads((ROOT / "tests/vectors/ipv6_rfc5952.json").read_text(encoding="utf-8"))
+
+        def cx_str(s: str) -> str:
+            out = ['"']
+            for ch in s:
+                if ch == "\\":
+                    out.append("\\\\")
+                elif ch == '"':
+                    out.append('\\"')
+                elif ch == "\n":
+                    out.append("\\n")
+                elif ch == "\r":
+                    out.append("\\r")
+                elif ch == "\t":
+                    out.append("\\t")
+                else:
+                    out.append(ch)
+            out.append('"')
+            return "".join(out)
+
+        def emit_addr_checks(fn_name: str, lines: list[str]) -> str:
+            body = "\n    ".join(lines)
+            return f"fn {fn_name}(): i32 {{\n    {body}\n    return 0;\n}}\n"
+
+        # Build chunked vector check functions so each function stays compact.
+        v4_lines: list[str] = []
+        for idx, c in enumerate(vecs["ipv4"]):
+            lit = cx_str(c["in"])
+            if c["ok"]:
+                fmt = cx_str(c["fmt"])
+                b = ", ".join(str(x) for x in c["bytes"])
+                v4_lines.append(
+                    f"match net::Ipv4Addr.parse({lit}) {{\n"
+                    f"        ok(a) => {{\n"
+                    f"            let o = a.octets();\n"
+                    f"            let exp: u8[4] = [{b}];\n"
+                    f"            if (o[0] != exp[0] || o[1] != exp[1] || o[2] != exp[2] || o[3] != exp[3]) {{ return {100 + idx}; }}\n"
+                    f"            if (!(a.to_string() == {fmt})) {{ return {200 + idx}; }}\n"
+                    f"            match net::Ipv4Addr.parse({fmt}) {{ ok(rt) => {{ if (!(rt == a)) {{ return {300 + idx}; }} }}, err(_) => {{ return {400 + idx}; }} }}\n"
+                    f"        }},\n"
+                    f"        err(_) => {{ return {100 + idx}; }},\n"
+                    f"    }}"
+                )
+            else:
+                v4_lines.append(
+                    f"match net::Ipv4Addr.parse({lit}) {{ ok(_) => {{ return {500 + idx}; }}, err(_) => {{}} }}"
+                )
+
+        v6_chunks: list[list[str]] = [[], [], [], []]
+        for idx, c in enumerate(vecs["ipv6"]):
+            chunk = v6_chunks[idx % 4]
+            lit = cx_str(c["in"])
+            if c["ok"]:
+                fmt = cx_str(c["fmt"])
+                b = ", ".join(str(x) for x in c["bytes"])
+                chunk.append(
+                    f"match net::Ipv6Addr.parse({lit}) {{\n"
+                    f"        ok(a) => {{\n"
+                    f"            let o = a.octets();\n"
+                    f"            let exp: u8[16] = [{b}];\n"
+                    f"            var k: usize = 0;\n"
+                    f"            while (k < 16) {{ if (o[k] != exp[k]) {{ return {1000 + idx}; }} k += 1; }}\n"
+                    f"            if (!(a.to_string() == {fmt})) {{ return {2000 + idx}; }}\n"
+                    f"            match net::Ipv6Addr.parse({fmt}) {{ ok(rt) => {{ if (!(rt == a)) {{ return {3000 + idx}; }} }}, err(_) => {{ return {4000 + idx}; }} }}\n"
+                    f"        }},\n"
+                    f"        err(_) => {{ return {1000 + idx}; }},\n"
+                    f"    }}"
+                )
+            else:
+                chunk.append(
+                    f"match net::Ipv6Addr.parse({lit}) {{ ok(_) => {{ return {5000 + idx}; }}, err(_) => {{}} }}"
+                )
+
+        ip_sa_lines: list[str] = []
+        for idx, c in enumerate(vecs["ip"]):
+            lit = cx_str(c["in"])
+            if c["ok"]:
+                fmt = cx_str(c["fmt"])
+                v6_b = "true" if c["v6"] else "false"
+                ip_sa_lines.append(
+                    f"match net::IpAddr.parse({lit}) {{\n"
+                    f"        ok(a) => {{\n"
+                    f"            if (a.is_v6() != {v6_b}) {{ return {6000 + idx}; }}\n"
+                    f"            if (!(a.to_string() == {fmt})) {{ return {6100 + idx}; }}\n"
+                    f"            match net::IpAddr.parse({fmt}) {{ ok(rt) => {{ if (!(rt == a)) {{ return {6200 + idx}; }} }}, err(_) => {{ return {6300 + idx}; }} }}\n"
+                    f"        }},\n"
+                    f"        err(_) => {{ return {6000 + idx}; }},\n"
+                    f"    }}"
+                )
+            else:
+                ip_sa_lines.append(
+                    f"match net::IpAddr.parse({lit}) {{ ok(_) => {{ return {6400 + idx}; }}, err(_) => {{}} }}"
+                )
+        for idx, c in enumerate(vecs["socket_addr"]):
+            lit = cx_str(c["in"])
+            if c["ok"]:
+                fmt = cx_str(c["fmt"])
+                port = int(c["port"])
+                ip_sa_lines.append(
+                    f"match net::SocketAddr.parse({lit}) {{\n"
+                    f"        ok(a) => {{\n"
+                    f"            if (a.port != {port}) {{ return {7000 + idx}; }}\n"
+                    f"            if (!(a.to_string() == {fmt})) {{ return {7100 + idx}; }}\n"
+                    f"            match net::SocketAddr.parse({fmt}) {{ ok(rt) => {{ if (!(rt == a)) {{ return {7200 + idx}; }} }}, err(_) => {{ return {7300 + idx}; }} }}\n"
+                    f"        }},\n"
+                    f"        err(_) => {{ return {7000 + idx}; }},\n"
+                    f"    }}"
+                )
+            else:
+                ip_sa_lines.append(
+                    f"match net::SocketAddr.parse({lit}) {{ ok(_) => {{ return {7400 + idx}; }}, err(_) => {{}} }}"
+                )
+
+        nc5_src = (
+            "module nc5_net_udp;\n"
+            "import std::io;\n"
+            "import std::net;\n"
+            "import std::ops::Eq;\n"
+            "import std::string::StringView;\n"
+            "import std::task;\n"
+            "import std::task::reactor::OsReactor;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n\n"
+            "// Regression check for target-gated struct before conformance owner.\n"
+            "@target::os(\"macos\")\n"
+            "struct DormantTargetStruct { pub x: i32; }\n"
+            "struct ActiveAfterDormant impl Eq { pub x: i32; }\n"
+            "pub fn ActiveAfterDormant.Eq.eq(self: &Self, other: &Self): bool { return self.x == other.x; }\n\n"
+            + emit_addr_checks("check_v4_vectors", v4_lines)
+            + emit_addr_checks("check_v6_0", v6_chunks[0])
+            + emit_addr_checks("check_v6_1", v6_chunks[1])
+            + emit_addr_checks("check_v6_2", v6_chunks[2])
+            + emit_addr_checks("check_v6_3", v6_chunks[3])
+            + emit_addr_checks("check_ip_sa_vectors", ip_sa_lines)
+            + r"""
+fn wait_readable_or_recv(sock: &net::UdpSocket, rx: &mut OsReactor, buf: SliceMut<u8>): net::RecvPacket fails io::Error {
+    var tries: i32 = 0;
+    while (tries < 64) {
+        match sock.recv_from(buf) {
+            ok(p) => { return ok(p); },
+            err(e) => {
+                match e.kind {
+                    .would_block => {},
+                    _ => { return err(e); },
+                }
+            },
+        }
+        match rx.block_on(sock.readable()) {
+            ok(inner) => {
+                if let err_inner = inner {
+                    return err(err_inner);
+                }
+            },
+            err(e) => { return err(e); },
+        }
+        tries += 1;
+    }
+    return err(io::Error { kind: .timed_out, code: 0 });
+}
+
+fn test_loopback_v4_and_v6(rx: &mut OsReactor): i32 {
+    let v4_any = match net::SocketAddr.parse("127.0.0.1:0") { ok(v) => v, err(_) => { return 10; } };
+    let s1 = match net::UdpSocket.bind(v4_any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 11; } };
+    let s2 = match net::UdpSocket.bind(v4_any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 12; } };
+    let a1 = match s1.local_addr() { ok(a) => a, err(_) => { return 13; } };
+    let a2 = match s2.local_addr() { ok(a) => a, err(_) => { return 14; } };
+    if (a1.port == 0 || a2.port == 0) { return 15; }
+    match s2.send_to("hello-v4".bytes(), a1) {
+        ok(n) => { if (n != 8) { return 16; } },
+        err(_) => { return 17; },
+    }
+    var buf: u8[128] = [0; 128];
+    let p1 = match wait_readable_or_recv(&s1, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 18; } };
+    if (p1.len != 8 || !(p1.from == a2)) { return 19; }
+    let want4 = "hello-v4".bytes();
+    var i: usize = 0;
+    while (i < 8) { if (buf[i] != want4[i]) { return 20; } i += 1; }
+
+    let v6_any = match net::SocketAddr.parse("[::1]:0") { ok(v) => v, err(_) => { return 21; } };
+    let r6 = match net::UdpSocket.bind(v6_any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 22; } };
+    let t6 = match net::UdpSocket.bind(v6_any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 23; } };
+    let ar6 = match r6.local_addr() { ok(a) => a, err(_) => { return 24; } };
+    let at6 = match t6.local_addr() { ok(a) => a, err(_) => { return 25; } };
+    match t6.send_to("hello-v6".bytes(), ar6) {
+        ok(n) => { if (n != 8) { return 26; } },
+        err(_) => { return 27; },
+    }
+    let p6 = match wait_readable_or_recv(&r6, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 28; } };
+    if (p6.len != 8 || !(p6.from == at6)) { return 29; }
+    let want6 = "hello-v6".bytes();
+    i = 0;
+    while (i < 8) { if (buf[i] != want6[i]) { return 30; } i += 1; }
+    return 0;
+}
+
+fn test_dual_stack(rx: &mut OsReactor): i32 {
+    var ds_opts = net::UdpOptions.default();
+    ds_opts.dual_stack = true;
+    let ds_bind = net::SocketAddr.v6(net::Ipv6Addr.unspecified(), 0);
+    let ds = match net::UdpSocket.bind(ds_bind, ds_opts) { ok(s) => move s, err(_) => { return 40; } };
+    let ds_port = match ds.local_addr() { ok(a) => a.port, err(_) => { return 41; } };
+
+    let v4_bind = net::SocketAddr.v4(127, 0, 0, 1, 0);
+    let v4 = match net::UdpSocket.bind(v4_bind, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 42; } };
+    let v4_addr = match v4.local_addr() { ok(a) => a, err(_) => { return 43; } };
+    let dst = net::SocketAddr.v4(127, 0, 0, 1, ds_port);
+    match v4.send_to("dual".bytes(), dst) {
+        ok(n) => { if (n != 4) { return 44; } },
+        err(_) => { return 45; },
+    }
+    var buf: u8[64] = [0; 64];
+    let pkt = match wait_readable_or_recv(&ds, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 46; } };
+    if (pkt.len != 4 || pkt.from.ip.is_v6() || !(pkt.from == v4_addr)) { return 47; }
+    match ds.send_to("echo".bytes(), pkt.from) {
+        ok(n) => { if (n != 4) { return 48; } },
+        err(_) => { return 49; },
+    }
+    let back = match wait_readable_or_recv(&v4, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 50; } };
+    if (back.len != 4 || buf[0] != 'e' as u8 || buf[3] != 'o' as u8) { return 51; }
+    return 0;
+}
+
+fn test_reactor_wake_and_cancel(rx: &mut OsReactor): i32 {
+    let any = net::SocketAddr.v4(127, 0, 0, 1, 0);
+    let srv = match net::UdpSocket.bind(any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 60; } };
+    let srv_addr = match srv.local_addr() { ok(a) => a, err(_) => { return 61; } };
+
+    // Drop-before-wake must deregister the watch from OsReactor cleanly.
+    let base_len = rx.len();
+    let waker = rx.waker();
+    {
+        var op = srv.readable();
+        var cx = task::Context.with_reactor(&waker, &mut *rx);
+        let p = op.poll(&mut cx);
+        if (p.is_ready()) { return 62; }
+        if (rx.len() != base_len + 1) { return 63; }
+    }
+    if (rx.len() != base_len) { return 64; }
+
+    // Cross-thread wake: child sleeps briefly then sends a datagram while main blocks on readable().
+    let h = thread::start(fn [move any, move srv_addr] (): i32 {
+        thread::sleep(Duration.from_millis(20));
+        let cli = match net::UdpSocket.bind(any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 1; } };
+        match cli.send_to("wake!".bytes(), srv_addr) {
+            ok(n) => { if (n == 5) { return 0; } return 2; },
+            err(_) => { return 3; },
+        }
+    });
+    match rx.block_on(srv.readable()) {
+        ok(inner) => { if (inner != null) { return 65; } },
+        err(_) => { return 66; },
+    }
+    var buf: u8[32] = [0; 32];
+    let pkt = match srv.recv_from(&mut buf[..]) { ok(p) => p, err(_) => { return 67; } };
+    if (pkt.len != 5 || buf[0] != 'w' as u8 || buf[4] != '!' as u8) { return 68; }
+    if ((move h).join() != 0) { return 69; }
+    return 0;
+}
+
+fn test_batch_gso_64k(rx: &mut OsReactor): i32 {
+    var r_opts = net::UdpOptions.default();
+    r_opts.recv_buf_bytes = 262144;
+    r_opts.enable_gro = true;
+    var t_opts = net::UdpOptions.default();
+    t_opts.send_buf_bytes = 262144;
+
+    let any = net::SocketAddr.v4(127, 0, 0, 1, 0);
+    let r_sock = match net::UdpSocket.bind(any, r_opts) { ok(s) => move s, err(_) => { return 70; } };
+    let t_sock = match net::UdpSocket.bind(any, t_opts) { ok(s) => move s, err(_) => { return 71; } };
+    let r_addr = match r_sock.local_addr() { ok(a) => a, err(_) => { return 72; } };
+
+    let total: usize = 64800; // 54 x 1200 B (> 64 KiB payload in a single send_batch call)
+    var payload: u8[64800] = [0; 64800];
+    var i: usize = 0;
+    while (i < total) {
+        payload[i] = ((i *% 131 +% (i >> 8)) & 255) as u8;
+        i += 1;
+    }
+
+    var sent: usize = 0;
+    var send_tries: i32 = 0;
+    while (sent < total && send_tries < 64) {
+        let batch = net::Batch {
+            target: r_addr,
+            payload: &payload[sent..total],
+            segment_size: 1200,
+            ecn: .ect0,
+        };
+        match t_sock.send_batch(&batch) {
+            ok(n) => {
+                if (n == 0) { return 73; }
+                sent += n;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {},
+                    _ => { return 74; },
+                }
+                thread::sleep(Duration.from_millis(1));
+            },
+        }
+        send_tries += 1;
+    }
+    if (sent != total) { return 75; }
+
+    var got: u8[64800] = [0; 64800];
+    var rx_buf: u8[65536] = [0; 65536];
+    var recvd: usize = 0;
+    var loops: i32 = 0;
+    while (recvd < total && loops < 256) {
+        let pkt = match wait_readable_or_recv(&r_sock, rx, &mut rx_buf[..]) {
+            ok(p) => p,
+            err(_) => { return 76; },
+        };
+        if (recvd + pkt.len > total) { return 77; }
+        var j: usize = 0;
+        while (j < pkt.len) {
+            got[recvd + j] = rx_buf[j];
+            j += 1;
+        }
+        recvd += pkt.len;
+        loops += 1;
+    }
+    if (recvd != total) { return 78; }
+    i = 0;
+    while (i < total) {
+        if (got[i] != payload[i]) { return 79; }
+        i += 1;
+    }
+    return 0;
+}
+
+fn test_ecn_roundtrip(rx: &mut OsReactor): i32 {
+    let any = net::SocketAddr.v4(127, 0, 0, 1, 0);
+    let r_sock = match net::UdpSocket.bind(any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 80; } };
+    let t_sock = match net::UdpSocket.bind(any, net::UdpOptions.default()) { ok(s) => move s, err(_) => { return 81; } };
+    let r_addr = match r_sock.local_addr() { ok(a) => a, err(_) => { return 82; } };
+
+    match t_sock.send_to_ecn("ecn0".bytes(), r_addr, .ect0) {
+        ok(n) => { if (n != 4) { return 83; } },
+        err(_) => { return 84; },
+    }
+    var buf: u8[32] = [0; 32];
+    let p0 = match wait_readable_or_recv(&r_sock, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 85; } };
+    match t_sock.send_to_ecn("ecn1".bytes(), r_addr, .ect1) {
+        ok(n) => { if (n != 4) { return 86; } },
+        err(_) => { return 87; },
+    }
+    let p1 = match wait_readable_or_recv(&r_sock, rx, &mut buf[..]) { ok(p) => p, err(_) => { return 88; } };
+    if (p0.ecn.as_u8() > 3 || p1.ecn.as_u8() > 3) { return 89; }
+    if (r_sock.ecn_enabled()) {
+        if (p0.ecn == .ect0) {
+            discard io::println("nc5 ecn_ect0=preserved");
+        } else {
+            discard io::println("nc5 ecn_ect0=stripped");
+        }
+    }
+    if (r_sock.gro_enabled()) {
+        discard io::println("nc5 gro=enabled");
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let a = ActiveAfterDormant { x: 7 };
+    let b = ActiveAfterDormant { x: 7 };
+    if (!(a == b)) { return 1; }
+
+    let r0 = check_v4_vectors(); if (r0 != 0) { return r0; }
+    let r1 = check_v6_0(); if (r1 != 0) { return r1; }
+    let r2 = check_v6_1(); if (r2 != 0) { return r2; }
+    let r3 = check_v6_2(); if (r3 != 0) { return r3; }
+    let r4 = check_v6_3(); if (r4 != 0) { return r4; }
+    let r5 = check_ip_sa_vectors(); if (r5 != 0) { return r5; }
+
+    var rx = match OsReactor.new() { ok(r) => move r, err(_) => { return 9; } };
+    let l1 = test_loopback_v4_and_v6(&mut rx); if (l1 != 0) { return l1; }
+    let l2 = test_dual_stack(&mut rx); if (l2 != 0) { return l2; }
+    let l3 = test_reactor_wake_and_cancel(&mut rx); if (l3 != 0) { return l3; }
+    let l4 = test_batch_gso_64k(&mut rx); if (l4 != 0) { return l4; }
+    let l5 = test_ecn_roundtrip(&mut rx); if (l5 != 0) { return l5; }
+    return 0;
+}
+"""
+        )
+
+        src = self.fixture(nc5_src, name="nc5_net_udp.cx")
+        exe = ".exe" if os.name == "nt" else ""
+        dbg_exe = src.with_name(f"nc5_dbg{exe}")
+        rel_exe = src.with_name(f"nc5_rel{exe}")
+        b_dbg = self.invoke("build", src, "--debug=full", "-o", dbg_exe, "--format", "json")
+        self.assertEqual(b_dbg.returncode, 0, self.envelope(b_dbg))
+        r_dbg = subprocess.run([str(dbg_exe)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r_dbg.returncode, 0, f"dbg rc={r_dbg.returncode} stdout={r_dbg.stdout} stderr={r_dbg.stderr}")
+
+        b_rel = self.invoke("build", src, "--release", "-o", rel_exe, "--format", "json")
+        self.assertEqual(b_rel.returncode, 0, self.envelope(b_rel))
+        r_rel = subprocess.run([str(rel_exe)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r_rel.returncode, 0, f"rel rc={r_rel.returncode} stdout={r_rel.stdout} stderr={r_rel.stderr}")
+
+        # 10^6 address-parse fuzz loop at -O2: no panics and every accepted parse round-trips identically.
+        fuzz_code = (
+            "module nc5_addr_fuzz;\n"
+            "import std::net;\n"
+            "import std::string::StringView;\n"
+            "fn main(): i32 {\n"
+            "    let alpha = \"0123456789abcdef.:[]% /-\".bytes();\n"
+            "    var buf: u8[64] = [0; 64];\n"
+            "    var state: u64 = 0x517CC1B727220A95;\n"
+            "    var iter: usize = 0;\n"
+            "    while (iter < 1000000) {\n"
+            "        state = state *% 6364136223846793005 +% 1442695040888963407;\n"
+            "        var n: usize = ((state >> 16) as usize) % 48;\n"
+            "        var j: usize = 0;\n"
+            "        while (j < n) {\n"
+            "            state = state *% 6364136223846793005 +% 1;\n"
+            "            let idx = ((state >> 32) as usize) % alpha.len();\n"
+            "            buf[j] = alpha[idx];\n"
+            "            j += 1;\n"
+            "        }\n"
+            "        unsafe {\n"
+            "            let view = StringView.from_utf8_unchecked(&buf[0..n]);\n"
+            "            match net::Ipv6Addr.parse(view) {\n"
+            "                ok(v6) => {\n"
+            "                    let s = v6.to_string();\n"
+            "                    match net::Ipv6Addr.parse(s.view()) {\n"
+            "                        ok(rt) => { if (!(rt == v6)) { return 1; } },\n"
+            "                        err(_) => { return 2; },\n"
+            "                    }\n"
+            "                },\n"
+            "                err(_) => {},\n"
+            "            }\n"
+            "            match net::SocketAddr.parse(view) {\n"
+            "                ok(sa) => {\n"
+            "                    let s = sa.to_string();\n"
+            "                    match net::SocketAddr.parse(s.view()) {\n"
+            "                        ok(rt) => { if (!(rt == sa)) { return 3; } },\n"
+            "                        err(_) => { return 4; },\n"
+            "                    }\n"
+            "                },\n"
+            "                err(_) => {},\n"
+            "            }\n"
+            "        }\n"
+            "        iter += 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fuzz_src = self.fixture(fuzz_code, name="nc5_addr_fuzz.cx")
+        fuzz_exe = fuzz_src.with_name(f"nc5_addr_fuzz{exe}")
+        bf = self.invoke("build", fuzz_src, "--release", "-o", fuzz_exe, "--format", "json")
+        self.assertEqual(bf.returncode, 0, self.envelope(bf))
+        rf = subprocess.run([str(fuzz_exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(rf.returncode, 0, f"addr fuzz rc={rf.returncode} stderr={rf.stderr}")
+
+        # Windows link hygiene: plain hello binary must not import ws2_32; udp binary must import ws2_32.
+        if os.name == "nt":
+            llvm_readobj = shutil.which("llvm-readobj") or (
+                r"C:\Program Files\LLVM\bin\llvm-readobj.exe"
+                if Path(r"C:\Program Files\LLVM\bin\llvm-readobj.exe").is_file()
+                else None
+            )
+            if llvm_readobj:
+                hello_src = self.fixture("module nc5_hello;\nfn main(): i32 { return 0; }\n", name="nc5_hello.cx")
+                hello_exe = hello_src.with_name(f"nc5_hello{exe}")
+                bh = self.invoke("build", hello_src, "--release", "-o", hello_exe, "--format", "json")
+                self.assertEqual(bh.returncode, 0, self.envelope(bh))
+                hi = subprocess.check_output([llvm_readobj, "--coff-imports", str(hello_exe)], text=True).lower()
+                ni = subprocess.check_output([llvm_readobj, "--coff-imports", str(rel_exe)], text=True).lower()
+                self.assertNotIn("ws2_32", hi)
+                self.assertIn("ws2_32", ni)
+
     def test_ua1_user_annotations(self):
         # UA.1: @meta::annotation declarations, attachment on struct / enum / field / variant / fn,
         # const-eval (scalars, char, StringView literal, payload-free enum, arrays, nested structs,

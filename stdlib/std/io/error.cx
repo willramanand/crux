@@ -38,6 +38,20 @@ pub enum ErrorKind {
     busy,
     /// The device failed the read or write (EIO; Windows CRC / read / write fault).
     device_error,
+    /// Non-blocking operation would block (EAGAIN / EWOULDBLOCK / WSAEWOULDBLOCK).
+    would_block,
+    /// Address already in use (EADDRINUSE / WSAEADDRINUSE).
+    addr_in_use,
+    /// Requested local address is unavailable (EADDRNOTAVAIL / WSAEADDRNOTAVAIL).
+    addr_not_available,
+    /// Peer actively refused the connection / datagram (ECONNREFUSED / WSAECONNREFUSED).
+    connection_refused,
+    /// Connection / association reset by peer (ECONNRESET / WSAECONNRESET).
+    connection_reset,
+    /// Datagram exceeded maximum message size (EMSGSIZE / WSAEMSGSIZE).
+    message_too_long,
+    /// Operation timed out (ETIMEDOUT / WSAETIMEDOUT).
+    timed_out,
 }
 
 /// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
@@ -72,6 +86,13 @@ pub fn Error.description(self: &Self): StringView {
         .invalid_data => "invalid data",
         .busy => "resource busy",
         .device_error => "input/output error",
+        .would_block => "operation would block",
+        .addr_in_use => "address already in use",
+        .addr_not_available => "address not available",
+        .connection_refused => "connection refused",
+        .connection_reset => "connection reset by peer",
+        .message_too_long => "message too long",
+        .timed_out => "operation timed out",
     };
 }
 
@@ -128,6 +149,36 @@ fn kind_of(code: i32): ErrorKind {
     if (code == 23 || code == 29 || code == 30 || code == 1117) {
         return ErrorKind.device_error; // ERROR_CRC / WRITE_FAULT / READ_FAULT / IO_DEVICE
     }
+    if (code == 10004) {
+        return ErrorKind.interrupted; // WSAEINTR
+    }
+    if (code == 10013) {
+        return ErrorKind.permission_denied; // WSAEACCES
+    }
+    if (code == 10022) {
+        return ErrorKind.invalid_input; // WSAEINVAL
+    }
+    if (code == 10035) {
+        return ErrorKind.would_block; // WSAEWOULDBLOCK
+    }
+    if (code == 10040) {
+        return ErrorKind.message_too_long; // WSAEMSGSIZE
+    }
+    if (code == 10048) {
+        return ErrorKind.addr_in_use; // WSAEADDRINUSE
+    }
+    if (code == 10049) {
+        return ErrorKind.addr_not_available; // WSAEADDRNOTAVAIL
+    }
+    if (code == 10054) {
+        return ErrorKind.connection_reset; // WSAECONNRESET
+    }
+    if (code == 10060) {
+        return ErrorKind.timed_out; // WSAETIMEDOUT
+    }
+    if (code == 10061) {
+        return ErrorKind.connection_refused; // WSAECONNREFUSED
+    }
     return ErrorKind.other;
 }
 
@@ -179,22 +230,64 @@ fn kind_of(code: i32): ErrorKind {
 // errno values that differ between Linux and macOS.
 @target::os("linux")
 fn os_kind(code: i32): ErrorKind {
+    if (code == 11) {
+        return ErrorKind.would_block; // EAGAIN / EWOULDBLOCK
+    }
     if (code == 39) {
         return ErrorKind.directory_not_empty; // ENOTEMPTY
     }
     if (code == 36) {
         return ErrorKind.invalid_filename; // ENAMETOOLONG
     }
+    if (code == 90) {
+        return ErrorKind.message_too_long; // EMSGSIZE
+    }
+    if (code == 98) {
+        return ErrorKind.addr_in_use; // EADDRINUSE
+    }
+    if (code == 99) {
+        return ErrorKind.addr_not_available; // EADDRNOTAVAIL
+    }
+    if (code == 104) {
+        return ErrorKind.connection_reset; // ECONNRESET
+    }
+    if (code == 110) {
+        return ErrorKind.timed_out; // ETIMEDOUT
+    }
+    if (code == 111) {
+        return ErrorKind.connection_refused; // ECONNREFUSED
+    }
     return ErrorKind.other;
 }
 
 @target::os("macos")
 fn os_kind(code: i32): ErrorKind {
+    if (code == 35) {
+        return ErrorKind.would_block; // EAGAIN / EWOULDBLOCK
+    }
     if (code == 66) {
         return ErrorKind.directory_not_empty; // ENOTEMPTY
     }
     if (code == 63) {
         return ErrorKind.invalid_filename; // ENAMETOOLONG
+    }
+    if (code == 40) {
+        return ErrorKind.message_too_long; // EMSGSIZE
+    }
+    if (code == 48) {
+        return ErrorKind.addr_in_use; // EADDRINUSE
+    }
+    if (code == 49) {
+        return ErrorKind.addr_not_available; // EADDRNOTAVAIL
+    }
+    if (code == 54) {
+        return ErrorKind.connection_reset; // ECONNRESET
+    }
+    if (code == 60) {
+        return ErrorKind.timed_out; // ETIMEDOUT
+    }
+    if (code == 61) {
+        return ErrorKind.connection_refused; // ECONNREFUSED
     }
     return ErrorKind.other;
 }

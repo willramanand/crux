@@ -264,7 +264,7 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
      -> `.invalid_length`; Sealer at counter max refuses (never wraps);
    - PHC fuzz 10^6, 0 findings; over-cap m / t / p -> `.params_out_of_range` with 0 bytes allocated (Counting);
    - argon2 t=3, m=64 MiB, p=4 vs the reference CLI at the same pin <= 1.05; libsodium p=1 recorded.
-5. [O] std::net UDP slice (addresses, UdpSocket, reactor leaves, batch I/O, ECN, DF).
+5. [X] std::net UDP slice (addresses, UdpSocket, reactor leaves, batch I/O, ECN, DF).
    Check:
    - RFC 5952 sec 4 + RFC 4291 sec 2.2 / 2.5.5 vectors; text round trip;
    - parse fuzz 10^6, differential vs a committed corpus produced by Rust `std::net`;

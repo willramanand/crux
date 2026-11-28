@@ -878,13 +878,51 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
             return true;
         });
     };
+    auto filter_indexed = [&](auto& declarations) {
+        std::vector<std::optional<size_t>> remap(declarations.size());
+        size_t write = 0;
+        for (size_t read = 0; read < declarations.size(); ++read) {
+            if (matches(declarations[read])) {
+                remap[read] = write;
+                if (write != read) {
+                    declarations[write] = std::move(declarations[read]);
+                }
+                ++write;
+            } else {
+                inactive_spans.push_back(declarations[read].span);
+                removed.push_back(declarations[read].span);
+            }
+        }
+        declarations.erase(declarations.begin() + static_cast<ptrdiff_t>(write),
+                           declarations.end());
+        return remap;
+    };
     filter(module.imports);
     filter(module.functions);
-    filter(module.structures);
-    filter(module.enumerations);
+    const auto structure_remap = filter_indexed(module.structures);
+    const auto enumeration_remap = filter_indexed(module.enumerations);
     filter(module.constants);
     filter(module.globals);
     filter(module.aliases);
+    filter(module.interfaces);
+    filter(module.associated_definitions);
+    std::erase_if(module.conformances, [&](ConformanceDecl& decl) {
+        if (!matches(decl)) {
+            if (!decl.owner) {
+                inactive_spans.push_back(decl.span);
+                removed.push_back(decl.span);
+            }
+            return true;
+        }
+        if (decl.owner) {
+            const auto& remap = decl.owner_enumeration ? enumeration_remap : structure_remap;
+            if (*decl.owner >= remap.size() || !remap[*decl.owner]) {
+                return true;
+            }
+            decl.owner = *remap[*decl.owner];
+        }
+        return false;
+    });
     filter(module.static_asserts);
     // H5.4b: an inactive variant keeps its place (discriminant, D-H5.10) without a payload
     // (its types may be inactive too); uses of it fail to resolve (checker, D-H5.11).

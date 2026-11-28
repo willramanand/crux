@@ -69,6 +69,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (34 items, `stdlib/std/meta.cx`)
+- `std::net` (11 items, `stdlib/std/net.cx`)
+- `std::net::addr` (55 items, `stdlib/std/net/addr.cx`)
+- `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -1845,6 +1848,109 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Variant.has` | fn | `pub fn Variant.has<ref A>(self: Self): bool` | Returns `true` if the variant carries a user annotation of type `A`. |
 | `Variant.is` | fn | `pub fn Variant.is(self: Self, e: &E): bool` | Returns `true` if enum value `e` currently holds this variant. |
 | `Variant.fields` | fn | `pub fn Variant.fields(self: Self)` | Returns the compile-time payload field sequence of this variant. |
+
+## `std::net`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AddrParseError` | re-export | `pub import std::net::addr::AddrParseError` |  |
+| `IpAddr` | re-export | `pub import std::net::addr::IpAddr` |  |
+| `Ipv4Addr` | re-export | `pub import std::net::addr::Ipv4Addr` |  |
+| `Ipv6Addr` | re-export | `pub import std::net::addr::Ipv6Addr` |  |
+| `SocketAddr` | re-export | `pub import std::net::addr::SocketAddr` |  |
+| `Batch` | re-export | `pub import std::net::udp::Batch` |  |
+| `Ecn` | re-export | `pub import std::net::udp::Ecn` |  |
+| `Readable` | re-export | `pub import std::net::udp::Readable` |  |
+| `RecvPacket` | re-export | `pub import std::net::udp::RecvPacket` |  |
+| `UdpOptions` | re-export | `pub import std::net::udp::UdpOptions` |  |
+| `UdpSocket` | re-export | `pub import std::net::udp::UdpSocket` |  |
+
+## `std::net::addr`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AddrParseError` | enum | `pub enum AddrParseError impl Eq, fmt::Describe` | Error returned when parsing an IP or socket address string fails. |
+| `AddrParseError.Eq.eq` | fn | `pub fn AddrParseError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `AddrParseError`. |
+| `AddrParseError.description` | fn | `pub fn AddrParseError.description(self: &Self): StringView` | Human-readable description of an address parse error. |
+| `Ipv4Addr` | struct | `pub struct Ipv4Addr impl Eq, Hash` | An IPv4 address stored in network byte order (`octets()[0]` is most significant). |
+| `Ipv4Addr.new` | fn | `pub fn Ipv4Addr.new(a: u8, b: u8, c: u8, d: u8): Self` | Constructs an IPv4 address from four octets (`a.b.c.d`). |
+| `Ipv4Addr.from_bits` | fn | `pub fn Ipv4Addr.from_bits(bits: u32): Self` | Constructs an IPv4 address from a big-endian 32-bit integer. |
+| `Ipv4Addr.to_bits` | fn | `pub fn Ipv4Addr.to_bits(self: &Self): u32` | Returns the address as a 32-bit big-endian host integer. |
+| `Ipv4Addr.octets` | fn | `pub fn Ipv4Addr.octets(self: &Self): u8[4]` | Returns the four octets `[a, b, c, d]`. |
+| `Ipv4Addr.localhost` | fn | `pub fn Ipv4Addr.localhost(): Self` | IPv4 loopback address (`127.0.0.1`). |
+| `Ipv4Addr.unspecified` | fn | `pub fn Ipv4Addr.unspecified(): Self` | IPv4 unspecified address (`0.0.0.0`). |
+| `Ipv4Addr.broadcast` | fn | `pub fn Ipv4Addr.broadcast(): Self` | IPv4 limited broadcast address (`255.255.255.255`). |
+| `Ipv4Addr.is_loopback` | fn | `pub fn Ipv4Addr.is_loopback(self: &Self): bool` | True when `self` is in `127.0.0.0/8`. |
+| `Ipv4Addr.is_unspecified` | fn | `pub fn Ipv4Addr.is_unspecified(self: &Self): bool` | True when `self` is `0.0.0.0`. |
+| `Ipv4Addr.Eq.eq` | fn | `pub fn Ipv4Addr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for IPv4 addresses. |
+| `Ipv4Addr.Hash.hash` | fn | `pub fn Ipv4Addr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds the 4 address octets into `state`. |
+| `Ipv4Addr.parse` | fn | `pub fn Ipv4Addr.parse(text: StringView): Self fails AddrParseError` | Parses a strict dotted-decimal IPv4 address (`a.b.c.d`, no leading zeros or whitespace). |
+| `Ipv4Addr.format_buf` | fn | `pub fn Ipv4Addr.format_buf(self: &Self, out: &mut u8[16]): usize` | Formats `self` into caller storage without allocating, returning byte length (`<= 15`). |
+| `Ipv4Addr.format_to` | fn | `pub fn Ipv4Addr.format_to(self: &Self, out: &mut String)` | Appends the formatted IPv4 address to `out`. |
+| `Ipv4Addr.to_string` | fn | `pub fn Ipv4Addr.to_string(self: &Self): String` | Returns an owned `String` formatted as `a.b.c.d`. |
+| `Ipv6Addr` | struct | `pub struct Ipv6Addr impl Eq, Hash` | An IPv6 address stored as 16 octets in network byte order. |
+| `Ipv6Addr.new` | fn | `pub fn Ipv6Addr.new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16): Self` | Constructs an IPv6 address from eight 16-bit segments. |
+| `Ipv6Addr.from_octets` | fn | `pub fn Ipv6Addr.from_octets(octets: u8[16]): Self` | Constructs an IPv6 address from 16 raw octets in network byte order. |
+| `Ipv6Addr.octets` | fn | `pub fn Ipv6Addr.octets(self: &Self): u8[16]` | Returns the 16 raw octets in network byte order. |
+| `Ipv6Addr.segments` | fn | `pub fn Ipv6Addr.segments(self: &Self): u16[8]` | Returns the eight 16-bit big-endian segments. |
+| `Ipv6Addr.localhost` | fn | `pub fn Ipv6Addr.localhost(): Self` | IPv6 loopback address (`::1`). |
+| `Ipv6Addr.unspecified` | fn | `pub fn Ipv6Addr.unspecified(): Self` | IPv6 unspecified address (`::`). |
+| `Ipv6Addr.from_ipv4_mapped` | fn | `pub fn Ipv6Addr.from_ipv4_mapped(v4: Ipv4Addr): Self` | Converts an IPv4 address to an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`). |
+| `Ipv6Addr.to_ipv4_mapped` | fn | `pub fn Ipv6Addr.to_ipv4_mapped(self: &Self): Ipv4Addr?` | If `self` is IPv4-mapped (`::ffff:0:0/96`), returns the embedded `Ipv4Addr`. |
+| `Ipv6Addr.is_loopback` | fn | `pub fn Ipv6Addr.is_loopback(self: &Self): bool` | True when `self` is `::1`. |
+| `Ipv6Addr.is_unspecified` | fn | `pub fn Ipv6Addr.is_unspecified(self: &Self): bool` | True when `self` is `::`. |
+| `Ipv6Addr.Eq.eq` | fn | `pub fn Ipv6Addr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for IPv6 addresses. |
+| `Ipv6Addr.Hash.hash` | fn | `pub fn Ipv6Addr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds the 16 address octets into `state`. |
+| `Ipv6Addr.parse` | fn | `pub fn Ipv6Addr.parse(text: StringView): Self fails AddrParseError` | Parses an IPv6 address per RFC 4291 section 2.2 (strict syntax matching Rust `std::net`). |
+| `Ipv6Addr.format_buf` | fn | `pub fn Ipv6Addr.format_buf(self: &Self, out: &mut u8[46]): usize` | Formats `self` in canonical RFC 5952 lowercase text into `out`, returning byte length. |
+| `Ipv6Addr.format_to` | fn | `pub fn Ipv6Addr.format_to(self: &Self, out: &mut String)` | Appends the canonical RFC 5952 IPv6 text to `out`. |
+| `Ipv6Addr.to_string` | fn | `pub fn Ipv6Addr.to_string(self: &Self): String` | Returns an owned canonical RFC 5952 `String`. |
+| `IpAddr` | enum | `pub enum IpAddr impl Eq, Hash` | Version-agnostic IP address (`v4` or `v6`). |
+| `IpAddr.parse` | fn | `pub fn IpAddr.parse(text: StringView): Self fails AddrParseError` | Parses an IPv4 or IPv6 address literal. |
+| `IpAddr.is_v4` | fn | `pub fn IpAddr.is_v4(self: &Self): bool` | True if `self` is IPv4. |
+| `IpAddr.is_v6` | fn | `pub fn IpAddr.is_v6(self: &Self): bool` | True if `self` is IPv6. |
+| `IpAddr.Eq.eq` | fn | `pub fn IpAddr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `IpAddr`. |
+| `IpAddr.Hash.hash` | fn | `pub fn IpAddr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds version tag + address bytes into `state`. |
+| `IpAddr.format_buf` | fn | `pub fn IpAddr.format_buf(self: &Self, out: &mut u8[46]): usize` | Formats `self` into `out`, returning byte length (`<= 45`). |
+| `IpAddr.format_to` | fn | `pub fn IpAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted IP address to `out`. |
+| `IpAddr.to_string` | fn | `pub fn IpAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
+| `SocketAddr` | struct | `pub struct SocketAddr impl Eq, Hash` | IP socket address pairing `ip` and UDP/TCP `port`. |
+| `SocketAddr.new` | fn | `pub fn SocketAddr.new(ip: IpAddr, port: u16): Self` | Constructs a `SocketAddr`. |
+| `SocketAddr.v4` | fn | `pub fn SocketAddr.v4(a: u8, b: u8, c: u8, d: u8, port: u16): Self` | Convenience constructor for an IPv4 `SocketAddr`. |
+| `SocketAddr.v6` | fn | `pub fn SocketAddr.v6(addr: Ipv6Addr, port: u16): Self` | Convenience constructor for an IPv6 `SocketAddr`. |
+| `SocketAddr.Eq.eq` | fn | `pub fn SocketAddr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `SocketAddr`. |
+| `SocketAddr.Hash.hash` | fn | `pub fn SocketAddr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds `ip` and `port` into `state`. |
+| `SocketAddr.parse` | fn | `pub fn SocketAddr.parse(text: StringView): Self fails AddrParseError` | Parses `a.b.c.d:port` or `[ipv6]:port`. |
+| `SocketAddr.format_buf` | fn | `pub fn SocketAddr.format_buf(self: &Self, out: &mut u8[64]): usize` | Formats `self` into caller storage without allocating (`a.b.c.d:p` or `[ipv6]:p`). |
+| `SocketAddr.format_to` | fn | `pub fn SocketAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted socket address to `out`. |
+| `SocketAddr.to_string` | fn | `pub fn SocketAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
+
+## `std::net::udp`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Ecn` | enum | `pub enum Ecn impl Eq` | IP Explicit Congestion Notification (RFC 3168) two-bit codepoint carried on UDP datagrams. |
+| `Ecn.from_u8` | fn | `pub fn Ecn.from_u8(v: u8): Self` | Converts a raw 2-bit TOS/TCLASS value (only bits `0..2` inspected) into `Ecn`. |
+| `Ecn.as_u8` | fn | `pub fn Ecn.as_u8(self: &Self): u8` | Returns the integer codepoint `0..=3`. |
+| `Ecn.Eq.eq` | fn | `pub fn Ecn.Eq.eq(self: &Self, other: &Self): bool` | Equality check for ECN codepoints. |
+| `UdpOptions` | struct | `pub struct UdpOptions` | Configuration options applied when binding a `UdpSocket`. |
+| `UdpOptions.default` | fn | `pub fn UdpOptions.default(): Self` | Default QUIC-friendly UDP options (dual-stack, DF enabled, ECN enabled, GRO enabled, 0 = OS buffer default). |
+| `RecvPacket` | struct | `pub struct RecvPacket` | Metadata and payload length returned by `UdpSocket.recv_from`. |
+| `Batch` | ref struct | `pub ref struct Batch` | A contiguous batch buffer for UDP segmentation offload (GSO / USO). |
+| `UdpSocket` | struct | `pub struct UdpSocket` | Non-blocking UDP socket with reactor integration, ECN/DF socket options, and GSO/USO batching. |
+| `UdpSocket` | struct | `pub struct UdpSocket` | Non-blocking UDP socket with reactor integration, ECN/DF socket options, and GSO/GRO support. |
+| `UdpSocket.gro_enabled` | fn | `pub fn UdpSocket.gro_enabled(self: &Self): bool` | True if kernel receive coalescing (GRO / URO) was successfully enabled on `self`. |
+| `UdpSocket.ecn_enabled` | fn | `pub fn UdpSocket.ecn_enabled(self: &Self): bool` | True if kernel ECN metadata reception was enabled on `self`. |
+| `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |
+| `UdpSocket.bind` | fn | `pub fn UdpSocket.bind(addr: SocketAddr, options: UdpOptions): Self fails io::Error` | Binds a non-blocking UDP socket to `addr` configured according to `options`. |
+| `UdpSocket.local_addr` | fn | `pub fn UdpSocket.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local bound `SocketAddr` (resolves ephemeral port `0` after bind). |
+| `UdpSocket.send_to` | fn | `pub fn UdpSocket.send_to(self: &Self, payload: Slice<u8>, target: SocketAddr): usize fails io::Error` | Sends `payload` as a single UDP datagram to `target` without special ECN marking. |
+| `UdpSocket.send_to_ecn` | fn | `pub fn UdpSocket.send_to_ecn(self: &Self, payload: Slice<u8>, target: SocketAddr, ecn: Ecn ): usize fails io::Error` | Sends `payload` as a single UDP datagram to `target` marked with `ecn`. |
+| `UdpSocket.send_batch` | fn | `pub fn UdpSocket.send_batch(self: &Self, batch: &Batch): usize fails io::Error` | Sends a batch of UDP segments using GSO/USO when supported, falling back to a segmented loop when the kernel or adapter refuses the offload cmsg. |
+| `UdpSocket.recv_from` | fn | `pub fn UdpSocket.recv_from(self: &Self, buf: SliceMut<u8>): RecvPacket fails io::Error` | Receives a datagram (or coalesced GRO/URO super-packet) into `buf`, returning byte length, peer `SocketAddr`, received ECN bits, and coalesced segment size (`0` if unsegmented). |
+| `Readable` | ref struct | `pub ref struct Readable impl task::Operation` | Async operation leaf waiting for `socket` to become readable on `task::Context.reactor`. |
+| `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
+| `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
 
 ## `std::ops`
 

@@ -1,0 +1,16 @@
+/// Networking primitives (`docs/architecture/vortex-net-crypto.md`).
+///
+/// Layer: os (re-exports core address types from `std::net::addr` and UDP sockets from `std::net::udp`).
+module std::net;
+
+pub import std::net::addr::AddrParseError;
+pub import std::net::addr::IpAddr;
+pub import std::net::addr::Ipv4Addr;
+pub import std::net::addr::Ipv6Addr;
+pub import std::net::addr::SocketAddr;
+pub import std::net::udp::Batch;
+pub import std::net::udp::Ecn;
+pub import std::net::udp::Readable;
+pub import std::net::udp::RecvPacket;
+pub import std::net::udp::UdpOptions;
+pub import std::net::udp::UdpSocket;
