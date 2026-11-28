@@ -150,3 +150,92 @@ fn make(p: Point): (i32, (Point, bool)) {
           (tuple_expression
             (identifier)
             (identifier)))))))
+
+================================================================================
+Variant patterns inside tuple patterns
+================================================================================
+
+fn f(): i32 {
+    let a = match (b, s) {
+        (true, .ping) => 1,
+        (.flag { on: true, n }, k) => n,
+        ((.ping, false), .pong) => 2,
+        (ok(v), true) => v,
+        (err(_), _) => 9,
+    };
+    if let (true, .ping) = (b, s) {
+        return 1;
+    }
+    return a;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (match_expression
+          (tuple_expression
+            (identifier)
+            (identifier))
+          (match_block
+            (match_arm
+              (tuple_pattern
+                (boolean_literal)
+                (variant_pattern
+                  (identifier)))
+              (integer_literal))
+            (match_arm
+              (tuple_pattern
+                (variant_pattern
+                  (identifier)
+                  (field_pattern_list
+                    (field_pattern
+                      (field_identifier)
+                      (boolean_literal))
+                    (field_pattern
+                      (field_identifier))))
+                (identifier))
+              (identifier))
+            (match_arm
+              (tuple_pattern
+                (tuple_pattern
+                  (variant_pattern
+                    (identifier))
+                  (boolean_literal))
+                (variant_pattern
+                  (identifier)))
+              (integer_literal))
+            (match_arm
+              (tuple_pattern
+                (constructor_pattern
+                  (identifier)
+                  (identifier))
+                (boolean_literal))
+              (identifier))
+            (match_arm
+              (tuple_pattern
+                (constructor_pattern
+                  (identifier)
+                  (wildcard_pattern))
+                (wildcard_pattern))
+              (integer_literal)))))
+      (if_statement
+        (let_condition
+          (tuple_pattern
+            (boolean_literal)
+            (variant_pattern
+              (identifier)))
+          (tuple_expression
+            (identifier)
+            (identifier)))
+        (block
+          (return_statement
+            (integer_literal))))
+      (return_statement
+        (identifier)))))
