@@ -1,0 +1,418 @@
+/// Child process builder and explicit PATH lookup (`docs/architecture/vortex-mid-gaps.md`, RO.1).
+///
+/// Layer: os.
+module std::process::command;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::env;
+import std::ffi::OsStr;
+import std::ffi::OsString;
+import std::fs;
+import std::io;
+import std::path::Path;
+import std::path::PathLike;
+import std::path::PathView;
+import std::process::child as child_mod;
+import std::process::child::Child;
+import std::string::view::Text;
+@target::family("posix")
+import std::sys::posix as sys;
+@target::os("windows")
+import std::sys::windows as sys;
+
+/// Configuration for one standard stream (`stdin`, `stdout`, `stderr`) of a spawned child.
+pub enum Stdio {
+    inherit,
+    null_io,
+}
+
+/// Builder for spawning a child process with explicit arguments, environment, and working dir.
+pub struct Command {
+    program: OsString;
+    args: ArrayList<OsString>;
+    cwd_path: OsString?;
+    env_keys: ArrayList<OsString>;
+    env_vals: ArrayList<OsString>;
+    env_set: ArrayList<u8>;
+    env_cleared: bool;
+    in_mode: Stdio;
+    out_mode: Stdio;
+    err_mode: Stdio;
+}
+
+fn invalid_input(): io::Error {
+    return io::Error { kind: .invalid_input, code: 0 };
+}
+
+fn io_err(code: i32): io::Error {
+    if (code == sys::NO_MEMORY) {
+        return io::Error { kind: .out_of_memory, code: 0 };
+    }
+    return io::Error.from_os(code);
+}
+
+fn has_nul(bytes: Slice<u8>): bool {
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn bytes_to_os_string(bytes: Slice<u8>): OsString {
+    var out = ArrayList<u8>.new();
+    collection::extend_from_slice(&mut out, bytes);
+    return OsString.from_bytes(move out);
+}
+
+fn ascii_lower(b: u8): u8 {
+    if (b >= b'A' && b <= b'Z') {
+        return b + 32;
+    }
+    return b;
+}
+
+fn ends_with_ci4(slice: Slice<u8>, a: u8, b: u8, c: u8, d: u8): bool {
+    let n = slice.len();
+    if (n < 4) {
+        return false;
+    }
+    return ascii_lower(slice[n - 4]) == a && ascii_lower(slice[n - 3]) == b &&
+           ascii_lower(slice[n - 2]) == c && ascii_lower(slice[n - 1]) == d;
+}
+
+fn validate_windows_program(bytes: Slice<u8>): bool {
+    if (bytes.len() == 0 || has_nul(bytes) || !sys::os_bytes_ok(bytes)) {
+        return false;
+    }
+    // Reject `"` anywhere in program path (cannot safely delimit argv[0]), and `:` past drive prefix.
+    var last_sep: usize = 0;
+    var has_sep = false;
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        let ch = bytes[i];
+        if (ch == b'"') {
+            return false;
+        }
+        if (ch == b':' && i != 1) {
+            return false;
+        }
+        if (ch == b'\\' || ch == b'/') {
+            last_sep = i + 1;
+            has_sep = true;
+        }
+    }
+    if (bytes.len() >= 2 && bytes[1] == b':') {
+        let d = ascii_lower(bytes[0]);
+        if (d < b'a' || d > b'z') {
+            return false;
+        }
+    }
+    var fname = bytes;
+    if (has_sep) {
+        fname = bytes[last_sep..bytes.len()];
+    }
+    // Strip trailing ASCII spaces and dots (Win32 strips them, matching CVE-2024-24576 guard).
+    var end = fname.len();
+    while (end > 0 && (fname[end - 1] == b' ' || fname[end - 1] == b'.')) {
+        end -= 1;
+    }
+    if (end == 0) {
+        return false;
+    }
+    let trimmed = fname[0..end];
+    return ends_with_ci4(trimmed, b'.', b'e', b'x', b'e') ||
+           ends_with_ci4(trimmed, b'.', b'c', b'o', b'm');
+}
+
+/// Starts a `Command` targeting `program` literally (no shell, no implicit PATH search).
+pub fn Command.new<ref P: PathLike>(program: P): Self {
+    return Command.new_view(program.as_path_view());
+}
+
+fn Command.new_view(program: PathView): Command {
+    return Command {
+        program: bytes_to_os_string(program.as_bytes()),
+        args: ArrayList<OsString>.new(),
+        cwd_path: null,
+        env_keys: ArrayList<OsString>.new(),
+        env_vals: ArrayList<OsString>.new(),
+        env_set: ArrayList<u8>.new(),
+        env_cleared: false,
+        in_mode: .inherit,
+        out_mode: .inherit,
+        err_mode: .inherit,
+    };
+}
+
+/// Appends one argument `arg` (`Text`) verbatim.
+pub fn Command.arg<ref T: Text>(self: Self, arg: T): Self {
+    var item = bytes_to_os_string(arg.view().bytes());
+    var next = move self;
+    next.args.push(move item);
+    return move next;
+}
+
+/// Appends one OS-native argument `arg` (`OsStr`) verbatim.
+pub fn Command.arg_os(self: Self, arg: OsStr): Self {
+    var item = bytes_to_os_string(arg.as_bytes());
+    var next = move self;
+    next.args.push(move item);
+    return move next;
+}
+
+/// Sets environment variable `key = value` in the child process.
+pub fn Command.env<ref K: Text, ref V: Text>(self: Self, key: K, value: V): Self {
+    var ko = bytes_to_os_string(key.view().bytes());
+    var vo = bytes_to_os_string(value.view().bytes());
+    var next = move self;
+    next.env_keys.push(move ko);
+    next.env_vals.push(move vo);
+    next.env_set.push(1);
+    return move next;
+}
+
+/// Removes environment variable `key` from the child process environment.
+pub fn Command.env_remove<ref K: Text>(self: Self, key: K): Self {
+    var ko = bytes_to_os_string(key.view().bytes());
+    var next = move self;
+    next.env_keys.push(move ko);
+    next.env_vals.push(OsString.new());
+    next.env_set.push(0);
+    return move next;
+}
+
+/// Clears inherited environment variables (only explicit `.env(...)` remain).
+pub fn Command.env_clear(self: Self): Self {
+    var next = move self;
+    next.env_cleared = true;
+    next.env_keys.clear();
+    next.env_vals.clear();
+    next.env_set.clear();
+    return move next;
+}
+
+/// Sets the child process working directory to `dir`.
+pub fn Command.cwd<ref P: PathLike>(self: Self, dir: P): Self {
+    var co = bytes_to_os_string(dir.as_path_view().as_bytes());
+    var next = move self;
+    next.cwd_path = move co;
+    return move next;
+}
+
+/// Configures child standard input.
+pub fn Command.stdin(self: Self, s: Stdio): Self {
+    var next = move self;
+    next.in_mode = s;
+    return move next;
+}
+
+/// Configures child standard output.
+pub fn Command.stdout(self: Self, s: Stdio): Self {
+    var next = move self;
+    next.out_mode = s;
+    return move next;
+}
+
+/// Configures child standard error.
+pub fn Command.stderr(self: Self, s: Stdio): Self {
+    var next = move self;
+    next.err_mode = s;
+    return move next;
+}
+
+fn stdio_mode(s: Stdio): u8 {
+    return match s {
+        .inherit => 0,
+        .null_io => 1,
+    };
+}
+
+/// Validates inputs and starts the child process (`start` matches `thread::Builder.start`; `spawn` is a keyword).
+pub fn Command.start(self: &Self): Child fails io::Error {
+    let prog_bytes = self.program.as_bytes();
+    if (prog_bytes.len() == 0 || has_nul(prog_bytes) || !sys::os_bytes_ok(prog_bytes)) {
+        return err(invalid_input());
+    }
+    for (var i: usize = 0; i < self.args.len(); i += 1) {
+        let ab = self.args[i].as_bytes();
+        if (has_nul(ab) || !sys::os_bytes_ok(ab)) {
+            return err(invalid_input());
+        }
+    }
+    for (var i: usize = 0; i < self.env_keys.len(); i += 1) {
+        let kb = self.env_keys[i].as_bytes();
+        let vb = self.env_vals[i].as_bytes();
+        if (kb.len() == 0 || has_nul(kb) || has_nul(vb) || !sys::os_bytes_ok(kb) || !sys::os_bytes_ok(vb)) {
+            return err(invalid_input());
+        }
+        for (var j: usize = 1; j < kb.len(); j += 1) {
+            if (kb[j] == b'=') {
+                return err(invalid_input());
+            }
+        }
+    }
+
+    var cwd_bytes: Slice<u8> = "".bytes();
+    if let cw = &self.cwd_path {
+        let cb = cw.as_bytes();
+        if (cb.len() == 0 || has_nul(cb) || !sys::os_bytes_ok(cb)) {
+            return err(invalid_input());
+        }
+        cwd_bytes = cb;
+    }
+
+    @target::os("windows") {
+        if (!validate_windows_program(prog_bytes)) {
+            return err(invalid_input());
+        }
+        var abs_prog = ArrayList<u8>.new();
+        match sys::full_path(prog_bytes, &mut abs_prog) {
+            ok() => {},
+            err(ec) => { return err(io_err(ec)); },
+        }
+        let spawned = match sys::spawn_process(
+            abs_prog.as_slice(),
+            self.args.as_slice(),
+            cwd_bytes,
+            self.env_keys.as_slice(),
+            self.env_vals.as_slice(),
+            self.env_set.as_slice(),
+            self.env_cleared,
+            stdio_mode(self.in_mode),
+            0,
+            stdio_mode(self.out_mode),
+            0,
+            stdio_mode(self.err_mode),
+            0
+        ) {
+            ok(sp) => sp,
+            err(ec) => { return err(io_err(ec)); },
+        };
+        return ok(child_mod::child_from_spawned(spawned));
+    }
+
+    @target::family("posix") {
+        let spawned = match sys::spawn_process(
+            prog_bytes,
+            self.args.as_slice(),
+            cwd_bytes,
+            self.env_keys.as_slice(),
+            self.env_vals.as_slice(),
+            self.env_set.as_slice(),
+            self.env_cleared,
+            stdio_mode(self.in_mode),
+            0,
+            stdio_mode(self.out_mode),
+            0,
+            stdio_mode(self.err_mode),
+            0
+        ) {
+            ok(sp) => sp,
+            err(ec) => { return err(io_err(ec)); },
+        };
+        return ok(child_mod::child_from_spawned(spawned));
+    }
+}
+
+fn check_candidate_file(candidate: &Path): bool {
+    @target::os("windows") {
+        if (!validate_windows_program(candidate.as_bytes())) {
+            return false;
+        }
+        match fs::metadata(candidate) {
+            ok(meta) => { return meta.is_file(); },
+            err(_e) => { return false; },
+        }
+    }
+    @target::family("posix") {
+        match sys::stat_path(candidate.as_bytes(), true) {
+            ok(st) => { return st.kind == sys::KIND_FILE && (st.mode & 73) != 0; },
+            err(_e) => { return false; },
+        }
+    }
+}
+
+/// Explicitly searches `PATH` entries (never cwd and skipping empty/`.` entries) for `name`.
+pub fn find_program<ref T: Text>(name: T): Path? fails io::Error {
+    return find_program_view(name.view().bytes());
+}
+
+fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
+    if (name_bytes.len() == 0 || has_nul(name_bytes) || !sys::os_bytes_ok(name_bytes)) {
+        return err(invalid_input());
+    }
+    for (var i: usize = 0; i < name_bytes.len(); i += 1) {
+        if (name_bytes[i] == b'/' || name_bytes[i] == b'\\' || name_bytes[i] == b':') {
+            return err(invalid_input());
+        }
+    }
+
+    let path_env = match env::var_os("PATH") {
+        ok(v) => move v,
+        err(e) => { return err(e); },
+    };
+    var path_os = OsString.new();
+    if let v = move path_env {
+        path_os = move v;
+    } else {
+        return ok(null);
+    }
+
+    var sep: u8 = b':';
+    @target::os("windows") { sep = b';'; }
+
+    let raw = path_os.as_bytes();
+    var pos: usize = 0;
+    while (pos <= raw.len()) {
+        var end = pos;
+        while (end < raw.len() && raw[end] != sep) {
+            end += 1;
+        }
+        let dir = raw[pos..end];
+        // Skip empty entries and bare `.` so cwd is never implicitly searched.
+        let is_dot = dir.len() == 1 && dir[0] == b'.';
+        if (dir.len() > 0 && !is_dot) {
+            var joined = ArrayList<u8>.new();
+            collection::extend_from_slice(&mut joined, dir);
+            let last = dir[dir.len() - 1];
+            if (last != b'/' && last != b'\\') {
+                @target::os("windows") { joined.push(b'\\'); }
+                @target::family("posix") { joined.push(b'/'); }
+            }
+            collection::extend_from_slice(&mut joined, name_bytes);
+            let cand1 = Path.from_os(OsString.from_bytes(move joined));
+            if (check_candidate_file(&cand1)) {
+                return ok(move cand1);
+            }
+            @target::os("windows") {
+                var has_ext = false;
+                for (var k: usize = 0; k < name_bytes.len(); k += 1) {
+                    if (name_bytes[k] == b'.') { has_ext = true; }
+                }
+                if (!has_ext) {
+                    let exts: Slice<u8>[2] = [".exe".bytes(), ".com".bytes()];
+                    for (var ei: usize = 0; ei < 2; ei += 1) {
+                        var j2 = ArrayList<u8>.new();
+                        collection::extend_from_slice(&mut j2, dir);
+                        if (last != b'/' && last != b'\\') {
+                            j2.push(b'\\');
+                        }
+                        collection::extend_from_slice(&mut j2, name_bytes);
+                        collection::extend_from_slice(&mut j2, exts[ei]);
+                        let cand2 = Path.from_os(OsString.from_bytes(move j2));
+                        if (check_candidate_file(&cand2)) {
+                            return ok(move cand2);
+                        }
+                    }
+                }
+            }
+        }
+        if (end >= raw.len()) {
+            break;
+        }
+        pos = end + 1;
+    }
+    return ok(null);
+}

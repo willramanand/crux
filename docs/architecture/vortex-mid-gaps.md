@@ -389,6 +389,9 @@ pub fn Reloadable.fns(self: &Self): &Api from self;
 - D-GX.51 `ReloadSafe` = inferred marker + one E-code. Raw pointers opt in via `impl unsafe`.
 - D-GX.52 Old images stay mapped in dev. `unload_old` is opt-in.
 - D-GX.53 Unique PDB name per hot link + stamp file written last.
+- D-GX.54 `Command.start` instead of `Command.spawn` (`spawn` is a reserved keyword in Crux; matches
+  `thread::Builder.start` and `jobs::Scope.start`). Alternative: parser context keyword exception (breaks
+  uniform keyword rule).
 
 ## Implementation notes
 (filled when done)

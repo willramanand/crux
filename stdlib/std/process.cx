@@ -1,4 +1,6 @@
-/// The running process (r6a-os-interop.md R6a.2a): `exit`. Spawning children is R6a.5.
+/// Process lifecycle, CPU time, and child spawning (`docs/architecture/vortex-mid-gaps.md`, RO.1).
+///
+/// Layer: os.
 module std::process;
 
 @target::os("windows")
@@ -7,6 +9,12 @@ import std::sys::windows as sys;
 import std::sys::posix as sys;
 import std::sys::rt;
 import std::time::Duration;
+
+pub import std::process::child::Child;
+pub import std::process::child::ExitStatus;
+pub import std::process::command::Command;
+pub import std::process::command::Stdio;
+pub import std::process::command::find_program;
 
 /// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
 /// (`drop`) of live values included: a live `io::BufWriter` loses the bytes it holds (call its

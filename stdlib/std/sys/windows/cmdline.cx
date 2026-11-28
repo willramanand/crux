@@ -6,6 +6,7 @@
 module std::sys::windows::cmdline;
 
 import std::collection::ArrayList;
+import std::collection;
 import std::ffi::OsString;
 import std::memory::AllocError;
 import std::string::utf16;
@@ -114,4 +115,83 @@ pub fn split(units: Slice<u16>, out: &mut ArrayList<OsString>) fails AllocError 
         try push_arg(&cur, out);
     }
     return ok();
+}
+
+fn push_n(out: &mut ArrayList<u16>, unit: u16, count: usize) fails AllocError {
+    for (var i: usize = 0; i < count; i += 1) {
+        try out.try_push(unit);
+    }
+    return ok();
+}
+
+/// Encodes `program` and `args` (WTF-8 bytes, inverse of `split`) into a NUL-terminated UTF-16
+/// Windows command line in `out`. Returns `false` if `program` contains `"` or NUL, or any arg
+/// contains NUL.
+pub fn join(
+    program: Slice<u8>,
+    args: Slice<OsString>,
+    out: &mut ArrayList<u16>
+): bool fails AllocError {
+    var prog_u16 = ArrayList<u16>.new();
+    try utf16::from_wtf8(program, &mut prog_u16);
+    let pn = prog_u16.len();
+    var quote_prog = pn == 0;
+    for (var i: usize = 0; i < pn; i += 1) {
+        let u = prog_u16[i];
+        if (u == 0 || u == QUOTE) {
+            return ok(false);
+        }
+        if (is_blank(u)) {
+            quote_prog = true;
+        }
+    }
+    if (quote_prog) {
+        try out.try_push(QUOTE);
+    }
+    try collection::try_extend_from_slice(out, prog_u16.as_slice());
+    if (quote_prog) {
+        try out.try_push(QUOTE);
+    }
+
+    var arg_u16 = ArrayList<u16>.new();
+    for (var ai: usize = 0; ai < args.len(); ai += 1) {
+        try out.try_push(SPACE);
+        arg_u16.clear();
+        try utf16::from_wtf8(args[ai].as_bytes(), &mut arg_u16);
+        let an = arg_u16.len();
+        var needs_q = an == 0;
+        for (var j: usize = 0; j < an; j += 1) {
+            let u = arg_u16[j];
+            if (u == 0) {
+                return ok(false);
+            }
+            if (is_blank(u) || u == QUOTE) {
+                needs_q = true;
+            }
+        }
+        if (!needs_q) {
+            try collection::try_extend_from_slice(out, arg_u16.as_slice());
+        } else {
+            try out.try_push(QUOTE);
+            var bs: usize = 0;
+            for (var j: usize = 0; j < an; j += 1) {
+                let u = arg_u16[j];
+                if (u == BACKSLASH) {
+                    bs += 1;
+                } else if (u == QUOTE) {
+                    try push_n(out, BACKSLASH, 2 * bs + 1);
+                    try out.try_push(QUOTE);
+                    bs = 0;
+                } else {
+                    try push_n(out, BACKSLASH, bs);
+                    try out.try_push(u);
+                    bs = 0;
+                }
+            }
+            try push_n(out, BACKSLASH, 2 * bs);
+            try out.try_push(QUOTE);
+        }
+    }
+    try out.try_push(0);
+    return ok(true);
 }

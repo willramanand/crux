@@ -1639,3 +1639,206 @@ pub(std) fn monotonic_nanos(): u64 {
 pub(std) fn process_cpu_nanos(): u64 {
     return posix_clock_nanos(PROCESS_CPUTIME_CLOCK_ID);
 }
+
+// ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----
+
+extern C fn crux_rt_environ(): (const (const u8*)?)?;
+extern C fn crux_rt_posix_spawn(
+    prog: const u8*,
+    argv: const ((const u8*)?)*,
+    envp: const ((const u8*)?)*,
+    cwd: (const u8*)?,
+    in_fd: c_int,
+    out_fd: c_int,
+    err_fd: c_int,
+    extra_close: (const c_int*)?,
+    extra_close_count: c_size
+): c_int;
+extern C fn crux_rt_waitpid(pid: c_int, nohang: c_int, raw_status: c_int*): c_int;
+extern C fn kill(pid: c_int, sig: c_int): c_int;
+
+pub(std) struct SpawnedProcess {
+    pub handle: usize;
+    pub pid: u32;
+}
+
+fn cstr_eq_bytes(a: const u8*, b: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < b.len()) {
+        var ch: u8 = 0;
+        unsafe { ch = a.add(i).read(); }
+        if (ch != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    var term: u8 = 0;
+    unsafe { term = a.add(i).read(); }
+    return term == b'=';
+}
+
+fn nul_terminated(bytes: Slice<u8>, out: &mut ArrayList<u8>): bool {
+    out.clear();
+    if (!match collection::try_extend_from_slice(out, bytes) { ok() => true, err(_) => false, }) {
+        return false;
+    }
+    return match out.try_push(0) { ok() => true, err(_) => false, };
+}
+
+/// Spawns `program` with `args`, `cwd`, `env` modifications, and stdio descriptors.
+pub(std) fn spawn_process(
+    program: Slice<u8>,
+    args: Slice<OsString>,
+    cwd: Slice<u8>,
+    env_keys: Slice<OsString>,
+    env_vals: Slice<OsString>,
+    env_set: Slice<u8>,
+    env_clear: bool,
+    stdin_mode: u8,
+    stdin_handle: usize,
+    stdout_mode: u8,
+    stdout_handle: usize,
+    stderr_mode: u8,
+    stderr_handle: usize
+): SpawnedProcess fails i32 {
+    var prog_z = ArrayList<u8>.new();
+    if (!nul_terminated(program, &mut prog_z)) {
+        return err(NO_MEMORY);
+    }
+    var arg_bufs = ArrayList<ArrayList<u8>>.new();
+    var argv_ptrs = ArrayList<(const u8*)?>.new();
+    var prog_copy = ArrayList<u8>.new();
+    if (!nul_terminated(program, &mut prog_copy)) {
+        return err(NO_MEMORY);
+    }
+    arg_bufs.push(move prog_copy);
+    for (var i: usize = 0; i < args.len(); i += 1) {
+        var ab = ArrayList<u8>.new();
+        if (!nul_terminated(args[i].as_bytes(), &mut ab)) {
+            return err(NO_MEMORY);
+        }
+        arg_bufs.push(move ab);
+    }
+    for (var i: usize = 0; i < arg_bufs.len(); i += 1) {
+        argv_ptrs.push(arg_bufs[i].as_slice().as_ptr());
+    }
+    argv_ptrs.push(null);
+
+    var env_bufs = ArrayList<ArrayList<u8>>.new();
+    var env_ptrs = ArrayList<(const u8*)?>.new();
+    if (!env_clear) {
+        if let env_base = unsafe { crux_rt_environ() } {
+            var ei: usize = 0;
+            while (true) {
+                var entry: (const u8*)? = null;
+                unsafe { entry = env_base.add(ei).read(); }
+                ei += 1;
+                if let p = entry {
+                    var overridden = false;
+                    for (var k: usize = 0; k < env_keys.len(); k += 1) {
+                        if (cstr_eq_bytes(p, env_keys[k].as_bytes())) {
+                            overridden = true;
+                            break;
+                        }
+                    }
+                    if (!overridden) {
+                        env_ptrs.push(p);
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    for (var i: usize = 0; i < env_keys.len(); i += 1) {
+        if (env_set[i] != 0) {
+            var kv = ArrayList<u8>.new();
+            discard collection::try_extend_from_slice(&mut kv, env_keys[i].as_bytes());
+            kv.push(b'=');
+            discard collection::try_extend_from_slice(&mut kv, env_vals[i].as_bytes());
+            kv.push(0);
+            env_bufs.push(move kv);
+        }
+    }
+    for (var i: usize = 0; i < env_bufs.len(); i += 1) {
+        env_ptrs.push(env_bufs[i].as_slice().as_ptr());
+    }
+    env_ptrs.push(null);
+
+    var cwd_z = ArrayList<u8>.new();
+    var cwd_ptr: (const u8*)? = null;
+    if (cwd.len() > 0) {
+        if (!nul_terminated(cwd, &mut cwd_z)) {
+            return err(NO_MEMORY);
+        }
+        cwd_ptr = cwd_z.as_slice().as_ptr();
+    }
+
+    var in_fd: c_int = -1;
+    if (stdin_mode == 1) { in_fd = -2; } else if (stdin_mode == 2) { in_fd = stdin_handle as c_int; }
+    var out_fd: c_int = -1;
+    if (stdout_mode == 1) { out_fd = -2; } else if (stdout_mode == 2) { out_fd = stdout_handle as c_int; }
+    var err_fd: c_int = -1;
+    if (stderr_mode == 1) { err_fd = -2; } else if (stderr_mode == 2) { err_fd = stderr_handle as c_int; }
+
+    var res: c_int = 0;
+    // SAFETY: buffers outlive posix_spawn call; null-terminated arrays match C ABI.
+    unsafe {
+        res = crux_rt_posix_spawn(
+            prog_z.as_slice().as_ptr(),
+            argv_ptrs.as_slice().as_ptr(),
+            env_ptrs.as_slice().as_ptr(),
+            cwd_ptr,
+            in_fd,
+            out_fd,
+            err_fd,
+            null,
+            0
+        );
+    }
+    if (res < 0) {
+        return err((0 - res) as i32);
+    }
+    return ok(SpawnedProcess { handle: 0, pid: res as u32 });
+}
+
+/// Waits for POSIX child `pid` and returns raw waitpid status.
+pub(std) fn process_wait(pid: u32): u32 fails i32 {
+    var status: c_int = 0;
+    var r: c_int = 0;
+    unsafe {
+        r = crux_rt_waitpid(pid as c_int, 0, &raw mut status);
+    }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    return ok(status as u32);
+}
+
+/// Nonblocking poll of POSIX child `pid`.
+pub(std) fn process_try_wait(pid: u32): u32? fails i32 {
+    var status: c_int = 0;
+    var r: c_int = 0;
+    unsafe {
+        r = crux_rt_waitpid(pid as c_int, 1, &raw mut status);
+    }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    if (r == 0) {
+        return ok(null);
+    }
+    return ok(status as u32);
+}
+
+/// Sends SIGKILL (`9`) to child `pid`.
+pub(std) fn process_kill(pid: u32) fails i32 {
+    var r: c_int = 0;
+    unsafe {
+        r = kill(pid as c_int, 9);
+    }
+    if (r < 0) {
+        return err(errno());
+    }
+    return ok();
+}

@@ -1890,3 +1890,545 @@ pub(std) fn process_cpu_nanos(): u64 {
     let u = ((user[1] as u64) << 32) | (user[0] as u64);
     return (k + u) * 100;
 }
+
+// ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----
+
+extern C fn GetEnvironmentStringsW(): (const u16*)?;
+extern C fn FreeEnvironmentStringsW(block: const u16*): c_int;
+extern C fn DuplicateHandle(
+    src_proc: c_size,
+    src: c_size,
+    dst_proc: c_size,
+    dst: c_size*,
+    access: u32,
+    inherit: c_int,
+    options: u32
+): c_int;
+extern C fn InitializeProcThreadAttributeList(
+    list: u8*?,
+    count: u32,
+    flags: u32,
+    size: c_size*
+): c_int;
+extern C fn UpdateProcThreadAttribute(
+    list: u8*,
+    flags: u32,
+    attr: c_size,
+    value: const c_size*,
+    size: c_size,
+    prev: c_size,
+    ret_size: c_size
+): c_int;
+extern C fn DeleteProcThreadAttributeList(list: u8*);
+extern C fn CreateProcessW(
+    app: const u16*,
+    cmd: u16*,
+    proc_attr: c_size,
+    thread_attr: c_size,
+    inherit: c_int,
+    flags: u32,
+    env: const u16*,
+    cwd: (const u16*)?,
+    si: u8*,
+    pi: u8*
+): c_int;
+extern C fn TerminateProcess(handle: c_size, code: u32): c_int;
+extern C fn GetExitCodeProcess(handle: c_size, code: u32*): c_int;
+
+const STARTF_USESTDHANDLES: u32 = 256;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 1024;
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 524288;
+const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: c_size = 131074;
+const DUPLICATE_SAME_ACCESS: u32 = 2;
+const ERROR_INVALID_PARAMETER: u32 = 87;
+const STD_INPUT_HANDLE: u32 = 4294967286;
+const STD_OUTPUT_HANDLE: u32 = 4294967285;
+const STD_ERROR_HANDLE: u32 = 4294967284;
+
+pub(std) struct SpawnedProcess {
+    pub handle: usize;
+    pub pid: u32;
+}
+
+struct WinEnvPair {
+    key: ArrayList<u16>;
+    val: ArrayList<u16>;
+}
+
+fn ascii_lower_u16(u: u16): u16 {
+    if (u >= 65 && u <= 90) {
+        return u + 32;
+    }
+    return u;
+}
+
+fn env_key_cmp(a: Slice<u16>, b: Slice<u16>): i32 {
+    var min_len = a.len();
+    if (b.len() < min_len) {
+        min_len = b.len();
+    }
+    for (var i: usize = 0; i < min_len; i += 1) {
+        let la = ascii_lower_u16(a[i]);
+        let lb = ascii_lower_u16(b[i]);
+        if (la < lb) {
+            return -1;
+        }
+        if (la > lb) {
+            return 1;
+        }
+    }
+    if (a.len() < b.len()) {
+        return -1;
+    }
+    if (a.len() > b.len()) {
+        return 1;
+    }
+    return 0;
+}
+
+fn find_env_pair(pairs: &ArrayList<WinEnvPair>, key: Slice<u16>): usize? {
+    for (var i: usize = 0; i < pairs.len(); i += 1) {
+        if (env_key_cmp(pairs[i].key.as_slice(), key) == 0) {
+            return i;
+        }
+    }
+    return null;
+}
+
+fn write_le32(buf: SliceMut<u8>, off: usize, v: u32) {
+    buf[off] = (v & 255) as u8;
+    buf[off + 1] = ((v >> 8) & 255) as u8;
+    buf[off + 2] = ((v >> 16) & 255) as u8;
+    buf[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+fn write_le64(buf: SliceMut<u8>, off: usize, v: u64) {
+    write_le32(buf, off, (v & 4294967295) as u32);
+    write_le32(buf, off + 4, (v >> 32) as u32);
+}
+
+fn open_null_inheritable(for_write: bool): usize fails i32 {
+    let nul_name: u16[4] = [78, 85, 76, 0]; // "NUL\0"
+    var sa: u64[3] = [24, 0, 1]; // SECURITY_ATTRIBUTES { 24, NULL, TRUE }
+    var access: u32 = 2147483648; // GENERIC_READ
+    if (for_write) {
+        access = 1073741824; // GENERIC_WRITE
+    }
+    var h: c_size = 0;
+    var code: u32 = 0;
+    // SAFETY: `nul_name` and `sa` are live for the call.
+    unsafe {
+        h = CreateFileW(
+            &raw nul_name[0],
+            access,
+            3,
+            (&raw mut sa[0]).expose_provenance(),
+            3,
+            0,
+            0
+        );
+        if (h as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (h as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+    return ok(h as usize);
+}
+
+fn resolve_child_std(
+    mode: u8,
+    custom: usize,
+    std_which: u32,
+    for_write: bool,
+    close_after: &mut ArrayList<usize>
+): usize fails i32 {
+    if (mode == 1) {
+        let h = try open_null_inheritable(for_write);
+        close_after.push(h);
+        return ok(h);
+    }
+    if (mode == 2) {
+        return ok(custom);
+    }
+    var raw: c_size = 0;
+    var dup: c_size = 0;
+    var dup_ok: c_int = 0;
+    // SAFETY: GetStdHandle / DuplicateHandle operate on process handle table.
+    unsafe {
+        raw = GetStdHandle(std_which);
+        if (raw != 0 && raw as usize != INVALID_HANDLE) {
+            let cur = GetCurrentProcess();
+            dup_ok = DuplicateHandle(cur, raw, cur, &raw mut dup, 0, 1, DUPLICATE_SAME_ACCESS);
+        }
+    }
+    if (dup_ok != 0 && dup != 0) {
+        close_after.push(dup as usize);
+        return ok(dup as usize);
+    }
+    return ok(0);
+}
+
+fn build_env_block(
+    env_keys: Slice<OsString>,
+    env_vals: Slice<OsString>,
+    env_set: Slice<u8>,
+    env_clear: bool,
+    out: &mut ArrayList<u16>
+) fails i32 {
+    var pairs = ArrayList<WinEnvPair>.new();
+    if (!env_clear) {
+        var raw_env: (const u16*)? = null;
+        // SAFETY: paired with FreeEnvironmentStringsW below.
+        unsafe {
+            raw_env = GetEnvironmentStringsW();
+        }
+        if let base = raw_env {
+            var pos: usize = 0;
+            while (true) {
+                var u: u16 = 0;
+                unsafe {
+                    u = base.add(pos).read();
+                }
+                if (u == 0) {
+                    break;
+                }
+                var k = ArrayList<u16>.new();
+                var v = ArrayList<u16>.new();
+                var eq_seen = false;
+                var idx: usize = 0;
+                while (true) {
+                    unsafe {
+                        u = base.add(pos).read();
+                    }
+                    pos += 1;
+                    if (u == 0) {
+                        break;
+                    }
+                    if (!eq_seen && u == 61 && idx > 0) {
+                        eq_seen = true;
+                    } else if (!eq_seen) {
+                        k.push(u);
+                    } else {
+                        v.push(u);
+                    }
+                    idx += 1;
+                }
+                if (eq_seen && k.len() > 0) {
+                    pairs.push(WinEnvPair { key: move k, val: move v });
+                }
+            }
+            unsafe {
+                FreeEnvironmentStringsW(base);
+            }
+        }
+    }
+
+    for (var i: usize = 0; i < env_keys.len(); i += 1) {
+        var k16 = ArrayList<u16>.new();
+        var v16 = ArrayList<u16>.new();
+        let ok_k = match utf16::from_wtf8(env_keys[i].as_bytes(), &mut k16) {
+            ok() => true,
+            err(_e) => false,
+        };
+        let ok_v = match utf16::from_wtf8(env_vals[i].as_bytes(), &mut v16) {
+            ok() => true,
+            err(_e) => false,
+        };
+        if (!ok_k || !ok_v) {
+            return err(NO_MEMORY);
+        }
+        if let existing = find_env_pair(&pairs, k16.as_slice()) {
+            if (env_set[i] != 0) {
+                pairs[existing].val = move v16;
+            } else {
+                discard pairs.swap_remove(existing);
+            }
+        } else if (env_set[i] != 0) {
+            pairs.push(WinEnvPair { key: move k16, val: move v16 });
+        }
+    }
+
+    // Sort case-insensitively via index permutation (`WinEnvPair` stays unmoved until emit).
+    let n = pairs.len();
+    var order = ArrayList<usize>.new();
+    for (var i: usize = 0; i < n; i += 1) {
+        order.push(i);
+    }
+    for (var i: usize = 1; i < n; i += 1) {
+        var j = i;
+        while (
+            j > 0 && env_key_cmp(
+                pairs[order[j - 1]].key.as_slice(),
+                pairs[order[j]].key.as_slice()
+            ) > 0
+        ) {
+            let tmp = order[j - 1];
+            order[j - 1] = order[j];
+            order[j] = tmp;
+            j -= 1;
+        }
+    }
+
+    out.clear();
+    for (var i: usize = 0; i < n; i += 1) {
+        let p_idx = order[i];
+        discard collection::try_extend_from_slice(out, pairs[p_idx].key.as_slice());
+        out.push(61); // '='
+        discard collection::try_extend_from_slice(out, pairs[p_idx].val.as_slice());
+        out.push(0);
+    }
+    if (out.len() == 0) {
+        out.push(0);
+    }
+    out.push(0);
+    return ok();
+}
+
+/// Spawns `program` (must be an absolute normalized Windows path) with explicit stdio & env.
+pub(std) fn spawn_process(
+    program: Slice<u8>,
+    args: Slice<OsString>,
+    cwd: Slice<u8>,
+    env_keys: Slice<OsString>,
+    env_vals: Slice<OsString>,
+    env_set: Slice<u8>,
+    env_clear: bool,
+    stdin_mode: u8,
+    stdin_handle: usize,
+    stdout_mode: u8,
+    stdout_handle: usize,
+    stderr_mode: u8,
+    stderr_handle: usize
+): SpawnedProcess fails i32 {
+    var app_u16 = ArrayList<u16>.new();
+    if (!wide_path_nul(program, &mut app_u16)) {
+        return err(NO_MEMORY);
+    }
+    var cmd_u16 = ArrayList<u16>.new();
+    match cmdline::join(program, args, &mut cmd_u16) {
+        ok(valid) => {
+            if (!valid) {
+                return err(win32_code(ERROR_INVALID_PARAMETER));
+            }
+        },
+        err(_ae) => {
+            return err(NO_MEMORY);
+        },
+    }
+
+    var cwd_u16 = ArrayList<u16>.new();
+    if (cwd.len() > 0 && !wide_path_nul(cwd, &mut cwd_u16)) {
+        return err(NO_MEMORY);
+    }
+
+    var env_block = ArrayList<u16>.new();
+    try build_env_block(env_keys, env_vals, env_set, env_clear, &mut env_block);
+
+    var close_after = ArrayList<usize>.new();
+    let h_in = try resolve_child_std(stdin_mode, stdin_handle, STD_INPUT_HANDLE, false, &mut close_after);
+    var h_out: usize = 0;
+    match resolve_child_std(stdout_mode, stdout_handle, STD_OUTPUT_HANDLE, true, &mut close_after) {
+        ok(h) => { h_out = h; },
+        err(e) => {
+            for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+            return err(e);
+        },
+    }
+    var h_err: usize = 0;
+    match resolve_child_std(stderr_mode, stderr_handle, STD_ERROR_HANDLE, true, &mut close_after) {
+        ok(h) => { h_err = h; },
+        err(e) => {
+            for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+            return err(e);
+        },
+    }
+
+    // Deduplicate non-zero handles for PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+    var uniq: c_size[3] = [0, 0, 0];
+    var uniq_count: usize = 0;
+    let raw3: usize[3] = [h_in, h_out, h_err];
+    for (var i: usize = 0; i < 3; i += 1) {
+        let cand = raw3[i];
+        if (cand != 0 && cand != INVALID_HANDLE) {
+            var seen = false;
+            for (var j: usize = 0; j < uniq_count; j += 1) {
+                if (uniq[j] as usize == cand) {
+                    seen = true;
+                }
+            }
+            if (!seen) {
+                uniq[uniq_count] = cand as c_size;
+                uniq_count += 1;
+            }
+        }
+    }
+
+    var attr_buf = ArrayList<u64>.new();
+    var has_attr = false;
+    var flags: u32 = CREATE_UNICODE_ENVIRONMENT;
+    var inherit_flag: c_int = 0;
+    var si_bytes: u8[112] = [0; 112];
+    if (uniq_count > 0) {
+        var list_size: c_size = 0;
+        unsafe {
+            InitializeProcThreadAttributeList(null, 1, 0, &raw mut list_size);
+        }
+        if (list_size > 0) {
+            let words = ((list_size as usize) + 7) / 8;
+            match attr_buf.try_resize_zeroed(words) {
+                ok() => {},
+                err(_ae) => {
+                    for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+                    return err(NO_MEMORY);
+                },
+            }
+            var ok_init: c_int = 0;
+            var ok_upd: c_int = 0;
+            var attr_addr: usize = 0;
+            unsafe {
+                let attr_ptr = attr_buf.as_mut_slice().as_mut_ptr().cast<u8>();
+                attr_addr = attr_ptr.expose_provenance();
+                ok_init = InitializeProcThreadAttributeList(attr_ptr, 1, 0, &raw mut list_size);
+                if (ok_init != 0) {
+                    ok_upd = UpdateProcThreadAttribute(
+                        attr_ptr,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                        &raw uniq[0],
+                        (uniq_count * 8) as c_size,
+                        0,
+                        0
+                    );
+                }
+            }
+            if (ok_init != 0 && ok_upd != 0) {
+                has_attr = true;
+                inherit_flag = 1;
+                flags = flags | EXTENDED_STARTUPINFO_PRESENT;
+                write_le32(&mut si_bytes, 0, 112); // sizeof(STARTUPINFOEXW)
+                write_le64(&mut si_bytes, 104, attr_addr as u64);
+            } else {
+                if (ok_init != 0) {
+                    unsafe { DeleteProcThreadAttributeList(attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()); }
+                }
+                for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+                return err(win32_code(ERROR_INVALID_PARAMETER));
+            }
+        }
+    }
+    if (!has_attr) {
+        write_le32(&mut si_bytes, 0, 104); // sizeof(STARTUPINFOW)
+    }
+    write_le32(&mut si_bytes, 60, STARTF_USESTDHANDLES);
+    write_le64(&mut si_bytes, 80, h_in as u64);
+    write_le64(&mut si_bytes, 88, h_out as u64);
+    write_le64(&mut si_bytes, 96, h_err as u64);
+
+    var pi_bytes: u8[24] = [0; 24];
+    var created: c_int = 0;
+    var err_code: u32 = 0;
+    {
+        let app_s: Slice<u16> = app_u16.as_slice();
+        let cmd_s: SliceMut<u16> = cmd_u16.as_mut_slice();
+        let env_s: Slice<u16> = env_block.as_slice();
+        var cwd_ptr: (const u16*)? = null;
+        if (cwd_u16.len() > 0) {
+            cwd_ptr = cwd_u16.as_slice().as_ptr();
+        }
+        let si_s: SliceMut<u8> = &mut si_bytes;
+        let pi_s: SliceMut<u8> = &mut pi_bytes;
+        // SAFETY: all strings and structs live for the entire CreateProcessW call.
+        unsafe {
+            created = CreateProcessW(
+                app_s.as_ptr(),
+                cmd_s.as_mut_ptr(),
+                0,
+                0,
+                inherit_flag,
+                flags,
+                env_s.as_ptr(),
+                cwd_ptr,
+                si_s.as_mut_ptr(),
+                pi_s.as_mut_ptr()
+            );
+            if (created == 0) {
+                err_code = GetLastError();
+            }
+        }
+    }
+
+    if (has_attr) {
+        unsafe { DeleteProcThreadAttributeList(attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()); }
+    }
+    for (var i: usize = 0; i < close_after.len(); i += 1) {
+        close_handle(close_after[i]);
+    }
+
+    if (created == 0) {
+        return err(win32_code(err_code));
+    }
+
+    let piv: Slice<u8> = &pi_bytes;
+    let proc_handle = ((le32(piv, 4) as u64) << 32 | (le32(piv, 0) as u64)) as usize;
+    let thread_handle = ((le32(piv, 12) as u64) << 32 | (le32(piv, 8) as u64)) as usize;
+    let pid = le32(piv, 16);
+    close_handle(thread_handle);
+    return ok(SpawnedProcess { handle: proc_handle, pid: pid });
+}
+
+/// Waits for process `handle` to exit and returns raw exit code.
+pub(std) fn process_wait(handle: usize): u32 fails i32 {
+    discard try handle_wait(handle, INFINITE as u64);
+    var code: u32 = 0;
+    var ok_get: c_int = 0;
+    var err_code: u32 = 0;
+    // SAFETY: `handle` is an open process handle and `code` is live.
+    unsafe {
+        ok_get = GetExitCodeProcess(handle, &raw mut code);
+        if (ok_get == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (ok_get == 0) {
+        return err(win32_code(err_code));
+    }
+    return ok(code);
+}
+
+/// Polls process `handle` without blocking; returns `null` if still running.
+pub(std) fn process_try_wait(handle: usize): u32? fails i32 {
+    if (!try handle_wait(handle, 0)) {
+        return ok(null);
+    }
+    var code: u32 = 0;
+    var ok_get: c_int = 0;
+    var err_code: u32 = 0;
+    unsafe {
+        ok_get = GetExitCodeProcess(handle, &raw mut code);
+        if (ok_get == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (ok_get == 0) {
+        return err(win32_code(err_code));
+    }
+    return ok(code);
+}
+
+/// Force-terminates process `handle`.
+pub(std) fn process_kill(handle: usize) fails i32 {
+    var ok_kill: c_int = 0;
+    var err_code: u32 = 0;
+    unsafe {
+        ok_kill = TerminateProcess(handle, 1);
+        if (ok_kill == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (ok_kill == 0) {
+        return err(win32_code(err_code));
+    }
+    return ok();
+}

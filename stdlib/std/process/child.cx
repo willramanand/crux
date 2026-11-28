@@ -1,0 +1,208 @@
+/// Spawned child process handle and exit status (`docs/architecture/vortex-mid-gaps.md`, RO.1).
+///
+/// Layer: os.
+module std::process::child;
+
+import std::io;
+import std::os::WaitHandle;
+@target::family("posix")
+import std::sys::posix as sys;
+@target::os("windows")
+import std::sys::windows as sys;
+
+fn io_err(code: i32): io::Error {
+    if (code == sys::NO_MEMORY) {
+        return io::Error { kind: .out_of_memory, code: 0 };
+    }
+    return io::Error.from_os(code);
+}
+
+/// Exit status of a completed child process.
+pub struct ExitStatus {
+    raw: u32;
+}
+
+/// Builds an `ExitStatus` from raw OS status (`GetExitCodeProcess` on Windows, waitpid status on POSIX).
+pub(std) fn exit_status_from_raw(raw: u32): ExitStatus {
+    return ExitStatus { raw: raw };
+}
+
+/// True when the child exited normally with status code `0`.
+@target::os("windows")
+pub fn ExitStatus.success(self: &Self): bool {
+    return self.raw == 0;
+}
+
+/// True when the child exited normally with status code `0`.
+@target::family("posix")
+pub fn ExitStatus.success(self: &Self): bool {
+    return (self.raw & 0x7F) == 0 && ((self.raw >> 8) & 0xFF) == 0;
+}
+
+/// Process exit code, or `null` if terminated by a signal (POSIX).
+@target::os("windows")
+pub fn ExitStatus.code(self: &Self): i32? {
+    if (self.raw > 0x7FFFFFFF) {
+        let low = self.raw as i64;
+        return (low - 0x100000000) as i32;
+    }
+    return self.raw as i32;
+}
+
+/// Process exit code, or `null` if terminated by a signal (POSIX).
+@target::family("posix")
+pub fn ExitStatus.code(self: &Self): i32? {
+    if ((self.raw & 0x7F) == 0) {
+        return ((self.raw >> 8) & 0xFF) as i32;
+    }
+    return null;
+}
+
+/// Terminating signal number (POSIX), or `null` on normal exit / Windows.
+@target::os("windows")
+pub fn ExitStatus.signal(self: &Self): i32? {
+    return null;
+}
+
+/// Terminating signal number (POSIX), or `null` on normal exit / Windows.
+@target::family("posix")
+pub fn ExitStatus.signal(self: &Self): i32? {
+    let sig = self.raw & 0x7F;
+    if (sig != 0 && sig != 0x7F) {
+        return sig as i32;
+    }
+    return null;
+}
+
+/// Handle to a running or completed child process.
+pub struct Child {
+    pid: u32;
+    wait_obj: WaitHandle?;
+    waited: bool;
+    exit_raw: u32;
+}
+
+@target::os("windows")
+pub(std) fn child_from_spawned(spawned: sys::SpawnedProcess): Child {
+    // SAFETY: `spawned.handle` is a newly created OS process HANDLE owned uniquely here.
+    unsafe {
+        return Child {
+            pid: spawned.pid,
+            wait_obj: WaitHandle.from_raw(spawned.handle),
+            waited: false,
+            exit_raw: 0,
+        };
+    }
+}
+
+@target::family("posix")
+pub(std) fn child_from_spawned(spawned: sys::SpawnedProcess): Child {
+    return Child {
+        pid: spawned.pid,
+        wait_obj: null,
+        waited: false,
+        exit_raw: 0,
+    };
+}
+
+/// OS process identifier (`PID`) of the child.
+pub fn Child.id(self: &Self): u32 {
+    return self.pid;
+}
+
+/// Blocks until the child finishes and returns its `ExitStatus`.
+pub fn Child.wait(self: &mut Self): ExitStatus fails io::Error {
+    if (self.waited) {
+        return ok(ExitStatus { raw: self.exit_raw });
+    }
+    var raw: u32 = 0;
+    @target::os("windows") {
+        var h: usize = 0;
+        if let w = &self.wait_obj {
+            h = w.as_raw();
+        }
+        match sys::process_wait(h) {
+            ok(code) => { raw = code; },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::process_wait(self.pid) {
+            ok(code) => { raw = code; },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    self.waited = true;
+    self.exit_raw = raw;
+    return ok(ExitStatus { raw: raw });
+}
+
+/// Non-blocking check for whether the child has exited; returns `null` if still running.
+pub fn Child.try_wait(self: &mut Self): ExitStatus? fails io::Error {
+    if (self.waited) {
+        return ok(ExitStatus { raw: self.exit_raw });
+    }
+    @target::os("windows") {
+        var h: usize = 0;
+        if let w = &self.wait_obj {
+            h = w.as_raw();
+        }
+        match sys::process_try_wait(h) {
+            ok(maybe) => {
+                if let code = maybe {
+                    self.waited = true;
+                    self.exit_raw = code;
+                    return ok(ExitStatus { raw: code });
+                }
+                return ok(null);
+            },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::process_try_wait(self.pid) {
+            ok(maybe) => {
+                if let code = maybe {
+                    self.waited = true;
+                    self.exit_raw = code;
+                    return ok(ExitStatus { raw: code });
+                }
+                return ok(null);
+            },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+}
+
+/// Forces immediate termination of the child process (`TerminateProcess` / `SIGKILL`).
+pub fn Child.kill(self: &mut Self) fails io::Error {
+    if (self.waited) {
+        return ok();
+    }
+    @target::os("windows") {
+        var h: usize = 0;
+        if let w = &self.wait_obj {
+            h = w.as_raw();
+        }
+        match sys::process_kill(h) {
+            ok() => { return ok(); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::process_kill(self.pid) {
+            ok() => { return ok(); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+}
+
+/// Waitable OS handle for this child (process handle on Windows).
+@target::os("windows")
+pub fn Child.wait_handle(self: &Self): &WaitHandle from self {
+    if let w = &self.wait_obj {
+        return w;
+    }
+    assert(false, "Child.wait_handle: missing handle");
+    sys::exit_process(3);
+}
