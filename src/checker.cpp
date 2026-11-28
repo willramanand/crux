@@ -12375,11 +12375,52 @@ class Checker {
     // Field privacy is checked by the `move $dN.f` bindings that follow.
     void check_destructure(Stmt& st) {
         const auto& pattern = *st.destructure;
+        if (pattern.tuple) {
+            const Structure* tup = is_tuple(program, st.type);
+            if (!tup) {
+                s.fail("E0102",
+                       "tuple destructuring requires a tuple value, found " + display_type(st.type),
+                       st.expr->span);
+            }
+            const bool arity_ok = pattern.rest ? (tup->fields.size() >= pattern.arity)
+                                               : (tup->fields.size() == pattern.arity);
+            if (!arity_ok) {
+                s.fail("E0102",
+                       "tuple destructuring pattern has " + std::to_string(pattern.arity) +
+                           (pattern.rest ? "+ elements" : " elements") + ", but the tuple has " +
+                           std::to_string(tup->fields.size()),
+                       st.span);
+            }
+            std::vector<bool> listed(tup->fields.size(), false);
+            for (const size_t idx : pattern.indices) {
+                listed[idx] = true;
+            }
+            for (size_t i = 0; i < tup->fields.size(); ++i) {
+                if (listed[i]) {
+                    continue;
+                }
+                const auto& field = tup->fields[i];
+                const char* how = i < pattern.arity ? "`_`" : "`..`";
+                if (field.type.contains_linear()) {
+                    s.fail("E0208",
+                           std::string(how) + " cannot drop linear tuple element ." +
+                               std::to_string(i) + "; bind it and consume it",
+                           st.span);
+                }
+                if (field.type.contains_result()) {
+                    s.fail("E0301",
+                           std::string(how) + " cannot drop tuple element ." + std::to_string(i) +
+                               " holding a result; bind it and handle it",
+                           st.span);
+                }
+            }
+            return;
+        }
         const auto found =
             st.type.form == Type::Named && st.type.traits && !st.type.traits->enumeration
                 ? program.structures->find(st.type.name)
                 : program.structures->end();
-        if (found == program.structures->end()) {
+        if (found == program.structures->end() || found->second->tuple) {
             std::string message = "a destructuring `let` needs a struct value, found ";
             message += display_type(st.type);
             s.fail("E0102", message, st.expr->span);

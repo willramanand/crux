@@ -1352,7 +1352,10 @@ struct Stmt {
         Type type;
         std::vector<std::string> fields, names;
         std::vector<Span> spans;
+        std::vector<size_t> indices;
+        size_t arity = 0;
         bool rest = false;
+        bool tuple = false;
     };
     std::shared_ptr<const Destructure> destructure;
     std::optional<Type> annotation;
