@@ -2460,6 +2460,139 @@ class Parser {
         st->span.end = ts[pos - 1].span.end;
         return st;
     }
+    bool sub_pattern_follows() const {
+        return at("(") || at("{") || typed_struct_pattern_follows() || at("true") || at("false") ||
+               at("-") || peek().kind == Token::Number || peek().kind == Token::Char;
+    }
+    std::vector<MatchValuePattern> parse_value_patterns() {
+        std::vector<MatchValuePattern> list;
+        do {
+            MatchValuePattern pattern;
+            pattern.span.start = peek().span.start;
+            pattern.low = pattern_literal();
+            if (eat("..")) {
+                pattern.exclusive = true;
+                pattern.high = pattern_literal();
+            } else if (eat("..=")) {
+                pattern.high = pattern_literal();
+            }
+            pattern.span.end = ts[pos - 1].span.end;
+            list.push_back(std::move(pattern));
+        } while (eat("|"));
+        return list;
+    }
+    std::shared_ptr<MatchPattern> parse_match_pattern(std::vector<std::string>& out_bindings) {
+        auto p = std::make_shared<MatchPattern>();
+        if (eat("_")) {
+            p->kind = MatchPattern::Kind::Wildcard;
+            p->span = ts[pos - 1].span;
+            return p;
+        }
+        if (eat("true") || eat("false")) {
+            p->kind = MatchPattern::Kind::Bool;
+            p->span = ts[pos - 1].span;
+            p->bool_val = ts[pos - 1].text == "true";
+            return p;
+        }
+        if (at("-") || peek().kind == Token::Number || peek().kind == Token::Char) {
+            p->kind = MatchPattern::Kind::Value;
+            p->span.start = peek().span.start;
+            p->values = parse_value_patterns();
+            p->span.end = ts[pos - 1].span.end;
+            return p;
+        }
+        if (at("(")) {
+            p->kind = MatchPattern::Kind::Tuple;
+            const auto opening = need("(");
+            mark(opening, SyntaxLayout::List);
+            if (at(")")) {
+                s.fail("E0003", "a tuple pattern needs at least 2 elements",
+                       Span{opening.span.start, peek().span.end});
+            }
+            while (!at(")")) {
+                if (eat("..")) {
+                    p->rest = true;
+                    if (eat(",") && !at(")")) {
+                        s.fail("E0003", "'..' must be the last element of a tuple pattern",
+                               peek().span);
+                    }
+                    break;
+                }
+                const size_t idx = p->arity++;
+                auto sub = parse_match_pattern(out_bindings);
+                p->entries.push_back(MatchPattern::Entry{std::to_string(idx), sub->span, sub});
+                if (!eat(",")) {
+                    break;
+                }
+            }
+            const auto closing = need(")");
+            p->span = {opening.span.start, closing.span.end};
+            if (p->arity == 0) {
+                s.fail("E0003", "expected a match pattern instead of '(..)'", p->span);
+            }
+            if (p->arity == 1 && !p->rest) {
+                s.fail("E0003",
+                       "a single-element tuple pattern is not valid (tuples have at least 2 "
+                       "elements)",
+                       p->span);
+            }
+            return p;
+        }
+        if (at("{") || typed_struct_pattern_follows()) {
+            p->kind = MatchPattern::Kind::Struct;
+            p->span.start = peek().span.start;
+            if (!at("{")) {
+                p->struct_type = type();
+            }
+            const auto opening = need("{");
+            mark(opening, SyntaxLayout::List);
+            while (!at("}")) {
+                if (eat("..")) {
+                    p->rest = true;
+                    if (eat(",") && !at("}")) {
+                        s.fail("E0003", "'..' must be the last item in a struct pattern",
+                               peek().span);
+                    }
+                    break;
+                }
+                if (at("var")) {
+                    s.fail("E0003", "match bindings are immutable (omit `var`)", peek().span);
+                }
+                const auto field = identifier();
+                if (eat(":")) {
+                    auto sub = parse_match_pattern(out_bindings);
+                    p->entries.push_back(MatchPattern::Entry{field.text, field.span, sub});
+                } else {
+                    auto leaf = std::make_shared<MatchPattern>();
+                    leaf->kind = MatchPattern::Kind::Binding;
+                    leaf->span = field.span;
+                    leaf->name = field.text;
+                    out_bindings.push_back(field.text);
+                    p->entries.push_back(MatchPattern::Entry{field.text, field.span, leaf});
+                }
+                if (!eat(",")) {
+                    break;
+                }
+            }
+            const auto closing = need("}");
+            p->span.end = closing.span.end;
+            return p;
+        }
+        if (at("var")) {
+            s.fail("E0003", "match bindings are immutable (omit `var`)", peek().span);
+        }
+        const auto id = identifier();
+        if (id.text == "_") {
+            p->kind = MatchPattern::Kind::Wildcard;
+            p->span = id.span;
+            return p;
+        }
+        p->kind = MatchPattern::Kind::Binding;
+        p->span = id.span;
+        p->name = id.text;
+        out_bindings.push_back(id.text);
+        return p;
+    }
     // One match arm's pattern (shared by `match` and the `if let` pattern form, D-C221).
     void match_pattern(MatchArm& arm) {
         if (eat("_")) {
@@ -2470,38 +2603,63 @@ class Parser {
             mark(need("("), SyntaxLayout::Tight);
             if (!at(")")) {
                 arm.fields.push_back("payload");
-                arm.bindings.push_back(identifier().text);
+                if (sub_pattern_follows()) {
+                    arm.payload_patterns.push_back(parse_match_pattern(arm.bindings));
+                } else {
+                    arm.bindings.push_back(identifier().text);
+                }
             }
             need(")");
+        } else if (at("(") || at("{") || typed_struct_pattern_follows()) {
+            arm.is_struct_pattern = true;
+            arm.pattern = parse_match_pattern(arm.bindings);
         } else if (!at(".")) {
             // Integer / char literal, `a..=b` and half-open `a..b` (D-C220) range patterns,
             // `|`-separated (D650).
-            do {
-                MatchArm::ValuePattern pattern;
-                pattern.span.start = peek().span.start;
-                pattern.low = pattern_literal();
-                if (eat("..")) {
-                    pattern.exclusive = true;
-                    pattern.high = pattern_literal();
-                } else if (eat("..=")) {
-                    pattern.high = pattern_literal();
-                }
-                pattern.span.end = ts[pos - 1].span.end;
-                arm.values.push_back(std::move(pattern));
-            } while (eat("|"));
+            arm.values = parse_value_patterns();
         } else {
             mark(need("."), SyntaxLayout::Prefix);
             arm.variant = '.' + identifier().text;
             if (eat("{")) {
                 mark_previous(SyntaxLayout::List);
+                bool has_sub = false;
+                std::vector<std::shared_ptr<MatchPattern>> sub_pats;
                 if (!at("}")) {
                     do {
-                        auto name = identifier().text;
-                        arm.fields.push_back(name);
-                        arm.bindings.push_back(eat(":") ? identifier().text : name);
+                        const auto field = identifier();
+                        arm.fields.push_back(field.text);
+                        if (eat(":")) {
+                            if (sub_pattern_follows()) {
+                                has_sub = true;
+                                auto sub = parse_match_pattern(arm.bindings);
+                                sub_pats.push_back(std::move(sub));
+                            } else {
+                                auto b = identifier();
+                                arm.bindings.push_back(b.text);
+                                auto leaf = std::make_shared<MatchPattern>();
+                                if (b.text == "_") {
+                                    leaf->kind = MatchPattern::Kind::Wildcard;
+                                } else {
+                                    leaf->kind = MatchPattern::Kind::Binding;
+                                    leaf->name = b.text;
+                                }
+                                leaf->span = b.span;
+                                sub_pats.push_back(std::move(leaf));
+                            }
+                        } else {
+                            arm.bindings.push_back(field.text);
+                            auto leaf = std::make_shared<MatchPattern>();
+                            leaf->kind = MatchPattern::Kind::Binding;
+                            leaf->name = field.text;
+                            leaf->span = field.span;
+                            sub_pats.push_back(std::move(leaf));
+                        }
                     } while (eat(",") && !at("}"));
                 }
                 need("}");
+                if (has_sub) {
+                    arm.payload_patterns = std::move(sub_pats);
+                }
             }
         }
     }

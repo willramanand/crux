@@ -538,7 +538,11 @@ class Backend {
     // Branching values: a memory-typed result is written into `dest`; otherwise the SSA value
     // (a phi for `match` and `??`) is returned.
     Value matching(const Expr& e, const Addr& dest = {});
+    Value matching_struct(const Expr& e, const Addr& dest = {});
     Value matching_values(const Expr& e, const Addr& dest = {});
+    Addr match_field_path(Addr base, const std::vector<size_t>& path, size_t from = 0);
+    void test_match_fields(const MatchArm& arm, const Addr& base, bool variant_payload,
+                           const std::string& pass_label, const std::string& fail_label);
     void match_guard(const MatchArm& arm, size_t arm_index,
                      const std::vector<ResourceSlot>& outer_temporaries,
                      std::map<size_t, std::string>& retries);

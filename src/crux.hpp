@@ -1371,6 +1371,33 @@ struct Stmt {
     std::unique_ptr<Stmt> body, otherwise, init, increment;
 };
 using S = std::unique_ptr<Stmt>;
+// L8 (D-C220): value pattern range (inclusive or half-open).
+struct MatchValuePattern {
+    E low, high;
+    Span span;
+    bool exclusive = false;
+    Wide last() const {
+        return high ? Wide(*high->constant) - (exclusive ? 1 : 0) : Wide(*low->constant);
+    }
+};
+// L2.2c: recursive tuple/struct/literal/bool pattern tree inside a `match` / `if let` arm.
+struct MatchPattern {
+    enum class Kind { Wildcard, Binding, Tuple, Struct, Value, Bool };
+    Kind kind = Kind::Wildcard;
+    Span span;
+    std::string name;
+    std::optional<Type> struct_type;
+    struct Entry {
+        std::string key;
+        Span span;
+        std::shared_ptr<MatchPattern> sub;
+    };
+    std::vector<Entry> entries;
+    std::vector<MatchValuePattern> values;
+    bool bool_val = false;
+    size_t arity = 0;
+    bool rest = false;
+};
 struct MatchArm {
     Span span;
     std::string variant;
@@ -1381,20 +1408,31 @@ struct MatchArm {
     size_t variant_index = 0;
     bool wildcard = false, terminates = false;
     bool positional = false;
+    bool is_struct_pattern = false;
     // Integer / char arm (R2.2): `low` alone = literal, `low..=high` = inclusive range; several
     // = an or-pattern. The checker folds both bounds into `constant`. No bindings.
     // L8 (D-C220): `low..high` is half-open (`exclusive`); `last()` is the inclusive last matched
     // value, so exhaustiveness, overlap and lowering see an inclusive interval. The AST keeps the
     // written bound (no fold into `high->constant`), so a re-check of a cloned instance is exact.
-    struct ValuePattern {
-        E low, high;
-        Span span;
-        bool exclusive = false;
-        Wide last() const {
-            return high ? Wide(*high->constant) - (exclusive ? 1 : 0) : Wide(*low->constant);
-        }
-    };
+    using ValuePattern = MatchValuePattern;
     std::vector<ValuePattern> values;
+    std::shared_ptr<MatchPattern> pattern;
+    std::vector<std::shared_ptr<MatchPattern>> payload_patterns;
+    std::vector<std::vector<size_t>> field_paths;
+    struct FieldTest {
+        struct Range {
+            Wide low = 0;
+            Wide high = 0;
+        };
+        std::vector<size_t> path;
+        std::vector<Range> ranges;
+        Type type;
+        bool is_bool = false;
+        bool bool_val = false;
+        Span span;
+    };
+    std::vector<FieldTest> field_tests;
+    std::vector<std::pair<std::vector<size_t>, Type>> drop_paths;
     // L8 (D649): `pattern if cond =>`; evaluated after the bindings, never counts for
     // exhaustiveness; a false guard re-dispatches to the later arms. No moves (E0313).
     E guard;

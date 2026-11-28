@@ -6053,6 +6053,293 @@ class Checker {
                    arm.span);
         }
     }
+    std::vector<MatchArm::FieldTest::Range>
+    validate_subpattern_values(const Type& type, std::vector<MatchValuePattern>& values) {
+        if (!type.integer() && !type.character()) {
+            s.fail("E0102",
+                   "literal and range patterns need an integer or char, found " +
+                       display_type(type),
+                   values.front().span);
+        }
+        std::vector<MatchArm::FieldTest::Range> ranges;
+        ranges.reserve(values.size());
+        for (auto& pattern : values) {
+            auto bound = [&](E& value) {
+                expression(value, type);
+                if (value->type != type) {
+                    s.fail("E0102",
+                           "pattern of type '" + display_type(value->type) + "' cannot match a '" +
+                               display_type(type) + "' value",
+                           value->span);
+                }
+                if (!value->constant) {
+                    s.fail("E0102", "a match pattern must be a constant literal", value->span);
+                }
+                return *value->constant;
+            };
+            const Wide low = bound(pattern.low);
+            const Wide high = pattern.high ? bound(pattern.high) : low;
+            if (pattern.exclusive) {
+                if (low >= high) {
+                    s.fail("E0312",
+                           "half-open range pattern '" + wide_decimal(low) + ".." +
+                               wide_decimal(high) + "' is empty (needs start < end)",
+                           pattern.span);
+                }
+                ranges.push_back({low, high - 1});
+            } else if (low > high) {
+                s.fail("E0312",
+                       "range pattern '" + wide_decimal(low) + "..=" + wide_decimal(high) +
+                           "' is empty (start > end)",
+                       pattern.span);
+            } else {
+                ranges.push_back({low, high});
+            }
+        }
+        return ranges;
+    }
+    void check_match_subpattern(MatchArm& arm, MatchPattern& pat, const Type& expected_type,
+                                bool borrowed, Type::Form ref_form, const std::vector<size_t>& path,
+                                bool& refutable, std::vector<std::string>& out_bindings) {
+        switch (pat.kind) {
+        case MatchPattern::Kind::Wildcard:
+            if (!borrowed) {
+                if (expected_type.contains_linear()) {
+                    fail_unconsumed(expected_type, "a linear value cannot be bound to `_`",
+                                    pat.span);
+                }
+                if (expected_type.contains_result()) {
+                    s.fail("E0301",
+                           "a nested result must be bound and handled or explicitly discarded",
+                           pat.span);
+                }
+                if (expected_type.needs_cleanup()) {
+                    arm.drop_paths.emplace_back(path, expected_type);
+                }
+            }
+            return;
+        case MatchPattern::Kind::Binding: {
+            const Type binding_type =
+                borrowed ? Type::compose(ref_form, expected_type) : expected_type;
+            charge_value_results(program, s, binding_type, pat.span);
+            out_bindings.push_back(pat.name);
+            arm.field_paths.push_back(path);
+            arm.types.push_back(binding_type);
+            arm.symbols.push_back(bind(pat.name, binding_type, false, pat.span));
+            return;
+        }
+        case MatchPattern::Kind::Bool:
+            if (expected_type != Type{"bool"}) {
+                s.fail("E0102",
+                       "boolean pattern cannot match a '" + display_type(expected_type) + "' value",
+                       pat.span);
+            }
+            refutable = true;
+            arm.field_tests.push_back({path, {}, expected_type, true, pat.bool_val, pat.span});
+            return;
+        case MatchPattern::Kind::Value: {
+            refutable = true;
+            auto ranges = validate_subpattern_values(expected_type, pat.values);
+            arm.field_tests.push_back(
+                {path, std::move(ranges), expected_type, false, false, pat.span});
+            return;
+        }
+        case MatchPattern::Kind::Tuple: {
+            const Structure* tup = is_tuple(program, expected_type);
+            if (!tup) {
+                s.fail("E0102",
+                       "tuple pattern requires a tuple value, found " + display_type(expected_type),
+                       pat.span);
+            }
+            const bool arity_ok =
+                pat.rest ? (tup->fields.size() >= pat.arity) : (tup->fields.size() == pat.arity);
+            if (!arity_ok) {
+                s.fail("E0102",
+                       "tuple pattern has " + std::to_string(pat.arity) +
+                           (pat.rest ? "+ elements" : " elements") + ", but the tuple has " +
+                           std::to_string(tup->fields.size()),
+                       pat.span);
+            }
+            std::vector<bool> listed(tup->fields.size(), false);
+            for (const auto& entry : pat.entries) {
+                const size_t idx = std::stoul(entry.key);
+                listed[idx] = true;
+                auto next_path = path;
+                next_path.push_back(idx);
+                check_match_subpattern(arm, *entry.sub, tup->fields[idx].type, borrowed, ref_form,
+                                       next_path, refutable, out_bindings);
+            }
+            for (size_t i = 0; i < tup->fields.size() && !borrowed; ++i) {
+                if (listed[i]) {
+                    continue;
+                }
+                const auto& f = tup->fields[i];
+                if (f.type.contains_linear()) {
+                    fail_unconsumed(f.type, "`..` cannot drop a linear tuple element; bind it",
+                                    pat.span);
+                }
+                if (f.type.contains_result()) {
+                    s.fail("E0301", "`..` cannot drop a tuple element holding a result; bind it",
+                           pat.span);
+                }
+                if (f.type.needs_cleanup()) {
+                    auto drop_path = path;
+                    drop_path.push_back(i);
+                    arm.drop_paths.emplace_back(std::move(drop_path), f.type);
+                }
+            }
+            return;
+        }
+        case MatchPattern::Kind::Struct: {
+            const auto found = expected_type.form == Type::Named && expected_type.traits &&
+                                       !expected_type.traits->enumeration
+                                   ? program.structures->find(expected_type.name)
+                                   : program.structures->end();
+            if (found == program.structures->end() || found->second->tuple) {
+                s.fail("E0102",
+                       "struct pattern requires a struct value, found " +
+                           display_type(expected_type),
+                       pat.span);
+            }
+            const Structure& structure = *found->second;
+            if (pat.struct_type) {
+                std::string_view written = pat.struct_type->name.str();
+                if (const auto cut = written.find_last_of(":."); cut != std::string_view::npos) {
+                    written.remove_prefix(cut + 1);
+                }
+                bool same = written == structure.name;
+                if (same && pat.struct_type->args) {
+                    same = resolve_local(*pat.struct_type, pat.span).name == expected_type.name;
+                }
+                if (!same) {
+                    s.fail("E0102",
+                           "this pattern matches '" + pat.struct_type->name.str() +
+                               "', but the value is " + display_type(expected_type),
+                           pat.span);
+                }
+            }
+            const bool foreign = structure.module_name != module.name;
+            if (!borrowed && foreign && (structure.linear || expected_type.traits->linear_root)) {
+                fail_unconsumed(expected_type,
+                                "a linear struct can be destructured only in its defining module",
+                                pat.span);
+            }
+            if (!borrowed && foreign && structure.has_destructor()) {
+                s.fail("E0206",
+                       "destructuring '" + structure.name +
+                           "' would skip its destructor; only its defining module may",
+                       pat.span);
+            }
+            std::vector<bool> listed(structure.fields.size(), false);
+            for (const auto& entry : pat.entries) {
+                const auto it = std::ranges::find_if(
+                    structure.fields, [&](const Field& f) { return f.name == entry.key; });
+                if (it == structure.fields.end()) {
+                    s.fail("E0102",
+                           "struct '" + structure.name + "' has no field '" + entry.key + '\'',
+                           entry.span);
+                }
+                const size_t idx = static_cast<size_t>(it - structure.fields.begin());
+                if (foreign && !it->public_symbol) {
+                    s.fail("E0111",
+                           "field '" + entry.key + "' is private to module " +
+                               structure.module_name,
+                           entry.span);
+                }
+                if (listed[idx]) {
+                    s.fail("E0102", "field '" + entry.key + "' is listed twice", entry.span);
+                }
+                listed[idx] = true;
+                auto next_path = path;
+                next_path.push_back(idx);
+                check_match_subpattern(arm, *entry.sub, it->type, borrowed, ref_form, next_path,
+                                       refutable, out_bindings);
+            }
+            for (size_t i = 0; i < structure.fields.size(); ++i) {
+                if (listed[i]) {
+                    continue;
+                }
+                const auto& f = structure.fields[i];
+                if (!pat.rest) {
+                    s.fail("E0102",
+                           "the pattern does not list field '" + f.name + "' of '" +
+                               structure.name + "'; bind it or end with `..`",
+                           pat.span);
+                }
+                if (!borrowed && f.type.contains_linear()) {
+                    fail_unconsumed(f.type, "`..` cannot drop the linear field; bind it", pat.span);
+                }
+                if (!borrowed && f.type.contains_result()) {
+                    s.fail("E0301", "`..` cannot drop a field holding a result; bind it", pat.span);
+                }
+                if (!borrowed && f.type.needs_cleanup()) {
+                    auto drop_path = path;
+                    drop_path.push_back(i);
+                    arm.drop_paths.emplace_back(std::move(drop_path), f.type);
+                }
+            }
+            return;
+        }
+        }
+    }
+    void check_struct_match(Expr& e, const Type& type, bool borrowed, std::optional<Type> expected,
+                            bool statement_context) {
+        bool covered = false;
+        bool all_return = true;
+        std::optional<Type> common = std::move(expected);
+        const Type::Form ref_form = e.args[0]->type.form;
+        for (auto& arm : e.arms) {
+            if (covered) {
+                s.fail("E0311", "a match arm after an exhaustive pattern is unreachable",
+                       arm->span);
+            }
+            scopes.emplace_back();
+            arm->field_paths.clear();
+            arm->field_tests.clear();
+            arm->drop_paths.clear();
+            arm->symbols.clear();
+            arm->types.clear();
+            if (arm->wildcard) {
+                if (!borrowed) {
+                    if (type.contains_result()) {
+                        s.fail("E0301",
+                               "a catch-all cannot silently discard a result; bind and handle it",
+                               arm->span);
+                    } else if (type.contains_linear()) {
+                        fail_unconsumed(type, "a catch-all cannot drop a linear value; bind it",
+                                        arm->span);
+                    }
+                }
+                if (!arm->guard) {
+                    covered = true;
+                }
+            } else if (arm->is_struct_pattern && arm->pattern) {
+                bool refutable = false;
+                std::vector<std::string> leaf_bindings;
+                check_match_subpattern(*arm, *arm->pattern, type, borrowed, ref_form, {}, refutable,
+                                       leaf_bindings);
+                arm->bindings = std::move(leaf_bindings);
+                if (!refutable && !arm->guard) {
+                    covered = true;
+                }
+            } else {
+                s.fail("E0102",
+                       "a " + display_type(type) + " match expects a tuple, struct, or `_` pattern",
+                       arm->span);
+            }
+            match_guard(*arm);
+            match_arm_body(*arm, common, statement_context, all_return);
+            scopes.pop_back();
+        }
+        if (!covered) {
+            s.fail("E0310",
+                   "match on '" + display_type(type) +
+                       "' is not exhaustive; add an irrefutable or `_` arm",
+                   e.span);
+        }
+        e.type = common.value_or(Type{"void"});
+        e.terminates = all_return;
+    }
     void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
         e.statement_match = statement_context;
         expression(e.args[0]);
@@ -6062,7 +6349,8 @@ class Checker {
             check_value_match(e, type, std::move(expected), statement_context);
             return;
         }
-        if (const auto* d = distinct_structure(program, type); d && d->c_enum) {
+        const auto* d = distinct_structure(program, type);
+        if (d && d->c_enum) {
             // R6a.7 slice 3 (spec 14): an open c enum matches its raw value; `.name` arms are
             // its constants, and `_` is required even when every constant is listed (E0604).
             const bool fallback = std::ranges::any_of(
@@ -6103,6 +6391,12 @@ class Checker {
             check_value_match(e, repr, std::move(expected), statement_context);
             return;
         }
+        if (is_tuple(program, type) ||
+            (type.form == Type::Named && (!type.traits || !type.traits->enumeration) &&
+             (!d || !d->c_enum) && program.structures && program.structures->contains(type.name))) {
+            check_struct_match(e, type, borrowed, std::move(expected), statement_context);
+            return;
+        }
         if (type.form == Type::Optional) {
             // RF2.d.6 (D1100): `if let _ = opt` is the match `{ _ => A, _ => B }` (spec 7,
             // D-C221): `_` matches always, so it never tests presence. Say what does.
@@ -6119,7 +6413,7 @@ class Checker {
                 e.span);
         }
         if (!type.traits || !type.traits->enumeration) {
-            s.fail("E0102", "match requires a tagged enum scrutinee", e.span);
+            s.fail("E0102", "match requires a tagged enum, tuple, or struct scrutinee", e.span);
         }
         const auto& enumeration = *program.enumerations->at(type.name);
         std::set<size_t> covered;
@@ -6152,8 +6446,9 @@ class Checker {
                 }
                 wildcard = !arm->guard;
             } else {
-                if (!arm->values.empty()) {
-                    s.fail("E0102", "literal and range patterns need an integer or char scrutinee",
+                if (!arm->values.empty() || arm->is_struct_pattern) {
+                    s.fail("E0102",
+                           "expected enum variant pattern for '" + display_type(type) + "'",
                            arm->span);
                 }
                 // D486: a variant arm of an owned match takes the value apart (payload moved
@@ -6178,52 +6473,100 @@ class Checker {
                     s.fail("E0102", "result pattern payload count does not match its variant",
                            arm->span);
                 }
-                // D649: a guarded arm covers nothing; after an unguarded arm of its variant it
-                // is unreachable.
-                if (arm->guard ? covered.contains(arm->variant_index)
-                               : !covered.insert(arm->variant_index).second) {
-                    s.fail("E0311", "duplicate enum match arm", arm->span);
-                }
-                std::set<size_t> fields;
-                for (size_t i = 0; i < arm->fields.size(); ++i) {
-                    auto [field, index] =
-                        variant_field(enumeration, arm->variant_index, arm->fields[i], arm->span);
-                    if (!fields.insert(index).second) {
-                        s.fail("E0101", "duplicate payload field in match pattern", arm->span);
+                const bool has_subpatterns = !arm->payload_patterns.empty();
+                if (has_subpatterns) {
+                    arm->field_paths.clear();
+                    arm->field_tests.clear();
+                    arm->drop_paths.clear();
+                    arm->symbols.clear();
+                    arm->types.clear();
+                    std::set<size_t> fields;
+                    bool refutable = false;
+                    std::vector<std::string> leaf_bindings;
+                    for (size_t i = 0; i < arm->fields.size(); ++i) {
+                        auto [field, index] = variant_field(enumeration, arm->variant_index,
+                                                            arm->fields[i], arm->span);
+                        if (!fields.insert(index).second) {
+                            s.fail("E0101", "duplicate payload field in match pattern", arm->span);
+                        }
+                        arm->field_indices.push_back(index);
+                        check_match_subpattern(*arm, *arm->payload_patterns[i], field->type,
+                                               borrowed, e.args[0]->type.form, {index}, refutable,
+                                               leaf_bindings);
                     }
-                    arm->field_indices.push_back(index);
-                    auto binding_type =
-                        borrowed ? Type::compose(e.args[0]->type.form, field->type) : field->type;
-                    arm->types.push_back(binding_type);
-                    charge_value_results(program, s, binding_type, arm->span);
-                    arm->symbols.push_back(
-                        arm->bindings[i] == "_"
-                            ? -1
-                            : bind(arm->bindings[i], binding_type, false, arm->span));
-                    if (!borrowed && arm->bindings[i] == "_" && field->type.contains_result()) {
-                        s.fail("E0301",
-                               "a nested result payload must be bound and handled or explicitly "
-                               "discarded",
-                               arm->span);
-                    } else if (!borrowed && arm->bindings[i] == "_" &&
-                               field->type.contains_linear()) {
-                        fail_unconsumed(field->type, "a linear payload cannot be bound to `_`",
-                                        arm->span);
+                    arm->bindings = std::move(leaf_bindings);
+                    const auto& payload = enumeration.variants[arm->variant_index].fields;
+                    for (size_t i = 0; i < payload.size(); ++i) {
+                        if (!borrowed && !fields.contains(i)) {
+                            if (payload[i].type.contains_result()) {
+                                s.fail("E0301",
+                                       "a result-bearing payload field cannot be omitted from a "
+                                       "match pattern",
+                                       arm->span);
+                            } else if (payload[i].type.contains_linear()) {
+                                fail_unconsumed(payload[i].type,
+                                                "a linear payload field cannot be omitted from a "
+                                                "match pattern",
+                                                arm->span);
+                            } else if (payload[i].type.needs_cleanup()) {
+                                arm->drop_paths.push_back({{i}, payload[i].type});
+                            }
+                        }
                     }
-                }
-                const auto& payload = enumeration.variants[arm->variant_index].fields;
-                for (size_t i = 0; i < payload.size(); ++i) {
-                    if (!borrowed && !fields.contains(i) && payload[i].type.contains_result()) {
-                        s.fail(
-                            "E0301",
-                            "a result-bearing payload field cannot be omitted from a match pattern",
-                            arm->span);
-                    } else if (!borrowed && !fields.contains(i) &&
-                               payload[i].type.contains_linear()) {
-                        fail_unconsumed(payload[i].type,
-                                        "a linear payload field cannot be omitted from a match "
-                                        "pattern",
-                                        arm->span);
+                    if (arm->guard || refutable ? covered.contains(arm->variant_index)
+                                                : !covered.insert(arm->variant_index).second) {
+                        s.fail("E0311", "duplicate enum match arm", arm->span);
+                    }
+                } else {
+                    // D649: a guarded arm covers nothing; after an unguarded arm of its variant it
+                    // is unreachable.
+                    if (arm->guard ? covered.contains(arm->variant_index)
+                                   : !covered.insert(arm->variant_index).second) {
+                        s.fail("E0311", "duplicate enum match arm", arm->span);
+                    }
+                    std::set<size_t> fields;
+                    for (size_t i = 0; i < arm->fields.size(); ++i) {
+                        auto [field, index] = variant_field(enumeration, arm->variant_index,
+                                                            arm->fields[i], arm->span);
+                        if (!fields.insert(index).second) {
+                            s.fail("E0101", "duplicate payload field in match pattern", arm->span);
+                        }
+                        arm->field_indices.push_back(index);
+                        auto binding_type = borrowed
+                                                ? Type::compose(e.args[0]->type.form, field->type)
+                                                : field->type;
+                        arm->types.push_back(binding_type);
+                        charge_value_results(program, s, binding_type, arm->span);
+                        arm->symbols.push_back(
+                            arm->bindings[i] == "_"
+                                ? -1
+                                : bind(arm->bindings[i], binding_type, false, arm->span));
+                        if (!borrowed && arm->bindings[i] == "_" && field->type.contains_result()) {
+                            s.fail(
+                                "E0301",
+                                "a nested result payload must be bound and handled or explicitly "
+                                "discarded",
+                                arm->span);
+                        } else if (!borrowed && arm->bindings[i] == "_" &&
+                                   field->type.contains_linear()) {
+                            fail_unconsumed(field->type, "a linear payload cannot be bound to `_`",
+                                            arm->span);
+                        }
+                    }
+                    const auto& payload = enumeration.variants[arm->variant_index].fields;
+                    for (size_t i = 0; i < payload.size(); ++i) {
+                        if (!borrowed && !fields.contains(i) && payload[i].type.contains_result()) {
+                            s.fail("E0301",
+                                   "a result-bearing payload field cannot be omitted from a match "
+                                   "pattern",
+                                   arm->span);
+                        } else if (!borrowed && !fields.contains(i) &&
+                                   payload[i].type.contains_linear()) {
+                            fail_unconsumed(payload[i].type,
+                                            "a linear payload field cannot be omitted from a match "
+                                            "pattern",
+                                            arm->span);
+                        }
                     }
                 }
             }
@@ -17099,14 +17442,14 @@ class Checker {
                     child->type.reference()) {
                     const std::string ref_op =
                         child->type.form == Type::MutableReference ? "&mut" : "&";
-                    int depth = 1;
-                    for (size_t j = i + 1; j < st.statements.size() && depth > 0; ++j) {
+                    int nest_depth = 1;
+                    for (size_t j = i + 1; j < st.statements.size() && nest_depth > 0; ++j) {
                         auto& part = *st.statements[j];
                         if (part.destructure) {
-                            ++depth;
+                            ++nest_depth;
                         }
                         if (part.destructure_end) {
-                            --depth;
+                            --nest_depth;
                             continue;
                         }
                         if (part.kind == Stmt::Binding && part.expr &&

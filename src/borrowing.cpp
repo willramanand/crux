@@ -3373,6 +3373,11 @@ class BorrowChecker {
         }
     }
     bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value) const {
+        if (arm.is_struct_pattern || std::any_of(e.arms.begin(), e.arms.end(), [](const auto& a) {
+                return a->is_struct_pattern;
+            })) {
+            return true;
+        }
         auto tags = tags_at(value, {});
         if (!tags) {
             return true;
@@ -3383,7 +3388,7 @@ class BorrowChecker {
         // Linear in arms + tags (enums have no variant cap, so no arms x tags scan).
         std::unordered_set<size_t> named;
         for (const auto& candidate : e.arms) {
-            if (!candidate->wildcard && !candidate->guard) { // D649: a false guard falls through
+            if (!candidate->wildcard && !candidate->guard && candidate->field_tests.empty()) {
                 named.insert(candidate->variant_index);
             }
         }
@@ -3470,9 +3475,15 @@ class BorrowChecker {
     // In an arm of a borrowed match the referent holds the arm's variant: obligations under the
     // other variants' payloads do not exist there (D148). A later write re-adds what it stores.
     void narrow(const Expr& e, const MatchArm& arm, const Path& path, State& state) const {
+        if (arm.is_struct_pattern || std::any_of(e.arms.begin(), e.arms.end(), [](const auto& a) {
+                return a->is_struct_pattern;
+            })) {
+            return;
+        }
         std::unordered_set<size_t> named; // the catch-all holds none of these
         for (const auto& candidate : e.arms) {
-            if (arm.wildcard && !candidate->wildcard && !candidate->guard) {
+            if (arm.wildcard && !candidate->wildcard && !candidate->guard &&
+                candidate->field_tests.empty()) {
                 named.insert(candidate->variant_index);
             }
         }
@@ -5115,13 +5126,19 @@ class BorrowChecker {
     }
     Value match_payload(const Expr& e, const MatchArm& arm, size_t index, const Value& scrutinee,
                         State& state) {
-        if (!e.args[0]->type.reference()) {
-            return projection(scrutinee, {arm.variant_index, arm.field_indices[index]},
-                              arm.types[index]);
+        Projection proj;
+        if (!arm.is_struct_pattern) {
+            proj.push_back(arm.variant_index);
         }
-        return borrowed_payload(*e.args[0], scrutinee,
-                                {arm.variant_index, arm.field_indices[index]}, arm.types[index],
-                                state);
+        if (index < arm.field_paths.size()) {
+            proj.insert(proj.end(), arm.field_paths[index].begin(), arm.field_paths[index].end());
+        } else {
+            proj.push_back(arm.field_indices[index]);
+        }
+        if (!e.args[0]->type.reference()) {
+            return projection(scrutinee, proj, arm.types[index]);
+        }
+        return borrowed_payload(*e.args[0], scrutinee, proj, arm.types[index], state);
     }
     // A payload binding of a borrowed scrutinee: a loan on `suffix` below each referent (a
     // variant loan: replacing or mutating the scrutinee conflicts while the binding lives).

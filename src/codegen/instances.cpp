@@ -1014,6 +1014,33 @@ class Instantiator {
         }
         return c;
     }
+    static std::shared_ptr<MatchPattern>
+    clone_pattern(const std::shared_ptr<MatchPattern>& pat,
+                  const std::function<Type(const Type&)>& sub,
+                  const std::function<E(const Expr&)>& clone_expr) {
+        if (!pat) {
+            return nullptr;
+        }
+        auto copy = std::make_shared<MatchPattern>();
+        copy->kind = pat->kind;
+        copy->span = pat->span;
+        copy->name = pat->name;
+        if (pat->struct_type) {
+            copy->struct_type = sub(*pat->struct_type);
+        }
+        copy->bool_val = pat->bool_val;
+        copy->arity = pat->arity;
+        copy->rest = pat->rest;
+        for (const auto& entry : pat->entries) {
+            copy->entries.push_back(
+                {entry.key, entry.span, clone_pattern(entry.sub, sub, clone_expr)});
+        }
+        for (const auto& v : pat->values) {
+            copy->values.push_back({v.low ? clone_expr(*v.low) : nullptr,
+                                    v.high ? clone_expr(*v.high) : nullptr, v.span, v.exclusive});
+        }
+        return copy;
+    }
     std::unique_ptr<MatchArm> clone(const MatchArm& arm) {
         auto c = std::make_unique<MatchArm>();
         c->span = arm.span;
@@ -1021,6 +1048,7 @@ class Instantiator {
         c->fields = arm.fields;
         c->bindings = arm.bindings;
         c->field_indices = arm.field_indices;
+        c->field_paths = arm.field_paths;
         c->symbols = arm.symbols;
         for (const auto& t : arm.types) {
             c->types.push_back(substitute(t));
@@ -1030,6 +1058,26 @@ class Instantiator {
         c->wildcard = arm.wildcard;
         c->terminates = arm.terminates;
         c->positional = arm.positional;
+        c->is_struct_pattern = arm.is_struct_pattern;
+        const auto sub_fn = [this](const Type& t) { return substitute(t); };
+        const auto clone_fn = [this](const Expr& ex) { return clone(ex); };
+        c->pattern = clone_pattern(arm.pattern, sub_fn, clone_fn);
+        for (const auto& pp : arm.payload_patterns) {
+            c->payload_patterns.push_back(clone_pattern(pp, sub_fn, clone_fn));
+        }
+        for (const auto& ft : arm.field_tests) {
+            MatchArm::FieldTest copy_ft;
+            copy_ft.path = ft.path;
+            copy_ft.ranges = ft.ranges;
+            copy_ft.type = substitute(ft.type);
+            copy_ft.is_bool = ft.is_bool;
+            copy_ft.bool_val = ft.bool_val;
+            copy_ft.span = ft.span;
+            c->field_tests.push_back(std::move(copy_ft));
+        }
+        for (const auto& dp : arm.drop_paths) {
+            c->drop_paths.emplace_back(dp.first, substitute(dp.second));
+        }
         for (const auto& v : arm.values) {
             c->values.push_back({v.low ? clone(*v.low) : nullptr, v.high ? clone(*v.high) : nullptr,
                                  v.span, v.exclusive});

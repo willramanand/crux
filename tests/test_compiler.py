@@ -35089,6 +35089,112 @@ fn main(): i32 {
             "E0202",
         )
 
+    def test_l2_2_match_tuple_and_struct_patterns(self):
+        # L2.2c (D635): tuple/struct patterns in `match` (owned, borrowed, literal/bool sub-tests,
+        # guards, ok((a, b)) / .Variant { f: (a, b) }), `if let`, `while let`, generics, drops.
+        program = (
+            "module main;\n"
+            "struct Pt { x: i32; y: i32; ok_flag: bool; }\n"
+            "enum E { fail }\n"
+            "enum Msg {\n"
+            "    pair { pt: Pt, code: i32 },\n"
+            "    none,\n"
+            "}\n"
+            "fn divmod(a: i32, b: i32): (i32, i32) fails E {\n"
+            "    if (b == 0) { return err(E.fail); }\n"
+            "    return ok((a / b, a % b));\n"
+            "}\n"
+            "fn pick_first<A: Copy, B: Copy>(p: (A, B)): A {\n"
+            "    return match p { (a, _) => a, };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let a = match (0, 5) {\n"
+            "        (0, y) => y * 10,\n"
+            "        (x, y) => x + y,\n"
+            "    };\n"
+            "    if (a != 50) { return 1; }\n"
+            "    let b = match (3, 7) {\n"
+            "        (0, y) => y,\n"
+            "        (1..=4, y) if y > 5 => y + 10,\n"
+            "        (x, y) => x + y,\n"
+            "    };\n"
+            "    if (b != 17) { return 2; }\n"
+            "    let pt = Pt { x: 4, y: 9, ok_flag: true };\n"
+            "    let c = match &pt {\n"
+            "        { x: 0, .. } => 0,\n"
+            "        Pt { x, y, ok_flag: true } => *x + *y,\n"
+            "        { x, .. } => *x,\n"
+            "    };\n"
+            "    if (c != 13) { return 3; }\n"
+            "    let d = match divmod(17, 5) {\n"
+            "        ok((3, r)) => r + 100,\n"
+            "        ok((q, r)) => q + r,\n"
+            "        err(_) => 0,\n"
+            "    };\n"
+            "    if (d != 102) { return 4; }\n"
+            "    let m = Msg.pair { pt: Pt { x: 2, y: 6, ok_flag: false }, code: 8 };\n"
+            "    let mv = match m {\n"
+            "        .pair { pt: { x, y, ok_flag: _ }, code } => x + y + code,\n"
+            "        .none => 0,\n"
+            "    };\n"
+            "    if (mv != 16) { return 5; }\n"
+            "    var il_sum = 0;\n"
+            "    if let (0, v) = (0, 21) { il_sum += v; } else { return 6; }\n"
+            "    if let { x: 1, .. } = (Pt { x: 2, y: 3, ok_flag: true }) { return 7; }\n"
+            "    var k = 15;\n"
+            "    var wl_sum = 0;\n"
+            "    while let ok((q, r)) = divmod(k, 4) {\n"
+            "        wl_sum += r;\n"
+            "        k -= 5;\n"
+            "        if (k <= 0) { break; }\n"
+            "    }\n"
+            "    if (wl_sum != 6) { return 8; }\n"
+            "    if (pick_first((42, false)) != 42) { return 9; }\n"
+            "    if (il_sum != 21) { return 10; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Owned non-Copy drops omitted/guarded fields once in match.
+        drop_match = (
+            "struct Item { v: i32; }\n"
+            "drop fn Item(self: &mut Item) {}\n"
+            "fn main(): i32 {\n"
+            "    let r = match (1, new Item { v: 10 }, new Item { v: 20 }) {\n"
+            "        (1, a, ..) if a.v > 99 => 0,\n"
+            "        (_, a, b) => a.v + b.v + 12,\n"
+            "    };\n"
+            "    return r;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(drop_match, exit_code=42, frees=[2, 1], drops=["Item", "Item"], mode=mode)
+        # Negative tests: E0310 non-exhaustive, E0311 unreachable, E0208 linear, E0301 result, E0102 wrong type.
+        self.reject("module main; fn main(): i32 { return match (1, 2) { (0, y) => y, }; }\n", "E0310")
+        self.reject("module main; struct P { x: i32; }\nfn main(): i32 { return match (P { x: 1 }) { { x: 1 } => 1, }; }\n", "E0310")
+        self.reject("module main; fn main(): i32 { return match (1, 2) { (a, b) => a + b, _ => 0, }; }\n", "E0311")
+        self.reject("module main; fn main(): i32 { return match (1, 2) { _ => 0, (a, b) => a + b, }; }\n", "E0311")
+        self.reject(
+            "module main; enum E { fail } fn f(): (i32, i32) fails E { return ok((1, 2)); }\n"
+            "fn main(): i32 { return match f() { ok((a, b)) => a + b, ok(_) => 0, err(_) => 0, }; }\n",
+            "E0311",
+        )
+        self.reject(
+            "module main; linear struct Tok { v: i32; }\n"
+            "fn main(): i32 { return match (Tok { v: 1 }, 2) { (_, n) => n, }; }\n",
+            "E0208",
+        )
+        self.reject(
+            "module main; enum E { fail } fn mk(): i32 fails E { return ok(1); }\n"
+            "fn main(): i32 { return match (mk(), 2) { (_, n) => n, }; }\n",
+            "E0301",
+        )
+        self.reject("module main; struct P { x: i32; }\nfn main(): i32 { return match (1, 2) { P { x } => x, }; }\n", "E0102")
+
+
 
 
 

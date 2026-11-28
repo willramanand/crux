@@ -2079,9 +2079,197 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
     }
     return result;
 }
+Addr Backend::match_field_path(Addr base, const std::vector<size_t>& path, size_t from) {
+    for (size_t i = from; i < path.size(); ++i) {
+        base = fn.field(base, path[i]);
+    }
+    return base;
+}
+void Backend::test_match_fields(const MatchArm& arm, const Addr& base, bool variant_payload,
+                                const std::string& pass_label, const std::string& fail_label) {
+    if (arm.field_tests.empty()) {
+        jump(pass_label);
+        return;
+    }
+    for (size_t t = 0; t < arm.field_tests.size(); ++t) {
+        const auto& ft = arm.field_tests[t];
+        const Addr field_addr =
+            variant_payload
+                ? match_field_path(fn.field(base, arm.variant_index + 1, ft.path[0]), ft.path, 1)
+                : match_field_path(base, ft.path, 0);
+        const Value val = fn.load(field_addr);
+        const std::string next_test = t + 1 < arm.field_tests.size() ? label() : pass_label;
+        if (ft.is_bool) {
+            const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, ft.bool_val ? "1" : "0"));
+            fn.br(eq, next_test, fail_label);
+        } else {
+            const auto width = val.type;
+            for (size_t v = 0; v < ft.ranges.size(); ++v) {
+                const auto& r = ft.ranges[v];
+                Value cond;
+                if (r.high == r.low) {
+                    cond = fn.icmp(Pred::Eq, val, fn.integer(width, number(r.low)));
+                } else {
+                    const Value off = fn.binary(BinOp::Sub, val, fn.integer(width, number(r.low)));
+                    cond = fn.icmp(Pred::Ule, off, fn.integer(width, number(r.high - r.low)));
+                }
+                const std::string alt_fail = v + 1 < ft.ranges.size() ? label() : fail_label;
+                fn.br(cond, next_test, alt_fail);
+                if (v + 1 < ft.ranges.size()) {
+                    begin(alt_fail);
+                }
+            }
+        }
+        if (t + 1 < arm.field_tests.size()) {
+            begin(next_test);
+        }
+    }
+}
+Value Backend::matching_struct(const Expr& e, const Addr& dest) {
+    const bool borrowed = e.args[0]->type.reference();
+    const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
+    Addr scrutinee;
+    if (borrowed) {
+        scrutinee = referent(*e.args[0], type);
+    } else {
+        scrutinee = statement_slot(type);
+        into(*e.args[0], scrutinee);
+        consume(*e.args[0]);
+    }
+    const std::string match_id = "%sm" + std::to_string(matches.size());
+    auto end = label(), invalid = label();
+    std::vector<std::string> arms(e.arms.size());
+    for (auto& arm_label : arms) {
+        arm_label = label();
+    }
+    jump(e.arms.empty() ? invalid : arms[0]);
+    begin(invalid);
+    fn.unreachable();
+    auto outer_temporaries = pending_temporaries;
+    if (e.statement_match) {
+        scopes.emplace_back();
+        for (const auto& resource : pending_temporaries) {
+            scopes.back().push_back(resource);
+        }
+        pending_temporaries.clear();
+        outer_temporaries.clear();
+    }
+    std::map<size_t, std::string> retries;
+    std::vector<std::pair<Value, std::string>> incoming;
+    bool normal = false;
+    for (size_t arm_index = 0; arm_index < e.arms.size(); ++arm_index) {
+        const auto& arm = *e.arms[arm_index];
+        begin(arms[arm_index]);
+        if (!arm.field_tests.empty()) {
+            auto [retry, fresh] = retries.try_emplace(arm_index + 1);
+            if (fresh) {
+                retry->second = label();
+            }
+            const auto pass = label();
+            test_match_fields(arm, scrutinee, false, pass, retry->second);
+            begin(pass);
+        }
+        pending_temporaries = outer_temporaries;
+        scopes.emplace_back();
+        for (size_t i = 0; i < arm.symbols.size(); ++i) {
+            if (arm.symbols[i] >= 0) {
+                statement_local(arm.symbols[i], arm.types[i]);
+                if (debug() && i < arm.bindings.size()) {
+                    debug_variable(arm.bindings[i], arm.span.start, arm.types[i],
+                                   locals.at(arm.symbols[i]).slot.ptr, 0);
+                }
+            }
+        }
+        if (arm.wildcard) {
+            if (!borrowed && type.needs_cleanup()) {
+                auto wf = fn.flag(match_id + ".w" + std::to_string(arm_index));
+                fn.store(fn.boolean(true), wf);
+                scopes.back().push_back(ResourceSlot{scrutinee, wf, type});
+            }
+        } else {
+            for (size_t i = 0; i < arm.symbols.size(); ++i) {
+                const int symbol = arm.symbols[i];
+                if (symbol < 0) {
+                    continue;
+                }
+                const Addr ptr = match_field_path(scrutinee, arm.field_paths[i]);
+                if (borrowed) {
+                    fn.store(ptr.value(types), place(symbol));
+                } else {
+                    transfer(place(symbol), ptr, arm.types[i]);
+                    if (arm.types[i].needs_cleanup()) {
+                        fn.store(fn.boolean(true), locals.at(symbol).live);
+                        reset_moved(symbol);
+                        scopes.back().push_back(local_resource(symbol, arm.types[i]));
+                    }
+                }
+            }
+            if (!borrowed) {
+                for (size_t d = 0; d < arm.drop_paths.size(); ++d) {
+                    const auto& [dpath, dty] = arm.drop_paths[d];
+                    auto df = fn.flag(match_id + ".d" + std::to_string(arm_index) + "." +
+                                      std::to_string(d));
+                    fn.store(fn.boolean(true), df);
+                    const Addr ptr = match_field_path(scrutinee, dpath);
+                    scopes.back().push_back(ResourceSlot{ptr, df, dty});
+                }
+            }
+        }
+        if (arm.guard) {
+            match_guard(arm, arm_index, outer_temporaries, retries);
+        }
+        Value result;
+        if (arm.body) {
+            statement(*arm.body);
+        } else if (dest) {
+            into(*arm.expr, dest);
+            consume(*arm.expr);
+        } else {
+            result = expression(*arm.expr);
+            consume(*arm.expr);
+        }
+        if (!fn.ended()) {
+            while (pending_temporaries.size() > outer_temporaries.size()) {
+                guarded_drop(pending_temporaries.back());
+                pending_temporaries.pop_back();
+            }
+            cleanup_from(scopes.size() - 1);
+            incoming.emplace_back(result, fn.current());
+            normal = true;
+            jump(end);
+        }
+        scopes.pop_back();
+    }
+    for (const auto& [from, at] : retries) {
+        begin(at);
+        jump(from < arms.size() ? arms[from] : invalid);
+    }
+    pending_temporaries = std::move(outer_temporaries);
+    if (!normal) {
+        if (e.statement_match) {
+            scopes.pop_back();
+        }
+        fn.set_ended(true);
+        return {};
+    }
+    begin(end);
+    Value result;
+    if (!dest && e.type.name != "void") {
+        result = fn.phi(ir(e.type), incoming);
+    }
+    if (e.statement_match) {
+        cleanup_from(scopes.size() - 1);
+        scopes.pop_back();
+    }
+    return result;
+}
 Value Backend::matching(const Expr& e, const Addr& dest) {
     if (e.args[0]->type.integer() || e.args[0]->type.character()) {
         return matching_values(e, dest);
+    }
+    if (!e.arms.empty() && std::any_of(e.arms.begin(), e.arms.end(),
+                                       [](const auto& a) { return a->is_struct_pattern; })) {
+        return matching_struct(e, dest);
     }
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
@@ -2143,6 +2331,15 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     for (size_t arm_index = 0; arm_index < e.arms.size(); ++arm_index) {
         const auto& arm = *e.arms[arm_index];
         begin(arms[arm_index]);
+        if (!arm.field_tests.empty()) {
+            auto [retry, fresh] = retries.try_emplace(arm_index + 1);
+            if (fresh) {
+                retry->second = label();
+            }
+            const auto pass = label();
+            test_match_fields(arm, scrutinee, true, pass, retry->second);
+            begin(pass);
+        }
         pending_temporaries = outer_temporaries;
         scopes.emplace_back();
         for (size_t i = 0; i < arm.symbols.size(); ++i) {
@@ -2159,6 +2356,36 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
                 fn.store(fn.boolean(true), storage->flag);
                 scopes.back().push_back(
                     ResourceSlot{storage->pointer, storage->flag, enumeration.type});
+            }
+        } else if (!arm.payload_patterns.empty()) {
+            for (size_t i = 0; i < arm.symbols.size(); ++i) {
+                const int symbol = arm.symbols[i];
+                if (symbol < 0) {
+                    continue;
+                }
+                const auto& p = arm.field_paths[i];
+                const Addr pointer =
+                    match_field_path(fn.field(scrutinee, arm.variant_index + 1, p[0]), p, 1);
+                if (borrowed) {
+                    fn.store(pointer.value(types), place(symbol));
+                } else {
+                    transfer(place(symbol), pointer, arm.types[i]);
+                    if (arm.types[i].needs_cleanup()) {
+                        fn.store(fn.boolean(true), locals.at(symbol).live);
+                        reset_moved(symbol);
+                        scopes.back().push_back(local_resource(symbol, arm.types[i]));
+                    }
+                }
+            }
+            if (!borrowed) {
+                for (size_t d = 0; d < arm.drop_paths.size(); ++d) {
+                    const auto& [dpath, dty] = arm.drop_paths[d];
+                    auto df = fn.flag("%md" + std::to_string(arm_index) + "." + std::to_string(d));
+                    fn.store(fn.boolean(true), df);
+                    const Addr ptr = match_field_path(
+                        fn.field(storage->pointer, arm.variant_index + 1, dpath[0]), dpath, 1);
+                    scopes.back().push_back(ResourceSlot{ptr, df, dty});
+                }
             }
         } else {
             const auto& fields = enumeration.variants[arm.variant_index].fields;
