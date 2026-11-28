@@ -92,6 +92,8 @@ const char* form_name(Type::Form form) {
         return "Interface";
     case Type::FnPointer:
         return "FnPointer";
+    case Type::Tuple:
+        return "Tuple";
     }
     return "?";
 }

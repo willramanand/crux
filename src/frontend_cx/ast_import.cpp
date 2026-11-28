@@ -66,6 +66,7 @@ class Reader {
     template <class X> void read(uint32_t id, X& x) {
         Enter entered(*this, id, KindOf<X>::value);
         schema(*this, x);
+        entered.done();
         remember(id, &x);
     }
     // The Module node with the literal flags.
@@ -74,6 +75,7 @@ class Reader {
         schema(*this, out.module);
         flag(CxfTag_text_literals, out.text_literals);
         flag(CxfTag_c_text_literals, out.c_text_literals);
+        entered.done();
     }
 
     // Visitor (ast_schema.hpp).
@@ -178,6 +180,7 @@ class Reader {
             for (const uint32_t item : take(CxfTag_item)) {
                 row.push_back(type_at(item));
             }
+            entered.done();
             rows.push_back(std::move(row));
         }
     }
@@ -251,12 +254,17 @@ class Reader {
         std::vector<std::pair<uint32_t, uint32_t>> pairs;
         size_t consumed = 0;
     };
+    // Scope of one node: done() at the scope's normal end rejects unread tags; the destructor
+    // only pops, so a throw mid-node unwinds without a second (throwing) check.
     struct Enter {
         Reader& r;
         Enter(Reader& reader, uint32_t id, Kind kind) : r(reader) {
             r.enter(id, kind);
         }
-        ~Enter() noexcept(false) {
+        void done() {
+            r.require_consumed();
+        }
+        ~Enter() {
             r.leave();
         }
         Enter(const Enter&) = delete;
@@ -336,7 +344,7 @@ class Reader {
         Cursor c{id, {}, 0};
         c.pairs.reserve(v.lens[id]);
         const uint32_t* at = v.extra + v.firsts[id];
-        for (uint32_t i = 0; i < v.lens[id]; ++i) {
+        for (size_t i = 0; i < v.lens[id]; ++i) {
             const uint32_t tag = at[2 * i];
             if (tag == CxfTag_none || tag >= CxfTag_tag_limit) {
                 malformed("node " + std::to_string(id) + " has tag " + std::to_string(tag) +
@@ -349,15 +357,15 @@ class Reader {
         open[id] = true;
         stack.push_back(std::move(c));
     }
-    void leave() {
+    void require_consumed() {
         const Cursor& c = cur();
-        const bool complete = c.consumed == c.pairs.size();
-        const uint32_t id = c.id;
-        open[id] = false;
-        stack.pop_back();
-        if (!complete && std::uncaught_exceptions() == 0) {
-            malformed("node " + std::to_string(id) + " has an unknown tag");
+        if (c.consumed != c.pairs.size()) {
+            malformed("node " + std::to_string(c.id) + " has an unknown tag");
         }
+    }
+    void leave() noexcept {
+        open[cur().id] = false;
+        stack.pop_back();
     }
     std::vector<uint32_t> take(uint32_t tag) {
         auto& c = cur();
@@ -480,6 +488,7 @@ class Reader {
             read(item, a);
             args->push_back(std::move(a));
         }
+        entered.done();
         args_by_id.emplace(id, args);
         return args;
     }
@@ -546,6 +555,7 @@ class Reader {
             }
             t.form = form;
         }
+        entered.done();
         return t;
     }
 };
@@ -637,8 +647,10 @@ void replay_diagnostics(Source& source, const CxfAst& view) {
             d.related.emplace_back(source.locate(span), note);
         }
         try {
-            source.fail(std::move(d));
-        } catch (const Stop&) {}
+            source.fail(std::move(d)); // records the diagnostic, then stops
+        } catch (const Stop&) {
+            continue; // recorded: replay the next one
+        }
     }
 }
 } // namespace ast
@@ -1005,11 +1017,16 @@ bool ast_selftest(Source& source, const std::string& which) {
                 return false;
             }
             Source target = sample.source;
+            bool rejected = false;
             try {
                 run(target, view, bounded);
+            } catch (const ast::Malformed&) {
+                rejected = true;
+            }
+            if (!rejected) {
                 std::fprintf(stderr, "ast selftest %s: accepted\n", name.c_str());
                 return false;
-            } catch (const ast::Malformed&) {}
+            }
             if (target.diagnostics.size() != 0) {
                 return false; // nothing reported before the bound tripped
             }
@@ -1189,7 +1206,7 @@ bool parse_bench() {
     }
     using clock = std::chrono::steady_clock;
     double cpp_best = 1e30, cx_best = 1e30;
-    size_t bytes = 0;
+    size_t bytes = 0, cpp_stopped = 0;
     for (const auto& c : cases) {
         bytes += c->source.text.size();
     }
@@ -1200,7 +1217,9 @@ bool parse_bench() {
             try {
                 Source copy = c->source;
                 auto parsed = parse_unfinished(copy, c->tokens);
-            } catch (const Stop&) {}
+            } catch (const Stop&) {
+                ++cpp_stopped; // timed all the same: the C++ parser gave up on a Crux-parsed file
+            }
             const auto t1 = clock::now();
             parse_with(session, c->columns->input(c->source, 0), out);
             const auto t2 = clock::now();
@@ -1212,8 +1231,9 @@ bool parse_bench() {
     }
     const double mb = static_cast<double>(bytes) / 1e6;
     std::fprintf(stderr,
-                 "parse-bench files %zu (unsupported %zu) bytes %zu cpp %.1f MB/s crux %.1f MB/s\n",
-                 cases.size(), skipped, bytes, mb / cpp_best, mb / cx_best);
+                 "parse-bench files %zu (unsupported %zu) bytes %zu cpp %.1f MB/s crux %.1f MB/s"
+                 " (cpp stops %zu)\n",
+                 cases.size(), skipped, bytes, mb / cpp_best, mb / cx_best, cpp_stopped / 5);
     return true;
 }
 

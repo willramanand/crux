@@ -409,14 +409,15 @@ class Writer {
         }
         auto length_expr = t.length_expr;
         shared_expr(CxfTag_length_expr, length_expr);
-        if (parts.recipe == ty_named && t.form != Type::Named) {
+        const bool named = parts.recipe == ty_named;
+        if (named && t.form != Type::Named) {
             put(CxfTag_form, static_cast<uint32_t>(t.form));
         }
         auto replayed = replay_type(std::move(parts));
         if (!replayed) {
             throw Unencodable("Type " + t.name.str() + " has no replay");
         }
-        if (parts.recipe == ty_named) {
+        if (named) {
             replayed->form = t.form;
         }
         if (!same_type(*replayed, t)) {
