@@ -868,3 +868,5 @@ int crux_bench_main(int argc, char** argv, uint64_t count, const CruxBench* benc
 #include "stdout.c"
 // H7.4: std::arch::has_feature detection (no constructor; pulled in only by a check).
 #include "cpu.c"
+// RO.6: crash dump / report handler + P0007 stack overflow guard (unloaded until std::crash).
+#include "crash.c"

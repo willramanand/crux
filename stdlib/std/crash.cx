@@ -1,0 +1,111 @@
+/// Crash minidump/report handler and stack-overflow guard (`docs/architecture/vortex-mid-gaps.md`, RO.6).
+///
+/// Layer: os.
+module std::crash;
+
+import std::collection::ArrayList;
+import std::ffi::OsString;
+import std::io;
+import std::path::Path;
+import std::path::PathLike;
+import std::path::PathView;
+
+/// Level of process memory written by `std::crash` minidumps on Windows.
+pub enum DumpKind {
+    mini,
+    full,
+}
+
+/// Configuration passed to `std::crash::install`.
+pub struct CrashConfig {
+    pub dir: Path;
+    pub kind: DumpKind;
+    pub keep_last: u32;
+}
+
+fn path_copy(view: PathView): Path {
+    let bytes = view.as_bytes();
+    var out = ArrayList<u8>.new();
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        out.push(bytes[i]);
+    }
+    return Path.from_os(OsString.from_bytes(move out));
+}
+
+/// Default configuration: `.mini` dumps in `dir`, keeping the 5 newest dumps.
+pub fn CrashConfig.new<ref P: PathLike>(dir: P): Self {
+    return CrashConfig {
+        dir: path_copy(dir.as_path_view()),
+        kind: DumpKind.mini,
+        keep_last: 5,
+    };
+}
+
+extern C fn crux_rt_crash_install(dir_utf8: const u8*, dir_len: usize, dump_kind: c_int, keep_last: u32): c_int;
+extern C fn crux_rt_crash_dump_now(dir_utf8: const u8*, dir_len: usize, dump_kind: c_int, keep_last: u32): c_int;
+extern C fn crux_rt_crash_uninstall();
+
+/// Process-wide crash handler registration guard; dropping uninstalls the handler.
+pub struct CrashGuard {
+    active: bool;
+}
+
+drop fn CrashGuard(self: &mut CrashGuard) {
+    if (self.active) {
+        unsafe {
+            crux_rt_crash_uninstall();
+        }
+        self.active = false;
+    }
+}
+
+fn map_crash_err(rc: i32): io::Error {
+    if (rc == -2) {
+        return io::Error { kind: .already_exists, code: 0 };
+    }
+    if (rc == -3) {
+        return io::Error { kind: .invalid_input, code: 0 };
+    }
+    if (rc < 0) {
+        return io::Error { kind: .other, code: 0 };
+    }
+    return io::Error.from_os(rc);
+}
+
+fn kind_code(kind: DumpKind): c_int {
+    match kind {
+        .mini => { return 0; },
+        .full => { return 1; },
+    }
+}
+
+/// Installs the process-wide crash dump/report handler (executable-only).
+pub fn install(config: CrashConfig): CrashGuard fails io::Error {
+    let bytes = config.dir.as_bytes();
+    var rc: c_int = 0;
+    unsafe {
+        rc = crux_rt_crash_install(bytes.as_ptr(), bytes.len(), kind_code(config.kind), config.keep_last);
+    }
+    if (rc != 0) {
+        return err(map_crash_err(rc as i32));
+    }
+    return ok(CrashGuard { active: true });
+}
+
+/// Writes an on-demand crash dump/report to `dir` and prunes older entries past `keep_last`.
+pub fn dump_now<ref P: PathLike>(dir: P, kind: DumpKind, keep_last: u32) fails io::Error {
+    return dump_now_view(dir.as_path_view(), kind, keep_last);
+}
+
+fn dump_now_view(dir: PathView, kind: DumpKind, keep_last: u32) fails io::Error {
+    let copy = path_copy(dir);
+    let bytes = copy.as_bytes();
+    var rc: c_int = 0;
+    unsafe {
+        rc = crux_rt_crash_dump_now(bytes.as_ptr(), bytes.len(), kind_code(kind), keep_last);
+    }
+    if (rc != 0) {
+        return err(map_crash_err(rc as i32));
+    }
+    return ok();
+}

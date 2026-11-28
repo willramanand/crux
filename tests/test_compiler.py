@@ -37439,6 +37439,153 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(sig_prog, exit_code=0, mode=mode)
 
+    def test_ro6_crash_dump_and_p0007(self):
+        import ctypes
+
+        # 1. Plain hello world must have zero dbghelp import.
+        hello = self.fixture("module main;\nfn main(): i32 { return 0; }\n")
+        hello_exe = hello.parent / ("hello.exe" if os.name == "nt" else "hello")
+        hello_res = self.invoke("build", hello, "-o", hello_exe, "--format", "json")
+        self.assertEqual(hello_res.returncode, 0, self.envelope(hello_res))
+        self.assertNotIn(b"dbghelp", hello_exe.read_bytes().lower())
+
+        # 2. Shared library build must refuse crash::install cleanly at runtime.
+        lib_src = self.fixture(
+            "module crashlib;\n"
+            "import std::crash;\n"
+            "import std::crash::CrashConfig;\n"
+            "export C fn try_install(dir: const u8*): i32 {\n"
+            "    discard dir;\n"
+            "    match crash::install(CrashConfig.new(\".\")) {\n"
+            "        ok(g) => { var keep = move g; discard move keep; return 0; },\n"
+            "        err(_) => { return 1; },\n"
+            "    }\n"
+            "}\n"
+        )
+        lib_out = lib_src.parent / ("crashlib.dll" if os.name == "nt" else "libcrashlib.so")
+        lib_res = self.invoke("build", lib_src, "--lib", "shared", "-o", lib_out, "--format", "json")
+        self.assertEqual(lib_res.returncode, 0, self.envelope(lib_res))
+        loaded = ctypes.CDLL(str(lib_out))
+        loaded.try_install.restype = ctypes.c_int32
+        self.assertEqual(loaded.try_install(b"."), 1)
+
+        # 3. dump_now + keep_last pruning + double-install error + drop re-install.
+        work_dir = Path(tempfile.mkdtemp(dir=str(hello.parent)))
+        try:
+            dump_dir = work_dir / "dumps"
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            dump_esc = str(dump_dir).replace("\\", "\\\\")
+            dump_prog = (
+                "module main;\n"
+                "import std::crash;\n"
+                "import std::crash::CrashConfig;\n"
+                "fn main(): i32 {\n"
+                f"    let dir = \"{dump_esc}\";\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 1; } }\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 2; } }\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 3; } }\n"
+                "    {\n"
+                "        var g1 = match crash::install(CrashConfig.new(dir)) {\n"
+                "            ok(v) => move v,\n"
+                "            err(_) => { return 4; },\n"
+                "        };\n"
+                "        match crash::install(CrashConfig.new(dir)) {\n"
+                "            ok(v) => { var keep = move v; discard move keep; return 5; },\n"
+                "            err(_) => {},\n"
+                "        }\n"
+                "        discard move g1;\n"
+                "    }\n"
+                "    match crash::install(CrashConfig.new(dir)) {\n"
+                "        ok(g2) => { var keep = move g2; discard move keep; },\n"
+                "        err(_) => { return 6; },\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n"
+            )
+            self.native(dump_prog, exit_code=0, mode="debug")
+            if os.name == "nt":
+                dmps = sorted(dump_dir.glob("*.dmp"))
+                self.assertEqual(len(dmps), 2, [p.name for p in dmps])
+                for p in dmps:
+                    self.assertTrue(p.read_bytes().startswith(b"MDMP"), p.name)
+
+            # 4. Null-write fault writes minidump + crux-crash-1 report and exits non-zero.
+            fault_dir = work_dir / "fault"
+            fault_dir.mkdir(parents=True, exist_ok=True)
+            fault_esc = str(fault_dir).replace("\\", "\\\\")
+            fault_prog = (
+                "module main;\n"
+                "import std::crash;\n"
+                "import std::crash::CrashConfig;\n"
+                "import std::hint;\n"
+                "import std::memory::core as memory;\n"
+                "fn main(): i32 {\n"
+                f"    let g = match crash::install(CrashConfig.new(\"{fault_esc}\")) {{\n"
+                "        ok(v) => move v,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let addr = hint::black_box(0x1000 as usize);\n"
+                "    unsafe {\n"
+                "        let p = memory::transmute<u32*>(addr);\n"
+                "        *p = 0x1234;\n"
+                "    }\n"
+                "    discard move g;\n"
+                "    return 0;\n"
+                "}\n"
+            )
+            f_src = self.fixture(fault_prog)
+            f_exe = f_src.parent / ("fault.exe" if os.name == "nt" else "fault")
+            self.assertEqual(self.invoke("build", f_src, "-o", f_exe, "--format", "json").returncode, 0)
+            f_run = subprocess.run([str(f_exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertNotEqual(f_run.returncode, 0)
+            txts = list(fault_dir.glob("*.txt"))
+            self.assertGreaterEqual(len(txts), 1, f_run.stderr)
+            self.assertIn("crux-crash-1", txts[0].read_text(encoding="utf-8"))
+            if os.name == "nt":
+                dmps = list(fault_dir.glob("*.dmp"))
+                self.assertGreaterEqual(len(dmps), 1)
+                self.assertTrue(dmps[0].read_bytes().startswith(b"MDMP"))
+
+            # 5. Stack overflow triggers P0007 stack overflow report + dump.
+            so_dir = work_dir / "so"
+            so_dir.mkdir(parents=True, exist_ok=True)
+            so_esc = str(so_dir).replace("\\", "\\\\")
+            so_prog = (
+                "module main;\n"
+                "import std::crash;\n"
+                "import std::crash::CrashConfig;\n"
+                "import std::hint;\n"
+                "fn blow(n: u64): u64 {\n"
+                "    var buf: u8[4096] = [0; 4096];\n"
+                "    buf[0] = (n & 0xFF) as u8;\n"
+                "    let x = hint::black_box(buf[0]) as u64;\n"
+                "    if (n > 0) {\n"
+                "        return x + blow(n - 1);\n"
+                "    }\n"
+                "    return x;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                f"    let g = match crash::install(CrashConfig.new(\"{so_esc}\")) {{\n"
+                "        ok(v) => move v,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let r = blow(hint::black_box(2000 as u64));\n"
+                "    discard move g;\n"
+                "    return (r & 1) as i32;\n"
+                "}\n"
+            )
+            so_src = self.fixture(so_prog)
+            so_exe = so_src.parent / ("so.exe" if os.name == "nt" else "so")
+            self.assertEqual(self.invoke("build", so_src, "-o", so_exe, "--format", "json").returncode, 0)
+            so_run = subprocess.run([str(so_exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertNotEqual(so_run.returncode, 0)
+            self.assertIn("P0007 stack overflow", so_run.stderr)
+            so_txts = list(so_dir.glob("*.txt"))
+            self.assertGreaterEqual(len(so_txts), 1, so_run.stderr)
+            self.assertIn("P0007 stack overflow", so_txts[0].read_text(encoding="utf-8"))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
 
 
 
