@@ -480,8 +480,8 @@ recipe 7). Corpus: 4 valid files fall back on 06fb9518 (`:182` / `:344` / `:408`
   `k_list`, so the Crux checker reads tuple-pattern units unchanged.
 - D-P3.2c.3: pattern trees are never shared (reader `owned_pattern`: one fresh MatchPattern per node).
 - RSS 10x target dropped (user 2026-11-28: wall-time only gate); no RSS work in P3.2c.
-- Friction: C++ checker reports `match (bool, bool) { (true, true), (true, false), (false, _) }` non-exhaustive
-  (E0310; fixture adds `_`), checker row for L2.
+- Friction (fixed 57b29f71): C++ checker reported `match (bool, bool) { (true, true), (true, false), (false, _) }`
+  non-exhaustive (E0310); now pattern-matrix usefulness, fixture `_` arm dropped.
 
 ### P3.3
 
