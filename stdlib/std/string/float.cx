@@ -1,0 +1,1024 @@
+/// IEEE 754 `f64` / `f32` decimal parser (Clinger + Eisel-Lemire + exact BigInt fallback) and
+/// Ryu shortest round-trip `f64` formatter (`docs/architecture/std-json.md`, J.1).
+///
+/// Layer: core.
+module std::string::float;
+
+import std::memory::core as memory;
+import std::ops as ops;
+import std::string::StringView;
+import std::string::float_tables as tbl;
+
+/// Why decimal float parsing failed (`std::string::ParseFloatError`).
+pub enum ParseFloatError impl ops::Eq {
+    /// Input text was empty.
+    empty,
+    /// Syntax was not a valid decimal float or exceeded the length cap.
+    invalid,
+}
+
+/// Equality on `ParseFloatError`.
+pub fn ParseFloatError.eq(self: &Self, other: &Self): bool {
+    return match *self {
+        .empty => match *other {
+            .empty => true,
+            .invalid => false,
+        },
+        .invalid => match *other {
+            .empty => false,
+            .invalid => true,
+        },
+    };
+}
+
+// Trust-boundary length cap (CVE-2020-10735 slow-path defense, D-GX.23).
+const MAX_PARSE_BYTES: usize = 4096;
+
+// Maximum decimal digits needed for exact IEEE 754 binary64 rounding + sticky digit.
+const MAX_BIGINT_DIGITS: usize = 770;
+
+// 64-bit x 64-bit -> (hi, lo) full 128-bit unsigned product.
+fn mul_wide_u64(a: u64, b: u64): (u64, u64) {
+    let a0 = a & 0xFFFFFFFF;
+    let a1 = a >> 32;
+    let b0 = b & 0xFFFFFFFF;
+    let b1 = b >> 32;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let p11 = a1 * b1;
+    let mid = (p00 >> 32) + (p01 & 0xFFFFFFFF) + (p10 & 0xFFFFFFFF);
+    let lo = (p00 & 0xFFFFFFFF) | (mid << 32);
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return (hi, lo);
+}
+
+// ============================================================================
+// Stack BigInt (up to 160 * 64 = 10,240 bits) for exact halfway / long inputs
+// ============================================================================
+
+struct BigInt {
+    limbs: u64[160];
+    len: usize;
+}
+
+fn BigInt.zero(): BigInt {
+    return BigInt { limbs: [0; 160], len: 0 };
+}
+
+fn BigInt.from_u64(v: u64): BigInt {
+    var r = BigInt.zero();
+    if (v != 0) {
+        r.limbs[0] = v;
+        r.len = 1;
+    }
+    return r;
+}
+
+fn BigInt.normalize(self: &mut Self) {
+    while (self.len > 0 && self.limbs[self.len - 1] == 0) {
+        self.len -= 1;
+    }
+}
+
+fn BigInt.bit_len(self: &Self): u32 {
+    if (self.len == 0) {
+        return 0;
+    }
+    let top = self.limbs[self.len - 1];
+    return ((self.len - 1) as u32) * 64 + (64 - top.leading_zeros());
+}
+
+fn BigInt.mul_add_small(self: &mut Self, mul: u64, add: u64) {
+    var carry: u64 = add;
+    var i: usize = 0;
+    while (i < self.len) {
+        let (hi, lo) = mul_wide_u64(self.limbs[i], mul);
+        let sum = lo +% carry;
+        var next_carry = hi;
+        if (sum < lo) {
+            next_carry += 1;
+        }
+        self.limbs[i] = sum;
+        carry = next_carry;
+        i += 1;
+    }
+    if (carry != 0 && self.len < 160) {
+        self.limbs[self.len] = carry;
+        self.len += 1;
+    }
+    self.normalize();
+}
+
+fn BigInt.mul_pow5(self: &mut Self, power: i32) {
+    var p = power;
+    while (p >= 27) {
+        self.mul_add_small(7450580596923828125, 0);
+        p -= 27;
+    }
+    if (p > 0) {
+        var mult: u64 = 1;
+        var k: i32 = 0;
+        while (k < p) {
+            mult *= 5;
+            k += 1;
+        }
+        self.mul_add_small(mult, 0);
+    }
+}
+
+fn BigInt.shl(self: &mut Self, bits: u32) {
+    if (self.len == 0 || bits == 0) {
+        return;
+    }
+    let word_shift = (bits / 64) as usize;
+    let bit_shift = bits % 64;
+    if (word_shift >= 160) {
+        self.len = 0;
+        return;
+    }
+    var new_len = self.len + word_shift;
+    if (new_len >= 160) {
+        new_len = 159;
+    }
+    if (bit_shift == 0) {
+        var i = new_len;
+        while (i > word_shift) {
+            i -= 1;
+            self.limbs[i] = self.limbs[i - word_shift];
+        }
+        while (i > 0) {
+            i -= 1;
+            self.limbs[i] = 0;
+        }
+        self.len = new_len;
+        return;
+    }
+    var top_carry = self.limbs[self.len - 1] >> (64 - bit_shift);
+    if (top_carry != 0 && new_len < 160) {
+        self.limbs[new_len] = top_carry;
+        new_len += 1;
+    }
+    var i = self.len;
+    while (i > 0) {
+        i -= 1;
+        let lo = self.limbs[i] << bit_shift;
+        var low_bits: u64 = 0;
+        if (i > 0) {
+            low_bits = self.limbs[i - 1] >> (64 - bit_shift);
+        }
+        if (i + word_shift < 160) {
+            self.limbs[i + word_shift] = lo | low_bits;
+        }
+    }
+    var j: usize = 0;
+    while (j < word_shift && j < 160) {
+        self.limbs[j] = 0;
+        j += 1;
+    }
+    self.len = new_len;
+    self.normalize();
+}
+
+fn BigInt.cmp(self: &Self, other: &Self): i32 {
+    if (self.len < other.len) {
+        return -1;
+    }
+    if (self.len > other.len) {
+        return 1;
+    }
+    var i = self.len;
+    while (i > 0) {
+        i -= 1;
+        if (self.limbs[i] < other.limbs[i]) {
+            return -1;
+        }
+        if (self.limbs[i] > other.limbs[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// ============================================================================
+// Exact decimal -> IEEE 754 binary32/binary64 parser
+// ============================================================================
+
+const POW10_F64: f64[23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+const POW10_F32: f32[11] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,
+];
+
+// Parses full decimal digits from validated `bytes` into BigInt, returning (dec, q10)
+// where value = dec * 10^q10 (exact up to MAX_BIGINT_DIGITS, plus sticky digit).
+fn parse_big_decimal(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_exp: i32): (BigInt, i32) {
+    var dec = BigInt.zero();
+    var count: usize = 0;
+    var frac_seen = false;
+    var frac_after_cap: i32 = 0;
+    var int_extra: i32 = 0;
+    var truncated_nonzero = false;
+
+    // Strip leading zeros
+    var pos = dig_start;
+    var before_dot = true;
+    var exp_adjust: i32 = 0;
+    while (pos < dig_end) {
+        let ch = bytes[pos];
+        if (ch == b'.') {
+            before_dot = false;
+            pos += 1;
+            continue;
+        }
+        if (ch == b'0') {
+            if (!before_dot) {
+                exp_adjust -= 1;
+            }
+            pos += 1;
+            continue;
+        }
+        break;
+    }
+
+    // Collect significant digits into chunks of up to 18 digits at a time
+    var chunk: u64 = 0;
+    var chunk_pow10: u64 = 1;
+    var kept_frac: i32 = 0;
+    while (pos < dig_end) {
+        let ch = bytes[pos];
+        if (ch == b'.') {
+            before_dot = false;
+            frac_seen = true;
+            pos += 1;
+            continue;
+        }
+        let d = (ch - b'0') as u64;
+        if (count < MAX_BIGINT_DIGITS) {
+            chunk = chunk * 10 + d;
+            chunk_pow10 *= 10;
+            count += 1;
+            if (!before_dot) {
+                kept_frac += 1;
+            }
+            if (chunk_pow10 == 1000000000000000000) {
+                dec.mul_add_small(chunk_pow10, chunk);
+                chunk = 0;
+                chunk_pow10 = 1;
+            }
+        } else {
+            if (d != 0) {
+                truncated_nonzero = true;
+            }
+            if (before_dot) {
+                int_extra += 1;
+            }
+        }
+        pos += 1;
+    }
+    if (chunk_pow10 > 1) {
+        dec.mul_add_small(chunk_pow10, chunk);
+    }
+    if (truncated_nonzero) {
+        dec.mul_add_small(10, 5);
+        kept_frac += 1;
+    }
+    discard frac_seen;
+    discard frac_after_cap;
+    let q = raw_exp + exp_adjust - kept_frac + int_extra;
+    return (dec, q);
+}
+
+// Compares exact decimal D * 10^q with positive binary value mant * 2^e2.
+// Returns -1 if decimal < binary, 0 if equal, 1 if decimal > binary.
+fn cmp_decimal_binary(dec_in: &BigInt, q: i32, mant: u64, e2: i32): i32 {
+    if (mant == 0) {
+        if (dec_in.len == 0) {
+            return 0;
+        }
+        return 1;
+    }
+    if (dec_in.len == 0) {
+        return -1;
+    }
+    var lhs = *dec_in;
+    var rhs = BigInt.from_u64(mant);
+
+    var pow2_left: i32 = q;
+    var pow2_right: i32 = e2;
+    if (q >= 0) {
+        lhs.mul_pow5(q);
+    } else {
+        rhs.mul_pow5(-q);
+    }
+    if (pow2_left > pow2_right) {
+        lhs.shl((pow2_left - pow2_right) as u32);
+    } else if (pow2_right > pow2_left) {
+        rhs.shl((pow2_right - pow2_left) as u32);
+    }
+    return lhs.cmp(&rhs);
+}
+
+// Exact IEEE rounding via binary search / refinement around candidate using BigInt compare.
+fn parse_bigint_exact(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_exp: i32,
+                      approx_bits: u64, is_f32: bool): u64 {
+    let (dec, q) = parse_big_decimal(bytes, dig_start, dig_end, raw_exp);
+    if (dec.len == 0) {
+        return 0;
+    }
+    var sig_bits: i32 = 53;
+    var bias: i32 = 1023;
+    var max_exp_bits: i32 = 2047;
+    var exp_mask: u64 = 0x7FF;
+    if (is_f32) {
+        sig_bits = 24;
+        bias = 127;
+        max_exp_bits = 255;
+        exp_mask = 0xFF;
+    }
+    let mant_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1;
+    let implicit_bit: u64 = (1 as u64) << ((sig_bits - 1) as u64);
+
+    // Refine starting from `approx_bits` (which may even be 0/subnormal or Inf/max_finite).
+    var cur = approx_bits;
+    let inf_bits: u64 = (max_exp_bits as u64) << ((sig_bits - 1) as u64);
+    if (cur >= inf_bits) {
+        cur = inf_bits - 1;
+    }
+
+    var steps: i32 = 0;
+    while (steps < 64) {
+        steps += 1;
+        let eb = ((cur >> ((sig_bits - 1) as u64)) & exp_mask) as i32;
+        var mant = cur & mant_mask;
+        var e2: i32 = 0;
+        if (eb == 0) {
+            e2 = 1 - bias - (sig_bits - 1);
+        } else {
+            mant = mant | implicit_bit;
+            e2 = eb - bias - (sig_bits - 1);
+        }
+
+        // Compare D vs cur: if D == cur -> exact match!
+        let c_cur = cmp_decimal_binary(&dec, q, mant, e2);
+        if (c_cur == 0) {
+            return cur;
+        }
+        if (c_cur < 0) {
+            if (cur == 0) {
+                // Check halfway between 0 and smallest subnormal (mant = 1, e2 = 1-bias-(sig_bits-1))
+                let c_half = cmp_decimal_binary(&dec, q, 1, 1 - bias - sig_bits);
+                if (c_half > 0) {
+                    return 1;
+                }
+                return 0;
+            }
+            // Midpoint below cur:
+            var m_lo: u64 = 0;
+            var e_lo: i32 = 0;
+            if (mant == implicit_bit && eb > 1) {
+                // Straddles exponent boundary
+                m_lo = (mant << 2) - 1;
+                e_lo = e2 - 2;
+            } else {
+                m_lo = (mant << 1) - 1;
+                e_lo = e2 - 1;
+            }
+            let c_mid = cmp_decimal_binary(&dec, q, m_lo, e_lo);
+            if (c_mid > 0) {
+                return cur;
+            }
+            if (c_mid == 0) {
+                if ((cur & 1) == 0) {
+                    return cur;
+                }
+                return cur - 1;
+            }
+            cur -= 1;
+        } else {
+            // D > cur: check midpoint above cur ((2 * mant + 1) * 2^(e2 - 1))
+            let m_hi = (mant << 1) + 1;
+            let e_hi = e2 - 1;
+            let c_mid = cmp_decimal_binary(&dec, q, m_hi, e_hi);
+            if (c_mid < 0) {
+                return cur;
+            }
+            if (c_mid == 0) {
+                if ((cur & 1) == 0) {
+                    return cur;
+                }
+                if (cur + 1 >= inf_bits) {
+                    return inf_bits;
+                }
+                return cur + 1;
+            }
+            if (cur + 1 >= inf_bits) {
+                return inf_bits;
+            }
+            cur += 1;
+        }
+    }
+    return cur;
+}
+
+fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
+    let bytes = text.bytes();
+    if (bytes.len() == 0) {
+        return err(ParseFloatError.empty);
+    }
+    if (bytes.len() > MAX_PARSE_BYTES) {
+        return err(ParseFloatError.invalid);
+    }
+
+    var i: usize = 0;
+    var negative = false;
+    if (bytes[0] == b'-') {
+        negative = true;
+        i = 1;
+    } else if (bytes[0] == b'+') {
+        i = 1;
+    }
+    if (i >= bytes.len()) {
+        return err(ParseFloatError.invalid);
+    }
+
+    let sig_start = i;
+    var any_digit = false;
+    var mant: u64 = 0;
+    var sig_digits: i32 = 0;
+    var int_nonzero_seen = false;
+    var frac_leading_zeros: i32 = 0;
+    var extra_int_digits: i32 = 0;
+    var kept_frac_digits: i32 = 0;
+    var truncated = false;
+
+    while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+        any_digit = true;
+        let d = (bytes[i] - b'0') as u64;
+        if (int_nonzero_seen || d != 0) {
+            int_nonzero_seen = true;
+            if (sig_digits < 19) {
+                mant = mant * 10 + d;
+                sig_digits += 1;
+            } else {
+                if (d != 0) {
+                    truncated = true;
+                }
+                extra_int_digits += 1;
+            }
+        }
+        i += 1;
+    }
+
+    if (i < bytes.len() && bytes[i] == b'.') {
+        i += 1;
+        while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+            any_digit = true;
+            let d = (bytes[i] - b'0') as u64;
+            if (!int_nonzero_seen && d == 0) {
+                frac_leading_zeros += 1;
+            } else {
+                int_nonzero_seen = true;
+                if (sig_digits < 19) {
+                    mant = mant * 10 + d;
+                    sig_digits += 1;
+                    kept_frac_digits += 1;
+                } else {
+                    if (d != 0) {
+                        truncated = true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    if (!any_digit) {
+        return err(ParseFloatError.invalid);
+    }
+    let sig_end = i;
+
+    var exp_val: i32 = 0;
+    if (i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E')) {
+        i += 1;
+        var exp_neg = false;
+        if (i < bytes.len() && bytes[i] == b'-') {
+            exp_neg = true;
+            i += 1;
+        } else if (i < bytes.len() && bytes[i] == b'+') {
+            i += 1;
+        }
+        if (i >= bytes.len() || bytes[i] < b'0' || bytes[i] > b'9') {
+            return err(ParseFloatError.invalid);
+        }
+        while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+            if (exp_val < 100000) {
+                exp_val = exp_val * 10 + ((bytes[i] - b'0') as i32);
+            }
+            i += 1;
+        }
+        if (exp_neg) {
+            exp_val = -exp_val;
+        }
+    }
+    if (i != bytes.len()) {
+        return err(ParseFloatError.invalid);
+    }
+
+    var sign_bit: u64 = 0;
+    if (negative) {
+        if (is_f32) {
+            sign_bit = 0x80000000;
+        } else {
+            sign_bit = 0x8000000000000000;
+        }
+    }
+    var inf_mag: u64 = 0x7FF0000000000000;
+    if (is_f32) {
+        inf_mag = 0x7F800000;
+    }
+
+    if (mant == 0) {
+        return ok(sign_bit);
+    }
+
+    // decimal exponent at the end of `mant` (for scientific order check: q + sig_digits - 1)
+    let q = exp_val - frac_leading_zeros - kept_frac_digits + extra_int_digits;
+    let sci_exp = q + sig_digits - 1;
+    if (is_f32) {
+        if (sci_exp > 39) {
+            return ok(sign_bit | inf_mag);
+        }
+        if (sci_exp < -46) {
+            return ok(sign_bit);
+        }
+    } else {
+        if (sci_exp > 309) {
+            return ok(sign_bit | inf_mag);
+        }
+        if (sci_exp < -325) {
+            return ok(sign_bit);
+        }
+    }
+
+    // Clinger fast path (single IEEE float op on exact small decimal inputs)
+    if (!truncated) {
+        if (is_f32 && mant <= 16777215 && q >= -10 && q <= 10) {
+            var val = mant as f32;
+            if (q > 0) {
+                val = val * POW10_F32[q as usize];
+            } else if (q < 0) {
+                val = val / POW10_F32[(-q) as usize];
+            }
+            return ok(sign_bit | (memory::bitcast<u32>(val) as u64));
+        }
+        if (!is_f32 && mant <= 9007199254740991 && q >= -22 && q <= 22) {
+            var val = mant as f64;
+            if (q > 0) {
+                val = val * POW10_F64[q as usize];
+            } else if (q < 0) {
+                val = val / POW10_F64[(-q) as usize];
+            }
+            return ok(sign_bit | memory::bitcast<u64>(val));
+        }
+    }
+
+    // Eisel-Lemire 128-bit multiply (for q in -342..=308)
+    var approx: u64 = 0;
+    var resolved = false;
+    if (q >= -342 && q <= 308) {
+        let idx = (q + 342) as usize;
+        let lz = mant.leading_zeros() as i32;
+        let m = mant << (lz as u64);
+        let w_hi = tbl::EM_POW5_HI[idx];
+        let w_lo = tbl::EM_POW5_LO[idx];
+        let (p_hi, p_lo) = mul_wide_u64(m, w_hi);
+        let (p2_hi, _p2_lo) = mul_wide_u64(m, w_lo);
+        let lower = p_lo +% p2_hi;
+        var upper = p_hi;
+        if (lower < p_lo) {
+            upper += 1;
+        }
+
+        let msb = ((upper >> 63) & 1) as i32;
+        var upper_norm = upper;
+        if (msb == 0) {
+            upper_norm = (upper << 1) | ((lower >> 63) & 1);
+        }
+        var unbiased = (tbl::EM_EXP2[idx] as i32) - lz + 190 + msb;
+
+        var sig_bits: i32 = 53;
+        var bias: i32 = 1023;
+        var max_eb: i32 = 2047;
+        if (is_f32) {
+            sig_bits = 24;
+            bias = 127;
+            max_eb = 255;
+        }
+        let drop_bits: u64 = (64 - sig_bits) as u64;
+        let half_mask: u64 = ((1 as u64) << drop_bits) - 1;
+        let half: u64 = (1 as u64) << (drop_bits - 1);
+        let frac = upper_norm & half_mask;
+
+        // Round to nearest even on upper_norm
+        var sig = upper_norm >> drop_bits;
+        if (frac > half || (frac == half && (sig & 1) == 1)) {
+            sig += 1;
+            if (sig == ((1 as u64) << (sig_bits as u64))) {
+                sig >>= 1;
+                unbiased += 1;
+            }
+        }
+        let eb = unbiased + bias;
+        if (eb >= 1 && eb < max_eb) {
+            let impl_mask: u64 = ((1 as u64) << ((sig_bits - 1) as u64)) - 1;
+            approx = ((eb as u64) << ((sig_bits - 1) as u64)) | (sig & impl_mask);
+            // Safe from table truncation ambiguity when lower != 0xFFFF... and frac isn't near half
+            var diff: u64 = 0;
+            if (frac > half) {
+                diff = frac - half;
+            } else {
+                diff = half - frac;
+            }
+            if (!truncated && lower < 0xFFFFFFFFFFFFFFFC && diff > 4) {
+                resolved = true;
+            }
+        } else if (eb >= max_eb) {
+            approx = inf_mag - 1;
+        } else {
+            // Subnormal region: seed with scaled shift or 0 and let BigInt refine
+            let sub_shift = drop_bits + ((1 - eb) as u64);
+            if (sub_shift < 64) {
+                approx = upper_norm >> sub_shift;
+            } else {
+                approx = 0;
+            }
+        }
+    }
+
+    if (resolved) {
+        return ok(sign_bit | approx);
+    }
+
+    let exact = parse_bigint_exact(bytes, sig_start, sig_end, exp_val, approx, is_f32);
+    return ok(sign_bit | exact);
+}
+
+/// Parses `text` as a decimal `f64` (exact IEEE 754 round-to-nearest-even).
+pub fn parse_f64(text: StringView): f64 fails ParseFloatError {
+    let bits = try parse_float_bits(text, false);
+    return ok(memory::bitcast<f64>(bits));
+}
+
+/// Parses `text` as a decimal `f32` (exact IEEE 754 round-to-nearest-even, no double rounding).
+pub fn parse_f32(text: StringView): f32 fails ParseFloatError {
+    let bits = try parse_float_bits(text, true);
+    return ok(memory::bitcast<f32>(bits as u32));
+}
+
+// ============================================================================
+// Ryu shortest round-trip `f64` formatter into `SliceMut<u8>`
+// ============================================================================
+
+fn decimal_length_u64(v: u64): i32 {
+    if (v >= 10000000000000000) {
+        if (v >= 1000000000000000000) {
+            return 19;
+        }
+        if (v >= 100000000000000000) {
+            return 18;
+        }
+        return 17;
+    }
+    var n: i32 = 1;
+    var p: u64 = 10;
+    while (p <= v) {
+        p *= 10;
+        n += 1;
+    }
+    return n;
+}
+
+fn pow5bits(e: i32): i32 {
+    return ((e * 1217359) >> 19) + 1;
+}
+
+fn log10_pow2(e: i32): i32 {
+    return (e * 78913) >> 18;
+}
+
+fn log10_pow5(e: i32): i32 {
+    return (e * 732923) >> 20;
+}
+
+fn pow5_factor(value_in: u64): u32 {
+    var value = value_in;
+    var count: u32 = 0;
+    while (true) {
+        if (value % 5 != 0) {
+            return count;
+        }
+        value /= 5;
+        count += 1;
+    }
+    return count;
+}
+
+fn multiple_of_power_of_5(value: u64, p: u32): bool {
+    return pow5_factor(value) >= p;
+}
+
+fn multiple_of_power_of_2(value: u64, p: u32): bool {
+    if (value == 0 || p >= 64) {
+        return false;
+    }
+    return (value & (((1 as u64) << (p as u64)) - 1)) == 0;
+}
+
+fn mul_shift_64(m: u64, hi: u64, lo: u64, j: i32): u64 {
+    let (h0, l0) = mul_wide_u64(m, lo);
+    let (h1, l1) = mul_wide_u64(m, hi);
+    var sum_lo = h0 +% l1;
+    var sum_hi = h1;
+    if (sum_lo < h0) {
+        sum_hi += 1;
+    }
+    discard l0;
+    // j > 64: extract starting from bit (j - 64) across (sum_hi : sum_lo)
+    let shift = (j - 64) as u64;
+    if (shift == 0) {
+        return sum_lo;
+    }
+    if (shift >= 64) {
+        return sum_hi >> (shift - 64);
+    }
+    return (sum_lo >> shift) | (sum_hi << (64 - shift));
+}
+
+fn mul_shift_all_64(m: u64, hi: u64, lo: u64, j: i32, mm_shift: u64): (u64, u64, u64) {
+    let v = mul_shift_64(4 * m, hi, lo, j);
+    let vp = mul_shift_64(4 * m + 2, hi, lo, j);
+    let vm = mul_shift_64(4 * m - 1 - mm_shift, hi, lo, j);
+    return (v, vp, vm);
+}
+
+fn write_uint_rev(out: SliceMut<u8>, start: usize, len: i32, val_in: u64) {
+    var val = val_in;
+    var i = len;
+    while (i > 0) {
+        i -= 1;
+        out[start + (i as usize)] = b'0' + ((val % 10) as u8);
+        val /= 10;
+    }
+}
+
+/// Formats finite `value` using ECMAScript / JSON shortest round-trip notation into `out`.
+/// Integral values without exponents include `.0`; `-0.0` formats as `"-0.0"`.
+/// Caller ensures `value` is finite and `out.len() >= 32`. Returns bytes written.
+pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
+    let bits = memory::bitcast<u64>(value);
+    let neg = (bits >> 63) != 0;
+    let ieee_exp = ((bits >> 52) & 0x7FF) as u32;
+    let ieee_mant = bits & 0x000FFFFFFFFFFFFF;
+
+    var pos: usize = 0;
+    if (neg) {
+        out[pos] = b'-';
+        pos += 1;
+    }
+
+    if (ieee_exp == 0 && ieee_mant == 0) {
+        out[pos] = b'0';
+        out[pos + 1] = b'.';
+        out[pos + 2] = b'0';
+        return pos + 3;
+    }
+
+    var e2: i32 = 0;
+    var m2: u64 = 0;
+    if (ieee_exp == 0) {
+        e2 = 1 - 1023 - 52 - 2;
+        m2 = ieee_mant;
+    } else {
+        e2 = (ieee_exp as i32) - 1023 - 52 - 2;
+        m2 = (1 << 52) | ieee_mant;
+    }
+
+    let even = (m2 & 1) == 0;
+    let accept_bounds = even;
+    var mm_shift: u64 = 0;
+    if (ieee_mant != 0 || ieee_exp <= 1) {
+        mm_shift = 1;
+    }
+
+    var vr: u64 = 0;
+    var vp: u64 = 0;
+    var vm: u64 = 0;
+    var e10: i32 = 0;
+    var vm_is_trailing = false;
+    var vr_is_trailing = false;
+
+    if (e2 >= 0) {
+        var q = log10_pow2(e2);
+        if (e2 > 3) {
+            q -= 1;
+        }
+        e10 = q;
+        let k = 125 + pow5bits(q) - 1;
+        let i = -e2 + q + k;
+        let (tvr, tvp, tvm) =
+            mul_shift_all_64(m2, tbl::RYU_POW5_INV_HI[q as usize], tbl::RYU_POW5_INV_LO[q as usize], i, mm_shift);
+        vr = tvr;
+        vp = tvp;
+        vm = tvm;
+        if (q <= 21) {
+            if (m2 % 5 == 0) {
+                vr_is_trailing = multiple_of_power_of_5(m2, q as u32);
+            } else if (accept_bounds) {
+                vm_is_trailing = multiple_of_power_of_5(m2 - 1 - mm_shift, q as u32);
+            } else {
+                if (multiple_of_power_of_5(m2 + 1, q as u32)) {
+                    vp -= 1;
+                }
+            }
+        }
+    } else {
+        var q = log10_pow5(-e2);
+        if (-e2 > 1) {
+            q -= 1;
+        }
+        e10 = q + e2;
+        let i = -e2 - q;
+        let k = pow5bits(i) - 125;
+        let j = q - k;
+        let (tvr, tvp, tvm) =
+            mul_shift_all_64(m2, tbl::RYU_POW5_HI[i as usize], tbl::RYU_POW5_LO[i as usize], j, mm_shift);
+        vr = tvr;
+        vp = tvp;
+        vm = tvm;
+        if (q <= 1) {
+            vr_is_trailing = true;
+            if (accept_bounds) {
+                vm_is_trailing = mm_shift == 1;
+            } else {
+                vp -= 1;
+            }
+        } else if (q < 63) {
+            vr_is_trailing = multiple_of_power_of_2(m2, (q - 1) as u32);
+        }
+    }
+
+    var removed: i32 = 0;
+    var last_removed: u8 = 0;
+    var output: u64 = 0;
+
+    if (vm_is_trailing || vr_is_trailing) {
+        while (true) {
+            let vp_div10 = vp / 10;
+            let vm_div10 = vm / 10;
+            if (vp_div10 <= vm_div10) {
+                break;
+            }
+            let vm_mod10 = (vm % 10) as u8;
+            let vr_div10 = vr / 10;
+            let vr_mod10 = (vr % 10) as u8;
+            vm_is_trailing = vm_is_trailing && vm_mod10 == 0;
+            vr_is_trailing = vr_is_trailing && last_removed == 0;
+            last_removed = vr_mod10;
+            vr = vr_div10;
+            vp = vp_div10;
+            vm = vm_div10;
+            removed += 1;
+        }
+        if (vm_is_trailing) {
+            while (vm % 10 == 0) {
+                vr_is_trailing = vr_is_trailing && last_removed == 0;
+                last_removed = (vr % 10) as u8;
+                vr /= 10;
+                vp /= 10;
+                vm /= 10;
+                removed += 1;
+            }
+        }
+        if (vr_is_trailing && last_removed == 5 && vr % 2 == 0) {
+            last_removed = 4;
+        }
+        var bump: u64 = 0;
+        if ((vr == vm && (!accept_bounds || !vm_is_trailing)) || last_removed >= 5) {
+            bump = 1;
+        }
+        output = vr + bump;
+    } else {
+        var round_up = false;
+        let vp100 = vp / 100;
+        let vm100 = vm / 100;
+        if (vp100 > vm100) {
+            let vr100 = vr / 100;
+            let vr_mod100 = vr % 100;
+            round_up = vr_mod100 >= 50;
+            vr = vr100;
+            vp = vp100;
+            vm = vm100;
+            removed += 2;
+        }
+        while (true) {
+            let vp10 = vp / 10;
+            let vm10 = vm / 10;
+            if (vp10 <= vm10) {
+                break;
+            }
+            let vr10 = vr / 10;
+            let vr_mod10 = vr % 10;
+            round_up = vr_mod10 >= 5;
+            vr = vr10;
+            vp = vp10;
+            vm = vm10;
+            removed += 1;
+        }
+        var bump: u64 = 0;
+        if (vr == vm || round_up) {
+            bump = 1;
+        }
+        output = vr + bump;
+    }
+
+    let exp = e10 + removed;
+    let olen = decimal_length_u64(output);
+    let kk = olen + exp;
+
+    if (olen <= kk && kk <= 21) {
+        write_uint_rev(out, pos, olen, output);
+        pos += olen as usize;
+        var z = kk - olen;
+        while (z > 0) {
+            out[pos] = b'0';
+            pos += 1;
+            z -= 1;
+        }
+        out[pos] = b'.';
+        out[pos + 1] = b'0';
+        return pos + 2;
+    }
+    if (0 < kk && kk < olen) {
+        // Split integer (first kk digits) and fraction (remaining olen - kk digits)
+        var tmp: u8[24] = [0; 24];
+        write_uint_rev(&mut tmp[..], 0, olen, output);
+        var j: i32 = 0;
+        while (j < kk) {
+            out[pos] = tmp[j as usize];
+            pos += 1;
+            j += 1;
+        }
+        out[pos] = b'.';
+        pos += 1;
+        while (j < olen) {
+            out[pos] = tmp[j as usize];
+            pos += 1;
+            j += 1;
+        }
+        return pos;
+    }
+    if (-5 <= kk && kk <= 0) {
+        out[pos] = b'0';
+        out[pos + 1] = b'.';
+        pos += 2;
+        var z = -kk;
+        while (z > 0) {
+            out[pos] = b'0';
+            pos += 1;
+            z -= 1;
+        }
+        write_uint_rev(out, pos, olen, output);
+        return pos + (olen as usize);
+    }
+
+    // Scientific notation: d[.ddd]e[+-]exp
+    var tmp: u8[24] = [0; 24];
+    write_uint_rev(&mut tmp[..], 0, olen, output);
+    out[pos] = tmp[0];
+    pos += 1;
+    if (olen > 1) {
+        out[pos] = b'.';
+        pos += 1;
+        var j: i32 = 1;
+        while (j < olen) {
+            out[pos] = tmp[j as usize];
+            pos += 1;
+            j += 1;
+        }
+    }
+    out[pos] = b'e';
+    pos += 1;
+    var sci_e = kk - 1;
+    if (sci_e < 0) {
+        out[pos] = b'-';
+        pos += 1;
+        sci_e = -sci_e;
+    }
+    let e_len = decimal_length_u64(sci_e as u64);
+    write_uint_rev(out, pos, e_len, sci_e as u64);
+    return pos + (e_len as usize);
+}
