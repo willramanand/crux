@@ -288,6 +288,7 @@ Phase P3b:
 
 | Feature | Commit | Spec | Owning step | State |
 |---|---|---|---|---|
+| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2 (parse) onward | tokens: 0 diffs (no new tokens); waits P3.2 brief |
 
 ## Notes
 
