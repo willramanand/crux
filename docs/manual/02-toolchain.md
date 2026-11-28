@@ -50,6 +50,7 @@ Useful options:
 - `--cache-root DIR`: where the build cache lives (default `.crux/compiler` under the current directory).
 - `--target NAME`: check for another target (chapter 12). Only the host target generates code today.
 - `-j N`: codegen threads (default one per hardware thread).
+- `--progress=auto|always|never`: live stage progress on stderr (see Progress below).
 
 ### More than one file
 
@@ -111,6 +112,26 @@ Inside the package directory:
 | `crux add ALIAS --git URL --rev HASH` | add a git dependency pinned to a full commit hash |
 | `crux update [ALIAS]` | rewrite `crux.lock` from the manifests; `ALIAS` fetches that git dependency again |
 | `crux fetch`, `--locked`, `--offline` | prepare / freeze the lock; never fetch silently |
+
+### Progress
+
+On a terminal, `crux build`, `crux run`, `crux test` and `cruxc` keep one stderr line updated with the stage,
+its count and the unit being worked on:
+
+```text
+[ 37/412] checking std.hash
+[ 12/140] testing app::parse_header  3 failed  4.1s
+```
+
+The stages are loading, checking, borrow-checking, codegen (cached code units counted apart) and linking;
+`crux test` adds a testing stage and a summary line (passed / failed / skipped, wall time, the slowest
+tests). The line is cleared before any diagnostic or test result is printed and at exit.
+
+`--progress=auto` (the default) shows it only when stderr is a terminal, `TERM` is not `dumb`, `CI` is not
+set and the output is not `--format json`; anywhere else nothing changes. `--progress=always` forces it:
+off a terminal it prints one plain line per finished stage instead (`progress: check 412/412 31 ms`).
+`--progress=never` turns it off. The `CRUX_PROGRESS` environment variable takes the same values when the
+flag is not given.
 
 ### Tests
 
