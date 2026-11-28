@@ -698,3 +698,21 @@ the Crux side: needs link_symbol / c_symbol_name ports; D-P3.41 still free. Carr
 globals, sig-member-struct 5, owner Fn bounds, Self-mentioning arrays in interfaces (`Slice<Self.Item>`,
 `Self.X[N]`: C++ accepts them since fric-assoc, declare.cx still refuses every one), then s6 const items
 + named lengths, fields-annotation, s7, s8 c6 + c7, `p_` display.
+
+p3-4b10 built (slices, one commit each): globals (`storage` dump lines after `sig`; c_storage name /
+runtime / duplicate / C storage types / dllimport, static_signature E0207 / E0204, bind E0101; a tailed
+unit still claims its extern globals' C symbols; checker.cpp end_signatures_unit moved after the
+globals loop), s6 named lengths (fold_length: names, unary -, + - * / with E0501 / E0102 / E0100),
+directives (struct / field annotations; bitfields = check_bitfield port E0801 / E0901 / E0842; only a
+named directive constant punts, since fold_directive_constants diags never reach the dump), c layout
+(nominal `n_c` column; c_compatible + E0609 field / empty-union msgs, E0207 ref struct), nullable
+pointers in C sigs (`(T*)?` / `(const T*)?`), Self-mentioning interface arrays (spells_bare_self port:
+only bare `Self[..]` refuses). Corpus 104 -> 97 tail units, 0 diffs in 5 modes; array-length 21 -> 0,
+fields-annotation 33 -> 0, fields-c-layout 13 -> 3, sig-c-abi 4 -> 0; type-form 7 -> 63 (std.sys.windows
+now reaches its fn pointer types, e.g. `ThreadStart = extern C fn(void*): u32`). Tests: `LENGTH_FILES`,
+`DIRECTIVE_FILES`, `C_LAYOUT_FILES`, SIGS_FILES `c_null` / `Items` / `Zero` (each fails on 2df479fb).
+No D-calls (D-P3.41 free), no friction. Carry (in order): type-form fn pointer types 63, sig-member-struct
+5 (im_unknown from earlier tailed units), sig-c-record 4 (c records by value: aggregate rule needs more
+target-word bits + selftest bound), fields-c-layout 3 (distinct / generic c / gpu), owner Fn bounds
+(0 corpus hits), named directive constants, then s7 conformances / instance requests, s8 c6 + c7,
+`p_` display.
