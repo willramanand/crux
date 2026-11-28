@@ -323,7 +323,7 @@ class FormatterTests(unittest.TestCase):
     def test_invalid_or_unsupported_input_never_edits(self):
         cases=[b'',b'// comment only',b'module test;fn f(',b'module test;fn f(){let x=;}',
                b'module test;/* unterminated',b'module test;fn f(){let x=spawn g();}',
-               b'module test;@json::object struct A{}',b'module test;fn f(){let x=fn[move y](){};}',
+               b'module test;@unqualified struct A{}',b'module test;fn f(){let x=fn[move y](){};}',
                b'module test;\xff',b'module test;\x00',
                # IS1 A5: an `impl` block (E0003, SA.11) refuses like any syntax error, no crash.
                b'module test;interface I{fn a(self:&Self):i32;}struct S{}impl I for S{fn a(self:&S):i32{return 1;}}']
@@ -581,6 +581,33 @@ class FormatterTests(unittest.TestCase):
         self.assertIn(b't.0.1 = 5;',formatted)
         self.assertIn(b'for ((i, elem) in xs.enumerate()) {',formatted)
         self.assertIn(b'(-1, { x: -2 }) => {}',formatted)
+
+    def test_user_annotations_and_const_for(self):
+        source=(
+            'module test;\n'
+            '@meta::annotation("field","struct")\n'
+            '@meta::fields("all")\n'
+            'pub struct Tag{pub name:StringView="a";pub count:u32=1;}\n'
+            '@test::Tag{name:"p",count:2}@layout::align(8) pub struct Player{'
+            '@test::Tag{name:"hp",count:1}@json::Skip pub hp:u32;'
+            'score:i32;}\n'
+            '@test::Tag enum Msg{@test::Tag Ping{@test::Tag{name:"v",count:3} pub v:u32},Pong}\n'
+            '@test::Tag fn walk<T>(v:&T){'
+            'const for(f in meta::fields<T>()){discard f.name();}'
+            'const for<F:Encode>(f in meta::fields<T>()){discard f.name();}'
+            '}\n'
+        )
+        formatted=self.stable(source)
+        self.assertIn(b'@meta::annotation("field", "struct")\n@meta::fields("all")\npub struct Tag {',formatted)
+        self.assertIn(b'@test::Tag { name: "p", count: 2 }\n@layout::align(8)\npub struct Player {',formatted)
+        self.assertIn(b'    @test::Tag { name: "hp", count: 1 }\n    @json::Skip\n    pub hp: u32;\n',formatted)
+        self.assertIn(b'@test::Tag\nenum Msg {',formatted)
+        self.assertIn(b'    @test::Tag\n    Ping {\n        @test::Tag { name: "v", count: 3 }\n        pub v: u32\n    },',formatted)
+        self.assertIn(b'@test::Tag\nfn walk<T>(v: &T) {',formatted)
+        self.assertIn(b'    const for (f in meta::fields<T>()) {\n',formatted)
+        self.assertIn(b'    const for <F: Encode>(f in meta::fields<T>()) {\n',formatted)
+        wrapped=self.stable(source,'wrap="always"\ntrailing_commas="multiline"\n')
+        self.assertIn(b'@test::Tag {\n    name: "p",\n    count: 2,\n}\n@layout::align(8)\npub struct Player {',wrapped)
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

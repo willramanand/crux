@@ -38,6 +38,10 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
            { const N: u64; }`, `pub struct Cnfs impl Cnf` and a PRIVATE `const Cnfs.N`; main reads
            it through a bound (`cnf_get<T: Cnf>()` returns `T.N`); the op toggles the value 5 / 7
            (exit unchanged; main's folded constant, so its object and the exe, change: b5 verifier)
+  annotations (--annotations only) the UA.7 user-annotations overlay: provider defines `@meta::annotation`
+           structs `ATag`, `AStruct`, `ASkip` and annotated `pub struct AnnRec`; main inspects them
+           via `const for (f in meta::fields<AnnRec>())` and `meta::of<AnnRec>()`; the op cycles
+           annotation values and presence (`weight`, `bonus`, `ASkip`)
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
 {seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
@@ -137,8 +141,36 @@ def conform_items(value):
 
 REEXPORT_STATES = ("ab", "ba")
 CONFORM_STATES = (5, 7)
+ANNOTATION_STATES = ((5, 1, False), (7, 1, False), (7, 3, True), (5, 3, True))
 FFLAG_STATES = ("plain", "unsafe", "feature")  # fflag; the last two make main's check fail
 FSTOP_STATES = ("never", "plain")
+
+
+def annotation_items(module, state):
+    """UA.7 overlay: user annotations defined and applied in the provider, inspected from main
+    through `const for (f in meta::fields<T>())` and `meta::of<T>()` (sum is always non-zero)."""
+    weight, bonus, skip_b = state
+    skip_attr = f"    @{module}::ASkip\n" if skip_b else ""
+    return (
+        "\n@meta::annotation(\"field\")\n"
+        "pub struct ATag {\n"
+        "    pub weight: u64;\n"
+        "}\n\n"
+        "@meta::annotation(\"struct\")\n"
+        "pub struct AStruct {\n"
+        "    pub bonus: u64;\n"
+        "}\n\n"
+        "@meta::annotation(\"field\")\n"
+        "pub struct ASkip {}\n\n"
+        f"@{module}::AStruct {{ bonus: {bonus} }}\n"
+        "pub struct AnnRec {\n"
+        f"    @{module}::ATag {{ weight: {weight} }}\n"
+        "    pub a: u64;\n"
+        f"{skip_attr}"
+        f"    @{module}::ATag {{ weight: 11 }}\n"
+        "    pub b: u64;\n"
+        "}\n"
+    ).encode()
 
 
 def flag_fns(fflag, fstop):
@@ -162,7 +194,7 @@ class Project:
     `cnf_get<T: Cnf>`)."""
 
     def __init__(self, root, variants, generic=False, flags=False, reexport=False, static=False,
-                 conform=False):
+                 conform=False, annotations=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
@@ -172,6 +204,7 @@ class Project:
         self.reexport = REEXPORT_STATES[0] if reexport else None  # Rexp field order; None = no overlay
         self.static = REEXPORT_STATES[0] if static else None  # Sroot field order; None = no overlay
         self.conform = CONFORM_STATES[0] if conform else None  # Cnfs.N value; None = no overlay
+        self.annotations = ANNOTATION_STATES[0] if annotations else None
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
@@ -179,7 +212,7 @@ class Project:
         self.importers = sorted(path for path, data in base.items()
                                 if path.endswith(".cx") and module_imports(data))
         self.main = next((path for path in sorted(base) if path.endswith("/src/main.cx")), None)
-        if generic or flags or reexport or static or conform:
+        if generic or flags or reexport or static or conform or annotations:
             if self.main is None:
                 raise SetupError("no main.cx for the generic / flag / re-export / static overlay")
             provider = module_imports(base[self.main])[0].split("::")[-1]
@@ -198,7 +231,8 @@ class Project:
             self.origin = (found[0], imports[0])  # (defining file, path as the provider spells it)
         self.ops = (OPS + (("generic",) if generic else ()) + (("flag",) if flags else ())
                     + (("reexport",) if reexport else ()) + (("static",) if static else ())
-                    + (("conform",) if conform else ()))
+                    + (("conform",) if conform else ())
+                    + (("annotations",) if annotations else ()))
 
     def failing(self):
         """The flag overlay's current state makes main's check fail (E0830 / E0851)."""
@@ -264,6 +298,32 @@ class Project:
             files[self.main] = (files[self.main].replace(ret, calls + ret) +
                                 (f"\nfn cnf_get<T: {module}::Cnf>(): u64 {{\n    let q: u64 = 0;\n"
                                  "    return q + T.N;\n}\n").encode())
+        if self.annotations:
+            path, module = self.provider
+            files[path] = files[path] + annotation_items(module, self.annotations)
+            imp = f"import {module};\n".encode()
+            if imp in files[self.main]:
+                files[self.main] = files[self.main].replace(imp, imp + b"import std::meta;\n", 1)
+            else:
+                files[self.main] = b"import std::meta;\n" + files[self.main]
+            calls = (f"    if (ann_check<{module}::AnnRec>() == 0) {{\n        return 205;\n    }}\n").encode()
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("annotations overlay: main has no return line")
+            files[self.main] = (files[self.main].replace(ret, calls + ret) +
+                                (f"\nfn ann_check<T: meta::Record>(): u64 {{\n"
+                                 f"    var sum: u64 = 0;\n"
+                                 f"    if let ann = meta::of<T>().annotation<{module}::AStruct>() {{\n"
+                                 f"        sum += ann.bonus;\n"
+                                 f"    }}\n"
+                                 f"    const for (f in meta::fields<T>()) {{\n"
+                                 f"        if let skip = f.annotation<{module}::ASkip>() {{\n"
+                                 f"            discard skip;\n"
+                                 f"        }} else if let tag = f.annotation<{module}::ATag>() {{\n"
+                                 f"            sum += tag.weight;\n"
+                                 f"        }}\n"
+                                 f"    }}\n"
+                                 f"    return sum;\n}}\n").encode())
         return files, expected
 
     def write(self, keep_mtime=False):
@@ -283,7 +343,7 @@ class Project:
 
     def snapshot(self):
         return (self.variant, list(self.added), self.generic, self.flags, self.reexport, self.static,
-                self.conform)
+                self.conform, self.annotations)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -297,11 +357,12 @@ class Project:
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
             (self.variant, self.added, self.generic, self.flags, self.reexport, self.static,
-             self.conform) = (
+             self.conform, self.annotations) = (
                 self.history.pop() if self.history else
                 (("none", 1), [], 1 if self.generic else 0, ("plain", "never") if self.flags else None,
                  REEXPORT_STATES[0] if self.reexport else None, REEXPORT_STATES[0] if self.static else None,
-                 CONFORM_STATES[0] if self.conform else None))
+                 CONFORM_STATES[0] if self.conform else None,
+                 ANNOTATION_STATES[0] if self.annotations else None))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -366,6 +427,13 @@ class Project:
             self.history.append(self.snapshot())
             self.conform = CONFORM_STATES[1 - CONFORM_STATES.index(self.conform)]
             return f"conform {self.conform} ({len(self.write())} files)"
+        if op == "annotations":
+            state = rng.pick(ANNOTATION_STATES)
+            if state == self.annotations:
+                return None
+            self.history.append(self.snapshot())
+            self.annotations = state
+            return f"annotations {state} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -447,8 +515,9 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     if app_root.exists():
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
-    project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static, args.conform)
-    if args.generic or args.flags or args.reexport or args.static or args.conform:
+    project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static, args.conform,
+                      args.annotations)
+    if args.generic or args.flags or args.reexport or args.static or args.conform or args.annotations:
         project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
@@ -516,6 +585,9 @@ def main(argv=None):
     parser.add_argument("--conform", action="store_true",
                         help="b5 verifier: add the private `const Cnfs.N` overlay and the `conform` op "
                              "(value toggles seen only through a generic bound)")
+    parser.add_argument("--annotations", action="store_true",
+                        help="UA.7: add user annotation overlay `@ATag` / `@AStruct` / `@ASkip` and the "
+                             "`annotations` op (value/presence toggles inspected via `const for`)")
     parser.add_argument("--release", action="store_true",
                         help="P2 a3: build every state with --release (O2 CGUs), compare as at O0")
     parser.add_argument("--opt-level", type=int, choices=(0, 1, 2),
@@ -537,9 +609,9 @@ def main(argv=None):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
                          entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False),
                          entry.get("flags", False), entry.get("reexport", False), entry.get("static", False),
-                         entry.get("conform", False)))
+                         entry.get("conform", False), entry.get("annotations", False)))
     jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic, args.flags,
-              args.reexport, args.static, args.conform)
+              args.reexport, args.static, args.conform, args.annotations)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -548,7 +620,8 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static, conform in jobs:
+        for (seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static, conform,
+             annotations) in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -569,7 +642,7 @@ def main(argv=None):
             sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops,
                                                   "generic": generic, "flags": flags,
                                                   "reexport": reexport, "static": static,
-                                                  "conform": conform})
+                                                  "conform": conform, "annotations": annotations})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
             if recorded is not None and ops_done[:len(recorded)] != recorded:
                 problems.append(f"replay diverged from the recorded ops {recorded}")
@@ -589,7 +662,8 @@ def main(argv=None):
                                   **({"flags": True} if flags else {}),
                                   **({"reexport": True} if reexport else {}),
                                   **({"static": True} if static else {}),
-                                  **({"conform": True} if conform else {})})
+                                  **({"conform": True} if conform else {}),
+                                  **({"annotations": True} if annotations else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)

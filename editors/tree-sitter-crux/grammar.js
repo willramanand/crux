@@ -160,7 +160,10 @@ module.exports = grammar({
     annotation: $ => seq(
       '@',
       field('name', $.annotation_path),
-      optional(field('arguments', $.arguments)),
+      optional(choice(
+        field('arguments', $.arguments),
+        field('initializer', $.initializer_list),
+      )),
     ),
 
     annotation_path: $ => sep1($.identifier, '::'),
@@ -351,10 +354,12 @@ module.exports = grammar({
     field_declaration_list: $ => seq('{', repeat($.field_declaration), '}'),
 
     field_declaration: $ => seq(
+      optional($.annotations),
       optional($.visibility_modifier),
       field('name', $._field_identifier),
       ':',
       field('type', $._type),
+      optional(seq('=', field('default', $._expression))),
       ';',
     ),
 
@@ -375,6 +380,7 @@ module.exports = grammar({
     enum_variant_list: $ => seq('{', commaSep($.enum_variant), '}'),
 
     enum_variant: $ => seq(
+      optional($.annotations),
       field('name', $.identifier),
       optional(choice(
         field('fields', $.variant_field_list),
@@ -387,6 +393,7 @@ module.exports = grammar({
     variant_field_list: $ => seq('{', commaSep($.variant_field), '}'),
 
     variant_field: $ => seq(
+      optional($.annotations),
       optional($.visibility_modifier),
       field('name', $._field_identifier),
       ':',
@@ -562,6 +569,7 @@ module.exports = grammar({
       $.while_statement,
       $.for_statement,
       $.for_in_statement,
+      $.const_for_statement,
       $.return_statement,
       $.yield_statement,
       $.break_statement,
@@ -690,6 +698,19 @@ module.exports = grammar({
       'for',
       '(',
       field('pattern', choice($.identifier, $.tuple_binding_pattern, $.struct_binding_pattern)),
+      'in',
+      field('value', $._expression),
+      ')',
+      field('body', $.block),
+    ),
+
+    // UA.2 / UA.4 / UA.5: `const for [<F: Bound>] (f in meta::fields<T>()) { ... }`.
+    const_for_statement: $ => seq(
+      'const',
+      'for',
+      optional(field('type_parameters', $.type_parameters)),
+      '(',
+      field('name', $.identifier),
       'in',
       field('value', $._expression),
       ')',

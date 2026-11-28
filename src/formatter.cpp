@@ -66,8 +66,20 @@ Syntax syntax(Source& source) {
     }
     auto annotation_ends = [&](const auto& declarations) {
         for (const auto& declaration : declarations) {
-            for (const auto& condition : declaration.target_conditions) {
-                result.statement_ends.push_back(condition.span.end);
+            if constexpr (requires { declaration.target_conditions; }) {
+                for (const auto& condition : declaration.target_conditions) {
+                    result.statement_ends.push_back(condition.span.end);
+                }
+            }
+            if constexpr (requires { declaration.annotations; }) {
+                for (const auto& annotation : declaration.annotations) {
+                    result.statement_ends.push_back(annotation.span.end);
+                }
+            }
+            if constexpr (requires { declaration.user_annotations; }) {
+                for (const auto& annotation : declaration.user_annotations) {
+                    result.statement_ends.push_back(annotation.span.end);
+                }
             }
         }
     };
@@ -77,7 +89,25 @@ Syntax syntax(Source& source) {
     annotation_ends(module.imports);
     annotation_ends(module.functions);
     annotation_ends(module.structures);
+    for (const auto& structure : module.structures) {
+        annotation_ends(structure.fields);
+    }
     annotation_ends(module.enumerations);
+    for (const auto& enumeration : module.enumerations) {
+        for (const auto& variant : enumeration.variants) {
+            for (const auto& condition : variant.target_conditions) {
+                result.statement_ends.push_back(condition.span.end);
+            }
+            for (const auto& annotation : variant.user_annotations) {
+                result.statement_ends.push_back(annotation.span.end);
+            }
+            for (const auto& field : variant.fields) {
+                for (const auto& annotation : field.user_annotations) {
+                    result.statement_ends.push_back(annotation.span.end);
+                }
+            }
+        }
+    }
     annotation_ends(module.constants);
     annotation_ends(module.globals);
     annotation_ends(module.aliases);
@@ -245,10 +275,13 @@ bool space_between(const Item* previous, const Item& current) {
         return left == "&" && right == "&";
     }
     if (current.role == SyntaxLayout::AngleOpen) {
-        return false;
+        return left == "for";
     }
     if (right == "(") {
         if (current.role == SyntaxLayout::Tight) {
+            return false;
+        }
+        if (current.role == SyntaxLayout::Control && previous->role == SyntaxLayout::AngleClose) {
             return false;
         }
         if (current.role == SyntaxLayout::List) {
@@ -298,7 +331,8 @@ class Formatter {
         size_t length = 2;
         for (size_t i = begin + 1; i < end; ++i) {
             const auto& item = items[i];
-            if (item.line_comment || item.text.find('\n') != std::string::npos ||
+            if (item.line_comment || item.statement_end ||
+                item.text.find('\n') != std::string::npos ||
                 (item.comment && (newline_between(items[i - 1].span.end, item.span.start) ||
                                   newline_between(item.span.end, items[i + 1].span.start))) ||
                 (opening(item) && hard(item.role) && closing[i] > i + 1)) {
@@ -463,6 +497,11 @@ class Formatter {
                     out.line();
                 } else {
                     out.space();
+                }
+            } else if (item.statement_end) {
+                const auto next = i + 1 < end ? items[i + 1].text : "";
+                if (next != "else" && next != "," && next != ";" && next != ")") {
+                    out.line();
                 }
             }
             previous = &item;

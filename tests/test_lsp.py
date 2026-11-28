@@ -7275,6 +7275,173 @@ class LspTests(unittest.TestCase):
         # Overridden `@net::Tag { label: "run" }` hover shows overridden value.
         tag_run_hover = client.result('textDocument/hover', at('@net::Tag { label', 0, 6))['contents']['value']
         self.assertIn('Evaluated annotation: `net::Tag { label: "run" }`', tag_run_hover)
+        # Hovering on `@` or `{` of `@net::Bits { bits: 5 }` still shows the evaluated annotation.
+        at_hover = client.result('textDocument/hover', at('@net::Bits', 0, 0))['contents']['value']
+        self.assertIn('Evaluated annotation: `net::Bits { bits: 5 }`', at_hover)
+        brace_hover = client.result('textDocument/hover', at('@net::Bits { bits', 0, 11))['contents']['value']
+        self.assertIn('Evaluated annotation: `net::Bits { bits: 5 }`', brace_hover)
+        self.assertEqual(client.stop(), 0)
+
+    def test_ua7_annotation_completion_rename_and_const_for_inlay(self):
+        # UA.7: target-filtered completion after `@m::`, `@meta::`, and re-exported `@json::`,
+        # rename through `@net::Bits` uses across modules, and `x N fields` / `x N variants`
+        # inlay hints on concrete `const for` (and omitted on generic `const for`).
+        net_text = (
+            'module net;\n\n'
+            'import std::string::StringView;\n\n'
+            '@meta::annotation("field")\n'
+            'pub struct Bits {\n'
+            '    pub bits: u8;\n'
+            '}\n\n'
+            '@meta::annotation("struct")\n'
+            'pub ref struct Wire {\n'
+            '    pub tag: StringView = "v1";\n'
+            '}\n\n'
+            '@meta::annotation("enum")\n'
+            'pub struct EnumTag {}\n\n'
+            '@meta::annotation("variant")\n'
+            'pub struct VarTag {}\n\n'
+            '@meta::annotation("fn")\n'
+            'pub struct FnTag {}\n'
+        )
+        net_path = self.write('net.cx', net_text)
+        main_text = (
+            'module main;\n\n'
+            'import net;\n'
+            'import std::json;\n'
+            'import std::meta;\n\n'
+            '@net::Wire\n'
+            'pub struct Player {\n'
+            '    @net::Bits { bits: 5 }\n'
+            '    pub hp: u32;\n'
+            '    @net::Bits { bits: 3 }\n'
+            '    pub mp: u32;\n'
+            '    secret: u32;\n'
+            '}\n\n'
+            '@net::EnumTag\n'
+            'pub enum Msg {\n'
+            '    @net::VarTag\n'
+            '    Ping {\n'
+            '        @net::Bits { bits: 2 }\n'
+            '        seq: u32,\n'
+            '    },\n'
+            '    Pong,\n'
+            '}\n\n'
+            'fn count_generic<T: meta::Record>(): usize {\n'
+            '    var n: usize = 0;\n'
+            '    const for (f in meta::fields<T>()) {\n'
+            '        discard f.name();\n'
+            '        n += 1;\n'
+            '    }\n'
+            '    return n;\n'
+            '}\n\n'
+            '@net::FnTag\n'
+            'fn main(): i32 {\n'
+            '    var fields: usize = 0;\n'
+            '    const for (f in meta::fields<Player>()) {\n'
+            '        discard f.name();\n'
+            '        fields += 1;\n'
+            '    }\n'
+            '    var variants: usize = 0;\n'
+            '    const for (v in meta::variants<Msg>()) {\n'
+            '        discard v.name();\n'
+            '        variants += 1;\n'
+            '    }\n'
+            '    return (fields + variants) as i32 - 5;\n'
+            '}\n'
+        )
+        main_path = self.write('main.cx', main_text)
+        client = self.client(folders=[self.root])
+        client.open(net_path, net_text, version=1)
+        client.open(main_path, main_text, version=1)
+        self.assertEqual(errors(client.diagnostics(main_path)), [])
+
+        # Inlay hints: concrete `meta::fields<Player>()` has 3 visible (own-module) fields,
+        # concrete `meta::variants<Msg>()` has 2 variants, generic `meta::fields<T>()` has none.
+        hints = [h[0] for h in self.hints(client, main_path, main_text)]
+        self.assertIn('x 3 fields', hints)
+        self.assertIn('x 2 variants', hints)
+        gen_start = main_text.index('fn count_generic')
+        gen_end = main_text.index('@net::FnTag')
+        gen_hints = [h[0] for h in self.hints(client, main_path, main_text, gen_start, gen_end)]
+        self.assertFalse(any(h.startswith('x ') for h in gen_hints), gen_hints)
+
+        # Target-filtered completion after `@net::`, `@meta::`, and re-exported `@json::`.
+        ver = 1
+        def complete_at(edited, marker, prefix_len):
+            nonlocal ver
+            ver += 1
+            client.notify('textDocument/didChange', {
+                'textDocument': {'uri': uri(main_path), 'version': ver},
+                'contentChanges': [{'text': edited}],
+            })
+            pos = position(edited, edited.index(marker) + prefix_len, False)
+            res = client.result('textDocument/completion', {
+                'textDocument': {'uri': uri(main_path)},
+                'position': pos,
+            })
+            return sorted(item['label'] for item in res['items'])
+
+        self.assertEqual(
+            complete_at(main_text.replace('@net::Wire', '@net::\n@net::Wire'), '@net::\n', 6),
+            ['Wire'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('    @net::Bits { bits: 5 }', '    @net::\n    @net::Bits { bits: 5 }'), '@net::\n', 6),
+            ['Bits'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('@net::EnumTag', '@net::\n@net::EnumTag'), '@net::\n', 6),
+            ['EnumTag'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('    @net::VarTag', '    @net::\n    @net::VarTag'), '@net::\n', 6),
+            ['VarTag'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('        @net::Bits { bits: 2 }', '        @net::\n        @net::Bits { bits: 2 }'), '@net::\n', 6),
+            ['Bits'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('@net::FnTag', '@net::\n@net::FnTag'), '@net::\n', 6),
+            ['FnTag'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('@net::Wire', '@meta::\n@net::Wire'), '@meta::\n', 7),
+            ['annotation', 'fields'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('    @net::Bits { bits: 5 }', '    @json::\n    @net::Bits { bits: 5 }'), '@json::\n', 7),
+            ['Default', 'Member', 'Skip'],
+        )
+        self.assertEqual(
+            complete_at(main_text.replace('@net::Wire', '@json::\n@net::Wire'), '@json::\n', 7),
+            ['DenyUnknown'],
+        )
+
+        # Restore clean text before rename check.
+        ver += 1
+        client.notify('textDocument/didChange', {
+            'textDocument': {'uri': uri(main_path), 'version': ver},
+            'contentChanges': [{'text': main_text}],
+        })
+        self.assertEqual(errors(client.diagnostics(main_path, version=ver)), [])
+
+        prep = self.rename(client, main_path, main_text, 'Bits', None, method='textDocument/prepareRename')
+        self.assertEqual(prep['result']['placeholder'], 'Bits')
+        site = lambda path, txt, needle, occ=0: self.at(path, txt, needle, occ)[1:]
+        changes = self.edits(self.rename(client, main_path, main_text, 'Bits', 'BitWidth'))
+        self.assertEqual(changes, {
+            uri_key(uri(net_path)): (1, {site(net_path, net_text, 'Bits')}, {'BitWidth'}),
+            uri_key(uri(main_path)): (ver, {
+                site(main_path, main_text, 'Bits', 0),
+                site(main_path, main_text, 'Bits', 1),
+                site(main_path, main_text, 'Bits', 2),
+            }, {'BitWidth'}),
+        })
+        # Also rename starting from the annotation struct declaration in net.cx.
+        from_decl = self.edits(self.rename(client, net_path, net_text, 'Bits', 'BitWidth'))
+        self.assertEqual(from_decl, changes)
         self.assertEqual(client.stop(), 0)
 
     def at_range(self,r):

@@ -36,15 +36,17 @@ struct OwnerWord {
 };
 std::optional<OwnerWord> owner_word(const Analysis& analysis, size_t offset);
 std::string owner_word_note(const OwnerWord& word, const std::string& params);
-std::optional<std::string> user_annotation_value(const Analysis& analysis, size_t offset) {
+std::optional<std::pair<Span, std::string>> user_annotation_site(const Analysis& analysis,
+                                                                 size_t offset, bool full_span) {
     if (!analysis.program || analysis.program->units.empty()) {
         return std::nullopt;
     }
-    const auto scan = [&](const std::vector<UserAnnotation>& list) -> std::optional<std::string> {
+    const auto scan = [&](const std::vector<UserAnnotation>& list)
+        -> std::optional<std::pair<Span, std::string>> {
         for (const auto& ua : list) {
-            if (!ua.display_value.empty() && ua.path_span.start <= offset &&
-                offset < ua.path_span.end) {
-                return ua.display_value;
+            const Span span = full_span ? ua.span : ua.path_span;
+            if (!ua.display_value.empty() && span.start <= offset && offset < span.end) {
+                return std::pair{span, ua.display_value};
             }
         }
         return std::nullopt;
@@ -79,6 +81,12 @@ std::optional<std::string> user_annotation_value(const Analysis& analysis, size_
         if (auto v = scan(fn.user_annotations)) {
             return v;
         }
+    }
+    return std::nullopt;
+}
+std::optional<std::string> user_annotation_value(const Analysis& analysis, size_t offset) {
+    if (auto hit = user_annotation_site(analysis, offset, false)) {
+        return std::move(hit->second);
     }
     return std::nullopt;
 }
@@ -1437,6 +1445,10 @@ Json Server::hover(Document& document, const Json& params) {
         } else if (const auto literal = literal_site(*analysis, *offset); literal) {
             at = literal->first;
             note = literal->second;
+        } else if (const auto ua = user_annotation_site(*analysis, *offset, true); ua) {
+            at = ua->first;
+            note = "Evaluated annotation: `" + ua->second + "`" +
+                   (explained ? "\n\n---\n\n" + explained->second : "");
         } else {
             for (const auto& span : analysis->inactive) {
                 if (span.start <= *offset && *offset < span.end) {

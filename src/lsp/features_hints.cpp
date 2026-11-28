@@ -47,6 +47,23 @@ bool type_qualified(const std::string& text, size_t callee, const std::string& n
     }
     return std::string_view(text).substr(start, callee - 1 - start) == type;
 }
+bool type_has_param(const Type& t) {
+    if (t.form == Type::Parameter || (t.form == Type::Named && t.name.str() == "Self") ||
+        (t.traits && t.traits->parametric)) {
+        return true;
+    }
+    if ((t.element && type_has_param(*t.element)) || (t.error && type_has_param(*t.error))) {
+        return true;
+    }
+    if ((t.signature_leaf() || t.is_tuple_type()) && t.params) {
+        for (const auto& param : *t.params) {
+            if (type_has_param(param)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 } // namespace
 
 // D367: per analysis, the text scan (call frames), own-file references with a usable span by
@@ -296,6 +313,99 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                              "` moves here: later uses are errors",
                          true});
                 }
+            }
+        }
+        // UA.7: concrete `const for (f in meta::fields<T>())` / `meta::variants<E>()` hints.
+        if (hint_settings.binding_types && analysis->program && !analysis->program->units.empty() &&
+            analysis->program->units[0]->source->path == path) {
+            const auto& root_mod = analysis->program->units[0]->module;
+            std::function<void(const Stmt&)> visit_stmt;
+            std::function<void(const Expr&)> visit_expr;
+            visit_expr = [&](const Expr& e) {
+                for (const auto& arg : e.args) {
+                    if (arg) {
+                        visit_expr(*arg);
+                    }
+                }
+                for (const auto& arm : e.arms) {
+                    if (arm) {
+                        if (arm->expr) {
+                            visit_expr(*arm->expr);
+                        }
+                        if (arm->body) {
+                            visit_stmt(*arm->body);
+                        }
+                    }
+                }
+            };
+            visit_stmt = [&](const Stmt& st) {
+                if (st.kind == Stmt::ConstFor && st.const_for && st.body) {
+                    const auto& info = *st.const_for;
+                    if (!type_has_param(info.target_type)) {
+                        const auto at =
+                            index.scan.code_end_before(text, st.body->span.start, st.span.start);
+                        if (at > st.span.start && inside(at)) {
+                            if (info.kind == Stmt::ConstForInfo::Kind::Fields &&
+                                analysis->program->structures) {
+                                const auto found = analysis->program->structures->find(
+                                    info.target_type.name.str());
+                                if (found != analysis->program->structures->end()) {
+                                    size_t count = 0;
+                                    for (const auto& field : found->second->fields) {
+                                        if (meta_field_visible(*found->second, field,
+                                                               root_mod.name)) {
+                                            ++count;
+                                        }
+                                    }
+                                    hints.push_back({at, "x " + std::to_string(count) + " fields",
+                                                     1, true, false,
+                                                     "unrolls over " + std::to_string(count) +
+                                                         " visible fields",
+                                                     false});
+                                }
+                            } else if (info.kind == Stmt::ConstForInfo::Kind::Variants &&
+                                       analysis->program->enumerations) {
+                                const auto found = analysis->program->enumerations->find(
+                                    info.target_type.name.str());
+                                if (found != analysis->program->enumerations->end()) {
+                                    size_t count = 0;
+                                    for (const auto& variant : found->second->variants) {
+                                        if (!variant.inactive) {
+                                            ++count;
+                                        }
+                                    }
+                                    hints.push_back(
+                                        {at, "x " + std::to_string(count) + " variants", 1, true,
+                                         false,
+                                         "unrolls over " + std::to_string(count) + " variants",
+                                         false});
+                                }
+                            }
+                        }
+                    }
+                }
+                for (const auto& child : st.statements) {
+                    if (child) {
+                        visit_stmt(*child);
+                    }
+                }
+                for (const auto* child :
+                     {st.body.get(), st.otherwise.get(), st.init.get(), st.increment.get()}) {
+                    if (child) {
+                        visit_stmt(*child);
+                    }
+                }
+                for (const auto* e : {st.expr.get(), st.condition.get(), st.place.get()}) {
+                    if (e) {
+                        visit_expr(*e);
+                    }
+                }
+            };
+            for (const auto& function : root_mod.functions) {
+                if (function.poisoned || function.placeholder || !function.body) {
+                    continue;
+                }
+                visit_stmt(*function.body);
             }
         }
         return hints;

@@ -1,6 +1,7 @@
 // textDocument/completion (editor-tooling-r3.md R3b.6, D207, D208, D232): the text is
 // re-analyzed with the probe identifier at the cursor; the checker records what it knew where
 // that lookup failed (CompletionProbe) and the candidates are read from the checked Program.
+#include "../annotations.hpp"
 #include "../memory_ops.hpp"
 #include "docs.hpp"
 #include "server.hpp"
@@ -1025,6 +1026,315 @@ std::vector<Candidate> conformance_candidates(const Analysis& analysis, Conforma
     }
     return out;
 }
+// UA.7: annotation completion after `@m::` / `@m::Prefix` filtered by site target.
+enum AnnTarget : uint8_t {
+    AnnStruct = 1U << 0,
+    AnnEnum = 1U << 1,
+    AnnField = 1U << 2,
+    AnnVariant = 1U << 3,
+    AnnFn = 1U << 4,
+};
+char enclosing_decl_keyword(const std::string& text, const TextScan& scan, int32_t frame) {
+    if (frame < 0) {
+        return '\0';
+    }
+    const auto& cur = scan.frames[static_cast<size_t>(frame)];
+    const size_t limit =
+        cur.parent >= 0 ? scan.frames[static_cast<size_t>(cur.parent)].start + 1 : 0;
+    size_t p = cur.start;
+    size_t parens = 0, brackets = 0, angles = 0;
+    while (p > limit) {
+        const char c = text[p - 1];
+        if (c == ')') {
+            ++parens;
+            --p;
+        } else if (c == '(') {
+            if (parens == 0) {
+                break;
+            }
+            --parens;
+            --p;
+        } else if (c == ']') {
+            ++brackets;
+            --p;
+        } else if (c == '[') {
+            if (brackets == 0) {
+                break;
+            }
+            --brackets;
+            --p;
+        } else if (c == '>') {
+            ++angles;
+            --p;
+        } else if (c == '<') {
+            if (angles == 0) {
+                break;
+            }
+            --angles;
+            --p;
+        } else if (parens == 0 && brackets == 0 && angles == 0) {
+            if (c == ';' || c == '{' || c == '}' || c == '@') {
+                break;
+            }
+            if (identifier_char(c)) {
+                const size_t wstart = word_back(text, p);
+                const std::string_view w(text.data() + wstart, p - wstart);
+                if (w == "struct" || w == "union") {
+                    return 's';
+                }
+                if (w == "enum") {
+                    return 'e';
+                }
+                if (w == "fn") {
+                    return 'f';
+                }
+                p = wstart;
+                continue;
+            }
+            --p;
+        } else {
+            --p;
+        }
+    }
+    return '\0';
+}
+uint8_t annotation_target_mask(const std::string& text, size_t start, size_t end,
+                               const Lexical& lexical) {
+    if (!lexical.open.empty()) {
+        const auto ts = scan_text(text, {start});
+        int32_t frame = ts.innermost[0];
+        while (frame >= 0 && ts.frames[static_cast<size_t>(frame)].open != '{') {
+            frame = ts.frames[static_cast<size_t>(frame)].parent;
+        }
+        if (frame < 0) {
+            return 0x1FU;
+        }
+        const char kind = enclosing_decl_keyword(text, ts, frame);
+        if (kind == 's') {
+            return AnnField;
+        }
+        if (kind == 'e') {
+            return AnnVariant;
+        }
+        int32_t parent = ts.frames[static_cast<size_t>(frame)].parent;
+        while (parent >= 0 && ts.frames[static_cast<size_t>(parent)].open != '{') {
+            parent = ts.frames[static_cast<size_t>(parent)].parent;
+        }
+        if (parent >= 0 && enclosing_decl_keyword(text, ts, parent) == 'e') {
+            return AnnField;
+        }
+        return 0x1FU;
+    }
+    const auto skip_ws_comments = [&](size_t& p) {
+        while (p < text.size()) {
+            if (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n') {
+                ++p;
+            } else if (text.compare(p, 2, "//") == 0) {
+                const auto nl = text.find('\n', p);
+                p = nl == std::string::npos ? text.size() : nl + 1;
+            } else if (text.compare(p, 2, "/*") == 0) {
+                const auto close = text.find("*/", p + 2);
+                p = close == std::string::npos ? text.size() : close + 2;
+            } else {
+                break;
+            }
+        }
+    };
+    const auto skip_balanced = [&](size_t& p, char open, char close) {
+        if (p >= text.size() || text[p] != open) {
+            return;
+        }
+        int depth = 1;
+        ++p;
+        while (p < text.size() && depth > 0) {
+            if (text.compare(p, 2, "//") == 0) {
+                const auto nl = text.find('\n', p);
+                p = nl == std::string::npos ? text.size() : nl + 1;
+            } else if (text.compare(p, 2, "/*") == 0) {
+                const auto c = text.find("*/", p + 2);
+                p = c == std::string::npos ? text.size() : c + 2;
+            } else if (text[p] == '"') {
+                ++p;
+                while (p < text.size() && text[p] != '"' && text[p] != '\n') {
+                    p += text[p] == '\\' ? 2 : 1;
+                }
+                if (p < text.size()) {
+                    ++p;
+                }
+            } else {
+                if (text[p] == open) {
+                    ++depth;
+                } else if (text[p] == close) {
+                    --depth;
+                }
+                ++p;
+            }
+        }
+    };
+    size_t p = end;
+    while (p < text.size()) {
+        skip_ws_comments(p);
+        if (p >= text.size()) {
+            break;
+        }
+        if (text[p] == '@') {
+            ++p;
+            skip_ws_comments(p);
+            while (p < text.size()) {
+                if (identifier_char(text[p])) {
+                    ++p;
+                } else if (text.compare(p, 2, "::") == 0) {
+                    p += 2;
+                } else {
+                    break;
+                }
+            }
+            skip_ws_comments(p);
+            if (p < text.size() && text[p] == '(') {
+                skip_balanced(p, '(', ')');
+            } else if (p < text.size() && text[p] == '{') {
+                skip_balanced(p, '{', '}');
+            }
+            continue;
+        }
+        if (identifier_char(text[p])) {
+            const size_t wstart = p;
+            while (p < text.size() && identifier_char(text[p])) {
+                ++p;
+            }
+            const std::string_view word(text.data() + wstart, p - wstart);
+            if (word == "struct" || word == "union") {
+                return AnnStruct;
+            }
+            if (word == "enum") {
+                return AnnEnum;
+            }
+            if (word == "fn") {
+                return AnnFn;
+            }
+            if (word == "pub" || word == "c" || word == "ref" || word == "reflect" ||
+                word == "linear" || word == "unsafe" || word == "const" || word == "async" ||
+                word == "gen" || word == "inline" || word == "noinline" || word == "extern" ||
+                word == "export" || word == "C") {
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+    return AnnStruct | AnnEnum | AnnFn;
+}
+std::optional<std::pair<std::string, uint8_t>>
+annotation_slot(const std::string& text, size_t start, size_t end, const Lexical& lexical) {
+    std::vector<std::string> segments;
+    size_t at = start;
+    for (;;) {
+        const auto colons = skip_blank_back(text, at);
+        if (colons < 2 || text[colons - 1] != ':' || text[colons - 2] != ':') {
+            break;
+        }
+        const auto [seg, seg_start] = word_before(text, colons - 2);
+        if (seg.empty()) {
+            return std::nullopt;
+        }
+        segments.emplace_back(seg);
+        at = seg_start;
+    }
+    if (segments.empty()) {
+        return std::nullopt;
+    }
+    const auto at_sign = skip_blank_back(text, at);
+    if (at_sign == 0 || text[at_sign - 1] != '@') {
+        return std::nullopt;
+    }
+    std::reverse(segments.begin(), segments.end());
+    std::string qualifier;
+    for (size_t i = 0; i < segments.size(); ++i) {
+        if (i > 0) {
+            qualifier += '.';
+        }
+        qualifier += segments[i];
+    }
+    return std::pair{std::move(qualifier), annotation_target_mask(text, start, end, lexical)};
+}
+std::vector<Candidate> annotation_candidates(const Program& program, const Unit& root,
+                                             const std::string& qualifier, uint8_t mask) {
+    std::vector<Candidate> out;
+    std::set<std::string> seen;
+    Docs docs;
+    if (annotations::reserved_namespace(qualifier)) {
+        unsigned builtin_mask = 0;
+        if (mask & AnnStruct) {
+            builtin_mask |= annotations::Struct | annotations::CStruct | annotations::CUnion |
+                            annotations::Declaration;
+        }
+        if (mask & AnnEnum) {
+            builtin_mask |= annotations::Enum | annotations::Declaration;
+        }
+        if (mask & AnnField) {
+            builtin_mask |= annotations::Field | annotations::GpuField | annotations::CField;
+        }
+        if (mask & AnnVariant) {
+            builtin_mask |= annotations::Variant;
+        }
+        if (mask & AnnFn) {
+            builtin_mask |=
+                annotations::Function | annotations::CFunction | annotations::Declaration;
+        }
+        for (const auto& entry : annotations::entries()) {
+            if (entry.space == qualifier && (entry.targets & builtin_mask) != 0 &&
+                seen.insert(std::string(entry.name)).second) {
+                out.push_back({std::string(entry.name),
+                               StructItem,
+                               Items,
+                               "@" + std::string(entry.space) + "::" + std::string(entry.name),
+                               std::string(entry.attaches),
+                               {}});
+            }
+        }
+        return out;
+    }
+    const Unit* target_unit = exact_unit(program, root, qualifier);
+    if (!target_unit) {
+        return out;
+    }
+    const auto consider_struct = [&](const std::string& label, const Unit& owner,
+                                     const Structure& st, bool is_public) {
+        const bool is_visible = is_public || owner.module.name == root.module.name;
+        if (!is_visible || st.meta_annotation_targets == 0 ||
+            (st.meta_annotation_targets & mask) == 0 || !seen.insert(label).second) {
+            return;
+        }
+        auto described = describe(owner, st);
+        std::string doc = described.declaration.end > described.declaration.start && owner.source
+                              ? docs(owner.source->text, described.declaration)
+                              : std::string{};
+        out.push_back({label,
+                       StructItem,
+                       Items,
+                       short_detail(std::move(described.detail)),
+                       std::move(doc),
+                       {}});
+    };
+    for (const auto& st : target_unit->module.structures) {
+        consider_struct(st.name, *target_unit, st, st.public_symbol);
+    }
+    if (target_unit != &root && program.structures) {
+        for (const auto& [name, imported] : target_unit->imported_symbols) {
+            if (!imported.reexported || imported.kind != Unit::ImportedSymbol::Kind::Structure ||
+                imported.unit >= program.units.size()) {
+                continue;
+            }
+            const auto& owner = *program.units[imported.unit];
+            const auto key = owner.module.name + '.' + imported.name;
+            if (const auto found = program.structures->find(key);
+                found != program.structures->end()) {
+                consider_struct(name, owner, *found->second, true);
+            }
+        }
+    }
+    return out;
+}
 } // namespace
 
 Json Server::completion(Document& document, const Json& params) {
@@ -1052,6 +1362,41 @@ Json Server::completion(Document& document, const Json& params) {
     size_t after = end;
     while (after < text.size() && (text[after] == ' ' || text[after] == '\t')) {
         ++after;
+    }
+    // UA.7: `@m::` annotation slot, answered from the checked program (or last-good base when
+    // the incomplete `@m::` failed parsing) without probing.
+    if (const auto ann = annotation_slot(text, start, end, lexical); ann) {
+        const auto* base = current(document);
+        if ((!base || !base->program || base->program->units.empty()) && document.base &&
+            document.base->program && !document.base->program->units.empty()) {
+            base = document.base.get();
+        }
+        if ((!base || !base->program || base->program->units.empty()) && document.probe_base &&
+            document.probe_base->program && !document.probe_base->program->units.empty()) {
+            base = document.probe_base.get();
+        }
+        if (!base || !base->program || base->program->units.empty()) {
+            return empty;
+        }
+        auto items = Json::array();
+        for (auto& candidate : annotation_candidates(*base->program, *base->program->units.front(),
+                                                     ann->first, ann->second)) {
+            auto item = Json::object()
+                            .set("label", Json::string(candidate.label))
+                            .set("kind", Json::number(candidate.kind))
+                            .set("sortText",
+                                 Json::string(std::string(1, candidate.group) + candidate.label))
+                            .set("detail", Json::string(candidate.detail));
+            if (!candidate.documentation.empty()) {
+                item.set("documentation", Json::object()
+                                              .set("kind", Json::string("markdown"))
+                                              .set("value", Json::string(candidate.documentation)));
+            }
+            items.push(std::move(item));
+        }
+        return Json::object()
+            .set("isIncomplete", Json::boolean(false))
+            .set("items", std::move(items));
     }
     // IS1 C3: a conformance list / statement interface or `fn S.` method name, answered from
     // the current analysis (no probe: the slot is item-level text the checker skips).

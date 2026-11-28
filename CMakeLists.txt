@@ -1314,7 +1314,7 @@ if(BUILD_TESTING)
   add_test(NAME incremental-fuzz-smoke COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/incremental_fuzz.py"
     --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/incremental-fuzz-work"
     --replay "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/incremental/regressions.json"
-    --sequences 10 --max-ops 4 --lines 1500 --modules 5 --flags --reexport --static --conform)
+    --sequences 10 --max-ops 4 --lines 1500 --modules 5 --flags --reexport --static --conform --annotations)
   set_tests_properties(incremental-fuzz-smoke PROPERTIES LABELS fast)
   # Replay semantics with a stubbed build: a regression replays under its recorded max_ops and ops.
   add_test(NAME incremental-fuzz-replay COMMAND "${Python3_EXECUTABLE}" -I

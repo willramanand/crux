@@ -86,6 +86,24 @@ class Replay(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(err.count("replay diverged"), 1)
 
+    def test_annotations_overlay_runs_all_ops(self):
+        work = Path(WORK) if WORK else Path(tempfile.mkdtemp(prefix="fuzz-ann-"))
+        saved = work / "ann-regressions.json"
+        saved.unlink(missing_ok=True)
+        rc, _ = fuzz(work, "--sequences", "8", "--max-ops", "6", "--annotations", "--regressions", str(saved))
+        self.assertEqual(rc, 1)
+        entries = json.loads(saved.read_text())
+        self.assertTrue(any(entry.get("annotations") for entry in entries))
+        self.assertTrue(any(op.startswith("annotations ") for entry in entries for op in entry["ops"]))
+        rc, err = fuzz(work, "--sequences", "0", "--max-ops", "4", "--replay", str(saved))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("diverged", err)
+        run_dir = work / "run"
+        provider_texts = [p.read_text() for p in (run_dir / "app" / "src").glob("*.cx")]
+        self.assertTrue(any("pub struct ATag" in t and "pub struct AnnRec" in t for t in provider_texts))
+        main_text = (run_dir / "app" / "src" / "main.cx").read_text()
+        self.assertIn("fn ann_check<T: meta::Record>(): u64", main_text)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

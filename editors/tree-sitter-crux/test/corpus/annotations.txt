@@ -1,0 +1,234 @@
+================================================================================
+User annotations and const for iteration
+================================================================================
+
+module net;
+
+@meta::annotation("field")
+pub struct Bits {
+    pub bits: u8;
+}
+
+@meta::annotation("struct", "enum", "variant", "fn")
+@meta::fields("all")
+pub struct Tag {
+    pub label: StringView = "v1";
+}
+
+@net::Tag { label: "player" }
+@layout::align(8)
+pub struct Player {
+    @net::Bits { bits: 5 }
+    pub team: u32;
+    @json::Skip
+    secret: u32;
+}
+
+@net::Tag
+pub enum Packet {
+    @net::Tag { label: "ping" }
+    Ping {
+        @net::Bits { bits: 3 }
+        pub seq: u32,
+    },
+    Pong,
+}
+
+@net::Tag
+fn write_all<T>(v: &T) {
+    const for (f in meta::fields<T>()) {
+        let _ = f.name();
+    }
+    const for <F: Encode>(f in meta::fields<T>()) {
+        let _ = f.name();
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (module_path
+      (identifier)))
+  (struct_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content))
+          (string_literal
+            (string_content))
+          (string_literal
+            (string_content))
+          (string_literal
+            (string_content))))
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (string_literal
+            (string_content)))))
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier)
+        (string_literal
+          (string_content)))))
+  (struct_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (initializer_list
+          (field_initializer
+            (field_identifier)
+            (string_literal
+              (string_content)))))
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))
+        (arguments
+          (integer_literal))))
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (annotations
+          (annotation
+            (annotation_path
+              (identifier)
+              (identifier))
+            (initializer_list
+              (field_initializer
+                (field_identifier)
+                (integer_literal)))))
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (annotations
+          (annotation
+            (annotation_path
+              (identifier)
+              (identifier))))
+        (field_identifier)
+        (type_identifier))))
+  (enum_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))))
+    (visibility_modifier)
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (annotations
+          (annotation
+            (annotation_path
+              (identifier)
+              (identifier))
+            (initializer_list
+              (field_initializer
+                (field_identifier)
+                (string_literal
+                  (string_content))))))
+        (identifier)
+        (variant_field_list
+          (variant_field
+            (annotations
+              (annotation
+                (annotation_path
+                  (identifier)
+                  (identifier))
+                (initializer_list
+                  (field_initializer
+                    (field_identifier)
+                    (integer_literal)))))
+            (visibility_modifier)
+            (field_identifier)
+            (type_identifier))))
+      (enum_variant
+        (identifier))))
+  (function_declaration
+    (annotations
+      (annotation
+        (annotation_path
+          (identifier)
+          (identifier))))
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)))
+    (parameter_list
+      (parameter
+        (identifier)
+        (reference_type
+          (type_identifier))))
+    (block
+      (const_for_statement
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments))
+        (block
+          (let_declaration
+            (identifier)
+            (call_expression
+              (member_expression
+                (identifier)
+                (field_identifier))
+              (arguments)))))
+      (const_for_statement
+        (type_parameters
+          (type_parameter
+            (type_identifier)
+            (type_bounds
+              (type_identifier))))
+        (identifier)
+        (call_expression
+          (generic_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (type_arguments
+              (type_identifier)))
+          (arguments))
+        (block
+          (let_declaration
+            (identifier)
+            (call_expression
+              (member_expression
+                (identifier)
+                (field_identifier))
+              (arguments))))))))
