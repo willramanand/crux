@@ -10973,6 +10973,24 @@ fn main(): i32 {
                     "    let g = Graph<A>.begin(&arena);\n    discard move g;\n    return 7;\n}\n",
                     exit_code=7)
 
+    def test_alias_target_sees_template_projection_bounds(self):
+        # RF2.d.7 (Rhift F-048): `type PassFn<B: I> = &Fn(&mut Pass<B>);` (and `type CPass =
+        # Pass<C>;`) over `struct Pass<B: I> { raw: B.Item; }` was E0100 "type parameter 'B' has
+        # no associated type 'Item'": module aliases resolved in the constants pass, before the
+        # struct templates' bounds.
+        source = ("module main;\ninterface I { type Item; }\nstruct C impl I {}\ntype C.Item = i32;\n"
+                  "struct Pass<B: I> { raw: B.Item; }\ntype PassFn<B: I> = &Fn(&mut Pass<B>);\n"
+                  "type CPass = Pass<C>;\n"
+                  "fn run(f: PassFn<C>, p: &mut CPass): i32 { f(p); return p.raw; }\n"
+                  "fn main(): i32 {\n    var p = CPass { raw: 40 };\n"
+                  "    let bump = fn(q: &mut Pass<C>) { q.raw = q.raw + 2; };\n"
+                  "    return run(&bump, &mut p);\n}\n")
+        self.native(source, exit_code=42)
+        # Bounds still bite: an alias over the template keeps the projection's E0100 for an
+        # unbounded parameter.
+        self.reject("module main;\ninterface I { type Item; }\nstruct Pass<B> { raw: B.Item; }\n"
+                    "type PassFn<B: I> = &Fn(&mut Pass<B>);\nfn main(): i32 { return 0; }\n", "E0100")
+
     def test_fn_types_over_generic_params(self):
         # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`
         # params were E0901 "function pointer types over generic parameters"; substitute / unify

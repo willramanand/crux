@@ -18763,8 +18763,12 @@ class Checker {
             }
             check_constant(c);
         }
-        // Unused aliases still report cycles and bounds; importers find them resolved. A
-        // failure poisons the alias (resolve_alias).
+    }
+    // Unused aliases still report cycles and bounds; importers find them resolved. A failure
+    // poisons the alias (resolve_alias). RF2.d.7 (F-048): run once every struct / enum / alias
+    // template's bounds resolve (Phases::signatures), so a target instantiating `Pass<B>` whose
+    // field is `B.Item` sees B's bounds.
+    void resolve_module_aliases() {
         for (auto& alias : module.aliases) {
             if (!alias.poisoned) {
                 recover(s, [&] { resolve_alias(program, unit, alias); });
@@ -20996,6 +21000,14 @@ class Phases {
         }
         if (types_dump) {
             end_bounds_dump(program, *types_dump);
+        }
+        // RF2.d.7 (F-048): module aliases resolve after the template bounds above (dependencies
+        // first, as constants did).
+        for (size_t index : units_in_order()) {
+            const Visiting visiting(program, program.units[index].get());
+            if (checkers[index]) {
+                checkers[index]->resolve_module_aliases();
+            }
         }
         // H3.1b3 (D702): named const directive arguments, before any field resolves (a generic
         // instance copies its template's directives then).
