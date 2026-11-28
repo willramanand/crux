@@ -223,6 +223,8 @@ CRUX_LLVM_FN(LLVMBuildExtractElement)
 CRUX_LLVM_FN(LLVMBuildInsertElement)
 CRUX_LLVM_FN(LLVMBuildShuffleVector)
 CRUX_LLVM_FN(LLVMConstVector)
+// VG G4 (std::source::Caller): constant struct literal initializers.
+CRUX_LLVM_FN(LLVMConstStructInContext)
 // H7.0b: cross object emission (aarch64 profiles; RISCV for H8). LLVM-C.dll and
 // libLLVM-23.so both export these (probed 2026-11-25).
 CRUX_LLVM_INIT(LLVMInitializeAArch64TargetInfo)

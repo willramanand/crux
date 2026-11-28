@@ -4266,6 +4266,35 @@ class LspTests(unittest.TestCase):
         self.assertEqual(by_label.get(': i32'),position(text,text.index(' = add'),False),got)
         self.assertEqual(client.stop(),0)
 
+    def test_vg_g4_caller_inlay_hint(self):
+        text=(
+            'module main;\n'
+            'import std::source as source;\n'
+            'import std::string::StringView;\n'
+            'struct Cmds { tag: i32; }\n'
+            'fn Cmds.emit(self: &Self, name: StringView, at: source::Caller): u32 {\n'
+            '    return at.line();\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    let h = source::here();\n'
+            '    let c = Cmds { tag: 1 };\n'
+            '    let _line = c.emit("door");\n'
+            '    let _explicit = c.emit("gate", h);\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        main=self.write('main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual(errors(client.diagnostics(main)),[])
+        got=client.result('textDocument/inlayHint',{'textDocument':{'uri':uri(main)},
+            'range':{'start':position(text,0,False),'end':position(text,len(text),False)}})
+        labels={h['label']:h['position'] for h in got}
+        self.assertEqual(labels.get('at: main.cx:9'),position(text,text.index('here()') + 5,False),got)
+        self.assertEqual(labels.get(', at: main.cx:11'),position(text,text.index('"door")') + 6,False),got)
+        self.assertNotIn(', at: main.cx:12',labels,got)
+        self.assertEqual(client.stop(),0)
+
     def test_inlay_hints_cut_at_the_cap(self):
         # c-debt-batch8 (R3c.5b row): max_inlay_hints (5000) cut untested. 1700 lines of
         # `let vN = add(1, 2);` = 5100 hints (type + 2 parameter names) -> first 5000 in document

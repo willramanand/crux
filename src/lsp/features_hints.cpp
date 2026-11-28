@@ -190,11 +190,12 @@ Json Server::inlay_hints(Document& document, const Json& params) {
             const auto& parameters = callee->function->parameters;
             // `value.method(...)`: the receiver is not an argument. `Type.method(value, ...)`
             // passes it first, so it is labelled like any parameter (D362).
-            size_t parameter =
+            const size_t start_parameter =
                 callee->function->receiver &&
                         !type_qualified(text, reference.span.start, callee->function->name)
                     ? 1
                     : 0;
+            size_t parameter = start_parameter;
             size_t argument = open + 1;
             const auto label = [&](size_t start, size_t end) {
                 start = skip_space(text, start, end);
@@ -211,15 +212,46 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                     hints.push_back({start, name + ":", 2, false, true, {}});
                 }
             };
+            size_t comma_count = 0;
             for (const auto& cut : scan->cuts(frame)) {
                 if (!cut.comma) {
                     continue;
                 }
                 label(argument, cut.end);
                 ++parameter;
+                ++comma_count;
                 argument = cut.next;
             }
             label(argument, frame_at->end);
+            const bool trailing_arg = skip_space(text, argument, frame_at->end) < frame_at->end;
+            const size_t written_args = comma_count + (trailing_arg ? 1 : 0);
+            if (!parameters.empty() && start_parameter + written_args + 1 == parameters.size() &&
+                inside(frame_at->end)) {
+                const auto& last_type = parameters.back().type;
+                const Structure* st = nullptr;
+                if (last_type.form == Type::Named && !last_type.args && analysis->program &&
+                    analysis->program->structures) {
+                    if (auto found = analysis->program->structures->find(last_type.name.str());
+                        found != analysis->program->structures->end()) {
+                        st = found->second;
+                    }
+                }
+                if (st && st->module_name == "std.source" && st->name == "Caller") {
+                    const auto slash = path.find_last_of("/\\");
+                    const auto basename =
+                        slash == std::string::npos ? path : path.substr(slash + 1);
+                    const auto line = analysis->source->position(reference.span.start).first;
+                    const bool has_prior = written_args > 0 || comma_count > 0;
+                    hints.push_back({frame_at->end,
+                                     (has_prior ? std::string(", ") : std::string()) +
+                                         parameters.back().name + ": " + basename + ":" +
+                                         std::to_string(line),
+                                     2,
+                                     false,
+                                     false,
+                                     {}});
+                }
+            }
         }
         // Borrow sources the checker inferred (D221): root unit signatures without `from`.
         if (hint_settings.borrow_sources && analysis->program &&

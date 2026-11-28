@@ -332,6 +332,21 @@ LLVMValueRef LlvmSink::init_value(IrType ir, const lowering::Init& init) {
         }
         return api.LLVMConstArray2(type(init.element), elements.data(), elements.size());
     }
+    case Kind::Address: {
+        if (auto* g = api.LLVMGetNamedGlobal(module, unsigiled(init.text).c_str())) {
+            return g;
+        }
+        throw std::logic_error("internal error: unknown global in initializer: " + init.text);
+    }
+    case Kind::Struct: {
+        std::vector<LLVMValueRef> fields;
+        fields.reserve(init.elements.size());
+        for (size_t i = 0; i < init.elements.size(); ++i) {
+            fields.push_back(init_value(init.element->fields[i], init.elements[i]));
+        }
+        return api.LLVMConstStructInContext(context, fields.data(),
+                                            static_cast<unsigned>(fields.size()), 0);
+    }
     }
     throw std::logic_error("internal error: unknown initializer kind");
 }

@@ -36283,6 +36283,70 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_vg_g4_source_caller(self):
+        program = (
+            "module main;\n"
+            "import std::source as source;\n"
+            "import std::slice;\n"
+            "import std::string::StringView;\n"
+            "struct Cmds { count: i32; }\n"
+            "fn Cmds.emit(self: &Self, name: StringView, at: source::Caller): source::Caller {\n"
+            "    discard name;\n"
+            "    return at;\n"
+            "}\n"
+            "fn generic_site<T>(v: T, at: source::Caller): source::Caller {\n"
+            "    discard move v;\n"
+            "    return at;\n"
+            "}\n"
+            "fn fp_site(x: i32, at: source::Caller): u32 {\n"
+            "    discard x;\n"
+            "    return at.line();\n"
+            "}\n"
+            "fn helper(c: &Cmds): source::Caller {\n"
+            "    return c.emit(\"inside\");\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let h = source::here();\n"
+            "    if (h.line() != 22 || h.column() == 0) { return 1; }\n"
+            "    if (!slice::eq<u8>(h.function().bytes(), \"main\".bytes())) { return 2; }\n"
+            "    if (h.file().byte_len() == 0) { return 3; }\n"
+            "    let fc = h.file_c();\n"
+            "    if (fc.len() != h.file().byte_len()) { return 4; }\n"
+            "    unsafe {\n"
+            "        if (*(fc.ptr().add(fc.len())) != 0) { return 12; }\n"
+            "    }\n"
+            "    let c = Cmds { count: 1 };\n"
+            "    let s1 = c.emit(\"door\");\n"
+            "    let s2 = c.emit(\"window\");\n"
+            "    if (s1.line() != 32 || s2.line() != 33) { return 5; }\n"
+            "    if (s1 == s2 || s1.id() == s2.id()) { return 6; }\n"
+            "    let fwd = c.emit(\"gate\", h);\n"
+            "    if (fwd != h || fwd.line() != h.line() || fwd.id() != h.id()) { return 7; }\n"
+            "    let hs = helper(&c);\n"
+            "    if (!slice::eq<u8>(hs.function().bytes(), \"helper\".bytes())) { return 8; }\n"
+            "    if (hs.line() != 19) { return 9; }\n"
+            "    let gs = generic_site<i32>(42);\n"
+            "    if (gs.line() != 41 || !slice::eq<u8>(gs.function().bytes(), \"main\".bytes())) { return 10; }\n"
+            "    let fp: fn(i32, source::Caller): u32 = fp_site;\n"
+            "    let fp_line = fp(7);\n"
+            "    if (fp_line != 44) { return 11; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+        rejects = [
+            ("import std::source as source; fn bad(a: source::Caller, b: i32) {}", "E0881"),
+            ("import std::source as source; fn dup(a: source::Caller, b: source::Caller) {}", "E0881"),
+            ("import std::source as source; extern C fn c_bad(a: source::Caller);", "E0881"),
+            ("import std::source as source; export C fn c_exp(a: source::Caller) {}", "E0881"),
+        ]
+        for bad_src, code in rejects:
+            with self.subTest(bad_src=bad_src):
+                self.reject("module main; " + bad_src + " fn main(): i32 { return 0; }", code)
+
 
 
 

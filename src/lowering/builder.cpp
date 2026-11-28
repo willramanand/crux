@@ -670,6 +670,20 @@ void check_init(const IrTypes& types, IrType type, const Init& init) {
             check_init(types, init.element, element);
         }
         return;
+    case Init::Kind::Address:
+        if (type != types.ptr()) {
+            init_mismatch("ptr", type);
+        }
+        return;
+    case Init::Kind::Struct:
+        if (!init.element || init.element->kind != IrTypeNode::Struct || type != init.element ||
+            type->fields.size() != init.elements.size()) {
+            init_mismatch(init.element ? init.element.text() : std::string("struct"), type);
+        }
+        for (size_t i = 0; i < init.elements.size(); ++i) {
+            check_init(types, type->fields[i], init.elements[i]);
+        }
+        return;
     }
     throw std::logic_error("internal error: unknown initializer kind");
 }
@@ -691,6 +705,18 @@ std::string init_spelling(const Init& init) {
                 .append(init_spelling(init.elements[i]));
         }
         return text + "]";
+    }
+    case Init::Kind::Address:
+        return init.text;
+    case Init::Kind::Struct: {
+        std::string text = "{ ";
+        for (size_t i = 0; i < init.elements.size(); ++i) {
+            text.append(i ? ", " : "")
+                .append(init.element->fields[i].text())
+                .append(" ")
+                .append(init_spelling(init.elements[i]));
+        }
+        return text + " }";
     }
     }
     throw std::logic_error("internal error: unknown initializer kind");

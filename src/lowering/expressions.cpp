@@ -483,6 +483,8 @@ static bool zero_bits(const Init& init) {
         return init.text == positive_zero;
     case Init::Kind::Bytes:
     case Init::Kind::Array:
+    case Init::Kind::Address:
+    case Init::Kind::Struct:
         return false;
     }
     return false;
@@ -673,6 +675,10 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             const auto [hi, lo] = reflect_type_id(e.cast_type);
             fn.store(fn.integer(types.i64(), std::to_string(hi)), fn.field(dest, 0));
             fn.store(fn.integer(types.i64(), std::to_string(lo)), fn.field(dest, 1));
+            return;
+        }
+        if (e.text == "caller_location") {
+            fn.store(caller_location(e).value(types), fn.field(dest, 0));
             return;
         }
         if (e.text.starts_with("int.")) {
@@ -1456,6 +1462,26 @@ Value Backend::atomic_operation(const Expr& e, const Addr* dest) {
     // bool: and / or / xor / swap keep the byte 0 / 1 (the checker refuses nand and arithmetic).
     return narrow(fn.atomic_rmw(rmw, pointer, operand(*e.args[1]), align, order));
 }
+Addr Backend::caller_location(const Expr& e) {
+    const auto& unit = *program.units[current_unit];
+    const auto path =
+        remap_path(unit.runtime_path.empty() ? source->path : unit.runtime_path, options.remap);
+    const auto& fn_name = e.link_name;
+    const auto [line, column] = source->position(e.span.start);
+    const auto file_sym = text_global_name(path);
+    const auto fn_sym = text_global_name(fn_name);
+    const auto i32 = types.i32();
+    const auto i64 = types.i64();
+    const auto record_type = types.literal({types.ptr(), i64, types.ptr(), i64, i32, i32}, true);
+    auto init = Init::record(
+        record_type, {Init::address(file_sym), Init::integer(std::to_string(path.size())),
+                      Init::address(fn_sym), Init::integer(std::to_string(fn_name.size())),
+                      Init::integer(std::to_string(line)), Init::integer(std::to_string(column))});
+    // Distinct call sites must keep distinct static record addresses for Caller.id() (VG G4),
+    // so emit `private constant` without `unnamed_addr`.
+    return module.global("@.caller." + std::to_string(caller_counter++), "private constant",
+                         record_type, init);
+}
 Value Backend::pointer_method(const Expr& e, Value* present) {
     const auto& op = e.text;
     if (op.starts_with("atomic.")) {
@@ -1573,6 +1599,9 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         val = fn.insert(val, fn.integer(i64, std::to_string(hi)), 0);
         val = fn.insert(val, fn.integer(i64, std::to_string(lo)), 1);
         return val;
+    }
+    if (op == "caller_location") {
+        return fn.insert(fn.poison(ir(e.type)), caller_location(e).value(types), 0);
     }
     // H2.3a: a layout query the checker could not fold (`T` a generic parameter, substituted
     // per instance into cast_type).

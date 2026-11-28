@@ -1,0 +1,80 @@
+/// Compiler-supplied source call-site location (`Caller`) (VG, G4).
+/// Layer: core.
+module std::source;
+
+import std::ffi::CStr;
+import std::ops as ops;
+import std::slice;
+import std::string::StringView;
+
+/// Static rodata record emitted in the caller's CGU for a `Caller` call site.
+pub c struct LocationRecord {
+    pub file_ptr: const u8*;
+    pub file_len: usize;
+    pub fn_ptr: const u8*;
+    pub fn_len: usize;
+    pub line: u32;
+    pub column: u32;
+}
+
+/// Source code location of a call site, automatically synthesized by the compiler when declared as
+/// a trailing function/method parameter of type `std::source::Caller`.
+pub struct Caller impl ops::Eq {
+    record: const LocationRecord*;
+}
+
+/// Returns the caller's remapped source file path.
+pub fn Caller.file(self: &Self): StringView from self {
+    unsafe {
+        let rec = self.record.read();
+        let bytes = Slice.from_raw_parts(self, rec.file_ptr, rec.file_len);
+        return StringView.from_utf8_unchecked(bytes);
+    }
+}
+
+/// Returns the caller's enclosing function name.
+pub fn Caller.function(self: &Self): StringView from self {
+    unsafe {
+        let rec = self.record.read();
+        let bytes = Slice.from_raw_parts(self, rec.fn_ptr, rec.fn_len);
+        return StringView.from_utf8_unchecked(bytes);
+    }
+}
+
+/// Returns the 1-based source line number of the call site.
+pub fn Caller.line(self: &Self): u32 {
+    unsafe {
+        return self.record.read().line;
+    }
+}
+
+/// Returns the 1-based source column number of the call site.
+pub fn Caller.column(self: &Self): u32 {
+    unsafe {
+        return self.record.read().column;
+    }
+}
+
+/// Returns the caller's NUL-terminated file path as a `CStr` (for zero-copy C/Tracy interop).
+pub fn Caller.file_c(self: &Self): CStr from self {
+    unsafe {
+        let rec = self.record.read();
+        let bytes = Slice.from_raw_parts(self, rec.file_ptr, rec.file_len + 1);
+        return CStr.from_bytes_with_nul_unchecked(bytes);
+    }
+}
+
+/// Returns a unique address identifying this distinct call site within the running binary.
+pub fn Caller.id(self: &Self): usize {
+    return self.record.addr() as usize;
+}
+
+/// Identity equality between two `Caller` values (comparing their static call-site records).
+pub fn Caller.eq(self: &Self, other: &Caller): bool {
+    return self.record.addr() == other.record.addr();
+}
+
+/// Returns the call site where `source::here()` itself was invoked (like Zig `@src`).
+pub fn here(at: Caller): Caller {
+    return at;
+}

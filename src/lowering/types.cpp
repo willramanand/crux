@@ -259,16 +259,21 @@ IrType Backend::ir(const Type& t) {
 std::string Backend::ty(const Type& t) {
     return ir(t).text();
 }
-Value Backend::text_view(const std::string& bytes) {
+std::string Backend::text_global_name(const std::string& bytes) {
     auto found = text_constants.find(bytes);
     if (found == text_constants.end()) {
         auto name = "@.text." + std::to_string(text_constants.size());
         auto global = module.global(name, "private unnamed_addr constant",
                                     types.array(bytes.size() + 1, types.i8()), Init::bytes(bytes));
-        found = text_constants.emplace(bytes, global).first;
+        found = text_constants.emplace(bytes, std::make_pair(global, name)).first;
     }
+    return found->second.second;
+}
+Value Backend::text_view(const std::string& bytes) {
+    (void)text_global_name(bytes);
+    const auto& global = text_constants.at(bytes).first;
     auto view = fn.insert(fn.poison(types.literal({types.ptr(), types.i64()}, true)),
-                          found->second.value(types), 0);
+                          global.value(types), 0);
     return fn.insert(view, fn.integer(types.i64(), std::to_string(bytes.size())), 1);
 }
 // R6a.9f: a `w"..."` literal's {ptr, len}: the UTF-8 text re-encoded as UTF-16 units in a

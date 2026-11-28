@@ -432,6 +432,37 @@ static Type lang_item_type(const Program& program, std::string_view name) {
 static Type string_view_type(const Program& program) {
     return lang_item_type(program, Type::string_view_name);
 }
+static bool is_caller_type(const Type& t) {
+    return t.form == Type::Named && !t.args && t.name == "std.source.Caller";
+}
+static void validate_caller_parameters(Source& source, const std::vector<Parameter>& parameters,
+                                       bool is_c_abi) {
+    for (size_t i = 0; i < parameters.size(); ++i) {
+        if (!is_caller_type(parameters[i].type)) {
+            continue;
+        }
+        if (is_c_abi) {
+            source.fail("E0881", "an extern or export C function cannot take `std::source::Caller`",
+                        parameters[i].span);
+        } else if (i + 1 != parameters.size()) {
+            source.fail(
+                "E0881",
+                "`std::source::Caller` must be the last parameter (and appears at most once)",
+                parameters[i].span);
+        }
+    }
+}
+static std::unique_ptr<Expr> synthesize_caller(Span span, const Type& caller_type,
+                                               const Function* current_function) {
+    auto call = std::make_unique<Expr>();
+    call->kind = Expr::PointerMethod;
+    call->text = "caller_location";
+    call->type = caller_type;
+    call->span = span;
+    call->link_name = current_function ? current_function->name : "<top>";
+    call->is_place = false;
+    return call;
+}
 void validate_array_storage(const Program& program, Source& source, const Type& type, Span span);
 void charge_nominal_results(Program& program, Source& source, const Type& type, Span span);
 // Answers whether a plain name is a local binding where a type is resolved inside a body.
@@ -10290,6 +10321,10 @@ class Checker {
                 view->args.push_back(std::move(e->args[0]));
                 e->args[0] = std::move(view);
             }
+            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+                e->args.size() == sig.params->size()) {
+                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
+            }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
                        "wrong argument count for closure '" + e->args[0]->text + "': expected " +
@@ -10445,6 +10480,10 @@ class Checker {
                 view = std::move(cast);
             }
             e->args[0] = std::move(view);
+            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+                e->args.size() == sig.params->size()) {
+                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
+            }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
                        "wrong argument count for a call through " + display(pointer) +
@@ -10471,6 +10510,10 @@ class Checker {
                            " closure mutates its captures: call it through `&mut " + display(sig) +
                            "`",
                        e->args[0]->span);
+            }
+            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+                e->args.size() == sig.params->size()) {
+                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
             }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
@@ -10507,6 +10550,10 @@ class Checker {
         }
         const auto& params = *pointer.params;
         const bool variadic = pointer.c_variadic();
+        if (!variadic && !params.empty() && is_caller_type(params.back()) &&
+            e->args.size() == params.size()) {
+            e->args.push_back(synthesize_caller(e->span, params.back(), current_function));
+        }
         if (variadic ? e->args.size() - 1 < params.size() : e->args.size() - 1 != params.size()) {
             s.fail("E0102",
                    "wrong argument count for a call through " + display(pointer) + ": expected " +
@@ -16754,6 +16801,9 @@ class Checker {
         case Expr::Present:
         case Expr::OptionalTest:
         case Expr::PointerMethod: // made from a checked Call / MethodCall, never re-checked
+            if (e->text == "caller_location") {
+                break;
+            }
             throw std::logic_error("internal error: expression checked twice");
         case Expr::Integer:
             if (e->embed_pending) {
@@ -17310,6 +17360,10 @@ class Checker {
             if (!f.parameters.empty() && f.parameters.back().params &&
                 e->args.size() + 1 >= f.parameters.size()) {
                 params_arguments(e, f);
+            } else if (!f.parameters.empty() && is_caller_type(f.parameters.back().type) &&
+                       e->args.size() + 1 == f.parameters.size()) {
+                e->args.push_back(
+                    synthesize_caller(e->span, f.parameters.back().type, current_function));
             }
             if (f.c_variadic && e->args.size() > f.parameters.size()) {
                 // H9.1a (spec 14): the fixed arguments as usual, the rest by E0870.
@@ -21550,6 +21604,7 @@ class Phases {
                         for (const auto& parameter : r.parameters) {
                             requirement_type(*unit, interface, parameter.type, parameter.span);
                         }
+                        validate_caller_parameters(*unit->source, r.parameters, false);
                         requirement_type(*unit, interface, r.result, r.span);
                         requirement_from(*unit, r);
                         requirement_lends_fails(*unit->source, interface, r);
@@ -21614,6 +21669,8 @@ class Phases {
                                            f.span);
                     }
                     closure_parameters_stay(*unit, f);
+                    validate_caller_parameters(*unit->source, f.parameters,
+                                               f.c_abi != Function::CAbi::None);
                     if (f.c_abi != Function::CAbi::None) {
                         c_signature(*unit, f, written);
                     }

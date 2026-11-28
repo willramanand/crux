@@ -138,8 +138,11 @@ class Backend {
     std::vector<Addr> statement_slots;
     // Constant array literals by type + value text, each emitted once per module.
     std::map<std::string, Addr> array_constants;
-    // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3).
-    std::map<std::string, Addr> text_constants;
+    // String literal bytes (NUL-terminated globals), each emitted once per module (R2 step 3),
+    // alongside their global symbol name (VG G4 Caller records).
+    std::map<std::string, std::pair<Addr, std::string>> text_constants;
+    // VG G4 (std::source::Caller): distinct static call-site records emitted per site.
+    size_t caller_counter = 0;
     // R6a.9f `w"..."` literals by UTF-8 text: the UTF-16 global + its unit count.
     std::map<std::string, std::pair<Addr, size_t>> wide_constants;
     // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
@@ -531,7 +534,10 @@ class Backend {
     Value arithmetic(const Expr& e, const Value& a, const Value& b);
     Value expression(const Expr& e);
     Value expression_value(const Expr& e);
-    // A string literal as a StringView {ptr, len} over a private constant (R2 step 3).
+    // A string literal as a StringView {ptr, len} over a private constant (R2 step 3),
+    // and its cached @.text.N global name / caller location global (VG G4).
+    std::string text_global_name(const std::string& bytes);
+    Addr caller_location(const Expr& e);
     Value text_view(const std::string& bytes);
     Value wide_text_view(const std::string& bytes);
     const MatchSlot& match_slot(const Expr& e, const Enumeration& enumeration);

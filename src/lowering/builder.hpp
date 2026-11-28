@@ -373,7 +373,7 @@ struct Callee {
 // constant's spelling (decimal digits, hex float bits), Bytes the raw bytes of a string (the
 // builder escapes them and appends the NUL), Array its elements of type `element`.
 struct Init {
-    enum class Kind { Integer, Floating, Zero, Bytes, Array } kind = Kind::Zero;
+    enum class Kind { Integer, Floating, Zero, Bytes, Array, Address, Struct } kind = Kind::Zero;
     std::string text;
     IrType element;
     std::vector<Init> elements;
@@ -391,6 +391,12 @@ struct Init {
     }
     static Init array(IrType element, std::vector<Init> elements) {
         return {Kind::Array, {}, element, std::move(elements)};
+    }
+    static Init address(std::string global_name) {
+        return {Kind::Address, std::move(global_name), {}, {}};
+    }
+    static Init record(IrType struct_type, std::vector<Init> fields) {
+        return {Kind::Struct, {}, struct_type, std::move(fields)};
     }
 };
 
