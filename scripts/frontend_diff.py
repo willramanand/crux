@@ -150,6 +150,74 @@ def unit_sections(block):
     return head, units
 
 
+def body_sections(unit):
+    """(unit lines before the first fn, [fn section lines], rest section lines) of one bodies
+    unit section."""
+    head, bodies, rest = [], [], []
+    current = head
+    for line in unit:
+        if line.startswith(b"  body "):
+            bodies.append([line])
+            current = bodies[-1]
+        elif line == b"  rest":
+            current = rest
+            rest.append(line)
+        else:
+            current.append(line)
+    return head, bodies, rest
+
+
+def splice_bodies(block, twin, stats):
+    """D-P3.70: the cxx bodies block with each fn the crux twin marks `unsupported` (or the
+    C++ side never checked: `skipped`) replaced by the crux section and the C++ `rest`
+    diagnostics (statics, static asserts, result layouts: no fn) dropped; counts bodies."""
+    def count(reason):
+        stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
+
+    head, units = unit_sections(block)
+    _, crux_units = unit_sections(twin)
+    for n, section in enumerate(units):
+        if n >= len(crux_units):
+            break
+        if crux_units[n][0].endswith(b" unsupported"):
+            count("body-unit")
+            units[n] = crux_units[n]
+            continue
+        unit_head, bodies, rest = body_sections(section)
+        _, crux_bodies, _ = body_sections(crux_units[n])
+        if rest:
+            count("body:rest")
+        # In the crux order (the arena's fns); a C++-only fn (an instance, a desugared member)
+        # drops and a crux-only one stands, both counted.
+        by_name = {}
+        for body in bodies:
+            by_name.setdefault(body[0].split(b" ")[3], []).append(body)
+        spliced = []
+        for mine in crux_bodies:
+            twins = by_name.get(mine[0].split(b" ")[3])
+            fields = mine[0].split(b" ")
+            stats["bodies"] = stats.get("bodies", 0) + 1
+            if not twins:
+                count("body:crux-only")
+                spliced.append(mine)
+                continue
+            body = twins.pop(0)
+            if len(fields) > 5 and fields[4] == b"unsupported":
+                count("body:" + fields[5].decode())
+                body = mine
+            elif body[0].endswith(b" skipped") and mine != body:
+                count("body:cxx-skipped")
+                body = mine
+            elif body == mine:
+                stats["bodies_checked"] = stats.get("bodies_checked", 0) + 1
+            spliced.append(body)
+        for left in by_name.values():
+            for _ in left:
+                count("body:cxx-only")
+        units[n] = unit_head + [line for body in spliced for line in body]
+    return b"\n".join(head + [line for section in units for line in section])
+
+
 def splice_unsupported(cxx_blocks, crux_blocks, stats):
     """The cxx types blocks with each unit the matching crux block marks `unsupported` replaced
     by the crux section (D-P3.33: a counted skip, not a diff); counts units into `stats`."""
@@ -161,6 +229,9 @@ def splice_unsupported(cxx_blocks, crux_blocks, stats):
         twins = by_head.get(block.split(b"\n", 1)[0])
         if not twins:
             out.append(block)
+            continue
+        if block.split(b"\n", 1)[0].endswith(b" bodies"):
+            out.append(splice_bodies(block, twins.pop(0), stats))
             continue
         head, units = unit_sections(block)
         _, crux_units = unit_sections(twins.pop(0))
@@ -255,10 +326,15 @@ def mode_compare(args, items, scratch, pending):
         print(f"frontend_diff: {args.mode} dumps: {stats['blocks']} blocks, "
               f"{stats['bytes'] / 1e6:.1f} MB over {stats['runs']} runs (cxx side)")
     if args.mode == "types":
+        units = {k: v for k, v in stats["reasons"].items() if not k.startswith("body")}
+        bodies = {k: v for k, v in stats["reasons"].items() if k.startswith("body")}
         print(f"frontend_diff: types units: {stats['units'] - stats['unsupported']} checked, "
               f"{stats['unsupported']} unsupported, {stats.get('partial', 0)} with a fields "
               f"tail (counted skips: " +
-              ", ".join(f"{k} {v}" for k, v in sorted(stats["reasons"].items())) + ")")
+              ", ".join(f"{k} {v}" for k, v in sorted(units.items())) + ")")
+        print(f"frontend_diff: types bodies: {stats.get('bodies_checked', 0)} same of "
+              f"{stats.get('bodies', 0)} (counted skips: " +
+              ", ".join(f"{k} {v}" for k, v in sorted(bodies.items())) + ")")
     new, still = [], set()
     for item_id, differs, cxx, crux, _ in results:
         if not differs:
