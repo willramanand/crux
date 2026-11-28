@@ -31,12 +31,16 @@ pub const checked: u32 = 0;
 pub const invalid: u32 = 1;
 
 /// The facts format this pass reads (word 0).
-pub const facts_format: u32 = 4;
+pub const facts_format: u32 = 5;
 /// Format 4 target word bits (target.cpp c_scalar_type: Windows is LLP64, plain char is
 /// unsigned on AArch64 Linux; none = the program has no target, C scalars do not resolve).
 const c_long_32: u32 = 1;
 const c_char_unsigned: u32 = 2;
 const c_has_target: u32 = 4;
+/// Format 5: the target arch (target.cpp c_aggregate_rule: x86_64 = Win64 on Windows, else
+/// SysV; aarch64 = AAPCS64; other arches pass no C record by value).
+const c_x86_64: u32 = 8;
+const c_aarch64: u32 = 16;
 /// Units past this count are refused.
 pub const unit_limit: u32 = 0x0fffffff;
 
@@ -67,7 +71,7 @@ pub struct C {
     types: Table;
     /// Facts: limits and budgets.
     error_limit: u64;
-    /// Format 4: the target's C scalar facts (c_long_32 | c_char_unsigned | c_has_target).
+    /// The target word (c_long_32 | c_char_unsigned | c_has_target | c_x86_64 | c_aarch64).
     c_target: u32;
     type_name_budget: u64;
     alias_result_budget: u64;
@@ -880,7 +884,8 @@ pub fn set_units(c: &mut C, units: (const CxfAst*)?, count: u64) {
 ///        symbol_paths key): the keys imported_symbol finds (aliases, then paths no alias
 ///        shadows), logical module name (start, end; may be empty), import path count P, P x
 ///        (start, end, target unit < U)
-///   format 4: the target word (c_long_32 | c_char_unsigned | c_has_target, at most 7)
+///   format 4: the target word (c_long_32 | c_char_unsigned | c_has_target, format 5 adds
+///        c_x86_64 | c_aarch64: at most 31)
 pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
     c.reset();
     if (!read(c, w, bytes) || units != c.unit_count as u64) {
@@ -1078,7 +1083,7 @@ fn read(c: &mut C, w: Slice<u32>, bytes: Slice<u8>): bool {
             at += 3;
         }
     }
-    if (n - at < 1 || w[at] > 7) {
+    if (n - at < 1 || w[at] > 31) {
         return false;
     }
     c.c_target = w[at];
