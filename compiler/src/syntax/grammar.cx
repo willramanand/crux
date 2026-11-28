@@ -591,6 +591,17 @@ fn type_head(g: &mut G): u32 fails Stop {
         leave(g);
         return ok(compose(g, form, inner));
     }
+    if (eat(g, "&&")) {
+        // CX-279: `&&T` / `&&mut T` is two `&` (one `&&` token by longest match): `& &T`.
+        var form = f_shared;
+        if (eat(g, "mut")) {
+            form = f_mutable;
+        }
+        let inner = try type_head(g);
+        leave(g);
+        let reference = compose(g, form, inner);
+        return ok(compose(g, f_shared, reference));
+    }
     if (eat(g, "own")) {
         let inner = try type_head(g);
         leave(g);
@@ -1774,9 +1785,10 @@ fn raw_address_follows(g: &mut G): bool {
         tok(g, k, "*") || tok(g, k, "(");
 }
 
-/// A prefix operator node over `expr(12, ..)`.
+/// A prefix operator node over `expr(13, ..)`: postfix only, so `as` (12) applies to the whole
+/// prefix expression: `*p as u64` = `(*p) as u64` (C++ `prefix_operand`, CX-463).
 fn prefix(g: &mut G, sub: u8, text: u32, start: usize, named_initializer: bool): u32 fails Stop {
-    let operand = try expr(g, 12, named_initializer, false);
+    let operand = try expr(g, 13, named_initializer, false);
     let id = expr_node(g, sub, start, start, text);
     add(g, id, CxfTag.args, operand);
     return ok(id);
