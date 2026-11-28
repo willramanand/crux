@@ -1,0 +1,22 @@
+// The C ABI between cruxc's C++ driver and the Crux frontend (frontend-crux.md "C ABI seam").
+// Source of truth for both sides: cruxc0 `--emit-header` writes build/generated/cxf_abi.h from
+// the exported signatures in lib.cx and the types here (D-P3.4). Any change to this file or to an
+// export's signature bumps CxfAbiVersion.current (frontend-crux.md "Format-bump plan").
+module abi;
+
+/// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
+/// any other value is refused (the host reports E9000).
+pub c enum CxfAbiVersion: u32 {
+    current = 1,
+}
+
+/// Host services the frontend calls back (filled by src/frontend_cx/host.cpp). The frontend
+/// keeps no host pointer past a call except this table, copied into its session.
+pub c struct CxfHost {
+    /// sizeof(CxfHost) as the host sees it: a different size is refused like a version mismatch.
+    pub size: u32;
+    /// Passed back unchanged as the first argument of every callback.
+    pub context: void*?;
+    /// Monotonic nanoseconds (the host's steady clock).
+    pub now_ns: extern C fn(void*?): u64;
+}

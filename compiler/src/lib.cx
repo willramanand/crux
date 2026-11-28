@@ -1,0 +1,169 @@
+// cxfront: cruxc's frontend in Crux (P3 = S2, docs/architecture/frontend-crux.md). Built by
+// cruxc0 (the C++-only compiler) as a static library + C header and linked into cruxc. P3.0 is
+// the skeleton: the ABI handshake, a session with checked handles, and a selftest the host runs
+// on its pool threads. Every entry point is reentrant (no globals): state lives in the session
+// the host opens per thread.
+module cxfront;
+
+import abi;
+import abi::CxfAbiVersion;
+import abi::CxfHost;
+import std::collection::ArrayList;
+import std::memory;
+
+/// One handle slot. `generation` counts frees, so a freed or forged handle never matches again.
+struct Slot {
+    generation: u32;
+    live: bool;
+}
+
+/// A frontend session: the host's callback table (copied in) and the handle table. Opened by
+/// `cxf_open`, freed by `cxf_close`; C sees it as an opaque pointer.
+struct CxfSession {
+    host: CxfHost;
+    slots: ArrayList<Slot>;
+}
+
+/// The library's ABI revision, for the host's startup handshake.
+export C fn cxf_version(): CxfAbiVersion {
+    return CxfAbiVersion.current;
+}
+
+/// A new session, or null when the host's ABI revision or table size differs from this
+/// library's (the host reports that as E9000) or no table is given.
+export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
+    if (abi_version != CxfAbiVersion.current.raw()) {
+        return null;
+    }
+    var copy = CxfHost { size: 0, context: null, now_ns: no_clock };
+    if let table = host {
+        unsafe {
+            copy = table.read();
+        }
+    }
+    if (copy.size as usize != memory::size_of<CxfHost>()) {
+        return null;
+    }
+    if let found = memory::alloc(
+        memory::size_of<CxfSession>(),
+        memory::align_of<CxfSession>()
+    ) {
+        unsafe {
+            let session: CxfSession* = found.cast<CxfSession>();
+            session.write(CxfSession { host: copy, slots: ArrayList<Slot>.new() });
+            return session;
+        }
+    }
+    return null;
+}
+
+/// Frees a session from `cxf_open` (null is ignored). Its handles die with it.
+export C fn cxf_close(session: CxfSession*?) {
+    if let p = session {
+        unsafe {
+            let value = p.read();
+            discard move value;
+            memory::free(
+                p.cast<u8>(),
+                memory::size_of<CxfSession>(),
+                memory::align_of<CxfSession>()
+            );
+        }
+    }
+}
+
+/// A new handle in `session` (0 = no session). Handles are (generation << 32) | (slot + 1).
+export C fn cxf_handle_new(session: CxfSession*?): u64 {
+    if let p = session {
+        unsafe {
+            return handle_new(&mut *p);
+        }
+    }
+    return 0;
+}
+
+/// Frees `handle`: 0 when it was live in `session`, 1 when refused (forged, already freed,
+/// another session's, or no session). A refused handle changes nothing.
+export C fn cxf_handle_free(session: CxfSession*?, handle: u64): i32 {
+    if let p = session {
+        unsafe {
+            return handle_free(&mut *p, handle);
+        }
+    }
+    return 1;
+}
+
+/// The P3.0 selftest: takes and frees a handle, reads the host clock, and returns
+/// selftest_value(seed) (the host checks it against its own copy). 0 = no session or a handle
+/// round trip that failed.
+export C fn cxf_selftest(session: CxfSession*?, seed: u64): u64 {
+    if let p = session {
+        unsafe {
+            let handle = handle_new(&mut *p);
+            let clock = (*p).host.now_ns;
+            let start = clock((*p).host.context);
+            discard start;
+            if (handle_free(&mut *p, handle) != 0 || handle_free(&mut *p, handle) != 1) {
+                return 0;
+            }
+        }
+        return selftest_value(seed);
+    }
+    return 0;
+}
+
+/// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with
+/// its crash report (D-P3.18).
+export C fn cxf_panic_for_test(code: u32) {
+    assert(code == 0, "cxfront selftest panic");
+}
+
+/// splitmix64 over `seed`, 1024 rounds; mirrored by host.cpp's expected value.
+fn selftest_value(seed: u64): u64 {
+    var state = seed;
+    var mixed: u64 = 0;
+    for (var i: u32 = 0; i < 1024; i += 1) {
+        state = state +% 0x9e3779b97f4a7c15;
+        var z = state;
+        z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+        z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+        mixed = mixed ^ (z ^ (z >> 31));
+    }
+    return mixed;
+}
+
+fn handle_new(s: &mut CxfSession): u64 {
+    for (var i: usize = 0; i < s.slots.len(); i += 1) {
+        if (!s.slots[i].live) {
+            s.slots[i].live = true;
+            return encode(i, s.slots[i].generation);
+        }
+    }
+    s.slots.push(Slot { generation: 1, live: true });
+    let index = s.slots.len() - 1;
+    return encode(index, 1);
+}
+
+fn handle_free(s: &mut CxfSession, handle: u64): i32 {
+    let low = handle & 0xffffffff;
+    if (low == 0 || low > s.slots.len() as u64) {
+        return 1;
+    }
+    let index = (low - 1) as usize;
+    let generation = (handle >> 32) as u32;
+    if (!s.slots[index].live || s.slots[index].generation != generation) {
+        return 1;
+    }
+    s.slots[index].live = false;
+    s.slots[index].generation = s.slots[index].generation +% 1;
+    return 0;
+}
+
+fn encode(index: usize, generation: u32): u64 {
+    return ((generation as u64) << 32) | (index as u64 + 1);
+}
+
+extern C fn no_clock(context: void*?): u64 {
+    discard context;
+    return 0;
+}
