@@ -1324,6 +1324,21 @@ Type Type::fn_interface_type(const std::string& kind, std::vector<Type> params, 
     made.name = kind + made.name.str().substr(2); // `fn(..)` -> `Fn(..)`
     return made;
 }
+Type Type::tuple(std::vector<Type> elements) {
+    Type made;
+    made.form = Tuple;
+    std::string name = "(";
+    for (size_t i = 0; i < elements.size(); ++i) {
+        if (i) {
+            name += ", ";
+        }
+        name += elements[i].name.str();
+    }
+    name += ')';
+    made.name = std::move(name);
+    made.params = std::make_shared<const std::vector<Type>>(std::move(elements));
+    return made;
+}
 // Hot in lowering (every IR type query): dispatch on the length first, then compare against
 // fixed-length views, instead of a chain of strlen + compare calls.
 int Type::bits() const {

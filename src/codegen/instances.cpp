@@ -45,7 +45,7 @@ bool mentions_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
            (t.element && mentions_parameter(*t.element)) ||
            (t.error && mentions_parameter(*t.error)) ||
-           (t.signature_leaf() &&
+           (t.params &&
             std::ranges::any_of(*t.params, [](const Type& p) { return mentions_parameter(p); }));
 }
 size_t type_depth(const Type& t) {
@@ -55,6 +55,11 @@ size_t type_depth(const Type& t) {
     }
     if (t.error) {
         depth = std::max(depth, 1 + type_depth(*t.error));
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            depth = std::max(depth, 1 + type_depth(p));
+        }
     }
     return depth;
 }
@@ -125,6 +130,11 @@ void collect_parameters(const Function& f, const Type& t, std::set<size_t>& out)
     }
     if (t.error) {
         collect_parameters(f, *t.error, out);
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            collect_parameters(f, p, out);
+        }
     }
 }
 // D117 fast path: the generic fns on an expanding cycle (ECMA-335 II.9.2): nodes are (fn, type
@@ -1048,6 +1058,13 @@ class Instantiator {
         c->range_for = s.range_for;
         c->for_in = s.for_in;
         c->for_exclusive = s.for_exclusive;
+        c->destructure_part = s.destructure_part;
+        c->destructure_end = s.destructure_end;
+        if (s.destructure) {
+            auto pat = std::make_shared<Stmt::Destructure>(*s.destructure);
+            pat->type = substitute(pat->type);
+            c->destructure = std::move(pat);
+        }
         c->value_first = s.value_first;
         if (s.annotation) {
             c->annotation = substitute(*s.annotation);

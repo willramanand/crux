@@ -1798,8 +1798,9 @@ class Parser {
             } else if (x == "(") {
                 // Only a parenthesized type: never a call such as `f(b)`.
                 // R4d d2: `fn(` opens a function pointer type's parameters.
+                // L2.1: `: (` opens a tuple return type (`fn(): (i32, i32)`).
                 if (before != "<" && before != "," && before != "(" && before != "&" &&
-                    before != "mut" && before != "own" && before != "fn") {
+                    before != "mut" && before != "own" && before != "fn" && before != ":") {
                     fail_all();
                 } else {
                     ++parens;
@@ -1889,9 +1890,37 @@ class Parser {
         if (eat("(")) {
             // D591: `x as (u8*)` parses the pointer suffix; the checker refuses the cast.
             CastTypeScope scope(*this, false);
-            auto result = type();
+            if (at(")")) {
+                s.fail("E0003", "empty tuple type '()' does not exist; use 'void'", peek().span);
+            }
+            const auto reject_named_element = [&] {
+                if (peek().kind == Token::Word && !reserved_word(peek().text) &&
+                    pos + 1 < ts.size() && ts[pos + 1].text == ":") {
+                    fail_note("E0003", "tuple elements cannot be named", peek().span,
+                              "use a struct for named fields");
+                }
+            };
+            reject_named_element();
+            auto first = type();
+            if (eat(",")) {
+                if (at(")")) {
+                    s.fail("E0003", "tuples require at least 2 elements (no 1-tuples)",
+                           peek().span);
+                }
+                std::vector<Type> elements;
+                elements.push_back(std::move(first));
+                while (!at(")")) {
+                    reject_named_element();
+                    elements.push_back(type());
+                    if (!eat(",")) {
+                        break;
+                    }
+                }
+                need(")");
+                return Type::tuple(std::move(elements));
+            }
             need(")");
-            return result;
+            return first;
         }
         bool c_abi = false;
         Abi abi = Abi::C;
@@ -2652,9 +2681,36 @@ class Parser {
             left->text = t.text;
             left->args.push_back(expr(12, named_initializer));
         } else if (t.text == "(") {
-            left = expr();
-            need(")");
-            left->parenthesized = true;
+            if (at(")")) {
+                s.fail("E0003", "empty tuple literal '()' does not exist", peek().span);
+            }
+            auto first = expr();
+            if (eat(",")) {
+                if (at(")")) {
+                    s.fail("E0003", "tuples require at least 2 elements (no 1-tuples)",
+                           peek().span);
+                }
+                mark(t, SyntaxLayout::List);
+                left = std::make_unique<Expr>();
+                left->kind = Expr::Initializer;
+                left->text = "$tuple";
+                left->args.push_back(std::move(first));
+                while (!at(")")) {
+                    left->args.push_back(expr());
+                    if (!eat(",")) {
+                        break;
+                    }
+                }
+                need(")");
+                left->field_names.reserve(left->args.size());
+                for (size_t i = 0; i < left->args.size(); ++i) {
+                    left->field_names.push_back(std::to_string(i));
+                }
+            } else {
+                need(")");
+                left = std::move(first);
+                left->parenthesized = true;
+            }
         } else if (t.text == "[") {
             mark(t, SyntaxLayout::List);
             left = std::make_unique<Expr>();
@@ -2796,6 +2852,54 @@ class Parser {
                 cast->args.push_back(std::move(left));
                 tree_limit(*cast);
                 left = std::move(cast);
+                continue;
+            }
+            if (at(".") && lowest <= 13 && pos + 1 < ts.size() &&
+                (ts[pos + 1].kind == Token::Number || ts[pos + 1].kind == Token::FloatNumber)) {
+                const auto pure_digits = [](std::string_view text) {
+                    return !text.empty() && std::all_of(text.begin(), text.end(), digit);
+                };
+                take();
+                auto tok = take();
+                if (tok.kind == Token::Number) {
+                    if (!pure_digits(tok.text)) {
+                        s.fail("E0003", "tuple element index must be a decimal integer", tok.span);
+                    }
+                    auto member = std::make_unique<Expr>();
+                    member->kind = Expr::Member;
+                    member->text = tok.text;
+                    member->span = {left->span.start, tok.span.end};
+                    member->args.push_back(std::move(left));
+                    tree_limit(*member);
+                    left = std::move(member);
+                    continue;
+                }
+                const auto dot = tok.text.find('.');
+                const auto first =
+                    dot == std::string::npos ? std::string() : tok.text.substr(0, dot);
+                const auto second =
+                    dot == std::string::npos ? std::string() : tok.text.substr(dot + 1);
+                const bool second_ident = valid_identifier(second) || second == "new";
+                if (dot == std::string::npos || !pure_digits(first) ||
+                    (!pure_digits(second) && !second_ident)) {
+                    s.fail("E0003", "invalid member access after '.'", tok.span);
+                }
+                auto outer = std::make_unique<Expr>();
+                outer->kind = Expr::Member;
+                outer->text = first;
+                outer->span = {left->span.start, tok.span.start + dot};
+                outer->args.push_back(std::move(left));
+                tree_limit(*outer);
+                auto inner = std::make_unique<Expr>();
+                inner->kind = Expr::Member;
+                inner->text = second;
+                if (second_ident && type_arguments_follow()) {
+                    inner->type_args = type_arguments();
+                }
+                inner->span = {outer->span.start, ts[pos - 1].span.end};
+                inner->args.push_back(std::move(outer));
+                tree_limit(*inner);
+                left = std::move(inner);
                 continue;
             }
             if (at(".") && left->kind == Expr::Name) {

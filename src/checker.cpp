@@ -41,6 +41,7 @@ uint64_t body_effect_mark(const Program& program, const Source& source) {
             program.unsettled_instances.size() + program.result_shapes.size() +
             program.closure_environments.size() + program.async_polls.size() +
             program.structure_instances.size() + program.enumeration_instances.size() +
+            program.tuple_structures.size() +
             program.const_functions.size();
     return mark;
 }
@@ -612,6 +613,14 @@ const Structure* distinct_structure(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
 }
+// L2.1 (D633): the canonical anonymous tuple structure `t` names, else null.
+const Structure* is_tuple(const Program& program, const Type& t) {
+    if (t.form != Type::Named || !program.structures || !t.params) {
+        return nullptr;
+    }
+    const auto found = program.structures->find(t.name.str());
+    return found != program.structures->end() && found->second->tuple ? found->second : nullptr;
+}
 // R6a.7 slice 3: a `c enum` crosses the C boundary as its integer representation; R6a.9b: so
 // does any `distinct D: T` over an integer (bind-c handles, `distinct VkBuffer: u64`).
 bool c_distinct_value(const Program& program, const Type& t) {
@@ -692,6 +701,8 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
         return fail([&] { return shown() + " is an optional (its tag has invalid bit patterns)"; });
     case Type::Result:
         return fail([&] { return shown() + " is a result"; });
+    case Type::Tuple:
+        return fail([&] { return shown() + " is unresolved"; });
     case Type::Named:
         break;
     }
@@ -1007,6 +1018,17 @@ bool marker_rule(const Program& program, const Type& t, bool share, MarkerOpen& 
         }
         return true;
     }
+    case Type::Tuple:
+        if (t.params) {
+            for (const auto& elem : *t.params) {
+                std::string inner;
+                if (!marker_rule(program, elem, share, open, why ? &inner : nullptr)) {
+                    return fail([&] { return "its element " + inner; });
+                }
+            }
+            return true;
+        }
+        return false;
     case Type::Named:
         break;
     }
@@ -1463,9 +1485,8 @@ bool mentions_type_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
            (t.element && mentions_type_parameter(*t.element)) ||
            (t.error && mentions_type_parameter(*t.error)) ||
-           (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
-                return mentions_type_parameter(p);
-            }));
+           (t.params && std::ranges::any_of(
+                            *t.params, [](const Type& p) { return mentions_type_parameter(p); }));
 }
 std::optional<size_t> generic_parameter_index(const Function& f, const Type& t) {
     // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
@@ -1877,19 +1898,30 @@ bool same_spellings(const Type& a, const Type& b,
         return true;
     }
     if (a.form != b.form || a.name != b.name || a.spelling != b.spelling ||
-        a.length_text != b.length_text || !a.element != !b.element || !a.error != !b.error) {
+        a.length_text != b.length_text || !a.element != !b.element || !a.error != !b.error ||
+        !a.params != !b.params) {
         return false;
+    }
+    if (a.params) {
+        if (a.params->size() != b.params->size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.params->size(); ++i) {
+            if (!same_spellings((*a.params)[i], (*b.params)[i], seen)) {
+                return false;
+            }
+        }
     }
     return (!a.element || same_spellings(*a.element, *b.element, seen)) &&
            (!a.error || same_spellings(*a.error, *b.error, seen));
 }
 bool same_spellings(const Type& a, const Type& b) {
-    // Fast path: a leaf pair (no element, no error: most types) compares its own fields only;
-    // the set is built just for nested types, where shared subtrees need it.
+    // Fast path: a leaf pair (no element, no error, no params: most types) compares its own
+    // fields only; the set is built just for nested types, where shared subtrees need it.
     if (&a == &b) {
         return true;
     }
-    if (!a.element && !a.error && !b.element && !b.error) {
+    if (!a.element && !a.error && !a.params && !b.element && !b.error && !b.params) {
         return a.form == b.form && a.name == b.name && a.spelling == b.spelling &&
                a.length_text == b.length_text;
     }
@@ -1907,6 +1939,16 @@ std::string type_nesting_message() {
 // then the leaf name / array length / children, so distinct types never share an encoding.
 void canonical_type_text(const Type& t, std::string& out) {
     out += std::to_string(static_cast<int>(t.form));
+    if (t.form == Type::Tuple || (t.form == Type::Named && t.params)) {
+        out += 'T' + std::to_string(t.params ? t.params->size() : 0) + ':';
+        if (t.params) {
+            for (const auto& elem : *t.params) {
+                canonical_type_text(elem, out);
+                out += ',';
+            }
+        }
+        return;
+    }
     if (t.form == Type::Named || t.form == Type::Parameter) {
         out += 'N' + std::to_string(t.name.size()) + ':';
         out.append(t.name);
@@ -2186,6 +2228,11 @@ size_t type_depth(const Type& type) {
     if (type.error) {
         depth = std::max(depth, type_depth(*type.error));
     }
+    if (type.params) {
+        for (const auto& p : *type.params) {
+            depth = std::max(depth, type_depth(p));
+        }
+    }
     return depth + 1;
 }
 // Structural result positions of a type with multiplicity (nominal types are spelled in source,
@@ -2297,7 +2344,8 @@ bool type_mentions_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
            (t.element && type_mentions_parameter(*t.element)) ||
            (t.error && type_mentions_parameter(*t.error)) ||
-           (t.signature_leaf() && std::ranges::any_of(*t.params, [](const Type& p) {
+           ((t.signature_leaf() || t.is_tuple_type()) &&
+            std::ranges::any_of(*t.params, [](const Type& p) {
                 return type_mentions_parameter(p);
             }));
 }
@@ -3151,6 +3199,11 @@ size_t instance_nesting(Program& program, const Type& type) {
     if (type.error) {
         depth = std::max(depth, instance_nesting(program, *type.error));
     }
+    if (type.params) {
+        for (const auto& p : *type.params) {
+            depth = std::max(depth, instance_nesting(program, p));
+        }
+    }
     if (type.form == Type::Named) {
         if (auto s = program.structures->find(type.name); s != program.structures->end()) {
             depth = std::max(depth, s->second->instance_depth);
@@ -3489,6 +3542,93 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         });
     return instance.type;
 }
+// L2.1 (D633): canonical structural anonymous tuple `(A, B, ...)`. Made on demand wherever a
+// tuple type or literal is checked; identity is its element types (`name = "(A, B, ...)"`).
+Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span span) {
+    ++program.body_effects; // P2 b4
+    std::string name = "(";
+    for (size_t i = 0; i < elements.size(); ++i) {
+        if (i != 0) {
+            name += ", ";
+        }
+        name += elements[i].name.str();
+    }
+    name += ')';
+    if (auto existing = program.structures->find(name); existing != program.structures->end()) {
+        if (existing->second->poisoned && !program.navigating) {
+            throw Poisoned{};
+        }
+        if (program.root_rechecking && !existing->second->root_made &&
+            existing->second->type.traits && existing->second->type.traits->parametric) {
+            program.reclaim_failed = true;
+        }
+        return existing->second->type;
+    }
+    if (program.navigating) {
+        throw Poisoned{};
+    }
+    Unit* owner = use ? use : (program.units.empty() ? nullptr : program.units[0].get());
+    program.instance_name_bytes += name.size();
+    if (program.instance_name_bytes > program.type_name_budget && owner) {
+        owner->source->fail("E0002",
+                            "tuple type names exceed " +
+                                std::to_string(type_name_bytes_per_source_byte) +
+                                " bytes per source byte (at least 64 MiB)",
+                            span);
+    }
+    size_t depth = 0;
+    for (const auto& elem : elements) {
+        depth = std::max(depth, instance_nesting(program, elem));
+    }
+    ++depth;
+    if (depth > generic_instance_depth_limit && owner) {
+        owner->source->fail("E0002",
+                            "tuple type nests more than " +
+                                std::to_string(generic_instance_depth_limit) +
+                                " levels of generic type arguments",
+                            span);
+    }
+    const Unit* root = program.units.empty() ? nullptr : program.units[0].get();
+    const bool root_made =
+        !use || use == root || !program.checking_unit || program.checking_unit == root;
+    const bool parametric = std::ranges::any_of(elements, type_mentions_parameter);
+    const bool borrows =
+        std::ranges::any_of(elements, [](const Type& e) { return e.contains_borrow(); });
+    auto made = std::make_unique<Structure>();
+    auto& instance = *made;
+    instance.tuple = true;
+    instance.name = name;
+    instance.span = span;
+    instance.public_symbol = true;
+    instance.generic_unit = owner;
+    instance.ref_struct = borrows;
+    instance.instance_args = elements;
+    instance.instance_depth = depth;
+    instance.root_made = root_made;
+    instance.fields.reserve(elements.size());
+    for (size_t i = 0; i < elements.size(); ++i) {
+        instance.fields.push_back(Field{std::to_string(i), elements[i], span, true});
+    }
+    instance.type = Type{name};
+    instance.type.params = std::make_shared<const std::vector<Type>>(std::move(elements));
+    instance.type.traits = std::make_shared<TypeTraits>();
+    instance.type.traits->parametric = parametric;
+    instance.type.traits->borrows = borrows;
+    settle_traits(*instance.type.traits, [&](const auto& visit) {
+        for (const auto& f : instance.fields) {
+            visit(f.type);
+        }
+    });
+    (*program.structures)[name] = &instance;
+    program.tuple_structures.push_back(std::move(made));
+    if (program.traits_final) {
+        program.unsettled_instances.push_back(name);
+        if (program.instance_nesting == 0) {
+            settle_pending_instances(program);
+        }
+    }
+    return instance.type;
+}
 // H7.3 (spec SIMD rule 1): `TxN` names `Simd<T, N>` when N * bits(T) is 64, 128, 256 or 512
 // and T is an integer, float or half lane type; nullopt for every other name.
 std::optional<std::pair<std::string, uint64_t>> simd_alias(const std::string& name) {
@@ -3571,6 +3711,13 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                     (is_result && t.form == Type::Named && t.name == "void")) {
                     return;
                 }
+                if (t.is_tuple_type()) {
+                    unit.source->fail("E0609",
+                                      "tuple type '" + display_type(t) +
+                                          "' cannot be exposed in a C function pointer type; "
+                                          "use a `c struct`",
+                                      span);
+                }
                 unit.source->fail("E0609",
                                   "native type '" + display_name(t.name.str()) +
                                       "' cannot be exposed in a C function pointer type; use "
@@ -3637,6 +3784,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.args) {
         return instantiate_type(program, unit, type, span, locals);
+    }
+    if (type.form == Type::Tuple) {
+        std::vector<Type> resolved;
+        resolved.reserve(type.params ? type.params->size() : 0);
+        if (type.params) {
+            for (const auto& elem : *type.params) {
+                auto part = resolve_type(program, unit, elem, span, locals);
+                if (part.name == "void") {
+                    unit.source->fail("E0102", "tuple elements must be value types", span);
+                }
+                resolved.push_back(std::move(part));
+            }
+        }
+        return make_tuple(program, &unit, std::move(resolved), span);
     }
     if (type.form == Type::Result) {
         auto value = resolve_type(program, unit, *type.element, span, locals);
@@ -4070,6 +4231,9 @@ class TypeParameters {
 // (`Poll<Self.Output>`) resolve with `Self` as one more type parameter, bound by
 // `interface`, whose type is `self` (a bound parameter `T` -> projections `T.Name`).
 bool spells_self(const Type& t) {
+    if (t.form == Type::Tuple && t.params) {
+        return std::ranges::any_of(*t.params, spells_self);
+    }
     if (t.form == Type::Named) {
         return t.name == "Self" || t.name.starts_with("Self.") ||
                (t.args &&
@@ -4212,6 +4376,15 @@ Type substitute_instance_type(Program& program, const Type& parametric,
     const Enumeration* enumeration = nullptr;
     const std::vector<Type>* args = nullptr;
     if (auto s = program.structures->find(parametric.name); s != program.structures->end()) {
+        if (s->second->tuple) {
+            std::vector<Type> concrete;
+            concrete.reserve(s->second->instance_args.size());
+            for (const auto& arg : s->second->instance_args) {
+                concrete.push_back(substitute(arg));
+            }
+            return make_tuple(program, s->second->generic_unit, std::move(concrete),
+                              s->second->span);
+        }
         structure = s->second->instance_of;
         args = &s->second->instance_args;
     } else if (auto e = program.enumerations->find(parametric.name);
@@ -5100,7 +5273,8 @@ void settle_pending_instances(Program& program) {
             Span span;
             if (auto found = program.structures->find(name); found != program.structures->end()) {
                 type = &found->second->type;
-                owner = found->second->instance_of->generic_unit;
+                owner = found->second->tuple ? found->second->generic_unit
+                                             : found->second->instance_of->generic_unit;
                 span = found->second->span;
             } else {
                 auto& made = *program.enumerations->at(name);
@@ -7029,6 +7203,17 @@ class Checker {
             }
         }
         probe_member(type, name);
+        if (structure.tuple) {
+            const bool digits =
+                !name.empty() && std::all_of(name.begin(), name.end(),
+                                             [](unsigned char c) { return std::isdigit(c) != 0; });
+            s.fail("E0100",
+                   digits ? "tuple '" + display_type(type) + "' has no element '." + name +
+                                "' (length " + std::to_string(structure.fields.size()) + ")"
+                          : "tuple '" + display_type(type) + "' has no field '" + name +
+                                "'; access tuple elements by index (e.g. '.0')",
+                   span);
+        }
         s.fail("E0100", "unknown field '" + name + "' on " + type.name, span);
     }
     // `m.C.x.y` (as `m::C.x.y` folds): where `m.C` ends when `m` is a module and `C` one of its
@@ -7930,9 +8115,14 @@ class Checker {
         if (t.form != Type::Named || !t.traits) {
             return {};
         }
-        if (auto found = program.structures->find(t.name);
-            found != program.structures->end() && found->second->instance_of) {
-            return {found->second->instance_of, &found->second->instance_args};
+        static const int tuple_sentinel = 0;
+        if (auto found = program.structures->find(t.name); found != program.structures->end()) {
+            if (found->second->tuple) {
+                return {&tuple_sentinel, &found->second->instance_args};
+            }
+            if (found->second->instance_of) {
+                return {found->second->instance_of, &found->second->instance_args};
+            }
         }
         if (auto e = program.enumerations->find(t.name);
             e != program.enumerations->end() && e->second->instance_of) {
@@ -14072,6 +14262,9 @@ class Checker {
             return inner && inner->form == Type::Result ? std::optional<Type>{*inner->element}
                                                         : std::optional<Type>{};
         }
+        if (e->kind == Expr::Initializer && e->text == "$tuple") {
+            return {};
+        }
         if ((e->kind == Expr::Name || e->kind == Expr::Initializer || e->kind == Expr::Variant) &&
             !e->text.starts_with('.')) {
             const auto dot = e->text.find_last_of('.');
@@ -15505,6 +15698,30 @@ class Checker {
             break;
         }
         case Expr::Initializer: {
+            if (e->text == "$tuple") {
+                const Structure* want = expected ? is_tuple(program, *expected) : nullptr;
+                if (want && want->fields.size() != e->args.size()) {
+                    s.fail("E0102",
+                           "tuple literal has " + std::to_string(e->args.size()) +
+                               " elements; expected " + std::to_string(want->fields.size()),
+                           e->span);
+                }
+                std::vector<Type> elements;
+                elements.reserve(e->args.size());
+                e->field_indices.reserve(e->args.size());
+                for (size_t i = 0; i < e->args.size(); ++i) {
+                    const std::optional<Type> elem_expected =
+                        want ? std::optional<Type>{want->fields[i].type} : std::nullopt;
+                    expression(e->args[i], elem_expected);
+                    if (e->args[i]->type.name == "void") {
+                        s.fail("E0102", "tuple elements must be value types", e->args[i]->span);
+                    }
+                    elements.push_back(e->args[i]->type);
+                    e->field_indices.push_back(i);
+                }
+                e->type = make_tuple(program, &unit, std::move(elements), e->span);
+                break;
+            }
             std::vector<bool> checked;
             auto inferred = infer_literal(e, expected, checked);
             if (!inferred && variant_named(e->text, e->span, expected, e.get())) {
@@ -15527,6 +15744,12 @@ class Checker {
                 s.fail("E0102", "initializer requires a nominal struct type", e->span);
             }
             const auto& structure = *found->second;
+            if (structure.tuple) {
+                s.fail("E0102",
+                       "tuple type '" + display_type(e->type) +
+                           "' cannot be initialized with '{ ... }'; use '(a, b)'",
+                       e->span);
+            }
             index_initializer(*e);
             std::set<size_t> seen;
             for (size_t i = 0; i < e->args.size(); ++i) {
@@ -18703,6 +18926,12 @@ class Phases {
         const Type& spelled = *g.annotation;
         g.type = resolve_type(program, unit, spelled, g.span);
         if (!c_storage_fits(unit, g.type, spelled)) {
+            if (g.type.is_tuple_type()) {
+                unit.source->fail("E0609",
+                                  "tuple type '" + display_type(g.type) +
+                                      "' cannot be C storage; use a `c struct`",
+                                  g.span);
+            }
             unit.source->fail("E0609",
                               "type '" + display(g.type) +
                                   "' cannot be the type of C storage; use C scalars (`c_int`, "
@@ -18806,6 +19035,13 @@ class Phases {
             }
             if (resolved.form == Type::Named && resolved.integer() && resolved.bits() == 128) {
                 return; // Win64 result: XMM0 `<2 x i64>`; elsewhere the plain scalar (c_abi.cpp)
+            }
+            if (resolved.is_tuple_type()) {
+                unit.source->fail("E0609",
+                                  "tuple type '" + display_type(resolved) +
+                                      "' cannot be exposed in a C signature; use a `c struct`",
+                                  span);
+                return;
             }
             std::string why =
                 native_bool ? "; use `c_bool`"
@@ -19355,10 +19591,11 @@ class Phases {
     // parameter target only as the sole `wraps` variant, so no instance wraps a type twice
     // (D-C210: checked here, at the declaration).
     static void check_wrap_target(Unit& unit, const Field& cause) {
-        if (cause.type.form != Type::Named && cause.type.form != Type::Parameter) {
+        if ((cause.type.form != Type::Named && cause.type.form != Type::Parameter) ||
+            cause.type.is_tuple_type()) {
             unit.source->fail("E0305",
                               "`wraps` needs a nominal error type; " + display_type(cause.type) +
-                                  " (optional, reference, owner, pointer, array or Result) "
+                                  " (tuple, optional, reference, owner, pointer, array or Result) "
                                   "cannot be wrapped",
                               cause.span);
         }
@@ -19845,10 +20082,13 @@ class Phases {
                             !c_compatible(program, field.type)) {
                             unit->source->fail(
                                 "E0609",
-                                c_kind + " field '" + field.name + "' has type " +
-                                    display_type(field.type) +
-                                    ", which has no C layout (use fixed-width numbers, raw "
-                                    "pointers, fixed arrays or a c struct / c union)",
+                                field.type.is_tuple_type()
+                                    ? c_kind + " field '" + field.name + "' has tuple type " +
+                                          display_type(field.type) + "; use a `c struct`"
+                                    : c_kind + " field '" + field.name + "' has type " +
+                                          display_type(field.type) +
+                                          ", which has no C layout (use fixed-width numbers, raw "
+                                          "pointers, fixed arrays or a c struct / c union)",
                                 field.span);
                         }
                     }
@@ -20897,6 +21137,10 @@ class Phases {
         return false;
     }
     static bool mentions_self(const Interface& interface, const Type& t) {
+        if (t.form == Type::Tuple && t.params) {
+            return std::ranges::any_of(*t.params,
+                                       [&](const Type& p) { return mentions_self(interface, p); });
+        }
         if (t.form == Type::Named) {
             return t.name == "Self" || t.name.starts_with("Self.") ||
                    interface_parameter(interface, t) ||
@@ -20973,6 +21217,12 @@ class Phases {
             }
             unit.source->fail("E0102", "interface has no associated type '" + name + "'", span);
         }
+        if (t.form == Type::Tuple && t.params) {
+            for (const auto& elem : *t.params) {
+                requirement_type(unit, interface, elem, span);
+            }
+            return;
+        }
         if (t.form == Type::Array) {
             unit.source->fail("E0901", "arrays of Self in interfaces are not implemented", span);
         }
@@ -21038,6 +21288,17 @@ class Phases {
                                       span);
             }
             return got == found->second;
+        }
+        if (want.form == Type::Tuple && want.params) {
+            if (!got.is_tuple_type() || !got.params || want.params->size() != got.params->size()) {
+                return false;
+            }
+            for (size_t i = 0; i < want.params->size(); ++i) {
+                if (!requirement_matches((*want.params)[i], (*got.params)[i], c, span)) {
+                    return false;
+                }
+            }
+            return true;
         }
         if (want.form == Type::Array) {
             c.owner->source->fail("E0901", "arrays of Self in interfaces are not implemented",
@@ -22976,7 +23237,8 @@ class Phases {
         }
         // R4c c5: instances the signatures made (fields resolved, traits settle next).
         const auto instance = [&](const auto& made) {
-            auto& source = *made->instance_of->generic_unit->source;
+            auto& source =
+                *(made->instance_of ? made->instance_of->generic_unit : made->generic_unit)->source;
             recover(source, [&] {
                 active.clear();
                 layout(made->type, source, made->span);
@@ -22986,6 +23248,9 @@ class Phases {
             instance(made);
         }
         for (const auto& made : program.enumeration_instances) {
+            instance(made);
+        }
+        for (const auto& made : program.tuple_structures) {
             instance(made);
         }
     }
@@ -23121,6 +23386,25 @@ class Phases {
                           before.loan_drop != after.loan_drop || before.linear != after.linear ||
                           before.released_linear != after.released_linear ||
                           before.linear_root != after.linear_root;
+            }
+            for (auto& tuple : program.tuple_structures) {
+                const auto before = *tuple->type.traits;
+                const bool borrows = std::ranges::any_of(
+                    tuple->fields, [](const Field& f) { return f.type.contains_borrow(); });
+                tuple->ref_struct = borrows;
+                tuple->type.traits->borrows = borrows;
+                settle_traits(*tuple->type.traits, [&](const auto& visit) {
+                    for (const auto& f : tuple->fields) {
+                        visit(f.type);
+                    }
+                });
+                const auto& after = *tuple->type.traits;
+                changed = changed || before.copyable != after.copyable ||
+                          before.cleanup != after.cleanup || before.results != after.results ||
+                          before.interior != after.interior ||
+                          before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.borrows != after.borrows ||
+                          before.mutable_borrows != after.mutable_borrows;
             }
         } while (changed);
         program.traits_final = true;
@@ -23570,7 +23854,8 @@ void forget_root_checking(Program& program) {
     if (std::any_of(program.structure_instances.begin(), program.structure_instances.end(),
                     rooted) ||
         std::any_of(program.enumeration_instances.begin(), program.enumeration_instances.end(),
-                    rooted)) {
+                    rooted) ||
+        std::any_of(program.tuple_structures.begin(), program.tuple_structures.end(), rooted)) {
         program.instances_forgotten = true;
         for (const auto& instance : program.structure_instances) {
             dropped.push_back(instance->type.name.str());
@@ -23580,8 +23865,13 @@ void forget_root_checking(Program& program) {
             dropped.push_back(instance->type.name.str());
             program.enumerations->erase(instance->type.name.str());
         }
+        for (const auto& tuple : program.tuple_structures) {
+            dropped.push_back(tuple->type.name.str());
+            program.structures->erase(tuple->type.name.str());
+        }
         program.structure_instances.clear();
         program.enumeration_instances.clear();
+        program.tuple_structures.clear();
     }
     // The kept instances' names stay spent; the recheck's new ones add to them.
     program.instance_name_bytes = 0;
@@ -23590,6 +23880,9 @@ void forget_root_checking(Program& program) {
     }
     for (const auto& instance : program.enumeration_instances) {
         program.instance_name_bytes += instance->type.name.str().size();
+    }
+    for (const auto& tuple : program.tuple_structures) {
+        program.instance_name_bytes += tuple->type.name.str().size();
     }
     program.checking_unit = nullptr;
     // The root's impls registered methods on other units' structs and conformances naming

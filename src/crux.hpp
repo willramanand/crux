@@ -621,7 +621,10 @@ struct Type {
         // R4d d2 (spec 11 Function pointers): `fn(A, B): R`, a thin copyable code pointer;
         // `params` = the parameter types, `element` = the result (`void` when none written).
         // `name` spells the whole signature, so equality is by name.
-        FnPointer
+        FnPointer,
+        // L2.1 (core-ergonomics.md D633): parsed `(A, B, ...)` tuple type (`params` = elements);
+        // resolve_type_shape lowers it to a canonical structural Named tuple struct.
+        Tuple
     } form = Named;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
@@ -670,6 +673,11 @@ struct Type {
     // H6.1: `abi` names the convention (`extern win64 fn(..)`); pointers of two ABIs differ.
     static Type function_pointer(std::vector<Type> params, Type result, bool c_abi = false,
                                  bool variadic = false, Abi abi = Abi::C);
+    // L2.1 (D633): parsed `(A, B, ...)` tuple type (2+ elements).
+    static Type tuple(std::vector<Type> elements);
+    bool is_tuple_type() const {
+        return (form == Named || form == Tuple) && params != nullptr;
+    }
     // R4d d3 slice 3: the `Fn(params): result` interface leaf (`kind` = Fn / FnMut / FnOnce).
     static Type fn_interface_type(const std::string& kind, std::vector<Type> params, Type result);
     // RF2.d.2 (F-035): a `fn(..)` pointer or `Fn(..)` interface leaf with each parameter and
@@ -791,9 +799,21 @@ struct Type {
         return contains_borrow_walk();
     }
     bool contains_borrow_walk() const {
-        return !pointer() && !fn_pointer() &&
-               (reference() || ref_struct() || (element && element->contains_borrow()) ||
-                (error && error->contains_borrow()));
+        if (pointer() || fn_pointer()) {
+            return false;
+        }
+        if (reference() || ref_struct() || (element && element->contains_borrow()) ||
+            (error && error->contains_borrow())) {
+            return true;
+        }
+        if (form == Tuple && params) {
+            for (const auto& p : *params) {
+                if (p.contains_borrow()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
     // DF.3b K20 (D763): dropping the value may run a destructor that reads the loans it holds: an
     // own `drop fn`, or a field whose drop does (`loan_drop`); an owned field without one cannot
@@ -1734,6 +1754,8 @@ struct Structure {
     bool c_union = false;
     // R4b b6 (D113, spec 6): `ref struct`: borrowed fields allowed, storage limited (E0207).
     bool ref_struct = false;
+    // L2.1 (D633): anonymous structural tuple record (`(A, B, ...)`, fields `"0"`, `"1"`, ...).
+    bool tuple = false;
     // DF.4a (spec 9 Linear): `linear struct`: every value must be consumed (E0208).
     bool linear = false;
     bool closure_mutable = false;
@@ -2185,6 +2207,9 @@ struct Program {
     // R4c c5 (D471): generic struct / enum instances (`Pair<u8, u64>`), one per name; each is
     // an ordinary nominal type in `structures` / `enumerations` under its instance name.
     std::vector<std::unique_ptr<Structure>> structure_instances;
+    // L2.1 (D633): canonical structural tuple structs `(A, B, ...)`, one per distinct element
+    // tuple.
+    std::vector<std::unique_ptr<Structure>> tuple_structures;
     std::vector<std::unique_ptr<Enumeration>> enumeration_instances;
     // R4d d3: capturing closures' environment structs (`mod.$closure<N>$env`), made in bodies.
     std::vector<std::unique_ptr<Structure>> closure_environments;

@@ -73,7 +73,23 @@ std::string display_type(const Type& type) {
             return type.element->name == "void" ? text : text + ": " + display_type(*type.element);
         }
         return display_name(type.name.str());
+    case Type::Tuple: {
+        std::string text = "(";
+        for (size_t i = 0; type.params && i < type.params->size(); ++i) {
+            text += (i ? ", " : "") + display_type((*type.params)[i]);
+        }
+        text += ')';
+        return text;
+    }
     case Type::Named:
+        if (type.params) {
+            std::string text = "(";
+            for (size_t i = 0; i < type.params->size(); ++i) {
+                text += (i ? ", " : "") + display_type((*type.params)[i]);
+            }
+            text += ')';
+            return text;
+        }
         // String literals have type StringView without an import: show the short name.
         if (type.name == Type::string_view_name) {
             return "StringView";
