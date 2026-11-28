@@ -278,7 +278,8 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
 - D-P2.53 (b7) Instance shards scheduled first in the codegen pool (~5x a unit CGU's fns; last = tail).
 - D-P2.54 (b7) Brief's "`instances` counter down" -> `instances` = distinct instances (unchanged by placement);
   new timings counter `instances_placed` = definitions across CGUs (copies 25170 -> owned 5836 on Vortex).
-  Not in perf_gate COUNTERS (perf-gate project has 0 instances). Alt: redefine `instances`.
+  In perf_gate COUNTERS, expected 0 every scenario (perf-gate project has 0 instances, so it only pins
+  the field). Alt: redefine `instances`.
 - D-P2.55 (b7) `CRUX_INTERNAL_INSTANCES` not in the no-op / input-manifest fingerprint (internal A/B hook, like
   other CRUX_INTERNAL_*); CGU keys fold the mode, so only a no-op hit can mask a switch. Alt: fold env.
 - D-P2.56 (b8) Kill switch reads no incremental state but still writes it (input manifest, summaries, CGU
