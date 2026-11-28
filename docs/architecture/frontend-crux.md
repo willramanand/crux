@@ -609,6 +609,53 @@ Carries (P3.4a): (a) rest: path qualifiers (`exact_member` across modules), spel
 in `types/table.cx`; (c) c2-c4 body slices + the `types` dump's Expr type / instance_call; (d) Crux diagnostics
 replacing the C++ ones (shadow today: `diag` lines in the dump).
 
+#### Carry (c): function bodies (c2-c4, lane B)
+
+Problem: shadow-check `Checker::body` (checker.cpp `statement` / `expression`) per fn, diff the checked trees.
+
+- D-P3.70 dump: own block `file <path> bodies <frontend>` after `Phases::bodies` (types_dump.cpp
+  `begin/end_bodies_dump`; a stopped check writes none). `crux-bodies-1`, per unit `unit <i> <module>`, per
+  `module.functions` entry `  body <name>` + ` skipped` (Checker::run checked none) / ` failed` (recover caught a
+  Stop) / the checked tree: `s <Stmt::Kind> <name> <type>` (children init, condition, place, expr, statements,
+  body, otherwise, increment), `e <Expr::Kind> <text> <start>..<end> <type>` (args; 2 spaces a level), then the
+  fn's diagnostics (`diag`; inside its span). Diagnostics in no fn (constants, static asserts) follow `  rest`.
+  The Crux text rides after a `crux-bodies-1` line at the end of `c.out`; the host splits it off.
+- frontend_diff (types mode): bodies sections match per unit by index and per fn by name; crux
+  `body <name> unsupported <reason>` or a C++ `skipped` body takes the other side's section (counted per reason),
+  the C++ `rest` section drops (counted), a crux `unit <i> unsupported` takes the whole unit. All else = diff.
+- D-P3.71 tables (`compiler/src/check/body.cx`, session field `b`): one fn at a time, dense columns indexed by
+  arena node id (u32; synthetic nodes at ids >= node count): expr type (u8 scalar code; c3 widens it to a
+  `types/table.cx` TypeId), inserted widening Cast (target code), constant (none / int i64 / float flag), Stmt
+  type + range-for annotation override, compound-assign Binary + PlaceValue (synthetic id pairs). Scopes = flat
+  (name string, type, mut) arrays + frame marks; loops = a (label, broke, used) stack. No pointer graph; the
+  columns keep capacity across fns and calls.
+- D-P3.72 punts (the whole fn writes `unsupported <reason>`): a pre-scan of the body refuses every Expr / Stmt
+  kind or tag the slice has not ported (calls, members, text, closures, for-in, match, ..) before anything checks;
+  the fn itself punts for generics, owner generics, async / gen / const / closure / never fns, methods, statement
+  members, annotations, target features, lazy bodies and non-scalar parameter / result types. While checking:
+  a name with no local, 128-bit / half types, a constant past i64, a float constant into `as`, a float literal
+  with an exponent / prefix / > 30 digits. Crux writes ` skipped` for the C++ run filter (parser poison,
+  partial body, extern C, builtin, no body) and ` failed` + the one diag at the first error (C++ Stop).
+- c2 = literals, numerics, operators, casts, let, assign, if, while, for, ranges (`Checker` integer / fold /
+  hint / coerce / widens ported 1:1). c3 (structs, enums, match, patterns, destructure, optionals, defer) and
+  c4 (fails, try, wrap, text, bytes, arrays, views, interpolation) need the declare tables (fields, variants,
+  TypeIds): body.cx then reads `C` through read-only accessors (one small declare.cx hook commit).
+
+Verification: frontend_diff every live mode 0 diffs; types-mode stats print bodies checked / unsupported per
+reason; test_frontend_cx `BODY_FILES` (each ported diagnostic + a clean body, 0 unsupported, dump == C++).
+
+Implementation notes (c2 landed, 2026-11-28):
+- Corpus: 3826 of 32108 bodies equal, 0 diffs. Top punts: result-type 13610 / parameter-type 10486 (non-scalar
+  sigs → c3/c4), fn-tag-113 generics 2476, expr-kind-4 calls 564, fn-tag-78 destructors 466, name 315
+  (globals / consts / fns as values), annotation 131 (non-scalar `let` types), const-wide 55.
+- Tags `tree_depth` / `tree_depth_hi` are parser metadata on every deep Expr: pre-scan ignores them.
+- Range-`for` desugar names (`$end`..) are locals: `$` allowed in names; only `.` / `:` punt name-path.
+- Crux borrow rules: no `&mut B` → `&B` reborrow at calls, and a call's args may not read `b` while `b` is
+  passed mutably → every helper takes `&mut B`, reads hoisted to locals (same pattern as FRICTION(P3.2-1)).
+- Not reachable through C++ order (coerce reports first): "logical operators require bool", "logical negation
+  requires bool". E0106 (non-place assign) and E0815 (never fns punt) are ported but untested.
+- Carry: c3 / c4 as above; constant values past i64 (u64 top half) punt instead of folding in u128.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
