@@ -34,6 +34,10 @@ Ops (a sequence starts from a fresh copy of the base project and one cold build)
   static   (--static only) the static overlay: the provider's first import gets `Sroot`, the
            provider a `pub static SROOT` of it, main reads `SROOT.a`; the op swaps Sroot's two
            fields (a layout edit main sees only through the provider's static, D-P2.20 audit)
+  conform  (--conform only) the conformance-const overlay: the provider gets `pub interface Cnf
+           { const N: u64; }`, `pub struct Cnfs impl Cnf` and a PRIVATE `const Cnfs.N`; main reads
+           it through a bound (`cnf_get<T: Cnf>()` returns `T.N`); the op toggles the value 5 / 7
+           (exit unchanged; main's folded constant, so its object and the exe, change: b5 verifier)
 Sequence s draws from splitmix64(seed * 1_000_003 + s), so `--seed S --first s --sequences 1`
 replays one sequence exactly. A failing sequence is appended to --regressions (JSON list of
 {seed, sequence, size, lines, modules, max_ops, ops, failure}); `--replay FILE` runs those first, then
@@ -50,7 +54,7 @@ Usage:
   python -I scripts/incremental_fuzz.py --crux PATH/crux[.exe] --work DIR [--seed 1]
       [--sequences 500] [--first 0] [--max-ops 6] [--size 10k] [--lines N --modules N]
       [--log FILE] [--regressions FILE] [--replay FILE] [--time-limit S] [--stop-file PATH]
-      [--generic] [--flags] [--reexport] [--static]
+      [--generic] [--flags] [--reexport] [--static] [--conform]
 """
 import argparse
 import hashlib
@@ -124,7 +128,15 @@ def static_struct(order):
     return ("\npub struct Sroot {\n" + "".join(fields[f] for f in order) + "}\n").encode()
 
 
+def conform_items(value):
+    """b5 verifier: the conform overlay's provider items; the conformance const is private, read
+    by main only through a generic bound (never 0, so main's exit stays the evaluator's)."""
+    return ("\npub interface Cnf {\n    const N: u64;\n}\n\npub struct Cnfs impl Cnf {\n    pub a: u64;\n}\n\n"
+            f"const Cnfs.N: u64 = {value};\n").encode()
+
+
 REEXPORT_STATES = ("ab", "ba")
+CONFORM_STATES = (5, 7)
 FFLAG_STATES = ("plain", "unsafe", "feature")  # fflag; the last two make main's check fail
 FSTOP_STATES = ("never", "plain")
 
@@ -145,9 +157,12 @@ class Project:
     flag overlay: `fflag` / `fstop` appended there, called from main; + the re-export overlay:
     `Rexp` / `rexp_get` appended to that module's first import, re-exported by `pub import`
     lines in the provider, called from main through the provider; + the static overlay: `Sroot`
-    appended to that same first import, a `pub static SROOT` of it in the provider, read by main)."""
+    appended to that same first import, a `pub static SROOT` of it in the provider, read by main;
+    + the conform overlay: `Cnf` / `Cnfs` / private `const Cnfs.N` in the provider, read by main's
+    `cnf_get<T: Cnf>`)."""
 
-    def __init__(self, root, variants, generic=False, flags=False, reexport=False, static=False):
+    def __init__(self, root, variants, generic=False, flags=False, reexport=False, static=False,
+                 conform=False):
         self.root = root
         self.variants = variants
         self.variant = ("none", 1)
@@ -156,6 +171,7 @@ class Project:
         self.flags = ("plain", "never") if flags else None  # (fflag, fstop) states; None = no overlay
         self.reexport = REEXPORT_STATES[0] if reexport else None  # Rexp field order; None = no overlay
         self.static = REEXPORT_STATES[0] if static else None  # Sroot field order; None = no overlay
+        self.conform = CONFORM_STATES[0] if conform else None  # Cnfs.N value; None = no overlay
         self.history = []
         base, _ = variants.get("none", 1)
         self.leaves = sorted(path for path, data in base.items()
@@ -163,7 +179,7 @@ class Project:
         self.importers = sorted(path for path, data in base.items()
                                 if path.endswith(".cx") and module_imports(data))
         self.main = next((path for path in sorted(base) if path.endswith("/src/main.cx")), None)
-        if generic or flags or reexport or static:
+        if generic or flags or reexport or static or conform:
             if self.main is None:
                 raise SetupError("no main.cx for the generic / flag / re-export / static overlay")
             provider = module_imports(base[self.main])[0].split("::")[-1]
@@ -181,7 +197,8 @@ class Project:
                 raise SetupError(f"re-export / static overlay: {len(found)} files for module {stem}")
             self.origin = (found[0], imports[0])  # (defining file, path as the provider spells it)
         self.ops = (OPS + (("generic",) if generic else ()) + (("flag",) if flags else ())
-                    + (("reexport",) if reexport else ()) + (("static",) if static else ()))
+                    + (("reexport",) if reexport else ()) + (("static",) if static else ())
+                    + (("conform",) if conform else ()))
 
     def failing(self):
         """The flag overlay's current state makes main's check fail (E0830 / E0851)."""
@@ -237,6 +254,16 @@ class Project:
             if ret not in files[self.main]:
                 raise SetupError("static overlay: main has no return line")
             files[self.main] = files[self.main].replace(ret, calls + ret)
+        if self.conform:
+            path, module = self.provider
+            files[path] = files[path] + conform_items(self.conform)
+            calls = (f"    if (cnf_get<{module}::Cnfs>() == 0) {{\n        return 204;\n    }}\n").encode()
+            ret = b"    return (total % 200) as i32;\n"
+            if ret not in files[self.main]:
+                raise SetupError("conform overlay: main has no return line")
+            files[self.main] = (files[self.main].replace(ret, calls + ret) +
+                                (f"\nfn cnf_get<T: {module}::Cnf>(): u64 {{\n    let q: u64 = 0;\n"
+                                 "    return q + T.N;\n}\n").encode())
         return files, expected
 
     def write(self, keep_mtime=False):
@@ -255,7 +282,8 @@ class Project:
         return changed
 
     def snapshot(self):
-        return (self.variant, list(self.added), self.generic, self.flags, self.reexport, self.static)
+        return (self.variant, list(self.added), self.generic, self.flags, self.reexport, self.static,
+                self.conform)
 
     def apply(self, op, rng):
         """Applies `op`; returns a short description (or None when it does not apply here)."""
@@ -268,10 +296,12 @@ class Project:
             self.variant = (edit, salt)
             return f"gen {edit} {salt} ({len(self.write())} files)"
         if op == "revert":
-            self.variant, self.added, self.generic, self.flags, self.reexport, self.static = (
+            (self.variant, self.added, self.generic, self.flags, self.reexport, self.static,
+             self.conform) = (
                 self.history.pop() if self.history else
                 (("none", 1), [], 1 if self.generic else 0, ("plain", "never") if self.flags else None,
-                 REEXPORT_STATES[0] if self.reexport else None, REEXPORT_STATES[0] if self.static else None))
+                 REEXPORT_STATES[0] if self.reexport else None, REEXPORT_STATES[0] if self.static else None,
+                 CONFORM_STATES[0] if self.conform else None))
             return f"revert ({len(self.write())} files)"
         if op == "touch":
             path = rng.pick(sorted(self.desired()[0]))
@@ -332,6 +362,10 @@ class Project:
             self.history.append(self.snapshot())
             self.static = REEXPORT_STATES[1 - REEXPORT_STATES.index(self.static)]
             return f"static {self.static} ({len(self.write())} files)"
+        if op == "conform":
+            self.history.append(self.snapshot())
+            self.conform = CONFORM_STATES[1 - CONFORM_STATES.index(self.conform)]
+            return f"conform {self.conform} ({len(self.write())} files)"
         raise ValueError(op)
 
 
@@ -407,8 +441,8 @@ def run_sequence(args, crux, work, variants, base_dir, number, log):
     if app_root.exists():
         retried(shutil.rmtree, app_root)
     shutil.copytree(base_dir, app_root)
-    project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static)
-    if args.generic or args.flags or args.reexport or args.static:
+    project = Project(app_root, variants, args.generic, args.flags, args.reexport, args.static, args.conform)
+    if args.generic or args.flags or args.reexport or args.static or args.conform:
         project.write()  # the overlays on the base copy before the cold build
     app = app_root / "app"
     timings = work / "timings.json"
@@ -473,6 +507,9 @@ def main(argv=None):
     parser.add_argument("--static", action="store_true",
                         help="D-P2.20 audit: add the Sroot `pub static` overlay and the `static` op "
                              "(field order toggles seen only through the provider's static)")
+    parser.add_argument("--conform", action="store_true",
+                        help="b5 verifier: add the private `const Cnfs.N` overlay and the `conform` op "
+                             "(value toggles seen only through a generic bound)")
     args = parser.parse_args(argv)
     crux = Path(args.crux).resolve()
     if not crux.is_file():
@@ -486,9 +523,10 @@ def main(argv=None):
         for entry in json.loads(Path(args.replay).read_text()):
             jobs.append((entry["seed"], entry["sequence"], entry["size"], entry.get("lines"), entry.get("modules"),
                          entry.get("max_ops", args.max_ops), entry.get("ops", []), entry.get("generic", False),
-                         entry.get("flags", False), entry.get("reexport", False), entry.get("static", False)))
+                         entry.get("flags", False), entry.get("reexport", False), entry.get("static", False),
+                         entry.get("conform", False)))
     jobs += [(args.seed, number, args.size, args.lines, args.modules, args.max_ops, None, args.generic, args.flags,
-              args.reexport, args.static)
+              args.reexport, args.static, args.conform)
              for number in range(args.first, args.first + args.sequences)]
     started = time.monotonic()
     log.write(f"incremental_fuzz: crux {crux} seed {args.seed} jobs {len(jobs)} max-ops {args.max_ops} "
@@ -497,7 +535,7 @@ def main(argv=None):
     failures = done = ops_total = 0
     shapes = {}
     try:
-        for seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static in jobs:
+        for seed, number, size, lines, modules, max_ops, recorded, generic, flags, reexport, static, conform in jobs:
             if args.time_limit and time.monotonic() - started > args.time_limit:
                 log.write("stopped: time limit\n")
                 break
@@ -517,7 +555,8 @@ def main(argv=None):
             variants, base_dir = shapes[shape]
             sequence_args = argparse.Namespace(**{**vars(args), "seed": seed, "max_ops": max_ops,
                                                   "generic": generic, "flags": flags,
-                                                  "reexport": reexport, "static": static})
+                                                  "reexport": reexport, "static": static,
+                                                  "conform": conform})
             problems, ops_done = run_sequence(sequence_args, crux, work, variants, base_dir, number, log)
             if recorded is not None and ops_done[:len(recorded)] != recorded:
                 problems.append(f"replay diverged from the recorded ops {recorded}")
@@ -536,7 +575,8 @@ def main(argv=None):
                                   **({"generic": True} if generic else {}),
                                   **({"flags": True} if flags else {}),
                                   **({"reexport": True} if reexport else {}),
-                                  **({"static": True} if static else {})})
+                                  **({"static": True} if static else {}),
+                                  **({"conform": True} if conform else {})})
                     path.write_text(json.dumps(saved, indent=1) + "\n")
     except SetupError as error:
         print(f"incremental_fuzz: setup: {error}", file=sys.stderr)
