@@ -41,8 +41,7 @@ uint64_t body_effect_mark(const Program& program, const Source& source) {
             program.unsettled_instances.size() + program.result_shapes.size() +
             program.closure_environments.size() + program.async_polls.size() +
             program.structure_instances.size() + program.enumeration_instances.size() +
-            program.tuple_structures.size() +
-            program.const_functions.size();
+            program.tuple_structures.size() + program.const_functions.size();
     return mark;
 }
 } // namespace
@@ -2345,9 +2344,8 @@ bool type_mentions_parameter(const Type& t) {
            (t.element && type_mentions_parameter(*t.element)) ||
            (t.error && type_mentions_parameter(*t.error)) ||
            ((t.signature_leaf() || t.is_tuple_type()) &&
-            std::ranges::any_of(*t.params, [](const Type& p) {
-                return type_mentions_parameter(p);
-            }));
+            std::ranges::any_of(*t.params,
+                                [](const Type& p) { return type_mentions_parameter(p); }));
 }
 // SA.12: whether `text` holds the identifier `name` as a whole token (`Fn(): T`, `T.Item`).
 bool names_token(std::string_view text, std::string_view name) {
