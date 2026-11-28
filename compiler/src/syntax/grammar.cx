@@ -1929,6 +1929,7 @@ const mp_tuple: u8 = 2;
 const mp_struct: u8 = 3;
 const mp_value: u8 = 4;
 const mp_bool: u8 = 5;
+const mp_variant: u8 = 6;
 
 /// C++ `typed_struct_pattern_follows`: `T {` / `a::T {` / `T<A> {` heads.
 fn typed_struct_follows(g: &mut G): bool {
@@ -1938,11 +1939,17 @@ fn typed_struct_follows(g: &mut G): bool {
     return next_is(g, 1, "{") || next_is(g, 1, "::") || next_is(g, 1, "<");
 }
 
+/// C++ `result_pattern_follows`: `ok(` / `err(` (a bare `ok` stays an identifier).
+fn result_pattern_follows(g: &mut G): bool {
+    return (at(g, "ok") || at(g, "err")) && next_is(g, 1, "(");
+}
+
 /// C++ `sub_pattern_follows`.
 fn sub_pattern_follows(g: &mut G): bool {
     let kind = peek_kind(g);
     return at(g, "(") || at(g, "{") || typed_struct_follows(g) || at(g, "true") ||
-        at(g, "false") || at(g, "-") || kind == lex::number || kind == lex::char_literal;
+        at(g, "false") || at(g, "-") || kind == lex::number || kind == lex::char_literal ||
+        at(g, ".") || result_pattern_follows(g);
 }
 
 /// C++ `parse_value_patterns`: each k_value_pattern goes to `owner` (an arm or a pattern).
@@ -2080,6 +2087,54 @@ fn match_sub_pattern(g: &mut G, arm: u32): u32 fails Stop {
         add_some(g, p, CxfTag.struct_type, ty);
         add_list(g, p, CxfTag.entries, from);
         add_flag(g, p, CxfTag.rest, rest);
+    } else if (result_pattern_follows(g)) {
+        // `ok(p)` / `err(p)` / `ok()`: name = the word (no dot = the positional result form).
+        let word = take(g);
+        let name = str_at(g, word);
+        discard try need(g, "(");
+        let from = g.list.len();
+        if (at(g, ")") == false) {
+            let sub = try match_sub_pattern(g, arm);
+            let ss = start_of(g, sub);
+            let se = end_of(g, sub);
+            let key = intern(g, "payload");
+            pattern_entry(g, key, ss, se, sub);
+        }
+        discard try need(g, ")");
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_variant, start, end, name);
+        add_list(g, p, CxfTag.entries, from);
+    } else if (at(g, ".")) {
+        // `.v` / `.v { f, f: p }`: name = `.v`.
+        discard take(g);
+        let id = try identifier(g);
+        buf_clear(g);
+        buf_byte(g, b'.');
+        buf_tok(g, id);
+        let name = buf_done(g);
+        let from = g.list.len();
+        if (eat(g, "{")) {
+            while (at(g, "}") == false) {
+                let field = try identifier(g);
+                let key = str_at(g, field);
+                let fs = start_at(g, field);
+                let fe = end_at(g, field);
+                var sub: u32 = 0;
+                if (eat(g, ":")) {
+                    sub = try match_sub_pattern(g, arm);
+                } else {
+                    sub = pattern_binding(g, arm, key, fs, fe);
+                }
+                pattern_entry(g, key, fs, fe, sub);
+                if (eat(g, ",") == false) {
+                    break;
+                }
+            }
+            discard try need(g, "}");
+        }
+        let end = prev_end(g);
+        p = leaf(g, ast::k_match_pattern, mp_variant, start, end, name);
+        add_list(g, p, CxfTag.entries, from);
     } else {
         if (at(g, "var")) {
             return err(bail(g));
