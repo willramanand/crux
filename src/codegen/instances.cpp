@@ -25,8 +25,8 @@ namespace {
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
 static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
 static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
-// H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 step 4: async_op /
-// async_poll / async_body are skipped too (a generic `async fn` is E0901 until step 5).
+// H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 s5: async_function /
+// async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
 static_assert(sizeof(Function) == 2024,
               "Function changed: copy the new field in Instantiator::create if the borrow "
@@ -319,6 +319,15 @@ class Instantiator {
         if (const auto found = by_name.find(link); found != by_name.end()) {
             return found->second;
         }
+        if (const Function* body = call.generic->async_body; body && !body->generics.empty()) {
+            // R9 s5: `await` on a generic async fn's operation instance names the template's
+            // poll; the async fn's instance makes that poll beside itself.
+            auto owner = std::make_shared<InstanceCall>();
+            owner->generic = body;
+            owner->args = call.args;
+            create({owner, request.span, request.span_unit, request.depth});
+            return by_name.at(link);
+        }
         // D117: bounded by the representation limits only; polymorphic recursion (`f<&T>` from
         // `f<T>`) grows the argument types until the type nesting limit stops it: E0002.
         const size_t limit = depth_limits().type;
@@ -386,10 +395,60 @@ class Instantiator {
         f->replacement_calls = g.replacement_calls;
         f->partial_moves = g.partial_moves;
         f->body = clone(*g.body);
+        auto async_poll = g.async_function && g.async_op && g.async_poll
+                              ? async_instance(*f, *g.async_op, *g.async_poll, call.args)
+                              : nullptr;
         result.instances.push_back(std::move(f));
         result.instance_units.push_back(current_unit);
+        if (async_poll) {
+            // The poll is an instance of its own (lowering emits `<f>$op<A..>.poll` from the
+            // instance body); placing either places both.
+            const size_t poll_index = result.instances.size();
+            by_name.emplace(async_poll->link_name, poll_index);
+            callees.push_back({index});
+            callees[index].push_back(poll_index);
+            callee_units.push_back(callee_units[index]);
+            owners.push_back(owners[index]);
+            args_of.push_back(call.args);
+            result.instances.push_back(std::move(async_poll));
+            result.instance_units.push_back(current_unit);
+        }
         return index;
     }
+    // R9 s5: an instance of a generic `async fn` constructs the instance of its operation
+    // template (`run$op<Tag>`), whose frame the async transform lays out from the substituted
+    // body, and gets a poll over that frame.
+    std::unique_ptr<Function> async_instance(Function& f, const Structure& op_template,
+                                             const Function& poll, const std::vector<Type>& args) {
+        auto& mutable_program = const_cast<Program&>(program);
+        const Type op_type = operation_instance_type(mutable_program, op_template, args);
+        auto& op = const_cast<Structure&>(*program.structures->at(op_type.name));
+        auto made = std::make_unique<Function>();
+        auto& p = *made;
+        p.name = poll.name;
+        p.link_name = instance_link_name(poll.link_name, args);
+        p.span = poll.span;
+        p.public_symbol = poll.public_symbol;
+        p.receiver = poll.receiver;
+        p.method_type = op.type;
+        p.instance = true;
+        p.parameters = poll.parameters;
+        p.parameters[0].type = Type::compose(Type::MutableReference, op.type);
+        p.result = substitute(poll.result);
+        p.async_body = &f;
+        f.async_function = true;
+        f.async_op = &op;
+        f.async_poll = &p;
+        op.async_fn = &f;
+        async_transform_instance(mutable_program, *program.units[current_unit]->source, f);
+        frames.push_back(&op);
+        return made;
+    }
+
+  public:
+    std::vector<const Structure*> frames; // R9 s5: the operation instances laid out here
+
+  private:
     void note_callee(const std::string& link) {
         if (const auto found = unit_of_link.find(link); found != unit_of_link.end()) {
             callee_units[current].insert(found->second);
@@ -408,6 +467,15 @@ class Instantiator {
         const std::vector<Type>* args = nullptr;
         if (const auto s = program.structures->find(type.name);
             s != program.structures->end() && s->second->instance_of) {
+            // R9 s5: a generic async fn's operation instance polls through its template's
+            // poll (no declared `fn run$op.poll` to find), instantiated with the instance's args.
+            if (const Function* body = s->second->instance_of->async_fn;
+                body && body->async_poll && !body->generator && e.text == "poll") {
+                auto call = std::make_shared<InstanceCall>();
+                call->generic = body->async_poll;
+                call->args = s->second->instance_args;
+                return call;
+            }
             module_name = s->second->instance_of->module_name;
             qualified = s->second->instance_of->name + '.' + e.text;
             args = &s->second->instance_args;
@@ -1383,6 +1451,9 @@ void place_instances_in(const Program& program, Partition& result) {
         }
         result.instance_layout_types[i].assign(names.begin(), names.end());
     }
+    if (!instantiator.frames.empty()) {
+        remeasure_async_frames(const_cast<Program&>(program), instantiator.frames);
+    }
     if (result.instances_owned) {
         own_instances(instantiator, result);
     }
@@ -1398,6 +1469,9 @@ void place_instances_in(const Program& program, Partition& result) {
     }
     for (size_t i = 0; i < result.instances.size(); ++i) {
         auto& f = *result.instances[i];
+        if (f.async_op || f.async_body) {
+            continue; // R9 s5: the transformed async body is not the checked shape (debt R9 s5)
+        }
         const size_t unit = result.instance_units[i];
         auto& source = *program.units[unit]->source;
         const auto residue = [&](const Type& t, Span span) {

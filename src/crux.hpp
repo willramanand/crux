@@ -2685,6 +2685,11 @@ void check_borrows(Program& program, uint64_t& work, bool root_only = false,
 // every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays
 // out the operation's frame (Structure::async_slots); lowering then emits the poll state machine.
 void async_transform(Program& program);
+// R9 s5: the same transform on one instance of a generic `async fn` (codegen/instances.cpp
+// makes its operation instance + poll), then every concrete frame (and each concrete struct
+// holding one by value) re-measured once the instance frames in `extra` have their fields.
+void async_transform_instance(Program& program, Source& source, Function& f);
+void remeasure_async_frames(Program& program, const std::vector<const Structure*>& extra);
 // D115 recheck (CRUX_INTERNAL_RECHECK_INSTANCES=1, codegen/instances.cpp): borrow-checks one
 // substituted instance body; an error its generic did not have -> E9000 at the generic's span.
 void recheck_instance_borrows(Program& program, size_t unit, Function& instance);
@@ -2692,6 +2697,8 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
 // with its arguments mapped by `substitute` (codegen/instances.cpp); made on first need.
 Type substitute_instance_type(Program& program, const Type& parametric,
                               const std::function<Type(const Type&)>& substitute);
+// R9 s5: the instance of a generic async fn's operation template `op` for concrete `args`.
+Type operation_instance_type(Program& program, const Structure& op, const std::vector<Type>& args);
 // R8.1: the result enum for a substituted `T fails E` in a generic instance (made on demand).
 Type instance_result_shape(Program& program, size_t unit, const Type& result);
 // H4.2: E0860 text when `type` is an Atomic<T> instance with no lock-free T, else empty (the

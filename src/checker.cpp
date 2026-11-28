@@ -3801,9 +3801,10 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         build(
             instance.poisoned,
             [&] {
-                if (structure->closure) {
+                if (structure->closure || structure->async_fn) {
                     // d3 slice 7 (D755): a generic closure env has resolved field types (no
-                    // written syntax): substitute the template's parameters.
+                    // written syntax): substitute the template's parameters. R9 s5: so has a
+                    // generic async fn's operation (its borrowed parameters).
                     const auto& bound_args = instance.instance_args;
                     std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
                         if (t.form == Type::Parameter) {
@@ -3857,6 +3858,11 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 });
                 if (structure->closure_once) {
                     instance.type.traits->copyable = false;
+                }
+                if (structure->async_fn) {
+                    // R9 s5: like its template, an operation never copies and drops its frame.
+                    instance.type.traits->copyable = false;
+                    instance.type.traits->cleanup = true;
                 }
             });
         return instance.type;
@@ -4744,6 +4750,9 @@ Type instance_result_shape(Program& program, size_t unit, const Type& result) {
 }
 // R4c c5 (D473): a generic fn instance's clone maps a parametric shape (`Pair<T, u8>`) to the
 // concrete instance for its substituted arguments, made on demand after checking.
+Type operation_instance_type(Program& program, const Structure& op, const std::vector<Type>& args) {
+    return make_instance(program, &op, nullptr, args);
+}
 Type substitute_instance_type(Program& program, const Type& parametric,
                               const std::function<Type(const Type&)>& substitute) {
     const Structure* structure = nullptr;
@@ -9748,6 +9757,13 @@ class Checker {
                 found->second->async_fn->generator == (name == "next")) {
                 return found->second->async_fn->async_poll;
             }
+            if (auto found = program.structures->find(type.name.str());
+                found != program.structures->end() && found->second->instance_of &&
+                found->second->instance_of->async_fn &&
+                found->second->instance_of->async_fn->async_poll && name == "poll" &&
+                !found->second->instance_of->async_fn->generator) {
+                return found->second->instance_of->async_fn->async_poll; // R9 s5 (owner generics)
+            }
         }
         if (auto* f = sealed_method(type, name)) {
             // Precedence (R5c.1): a sealed method answers before a conformance / enum method;
@@ -14372,7 +14388,7 @@ class Checker {
                                              "2); write `fn main()` that runs `block_on(run())`"),
                    f.span);
         }
-        if (!f.generics.empty()) {
+        if (!f.generics.empty() && f.generator) {
             s.fail("E0901", "a generic " + form + " is not implemented yet (R9 step 5)", f.span);
         }
         if (f.result.contains_borrow()) {
@@ -14412,6 +14428,10 @@ class Checker {
         op.span = f.span;
         op.async_fn = &f;
         op.public_symbol = f.public_symbol;
+        // R9 s5: a generic async fn's operation is a template over the fn's parameters; a call
+        // returns its instance (async_operation_instance), whose frame the instantiator lays out.
+        op.generics = f.generics;
+        op.generic_unit = &unit;
         op.type = Type{name};
         op.type.traits = std::make_shared<TypeTraits>();
         op.type.traits->copyable = false;
@@ -14440,6 +14460,12 @@ class Checker {
         async_fn.async_op = &op;
         async_poll_method(async_fn, op);
         return op.type;
+    }
+    // R9 s5: the operation a call `f<A..>(..)` of a generic async fn returns: the instance of
+    // f's operation template for the call's bound args (parametric inside a generic body).
+    Type async_operation_instance(const Function& f, const std::vector<Type>& args, Span span) {
+        async_operation(f);
+        return make_instance(program, f.async_op, nullptr, args, &unit, span);
     }
     // R9 step 4: `fn <f>$op.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R>`, whose
     // body lowering makes from f's (Function::async_body), and the operation's
@@ -14472,6 +14498,22 @@ class Checker {
         Parameter self;
         self.name = "self";
         self.type = Type::compose(Type::MutableReference, op.type);
+        if (!f.generics.empty()) {
+            // R9 s5: a generic async fn's poll is a method of its operation template (owner
+            // generics = the fn's), so `op.poll(cx)` on an instance binds them like any
+            // template method; Self is the template's instance over its own parameters.
+            p.generics = f.generics;
+            p.owner_generics = f.generics.size();
+            std::vector<Type> own;
+            for (const auto& g : f.generics) {
+                Type parameter{g.name};
+                parameter.form = Type::Parameter;
+                own.push_back(std::move(parameter));
+            }
+            self.type =
+                Type::compose(Type::MutableReference, make_instance(program, &op, nullptr, own));
+            p.method_type = *self.type.element;
+        }
         self.span = f.span;
         self.mutable_binding = false;
         Parameter cx;
@@ -14563,6 +14605,36 @@ class Checker {
                 }
                 return;
             }
+            if (auto found = program.structures->find(op.name);
+                found != program.structures->end() && found->second->instance_of &&
+                found->second->instance_of->async_fn &&
+                !found->second->instance_of->async_fn->generator) {
+                // R9 s5: an instance of a generic async fn's operation (`await run<B>(t)`):
+                // its result with the instance's args bound, polled by the template's poll
+                // instantiated with them (the instantiator lays that frame out per instance).
+                const auto& instance = *found->second;
+                const Function& async_fn = *instance.instance_of->async_fn;
+                Bindings bound;
+                for (const auto& argument : instance.instance_args) {
+                    bound.emplace_back(argument);
+                }
+                Type made = substitute(async_fn, async_fn.result, bound);
+                if (made.form == Type::Result && !program.enumerations->contains(made.name)) {
+                    made = result_shape(program, unit, made, e->span);
+                }
+                e->type = std::move(made);
+                if (const auto* poll = async_fn.async_poll) {
+                    auto call = std::make_shared<InstanceCall>();
+                    call->generic = poll;
+                    call->args = instance.instance_args;
+                    if (!type_mentions_parameter(op)) {
+                        e->link_name = instance_link_name(poll->link_name, call->args);
+                    }
+                    e->instance_call = std::move(call);
+                    ++program.body_effects; // P2 b4
+                }
+                return;
+            }
             if (const auto* operation = task_interface("Operation");
                 operation && satisfies_interface(program, op, operation)) {
                 if (auto leaf = program.structures->find(op.name);
@@ -14576,8 +14648,11 @@ class Checker {
                     // RF2.d.6 (Rhift F-046): a concrete instance (`await GenOp<Tag> { .. }`)
                     // polls its template's `poll` instantiated with the instance's args, like
                     // a bound call on the instance (D479).
+                    // R9 s5 (Rhift F-046 rest): in a generic body (`await GenOp<B> { .. }`) the
+                    // args are parametric; each instance's clone substitutes them.
                     const Function* poll = nullptr;
-                    if (structure.instance_of && !type_mentions_parameter(op)) {
+                    const bool concrete = !type_mentions_parameter(op);
+                    if (structure.instance_of) {
                         const std::string key = conformance_key(program, op);
                         if (auto met =
                                 program.conformance_methods.find({operation, key, "", "poll"});
@@ -14593,7 +14668,9 @@ class Checker {
                         auto call = std::make_shared<InstanceCall>();
                         call->generic = poll;
                         call->args = structure.instance_args;
-                        e->link_name = instance_link_name(poll->link_name, call->args);
+                        if (concrete) {
+                            e->link_name = instance_link_name(poll->link_name, call->args);
+                        }
                         e->instance_call = std::move(call);
                         ++program.body_effects; // P2 b4
                     } else if (structure.instance_of || !structure.generics.empty()) {
@@ -15381,6 +15458,11 @@ class Checker {
                 return method_hint(f, type);
             }
             auto f = find_function(e->text, e->span);
+            if (f && f->async_function && !f->generics.empty()) {
+                // R9 s5: a generic async fn's call is its operation's instance, known only once
+                // the checked call binds the parameters.
+                return std::nullopt;
+            }
             // A generic result binds only at the checked call. Shape hints (`T?` vs a payload)
             // keep the unsubstituted result, but while inferring an outer generic call the
             // callee's own parameter must not leak into it: only explicit `f<..>` arguments
@@ -17171,7 +17253,10 @@ class Checker {
                     s.fail("E0830", message, e->span);
                 }
             }
-            e->type = f.async_function ? async_operation(f) : result_type;
+            e->type = !f.async_function ? result_type
+                      : f.generics.empty() || !e->instance_call
+                          ? async_operation(f)
+                          : async_operation_instance(f, e->instance_call->args, e->span);
             e->kind = Expr::Call;
             // H2.1d: a call to a `never` fn has no value (void) and ends reachability.
             e->terminates = f.never_result;

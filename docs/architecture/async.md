@@ -201,6 +201,20 @@ pub struct Context { .. }   // borrows the Waker for one poll
   tree-sitter + TextMate know `gen` / `yield`.
 - Left: step 9 (adoption notes), generic async fn, Linux TSan; debt rows `R9 s5` / `R9 s6` / `R9 s7` / `R9 s8`.
 
+## Implementation notes (R9 s5 generic async fn)
+- Checker: a generic `async fn` (not `gen fn`: still E0901) makes `$op` a template (generics = the fn's); a call
+  returns its instance (`run$op<Tag>`, parametric in a generic body; make_instance maps its borrowed-param fields
+  like a closure env, never copyable, cleanup). The poll is a template method (owner generics) over
+  `run$op<B>`. `await` on such an instance, or on a generic leaf `GenOp<B>` in a generic body (Rhift F-046 rest),
+  records an InstanceCall to the poll; concrete args link at once, parametric ones when the clone substitutes.
+- async_transform skips generic bodies. codegen/instances.cpp `async_instance`: the fn's instance gets the
+  concrete op instance + its own poll instance (`<poll>$g..`, placed with it), then `async_transform_instance`
+  (same Transform + recursion refusal). A poll request (await / `op.poll` / `block_on`'s bound call via
+  template_method) creates the fn instance. After instantiation `remeasure_async_frames` re-measures every
+  concrete frame and each concrete struct holding one by value (`Task<run$op<Tag>>`).
+- Tests: test_async_generic_fn (2 instances, nested generic awaits, `try await`, parametric result, cancel
+  mid-await drop order, defer / recursion refusals per instance; debug + release). Debt rows `R9 s5 generic`.
+
 ## Worked examples (step 9)
 Runnable: `examples/async/frame_loop.cx` (test_async_frame_loop_example, debug + release, exit 0). Adoption
 list per repo: `docs/adoption/rhift-veyl-2026-11.md`.
@@ -226,8 +240,8 @@ list per repo: `docs/adoption/rhift-veyl-2026-11.md`.
 - Driver: `OsReactor.block_on(frame_loop(..))` (sleeps in the OS wait between polls). `LocalExecutor` has no
   reactor (D1089): its leaves take the null-registration path (spin) -> use it only for CPU tasks polled once per
   frame (`run_until_stalled`), OS waits under `OsReactor`.
-- Limits today: generic `async fn<B: Backend>` = E0901 (debt `R9 s5`): write the loop per backend or keep generic
-  code sync and await only in a concrete `async fn`. Linux TSan run owed (debt `R9 s6`).
+- Generic `async fn<B: Backend>` works (R9 s5, `## Implementation notes (R9 s5 generic async fn)`): it may await
+  `FenceWait<B>` / other generic async fns; each instance gets its own frame. Linux TSan run owed (debt `R9 s6`).
 
 ### Ptah timers / dialogs
 - Timer: `await timer::sleep(Duration.from_millis(n))` (`Output = io::Error?`), same reactor; drop = cancel.

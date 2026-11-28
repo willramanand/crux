@@ -20413,7 +20413,7 @@ fn main(): i32 { let op = total(); return 0; }'''
              "needs an operation"),
             ("fn main() { let x: u32 = one(); }", "E0102", ""),
             ("async fn main() {}", "E0901", "async entry point"),
-            ("async fn g<T>(x: T) {}\nfn main() {}", "E0901", "generic `async fn`"),
+            ("gen fn g<T>(x: T): u32 { yield 1; }\nfn main() {}", "E0901", "generic `gen fn`"),
             ("async fn r(x: &u32): &u32 { return x; }\nfn main() {}", "E0901",
              "returning a borrow"),
             ("async fn t(): u32 { let v = try await one(); return v; }\nfn main() {}", "E0302",
@@ -20443,6 +20443,112 @@ fn main(): i32 { let op = total(); return 0; }'''
                   "    return task::block_on(run(&t));\n}\n")
         self.native(source, exit_code=25)
         self.native(source, exit_code=25, mode="release")
+
+    def test_async_generic_fn(self):
+        # R9 s5 (Rhift F-046 rest): a generic `async fn<B: I>` was E0901 and so was awaiting a
+        # generic operation (`GenOp<B>`) in its body. Each instance now gets its own operation
+        # (`run$op<Tag>`) whose frame the async transform lays out from the substituted body:
+        # two instances, nested generic awaits, `try await`, a parametric result, a concrete
+        # async fn awaiting an instance, and dropping a frame mid-await.
+        score = ("module main;\nimport std::task;\nimport std::io;\n"
+                 "interface Score { fn score(self: &Self): i32; }\n"
+                 "struct Tag impl Score { n: i32; }\n"
+                 "fn Tag.score(self: &Tag): i32 { return self.n * 10; }\n"
+                 "struct Big impl Score { a: i64; b: i64; }\n"
+                 "fn Big.score(self: &Big): i32 { return (self.a + self.b) as i32; }\n"
+                 "pub ref struct GenOp<T: Score> impl task::Operation { tag: &T; polls: i32; }\n"
+                 "type GenOp.Output = i32;\n"
+                 "pub fn GenOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32> {\n"
+                 "    self.polls = self.polls + 1;\n    if (self.polls < 3) {\n"
+                 "        cx.waker().wake();\n        return task::Poll<i32>.pending;\n    }\n"
+                 "    return task::Poll<i32>.ready { value: self.tag.score() + self.polls };\n}\n"
+                 "async fn run<B: Score>(t: &B, k: i32): i32 {\n"
+                 "    let a = await GenOp<B> { tag: t, polls: 0 };\n    return a + k;\n}\n"
+                 "async fn outer<B: Score>(t: &B): i32 {\n"
+                 "    let x = await run<B>(t, 1);\n    let y = await run(t, 2);\n"
+                 "    return x + y;\n}\n"
+                 "async fn concrete(t: &Tag): i32 { return await run(t, 100); }\n"
+                 "fn main(): i32 {\n"
+                 "    let t = Tag { n: 2 };\n    let b = Big { a: 30, b: 4 };\n"
+                 "    if (task::block_on(run(&t, 1)) != 24) { return 1; }\n"
+                 "    if (task::block_on(run<Big>(&b, 5)) != 42) { return 2; }\n"
+                 "    if (task::block_on(outer(&t)) != 49) { return 3; }\n"
+                 "    if (task::block_on(outer(&b)) != 77) { return 4; }\n"
+                 "    if (task::block_on(concrete(&t)) != 123) { return 5; }\n"
+                 "    return 7;\n}\n")
+        frames = ("module main;\nimport std::task;\nimport std::io;\n"
+                  "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+                  "type Later.Output = u32;\n"
+                  "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+                  "    self.polls = self.polls + 1;\n"
+                  "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+                  "    return task::Poll<u32>.ready { value: self.value };\n}\n"
+                  "interface Id { fn ident(self: &Self): u32; }\n"
+                  "struct Noisy impl Id { id: u32; }\n"
+                  "fn Noisy.ident(self: &Noisy): u32 { return self.id; }\n"
+                  "drop fn Noisy(self: &mut Noisy) {\n"
+                  "    if (self.id == 1) { discard io::println(\"drop 1\"); }\n"
+                  "    else if (self.id == 2) { discard io::println(\"drop 2\"); }\n"
+                  "    else { discard io::println(\"drop 3\"); }\n}\n"
+                  "struct Quiet impl Id { n: u32; }\n"
+                  "fn Quiet.ident(self: &Quiet): u32 { return self.n; }\n"
+                  "enum LoadError { missing }\n"
+                  "async fn pass<T>(x: T): T {\n"
+                  "    discard await Later { value: 1, polls: 0 };\n    return move x;\n}\n"
+                  "async fn hold<N: Id>(n: N, local: N): u32 {\n"
+                  "    let x = await Later { value: 10, polls: 0 };\n"
+                  "    discard io::println(\"resumed\");\n"
+                  "    return x + n.ident() + local.ident();\n}\n"
+                  "async fn checked<N: Id>(n: N): u32 fails LoadError {\n"
+                  "    let x = await Later { value: 10, polls: 0 };\n"
+                  "    if (n.ident() == 0) { return err(.missing); }\n"
+                  "    return ok(x + n.ident());\n}\n"
+                  "async fn chain<N: Id>(n: N, m: N, k: N): u32 fails LoadError {\n"
+                  "    let a = try await checked(move n);\n"
+                  "    let q = await pass<u32>(a);\n"
+                  "    let h = await hold(move m, move k);\n"
+                  "    return ok(q + h - 10);\n}\n"
+                  "fn main(): i32 {\n"
+                  "    if (task::block_on(pass<u64>(40)) != 40) { return 1; }\n"
+                  "    if (task::block_on(hold(Noisy { id: 1 }, Noisy { id: 2 })) != 13) { return 2; }\n"
+                  "    let q = match task::block_on(chain(Quiet { n: 5 }, Quiet { n: 6 }, Quiet { n: 0 })) {\n"
+                  "        ok(v) => v, err(_) => 100,\n    };\n"
+                  "    if (q != 21) { return 3; }\n"
+                  "    let z = match task::block_on(chain(Quiet { n: 0 }, Quiet { n: 6 }, Quiet { n: 0 })) {\n"
+                  "        ok(v) => v, err(_) => 100,\n    };\n"
+                  "    if (z != 100) { return 5; }\n"
+                  "    discard io::println(\"cancel\");\n"
+                  "    {\n"
+                  "        var op = hold(Noisy { id: 1 }, Noisy { id: 3 });\n"
+                  "        let waker = task::Waker.noop();\n"
+                  "        var cx = task::Context.from_waker(&waker);\n"
+                  "        if (op.poll(&mut cx).is_ready()) { return 4; }\n"
+                  "    }\n"
+                  "    discard io::println(\"unpolled\");\n"
+                  "    { let op = hold(Noisy { id: 2 }, Noisy { id: 3 }); }\n"
+                  "    return 9;\n}\n")
+        order = ["resumed", "drop 2", "drop 1", "resumed", "cancel", "drop 3", "drop 1",
+                 "unpolled", "drop 3", "drop 2"]
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(score, 7, mode=mode)
+                run = self.native(frames, 9, mode=mode)
+                self.assertEqual(run.stdout.splitlines(), order, run.stdout)
+        # The transform's refusals reach each instance (at build, like a concrete body's).
+        head = "module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\nfn noop() {}\n"
+        for body, needle in [
+            ("async fn d<T>(x: T): u32 { defer noop(); discard move x; return await one(); }\n"
+             "fn main(): i32 { return task::block_on(d<u8>(1)) as i32; }", "`defer`"),
+            ("async fn r<T>(x: T, n: u32): u32 {\n"
+             "    if (n == 0) { return 0; }\n    return await r<T>(move x, n - 1);\n}\n"
+             "fn main(): i32 { return task::block_on(r<u8>(1, 2)) as i32; }", "recursive"),
+        ]:
+            with self.subTest(body=body):
+                built = self.envelope(self.invoke("build", self.fixture(head + body),
+                                                  "-o", WORK / "async_generic.exe", "--format", "json"))
+                codes = [d["code"] for d in built["diagnostics"]]
+                self.assertEqual(codes[:1], ["E0901"], built)
+                self.assertIn(needle, built["diagnostics"][0]["message"])
 
     def test_async_state_machine(self):
         # R9 steps 4 + 6 (docs/architecture/async.md 2.1, D1057-D1061): an async fn's body runs

@@ -735,8 +735,10 @@ void async_transform(Program& program) {
     std::vector<std::pair<Unit*, Function*>> done;
     for (auto& unit : program.units) {
         for (auto& f : unit->module.functions) {
-            if (!f.async_function || !f.async_op || !f.async_poll || !f.body) {
-                continue;
+            if (!f.async_function || !f.async_op || !f.async_poll || !f.body ||
+                !f.generics.empty()) {
+                continue; // R9 s5: a generic body transforms per instance
+                          // (async_transform_instance)
             }
             Transform(*unit->source, f).run();
             done.emplace_back(unit.get(), &f);
@@ -758,6 +760,66 @@ void async_transform(Program& program) {
     // Inner frames first does not matter: measure_layout recurses into a child operation.
     for (const auto& [unit, f] : done) {
         measure_async_frame(program, *f->async_op, *unit->source);
+    }
+}
+void async_transform_instance(Program& program, Source& source, Function& f) {
+    Transform(source, f).run();
+    std::set<const Structure*> open;
+    open.insert(f.async_op);
+    for (const auto& field : f.async_op->fields) {
+        if (holds(field.type, *f.async_op, open, program)) {
+            source.fail("E0901",
+                        "a recursive `async fn` ('" + f.name +
+                            "' awaits itself) needs the recursive call boxed: its frame would "
+                            "hold itself",
+                        f.span);
+        }
+    }
+}
+void remeasure_async_frames(Program& program, const std::vector<const Structure*>& extra) {
+    // Every concrete frame, after the instance frames got their fields: a frame holding a child
+    // instance's operation measured that child's pre-transform stub (R9 s5).
+    std::vector<std::pair<const Structure*, Source*>> frames;
+    for (auto& unit : program.units) {
+        for (const auto& f : unit->module.functions) {
+            if (f.async_function && f.async_op && f.async_poll && f.body && f.generics.empty()) {
+                frames.emplace_back(f.async_op, unit->source);
+            }
+        }
+    }
+    Source* fallback = program.units.empty() ? nullptr : program.units[0]->source;
+    for (const auto* op : extra) {
+        frames.emplace_back(op, fallback);
+    }
+    // Concrete structs holding a frame by value (`Task<run$op<Tag>>` slots) measured it stale too.
+    std::set<const Structure*> stale;
+    for (const auto& [op, source] : frames) {
+        stale.insert(op);
+    }
+    for (const auto& [name, s] : *program.structures) {
+        if (stale.contains(s) || !s->generics.empty() ||
+            (s->type.traits && s->type.traits->parametric)) {
+            continue;
+        }
+        for (const auto* op : extra) {
+            std::set<const Structure*> open;
+            if (std::ranges::any_of(s->fields, [&](const Field& field) {
+                    return holds(field.type, *op, open, program);
+                })) {
+                frames.emplace_back(s, fallback);
+                stale.insert(s);
+                break;
+            }
+        }
+    }
+    for (const auto& [op, source] : frames) {
+        program.nominal_layouts->erase(op->type.name.str());
+        program.nominal_depths->erase(op->type.name.str());
+    }
+    for (const auto& [op, source] : frames) {
+        if (source && !program.nominal_layouts->contains(op->type.name.str())) {
+            measure_async_frame(program, *op, *source);
+        }
     }
 }
 } // namespace crux

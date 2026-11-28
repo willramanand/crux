@@ -2494,7 +2494,8 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
   ref struct local with a destructor counts only its uses; `f(&local, await op)` refuses though lifting
   is safe. Runs only at build (not `check` / LSP). No moved-after-poll check (D1058), so self-borrows
   across an await stay E0209 instead of allowed.
-- R9 s5 generic `async fn<B>` (async.md step 5) not built in slice 3: still E0901; next async step.
+- R9 s5 generic `async fn<B>` (async.md step 5): resolved (`async-generic`, async.md `## Implementation notes
+  (R9 s5 generic async fn)`); rest = section `## R9 s5 generic async fn`.
 - R9 s8 gen fn (D1090): ASan run by hand only (gen sample clean, no ctest row); no async generators
   (await in gen fn E0920), no generic `gen fn<T>` (E0901 path untested), `yield` in a nested closure inside a
   gen fn not handled (parser flag is per fn body); a `gen fn` op does not show in LSP hover / completion;
@@ -2636,7 +2637,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 ## RF2.d.6 adoption round 2 (`rf2e`, fast mode, slice 1)
 - gap: `reproject_instance_fields` covers struct instances only; enumeration instances with `B.Device` payloads made before conformances keep the projection | src/checker.cpp.
 - gap: unbounded `type PassFn<T> = &Fn(&mut Pass<T>)` over a bounded target is accepted at the alias definition (each use still checks bounds) | src/checker.cpp declare_type_generics.
-- gap: awaiting a parametric operation leaf inside a still-generic body (`async fn f<B>()` awaiting `FenceWait<B>`) stays E0901; only concrete instances await | src/checker.cpp await check.
+- resolved (`async-generic`, R9 s5): awaiting a parametric operation leaf inside a still-generic body (`async fn f<B>()` awaiting `FenceWait<B>`) | src/checker.cpp await check.
 - gap: `FeatureSet.empty()` in a module importing neither the alias template nor `std::flags::Flags` -> E0100 "unknown function 'FeatureSet::empty'" (importing `Flags` fixes it) | src/checker.cpp alias_owner_call.
 - pre-existing: `size_of<T>()` / `cast<T>` with a generic type argument in a generic body = E0901 | src/checker.cpp.
 - skipped: fail-on-old shown through scratch repros on the pre-fix binary, not by re-running the committed tests on old code | tests/test_compiler.py.
@@ -2699,3 +2700,10 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: fmt-cx-render (~150 s, 4 workers) is now the G2 pole; shard it or trim its fuzz count | tests/test_fmt_cx.py.
 - gap: heavy-gate slot covers G3 + full G8 only; G4 / G10 (WSL) and phase_end stages take no slot | scripts/heavy_gate_lock.ps1.
 - gap: no quiet-host G2 / G3 wall measured (host at 90-100% CPU all session); numbers in gate-speed-t1.md `### T2` are CONTENDED | docs/architecture/gate-speed-t1.md.
+## R9 s5 generic async fn (`async-generic`, velocity mode)
+- gap: transform refusals (defer, partial move, recursion) fire per instance at build; an uncalled generic `async fn` is never transformed, so its refusals never show | src/async_transform.cpp, src/codegen/instances.cpp async_instance.
+- gap: generic `gen fn<T>` still E0901 (instances would need the `$gen` / Iterator path too) | src/checker.cpp async_signature.
+- gap: CRUX_INTERNAL_RECHECK_INSTANCES skips async instances (the transformed body is not the checked shape) | src/codegen/instances.cpp place_instances.
+- gap: remeasure_async_frames re-measures frames + concrete structs holding one by value; an enum payload holding an instance frame keeps its pre-transform layout; `--layout` reports pre-instance sizes | src/async_transform.cpp.
+- gap: `hint` gives no type for a generic async fn call (its op instance needs the checked binding), so inference that wants the arg type first (`block_on(run(&t))`) checks the arg with no expected type | src/checker.cpp hint.
+- skipped: red shown by building the test's first sample on the 342d9584 binary (E0901 "generic `async fn`"), not by re-running the committed test on old code | tests/test_compiler.py test_async_generic_fn.
