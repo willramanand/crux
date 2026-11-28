@@ -926,16 +926,21 @@ class Parser {
         }
         return i < ts.size() && ts[i].text == "impl";
     }
-    // H4.1b: a statement head `Name<.. P: B ..>` (a `:` right after a word inside the group).
+    // H4.1b: a statement head `Name<.. P: B ..>` or `m::Name<.. P: B ..>` (a `:` right after a word
+    // inside the group).
     bool bounded_statement_head() const {
-        if (pos + 1 >= ts.size() || ts[pos + 1].text != "<") {
+        if (!statement_word(pos)) {
             return false;
         }
-        const long long close = angle_group(pos + 1).close;
+        const size_t open = path_end(pos);
+        if (open >= ts.size() || ts[open].text != "<") {
+            return false;
+        }
+        const long long close = angle_group(open).close;
         if (close < 0) {
             return false;
         }
-        for (auto i = pos + 3; i < static_cast<size_t>(close); ++i) {
+        for (auto i = open + 2; i < static_cast<size_t>(close); ++i) {
             if (ts[i].text == ":" && statement_word(i - 1)) {
                 return true;
             }
@@ -4872,7 +4877,7 @@ class Parser {
                     std::vector<GenericParam> bounded;
                     Type target;
                     if (bounded_statement_head()) {
-                        target = Type{take().text};
+                        target = Type{path()};
                         bounded = generic_params();
                     } else {
                         target = type();

@@ -706,10 +706,15 @@ class Instantiator {
         while (type.reference() || type.form == Type::Owner) {
             type = *type.element;
         }
-        std::string module_name, qualified;
+        std::string module_name, qualified, key;
         const std::vector<Type>* args = nullptr;
-        if (const auto s = program.structures->find(type.name);
-            s != program.structures->end() && s->second->instance_of) {
+        std::vector<Type> opt_args;
+        if (type.form == Type::Optional && type.element) {
+            key = "Option";
+            opt_args.push_back(*type.element);
+            args = &opt_args;
+        } else if (const auto s = program.structures->find(type.name);
+                   s != program.structures->end() && s->second->instance_of) {
             // R9 s5: a generic async fn's operation instance polls through its template's
             // poll (no declared `fn run$op.poll` to find), instantiated with the instance's args.
             if (const Function* body = s->second->instance_of->async_fn;
@@ -721,13 +726,38 @@ class Instantiator {
             }
             module_name = s->second->instance_of->module_name;
             qualified = s->second->instance_of->name + '.' + e.text;
+            key = s->second->instance_of->type.name.str();
             args = &s->second->instance_args;
         } else if (const auto en = program.enumerations->find(type.name);
                    en != program.enumerations->end() && en->second->instance_of) {
             module_name = en->second->instance_of->module_name;
             qualified = en->second->instance_of->name + '.' + e.text;
+            key = en->second->instance_of->type.name.str();
             args = &en->second->instance_args;
         } else {
+            return nullptr;
+        }
+        if (e.bound_interface && !key.empty()) {
+            auto met = program.conformance_methods.find({e.bound_interface, key, "", e.text});
+            if (met == program.conformance_methods.end() && !e.bound_interface->generics.empty()) {
+                static const std::vector<Type> none;
+                met = program.conformance_methods.find(
+                    {e.bound_interface, key,
+                     bound_arguments_text(*e.bound_interface,
+                                          e.bound_arguments ? *e.bound_arguments : none, type),
+                     e.text});
+            }
+            if (met != program.conformance_methods.end() && met->second.first) {
+                const Function* f = met->second.first;
+                if (f->owner_generics == f->generics.size() && f->owner_generics == args->size()) {
+                    auto call = std::make_shared<InstanceCall>();
+                    call->generic = f;
+                    call->args = *args;
+                    return call;
+                }
+            }
+        }
+        if (module_name.empty()) {
             return nullptr;
         }
         for (const auto& unit : program.units) {
@@ -799,8 +829,10 @@ class Instantiator {
         // conformance is keyed by its template (D479, checker conformance_key).
         if (e.bound_interface) {
             std::string key = type.name.str();
-            if (auto s = program.structures->find(type.name);
-                s != program.structures->end() && s->second->instance_of) {
+            if (type.form == Type::Optional) {
+                key = "Option";
+            } else if (auto s = program.structures->find(type.name);
+                       s != program.structures->end() && s->second->instance_of) {
                 key = s->second->instance_of->type.name.str();
             } else if (auto en = program.enumerations->find(type.name);
                        en != program.enumerations->end() && en->second->instance_of) {

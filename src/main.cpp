@@ -166,7 +166,7 @@ void capabilities(const TargetDescription& selected) {
            "\"conformance_statements\",\"associated_types\",\"qualified_conformance_members\","
            "\"interface_bounds\",\"interface_references\",\"static_interface_functions\","
            "\"generic_functions\",\"generic_structs\",\"generic_enums\",\"allocators\","
-           "\"collections\",\"owned_text\",\"json\"],"
+           "\"collections\",\"owned_text\",\"json\",\"json_typed\"],"
            "\"supported_seed_cases\":[\"scalar_arithmetic\",\"constant_overflow\",\"runtime_"
            "overflow\",\"contextual_struct_literal\",\"missing_field\",\"null_requires_optional\","
            "\"optional_default\",\"exclusive_borrow\",\"conflicting_borrows\",\"borrowed_return_"

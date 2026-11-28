@@ -2037,6 +2037,8 @@ struct StatementRecord {
     Span span, interface_span, target_span;
     std::vector<AssociatedType> types;
     std::vector<TargetPredicate> target_conditions = {};
+    // D-C294: foreign generic / `Option` conditional conformance head parameters.
+    std::vector<GenericParam> statement_generics = {};
     std::optional<Type> resolved_target; // set by the checker's signature pass
     bool poisoned = false;
     bool unsafe_marker = false; // the statement's `impl unsafe I` (R5.7b, D840)
