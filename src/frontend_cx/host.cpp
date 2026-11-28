@@ -38,8 +38,7 @@ uint64_t host_now_ns(void* /*context*/) {
 }
 
 std::string_view host_bytes(const uint8_t* bytes, uint64_t len) {
-    return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), len)
-                 : std::string_view();
+    return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), len) : std::string_view();
 }
 
 // The target predicate tables (target.hpp) for the Crux parser's `@if` checks.
@@ -49,9 +48,8 @@ uint32_t host_predicate(void* /*context*/, const uint8_t* name, uint64_t name_le
         return condition_predicate(host_bytes(name, name_len)) ? 1 : 0;
     }
     if (mode == 1) {
-        return target_predicate_value(host_bytes(name, name_len), host_bytes(value, value_len))
-                   ? 1
-                   : 0;
+        return target_predicate_value(host_bytes(name, name_len), host_bytes(value, value_len)) ? 1
+                                                                                                : 0;
     }
     return 0;
 }

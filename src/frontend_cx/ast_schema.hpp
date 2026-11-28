@@ -312,8 +312,8 @@ template <class V> void schema(V& v, Function& f) {
     v.num(CxfTag_dyn_slot, f.dyn_slot, -1);
     v.opt_wide(CxfTag_borrow_source, CxfTag_borrow_source_hi, f.borrow_source);
     v.strs(CxfTag_borrow_from_more, f.borrow_from_more);
-    v.unencoded(!f.borrow_sources_more && !f.bound_interface && !f.dyn_interface &&
-                    !f.async_op && !f.async_poll && !f.async_body && !f.bound_arguments &&
+    v.unencoded(!f.borrow_sources_more && !f.bound_interface && !f.dyn_interface && !f.async_op &&
+                    !f.async_poll && !f.async_body && !f.bound_arguments &&
                     f.replacement_calls.empty() && f.closure_captures.empty() &&
                     f.partial_moves.empty(),
                 "Function checker state");
@@ -654,13 +654,13 @@ template <class V> void schema(V& v, Module& m) {
 // Writer's own check that the replay rebuilds the exported Type exactly.
 struct TypeParts {
     TypeRecipe recipe = ty_named;
-    std::string text;               // ty_named: the name; ty_fn_interface: Fn / FnMut / FnOnce
-    Type::Form form = Type::Named;  // ty_compose
-    std::optional<Type> element;    // compose / array / result / fn: required
-    std::optional<Type> error;      // ty_result
-    uint64_t length = 0;            // ty_array
-    std::string length_text;        // ty_array
-    std::vector<Type> params;       // fn pointer / interface
+    std::string text;              // ty_named: the name; ty_fn_interface: Fn / FnMut / FnOnce
+    Type::Form form = Type::Named; // ty_compose
+    std::optional<Type> element;   // compose / array / result / fn: required
+    std::optional<Type> error;     // ty_result
+    uint64_t length = 0;           // ty_array
+    std::string length_text;       // ty_array
+    std::vector<Type> params;      // fn pointer / interface
     bool c_abi = false, variadic = false;
     Abi abi = Abi::C;
 };

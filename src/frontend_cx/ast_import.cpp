@@ -11,15 +11,15 @@
 #include "frontend_cx/host.hpp"
 #include "stack.hpp"
 
-#include <array>
 #include <algorithm>
-#include <tuple>
-#include <memory>
-#include <chrono>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 
 namespace crux::frontend_cx {
@@ -638,8 +638,7 @@ void replay_diagnostics(Source& source, const CxfAst& view) {
         }
         try {
             source.fail(std::move(d));
-        } catch (const Stop&) {
-        }
+        } catch (const Stop&) {}
     }
 }
 } // namespace ast
@@ -718,7 +717,8 @@ std::optional<Module> take_file(Source& source, const std::vector<Token>& tokens
     if (status == CxfParseStatus_unsupported) {
         file_fallbacks.fetch_add(1, std::memory_order_relaxed);
         // CRUX_INTERNAL_PARSE_STATS=2 also names each fallback's stop token (port coverage).
-        static const bool sites = environment_value("CRUX_INTERNAL_PARSE_STATS").value_or("") == "2";
+        static const bool sites =
+            environment_value("CRUX_INTERNAL_PARSE_STATS").value_or("") == "2";
         if (sites && view.unsupported_at < tokens.size()) {
             const auto& t = tokens[view.unsupported_at];
             std::fprintf(stderr, "parse fallback at %s:%u `%s`\n", source.path.c_str(),
@@ -771,9 +771,9 @@ std::optional<S> take_lazy(Source& source, CxfParseStatus status, const CxfAst& 
 // The diagnostics a C++ parse added, moved out of the source into the arena (the import
 // reports them again).
 void move_diagnostics(Source& source, size_t before, ast::Arena& arena) {
-    std::vector<Diagnostic> added(std::make_move_iterator(source.diagnostics.begin() +
-                                                          static_cast<std::ptrdiff_t>(before)),
-                                  std::make_move_iterator(source.diagnostics.end()));
+    std::vector<Diagnostic> added(
+        std::make_move_iterator(source.diagnostics.begin() + static_cast<std::ptrdiff_t>(before)),
+        std::make_move_iterator(source.diagnostics.end()));
     source.diagnostics.resize(before);
     ast::export_diagnostics(added, arena);
 }
@@ -973,9 +973,10 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
 
 const std::vector<std::string>& ast_selftest_cases() {
     static const std::vector<std::string> cases = {
-        "root",  "kind",      "pairs", "child", "child-kind", "string", "string-ends", "span",
-        "span-past", "tag",   "tag-range", "duplicate", "cycle", "depth",  "enum",   "flag",   "type",
-        "recipe", "ref",      "diag",  "diag-text", "diag-code", "null-column"};
+        "root",        "kind",  "pairs",     "child",     "child-kind", "string",
+        "string-ends", "span",  "span-past", "tag",       "tag-range",  "duplicate",
+        "cycle",       "depth", "enum",      "flag",      "type",       "recipe",
+        "ref",         "diag",  "diag-text", "diag-code", "null-column"};
     return cases;
 }
 
@@ -1008,8 +1009,7 @@ bool ast_selftest(Source& source, const std::string& which) {
                 run(target, view, bounded);
                 std::fprintf(stderr, "ast selftest %s: accepted\n", name.c_str());
                 return false;
-            } catch (const ast::Malformed&) {
-            }
+            } catch (const ast::Malformed&) {}
             if (target.diagnostics.size() != 0) {
                 return false; // nothing reported before the bound tripped
             }
@@ -1103,11 +1103,13 @@ bool parse_selftest() {
         cxf_parse(session, nullptr, &out) == CxfParseStatus_invalid &&
         cxf_parse(session, &good, nullptr) == CxfParseStatus_invalid && invalid(too_long) &&
         invalid(empty) && invalid(mode) && invalid(no_kinds) && invalid(no_text) &&
-        columns_invalid([](auto&, auto& s, auto& e) { s[1] = e[1] + 1; }) &&             // order
-        columns_invalid([&](auto&, auto&, auto& e) { e[1] = static_cast<uint32_t>(file.source.text.size()) + 1; }) &&
-        columns_invalid([](auto& k, auto&, auto&) { k[1] = 8; }) &&                      // kind
-        columns_invalid([](auto& k, auto&, auto&) { k.back() = 0; }) &&                  // no End
-        columns_invalid([](auto& k, auto&, auto&) { k[1] = 4; });                        // End early
+        columns_invalid([](auto&, auto& s, auto& e) { s[1] = e[1] + 1; }) && // order
+        columns_invalid([&](auto&, auto&, auto& e) {
+            e[1] = static_cast<uint32_t>(file.source.text.size()) + 1;
+        }) &&
+        columns_invalid([](auto& k, auto&, auto&) { k[1] = 8; }) &&     // kind
+        columns_invalid([](auto& k, auto&, auto&) { k.back() = 0; }) && // no End
+        columns_invalid([](auto& k, auto&, auto&) { k[1] = 4; });       // End early
     if (!bounds) {
         return false;
     }
@@ -1198,8 +1200,7 @@ bool parse_bench() {
             try {
                 Source copy = c->source;
                 auto parsed = parse_unfinished(copy, c->tokens);
-            } catch (const Stop&) {
-            }
+            } catch (const Stop&) {}
             const auto t1 = clock::now();
             parse_with(session, c->columns->input(c->source, 0), out);
             const auto t2 = clock::now();
@@ -1210,7 +1211,8 @@ bool parse_bench() {
         cx_best = std::min(cx_best, cx_seconds);
     }
     const double mb = static_cast<double>(bytes) / 1e6;
-    std::fprintf(stderr, "parse-bench files %zu (unsupported %zu) bytes %zu cpp %.1f MB/s crux %.1f MB/s\n",
+    std::fprintf(stderr,
+                 "parse-bench files %zu (unsupported %zu) bytes %zu cpp %.1f MB/s crux %.1f MB/s\n",
                  cases.size(), skipped, bytes, mb / cpp_best, mb / cx_best);
     return true;
 }

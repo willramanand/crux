@@ -2526,8 +2526,9 @@ void finish_module(Module& m, const std::vector<Token>& tokens, bool text_litera
 // parse_lazy_body runs the body through LazyBodyHook (nullopt = C++; a null body = refused).
 // Skipped under the test-only CRUX_INTERNAL_TYPE_SCAN=1 (it reports C++ scan counters).
 using ParseHook = std::optional<Module> (*)(Source& source, const std::vector<Token>& tokens);
-using LazyBodyHook = std::optional<std::unique_ptr<Stmt>> (*)(
-    Source& source, const std::vector<Token>& tokens, const Function& f);
+using LazyBodyHook = std::optional<std::unique_ptr<Stmt>> (*)(Source& source,
+                                                              const std::vector<Token>& tokens,
+                                                              const Function& f);
 void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 // P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
 // block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the
