@@ -1032,6 +1032,10 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
 - [x] P2 a4b summaries at --release keeping copyable bodies (fast-builds-p2.md a4b; done `p2-a4b`): D-P2.32 keeps
       the bodies last build copied + per-unit copy deps (`crux-summary-3`), new copy -> SummaryStale rerun; 100k
       O2-O0 one-body 122 ms (C++ 392), public 202 (525); O2 fuzz on/off 240 seq green; kernels unchanged
+- [x] P2 a5 Linux O2 gap (fast-builds-p2.md a5; done `p2-a5`, Notes `### a5`): old 2x = whole-program CGU (gone
+      with a3); tip 1M O2 cold Linux / Win 1.24x, `-j 1` 0.77x; ours = glibc mmap_lock storm -> `M_TOP_PAD` 64 MiB
+      (D-P2.33, 1M wall 0.87x, faults 1.2 M -> 30 k); rest = WSL2 all-core VM throughput (recorded); Windows EcoQoS
+      E-core-only state (1M 40 vs 20 s) -> opted out (D-P2.34). Owed: quiet final Win / Linux pair (lead window)
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel

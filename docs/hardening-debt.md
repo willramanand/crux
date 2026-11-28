@@ -2582,3 +2582,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: deps only honoured in check order (a dep on a later unit = not taken yet -> no skip); fine for the import DAG, cycles lose the skip | src/summary.cpp take_summary.
 - gap: `CRUX_INTERNAL_O2_CGUS=whole` keeps summaries off (whole CGU copies every body) | src/main.cpp summary gate.
 - skipped: Linux O2 one-body / public not measured; RED proofs + oracles (fast mode); reviewer pass | benchmarks/performance.
+
+## P2 a5 Linux O2 gap (`p2-a5`, fast mode)
+- owed: final quiet Win / Linux 1M O2 pair on tip (last try contended 97-99 %); estimate 1.24x -> ~1.08x | fast-builds-p2.md Notes `### a5`.
+- gap: EcoQoS opt-out (D-P2.34) measured only vs forced EcoQoS + high-QoS state, not vs the inferred background state | src/process_tuning.cpp.
+- skipped: no unit test for tune_process (mallopt effect not observable in-process; proof = fault counts in A/B logs) | src/process_tuning.cpp.
+- gap: lld child process not tuned (residual ~30 k faults include link) | src/process_tuning.cpp.
+- skipped: no `perf` profile (perf absent in WSL, no install); per-stage --timings + rusage instead | benchmarks/performance/2026-11-27/p2-a5-linux-gap.json.
+- skipped: `CRUX_INTERNAL_O2_CGUS=whole` not re-profiled on Linux | fast-builds-p2.md Notes `### a5`.

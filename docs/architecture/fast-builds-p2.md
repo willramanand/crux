@@ -95,7 +95,9 @@ P2a (measure, creep, O2):
   (D-P2.32, Notes `### a4b`): keeps exactly the bodies last build copied + per-unit copy deps; O2-O0 one-body
   122 ms (public 202), fuzz 240 seq green, kernels unchanged.
 - a5 [O] Linux ~2x Win at O2 (1M 565 vs 302 s): perf vs WPA, same commit. Gate: named cause with data; ours ->
-  Linux / Win <= 1.25x, else recorded.
+  Linux / Win <= 1.25x, else recorded. Done (D-P2.33, D-P2.34, Notes `### a5`): old 2x = whole-program CGU (gone
+  with a3); today 1M O2 1.24x wall, -j1 0.77x; ours = glibc mmap_lock storm (fixed, 0.87x), rest = WSL2 VM
+  all-core throughput (recorded); Windows EcoQoS E-core-only state found + opted out.
 - a6 [O] Fast-dev O1 profile (old 20b). Gate: 100k one-body 1-2 s; kernels <= 2x O2; budgets row.
 - a7 [O] Phase end: gates, security review (a4), budgets re-fit (tighten only), phase_bench, ask user re 1M O2.
 
@@ -205,6 +207,13 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   so B must not skip). Lowering meeting a skipped body (new copy) -> `SummaryStale` -> one rerun with summaries
   recorded, not read. Format `crux-summary-3` (dep lines ascending, <= unit limit, MAC'd). Context adds
   `release=<o2 mode>`. Alt: static rule (keep every <= 1 KB / `inline` body) = ~72% of 100k bodies kept, slower.
+- D-P2.33 (a5) glibc builds of crux + cruxc set `M_TOP_PAD` = 64 MiB at start (`src/process_tuning.cpp`): thread
+  arena heaps writable at once + untrimmed -> no mmap_lock storm in the codegen pool (1M O2 wall 0.87x, RSS +2 %).
+  Value = one glibc heap (HEAP_MAX 64 MiB); 16 MiB keeps 88 % of the faults. Alt: vendored mimalloc (bigger, own
+  audit), `GLIBC_TUNABLES` in the driver env (misses direct cruxc runs).
+- D-P2.34 (a5) Windows crux + cruxc opt out of EcoQoS (`ProcessPowerThrottling`, execution speed off = high QoS):
+  Windows put a build from a background terminal on the E-cores only (1M O2 38-41 s vs 19-21 s). Alt: leave the OS
+  heuristic (battery-friendly for builds nobody waits on); a later `--background` flag could opt back in.
 
 ## Format-bump plan
 
@@ -560,3 +569,42 @@ Data: `benchmarks/performance/2026-11-27/p2-a4b-ab-windows.json` (`benchmark_bui
   copied body edit -> copier unit checked, `cgus_built` 2 both arms, same exit; new copy of a skipped body ->
   SummaryStale rerun, same exit); `tests/hash.cpp` summary_format (dep round trip, 25 grammar cases); fuzz seeds
   `refuse-dep-order`, `refuse-v2-header` (21 replayed).
+
+### a5 Linux O2 gap (2026-11-27, Release, `--debug=none`, cold O2; shared host: lanes 2 + lead G3 -> flags below)
+
+Data: `benchmarks/performance/2026-11-27/p2-a5-linux-gap.json` (raw samples + stage ms + probe / A/B logs). Same
+commit both sides (a4b tip `a1515689`); Linux = WSL2 5.15 ext4 mirror build (G12), LLVM 23.1.6 (apt) vs Win 23.1.1.
+Win / Linux interleaved per round. CPU: Win = process cycle time, Linux = rusage (VM: no steal clock) -> compare
+wall + stage ratios, not CPU across OS. No `perf` in WSL (agents never install) -> stage timers + probes.
+
+| Cold O2, median of 3 (r1: quietest, Win high QoS) | Win wall | Linux wall | Linux / Win |
+|---------------------------------------------------|---------:|-----------:|------------:|
+| 100k                                              | 2037     | 2439       | 1.20x       |
+| 1M                                                | 19357    | 23968      | 1.24x       |
+| 100k `-j 1` (one codegen worker, 2 rounds)        | 31014    | 24027      | 0.77x       |
+
+- Old 2x (1M 565 vs 302 s) = whole-program O2, one CGU (D55); a3 per-module CGUs took 1M O2 to ~20 s. `whole` is an
+  A/B hook only now, not re-profiled.
+- Per thread Linux is faster (`-j 1`: object_generation 0.78x, llvm_ir 0.52x). The gap opens only with all 32
+  workers: 1M object_generation (summed per CGU) 1.48x, llvm_ir 1.22x. Serial frontend: lex 1.48x, parse 1.43x,
+  typecheck 1.16x, loans 1.08x, file read 2.9x (2000 small files, ext4 in the VM); link 0.55x.
+- Cause 1 (ours, fixed D-P2.33): glibc arena growth / trim = mmap_lock storm. Base 1M: 1.21 M minor faults, 24 k
+  voluntary switches, sys 3.4-5.6 s; `GLIBC_TUNABLES` sweep on the base binary: top_pad 64 / 256 MiB both cut faults
+  to ~19 k and switches to ~1.2 k (16 MiB keeps 1.06 M faults); trim / mmap threshold alone do nothing. Shipped
+  `mallopt(M_TOP_PAD, 64 MiB)`: faults ~30 k, switches ~6 k (rest = child link), 8 paired 1M rounds base vs cand
+  wall median 0.87x (every pair <= 1.01x; contended), CPU same, RSS 4.80 -> 4.88 GB.
+- Cause 2 (recorded, WSL2): VM all-core throughput. Same-binary probes (clang -O2 C, `C:\repos\tmp` scratch):
+  compute loop 1 thread Linux / Win 0.98-1.34x (median 1.01), 32 concurrent 1.11-1.43x (1.16) quiet and 1.59-2.72x
+  with the host at 76-93 % (the host scheduler favours native threads over vmmem vCPUs). Not the cause: memory
+  (32 concurrent 64 MiB pointer chases Linux 0.73x), first-touch faults (0.32 vs 0.37 us/page), malloc speed (small
+  block churn Linux 0.14x: glibc vs UCRT). Guest sees 16 cores x 2 threads for 8P(HT)+16E -> no hybrid hints.
+- After D-P2.33 estimate in the r1 state: Linux 24.0 s x 0.87 = ~20.9 s vs Win 19.4 s = ~1.08x <= 1.25x gate.
+  Final quiet paired Win / Linux A/B still owed (lead quiet window; f2 pair here contended 97-99 %, unusable):
+  `pair.ps1`-style interleave, 1M + 100k cold O2, 3 rounds, Windows terminal in the foreground.
+- Found on the way (D-P2.34): Windows runs alternated between 19-21 s and 38-41 s at 1M for the same binary. Per-CPU
+  sample in the slow state: CPUs 16-31 (E-cores) 100 %, 0-15 (P) 0-36 %, serial typecheck 2x, `cruxc` ~15 cores of
+  work. Forcing EcoQoS on the base binary reproduces it (41.1 s, same per-CPU split) -> Windows inferred EcoQoS for a
+  build launched from a non-foreground terminal. Opt-out shipped; neutral in the high-QoS state (3 paired 1M rounds,
+  CPU 298-305 s both arms, contended). Untested: the opt-out against the inferred state (cannot trigger on demand).
+- Measurement lesson: `Win32_Processor.LoadPercentage` read 1-20 % while cruxc used 15 cores -> use the
+  `\Processor(_Total)\% Processor Time` counter for quiet checks. WSL wall clock jumped once (user > 32 x wall).
