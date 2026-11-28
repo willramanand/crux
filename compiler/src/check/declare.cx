@@ -3717,7 +3717,7 @@ fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
         if (g == 0) {
             return stop;
         }
-        let r = parameter_bounds(c, v, root, g, 0, tp + i as usize);
+        let r = parameter_bounds(c, v, root, g, 0, tp + i as usize, false);
         if (r != ok) {
             return r;
         }
@@ -3730,7 +3730,7 @@ const traits_none: u8 = 255;
 
 // `w` (0 = none) = merge_owner_bounds' written re-spell of owner param `g` (`fn Owner<T: B>.m`):
 // its bounds follow g's, its `linear` replaces g's (D1071); name and span stay g's.
-fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize): u8 {
+fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, fn_bounds: bool): u8 {
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
@@ -3743,6 +3743,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize): 
         linear = flag(v, w, CxfTag.linear);
     }
     var traits = traits_none;
+    var closure = false;
     c.bound_ifs.clear();
     c.bound_args.clear();
     c.bound_arg_first.clear();
@@ -3779,8 +3780,59 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize): 
                 msg_text(c, "(A): R`");
                 return fail(c, "E0102", start, end);
             }
-            msg_text(c, "a closure bound on a type's parameter is not implemented (a borrowing closure cannot be stored; owned closures are R4d d4); bound a generic fn's parameter");
-            return fail(c, "E0901", start, end);
+            if (!fn_bounds) {
+                msg_text(c, "a closure bound on a type's parameter is not implemented (a borrowing closure cannot be stored; owned closures are R4d d4); bound a generic fn's parameter");
+                return fail(c, "E0901", start, end);
+            }
+            // R8.1 (D861): only the Share / Transfer markers may join the Fn bound.
+            var others: u32 = 0;
+            for (var k: u32 = 0; k < bounds; k += 1) {
+                var knode = g;
+                var kb = k;
+                if (k >= g_bounds) {
+                    knode = w;
+                    kb = k - g_bounds;
+                }
+                let other = view::text(v, view::str_of(v, view::nth(v, knode, CxfTag.bounds, kb), &mut c.bad));
+                if (!marker_name(other)) {
+                    others += 1;
+                }
+            }
+            if (others != 1 || flag(v, g, CxfTag.linear)) {
+                msg_text(c, "a closure bound '");
+                c.msg.extend_from_slice(path);
+                msg_text(c, "' combined with other bounds is not implemented; give '");
+                c.msg.extend_from_slice(name);
+                msg_text(c, "' only the Fn bound");
+                return fail(c, "E0901", start, end);
+            }
+            // Part by part (the signature may name type parameters); only diagnostics show.
+            let sig = child(c, v, g, CxfTag.fn_bound, 0, ast::k_type);
+            if (sig == 0) {
+                return stop;
+            }
+            let params = view::count(v, sig, CxfTag.params);
+            for (var k: u32 = 0; k < params; k += 1) {
+                let e = child(c, v, sig, CxfTag.params, k, ast::k_type);
+                if (e == 0) {
+                    return stop;
+                }
+                c.depth = 0;
+                c.pointee = false;
+                let r = resolve(c, v, e, start, end);
+                if (r != ok) {
+                    return r;
+                }
+            }
+            let result = sub_type(c, v, sig, CxfTag.element);
+            c.depth = 0;
+            c.pointee = false;
+            let r = resolve(c, v, result, start, end);
+            if (r != ok) {
+                return r;
+            }
+            closure = true;
+            continue;
         }
         if (slice::eq<u8>(path, "Linear".bytes())) {
             msg_start(c);
@@ -3840,8 +3892,9 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize): 
             return r;
         }
     }
-    if (flag(v, g, CxfTag.ref)) {
-        // DF.3a (D122): a `ref T` value may hold loans, an exclusive one without Copy.
+    if (flag(v, g, CxfTag.ref) || (closure && !transfer)) {
+        // DF.3a (D122): a `ref T` value may hold loans, an exclusive one without Copy (D766:
+        // a closure bound too, unless Transfer).
         if (copy || plain) {
             traits = 6;
         } else {
@@ -4966,7 +5019,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     if (tp == no_index) {
         tp = 0;
     }
-    if (!template_scope(c, v, node, tp)) {
+    if (!template_scope(c, v, node, tp, true)) {
         return stop;
     }
     // D476: an adopted owner's parameters lead (copies: bounds, const, linear, ref).
@@ -4988,7 +5041,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         c.g.sc_tp.push(tp);
     } else if (onode != 0) {
         owners = view::count(v, onode, CxfTag.generics);
-        if (!template_scope(c, v, onode, tp)) {
+        if (!template_scope(c, v, onode, tp, false)) {
             return stop;
         }
     }
@@ -5000,7 +5053,8 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                 return stop;
             }
             c.sc_name.push(c.names.intern(view::name(v, g)));
-            c.sc_ref.push(bit(flag(v, g, CxfTag.ref)));
+            let closure = closure_ref(c, v, g);
+            c.sc_ref.push(bit(flag(v, g, CxfTag.ref) || closure));
             c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
             c.g.sc_bound.push(0);
             c.g.sc_linear.push(bit(flag(v, g, CxfTag.linear)));
@@ -5042,7 +5096,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                 let mark = c.b_out.len();
                 var r = ok;
                 if (w != 0) {
-                    r = parameter_bounds(c, v, v.root, w, 0, tp as usize);
+                    r = parameter_bounds(c, v, v.root, w, 0, tp as usize, true);
                 } else {
                     c.bound_ifs.clear();
                     keep_bounds(c, tp as usize, false, false, false, false);
@@ -5061,11 +5115,12 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         if (g == 0) {
             return stop;
         }
-        if (view::has(v, g, CxfTag.fn_bound)) {
+        if (i < owners && view::has(v, g, CxfTag.fn_bound)) {
+            // An owner's closure bound (its template is E0901) adopted by a method.
             return punt(c, "sig-fn-bound");
         }
         let mark = c.b_out.len();
-        let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize);
+        let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize, true);
         c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
         c.b_out.truncate(mark);
         if (r != ok) {
@@ -5939,8 +5994,28 @@ fn static_text(c: &mut C, t: u32): u8 {
     return static_text(c, e);
 }
 
+// DF.3b slice 5 (D766): a fn parameter's `Fn..` bound implies `ref` unless a builtin Transfer
+// joins it (R8.1, D861).
+fn closure_ref(c: &mut C, v: &View, g: u32): bool {
+    if (!view::has(v, g, CxfTag.fn_bound)) {
+        return false;
+    }
+    var closure = false;
+    let n = view::count(v, g, CxfTag.bounds);
+    for (var b: u32 = 0; b < n; b += 1) {
+        let path = view::text(v, view::str_of(v, view::nth(v, g, CxfTag.bounds, b), &mut c.bad));
+        if (slice::eq<u8>(path, "Fn".bytes()) || slice::eq<u8>(path, "FnMut".bytes()) ||
+            slice::eq<u8>(path, "FnOnce".bytes())) {
+            closure = true;
+        } else if (slice::eq<u8>(path, "Transfer".bytes()) && !scope_item(c, v, v.root, path)) {
+            return false;
+        }
+    }
+    return closure;
+}
+
 // The template's parameters as resolve_type's `type_parameters` (TemplateFields).
-fn template_scope(c: &mut C, v: &View, node: u32, tp: u32): bool {
+fn template_scope(c: &mut C, v: &View, node: u32, tp: u32, fns: bool): bool {
     c.sc_name.clear();
     c.sc_ref.clear();
     c.sc_const.clear();
@@ -5960,7 +6035,8 @@ fn template_scope(c: &mut C, v: &View, node: u32, tp: u32): bool {
             linear = 1;
         }
         c.sc_name.push(c.names.intern(view::name(v, g)));
-        c.sc_ref.push(bit(flag(v, g, CxfTag.ref)));
+        let closure = fns && closure_ref(c, v, g);
+        c.sc_ref.push(bit(flag(v, g, CxfTag.ref) || closure));
         c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
         c.g.sc_bound.push(0);
         c.g.sc_linear.push(linear);
@@ -6037,7 +6113,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         }
     }
     let tp = c.g.n_tp_first[k];
-    if (!template_scope(c, v, node, tp)) {
+    if (!template_scope(c, v, node, tp, false)) {
         return stop;
     }
     let ref_struct = c.n_borrows[k] == 1;
@@ -6114,7 +6190,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
         return punt(c, "fields-target");
     }
     let tp = c.g.n_tp_first[k];
-    if (!template_scope(c, v, node, tp)) {
+    if (!template_scope(c, v, node, tp, false)) {
         return stop;
     }
     let ref_enum = c.n_borrows[k] == 1;

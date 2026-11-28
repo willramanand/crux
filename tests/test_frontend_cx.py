@@ -1793,6 +1793,49 @@ fn main(): i32 {
 """,
 }
 
+# Closure bounds on a fn's parameters (R4d d3, D747): the signature resolves part by part, only
+# Share / Transfer join it, and the bound implies `ref` unless Transfer (D766 / D861).
+CLOSURE_FILES = {
+    "main.cx": """module main;
+
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    return f(x);
+}
+
+fn bump<F: FnMut(): i32 + Share>(f: &mut F): i32 {
+    return f();
+}
+
+fn send<F: FnOnce(): i32 + Transfer>(f: F): i32 {
+    return f();
+}
+
+fn through<T, F: Fn(T): T>(f: F, x: T): T {
+    return f(x);
+}
+
+fn keep<F: Fn(): i32>(f: &F): &F {
+    return f;
+}
+
+fn lost<F: Fn(Nope): i32>(f: F): i32 {
+    return 0;
+}
+
+fn both<F: Fn(): i32 + Copy>(f: F): i32 {
+    return 0;
+}
+
+fn bare<F: Fn>(f: F): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -1978,6 +2021,11 @@ def crux_checker(cruxc, work):
         "already defined for util::Fld (inherent, field or another conformance)",
         "'from' field 'zz' is not a ref struct field", "'from' must name a borrowed field",
         "a mutable returned borrow requires an exclusive input"])
+    types_parity(cruxc, work, "closure-bounds", CLOSURE_FILES, [
+        'sig "apply" 0', 'bound "F" 0 0 0 0 0 011', 'bound "F" 0 0 1 0 0 011', 'bound "F" 0 0 0 1 0 -',
+        'sig "through" 0', 'sig "keep" 1', "returning a reference to a ref struct is not supported yet",
+        "unknown type 'Nope'", "a closure bound 'Fn' combined with other bounds is not implemented",
+        "bound 'Fn' needs its signature: write `F: Fn(A): R`"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
