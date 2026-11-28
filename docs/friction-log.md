@@ -677,3 +677,31 @@ Entry format:
 - Proposal: null-niche storage layout for `T*?` (one word, like the C boundary already does) ->
   `Atomic<T*?>` (D866); ROADMAP H4 row "T*? null-niche layout".
 - Outcome: H4.2c (D889): `Atomic<Node*?>.new(null)` works (pointer table, C `_Atomic(T *)`).
+
+## 2026-11-28 P3.0 (compiler/ skeleton) no `?? return` early exit on an optional
+- Hurt: unwrapping an optional argument at the C seam needs a block per value:
+  `let h = host ?? return null;` is rejected.
+- Workaround: `if let h = host { ... } return null;` (body nested one level).
+- Proposal: `??` accepts a diverging right side (`return` / `break` / `panic`), like Rust `let-else`.
+- Outcome:
+
+## 2026-11-28 P3.0 (compiler/ skeleton) `let s = &mut *p;` then passing `s` is E0202
+- Hurt: reborrowing a raw session pointer into a named `&mut` local and passing it on is E0202; the inline
+  `handle_new(&mut *p)` spelling works.
+- Workaround: write `&mut *p` at every call site inside the `unsafe` block.
+- Proposal: a `&mut` local from a raw-pointer deref is an ordinary reborrow (loan ends at last use).
+- Outcome:
+
+## 2026-11-28 P3.0 (compiler/ skeleton) no owned value <-> raw pointer conversion
+- Hurt: an opaque C handle (`CxfSession*`) owning a Crux value has no `Box::into_raw` / `from_raw` spelling;
+  the session is boxed with `memory::alloc` + a write and freed by hand.
+- Workaround: `memory::alloc` + `write` in `cxf_open`; `read` + `discard move` + `memory::free` in `cxf_close`.
+- Proposal: std `into_raw(own T): T*` + `unsafe from_raw(T*): own T` pair.
+- Outcome:
+
+## 2026-11-28 P3.0 (compiler/ skeleton) `c struct` fields private by default
+- Hurt: a `pub c struct` (C layout, emitted into the header) still needs `pub` on every field before another
+  module can read it (E0111), though C sees every field anyway.
+- Workaround: `pub` on each field.
+- Proposal: `c struct` fields default public (C layout = no encapsulation), or the E0111 hint names the rule.
+- Outcome:

@@ -1117,8 +1117,10 @@ fuzz differential) + A/B vs the C++ stage (T1 bench). C++ frontend stays default
 friction fix lands in both frontends (the differential gate catches drift). Design doc first (planner,
 `docs/architecture/frontend-crux.md`: package layout, C ABI seam, bootstrap build, diff harness, churn policy).
 
-- [ ] P3.0 Profile C++ frontend on 100k + Vortex shape per stage + hot functions (committed notes); design doc;
+- [x] P3.0 Profile C++ frontend on 100k + Vortex shape per stage + hot functions (committed notes); design doc;
       `compiler/` Crux package skeleton built by stage0 + linked into `cruxc` behind `--frontend=crux`
+  - [ ] P3.0 carry: quiet rerun of the Profile (replaces `benchmarks/performance/p3-profile/`) + P3.0 cost rows
+        (noop / link-only / one-body CPU vs `cruxc0`, <= 1.02x), user quiet window (frontend-crux.md `### P3.0`)
 - [ ] P3.1 Lexer: SoA token arrays (kind / offset / len), no per-token allocation; token stream identical vs C++
 - [ ] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
 - [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries

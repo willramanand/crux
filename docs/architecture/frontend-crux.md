@@ -18,7 +18,7 @@ best of 3-4. Linux = WSL ext4, clang-23 Release `-g` build of 57f15568; Win = p2
 pre-rebase, same frontend). Host CONTENDED (Win CPU 41-71%, other lanes' ctest / builds): ratios hold, absolutes
 +10-40% (Win worst). MB/s = user source / stage (std < 0.7 MB, ignored). 100k = gen seed 1: 3.61 MB, 103k lines, 201
 modules. Vortex = `--shape vortex` seed 1: 20.18 MB, 773k lines, 1517 modules, 60.9k `test` blocks. Raw JSON:
-`C:\repos\tmp\p3plan\evidence\`; P3.0 commits a quiet rerun under `benchmarks/performance/`.
+`benchmarks/performance/p3-profile/` (CONTENDED; the quiet rerun replaces it, ROADMAP P3.0 carry).
 
 | Stage ms (MB/s/thread) | 100k Linux | 100k Win | Vortex Linux | Vortex Win |
 |---|---:|---:|---:|---:|
@@ -179,6 +179,15 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
 - D-P3.18 Crux panic = abort -> crash report (E9000 class); differential counts any panic as a failure.
 - D-P3.19 Ids = single-field structs (no distinct types in spec).
 - D-P3.20 Phase split (rule: 5-8 steps): P3a = P3.0-P3.4a, P3b = P3.4b-P3.7. P3.4 has 10 slices -> 3 steps.
+- D-P3.21 (P3.0) Seam state = opaque `CxfSession*` per caller thread (`cxf_open` copies the `CxfHost` table, checks
+  `abi_version` + `size`); handles = `(generation << 32) | (slot + 1)`, generation bumps on free -> forged, stale,
+  double-freed or other-session handles refused (1), never UB. No global state in `cxfront`.
+- D-P3.22 (P3.0) Linux runtime panic `_exit(3)` skipped the host CrashGuard -> runtime/panic.c aborts when the host
+  defines weak `crux_panic_host_abort` (cruxc's host.cpp does); plain Crux programs keep exit 3.
+- D-P3.23 (P3.0) Compiler identity always carries `frontend=<id>` (summary context, CGU keys, link identity); the
+  no-op input manifest adds `frontend=` only when not `cxx`, so existing cxx manifests stay valid.
+- D-P3.24 (P3.0) `frontend_diff.py diags` (check JSON + exit status) runs live from P3.0 as ctest `frontend-diff-full`
+  (no label, ~40 s Debug); fast ctest `frontend-diff` = `version` mode. Stage modes are stubs naming their step.
 
 ## Format-bump plan
 
@@ -279,3 +288,34 @@ Phase P3b:
 ## Notes
 
 (Each step adds its measured result + implementation notes.)
+
+### P3.0
+
+Built (`p3-0`): `compiler/` package (`crux.toml`, `src/lib.cx`, `src/abi.cx`: `CxfAbiVersion.current = 1`,
+`CxfHost { size, context, now_ns }`, exports `cxf_version` / `cxf_open` / `cxf_close` / `cxf_handle_new` /
+`cxf_handle_free` / `cxf_selftest` / `cxf_panic_for_test`). CMake: `cruxc_driver` object lib; `cruxc0` = driver +
+`src/frontend_cx/absent.cpp`; `cruxc0 build compiler/src/lib.cx --lib static --emit-header` -> `cxfront` +
+`generated/cxf_abi.h`; `cruxc` = driver + `src/frontend_cx/host.cpp` + `cxfront`. `CRUX_FRONTEND_CX=OFF` -> cruxc
+without the lib, `--frontend=crux` E0005. `--frontend=crux` runs handshake + selftest as stage `cx.start`, then the
+C++ frontend. Internal `CRUX_INTERNAL_FRONTEND_SELFTEST=threads|panic|abi-mismatch|forged-handle` drive the tests.
+Tests: ctest `frontend-cx` (`tests/test_frontend_cx.py`), `frontend-diff` (version, fast), `frontend-diff-full`
+(diags, 203 corpus ids, 0 diffs, 39 s Debug). Calls D-P3.21-D-P3.24.
+
+Cost rows (Windows, 2026-11-28, host CONTENDED: Win CPU 97%, other lanes' ctest / builds; quiet rerun = ROADMAP
+P3.0 carry). JSON: `benchmarks/performance/2026-11-28/p3-0-cost-windows.json` (Release cruxc vs Release cruxc0 as
+baseline, 100k O0, 7 paired samples, `--clock cpu`).
+
+| Row | Value |
+|---|---:|
+| `cxfront` lib cold build, Debug tree (ninja log) | 2.4 s (< 15 s: no D-P3.6 seed switch) |
+| `cxfront` lib cold build, Release tree | 1.7 s |
+| cruxc link, Debug / Release (cruxc0 link 0.9 / 0.8 s) | 1.9 / 0.37 s |
+| exe size delta, Debug (cruxc 18 356 224 B vs cruxc0) | +32 768 B (+0.18%) |
+| exe size delta, Release (cruxc 11 897 344 B vs cruxc0) | +15 360 B (+0.13%) |
+| `cxfront.lib` Debug / Release | 878 492 / 823 446 B |
+| noop CPU ratio `--frontend=cxx` vs cruxc0 (<= 1.02x) | 0.92x (wall 1.04x) |
+| link-only CPU ratio | 0.97x (wall 1.11x) |
+| one-body CPU ratio | 0.98x (wall 0.84x) |
+
+Wall ratios swing with contention (one-body baseline wall 2.8 s vs 0.59 s CPU); CPU ratios pass. `host.cpp`
+compiles in 5.0 s Debug (2.75 s Release), the largest new C++ cost.
