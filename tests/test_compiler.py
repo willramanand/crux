@@ -7689,15 +7689,11 @@ fn main():i32{
         self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
         # d4 slice 4 (D756): boxing and a captured bound F call run now
         # (test_closure_calls_captured_closure_run).
-        cases = {
-            "non-capturing as pointer": ("fn id<T>(x: T): T { let f = fn(y: T): T => y;\n"
-                                         "return f(x); }\nfn main() {}",
-                                         "generic function cannot become a function pointer"),
-        }
-        for name, (body, text) in cases.items():
-            with self.subTest(name=name):
-                data = self.reject("module main;\n" + body + "\n", "E0901", status="unsupported")
-                self.assertTrue(any(text in d["message"] for d in data["diagnostics"]), data)
+        # RF2.d.7: a non-capturing literal over T is the fn's own instance (was E0901
+        # "generic function cannot become a function pointer";
+        # test_noncapturing_closure_over_generic_params).
+        self.native("module main;\nfn id<T>(x: T): T { let f = fn(y: T): T => move y;\n"
+                    "return f(move x); }\nfn main(): i32 { return id<i32>(42); }\n", 42)
 
     def test_generic_fn_reference_with_type_args_run(self):
         # D-C369 (H6.1b): `f<u32>` / `Box<u8>.pick` name one instance as a fn pointer value
@@ -11088,6 +11084,29 @@ fn main(): i32 {
         self.assertIn("for main::W<main::Owned> is `main::Owned`, which is not Copy",
                       data["diagnostics"][0]["message"])
         self.accept(generic.replace("W<Owned>", "W<i32>"))
+
+    def test_noncapturing_closure_over_generic_params(self):
+        # RF2.d.7 (Veyl report): a non-capturing literal naming the enclosing fn's type param
+        # (`fn(p: &mut Pass<B>) {..}` in `fn run<B: I>()`) was E0901 "a generic function cannot
+        # become a function pointer yet" (Veyl captured a dummy local to dodge it). It is the
+        # fn's own instance now, per instance of the fn, as a capturing literal is (D755):
+        # passed as `&Fn`, as a `fn(..)` pointer, stored in a field.
+        source = ("module main;\ninterface I { fn v(): i32; }\n"
+                  "struct A impl I {}\nfn A.v(): i32 { return 7; }\n"
+                  "struct Z impl I {}\nfn Z.v(): i32 { return 30; }\n"
+                  "struct Pass<B: I> { n: i32; }\n"
+                  "fn call<B: I>(f: &Fn(&mut Pass<B>, i32): i32, p: &mut Pass<B>): i32 { return f(p, 1); }\n"
+                  "fn ptr<B: I>(f: fn(&mut Pass<B>, i32): i32, p: &mut Pass<B>): i32 { return f(p, 2); }\n"
+                  "struct Holder<B: I> { cb: fn(&mut Pass<B>, i32): i32; }\n"
+                  "fn run<B: I>(): i32 {\n    var p = Pass<B> { n: 3 };\n"
+                  "    let f = fn(q: &mut Pass<B>, k: i32): i32 { return q.n + B.v() + k; };\n"
+                  "    let h = Holder<B> { cb: fn(q: &mut Pass<B>, k: i32): i32 { q.n += k; return B.v(); } };\n"
+                  "    let plain = fn(x: i32): i32 { return x * 2; };\n"
+                  "    return call(&f, &mut p) + ptr(f, &mut p) + (h.cb)(&mut p, 10) + p.n + plain(1);\n}\n"
+                  "fn main(): i32 { return run<Z>() - run<A>(); }\n")
+        self.native(source, exit_code=69)  # Z 114 - A 45: each instance calls its own B.v
+        self.native(source, exit_code=69, mode="release")
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
     def test_fn_types_over_generic_params(self):
         # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`

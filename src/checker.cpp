@@ -10867,6 +10867,14 @@ class Checker {
         walk_stmt = [&](S& st) { stmt(stmt, st); };
         stmt(stmt, f.body);
     }
+    // RF2.d.7 (Veyl): a non-capturing literal generic over the enclosing fn's type params (the
+    // parser gave it them, D755); a const param keeps the E0901.
+    bool parametric_closure(const Function& f) const {
+        return f.closure && !f.generics.empty() && current_function &&
+               !current_function->generics.empty() &&
+               std::ranges::none_of(f.generics,
+                                    [](const GenericParam& g) { return g.const_type.has_value(); });
+    }
     // R4d d3: `$closure<N>` when it names a closure literal of this module that captures.
     Function* capturing_closure(const std::string& name, Span span) {
         if (!name.starts_with("$closure") || !functions.contains(name)) {
@@ -15284,7 +15292,7 @@ class Checker {
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
-                if (e->type_args && !named->generics.empty()) {
+                if ((e->type_args || parametric_closure(*named)) && !named->generics.empty()) {
                     return std::nullopt; // D-C369: typed where it is checked
                 }
                 return function_pointer_of(*named, e->span);
@@ -16543,6 +16551,16 @@ class Checker {
                 if (e->type_args && !e->type_args_on_type && named->generics.empty()) {
                     s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
                            e->span);
+                }
+                // RF2.d.7 (Veyl): a non-capturing literal naming the enclosing fn's type params
+                // (`fn(p: &mut Pass<B>) {..}`) is that fn's own instance, `$closure<N><B..>`,
+                // as a capturing one is (D755); each instance of the fn substitutes it.
+                if (!e->type_args && parametric_closure(*named)) {
+                    TypeArguments args;
+                    for (const auto& g : named->generics) {
+                        args.push_back({Type{g.name}, nullptr, e->span});
+                    }
+                    e->type_args = std::make_shared<const TypeArguments>(std::move(args));
                 }
                 const bool instance = e->type_args && !named->generics.empty();
                 e->type = instance ? generic_function_value(e, *named)
