@@ -231,6 +231,12 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   stops that unit's section there; frontend_diff compares the prefix (declare + bounds stay exact) and
   splices the C++ rest. Nominal poison crosses units: bounds / field failures poison, a punted or
   undeclared unit's nominals are unknown and using one punts (never guesses a clean type).
+- D-P3.38 (P3.4b s5) Lazy aliases + home-unit instances: C++ resolves every alias in Phases::constants;
+  Crux resolves an alias on first use (state unresolved / active / resolved / poisoned), and an alias
+  that fails punts `alias-fail` (its diag belongs to an earlier phase). Instance fields re-resolve in
+  the template's home unit with the params bound (scope frames `sc_bound`), via unit arenas from
+  `set_units`. Linear = `linear` param flag only (D-C216); a parametric instance is linear on demand.
+  Bounded instances with a param or concrete arg punt `instance-bounds` (satisfies_bound not ported).
 
 ## Format-bump plan
 
@@ -588,3 +594,13 @@ fields-c-layout 12, type-form 6, variant / c-scalar / projection 1 each); 0 diff
 resolve / full). Test: test_frontend_cx `FIELDS_FILES` (clean struct of every covered form, ref struct +
 borrow rules, void, unknown / private / generic-without-args / bad path / opaque value / string length,
 enum variant rules, ref enum). Next: s5 type args first (biggest tail), then s4.
+
+s5 built (D-P3.38): instantiate_type / make_instance / resolve_alias port. Units 1564 checked, 1344
+full, 220 tail (instance-bounds 95, type-lang 39, fields-annotation 33, array-length 21,
+fields-c-layout 12, type-form 6, type-fn 5, type-foreign 5, fields-variant 2, c-scalar / projection 1
+each); 0 diffs. Also fixed a P0004 ICE in reference_interface (u64 -> u32 cast unmasked). Test:
+test_frontend_cx `INSTANCE_FILES` (struct / enum / recursive instances, generic + plain + cross-module
+aliases, arity, const / void args, non-generic args, bare generic alias, private template / alias,
+opaque alias). Carry: instance-bounds (satisfies_bound + markers), type-lang (StringView etc.), tuples
+(rebase on P3.2c), display-based E0204 / linear E0102 (punt instance-borrow / instance-linear),
+const args (punt). Next: rebase on P3.2c + tuples, then s4.

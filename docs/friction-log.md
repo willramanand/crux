@@ -773,3 +773,14 @@ Entry format:
   (compiler/src/names/resolve.cx, `FRICTION(P3.3-1)`); same as the 2026-11-21 S1 slice 3 entry.
 - Proposal: implicit shared reborrow `&mut T` -> `&T` at argument position + two-phase borrows.
 - Outcome:
+
+## 2026-11-28 P3.4-1 (compiler/ checker) fn cannot return a View built from raw arena columns
+- Kind: feature
+- Hurt: instance fields resolve in the template's home unit; a `view_of(c, unit): View` helper that
+  builds `View { .. }` from `Slice.from_raw_parts` over the `CxfAst` arena is rejected (no way to say
+  the result borrows from the arena, same root as P3.2-4).
+- Workaround: `at_unit` builds the View inline at its one call site and dispatches from there
+  (compiler/src/check/declare.cx, `FRICTION(P3.4-1)`).
+- Proposal: ref-struct returns may borrow from a raw-pointer source inside `unsafe` (caller-chosen
+  lifetime), or P3.2-4 elision.
+- Outcome:
