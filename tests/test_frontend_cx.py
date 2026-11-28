@@ -1390,6 +1390,19 @@ interface Lines {
     fn all(self: &Self): Self[2];
 }
 
+const K: usize = 4;
+
+interface Items {
+    type Item;
+    fn all(self: &Self): Slice<Self.Item>;
+    fn grid(self: &Self): Self.Item[K];
+}
+
+interface Zero {
+    type Item;
+    fn none(self: &Self): Self.Item[K / 0];
+}
+
 interface Pick {
     fn pick(self: &Self, a: i32): &i32 from a;
     fn fine(self: &Self, a: &i32): (Self, i32);
@@ -2185,7 +2198,8 @@ def crux_checker(cruxc, work):
         'sig "c_ok" 0', 'param "q" "const u8*"', 'sig "c_null" 0', 'param "q" "(const u8*)?"',
         "native type 'bool' cannot be exposed in a C signature; use `c_bool`",
         "native type 'char' cannot be exposed in a C signature; use C scalars",
-        "interface has no associated type 'Missing'", "arrays of Self in interfaces are not implemented"])
+        "interface has no associated type 'Missing'", "arrays of Self in interfaces are not implemented",
+        'interface "Items" 0 0', "invalid array length arithmetic: division by zero"])
     types_parity(cruxc, work, "destructors", DESTRUCTOR_FILES, [
         'sig "$drop.S" 0', 'param "self" "&mut (main.S)"', 'sig "$drop.Holder" 0',
         'param "self" "&mut (main.Holder<T>)"', 'param "self" "&mut (main.E)"',

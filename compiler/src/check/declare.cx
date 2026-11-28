@@ -5028,7 +5028,26 @@ fn requirement_type(c: &mut C, v: &View, iface: u32, t: u32, start: u32, end: u3
         return ok;
     }
     if (sub == ast::ty_array) {
-        return sig_span_fail(c, "E0901", "arrays of Self in interfaces are not implemented", start, end);
+        // RF2.d.7 (F-047): an array / slice of an associated type or interface parameter
+        // (`Slice<Self.Item>`, `Self.Item[N]`) checks like its element; a bare `Self` element
+        // stays E0901, and a named length folds.
+        let element = sub_type(c, v, t, CxfTag.element);
+        if (bare_self(c, v, element)) {
+            return sig_span_fail(c, "E0901", "arrays of Self in interfaces are not implemented", start, end);
+        }
+        let lo = view::num(v, t, CxfTag.length, 0);
+        let hi = view::num(v, t, CxfTag.length_hi, 0);
+        if (!(lo == table::unsized && hi == table::unsized) && view::has(v, t, CxfTag.length_expr)) {
+            let x = child(c, v, t, CxfTag.length_expr, 0, ast::k_expr);
+            if (x == 0) {
+                return stop;
+            }
+            let folded = fold_length(c, v, x);
+            if (folded != ok) {
+                return folded;
+            }
+        }
+        return requirement_type(c, v, iface, element, start, end);
     }
     if (sub != ast::ty_compose && sub != ast::ty_result) {
         return punt(c, "sig-self-form");
@@ -5047,6 +5066,58 @@ fn requirement_type(c: &mut C, v: &View, iface: u32, t: u32, start: u32, end: u3
         return requirement_type(c, v, iface, element, start, end);
     }
     return ok;
+}
+
+// checker.cpp spells_bare_self: a plain `Self` anywhere in `t` (tuple parts, type args,
+// element, error); an unreadable part counts.
+fn bare_self(c: &mut C, v: &View, t: u32): bool {
+    if (t == 0) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_tuple) {
+        let count = view::count(v, t, CxfTag.params);
+        for (var k: u32 = 0; k < count; k += 1) {
+            let e = child(c, v, t, CxfTag.params, k, ast::k_type);
+            if (e == 0 || bare_self(c, v, e)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == ast::ty_named) {
+        if (slice::eq<u8>(view::name(v, t), "Self".bytes())) {
+            return true;
+        }
+        if (!view::has(v, t, CxfTag.args)) {
+            return false;
+        }
+        let list = view::node_of(v, view::num(v, t, CxfTag.args, 0), ast::k_list, &mut c.bad);
+        if (list == 0) {
+            return true;
+        }
+        let written = view::count(v, list, CxfTag.item);
+        for (var k: u32 = 0; k < written; k += 1) {
+            let w = child(c, v, list, CxfTag.item, k, ast::k_type_argument);
+            if (w == 0) {
+                return true;
+            }
+            let at = child(c, v, w, CxfTag.type_, 0, ast::k_type);
+            if (bare_self(c, v, at)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (bare_self(c, v, element)) {
+        return true;
+    }
+    if (sub == ast::ty_result) {
+        let e = sub_type(c, v, t, CxfTag.error);
+        return bare_self(c, v, e);
+    }
+    return false;
 }
 
 fn interface_parameter(c: &mut C, v: &View, iface: u32, name: Slice<u8>): bool {
