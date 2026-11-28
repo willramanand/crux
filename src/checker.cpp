@@ -24139,8 +24139,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         const auto& module = here.module;
         const auto surface = interface_text(module);
         surfaces.interface_fingerprints[at] = {fingerprint(surface), surface.size()};
-        const auto text =
-            surface + "reexports\n" + imported_symbol_identities(program, at, true);
+        const auto text = surface + "reexports\n" + imported_symbol_identities(program, at, true);
         named.clear();
         named_units(surfaces, here, surface, named);
         // A `pub import` names its defining unit by index, not by spelling: the identity line

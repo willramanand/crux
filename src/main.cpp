@@ -1650,9 +1650,8 @@ static int run_compiler(int argc, char** argv) {
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
                 // P2 a4: a copying CGU reuses only under the key of its recorded callees.
-                entries[i] = found == recorded.end() || (copying && !callees[i])
-                                 ? nullptr
-                                 : found->second;
+                entries[i] =
+                    found == recorded.end() || (copying && !callees[i]) ? nullptr : found->second;
             }
             std::vector<char> present(cgu_count, 0);
             const auto escaped = run_pool(

@@ -1410,11 +1410,10 @@ int run_project(int argc, char** argv) {
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
-                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, crux::opt_option(opt),
-                                               debug_level, sanitize_key, jobs, borrow_scale,
-                                               *selected, report.json, library_kind, header,
-                                               noop_missed)) {
+                if (auto hit = noop_in_process(
+                        compiler, plan_text, entry.entry, cache_root, destination, report_path,
+                        crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
+                        *selected, report.json, library_kind, header, noop_missed)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
