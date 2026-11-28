@@ -174,12 +174,33 @@ void crux_rt_flush_stdout(void); // runtime/stdout.c (R6a.4f)
 // `current` returns the calling thread's OS id (never 0).
 typedef size_t (*CruxThreadLabel)(char* out, size_t capacity);
 typedef uint64_t (*CruxThreadCurrent)(void);
+typedef void (*CruxThreadStackInit)(void);
 static CruxThreadLabel crux_thread_label;
 static CruxThreadCurrent crux_thread_current;
+static CruxThreadStackInit crux_thread_stack_init;
 static uint64_t crux_main_thread;
 static int crux_hooks_set;
 // 0 = no panic yet; else the OS id of the one thread allowed to print its panic.
 static uint64_t crux_panic_owner;
+
+static uint64_t crux_os_thread_id(void) {
+#ifdef _WIN32
+    return (uint64_t)GetCurrentThreadId();
+#else
+    return (uint64_t)(uintptr_t)pthread_self();
+#endif
+}
+
+void crux_rt_set_thread_stack_init_hook(CruxThreadStackInit hook) {
+    __atomic_store_n(&crux_thread_stack_init, hook, __ATOMIC_RELEASE);
+}
+
+void crux_rt_crash_thread_stack_init(void) {
+    const CruxThreadStackInit fn = __atomic_load_n(&crux_thread_stack_init, __ATOMIC_ACQUIRE);
+    if (fn) {
+        fn();
+    }
+}
 // R8.1 slice 4 (D-R8.10): the entry shim of a program importing std::thread calls this before
 // `main`, so the main thread is `main` before any thread starts. The id is std::sys's
 // current_thread_id (GetCurrentThreadId / pthread_self).
@@ -274,21 +295,20 @@ static _Noreturn void crux_panic_park(void) {
     }
 }
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
+    // RO.4: Always serialize concurrent panics across threads (even C-spawned threads when
+    // std::thread was never imported), so panic output never interleaves.
+    const uint64_t self = crux_os_thread_id();
+    uint64_t none = 0;
+    if (!__atomic_compare_exchange_n(&crux_panic_owner, &none, self, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        if (none != self) {
+            crux_panic_park();
+        }
+        fflush(stderr);
+        crux_panic_exit();
+    }
     const CruxThreadLabel label = __atomic_load_n(&crux_thread_label, __ATOMIC_ACQUIRE);
     if (label) {
-        // Threads exist: one panic prints, every other thread's panic parks, so panic lines
-        // never interleave. A second panic on the owner (a panic while printing) skips to abort.
-        const CruxThreadCurrent current = __atomic_load_n(&crux_thread_current, __ATOMIC_ACQUIRE);
-        const uint64_t self = current();
-        uint64_t none = 0;
-        if (!__atomic_compare_exchange_n(&crux_panic_owner, &none, self, 0, __ATOMIC_ACQ_REL,
-                                         __ATOMIC_ACQUIRE)) {
-            if (none != self) {
-                crux_panic_park();
-            }
-            fflush(stderr);
-            crux_panic_exit();
-        }
         crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
         // The label hook writes into this fixed buffer and allocates nothing, so it cannot
         // panic again (a panic inside it would land in the owner branch above and abort).

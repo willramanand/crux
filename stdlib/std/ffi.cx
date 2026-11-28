@@ -267,3 +267,59 @@ pub fn StringView.to_cstring(self: Self): CString fails NulError {
 pub fn StringView.to_wstring(self: Self): WString fails NulError {
     return WString.from(self);
 }
+
+/// Owned heap-allocated callback context for passing `&T` across C FFI / foreign threads (RO.4).
+/// Requires `T: Share` because `&T` may be borrowed concurrently on foreign threads.
+pub struct UserData<T: Share> {
+    ptr: u8*;
+}
+
+/// Boxes `value` on the global heap (`std::memory::alloc`).
+pub fn UserData.new(value: T): Self {
+    let size = memory::size_of<T>();
+    var alloc_size = size;
+    if (alloc_size == 0) {
+        alloc_size = 1;
+    }
+    let align = memory::align_of<T>();
+    if let raw = memory::alloc(alloc_size, align) {
+        unsafe {
+            let typed = memory::transmute<T*>(raw);
+            typed.write(move value);
+        }
+        return UserData<T> { ptr: raw };
+    }
+    assert(false, "ffi::UserData.new: allocation failed");
+    while (true) {}
+}
+
+/// Raw opaque pointer to pass as the `void*` context argument of a C callback.
+pub fn UserData.as_raw(self: &Self): void* {
+    unsafe {
+        return memory::transmute<void*>(self.ptr);
+    }
+}
+
+/// Re-borrows `&T` inside a C callback from a `raw` pointer produced by `UserData.as_raw`.
+///
+/// SAFETY: `raw` must come from a live `UserData<T>.as_raw()` that outlives this borrow and is not
+/// mutated/dropped concurrently.
+pub unsafe fn UserData.borrow_raw(raw: void*): &T {
+    unsafe {
+        return &*memory::transmute<const T*>(raw);
+    }
+}
+
+drop fn UserData(self: &mut UserData<T>) {
+    let size = memory::size_of<T>();
+    var alloc_size = size;
+    if (alloc_size == 0) {
+        alloc_size = 1;
+    }
+    let align = memory::align_of<T>();
+    unsafe {
+        let typed = memory::transmute<T*>(self.ptr);
+        discard typed.read();
+        memory::free(self.ptr, alloc_size, align);
+    }
+}

@@ -68,6 +68,7 @@ type BytePtr = u8*;
 extern C fn crux_rt_threads_started(label: extern C fn(u8*, usize): usize,
                                     current: extern C fn(): u64, main_thread: u64);
 extern C fn crux_rt_main_thread(): u64;
+extern C fn crux_rt_crash_thread_stack_init();
 
 /// Whether the calling thread is the main thread the runtime recorded.
 fn is_main_thread(): bool {
@@ -172,6 +173,7 @@ fn run_job(parameter: void*) {
             // there (no call elsewhere).
             sys::thread_clear_inherited_name();
         }
+        crux_rt_crash_thread_stack_init();
         let run = move job.run;
         run();
     }
@@ -576,4 +578,17 @@ fn on_main_thread(): bool {
         main = crux_rt_claim_main_thread(me);
     }
     return main == me;
+}
+
+/// Adopts a foreign-created OS thread into Crux runtime diagnostics: sets OS thread name (when
+/// non-empty) and initializes per-thread stack guard / sigaltstack if `std::crash` is active.
+/// Idempotent and allocation-free (RO.4).
+pub fn adopt_current(name: StringView) {
+    if (name.bytes().len() > 0) {
+        sys::thread_set_name(name.bytes());
+    }
+    // SAFETY: allocation-free, idempotent hook inside runtime/panic.c.
+    unsafe {
+        crux_rt_crash_thread_stack_init();
+    }
 }
