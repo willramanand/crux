@@ -1,0 +1,115 @@
+// Name interner for the Crux frontend (P3.1, docs/architecture/frontend-crux.md "Data layout").
+// One table per lexed file for now (the per-file local table of the parallel parse); P3.3 merges
+// the file tables into the program interner in serial unit order and remaps the id columns.
+module syntax::intern;
+
+import std::collection::ArrayList;
+import std::slice;
+import std::string::StringView;
+
+/// The reserved words (C++ `reserved_word`, src/parser.cpp), pre-interned in this order at ids
+/// 1..=keyword_count so a keyword test is an id compare.
+const keywords: StringView =
+    "fn pub public module import let var const type if else while for return break continue true false null as mut own move new struct enum match fails try defer drop unsafe extern export async await spawn tasks interface impl distinct discard inline noinline static";
+
+/// How many ids `keywords` takes (ids 1..=keyword_count).
+pub const keyword_count: u32 = 45;
+
+/// Interned names: id k (1-based) is `bytes[ends[k - 2] .. ends[k - 1]]` (from 0 for k = 1).
+/// Open addressing over `slots` (0 = empty, else an id), kept at most half full.
+pub struct Interner {
+    pub bytes: ArrayList<u8>;
+    pub ends: ArrayList<u32>;
+    hashes: ArrayList<u32>;
+    slots: ArrayList<u32>;
+}
+
+pub fn Interner.new(): Interner {
+    return Interner {
+        bytes: ArrayList<u8>.new(),
+        ends: ArrayList<u32>.new(),
+        hashes: ArrayList<u32>.new(),
+        slots: ArrayList<u32>.new(),
+    };
+}
+
+/// Empties the table (capacity kept) and pre-interns the keywords.
+pub fn Interner.reset(self: &mut Interner) {
+    self.bytes.clear();
+    self.ends.clear();
+    self.hashes.clear();
+    self.slots.clear();
+    self.slots.resize_zeroed(256);
+    let words = keywords.bytes();
+    var start: usize = 0;
+    for (var i: usize = 0; i <= words.len(); i += 1) {
+        if (i == words.len() || words[i] == b' ') {
+            discard self.intern(words[start..i]);
+            start = i + 1;
+        }
+    }
+}
+
+/// The number of interned names (keywords included).
+pub fn Interner.count(self: &Interner): usize {
+    return self.ends.len();
+}
+
+/// The id of `word`, interning it on first sight.
+pub fn Interner.intern(self: &mut Interner, word: Slice<u8>): u32 {
+    let h = hash(word);
+    let mask = self.slots.len() - 1;
+    var i = (h as usize) & mask;
+    while (true) {
+        let id = self.slots[i];
+        if (id == 0) {
+            break;
+        }
+        if (self.hashes[(id - 1) as usize] == h && self.same(id, word)) {
+            return id;
+        }
+        i = (i + 1) & mask;
+    }
+    self.bytes.extend_from_slice(word);
+    self.ends.push(self.bytes.len() as u32);
+    self.hashes.push(h);
+    let id = self.ends.len() as u32;
+    self.slots[i] = id;
+    if (self.ends.len() * 2 > self.slots.len()) {
+        self.grow();
+    }
+    return id;
+}
+
+fn Interner.same(self: &Interner, id: u32, word: Slice<u8>): bool {
+    let k = (id - 1) as usize;
+    var start: usize = 0;
+    if (k > 0) {
+        start = self.ends[k - 1] as usize;
+    }
+    let end = self.ends[k] as usize;
+    return slice::eq<u8>(self.bytes.as_slice()[start..end], word);
+}
+
+fn Interner.grow(self: &mut Interner) {
+    let size = self.slots.len() * 2;
+    self.slots.clear();
+    self.slots.resize_zeroed(size);
+    let mask = size - 1;
+    for (var k: usize = 0; k < self.hashes.len(); k += 1) {
+        var i = (self.hashes[k] as usize) & mask;
+        while (self.slots[i] != 0) {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (k + 1) as u32;
+    }
+}
+
+// FNV-1a, 32 bits (frontend-crux.md "Language / std the frontend needs": fast hash stopgap).
+fn hash(word: Slice<u8>): u32 {
+    var h: u32 = 0x811c9dc5;
+    for (var i: usize = 0; i < word.len(); i += 1) {
+        h = (h ^ (word[i] as u32)) *% 0x01000193;
+    }
+    return h;
+}

@@ -7,7 +7,46 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 1,
+    current = 2,
+}
+
+/// `cxf_lex` results.
+pub c enum CxfLexStatus: u32 {
+    /// Tokens filled.
+    lexed = 0,
+    /// A lex error: `error_*`, `message` and `related` hold the first diagnostic (C++ order).
+    failed = 1,
+    /// A skip span out of order or bounds, not a `{..}`, or crossed by a comment / literal (the
+    /// C++ `lex_skipping` nullopt: the host lexes the file whole).
+    refused = 2,
+    /// Bad arguments: no session / out table, a null text, `from <= to <= len` broken, or a
+    /// source past the u32 offsets (`len >= 2^32 - 1`). Nothing is read; the host reports E9000.
+    invalid = 3,
+}
+
+/// One `cxf_lex` result (P3.1, frontend-crux.md "Data layout"): SoA token columns, End token
+/// included; kinds = C++ `Token::Kind` numbers plus 7 = a skipped `{..}` body. `ids[k]` = the
+/// interned name of word token k (1..=name_count; keywords fixed at 1..=45), else 0; name id
+/// j's bytes = `names[name_ends[j - 2] .. name_ends[j - 1]]` (from 0 for j = 1). Every pointer
+/// points into the session and stays valid until its next `cxf_lex` or `cxf_close`.
+pub c struct CxfTokens {
+    pub count: u32;
+    pub kinds: (const u8*)?;
+    pub starts: (const u32*)?;
+    pub ends: (const u32*)?;
+    pub ids: (const u32*)?;
+    pub name_count: u32;
+    pub names: (const u8*)?;
+    pub name_ends: (const u32*)?;
+    /// The diagnostic code number (E0007 -> 7) and byte span, for `failed`.
+    pub error_code: u32;
+    pub error_start: u32;
+    pub error_end: u32;
+    pub message: (const u8*)?;
+    pub message_len: u32;
+    /// A related note at the same span (empty: none).
+    pub related: (const u8*)?;
+    pub related_len: u32;
 }
 
 /// Host services the frontend calls back (filled by src/frontend_cx/host.cpp). The frontend

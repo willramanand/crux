@@ -16,8 +16,13 @@ bool linked();
 // selftest value is E9000 on `source`. `crash_report` is the preformatted report a Crux panic
 // writes (D-P3.18; under a CrashGuard for the call), to stdout when `json`, else stderr. Test-only
 // modes from CRUX_INTERNAL_FRONTEND_SELFTEST (tests/test_frontend_cx.py): `threads` (8 pool
-// threads, one session each), `panic`, `abi-mismatch`, `forged-handle`; each prints `cxfront
-// selftest <mode>: ok` on stderr when it passes.
+// threads, one session each), `panic`, `abi-mismatch`, `forged-handle`, `lex` (cxf_lex ids,
+// bounds and refusals), `lex-bench` (C++ vs Crux lexer over the files CRUX_INTERNAL_LEX_BENCH
+// lists: token parity + MB/s); each prints `cxfront selftest <mode>: ok` on stderr when it
+// passes. Runs before install_lexer, so `lex` is still the C++ lexer here.
 void start(Source& source, const std::string& crash_report, bool json);
+// P3.1: routes the file lexes (crux.hpp set_lex_hook) through the Crux lexer, one session per
+// thread. No-op without the library.
+void install_lexer();
 } // namespace frontend_cx
 } // namespace crux

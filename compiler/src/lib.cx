@@ -8,8 +8,12 @@ module cxfront;
 import abi;
 import abi::CxfAbiVersion;
 import abi::CxfHost;
+import abi::CxfLexStatus;
+import abi::CxfTokens;
 import std::collection::ArrayList;
 import std::memory;
+import syntax::lex;
+import syntax::lex::Tokens;
 
 /// One handle slot. `generation` counts frees, so a freed or forged handle never matches again.
 struct Slot {
@@ -22,6 +26,8 @@ struct Slot {
 struct CxfSession {
     host: CxfHost;
     slots: ArrayList<Slot>;
+    /// The last `cxf_lex` result: the columns its CxfTokens points at.
+    tokens: Tokens;
 }
 
 /// The library's ABI revision, for the host's startup handshake.
@@ -50,7 +56,11 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
     ) {
         unsafe {
             let session: CxfSession* = found.cast<CxfSession>();
-            session.write(CxfSession { host: copy, slots: ArrayList<Slot>.new() });
+            session.write(CxfSession {
+                host: copy,
+                slots: ArrayList<Slot>.new(),
+                tokens: Tokens.new(),
+            });
             return session;
         }
     }
@@ -110,6 +120,92 @@ export C fn cxf_selftest(session: CxfSession*?, seed: u64): u64 {
         return selftest_value(seed);
     }
     return 0;
+}
+
+/// Lexes `text[from..to)` of a `len`-byte source (P3.1, src/frontend_cx/tokens.cpp): C++
+/// `lex_range` without skips, `lex_skipping` with `skip_count` (start, end) u32 pairs at `skips`
+/// (`to` = `len` then). `nesting_limit` = the host's interpolation nesting limit (E0002 past
+/// it). Fills `out` (CxfTokens: valid until the session's next `cxf_lex` or `cxf_close`).
+/// Bounds first (frontend-crux.md "Security review points"): offsets are u32, so a source of
+/// 2^32 - 1 bytes or more, `from <= to <= len` broken, more skips than bytes or a null pointer
+/// is `invalid`, with nothing read.
+export C fn cxf_lex(
+    session: CxfSession*?,
+    text: (const u8*)?,
+    len: u64,
+    from: u64,
+    to: u64,
+    nesting_limit: u64,
+    skips: (const u32*)?,
+    skip_count: u64,
+    out: CxfTokens*?
+): CxfLexStatus {
+    if (len >= 0xffffffff || from > to || to > len || skip_count > len) {
+        return CxfLexStatus.invalid;
+    }
+    if let p = session {
+        if let table = out {
+            if let bytes = text {
+                var status: u32 = lex::refused + 1;
+                unsafe {
+                    let src = Slice.from_raw_parts(bytes, len as usize);
+                    if let pairs = skips {
+                        let flat = Slice.from_raw_parts(pairs, (skip_count * 2) as usize);
+                        status = lex::lex(
+                            &mut (*p).tokens,
+                            src,
+                            from as usize,
+                            to as usize,
+                            flat,
+                            nesting_limit as usize
+                        );
+                    } else if (skip_count == 0) {
+                        let none: u32[1] = [0];
+                        status = lex::lex(
+                            &mut (*p).tokens,
+                            src,
+                            from as usize,
+                            to as usize,
+                            none[0..0],
+                            nesting_limit as usize
+                        );
+                    }
+                    table.write(columns(&(*p).tokens));
+                }
+                if (status == lex::lexed) {
+                    return CxfLexStatus.lexed;
+                }
+                if (status == lex::failed) {
+                    return CxfLexStatus.failed;
+                }
+                if (status == lex::refused) {
+                    return CxfLexStatus.refused;
+                }
+            }
+        }
+    }
+    return CxfLexStatus.invalid;
+}
+
+// The C view of `t`'s columns.
+fn columns(t: &Tokens): CxfTokens {
+    return CxfTokens {
+        count: t.kinds.len() as u32,
+        kinds: t.kinds.as_slice().as_ptr(),
+        starts: t.starts.as_slice().as_ptr(),
+        ends: t.ends.as_slice().as_ptr(),
+        ids: t.ids.as_slice().as_ptr(),
+        name_count: t.names.count() as u32,
+        names: t.names.bytes.as_slice().as_ptr(),
+        name_ends: t.names.ends.as_slice().as_ptr(),
+        error_code: lex::code(t.error),
+        error_start: t.error_start as u32,
+        error_end: t.error_end as u32,
+        message: t.message.as_slice().as_ptr(),
+        message_len: t.message.len() as u32,
+        related: t.note.as_slice().as_ptr(),
+        related_len: t.note.len() as u32,
+    };
 }
 
 /// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with
