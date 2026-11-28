@@ -68,14 +68,36 @@ def run(command, env=None):
         raise RuntimeError(f"{Path(command[0]).name} failed (exit {result.returncode})")
 
 
-def tidy_files(command, sources, build, env, root=ROOT):
-    """Runs clang-tidy (`command` + source + -p build) on every source, then raises once naming
-    every failing file, not just the first: one red file used to hide the rest."""
+def default_tidy_jobs():
+    """CRUX_TIDY_JOBS, else half the logical CPUs (clang-tidy is one thread per file; the host is shared)."""
+    configured=os.environ.get("CRUX_TIDY_JOBS")
+    if configured:
+        jobs=int(configured)
+        if jobs<1: raise RuntimeError(f"CRUX_TIDY_JOBS={configured}: must be >= 1")
+        return jobs
+    return max(1,(os.cpu_count() or 2)//2)
+
+
+def tidy_files(command, sources, build, env, root=ROOT, jobs=1):
+    """Runs clang-tidy (`command` + source + -p build) on every source, `jobs` at a time, then raises
+    once naming every failing file, not just the first: one red file used to hide the rest.
+    Largest sources start first (checker.cpp alone is ~1/3 of the serial time) so the pool drains
+    evenly; each file's output is buffered and printed whole, in start order (T2, D-T2.1)."""
+    import concurrent.futures
+    ordered=sorted(sources,key=lambda path: -path.stat().st_size)  # stable: equal sizes keep their order
+    def check(source):
+        result=subprocess.run([*command,str(source),"-p",str(build),"--quiet"],cwd=root,env=env,
+                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        return result.returncode,result.stdout.decode("utf-8",errors="replace")
     failed=[]
-    for source in sources:
-        print(f"Checking {source.relative_to(root)}",flush=True)
-        result=subprocess.run([*command,str(source),"-p",str(build),"--quiet"],cwd=root,env=env)
-        if result.returncode: failed.append(source.relative_to(root).as_posix())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1,jobs)) as pool:
+        futures=[pool.submit(check,source) for source in ordered]
+        for source,future in zip(ordered,futures):
+            code,output=future.result()
+            print(f"Checking {source.relative_to(root)}",flush=True)
+            if output: sys.stdout.write(output if output.endswith("\n") else output+"\n")
+            sys.stdout.flush()
+            if code: failed.append(source.relative_to(root).as_posix())
     if failed:
         raise RuntimeError(f"clang-tidy failed in {len(failed)} file(s):\n"+"\n".join(f"  {name}" for name in failed))
 
@@ -123,7 +145,9 @@ def main():
                         "with REF, plus sources that include a changed header (format still checks every file; pre-push stays full)")
     parser.add_argument("--clang-format")
     parser.add_argument("--clang-tidy")
+    parser.add_argument("--jobs",type=int,help="clang-tidy processes at once (default $CRUX_TIDY_JOBS, else half the CPUs)")
     args=parser.parse_args()
+    if args.jobs is not None and args.jobs<1: parser.error("--jobs must be >= 1")
     if args.require_committed and args.fix_format:
         parser.error("--fix-format cannot be combined with --require-committed")
     if args.require_committed:
@@ -151,7 +175,9 @@ def main():
         env=dict(os.environ)
         if os.name=="nt" and cache.get("CRUX_HOST_INCLUDE"):
             env["INCLUDE"]=cache["CRUX_HOST_INCLUDE"]
-        tidy_files([tidy],changed_scope(sources,args.changed_since) if args.changed_since else sources,build,env)
+        jobs=args.jobs or default_tidy_jobs()
+        print(f"clang-tidy jobs: {jobs}",flush=True)
+        tidy_files([tidy],changed_scope(sources,args.changed_since) if args.changed_since else sources,build,env,jobs=jobs)
     if args.format_only: print("C++ formatting checks passed.")
     elif args.tidy_only: print("clang-tidy checks passed.")
     else: print("C++ formatting and clang-tidy checks passed.")

@@ -2,7 +2,8 @@ param(
     [string]$BuildDirectory,
     [switch]$FixFormat,
     [switch]$RequireCommitted,
-    [string]$ChangedSince
+    [string]$ChangedSince,
+    [int]$Jobs
 )
 $ErrorActionPreference = 'Stop'
 $repoPath = Split-Path -Parent $PSScriptRoot
@@ -13,5 +14,6 @@ if ($BuildDirectory) { $arguments += @('--build-dir', $BuildDirectory) }
 if ($RequireCommitted) { $arguments += '--require-committed' }
 if ($FixFormat) { $arguments += '--fix-format' }
 if ($ChangedSince) { $arguments += @('--changed-since', $ChangedSince) }
+if ($Jobs -gt 0) { $arguments += @('--jobs', "$Jobs") }
 & $pythonPath.FullName @arguments
 if ($LASTEXITCODE -ne 0) { throw 'C++ quality checks failed.' }
