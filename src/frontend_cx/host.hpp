@@ -21,6 +21,8 @@ CxfSession* thread_session();
 bool ast_selftest(Source& source, const std::string& which);
 // CRUX_INTERNAL_FRONTEND_SELFTEST=resolve: the cxf_resolve facts bounds (resolve.cpp).
 bool resolve_selftest();
+// CRUX_INTERNAL_FRONTEND_SELFTEST=check: the cxf_check facts + arena bounds (check.cpp).
+bool check_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse: the cxf_parse bounds (ast_import.cpp).
 bool parse_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse-bench: C++ vs Crux parse throughput over the

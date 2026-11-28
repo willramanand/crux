@@ -341,6 +341,10 @@ void start(Source& source, const std::string& crash_report, bool json) {
         if (!resolve_selftest()) {
             internal_error(source, "resolver boundary selftest failed");
         }
+    } else if (mode == "check") {
+        if (!check_selftest()) {
+            internal_error(source, "checker boundary selftest failed");
+        }
     } else if (mode == "ast" || mode.rfind("ast:", 0) == 0) {
         if (!ast_selftest(source, mode == "ast" ? std::string() : mode.substr(4))) {
             internal_error(source, "AST import selftest failed");

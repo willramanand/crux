@@ -30,5 +30,8 @@ void install_parser();
 // P3.3: the resolve dump (crux.hpp set_resolve_hook) comes from the Crux resolver over the loaded
 // program's facts (shadow mode, D-P3.32). No-op without the library.
 void install_resolver();
+// P3.4a: the types dump (crux.hpp set_check_hook) comes from the Crux checker over the
+// program's exported arenas (shadow mode, D-P3.33). No-op without the library.
+void install_checker();
 } // namespace frontend_cx
 } // namespace crux

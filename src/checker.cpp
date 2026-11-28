@@ -24341,9 +24341,11 @@ void run_phases(Program& program, bool executable, bool root_only) {
             StageScope scope(std::string("resolve_and_typecheck.") + name);
             phase();
         };
+        const auto types_dump = begin_types_dump(program, root_only);
         timed("prepare", [&] { phases.prepare(); });
         spent.counting = true;
         timed("declare", [&] { phases.declare(); });
+        end_types_dump(program, types_dump);
         timed("constants", [&] { phases.constants(); });
         timed("signatures", [&] { phases.signatures(); });
         timed("layout_constants", [&] { phases.layout_constants(); });

@@ -2546,6 +2546,22 @@ using ResolveHook = bool (*)(const Program& program, const SourcePlan* plan, std
 void set_resolve_hook(ResolveHook hook);
 std::string resolution_text(const Program& program);
 void dump_resolution(const Program& program, const SourcePlan* plan, Source& diagnostics);
+// P3.4a test-only types dump (src/types_dump.cpp): with CRUX_INTERNAL_DUMP=types:<path>, each
+// full check appends what Phases::declare set as `crux-types-1` text. run_phases calls begin
+// before prepare and end after declare. A set CheckHook (frontend_cx/check.cpp under
+// --frontend=crux) runs the Crux checker at begin and its body is written instead; false +
+// `error` = E9000 on the entry source.
+using CheckHook = bool (*)(const Program& program, std::string& body, std::string& error);
+void set_check_hook(CheckHook hook);
+struct TypesDump {
+    bool active = false;
+    bool crux = false;
+    std::string body;
+    // Each unit's diagnostic count at begin.
+    std::vector<size_t> starts;
+};
+TypesDump begin_types_dump(const Program& program, bool root_only);
+void end_types_dump(const Program& program, const TypesDump& dump);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);

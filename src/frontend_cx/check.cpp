@@ -1,0 +1,271 @@
+// P3.4a checker seam (docs/architecture/frontend-crux.md, D-P3.33): exports every unit's Module
+// as an AST arena, builds the program facts (compiler/src/check/declare.cx `begin` has the word
+// format) and runs cxf_check, whose `crux-types-1` dump body src/types_dump.cpp writes under
+// --frontend=crux. Shadow mode: the C++ checker still checks; a unit the arena format cannot
+// carry goes over as not exported (the Crux side counts it unsupported).
+#include "crux.hpp"
+#include "cxf_abi.h"
+#include "frontend_cx/ast_schema.hpp"
+#include "frontend_cx/bridge.hpp"
+#include "frontend_cx/host.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace crux::frontend_cx {
+namespace {
+constexpr uint32_t facts_format = 1;
+
+uint32_t narrow(size_t value) {
+    return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
+}
+
+struct Facts {
+    std::vector<uint32_t> words;
+    std::string bytes;
+
+    void wide(uint64_t value) {
+        words.push_back(static_cast<uint32_t>(value));
+        words.push_back(static_cast<uint32_t>(value >> 32));
+    }
+    // A string: its (start, end) words.
+    void global(std::string_view text) {
+        words.push_back(narrow(bytes.size()));
+        bytes += text;
+        words.push_back(narrow(bytes.size()));
+    }
+};
+
+// One unit's arena, or none (exported = false) when the format cannot carry its Module.
+struct Exported {
+    ast::Arena arena;
+    bool exported = false;
+};
+
+Facts program_facts(const Program& program, const std::vector<Exported>& arenas) {
+    Facts facts;
+    size_t source_bytes = 0;
+    for (const auto& unit : program.units) {
+        source_bytes += unit->source->text.size();
+    }
+    facts.words = {facts_format, narrow(program.units.size())};
+    facts.wide(error_limit());
+    facts.wide(program.type_name_budget);
+    facts.wide(program.alias_result_budget);
+    facts.wide(source_bytes);
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        const auto& unit = *program.units[i];
+        facts.words.push_back(arenas[i].exported ? 1 : 0);
+        facts.words.push_back(unit.shipped_std ? 1 : 0);
+        facts.words.push_back(narrow(unit.source->diagnostics.size()));
+        facts.words.push_back(narrow(unit.imports.size()));
+        for (const auto& [alias, target] : unit.imports) {
+            facts.global(alias);
+        }
+        facts.words.push_back(narrow(unit.builtin_types.size()));
+        for (const auto& [alias, name] : unit.builtin_types) {
+            facts.global(alias);
+            facts.global(name);
+        }
+    }
+    return facts;
+}
+
+// The arena's columns; empty vectors still pass a non-null pointer (null = no arena).
+CxfAst view_of(const Exported& unit) {
+    if (!unit.exported) {
+        return CxfAst{};
+    }
+    static const uint32_t no_words = 0;
+    static const uint8_t no_bytes = 0;
+    CxfAst view = unit.arena.view();
+    if (!view.extra) {
+        view.extra = &no_words;
+    }
+    if (!view.strings) {
+        view.strings = &no_bytes;
+    }
+    if (!view.string_ends) {
+        view.string_ends = &no_words;
+    }
+    return view;
+}
+
+CxfCheckStatus check_facts(CxfSession* session, const Facts& facts,
+                           const std::vector<CxfAst>& units, CxfChecked* out,
+                           bool null_words = false, bool null_units = false) {
+    CxfCheckInput input{};
+    input.units = null_units ? nullptr : units.data();
+    input.unit_count = units.size();
+    input.words = null_words ? nullptr : facts.words.data();
+    input.word_count = facts.words.size();
+    input.bytes = reinterpret_cast<const uint8_t*>(facts.bytes.data());
+    input.byte_len = facts.bytes.size();
+    return cxf_check(session, &input, out);
+}
+
+bool check_hook(const Program& program, std::string& body, std::string& error) {
+    CxfSession* session = thread_session();
+    if (!session) {
+        error = "has no session";
+        return false;
+    }
+    std::vector<Exported> arenas(program.units.size());
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        const auto& module = program.units[i]->module;
+        try {
+            // The literal flags are parse results the declare pass never reads.
+            ast::export_module(module, false, false, arenas[i].arena);
+            arenas[i].exported = true;
+        } catch (const ast::Unencodable&) {
+            arenas[i].exported = false;
+        }
+    }
+    std::vector<CxfAst> views;
+    views.reserve(arenas.size());
+    for (const auto& unit : arenas) {
+        views.push_back(view_of(unit));
+    }
+    const auto facts = program_facts(program, arenas);
+    CxfChecked out{};
+    if (check_facts(session, facts, views, &out) != CxfCheckStatus_checked || !out.dump) {
+        error = "refused the program";
+        return false;
+    }
+    body.assign(reinterpret_cast<const char*>(out.dump), out.dump_len);
+    return true;
+}
+
+// The selftest sample: one unit `m` (module alias `lib`, builtin `Vec` = `Slice`) with
+// `struct S` twice (E0101) and `fn Vec.len` (adopts the sealed owner's `T`). Word positions
+// below are what the bound checks mutate.
+Facts sample_facts() {
+    Facts facts;
+    facts.words = {facts_format, 1};
+    facts.wide(0);                                       // 2, 3: error limit
+    facts.wide(1U << 26);                                // 4, 5
+    facts.wide(1U << 22);                                // 6, 7
+    facts.wide(100);                                     // 8, 9: source bytes
+    facts.words.insert(facts.words.end(), {1, 0, 0, 1}); // 10..13: exported, std, base, aliases
+    facts.global("lib");                                 // 14, 15
+    facts.words.push_back(1);                            // 16: builtins
+    facts.global("Vec");                                 // 17, 18
+    facts.global("Slice");                               // 19, 20
+    return facts;
+}
+
+Exported sample_unit() {
+    Module module;
+    module.name = "m";
+    for (const uint32_t at : {10U, 20U}) {
+        Structure s;
+        s.name = "S";
+        s.span = {at, at + 5};
+        module.structures.push_back(std::move(s));
+    }
+    Function f;
+    f.name = "Vec.len";
+    f.span = {30, 40};
+    module.functions.push_back(std::move(f));
+    Exported unit;
+    ast::export_module(module, false, false, unit.arena);
+    unit.exported = true;
+    return unit;
+}
+} // namespace
+
+void install_checker() {
+    set_check_hook(&check_hook);
+}
+
+bool check_selftest() {
+    CxfSession* session = thread_session();
+    if (!session) {
+        return false;
+    }
+    const auto sample = sample_facts();
+    const auto unit = sample_unit();
+    const std::vector<CxfAst> views{view_of(unit)};
+    CxfChecked out{};
+    if (check_facts(session, sample, views, &out) != CxfCheckStatus_checked || !out.dump) {
+        return false;
+    }
+    const std::string dump(reinterpret_cast<const char*>(out.dump), out.dump_len);
+    const bool expected =
+        out.diag_count == 1 && out.unsupported == 0 &&
+        dump.find("budgets 67108864 4194304\nunits 1\nunit 0 \"m\"\n") != std::string::npos &&
+        dump.find("  struct \"S\" \"m.S\" 0 0 0 0\n  struct \"S\" \"void\" - - 1 0\n") !=
+            std::string::npos &&
+        dump.find("  fn \"Vec.len\" \"crux_fn_m$Vec.len\" 0 0 1 \"T\"\n") != std::string::npos &&
+        dump.find("  diag E0101 20..25 \"duplicate or reserved declaration name 'S'\"\n") !=
+            std::string::npos;
+    if (!expected) {
+        return false;
+    }
+    // One refusal per bound (check/declare.cx `read`).
+    struct Bad {
+        size_t at;
+        uint32_t value;
+    };
+    const Bad cases[] = {
+        {0, 2},           // facts format
+        {1, 0},           // no unit
+        {1, 0x10000000},  // past unit_limit
+        {1, 2},           // more units than words / arenas
+        {10, 2},          // exported flag past 1
+        {11, 2},          // shipped std flag past 1
+        {13, 0x7fffffff}, // an alias count past the words left
+        {15, 200},        // a string past the bytes
+        {14, 3},          // an empty / inverted string (3..3)
+        {16, 0x7fffffff}, // a builtin count past the words left
+        {20, 200},        // a builtin name past the bytes
+    };
+    for (const auto& bad : cases) {
+        auto facts = sample;
+        facts.words[bad.at] = bad.value;
+        if (check_facts(session, facts, views, &out) != CxfCheckStatus_invalid) {
+            return false;
+        }
+    }
+    auto truncated = sample;
+    truncated.words.pop_back();
+    auto trailing = sample;
+    trailing.words.push_back(0);
+    // The arena side: an exported unit without columns, a root that is no module, a root past
+    // the nodes, a node whose pairs run past `extra`; an unexported unit without columns is fine.
+    const std::vector<CxfAst> missing{CxfAst{}};
+    auto no_module = views;
+    no_module[0].root = 0;
+    auto past = views;
+    past[0].root = past[0].node_count;
+    auto short_extra = views;
+    short_extra[0].extra_len = 0;
+    auto unexported = sample;
+    unexported.words[10] = 0;
+    const std::vector<CxfAst> two{views[0], views[0]};
+    CxfCheckInput input{};
+    const bool refused =
+        check_facts(session, truncated, views, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, trailing, views, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, two, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, missing, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, no_module, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, past, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, short_extra, &out) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, views, &out, true) == CxfCheckStatus_invalid &&
+        check_facts(session, sample, views, &out, false, true) == CxfCheckStatus_invalid &&
+        check_facts(nullptr, sample, views, &out) == CxfCheckStatus_invalid &&
+        cxf_check(session, &input, nullptr) == CxfCheckStatus_invalid &&
+        cxf_check(session, nullptr, &out) == CxfCheckStatus_invalid;
+    if (!refused) {
+        return false;
+    }
+    if (check_facts(session, unexported, missing, &out) != CxfCheckStatus_checked ||
+        out.unsupported != 1) {
+        return false;
+    }
+    return check_facts(session, sample, views, &out) == CxfCheckStatus_checked;
+}
+} // namespace crux::frontend_cx

@@ -371,7 +371,7 @@ endif()
 if(WIN32)
   target_link_libraries(crux_blake3 PUBLIC bcrypt advapi32)
 endif()
-add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/summary.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/frontend_dump.cpp src/resolve_dump.cpp src/annotations.cpp src/layout.cpp src/c_header.cpp src/modules.cpp src/checker.cpp src/const_eval.cpp src/lint.cpp src/borrowing.cpp src/async_transform.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/c_abi.cpp src/lowering/expressions.cpp src/lowering/simd.cpp src/lowering/math_fast.cpp src/lowering/arch.cpp src/lowering/statements.cpp src/lowering/async.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/natvis.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/arch_intrinsics.cpp src/stack.cpp src/process_tuning.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp src/codegen/pool.cpp)
+add_library(crux_frontend STATIC src/source.cpp src/hash.cpp src/build_cache.cpp src/summary.cpp src/file_system.cpp src/process_capture.cpp src/source_plan.cpp src/ir_failure.cpp src/parser.cpp src/frontend_dump.cpp src/resolve_dump.cpp src/types_dump.cpp src/annotations.cpp src/layout.cpp src/c_header.cpp src/modules.cpp src/checker.cpp src/const_eval.cpp src/lint.cpp src/borrowing.cpp src/async_transform.cpp src/lowering/builder.cpp src/lowering/text_sink.cpp src/lowering/ir.cpp src/lowering/types.cpp src/lowering/abi.cpp src/lowering/c_abi.cpp src/lowering/expressions.cpp src/lowering/simd.cpp src/lowering/math_fast.cpp src/lowering/arch.cpp src/lowering/statements.cpp src/lowering/async.cpp src/lowering/module.cpp src/lowering/debug_types.cpp src/natvis.cpp src/formatter.cpp src/formatter_config.cpp src/target.cpp src/arch_intrinsics.cpp src/stack.cpp src/process_tuning.cpp src/crash.cpp src/resolution.cpp src/borrow_cfg.cpp src/borrow_place.cpp src/borrow_ssa.cpp src/analysis_session.cpp src/doc/doc_comment.cpp src/doc/check.cpp src/doc/model.cpp src/doc/json.cpp src/doc/markdown.cpp src/doc/html.cpp src/doc/editor.cpp src/lsp_json.cpp src/diagnostic_index.cpp src/codegen/pool.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(crux_frontend PUBLIC Threads::Threads crux_blake3)
 target_include_directories(crux_frontend PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -417,7 +417,7 @@ if(CRUX_FRONTEND_CX)
     COMMENT "Building cxfront (Crux frontend library) with cruxc0" VERBATIM COMMAND_EXPAND_LISTS)
   add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
   add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp
-    src/frontend_cx/ast_export.cpp src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp
+    src/frontend_cx/ast_export.cpp src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp src/frontend_cx/check.cpp
     "${CRUX_CXF_ABI_H}")
   add_dependencies(cruxc cxfront-lib)
   target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
@@ -1118,6 +1118,10 @@ if(BUILD_TESTING)
     add_test(NAME frontend-diff-resolve COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode resolve --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-resolve")
     set_tests_properties(frontend-diff-resolve PROPERTIES TIMEOUT 900 PROCESSORS 4)
+    # P3.4a: the C++ checker's declare pass vs the Crux one (the `types` dump).
+    add_test(NAME frontend-diff-types COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
+      "$<TARGET_FILE:cruxc>" --mode types --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-types")
+    set_tests_properties(frontend-diff-types PROPERTIES TIMEOUT 900 PROCESSORS 4)
   endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
