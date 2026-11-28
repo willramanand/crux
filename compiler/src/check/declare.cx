@@ -4730,7 +4730,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             owner_n = registered(c, unit, owner_id, 1);
             owner_enum = owner_n != 0;
         }
-        if (owner_n == 0 && statement_target(c, v, owner)) {
+        if (owner_n == 0 && statement_target(c, v, owner, name[0..last_dot(name, name.len())])) {
             // The statement pass made `fn bool.hash` a member of `bool impl Hash;`.
             return punt(c, "sig-member");
         }
@@ -5029,8 +5029,9 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     return ok;
 }
 
-// A statement `owner impl I;` of the unit (over-approximate: the target's written name).
-fn statement_target(c: &mut C, v: &View, owner: Slice<u8>): bool {
+// A statement `owner impl I;` of the unit, or of a statement member's `member` target (its last dot;
+// over-approximate: the target's written name).
+fn statement_target(c: &mut C, v: &View, owner: Slice<u8>, member: Slice<u8>): bool {
     let root = v.root;
     let n = view::count(v, root, CxfTag.conformances);
     for (var i: u32 = 0; i < n; i += 1) {
@@ -5042,7 +5043,7 @@ fn statement_target(c: &mut C, v: &View, owner: Slice<u8>): bool {
             continue;
         }
         let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
-        if (t == 0 || slice::eq<u8>(type_name(v, t), owner)) {
+        if (t == 0 || slice::eq<u8>(type_name(v, t), owner) || slice::eq<u8>(type_name(v, t), member)) {
             return true;
         }
     }
