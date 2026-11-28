@@ -21,11 +21,14 @@ import abi::CxfResolveInput;
 import abi::CxfResolveStatus;
 import abi::CxfTag;
 import abi::CxfTokens;
+import check::body;
+import check::body::B;
 import check::declare;
 import check::declare::C;
 import check::view::View;
 import std::collection::ArrayList;
 import std::memory;
+import std::slice;
 import names::resolve;
 import names::resolve::R;
 import syntax::lex;
@@ -55,6 +58,8 @@ struct CxfSession {
     r: R;
     /// The checker's tables (`cxf_check`; CxfChecked points at `c.out`).
     c: C;
+    /// The bodies pass tables (P3.4a carry (c); appended to `c.out`).
+    b: B;
 }
 
 /// The library's ABI revision, for the host's startup handshake.
@@ -97,6 +102,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
                 lexed_len: 0,
                 r: R.new(),
                 c: C.new(),
+                b: B.new(),
             });
             return session;
         }
@@ -525,10 +531,18 @@ export C fn cxf_check(
                                         // the template bounds once every unit declared, then the field types.
                                         for (var pass: u8 = 0; pass < 4; pass += 1) {
                                             for (var k: usize = 0; k < units.len(); k += 1) {
-                                                check_unit(&mut (*p).c, units[k], pass);
+                                                check_unit(&mut (*p).c, &mut (*p).b, units[k], pass);
                                             }
                                         }
+                                        // Carry (c): the bodies, once every unit's fields + sigs are in.
+                                        body::begin(&mut (*p).b);
+                                        for (var k: usize = 0; k < units.len(); k += 1) {
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 4);
+                                        }
                                         status = declare::finish(&mut (*p).c);
+                                        if (status == declare::checked && !escaped((*p).c.out.as_slice())) {
+                                            (*p).c.out.extend_from_slice((*p).b.out.as_slice());
+                                        }
                                     }
                                     table.write(CxfChecked {
                                         dump: (*p).c.out.as_slice().as_ptr(),
@@ -552,7 +566,7 @@ export C fn cxf_check(
 
 // One unit's arena as a View (every column present), else `skip` (a unit the host could not
 // export passes no columns; an exported one without them makes the call invalid).
-fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
+fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
     let n = a.node_count as usize;
     if let kinds = a.kinds {
         if let subs = a.subs {
@@ -589,7 +603,9 @@ fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
                                                     string_ends: ends_of,
                                                     root: a.root,
                                                 };
-                                                if (pass == 0) {
+                                                if (pass == 4) {
+                                                    body::unit(b, &v);
+                                                } else if (pass == 0) {
                                                     declare::index_unit(c, &v);
                                                 } else if (pass == 2) {
                                                     declare::bounds_unit(c, &v);
@@ -610,7 +626,9 @@ fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
             }
         }
     }
-    if (pass == 0) {
+    if (pass == 4) {
+        body::skip(b);
+    } else if (pass == 0) {
         declare::index_skip(c);
     } else if (pass == 2) {
         declare::bounds_skip(c);
@@ -619,6 +637,12 @@ fn check_unit(c: &mut C, a: CxfAst, pass: u8) {
     } else {
         declare::skip(c);
     }
+}
+
+// declare::finish's error-limit marker: the C++ checker stopped before bodies.
+fn escaped(out: Slice<u8>): bool {
+    let tail = "escaped\n".bytes();
+    return out.len() >= tail.len() && slice::eq<u8>(out[out.len() - tail.len()..out.len()], tail);
 }
 
 /// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with
