@@ -1597,6 +1597,35 @@ fn main(): i32 {
 }
 
 
+TARGET_FILES = {
+    "main.cx": """module main;
+
+@target::os("windows")
+fn pick(): i32 {
+    return 1;
+}
+
+@target::family("posix")
+fn pick(): i32 {
+    return 2;
+}
+
+@target::os("windows")
+fn gated(x: void): i32 {
+    return 1;
+}
+
+@target::family("posix")
+fn gated(x: void): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return pick();
+}
+""",
+}
+
 ARENA_FILES = {
     "main.cx": """module main;
 
@@ -1779,6 +1808,9 @@ def crux_checker(cruxc, work):
         'sig "main" 0', 'sig "broken" 1', "unknown type 'Nope'"], std_want=[
         'sig "Arena.create" 0', 'result "&mut (T)" 0', 'sig "Arena.try_create" 0',
         'sig "ArenaList.get" 0'])
+    # A target-gated fn's signature checks as any other (inactive ones never reach the checker).
+    types_parity(cruxc, work, "target-gated", TARGET_FILES, [
+        'sig "pick" 0', 'result "i32" 0', 'sig "gated" 1', "parameters cannot have type void"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

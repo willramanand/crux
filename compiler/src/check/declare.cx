@@ -4670,9 +4670,6 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     let node = c.s.fn_node[k];
     let fstart = v.starts[node as usize];
     let fend = v.ends[node as usize];
-    if (view::count(v, node, CxfTag.target_conditions) != 0) {
-        return punt(c, "sig-target");
-    }
     let cabi = view::num(v, node, CxfTag.c_abi, 0) != 0;
     if (cabi && view::num(v, node, CxfTag.abi, 0) != 0) {
         return punt(c, "sig-c-abi");
