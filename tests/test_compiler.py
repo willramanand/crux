@@ -25611,7 +25611,8 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         data = self.envelope(self.invoke("build", path, "-o", output, "--release", "--emit-llvm",
                                          "--cache-root", cache, "--format", "json"))
         self.assertEqual(data["status"], "success", data)
-        [ll] = list(cache.rglob("*.ll"))
+        # P2 a3 (D-P2.30): O2 lowers one CGU per module; the fixture's own CGU defines `main`.
+        [ll] = [p for p in cache.rglob("*.ll") if "define i32 @main(" in p.read_text(encoding="utf-8")]
         self.assertGreater(len(indirect.findall(ll.read_text(encoding="utf-8"))), 0)
         optimized = path.parent / "o2.ll"
         done = subprocess.run([clang, "-O2", "-S", "-emit-llvm", "-Wno-override-module", str(ll),
