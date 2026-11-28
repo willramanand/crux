@@ -2507,10 +2507,32 @@ std::optional<std::vector<Token>> lex_skipping(Source& source, const std::vector
 using LexHook = std::optional<std::vector<Token>> (*)(Source& source, size_t from, size_t to,
                                                       const std::vector<Span>* skips);
 void set_lex_hook(LexHook hook);
+// P3.2 parser seam (frontend-crux.md "C ABI seam"). parse_unfinished = the C++ grammar alone
+// (no layout, no finish_module, no dump), with the two literal flags finish_module reads;
+// parse_lazy_cxx = the C++ lazy-body grammar over a lazy lex (nullptr = refused). finish_module
+// = the shared post-pass both parsers run: the `fn main(): T fails E` wrapper (not for a
+// `layout` parse) and the hidden `$text` / `$ctext` imports (D780, D785).
+struct CxxParse {
+    Module module;
+    bool text_literals = false, c_text_literals = false;
+};
+CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens);
+std::unique_ptr<Stmt> parse_lazy_cxx(Source& source, const std::vector<Token>& tokens,
+                                     const Function& f);
+void finish_module(Module& m, const std::vector<Token>& tokens, bool text_literals,
+                   bool c_text_literals, bool layout);
+// When set (cruxc --frontend=crux, frontend_cx::install_parser), parse() without layout runs
+// the file through ParseHook (nullopt = the C++ parser, a counted fallback) and
+// parse_lazy_body runs the body through LazyBodyHook (nullopt = C++; a null body = refused).
+// Skipped under the test-only CRUX_INTERNAL_TYPE_SCAN=1 (it reports C++ scan counters).
+using ParseHook = std::optional<Module> (*)(Source& source, const std::vector<Token>& tokens);
+using LazyBodyHook = std::optional<std::unique_ptr<Stmt>> (*)(
+    Source& source, const std::vector<Token>& tokens, const Function& f);
+void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 // P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
 // block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the
 // lazily parsed `function`); parse() dumps its result (what = "file"), parse_lazy_body a success
-// ("lazy"). parse_hooked() = a parser hook is set (the block's frontend field); false until P3.2.
+// ("lazy"). parse_hooked() = a parser hook is set (the block's frontend field).
 void dump_module(const Source& source, const Module& module, const char* what);
 void dump_lazy_body(const Source& source, const Function& function);
 bool parse_hooked();

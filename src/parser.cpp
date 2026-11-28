@@ -3781,6 +3781,13 @@ class Parser {
     uint64_t statement_scan_tokens() const {
         return statement_scanned;
     }
+    // P3.2: the literal flags finish_module reads (the Crux parser sends the same two).
+    bool parsed_text_literals() const {
+        return text_literals;
+    }
+    bool parsed_c_text_literals() const {
+        return c_text_literals;
+    }
     // P2 b4 slice 2: the tokens are one fn body `{..}` + End; parses it in the state the file
     // parse had there (parameters in scope, no type parameters). Null unless the body parsed
     // to the end and portably.
@@ -4681,110 +4688,7 @@ class Parser {
         if (inclusive_range_used) {
             m.imports.push_back({"std.ops.RangeInclusive", "$RangeInclusive", {}, {}, false});
         }
-        // A layout parse (formatter, probe) sees the source as written: no synthesized wrapper,
-        // whose nodes span `main` and would add a statement end there.
-        if (!layout) {
-            failing_main(m);
-        }
-        // D780: a StringView text literal (plain, `$"..."` pieces, `@build::embed_text`) or the
-        // name `StringView` loads the lang item's leaf module by a hidden import (like `$Range`).
-        // Annotation arguments, `c"..."` / `b"..."` and `@build::embed` bytes load nothing.
-        if (m.name != "std.string.view" &&
-            (text_literals || std::ranges::any_of(ts, [](const Token& t) {
-                 return t.kind == Token::Word && t.text == "StringView";
-             }))) {
-            m.imports.push_back({"std.string.view", "$text", {}, {}, false});
-        }
-        // SA.5 (D785): a `c"..."` / `w"..."` literal or the name `CStr` / `WStr` loads the
-        // leaf std::ffi::cstr the same way (not std::ffi: no allocator / collections).
-        if (m.name != "std.ffi.cstr" &&
-            (c_text_literals || std::ranges::any_of(ts, [](const Token& t) {
-                 return t.kind == Token::Word && (t.text == "CStr" || t.text == "WStr");
-             }))) {
-            m.imports.push_back({"std.ffi.cstr", "$ctext", {}, {}, false});
-        }
         return m;
-    }
-    // R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or an integer, SO.2 D-B4) keeps
-    // its body as `$main`; a synthesized `fn main(): T` (i32 for void) runs it and on `err(e)` does
-    // `discard $io.eprintln($"error: {e}"); return 1;` (hidden `import std::io as $io`), so E
-    // must be a hole type (`description()` for named types, D851). Every node spans `main`.
-    void failing_main(Module& m) {
-        auto user = std::ranges::find_if(m.functions, [](const Function& f) {
-            return f.name == "main" && f.result.form == Type::Result && f.parameters.empty() &&
-                   f.generics.empty() && !f.receiver && !f.poisoned && f.result.element &&
-                   (f.result.element->name == "void" ||
-                    (f.result.element->form == Type::Named && f.result.element->integer()));
-        });
-        if (user == m.functions.end()) {
-            return;
-        }
-        const Span span = user->span;
-        const Type result = *user->result.element;
-        const bool status = result.name != "void";
-        user->name = "$main";
-        m.imports.push_back({"std.io", "$io", span, {}, false});
-        const auto node = [&](Expr::Kind kind, std::string text) {
-            auto e = std::make_unique<Expr>();
-            e->kind = kind;
-            e->text = std::move(text);
-            e->span = span;
-            return e;
-        };
-        const auto statement = [&](Stmt::Kind kind, E expr) {
-            auto st = std::make_unique<Stmt>();
-            st->kind = kind;
-            st->span = span;
-            st->expr = std::move(expr);
-            return st;
-        };
-        const auto block = [&](std::vector<S> statements) {
-            auto b = std::make_unique<Stmt>();
-            b->kind = Stmt::Block;
-            b->span = span;
-            b->statements = std::move(statements);
-            return b;
-        };
-        const auto arm = [&](const char* variant, const char* binding, S body) {
-            auto a = std::make_unique<MatchArm>();
-            a->span = span;
-            a->variant = variant;
-            a->positional = true;
-            if (binding) {
-                a->fields.push_back("payload");
-                a->bindings.push_back(binding);
-            }
-            a->body = std::move(body);
-            return a;
-        };
-        auto text = node(Expr::Integer, "error: ");
-        text->literal = Expr::Literal::Text;
-        text_literals = true;
-        auto message = node(Expr::Binary, "+");
-        message->interpolation = true;
-        message->args.push_back(std::move(text));
-        message->args.push_back(node(Expr::Name, "$e"));
-        auto print = node(Expr::Call, "$io.eprintln");
-        print->module_segments = 1;
-        print->args.push_back(std::move(message));
-        std::vector<S> failed;
-        failed.push_back(statement(Stmt::Discard, std::move(print)));
-        failed.push_back(statement(Stmt::Return, node(Expr::Integer, "1")));
-        std::vector<S> done;
-        done.push_back(
-            statement(Stmt::Return, status ? node(Expr::Name, "$v") : node(Expr::Integer, "0")));
-        auto match = node(Expr::Match, "");
-        match->args.push_back(node(Expr::Call, "$main"));
-        match->arms.push_back(arm(".ok", status ? "$v" : nullptr, block(std::move(done))));
-        match->arms.push_back(arm(".err", "$e", block(std::move(failed))));
-        std::vector<S> body;
-        body.push_back(statement(Stmt::Match, std::move(match)));
-        Function wrapper;
-        wrapper.name = "main";
-        wrapper.span = span;
-        wrapper.result = status ? result : Type{"i32"};
-        wrapper.body = block(std::move(body));
-        m.functions.push_back(std::move(wrapper));
     }
     // L3 (D637, D640): `test "name" [panics Pxxxx] { body }` at module scope. The name is one
     // plain string literal without control characters (the runner lists names one per line,
@@ -5356,15 +5260,158 @@ S inclusive_range_step(Stmt& loop, const std::function<E(Span)>& counter,
     return binding;
 }
 
+namespace {
+// R6a.4e slice 2 (D851): `fn main(): T fails E` (T = void or an integer, SO.2 D-B4) keeps
+// its body as `$main`; a synthesized `fn main(): T` (i32 for void) runs it and on `err(e)` does
+// `discard $io.eprintln($"error: {e}"); return 1;` (hidden `import std::io as $io`), so E
+// must be a hole type (`description()` for named types, D851). Every node spans `main`.
+void failing_main(Module& m, bool& text_literals) {
+    auto user = std::ranges::find_if(m.functions, [](const Function& f) {
+        return f.name == "main" && f.result.form == Type::Result && f.parameters.empty() &&
+               f.generics.empty() && !f.receiver && !f.poisoned && f.result.element &&
+               (f.result.element->name == "void" ||
+                (f.result.element->form == Type::Named && f.result.element->integer()));
+    });
+    if (user == m.functions.end()) {
+        return;
+    }
+    const Span span = user->span;
+    const Type result = *user->result.element;
+    const bool status = result.name != "void";
+    user->name = "$main";
+    m.imports.push_back({"std.io", "$io", span, {}, false});
+    const auto node = [&](Expr::Kind kind, std::string text) {
+        auto e = std::make_unique<Expr>();
+        e->kind = kind;
+        e->text = std::move(text);
+        e->span = span;
+        return e;
+    };
+    const auto statement = [&](Stmt::Kind kind, E expr) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = kind;
+        st->span = span;
+        st->expr = std::move(expr);
+        return st;
+    };
+    const auto block = [&](std::vector<S> statements) {
+        auto b = std::make_unique<Stmt>();
+        b->kind = Stmt::Block;
+        b->span = span;
+        b->statements = std::move(statements);
+        return b;
+    };
+    const auto arm = [&](const char* variant, const char* binding, S body) {
+        auto a = std::make_unique<MatchArm>();
+        a->span = span;
+        a->variant = variant;
+        a->positional = true;
+        if (binding) {
+            a->fields.push_back("payload");
+            a->bindings.push_back(binding);
+        }
+        a->body = std::move(body);
+        return a;
+    };
+    auto text = node(Expr::Integer, "error: ");
+    text->literal = Expr::Literal::Text;
+    text_literals = true;
+    auto message = node(Expr::Binary, "+");
+    message->interpolation = true;
+    message->args.push_back(std::move(text));
+    message->args.push_back(node(Expr::Name, "$e"));
+    auto print = node(Expr::Call, "$io.eprintln");
+    print->module_segments = 1;
+    print->args.push_back(std::move(message));
+    std::vector<S> failed;
+    failed.push_back(statement(Stmt::Discard, std::move(print)));
+    failed.push_back(statement(Stmt::Return, node(Expr::Integer, "1")));
+    std::vector<S> done;
+    done.push_back(
+        statement(Stmt::Return, status ? node(Expr::Name, "$v") : node(Expr::Integer, "0")));
+    auto match = node(Expr::Match, "");
+    match->args.push_back(node(Expr::Call, "$main"));
+    match->arms.push_back(arm(".ok", status ? "$v" : nullptr, block(std::move(done))));
+    match->arms.push_back(arm(".err", "$e", block(std::move(failed))));
+    std::vector<S> body;
+    body.push_back(statement(Stmt::Match, std::move(match)));
+    Function wrapper;
+    wrapper.name = "main";
+    wrapper.span = span;
+    wrapper.result = status ? result : Type{"i32"};
+    wrapper.body = block(std::move(body));
+    m.functions.push_back(std::move(wrapper));
+}
+} // namespace
+void finish_module(Module& m, const std::vector<Token>& tokens, bool text_literals,
+                   bool c_text_literals, bool layout) {
+    // A layout parse (formatter, probe) sees the source as written: no synthesized wrapper,
+    // whose nodes span `main` and would add a statement end there.
+    if (!layout) {
+        failing_main(m, text_literals);
+    }
+    // D780: a StringView text literal (plain, `$"..."` pieces, `@build::embed_text`) or the
+    // name `StringView` loads the lang item's leaf module by a hidden import (like `$Range`).
+    // Annotation arguments, `c"..."` / `b"..."` and `@build::embed` bytes load nothing.
+    if (m.name != "std.string.view" &&
+        (text_literals || std::ranges::any_of(tokens, [](const Token& t) {
+             return t.kind == Token::Word && t.text == "StringView";
+         }))) {
+        m.imports.push_back({"std.string.view", "$text", {}, {}, false});
+    }
+    // SA.5 (D785): a `c"..."` / `w"..."` literal or the name `CStr` / `WStr` loads the
+    // leaf std::ffi::cstr the same way (not std::ffi: no allocator / collections).
+    if (m.name != "std.ffi.cstr" &&
+        (c_text_literals || std::ranges::any_of(tokens, [](const Token& t) {
+             return t.kind == Token::Word && (t.text == "CStr" || t.text == "WStr");
+         }))) {
+        m.imports.push_back({"std.ffi.cstr", "$ctext", {}, {}, false});
+    }
+}
+static std::atomic<ParseHook> parse_hook{nullptr};
+static std::atomic<LazyBodyHook> lazy_body_hook{nullptr};
+void set_parse_hook(ParseHook file, LazyBodyHook lazy) {
+    parse_hook.store(file);
+    lazy_body_hook.store(lazy);
+}
+bool parse_hooked() {
+    return parse_hook.load() != nullptr;
+}
+// Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
+// visited, so a test can show the scan stays linear in the source (C++ parser only).
+static bool type_scan_report() {
+    static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";
+    return report;
+}
+CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens) {
+    Parser parser(source, tokens, nullptr);
+    CxxParse result{parser.module()};
+    result.module.embeds = parser.take_embeds();
+    result.module.condition_blocks = parser.take_condition_blocks();
+    result.text_literals = parser.parsed_text_literals();
+    result.c_text_literals = parser.parsed_c_text_literals();
+    return result;
+}
+S parse_lazy_cxx(Source& source, const std::vector<Token>& tokens, const Function& f) {
+    Parser parser(source, tokens, nullptr);
+    return parser.lazy_body(f);
+}
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
+    if (!layout && !type_scan_report()) {
+        if (const auto hook = parse_hook.load()) {
+            if (auto hooked = hook(source, tokens)) {
+                dump_module(source, *hooked, "file");
+                return std::move(*hooked);
+            }
+        }
+    }
     Parser parser(source, tokens, layout);
     auto result = parser.module();
     result.embeds = parser.take_embeds();
     result.condition_blocks = parser.take_condition_blocks();
-    // Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
-    // visited, so a test can show the scan stays linear in the source.
-    static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";
-    if (report) {
+    finish_module(result, tokens, parser.parsed_text_literals(), parser.parsed_c_text_literals(),
+                  layout != nullptr);
+    if (type_scan_report()) {
         std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
         std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
     }
@@ -5383,8 +5430,11 @@ bool parse_lazy_body(Source& source, Function& f) {
     try {
         const auto tokens = lex_hooked(source, span.start, span.end, "lazy");
         if (tokens.back().span.start == span.end) {
-            Parser parser(source, tokens, nullptr);
-            body = parser.lazy_body(f);
+            std::optional<S> hooked;
+            if (const auto hook = lazy_body_hook.load()) {
+                hooked = hook(source, tokens, f);
+            }
+            body = hooked ? std::move(*hooked) : parse_lazy_cxx(source, tokens, f);
         }
     } catch (const Stop&) {
         body = nullptr;

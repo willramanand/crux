@@ -24,9 +24,6 @@
 #include <unordered_map>
 
 namespace crux {
-bool parse_hooked() {
-    return false;
-}
 namespace {
 const std::string& dump_path() {
     static const std::string path = [] {
