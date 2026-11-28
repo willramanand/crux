@@ -712,3 +712,51 @@ Entry format:
 - Workaround: `let none: u32[1] = [0];` then `none[0..0]` (compiler/src/lib.cx cxf_lex).
 - Proposal: `Slice<T>.empty()` (or `[]` coercing to `Slice<T>`).
 - Outcome:
+
+## 2026-11-28 P3.2-1 (compiler/ parser) `v.push(v[i])` is E0202
+- Kind: feature
+- Hurt: copying an element of a list onto its own end (`v.push(v[i])`, arena child copies) borrows `v`
+  mutably and shared at once (E0202), though `v[i]` is a `u32` copy read before the call.
+- Workaround: `let x = v[i]; v.push(x);` (compiler/src/syntax/ast.cx, `FRICTION(P3.2-1)`).
+- Proposal: evaluate Copy-typed arguments before the `&mut self` receiver borrow (two-phase borrows).
+- Outcome:
+
+## 2026-11-28 P3.2-2 (compiler/ parser) `&mut` field of a ref struct needs explicit deref
+- Kind: feature
+- Hurt: `G { a: &mut Ast }`: every arena call is `(*g.a).add(..)`; `g.a.add(..)` does not auto-deref.
+- Workaround: `(*g.a)` at ~200 sites (compiler/src/syntax/grammar.cx, `FRICTION(P3.2-2)`).
+- Proposal: method calls auto-deref `&mut` fields like locals.
+- Outcome:
+
+## 2026-11-28 P3.2-3 (compiler/ parser) no two-phase borrows for `f(g, g.field)` / `f(g, h(g))`
+- Kind: feature
+- Hurt: the parser state `g: &mut G` is passed everywhere; `leaf(g, k, end_at(g, close))`,
+  `add_flag(g, n, g.text_literals)` and `g.src[start_at(g, i)]` are E0202.
+- Workaround: hoist each such argument into a local first (pattern through grammar.cx,
+  `FRICTION(P3.2-3)`); same pain as the 2026-11-21 S1 slice 3 entry.
+- Proposal: two-phase borrows (arguments evaluated before the `&mut` borrow activates).
+- Outcome:
+
+## 2026-11-28 P3.2-4 (compiler/ parser) fn cannot return a ref struct built from several borrows
+- Kind: feature
+- Hurt: `fn G.new(src: Slice<u8>, t: &Tokens, a: &mut Ast): G` is rejected (no way to say the result
+  borrows from all three), so there is no constructor.
+- Workaround: `grammar::parse` builds `G { .. }` inline (`FRICTION(P3.2-4)`).
+- Proposal: lifetime elision for ref-struct returns = the intersection of the borrowed params.
+- Outcome:
+
+## 2026-11-28 P3.2-5 (compiler/ parser) no `bool as u32`
+- Kind: feature
+- Hurt: packing flags (`flag_bits`) needs `b as u32`; the cast is rejected.
+- Workaround: `fn b(x: bool): u32 { if (x) { return 1; } return 0; }` (`FRICTION(P3.2-5)`).
+- Proposal: allow `bool as <integer>` (0 / 1), like C and Rust.
+- Outcome:
+
+## 2026-11-28 P3.2-6 (compiler/ parser) keywords cannot be enum members
+- Kind: feature
+- Hurt: `CxfTag` mirrors the C++ field names; `type`, `interface`, `distinct` are keywords, so
+  `CxfTag.type` cannot be declared.
+- Workaround: generated tags carry a trailing `_` (`type_`), also in the C header and the importer
+  schema (compiler/src/abi.cx, `FRICTION(P3.2-6)`).
+- Proposal: raw identifiers (`r#type`-like) or keywords allowed after `.` in member position.
+- Outcome:

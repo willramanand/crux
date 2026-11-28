@@ -191,6 +191,13 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
 - D-P3.25 (P3.1) `cxf_lex` results live in the session (columns + per-file interner reused across calls): the
   `CxfTokens` pointers stay valid until that session's next `cxf_lex` / `cxf_close`, no result handle. Hooks use one
   session per thread (`thread_session`, thread_local, closed at thread exit) -> no per-lex alloc, no locks.
+- D-P3.30 (P3.2) AST arena schema = C++ field names: one `CxfTag` per `Module` / `Expr` / `Stmt` / `Type` field
+  (`scripts/gen_cxf_tags.py`, keywords get a trailing `_`), absent tag = C++ default value -> `ast_import.cpp` is a
+  table-driven Reader, new C++ fields = new tags, no hand-kept layout.
+- D-P3.31 (P3.2) Bail, never recover: an unported construct or any source the C++ parser would reject stops the Crux
+  parse (`unsupported` + token index) and the host reparses with the C++ parser -> parse diagnostics stay the
+  reference's by construction (no Crux recovery / error-limit port until the C++ parser retires, P3.7). A lazy body
+  the full parse would change -> `refused` (C++ `parse_lazy_body` rule).
 
 ## Format-bump plan
 
@@ -288,7 +295,11 @@ Phase P3b:
 
 | Feature | Commit | Spec | Owning step | State |
 |---|---|---|---|---|
-| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2 (parse) onward | tokens: 0 diffs (no new tokens); waits P3.2 brief |
+| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2b (parse) onward | tokens: 0 diffs; Crux parser falls back on tuple syntax (D-P3.31) |
+| Crux parser: `@runtime` / `@link` / `@layout` builtin annotations | - | 4 | P3.2b | falls back (D-P3.31) |
+| Crux parser: closures `fn(..)` / `fn [move ..]`, interpolated `$"..."` | - | 7, 10 | P3.2b | falls back |
+| Crux parser: explicit owner args (`fn Cell<T: Copy>.get`, `type H<T>.I.X`), legacy impl blocks | - | 6 | P3.2b | falls back |
+| Crux parser: extern C fn types, `export C const/let/var`, statement `@target {}`, `@build::` conditions | - | 4, 12 | P3.2b | falls back |
 
 ## Notes
 
@@ -350,3 +361,36 @@ CPU 9% at sample, not paired; selftest `lex-bench`, 0 mismatches):
 | Crux `cxf_lex` (SoA) | 290.9 (gate >= 250 met) |
 
 Debug tree, 301 files (100k + stdlib + compiler + examples, 1.07 M tokens): 0 mismatches (C++ 2.7, Crux 49 MB/s).
+
+### P3.2
+
+Built (`p3-23`): `compiler/src/syntax/ast.cx` (node arena: kinds / spans / strings / (tag, value) pairs, schema
+D-P3.30) + `syntax/grammar.cx` (~4.4k lines, port of C++ `Parser`: types, generic `<` verdicts, expressions +
+precedence, statements, match / patterns, declarations, `@target` predicates via host callback
+`CxfHost.predicate`, `pub(std)`, conformance statements incl. bounded heads, associated definitions, tests,
+static_assert, lazy bodies) + `syntax/parse.cx` (`cxf_parse` driver). ABI: `cxf_parse(session, CxfParseInput, CxfAst)`
+-> parsed / unsupported / refused / invalid; view valid until the session's next parse. Host: `ast_import.cpp`
+imports the view into a C++ `Module` behind the parse hook; `unsupported` -> C++ parse (D-P3.31).
+`CRUX_INTERNAL_PARSE_STATS=1|2` prints fallback counts / sites.
+
+Bounds at the boundary (selftest `parse`, one check each): null session / input / out, `len >= 2^32`, count 0,
+mode > 1, null columns, start > end, end past len, kind > 7, End missing / not last, unordered locals -> `invalid`
+before any token read; nesting / expression depth past the host limits and syntax errors -> `unsupported` (never
+recurse past the limit); lazy body the full parse would change -> `refused`. Importer bounds = selftest `ast`
+(E9000 per Reader bound).
+
+Results: `frontend_diff.py --mode ast` 251 runs, 0 diffs (every fallback compares too). Coverage: Crux parser
+takes 1597 of 2146 module parses over the corpus (549 fall back, 43 distinct files, causes = Port queue rows).
+Tests: test_frontend_cx `crux_parser` (every ported declaration form: fallback 0, same dump + diags) + selftest
+`parse`; ctest `frontend-diff-ast`.
+
+Perf row (Release, 1 thread, selftest `parse-bench`, the 162 tracked `.cx` files the Crux parser takes (0.77 MB),
+best of 5, single run, CONTENDED: Win CPU 93%):
+
+| Parser | MB/s/thread |
+|---|---:|
+| C++ `parse_unfinished` (tokens given) | 30.1 |
+| Crux `cxf_parse` (arena, no import) | 58.4 (gate >= 100: rerun quiet, P3.2 carry) |
+
+Carries: P3.2b = Port queue parser rows (fallback -> 0); fuzz stage `parse`; 100k / Vortex AST diff; AST RSS
+<= 10x source; quiet perf rerun incl. import cost.

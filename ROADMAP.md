@@ -1122,7 +1122,9 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [ ] P3.0 carry: quiet rerun of the Profile (replaces `benchmarks/performance/p3-profile/`) + P3.0 cost rows
         (noop / link-only / one-body CPU vs `cruxc0`, <= 1.02x), user quiet window (frontend-crux.md `### P3.0`)
 - [x] P3.1 Lexer: SoA token arrays (kind / offset / len), no per-token allocation; token stream identical vs C++
-- [ ] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
+- [x] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
+  - [ ] P3.2b carry: port the fallback constructs (frontend-crux.md `## Port queue`) -> fallback 0; fuzz stage
+        `parse`; 100k / Vortex AST diff; AST RSS <= 10x source; quiet perf rerun (parse >= 100 MB/s)
 - [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries
       (P2 b4 format) read / written identically
 - [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
