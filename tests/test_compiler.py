@@ -35283,17 +35283,20 @@ def run_parallel(jobs):
     stop = threading.Event()
     lock = threading.Lock()
     totals = {"ran": 0, "skipped": 0, "failed": 0}
+    durations = []  # (seconds, names): the slowest batches are listed at the end (T2: shard balance data)
     started = time.monotonic()
     def work(batch):
         if stop.is_set():
             return
         env = dict(os.environ, CRUX_TEST_JOBS="1")
         env.pop("CRUX_TEST_SHARD", None)  # the batch is already this shard's
+        batch_started = time.monotonic()
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(COMPILER), str(REPORT_WORK), *batch],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         ran = re.search(r"^Ran (\d+) tests?", result.stderr, re.M)
         skipped = re.search(r"skipped=(\d+)", result.stderr)
         with lock:
+            durations.append((time.monotonic() - batch_started, batch))
             totals["ran"] += int(ran.group(1)) if ran else 0
             totals["skipped"] += int(skipped.group(1)) if skipped else 0
             if result.returncode != 0 or not ran:
@@ -35312,6 +35315,8 @@ def run_parallel(jobs):
         for future in [pool.submit(work, batch) for batch in chunks]:
             future.result()
     elapsed = time.monotonic() - started
+    for seconds, batch in sorted(durations, key=lambda item: -item[0])[:10]:
+        sys.stderr.write(f"slow: {seconds:7.1f}s {' '.join(batch)}\n")
     sys.stderr.write("-" * 70 + f"\nRan {totals['ran']} tests in {elapsed:.3f}s with {jobs} workers\n\n")
     if totals["failed"] or totals["ran"] != len(names):
         sys.stderr.write(f"FAILED (workers failed={totals['failed']}, expected {len(names)} tests)\n")
