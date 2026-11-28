@@ -400,9 +400,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
-    // 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by copy_key), 7: early cutoff
-    // (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-8\n");
+    // 9: owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
+    // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
+    base.update("crux-cgu-9\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -425,6 +425,8 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     if (!context.library.empty()) {
         field(base, "library=" + context.library);
     }
+    // P2 b7 (D-P2.49): a CGU calling owned instances declares them instead of holding copies.
+    field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {
@@ -438,6 +440,14 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
         } else {
             field(hasher, "unit");
             field(hasher, unit_input(cgu.unit));
+            // P2 b7: an instance shard defines exactly these instances (link-name order; each
+            // name spells the generic and its type arguments); `unit` + providers = their sources.
+            if (cgu.instances) {
+                field(hasher, "instances=" + std::to_string(cgu.fns.size()));
+                for (const auto& f : cgu.fns) {
+                    field(hasher, f.function->link_name);
+                }
+            }
             // D116 (R4c c4): the source of each unit whose generic bodies this CGU's instances
             // clone, so editing a provider's body rebuilds every user (coarse: a body hash is P2).
             field(hasher, "providers=" + std::to_string(cgu.providers.size()));

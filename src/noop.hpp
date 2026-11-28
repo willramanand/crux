@@ -48,6 +48,9 @@ struct Counters {
     uint64_t units_summarized = 0;
     // P2 b4 slice 2: plain bodies never lexed or parsed (lazy, their unit skipped).
     uint64_t bodies_unparsed = 0;
+    // P2 b7: instance definitions the partition placed across all CGUs (= instances when each
+    // has one owner CGU; more with CRUX_INTERNAL_INSTANCES=copies, one per using CGU).
+    uint64_t instances_placed = 0;
     void count_ir(const std::string& ir);
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0

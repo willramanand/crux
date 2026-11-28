@@ -21,8 +21,18 @@ O2Cgus o2_cgus() {
 const char* o2_cgus_name(O2Cgus strategy) {
     return strategy == O2Cgus::whole ? "whole" : "module";
 }
+InstancePlacement instance_placement() {
+    // Read once (a build partitions more than once: emit + build).
+    static const InstancePlacement value = [] {
+        const auto raw = environment_value("CRUX_INTERNAL_INSTANCES");
+        return raw && *raw == "copies" ? InstancePlacement::copies : InstancePlacement::owned;
+    }();
+    return value;
+}
 Partition partition(const Program& program, bool optimize) {
     Partition result;
+    // P2 b7: O0 per-unit CGUs only (see Partition::instances_owned).
+    result.instances_owned = !optimize && instance_placement() == InstancePlacement::owned;
     const bool cross_unit = optimize && o2_cgus() == O2Cgus::module;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];

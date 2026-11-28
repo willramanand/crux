@@ -449,7 +449,11 @@ std::string Backend::linkage(const Function& f) const {
     }
     if (f.instance) {
         // D116: every CGU using a generic instance holds its own copy; the linker keeps one.
-        return cgu.whole_program ? "internal" : "linkonce_odr hidden";
+        // P2 b7 (D-P2.49): owned, its one instance shard defines it for every caller.
+        if (cgu.whole_program) {
+            return "internal";
+        }
+        return partition.instances_owned ? "hidden" : "linkonce_odr hidden";
     }
     return !cgu.whole_program && cgu_visible(partition, f, cgu.buckets) ? "hidden" : "internal";
 }
@@ -655,8 +659,15 @@ bool small(const Function& f) {
 // its functions called by instances other CGUs place (D116); L3: the entry CGU's test table
 // names every test of the package. P2 a3: a private function no copy can stand in for.
 bool cgu_visible(const Partition& partition, const Function& f, size_t buckets) {
-    return buckets > 1 || f.public_symbol || f.test || !f.destructor_target.empty() ||
-           partition.exported.contains(&f) || (partition.cross_unit_inline && !copyable(f));
+    // P2 b7 (D-P2.50): with owned instances, a closure or async poll (reached through a type
+    // argument: an `Fn` / operation bound) is called from its instance's CGU, so it is `hidden`
+    // too (a rule of the function alone, so a cached object never depends on which instances
+    // exist). Never with cross_unit_inline (O2 keeps instance copies).
+    const bool type_argument_callee =
+        partition.instances_owned && (f.closure || f.async_body != nullptr);
+    return buckets > 1 || f.public_symbol || f.test || type_argument_callee ||
+           !f.destructor_target.empty() || partition.exported.contains(&f) ||
+           (partition.cross_unit_inline && !copyable(f));
 }
 std::optional<size_t> copied_from(const Partition& partition, const Function& f) {
     if (!partition.cross_unit_inline) {

@@ -1521,7 +1521,8 @@ static int run_compiler(int argc, char** argv) {
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus =
             timings.measure("partition", [&] { return partition(program, optimize); });
-        timings.counters.instances = cgus.instances.size(); // R4c c4 (D117)
+        timings.counters.instances = cgus.instances.size();        // R4c c4 (D117)
+        timings.counters.instances_placed = cgus.instances_placed; // P2 b7
         const size_t cgu_count = cgus.cgus.size();
         const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
         const auto ir_name = [](size_t i) { return std::to_string(i) + ".ll"; };
@@ -1678,7 +1679,9 @@ static int run_compiler(int argc, char** argv) {
         // P2 b4: a skipped unit has no checked plain bodies to lower; its CGUs must all hit.
         if (summaries) {
             for (const auto i : misses) {
-                if (cgus.cgus[i].whole_program || summaries->skips(cgus.cgus[i].unit)) {
+                // P2 b7: an instance CGU lowers generic bodies, which are always checked.
+                const auto& cgu = cgus.cgus[i];
+                if (cgu.whole_program || (!cgu.instances && summaries->skips(cgu.unit))) {
                     throw SummaryStale{};
                 }
             }
@@ -1934,6 +1937,10 @@ static int run_compiler(int argc, char** argv) {
                 return outcome.emit_error.empty();
             };
             if (!misses.empty()) {
+                // P2 b7 (D-P2.53): the instance shards first. Each holds ~5x a unit CGU's
+                // functions, so started last they are the pool's tail.
+                std::stable_partition(misses.begin(), misses.end(),
+                                      [&](size_t cgu) { return cgus.cgus[cgu].instances; });
                 const size_t workers =
                     jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
                 std::vector<std::exception_ptr> escaped;
@@ -2328,8 +2335,9 @@ static int run_compiler(int argc, char** argv) {
         metadata << "],\"cgus\":[";
         for (size_t i = 0; i < cgu_count; ++i) {
             const auto& cgu = cgus.cgus[i];
-            std::string name =
-                cgu.whole_program ? std::string("<program>") : program.units[cgu.unit]->module.name;
+            std::string name = cgu.whole_program ? std::string("<program>")
+                               : cgu.instances   ? std::string("<instances>") // P2 b7 shard
+                                                 : program.units[cgu.unit]->module.name;
             if (cgu.buckets > 1) {
                 name += '#' + std::to_string(cgu.bucket);
             }

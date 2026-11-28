@@ -39,6 +39,11 @@ struct Cgu {
     // H4.3: this CGU defines the statics of `unit` (its first kept CGU; the whole-program CGU
     // defines every unit's).
     bool statics = false;
+    // P2 b7 (D-P2.49): an instance shard, the one owner of the program's generic instances whose
+    // link-name hash lands in bucket `bucket` of `buckets`, sorted by link name; `unit` = the
+    // lowest unit declaring one of them. Only instances; every other CGU declares the ones it
+    // calls.
+    bool instances = false;
     // The functions this CGU defines, in program.order and declaration order, then the generic
     // instances it uses (R4c c4, D116).
     std::vector<CguFunction> fns;
@@ -67,6 +72,13 @@ struct Partition {
     // declaring each one's generic fn.
     std::vector<std::unique_ptr<Function>> instances;
     std::vector<size_t> instance_units;
+    // P2 b7 (D-P2.49): each instance is defined once, in its instance shard CGU (`hidden`),
+    // instead of a `linkonce_odr` copy in every CGU using it. Set by partition() for the O0
+    // per-unit CGUs; never for the whole-program CGU, nor for O2 per-module CGUs (cross-unit
+    // inlining wants the copies). A/B hook: CRUX_INTERNAL_INSTANCES=copies.
+    bool instances_owned = false;
+    // P2 b7: instance definitions placed across all CGUs (copies count once per CGU).
+    size_t instances_placed = 0;
     // Non-generic functions of units declaring a generic fn: `hidden`, since an instance placed
     // in another CGU may call them (D116).
     std::unordered_set<const Function*> exported;
@@ -105,4 +117,8 @@ std::optional<size_t> copied_from(const Partition& partition, const Function& f)
 enum class O2Cgus { whole, module };
 O2Cgus o2_cgus();
 const char* o2_cgus_name(O2Cgus strategy);
+// P2 b7 (D-P2.49): instance placement. `owned` (default) = one owner CGU per instance; `copies`
+// = the R4c c4 copy in every using CGU (A/B hook CRUX_INTERNAL_INSTANCES=copies, read once).
+enum class InstancePlacement { owned, copies };
+InstancePlacement instance_placement();
 } // namespace crux

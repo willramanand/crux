@@ -1067,6 +1067,80 @@ class Instantiator {
         return c;
     }
 };
+// PF1.a (P-008): the nominal types `t` names, so a CGU's key folds their transitive layout (a
+// private struct in `ArrayList<S>` changes the clone's code).
+void named_types(const Type& t, std::set<std::string>& out) {
+    if (t.form == Type::Named) {
+        out.insert(t.name.str());
+    }
+    if (t.element) {
+        named_types(*t.element, out);
+    }
+    if (t.error) {
+        named_types(*t.error, out);
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            named_types(p, out);
+        }
+    }
+}
+// P2 b7 (D-P2.52): the instances one owner CGU holds before the shard count doubles.
+constexpr size_t instances_per_bucket = 128;
+// P2 b7 (D-P2.49): the instance CGUs, appended after the unit CGUs. Each instance is defined once,
+// in shard fnv(link name) % B of the program's instances, B = the smallest power of two with
+// B * instances_per_bucket >= the instance count (a new instance rebuilds one shard; only a
+// doubling reshuffles). Global shards, not one per declaring unit: a CGU per unit averaged ~4
+// instances on Vortex and its fixed per-CGU cost made cold CPU 1.42x (D-P2.52). A shard's content
+// is a function of the program's instance set alone, never of which CGUs asked, so its cached
+// object serves every module that calls it.
+void own_instances(const Instantiator& instantiator, Partition& result) {
+    const size_t count = result.instances.size();
+    size_t buckets = 1;
+    while (buckets * instances_per_bucket < count) {
+        buckets *= 2;
+    }
+    std::vector<std::vector<size_t>> split(buckets);
+    for (size_t i = 0; i < count; ++i) {
+        split[static_cast<size_t>(fnv_pair(result.instances[i]->link_name).first % buckets)]
+            .push_back(i);
+    }
+    for (size_t bucket = 0; bucket < buckets; ++bucket) {
+        auto& members = split[bucket];
+        if (members.empty()) {
+            continue;
+        }
+        std::sort(members.begin(), members.end(), [&](size_t a, size_t b) {
+            return result.instances[a]->link_name < result.instances[b]->link_name;
+        });
+        Cgu cgu;
+        cgu.bucket = bucket;
+        cgu.buckets = buckets;
+        cgu.instances = true;
+        std::set<size_t> providers;
+        std::set<std::string> layout_types;
+        for (size_t i : members) {
+            cgu.fns.push_back({result.instance_units[i], result.instances[i].get()});
+            providers.insert(result.instance_units[i]);
+            providers.insert(instantiator.callee_units[i].begin(),
+                             instantiator.callee_units[i].end());
+            for (const auto& argument : instantiator.args_of[i]) {
+                named_types(argument, layout_types);
+            }
+        }
+        // The lowest declaring unit names the shard (metadata, the key's own-unit input); every
+        // other declaring or callee unit is a provider, so any of their edits rebuilds it.
+        cgu.unit = result.instance_units[members.front()];
+        for (size_t i : members) {
+            cgu.unit = std::min(cgu.unit, result.instance_units[i]);
+        }
+        providers.erase(cgu.unit);
+        cgu.providers.assign(providers.begin(), providers.end());
+        cgu.layout_types.assign(layout_types.begin(), layout_types.end());
+        result.instances_placed += members.size();
+        result.cgus.push_back(std::move(cgu));
+    }
+}
 void place_instances_in(const Program& program, Partition& result);
 } // namespace
 
@@ -1084,24 +1158,6 @@ void place_instances(const Program& program, Partition& result) {
 }
 
 namespace {
-// PF1.a (P-008): the nominal types `t` names, so a key folds their transitive layout (a private
-// struct in `ArrayList<S>` changes the clone's code).
-void named_types(const Type& t, std::set<std::string>& out) {
-    if (t.form == Type::Named) {
-        out.insert(t.name.str());
-    }
-    if (t.element) {
-        named_types(*t.element, out);
-    }
-    if (t.error) {
-        named_types(*t.error, out);
-    }
-    if (t.params) {
-        for (const auto& p : *t.params) {
-            named_types(p, out);
-        }
-    }
-}
 void place_instances_in(const Program& program, Partition& result) {
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
@@ -1234,8 +1290,14 @@ void place_instances_in(const Program& program, Partition& result) {
                 roots.push_back(callee);
             }
         }
-        for (size_t index : order) {
-            cgu.fns.push_back({result.instance_units[index], result.instances[index].get()});
+        // P2 b7 (D-P2.49): owned instances live in the instance shards; this CGU only
+        // declares the ones it calls. Its key keeps the providers and layouts below (coarse:
+        // the declarations need only the generics' signatures, D-P2.51).
+        if (!result.instances_owned) {
+            for (size_t index : order) {
+                cgu.fns.push_back({result.instance_units[index], result.instances[index].get()});
+            }
+            result.instances_placed += order.size();
         }
         for (size_t unit : providers) {
             if (cgu.whole_program || unit != cgu.unit) {
@@ -1252,6 +1314,9 @@ void place_instances_in(const Program& program, Partition& result) {
             named_types(argument, names);
         }
         result.instance_layout_types[i].assign(names.begin(), names.end());
+    }
+    if (result.instances_owned) {
+        own_instances(instantiator, result);
     }
     for (const auto& f : result.instances) {
         result.functions.emplace(f->link_name, f.get());

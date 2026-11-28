@@ -30,7 +30,8 @@
      "object_bytes_rehashed": 0,
      "link_input_bytes": 2083635,
      "units_summarized": 0,
-     "bodies_unparsed": 0
+     "bodies_unparsed": 0,
+     "instances_placed": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -45,7 +46,8 @@
      "object_bytes_rehashed": 0,
      "link_input_bytes": 0,
      "units_summarized": 0,
-     "bodies_unparsed": 0
+     "bodies_unparsed": 0,
+     "instances_placed": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -60,7 +62,8 @@
      "object_bytes_rehashed": 1240371,
      "link_input_bytes": 2083717,
      "units_summarized": 20,
-     "bodies_unparsed": 342
+     "bodies_unparsed": 342,
+     "instances_placed": 0
     },
     "public": {
      "functions_lowered": 36,
@@ -75,7 +78,8 @@
      "object_bytes_rehashed": 1175404,
      "link_input_bytes": 2083980,
      "units_summarized": 18,
-     "bodies_unparsed": 306
+     "bodies_unparsed": 306,
+     "instances_placed": 0
     }
    },
    "recorded_utc": "2026-11-27T18:55:07+00:00",
@@ -101,7 +105,8 @@
      "object_bytes_rehashed": 0,
      "link_input_bytes": 2083635,
      "units_summarized": 0,
-     "bodies_unparsed": 0
+     "bodies_unparsed": 0,
+     "instances_placed": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -116,7 +121,8 @@
      "object_bytes_rehashed": 0,
      "link_input_bytes": 0,
      "units_summarized": 0,
-     "bodies_unparsed": 0
+     "bodies_unparsed": 0,
+     "instances_placed": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -131,7 +137,8 @@
      "object_bytes_rehashed": 1240371,
      "link_input_bytes": 2083717,
      "units_summarized": 20,
-     "bodies_unparsed": 342
+     "bodies_unparsed": 342,
+     "instances_placed": 0
     },
     "public": {
      "functions_lowered": 36,
@@ -146,7 +153,8 @@
      "object_bytes_rehashed": 1175404,
      "link_input_bytes": 2083980,
      "units_summarized": 18,
-     "bodies_unparsed": 306
+     "bodies_unparsed": 306,
+     "instances_placed": 0
     }
    },
    "recorded_utc": "2026-11-27T18:55:07+00:00",
@@ -404,6 +412,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-27T18:55:07+00:00",
    "reason": "P2 b4 slice 2: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-11-28T02:06:35Z",
+   "reason": "P2 b7: new instances_placed counter (instance definitions across CGUs); = instances = 0 on this project, so added as 0 without a rebuild"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-28T02:06:35Z",
+   "reason": "P2 b7: new instances_placed counter (instance definitions across CGUs); = instances = 0 on this project, so added as 0 without a rebuild"
   }
  ]
 }

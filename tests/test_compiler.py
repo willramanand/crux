@@ -13466,14 +13466,16 @@ fn main():i32{
         self.assertEqual(result.returncode, 0, result.stderr)
         # id<i32>, id<u8>, pick<i32>, pick<bool>, twice<Sq>, area_of<Sq> (shared with twice's).
         self.assertEqual(json.loads(timing.read_text())["counters"]["instances"], 6)
-        # O0 IR: instances are linkonce_odr hidden in a comdat, named base + $g + 32 hex.
+        # O0 IR: instances are named base + $g + 32 hex; P2 b7 (D-P2.49): each is defined once,
+        # `hidden`, in an instance shard CGU (no linkonce_odr copies, no comdat).
         executable = source.parent / "ir.exe"
         ir = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json")
         self.assertEqual(ir.returncode, 0, ir.stderr)
         slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                  if json.loads(path.read_text())["output"] == str(executable)]
         text_ir = "".join(p.read_text() for slot in slots for p in (slot / "ir").glob("*.ll"))
-        self.assertRegex(text_ir, r"define linkonce_odr hidden i32 @\"?crux_fn_tests\.inst\$id\$g[0-9a-f]{32}\"?\(.*comdat")
+        definitions = re.findall(r"define (.*) i32 @\"?crux_fn_tests\.inst\$id\$g[0-9a-f]{32}\"?\(", text_ir)
+        self.assertEqual(definitions, ["hidden"], text_ir[:2000])
         # Polymorphic recursion (an expanding cycle, D117): E0002 at once, not after 4096 clones.
         poly = ("module tests::poly;\n"
                 "fn f<T: Copy>(x: T, n: i32): i32 { if (n == 0) { return 0; } let a: T[1] = [x; 1]; return f(a, n - 1); }\n"
@@ -13675,8 +13677,37 @@ fn main():i32{
         self.assertEqual(subprocess.run([str(executable)]).returncode, 1)
         dep.write_text(dep.read_text().replace("return a; } return b;", "return b; } return a;"))
         counters = build()
-        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (2, 0))
+        # P2 b7: pick<i32> lives in dep's instance CGU; main still folds dep's source (D-P2.51).
+        self.assertEqual((counters["cgus_built"], counters["cgus_reused"]), (3, 0))
         self.assertEqual(subprocess.run([str(executable)]).returncode, 2)
+
+    def test_generic_instances_owned(self):
+        # P2 b7 (D-P2.49): an instance two modules call is defined once, in an instance shard
+        # (`<instances>`); CRUX_INTERNAL_INSTANCES=copies puts a copy in each caller. A new
+        # instance in one caller rebuilds that caller and the shard only.
+        source = self.module_fixture({
+            "main.cx": "module app; import dep; import other;"
+                       " fn main(): i32 { return dep::pick(1, 2) + other::f(); }",
+            "other.cx": "module other; import dep; pub fn f(): i32 { return dep::pick(3, 4); }",
+            "dep.cx": "module dep; pub fn pick<T: Copy>(a: T, b: T): T { return a; }"})
+        executable = source.parent / "own.exe"; timing = source.parent / "t.json"
+        def build(env=None, output=executable):
+            result = self.invoke("build", source, "-o", output, "--timings", timing, "--format", "json", env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            counters = json.loads(timing.read_text())["counters"]
+            return (counters["instances"], counters["instances_placed"], counters["cgus_built"],
+                    counters["cgus_reused"], subprocess.run([str(output)]).returncode)
+        # Its own output (slot): the no-op check does not read the internal A/B variable.
+        copies = {**os.environ, "CRUX_INTERNAL_INSTANCES": "copies"}
+        self.assertEqual(build(copies, source.parent / "copies.exe"), (1, 2, 3, 0, 4))
+        self.assertEqual(build(), (1, 1, 4, 0, 4))
+        other = source.parent / "other.cx"
+        other.write_text(other.read_text().replace("return dep::pick(3, 4);",
+                                                   "if (dep::pick(true, false)) { return 5; } return 0;"))
+        self.assertEqual(build(), (2, 2, 2, 2, 6))
+        metadata = [json.loads(p.read_text()) for p in (WORK / ".crux/compiler/cache").glob("*/metadata.json")]
+        names = [c["name"] for m in metadata if m["output"] == str(executable) for c in m["cgus"]]
+        self.assertEqual(names.count("<instances>"), 1, names)
 
     def test_early_cutoff_interface_surface(self):
         # P2 b5 (D-P2.3): an importer keys on its direct imports' interface surfaces, not deep
@@ -21945,7 +21976,7 @@ fn main(): i32 {
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
-                                                       "cgus_reused","functions_lowered","instances",
+                                                       "cgus_reused","functions_lowered","instances","instances_placed",
                                                        "ir_instructions","link_input_bytes","modules_checked",
                                                        "object_bytes_rehashed","processes_spawned",
                                                        "units_summarized"])
