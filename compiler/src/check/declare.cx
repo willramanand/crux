@@ -242,6 +242,78 @@ pub struct C {
     pub out: ArrayList<u8>;
     /// P3.4b s5: generic instances and type aliases.
     g: Generic;
+    /// P3.4b s4: fn signatures.
+    s: Sig;
+}
+
+/// P3.4b s4 state: per unit (record_bare / record_unit) its fns (first + count into `fn_*`);
+/// per fn its node, declare poison (poisoned_of), owner generics count and own parameters'
+/// first pool index (no_index = none); per interface (parallel to C.if_name) its node and
+/// whether an associated type has a bound; the fn being resolved: its `Self` owner (0 = none).
+struct Sig {
+    u_fn_first: ArrayList<u32>;
+    u_fn_count: ArrayList<u32>;
+    fn_node: ArrayList<u32>;
+    fn_poison: ArrayList<u8>;
+    fn_owner: ArrayList<u32>;
+    fn_tp: ArrayList<u32>;
+    if_node: ArrayList<u32>;
+    if_reqs: ArrayList<u8>;
+    if_typed: ArrayList<u8>;
+    /// While a fn's signature resolves: `Self` names `self_name` (0 = it does not resolve here).
+    in_sig: bool;
+    self_name: u32;
+    /// The unit's sig pass ran to its end (its interfaces' poison is known).
+    done: bool;
+    /// One fn's parameter types and names (name id), in order.
+    p_type: ArrayList<u32>;
+    p_name: ArrayList<u32>;
+    /// `from a, b`: the further listed inputs' indexes.
+    more: ArrayList<u32>;
+    /// requirement_type's resolved non-Self part.
+    part: u32;
+    /// A C-ABI fn's written parameter types (c_signature's `written`).
+    c_written: ArrayList<u32>;
+}
+
+fn Sig.new(): Sig {
+    return Sig {
+        u_fn_first: ArrayList<u32>.new(),
+        u_fn_count: ArrayList<u32>.new(),
+        fn_node: ArrayList<u32>.new(),
+        fn_poison: ArrayList<u8>.new(),
+        fn_owner: ArrayList<u32>.new(),
+        fn_tp: ArrayList<u32>.new(),
+        if_node: ArrayList<u32>.new(),
+        if_reqs: ArrayList<u8>.new(),
+        if_typed: ArrayList<u8>.new(),
+        in_sig: false,
+        self_name: 0,
+        done: false,
+        p_type: ArrayList<u32>.new(),
+        p_name: ArrayList<u32>.new(),
+        more: ArrayList<u32>.new(),
+        part: 0,
+        c_written: ArrayList<u32>.new(),
+    };
+}
+
+fn Sig.reset(self: &mut Sig) {
+    self.u_fn_first.clear();
+    self.u_fn_count.clear();
+    self.fn_node.clear();
+    self.fn_poison.clear();
+    self.fn_owner.clear();
+    self.fn_tp.clear();
+    self.if_node.clear();
+    self.if_reqs.clear();
+    self.if_typed.clear();
+    self.in_sig = false;
+    self.self_name = 0;
+    self.done = false;
+    self.p_type.clear();
+    self.p_name.clear();
+    self.more.clear();
 }
 
 /// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
@@ -578,6 +650,7 @@ pub fn C.new(): C {
         diag_count: 0,
         out: ArrayList<u8>.new(),
         g: Generic.new(),
+        s: Sig.new(),
     };
 }
 
@@ -675,6 +748,7 @@ fn C.reset(self: &mut C) {
     self.diag_count = 0;
     self.out.clear();
     self.g.reset();
+    self.s.reset();
 }
 
 /// P3.4b s5: the host's arenas (index = unit), read when a template or alias of another unit
@@ -3203,8 +3277,84 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         c.if_poison.push(poisoned);
         c.if_generics.push(generics);
         c.if_needs.push(needs);
+        c.s.if_node.push(node);
+        let types = view::count(v, node, CxfTag.types);
+        c.s.if_reqs.push(bit(view::count(v, node, CxfTag.requirements) + types != 0));
+        var typed = false;
+        for (var a: u32 = 0; a < types; a += 1) {
+            let t = child(c, v, node, CxfTag.types, a, ast::k_associated_type);
+            typed = typed || t == 0 || view::count(v, t, CxfTag.bound) != 0;
+        }
+        c.s.if_typed.push(bit(typed));
     }
     c.u_if_count[u] = c.if_name.len() as u32 - c.u_if_first[u];
+    // P3.4b s4: the unit's fns (after its interfaces in the declaration records).
+    let fns = view::count(v, root, CxfTag.functions) as usize;
+    let ffirst = first + interfaces;
+    c.s.u_fn_first[u] = c.s.fn_node.len() as u32;
+    for (var i: usize = 0; i < fns && ffirst + i < c.d_node.len(); i += 1) {
+        let k = ffirst + i;
+        let node = c.d_node[k];
+        let poisoned = poisoned_of(c, k);
+        c.s.fn_node.push(node);
+        c.s.fn_poison.push(poisoned);
+        // The adopted owner template (its parameters lead the fn's), no_index = not here.
+        var onode: u32 = 0;
+        if (c.d_owner[k] != 0) {
+            onode = no_index;
+            if (node != 0) {
+                let t = owner_template(c, v, view::name(v, node));
+                if (t != 0 && view::count(v, t, CxfTag.generics) == c.d_owner[k]) {
+                    onode = t;
+                }
+            }
+        }
+        c.s.fn_owner.push(onode);
+        var tp = no_index;
+        if (node != 0 && onode != no_index && (onode != 0 || view::count(v, node, CxfTag.generics) != 0)) {
+            tp = c.g.tp_name.len() as u32;
+            record_params(c, v, onode);
+            record_params(c, v, node);
+        }
+        c.s.fn_tp.push(tp);
+    }
+    c.s.u_fn_count[u] = c.s.fn_node.len() as u32 - c.s.u_fn_first[u];
+    if (c.s.u_fn_count[u] as usize != fns) {
+        c.s.u_fn_count[u] = no_index;
+    }
+}
+
+// adopt_owner_generics' owner_params: the last generic local struct / enum named like the
+// method's owner (the name before its first dot), 0 = none.
+fn owner_template(c: &mut C, v: &View, name: Slice<u8>): u32 {
+    var dot = name.len();
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            dot = i;
+            break;
+        }
+    }
+    if (dot == name.len()) {
+        return 0;
+    }
+    let owner = name[0..dot];
+    let root = v.root;
+    var found: u32 = 0;
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        let s = child(c, v, root, CxfTag.structures, i, ast::k_structure);
+        if (s != 0 && slice::eq<u8>(view::name(v, s), owner) && view::count(v, s, CxfTag.generics) != 0) {
+            found = s;
+        }
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        let e = child(c, v, root, CxfTag.enumerations, i, ast::k_enumeration);
+        if (e != 0 && slice::eq<u8>(view::name(v, e), owner) && view::count(v, e, CxfTag.generics) != 0) {
+            found = e;
+        }
+    }
+    return found;
 }
 
 fn record_template(c: &mut C, v: &View, k: usize, kind: u8) {
@@ -3235,6 +3385,8 @@ fn record_bare(c: &mut C, start: usize) {
     c.u_al_count.push(0);
     c.u_so_first.push(c.so_name.len() as u32);
     c.u_so_count.push(0);
+    c.s.u_fn_first.push(c.s.fn_node.len() as u32);
+    c.s.u_fn_count.push(0);
 }
 
 const no_index: u32 = 0xffffffff;
@@ -3657,6 +3809,10 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
     if (c.if_poison[i] == 1) {
         return poison;
     }
+    if (c.if_poison[i] == 2) {
+        // s4: its unit's requirement loop did not run here (its poison is unknown).
+        return punt(c, "bound-foreign");
+    }
     if (home != c.unit && c.if_public[i] == 0) {
         msg_start(c);
         msg_text(c, "interface '");
@@ -3963,10 +4119,24 @@ pub fn fields_unit(c: &mut C, v: &View) {
         return;
     }
     c.u_f_start.push(c.f_out.len() as u64);
+    c.s.done = false;
     if (c.u_ok[u as usize] == 1 && c.u_b_punt[u as usize] == 0 && !c.escaped && !c.bad) {
         fields_run(c, v, u);
     }
+    if (!c.s.done) {
+        forget_interfaces(c, u);
+    }
     c.u_f_end.push(c.f_out.len() as u64);
+}
+
+// Unit `u`'s interfaces the requirement loop reads: their C++ poison state is unknown here.
+fn forget_interfaces(c: &mut C, u: u32) {
+    let first = c.u_if_first[u as usize] as usize;
+    for (var i = first; i < first + c.u_if_count[u as usize] as usize; i += 1) {
+        if (c.if_poison[i] == 0 && c.s.if_reqs[i] == 1) {
+            c.if_poison[i] = 2;
+        }
+    }
 }
 
 /// The fields pass over a unit without an arena (nothing to resolve).
@@ -4032,6 +4202,944 @@ fn fields_run(c: &mut C, v: &View, u: u32) {
     }
     c.f_out.extend_from_slice(c.diag_text.as_slice());
     c.u_errors[u as usize] = c.errors;
+    sigs_run(c, v, u);
+}
+
+// --- fn signatures (P3.4b s4) -------------------------------------------------------------------
+// The rest of the C++ per-unit signatures loop up to its globals: the interfaces' requirement
+// types (a punt while unported, `sig-interface`), then each fn's bounds (function_bounds), its
+// parameter and result types and the method / borrow rules. Lines follow the fields text in
+// the same section (types_dump.cpp end_signatures_unit).
+
+fn sigs_run(c: &mut C, v: &View, u: u32) {
+    c.diag_text.clear();
+    c.punt = false;
+    let diags_before = c.diag_count;
+    let ifirst = c.u_if_first[u as usize] as usize;
+    for (var i = ifirst; i < ifirst + c.u_if_count[u as usize] as usize; i += 1) {
+        if (c.if_poison[i] != 0 || c.s.if_reqs[i] == 0) {
+            continue;
+        }
+        let r = sig_interface(c, v, i);
+        if (c.punt) {
+            sig_tail(c, diags_before);
+            return;
+        }
+        if (r != ok) {
+            c.if_poison[i] = 1;
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+    let count = c.s.u_fn_count[u as usize];
+    if (count == no_index) {
+        punt(c, "sig-records");
+        sig_tail(c, diags_before);
+        return;
+    }
+    let first = c.s.u_fn_first[u as usize] as usize;
+    for (var k = first; k < first + count as usize; k += 1) {
+        let node = c.s.fn_node[k];
+        if (node == 0) {
+            punt(c, "sig-node");
+            sig_tail(c, diags_before);
+            return;
+        }
+        c.f_tmp.clear();
+        var r = ok;
+        if (c.s.fn_poison[k] == 0) {
+            c.s.in_sig = true;
+            r = sig_body(c, v, k);
+            c.s.in_sig = false;
+            c.s.self_name = 0;
+        }
+        if (c.punt) {
+            sig_tail(c, diags_before);
+            return;
+        }
+        c.f_out.extend_from_slice("  sig ".bytes());
+        quote(&mut c.f_out, view::name(v, node));
+        if (c.s.fn_poison[k] != 0 || r != ok) {
+            c.f_out.extend_from_slice(" 1\n".bytes());
+        } else {
+            c.f_out.extend_from_slice(" 0\n".bytes());
+            c.f_out.extend_from_slice(c.f_tmp.as_slice());
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+    c.f_out.extend_from_slice(c.diag_text.as_slice());
+    c.u_errors[u as usize] = c.errors;
+    c.s.done = true;
+}
+
+// One interface's requirement types (c2 slice 3): every non-Self part resolves, `Self.Name`
+// names an associated type; the `from` names and the `ref type` lending rule.
+fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
+    let node = c.s.if_node[i];
+    if (c.s.if_typed[i] == 1) {
+        return punt(c, "sig-assoc-bound");
+    }
+    clear_scope(c);
+    let reqs = view::count(v, node, CxfTag.requirements);
+    for (var j: u32 = 0; j < reqs; j += 1) {
+        let rn = child(c, v, node, CxfTag.requirements, j, ast::k_function);
+        if (rn == 0) {
+            return stop;
+        }
+        if (view::count(v, rn, CxfTag.generics) != 0) {
+            return punt(c, "sig-req-generic");
+        }
+        let rstart = v.starts[rn as usize];
+        let rend = v.ends[rn as usize];
+        c.s.p_type.clear();
+        c.s.p_name.clear();
+        let params = view::count(v, rn, CxfTag.parameters);
+        for (var k: u32 = 0; k < params; k += 1) {
+            let p = child(c, v, rn, CxfTag.parameters, k, ast::k_parameter);
+            if (p == 0) {
+                return stop;
+            }
+            let pt = child(c, v, p, CxfTag.type_, 0, ast::k_type);
+            if (view::has(v, p, CxfTag.type_) && pt == 0) {
+                return stop;
+            }
+            let r = requirement_type(c, v, node, pt, v.starts[p as usize], v.ends[p as usize]);
+            if (r != ok) {
+                return r;
+            }
+            var borrowed = written_borrow(v, pt);
+            if (!mentions_self(c, v, node, pt)) {
+                let resolved = c.s.part;
+                borrowed = contains_borrow(c, resolved);
+            }
+            c.s.p_type.push(bit(borrowed) as u32);
+            c.s.p_name.push(c.names.intern(view::name(v, p)));
+        }
+        let rt = child(c, v, rn, CxfTag.result, 0, ast::k_type);
+        if (view::has(v, rn, CxfTag.result) && rt == 0) {
+            return stop;
+        }
+        let r = requirement_type(c, v, node, rt, rstart, rend);
+        if (r != ok) {
+            return r;
+        }
+        // requirement_from: each `from` name a distinct borrowed parameter.
+        let fid = string(c, v, rn, CxfTag.borrow_from);
+        let from = view::text(v, fid);
+        let more = view::count(v, rn, CxfTag.borrow_from_more);
+        if (from.len() != 0) {
+            c.s.more.clear();
+            for (var m: u32 = 0; m <= more; m += 1) {
+                var text = from;
+                if (m != 0) {
+                    text = view::text(v, view::str_of(v, view::nth(v, rn, CxfTag.borrow_from_more, m - 1), &mut c.bad));
+                }
+                let id = c.names.intern(text);
+                var index = no_index;
+                for (var k: usize = 0; k < c.s.p_name.len(); k += 1) {
+                    if (c.s.p_name[k] == id) {
+                        index = k as u32;
+                        break;
+                    }
+                }
+                if (index == no_index || c.s.p_type[index as usize] == 0) {
+                    return sig_span_fail(c, "E0204", "'from' must name a borrowed input", rstart, rend);
+                }
+                for (var k: usize = 0; k < c.s.more.len(); k += 1) {
+                    if (c.s.more[k] == index) {
+                        return sig_span_fail(c, "E0204", "'from' names an input more than once", rstart, rend);
+                    }
+                }
+                c.s.more.push(index);
+            }
+        }
+        // requirement_lends_fails: a result naming a `ref type` borrows the receiver.
+        if (mentions_ref_associated(c, v, node, rt)) {
+            let self_id = c.names.intern("self".bytes());
+            let receiver = c.s.p_name.len() != 0 && c.s.p_name[0] == self_id;
+            if (!receiver || (from.len() != 0 && !slice::eq<u8>(from, "self".bytes())) || more != 0) {
+                return sig_span_fail(c, "E0204", "a requirement whose result names a `ref type` borrows the receiver: take `self` and write no `from` (or `from self`)", rstart, rend);
+            }
+        }
+    }
+    return ok;
+}
+
+fn clear_scope(c: &mut C) {
+    c.sc_name.clear();
+    c.sc_ref.clear();
+    c.sc_const.clear();
+    c.g.sc_bound.clear();
+    c.g.sc_linear.clear();
+    c.g.sc_tp.clear();
+    c.g.sc_base = 0;
+}
+
+// checker.cpp requirement_type: `c.s.part` = the resolved type when `t` does not mention Self.
+fn requirement_type(c: &mut C, v: &View, iface: u32, t: u32, start: u32, end: u32): u8 {
+    if (!mentions_self(c, v, iface, t)) {
+        c.depth = 0;
+        c.pointee = false;
+        let r = resolve(c, v, t, start, end);
+        if (r == ok) {
+            c.s.part = c.rt;
+        }
+        return r;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_named) {
+        let name = view::name(v, t);
+        if (slice::eq<u8>(name, "Self".bytes()) || interface_parameter(c, v, iface, name)) {
+            return ok;
+        }
+        if (view::has(v, t, CxfTag.args)) {
+            return punt(c, "sig-self-args");
+        }
+        let assoc = name[5..name.len()];
+        let types = view::count(v, iface, CxfTag.types);
+        for (var a: u32 = 0; a < types; a += 1) {
+            let at = child(c, v, iface, CxfTag.types, a, ast::k_associated_type);
+            if (at == 0) {
+                return stop;
+            }
+            if (slice::eq<u8>(view::name(v, at), assoc)) {
+                return ok;
+            }
+        }
+        msg_start(c);
+        msg_text(c, "interface has no associated type '");
+        c.msg.extend_from_slice(assoc);
+        msg_text(c, "'");
+        return fail(c, "E0102", start, end);
+    }
+    if (sub == ast::ty_tuple) {
+        let count = view::count(v, t, CxfTag.params);
+        for (var k: u32 = 0; k < count; k += 1) {
+            let e = child(c, v, t, CxfTag.params, k, ast::k_type);
+            if (e == 0) {
+                return stop;
+            }
+            let r = requirement_type(c, v, iface, e, start, end);
+            if (r != ok) {
+                return r;
+            }
+        }
+        return ok;
+    }
+    if (sub == ast::ty_array) {
+        return sig_span_fail(c, "E0901", "arrays of Self in interfaces are not implemented", start, end);
+    }
+    if (sub != ast::ty_compose && sub != ast::ty_result) {
+        return punt(c, "sig-self-form");
+    }
+    if (sub == ast::ty_result) {
+        let e = sub_type(c, v, t, CxfTag.error);
+        if (e != 0) {
+            let r = requirement_type(c, v, iface, e, start, end);
+            if (r != ok) {
+                return r;
+            }
+        }
+    }
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (element != 0) {
+        return requirement_type(c, v, iface, element, start, end);
+    }
+    return ok;
+}
+
+fn interface_parameter(c: &mut C, v: &View, iface: u32, name: Slice<u8>): bool {
+    let count = view::count(v, iface, CxfTag.generics);
+    for (var k: u32 = 0; k < count; k += 1) {
+        let g = child(c, v, iface, CxfTag.generics, k, ast::k_generic);
+        if (g != 0 && slice::eq<u8>(view::name(v, g), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// checker.cpp mentions_self(interface, t), widened inside type args (any Self / interface
+// parameter there counts, so a narrower C++ spells_self only costs a punt).
+fn mentions_self(c: &mut C, v: &View, iface: u32, t: u32): bool {
+    if (t == 0) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_tuple) {
+        let count = view::count(v, t, CxfTag.params);
+        for (var k: u32 = 0; k < count; k += 1) {
+            let e = child(c, v, t, CxfTag.params, k, ast::k_type);
+            if (e == 0 || mentions_self(c, v, iface, e)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == ast::ty_named) {
+        let name = view::name(v, t);
+        if (slice::eq<u8>(name, "Self".bytes()) || has_prefix(name, "Self.") || interface_parameter(c, v, iface, name)) {
+            return true;
+        }
+        if (!view::has(v, t, CxfTag.args)) {
+            return false;
+        }
+        let list = view::node_of(v, view::num(v, t, CxfTag.args, 0), ast::k_list, &mut c.bad);
+        if (list == 0) {
+            return true;
+        }
+        let written = view::count(v, list, CxfTag.item);
+        for (var k: u32 = 0; k < written; k += 1) {
+            let w = child(c, v, list, CxfTag.item, k, ast::k_type_argument);
+            if (w == 0) {
+                return true;
+            }
+            let at = child(c, v, w, CxfTag.type_, 0, ast::k_type);
+            if (mentions_self(c, v, iface, at)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == ast::ty_fn_pointer || sub == ast::ty_fn_interface) {
+        let element = sub_type(c, v, t, CxfTag.element);
+        return mentions_self(c, v, iface, element);
+    }
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (mentions_self(c, v, iface, element)) {
+        return true;
+    }
+    if (sub == ast::ty_result) {
+        let e = sub_type(c, v, t, CxfTag.error);
+        return mentions_self(c, v, iface, e);
+    }
+    return false;
+}
+
+// A written type's contains_borrow before it resolves: a reference anywhere outside pointers.
+fn written_borrow(v: &View, t: u32): bool {
+    if (t == 0) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_compose) {
+        let form = view::num(v, t, CxfTag.form, 0);
+        if (form == form_shared || form == form_mut) {
+            return true;
+        }
+        if (form == form_pointer || form == form_const_pointer) {
+            return false;
+        }
+    } else if (sub == ast::ty_tuple) {
+        let count = view::count(v, t, CxfTag.params);
+        for (var k: u32 = 0; k < count; k += 1) {
+            var bad = false;
+            let e = view::node_of(v, view::nth(v, t, CxfTag.params, k), ast::k_type, &mut bad);
+            if (written_borrow(v, e)) {
+                return true;
+            }
+        }
+        return false;
+    } else if (sub != ast::ty_array && sub != ast::ty_result) {
+        return false;
+    }
+    var bad = false;
+    let element = view::node_of(v, view::num(v, t, CxfTag.element, 0), ast::k_type, &mut bad);
+    if (written_borrow(v, element)) {
+        return true;
+    }
+    if (sub == ast::ty_result) {
+        let e = view::node_of(v, view::num(v, t, CxfTag.error, 0), ast::k_type, &mut bad);
+        return written_borrow(v, e);
+    }
+    return false;
+}
+
+// checker.cpp mentions_ref_associated: `Self.X` (X a `ref type`) in the element chain.
+fn mentions_ref_associated(c: &mut C, v: &View, iface: u32, t: u32): bool {
+    if (t == 0) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_named) {
+        let name = view::name(v, t);
+        if (!has_prefix(name, "Self.")) {
+            return false;
+        }
+        let assoc = name[5..name.len()];
+        let types = view::count(v, iface, CxfTag.types);
+        for (var a: u32 = 0; a < types; a += 1) {
+            let at = child(c, v, iface, CxfTag.types, a, ast::k_associated_type);
+            if (at != 0 && slice::eq<u8>(view::name(v, at), assoc) && flag(v, at, CxfTag.ref)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == ast::ty_tuple) {
+        return false;
+    }
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (mentions_ref_associated(c, v, iface, element)) {
+        return true;
+    }
+    if (sub == ast::ty_result) {
+        let e = sub_type(c, v, t, CxfTag.error);
+        return mentions_ref_associated(c, v, iface, e);
+    }
+    return false;
+}
+
+// The punt reason as the unit's tail (the harness compares the C++ lines before it).
+fn sig_tail(c: &mut C, diags_before: u32) {
+    c.f_out.extend_from_slice("  unsupported-tail ".bytes());
+    c.f_out.extend_from_slice(c.punt_reason.as_slice());
+    c.f_out.push(b'\n');
+    c.diag_count = diags_before;
+}
+
+fn sig_span_fail(c: &mut C, code: StringView, text: StringView, start: u32, end: u32): u8 {
+    msg_start(c);
+    msg_text(c, text);
+    return fail(c, code, start, end);
+}
+
+// One fn's Phases::signatures body (`each`): `f_tmp` gets its bound / param / result lines.
+fn sig_body(c: &mut C, v: &View, k: usize): u8 {
+    let node = c.s.fn_node[k];
+    let fstart = v.starts[node as usize];
+    let fend = v.ends[node as usize];
+    if (view::count(v, node, CxfTag.target_conditions) != 0) {
+        return punt(c, "sig-target");
+    }
+    let cabi = view::num(v, node, CxfTag.c_abi, 0) != 0;
+    if (cabi && view::num(v, node, CxfTag.abi, 0) != 0) {
+        return punt(c, "sig-c-abi");
+    }
+    if (view::text(v, string(c, v, node, CxfTag.destructor_target)).len() != 0) {
+        return punt(c, "sig-destructor");
+    }
+    if (view::has(v, node, CxfTag.conformance_statement) || view::has(v, node, CxfTag.conformance_qualifier)) {
+        return punt(c, "sig-member");
+    }
+    if (flag(v, node, CxfTag.async_function)) {
+        return punt(c, "sig-async");
+    }
+    if (view::count(v, node, CxfTag.borrow_from_fields) != 0) {
+        return punt(c, "sig-from-field");
+    }
+    if (slice::eq<u8>(c.names.bytes_of(c.module_name), "std.memory.arena".bytes())) {
+        return punt(c, "sig-arena");
+    }
+    let onode = c.s.fn_owner[k];
+    if (onode == no_index) {
+        return punt(c, "sig-owner-generics");
+    }
+    if (view::count(v, node, CxfTag.owner_bounds) != 0) {
+        return punt(c, "sig-owner-bounds");
+    }
+    // The method owner (adopt_owner_generics' replace_self: `Self` in a non-generic local
+    // owner's method names it).
+    let name = view::name(v, node);
+    var dot = name.len();
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            dot = i;
+            break;
+        }
+    }
+    let method = dot != name.len();
+    var owner_n: usize = 0;
+    var owner_enum = false;
+    var nested = false;
+    var method_id: u32 = 0;
+    if (method) {
+        let owner = name[0..dot];
+        let owner_id = c.names.intern(owner);
+        let tail = name[dot + 1..name.len()];
+        method_id = c.names.intern(tail);
+        for (var i: usize = 0; i < tail.len(); i += 1) {
+            nested = nested || tail[i] == b'.';
+        }
+        let unit = c.unit;
+        owner_n = registered(c, unit, owner_id, 0);
+        if (owner_n == 0) {
+            owner_n = registered(c, unit, owner_id, 1);
+            owner_enum = owner_n != 0;
+        }
+        if (owner_n == 0 && !nested && sealed_owner(builtin_owner(c, owner)) != sealed_none) {
+            return punt(c, "sig-sealed");
+        }
+        if (owner_n == 0 && local_owner(c, v, owner)) {
+            return punt(c, "sig-owner");
+        }
+        if (owner_n != 0) {
+            c.s.self_name = owner_id;
+        }
+    }
+    // TypeParameters + resolve_bounds(function_bounds = true).
+    var tp = c.s.fn_tp[k];
+    if (tp == no_index) {
+        tp = 0;
+    }
+    if (!template_scope(c, v, node, tp)) {
+        return stop;
+    }
+    // D476: an adopted owner's parameters lead (copies: bounds, const, linear, ref).
+    var owners: u32 = 0;
+    if (onode != 0) {
+        owners = view::count(v, onode, CxfTag.generics);
+        if (!template_scope(c, v, onode, tp)) {
+            return stop;
+        }
+        let mine = view::count(v, node, CxfTag.generics);
+        for (var i: u32 = 0; i < mine; i += 1) {
+            let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+            if (g == 0) {
+                return stop;
+            }
+            c.sc_name.push(c.names.intern(view::name(v, g)));
+            c.sc_ref.push(bit(flag(v, g, CxfTag.ref)));
+            c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
+            c.g.sc_bound.push(0);
+            c.g.sc_linear.push(bit(flag(v, g, CxfTag.linear)));
+            c.g.sc_tp.push(tp + owners + i);
+        }
+    }
+    let generics = owners + view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < generics; i += 1) {
+        var g: u32 = 0;
+        if (i < owners) {
+            g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+        } else {
+            g = child(c, v, node, CxfTag.generics, i - owners, ast::k_generic);
+        }
+        if (g == 0) {
+            return stop;
+        }
+        if (view::has(v, g, CxfTag.fn_bound)) {
+            return punt(c, "sig-fn-bound");
+        }
+        let mark = c.b_out.len();
+        let r = parameter_bounds(c, v, v.root, g, (tp + i) as usize);
+        c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
+        c.b_out.truncate(mark);
+        if (r != ok) {
+            return r;
+        }
+        for (var b: usize = 0; b < c.bound_ifs.len(); b += 1) {
+            if (c.s.if_typed[c.bound_ifs[b] as usize] == 1) {
+                return punt(c, "sig-projection");
+            }
+        }
+    }
+    // Parameters.
+    c.s.p_type.clear();
+    c.s.p_name.clear();
+    c.s.c_written.clear();
+    let params = view::count(v, node, CxfTag.parameters);
+    for (var i: u32 = 0; i < params; i += 1) {
+        let p = child(c, v, node, CxfTag.parameters, i, ast::k_parameter);
+        if (p == 0) {
+            return stop;
+        }
+        let start = v.starts[p as usize];
+        let end = v.ends[p as usize];
+        let r = field_type(c, v, p, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let t = c.rt;
+        if (is_void(c, t)) {
+            return sig_span_fail(c, "E0102", "parameters cannot have type void", start, end);
+        }
+        let element = c.types.operand(t);
+        if (references_borrowing(c, t) && !(is_reference(c, t) && !references_borrowing(c, element))) {
+            return sig_span_fail(c, "E0902", "a reference to a ref struct is supported only as a whole parameter type", start, end);
+        }
+        if (cabi) {
+            let pt = child(c, v, p, CxfTag.type_, 0, ast::k_type);
+            c.s.c_written.push(pt);
+        }
+        c.s.p_type.push(t);
+        c.s.p_name.push(c.names.intern(view::name(v, p)));
+    }
+    // The result (`never` is a result marker only).
+    let rnode = child(c, v, node, CxfTag.result, 0, ast::k_type);
+    if (view::has(v, node, CxfTag.result) && rnode == 0) {
+        return stop;
+    }
+    var never = flag(v, node, CxfTag.never_result);
+    if (rnode != 0 && v.subs[rnode as usize] == ast::ty_named && !view::has(v, rnode, CxfTag.args) &&
+        slice::eq<u8>(view::name(v, rnode), "never".bytes())) {
+        never = true;
+    }
+    var result: u32 = 0;
+    if (never) {
+        result = void_type(c);
+    } else {
+        c.depth = 0;
+        c.pointee = false;
+        let r = resolve(c, v, rnode, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
+        result = c.rt;
+    }
+    if (references_borrowing(c, result)) {
+        return sig_span_fail(c, "E0902", "returning a reference to a ref struct is not supported yet", fstart, fend);
+    }
+    if (cabi) {
+        // c_signature: each part crosses the C boundary (R6a.1 subset; the rest punts).
+        for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
+            let p = child(c, v, node, CxfTag.parameters, i as u32, ast::k_parameter);
+            let pt = c.s.p_type[i];
+            let written = c.s.c_written[i];
+            let r = c_part(c, v, pt, written, false, v.starts[p as usize], v.ends[p as usize]);
+            if (r != ok) {
+                return r;
+            }
+        }
+        let r = c_part(c, v, result, rnode, true, fstart, fend);
+        if (r != ok) {
+            return r;
+        }
+    }
+    // The method rules.
+    let self_id = c.names.intern("self".bytes());
+    let receiver = method && c.s.p_name.len() != 0 && c.s.p_name[0] == self_id;
+    if (method) {
+        if (nested || owner_n == 0) {
+            return sig_span_fail(c, "E0111", "methods must be defined on a type in its defining module", fstart, fend);
+        }
+        let n = owner_n - 1;
+        if (!owner_enum) {
+            let snode = c.n_node[n];
+            let fields = view::count(v, snode, CxfTag.fields);
+            for (var i: u32 = 0; i < fields; i += 1) {
+                let f = child(c, v, snode, CxfTag.fields, i, ast::k_field);
+                if (f == 0) {
+                    return punt(c, "sig-owner");
+                }
+                if (c.names.intern(view::name(v, f)) == method_id) {
+                    return sig_span_fail(c, "E0101", "field and method names cannot collide", fstart, fend);
+                }
+            }
+        }
+        var method_type = c.n_type[n];
+        if (onode != 0) {
+            // D476: the receiver type is the parametric `Pair<A, B>`.
+            let r = self_instance(c, n);
+            if (r != ok) {
+                return r;
+            }
+            method_type = c.rt;
+        }
+        if (receiver) {
+            var t = c.s.p_type[0];
+            if (is_reference(c, t) || c.types.kind(t) == table::k_owner) {
+                t = c.types.operand(t);
+            }
+            if (t != method_type) {
+                let p = child(c, v, node, CxfTag.parameters, 0, ast::k_parameter);
+                return sig_span_fail(c, "E0102", "self must be the defining type or a reference to it", v.starts[p as usize], v.ends[p as usize]);
+            }
+        }
+    }
+    let r = sig_borrows(c, v, node, receiver, result, fstart, fend);
+    if (r != ok) {
+        return r;
+    }
+    for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
+        c.f_tmp.extend_from_slice("    param ".bytes());
+        quote(&mut c.f_tmp, c.names.bytes_of(c.s.p_name[i]));
+        c.f_tmp.push(b' ');
+        c.tname.clear();
+        let pt = c.s.p_type[i];
+        type_text(c, pt);
+        quote(&mut c.f_tmp, c.tname.as_slice());
+        c.f_tmp.push(b'\n');
+    }
+    c.f_tmp.extend_from_slice("    result ".bytes());
+    c.tname.clear();
+    type_text(c, result);
+    quote(&mut c.f_tmp, c.tname.as_slice());
+    if (never) {
+        c.f_tmp.extend_from_slice(" 1\n".bytes());
+    } else {
+        c.f_tmp.extend_from_slice(" 0\n".bytes());
+    }
+    return ok;
+}
+
+// checker.cpp c_signature's `check` for one part: fixed-width numbers, raw pointers, a void
+// result pass; a native `bool` / `char` is E0609; records, C scalars, nullable and fn pointers punt.
+fn c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32, end: u32): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_ptr || k == table::k_cptr) {
+        return ok;
+    }
+    if (k != table::k_scalar) {
+        return punt(c, "sig-c-abi");
+    }
+    let id = c.types.operand(t);
+    let is_void = slice::eq<u8>(c.names.bytes_of(id), "void".bytes());
+    let is_bool = slice::eq<u8>(c.names.bytes_of(id), "bool".bytes());
+    let is_char = slice::eq<u8>(c.names.bytes_of(id), "char".bytes());
+    let number = c_number(c.names.bytes_of(id));
+    if (result && is_void) {
+        return ok;
+    }
+    let native_bool = is_bool && written != 0 && v.subs[written as usize] == ast::ty_named &&
+        !view::has(v, written, CxfTag.args) && slice::eq<u8>(view::name(v, written), "bool".bytes());
+    if (!native_bool && !is_char) {
+        if (number) {
+            return ok;
+        }
+        return punt(c, "sig-c-abi");
+    }
+    msg_start(c);
+    msg_text(c, "native type '");
+    c.msg.extend_from_slice(c.names.bytes_of(id));
+    msg_text(c, "' cannot be exposed in a C signature");
+    if (native_bool) {
+        msg_text(c, "; use `c_bool`");
+    } else {
+        msg_text(c, "; use C scalars (`c_int`, ..), fixed-width numbers or raw pointers");
+    }
+    return fail(c, "E0609", start, end);
+}
+
+fn c_number(name: Slice<u8>): bool {
+    if (name.len() < 2 || name.len() > 5) {
+        return false;
+    }
+    let lead = name[0];
+    let rest = name[1..name.len()];
+    if (lead == b'f') {
+        return slice::eq<u8>(rest, "32".bytes()) || slice::eq<u8>(rest, "64".bytes());
+    }
+    if (lead != b'i' && lead != b'u') {
+        return false;
+    }
+    return slice::eq<u8>(rest, "8".bytes()) || slice::eq<u8>(rest, "16".bytes()) ||
+        slice::eq<u8>(rest, "32".bytes()) || slice::eq<u8>(rest, "64".bytes()) ||
+        slice::eq<u8>(rest, "128".bytes()) || slice::eq<u8>(rest, "size".bytes());
+}
+
+// Whether the unit's AST declares a struct or enum `name` (adopt_owner_generics' local_owner).
+fn local_owner(c: &mut C, v: &View, name: Slice<u8>): bool {
+    let root = v.root;
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        let s = child(c, v, root, CxfTag.structures, i, ast::k_structure);
+        if (s == 0 || slice::eq<u8>(view::name(v, s), name)) {
+            return true;
+        }
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        let e = child(c, v, root, CxfTag.enumerations, i, ast::k_enumeration);
+        if (e == 0 || slice::eq<u8>(view::name(v, e), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The returned-borrow rules (D776 / D949 / R4b b7), `from` lists punted (`sig-from`).
+fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fstart: u32, fend: u32): u8 {
+    let from = view::text(v, string(c, v, node, CxfTag.borrow_from)).len() != 0;
+    if (!contains_borrow(c, result)) {
+        if (from) {
+            return sig_span_fail(c, "E0204", "'from' requires a borrowed result", fstart, fend);
+        }
+        return ok;
+    }
+    var source = no_index;
+    c.s.more.clear();
+    var first: u32 = 0;
+    if (receiver) {
+        first = c.s.p_type[0];
+    }
+    if (from) {
+        let sid = string(c, v, node, CxfTag.borrow_from);
+        let id = c.names.intern(view::text(v, sid));
+        source = borrowed_input(c, id);
+        if (source == no_index) {
+            return sig_span_fail(c, "E0204", "'from' must name a borrowed input", fstart, fend);
+        }
+        // R4-14 (D949): further listed inputs; each a distinct borrowed one.
+        let more = view::count(v, node, CxfTag.borrow_from_more);
+        for (var m: u32 = 0; m < more; m += 1) {
+            let text = view::text(v, view::str_of(v, view::nth(v, node, CxfTag.borrow_from_more, m), &mut c.bad));
+            let mid = c.names.intern(text);
+            let index = borrowed_input(c, mid);
+            if (index == no_index) {
+                return sig_span_fail(c, "E0204", "'from' must name a borrowed input", fstart, fend);
+            }
+            var again = index == source;
+            for (var j: usize = 0; j < c.s.more.len(); j += 1) {
+                again = again || c.s.more[j] == index;
+            }
+            if (again) {
+                return sig_span_fail(c, "E0204", "'from' names an input more than once", fstart, fend);
+            }
+            c.s.more.push(index);
+        }
+    } else if (receiver && contains_borrow(c, first)) {
+        source = 0;
+    } else {
+        for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
+            let pt = c.s.p_type[i];
+            if (contains_borrow(c, pt)) {
+                if (source != no_index) {
+                    return sig_span_fail(c, "E0204", "ambiguous returned borrow; specify 'from NAME'", fstart, fend);
+                }
+                source = i as u32;
+            }
+        }
+        if (source == no_index) {
+            let text = static_text(c, result);
+            if (text == 2) {
+                return punt(c, "sig-mutable-borrow");
+            }
+            if (text == 1) {
+                return ok;
+            }
+            return sig_span_fail(c, "E0204", "a returned borrow requires a borrowed input", fstart, fend);
+        }
+    }
+    let wants = mutable_borrow(c, result);
+    if (wants == 0) {
+        return ok;
+    }
+    let st = c.s.p_type[source as usize];
+    var exclusive = mutable_borrow(c, st);
+    for (var j: usize = 0; j < c.s.more.len() && exclusive != 1; j += 1) {
+        let mt = c.s.p_type[c.s.more[j] as usize];
+        let m = mutable_borrow(c, mt);
+        if (m == 1 || (m == 2 && exclusive == 0)) {
+            exclusive = m;
+        }
+    }
+    if (wants == 2 || exclusive == 2) {
+        return punt(c, "sig-mutable-borrow");
+    }
+    if (exclusive == 0) {
+        return sig_span_fail(c, "E0204", "a mutable returned borrow requires an exclusive input", fstart, fend);
+    }
+    return ok;
+}
+
+// The parameter named `id` when it carries a borrow (`from NAME`), else no_index.
+fn borrowed_input(c: &mut C, id: u32): u32 {
+    for (var i: usize = 0; i < c.s.p_name.len(); i += 1) {
+        if (c.s.p_name[i] == id) {
+            let t = c.s.p_type[i];
+            if (contains_borrow(c, t)) {
+                return i as u32;
+            }
+            return no_index;
+        }
+    }
+    return no_index;
+}
+
+// crux.hpp contains_mutable_borrow: 0 no, 1 yes, 2 unknown here (an instance's traits). A
+// nominal ref struct's mutable_borrows is not computed before the signatures pass (traits()).
+fn mutable_borrow(c: &mut C, t: u32): u8 {
+    if (is_pointer(c, t)) {
+        return 0;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_mut) {
+        return 1;
+    }
+    var state: u8 = 0;
+    if (ref_struct(c, t)) {
+        if (k == table::k_param) {
+            let name = c.types.operand(t);
+            state = param_mutable(c, name);
+        } else if (instance_of(c, t) != 0) {
+            state = 2;
+        }
+        if (state == 1) {
+            return 1;
+        }
+    }
+    if (!has_element(c, t)) {
+        return state;
+    }
+    let operand = c.types.operand(t);
+    let element = mutable_borrow(c, operand);
+    if (element == 1) {
+        return 1;
+    }
+    var error: u8 = 0;
+    let e = error_of(c, t);
+    if (e != 0) {
+        error = mutable_borrow(c, e);
+    }
+    if (error == 1) {
+        return 1;
+    }
+    if (state == 2 || element == 2 || error == 2) {
+        return 2;
+    }
+    return 0;
+}
+
+// A `ref T` parameter's mutable_borrows: without Copy / Plain it may hold an exclusive loan.
+fn param_mutable(c: &mut C, name: u32): u8 {
+    var k = c.sc_name.len();
+    while (k > c.g.sc_base) {
+        k -= 1;
+        if (c.sc_name[k] == name) {
+            let marks = c.g.tp_marks[c.g.sc_tp[k] as usize];
+            if ((marks & (tpm_copy | tpm_plain)) != 0) {
+                return 0;
+            }
+            return 1;
+        }
+    }
+    return 2;
+}
+
+// crux.hpp static_text_result: 1 yes, 0 no, 2 unknown.
+fn static_text(c: &mut C, t: u32): u8 {
+    let k = c.types.kind(t);
+    if ((k == table::k_struct || k == table::k_enum) && ref_struct(c, t)) {
+        let m = mutable_borrow(c, t);
+        if (m == 2) {
+            return 2;
+        }
+        if (m == 0) {
+            return 1;
+        }
+    }
+    if (!contains_borrow(c, t)) {
+        return 1;
+    }
+    let operand = c.types.operand(t);
+    if (k == table::k_shared && !contains_borrow(c, operand)) {
+        return 1;
+    }
+    if (k != table::k_optional && k != table::k_result) {
+        return 0;
+    }
+    let element = static_text(c, operand);
+    if (element != 1) {
+        return element;
+    }
+    let e = error_of(c, t);
+    if (e == 0) {
+        return 1;
+    }
+    return static_text(c, e);
 }
 
 // The template's parameters as resolve_type's `type_parameters` (TemplateFields).
@@ -4655,6 +5763,17 @@ fn builtin_import(c: &mut C, id: u32): bool {
 
 fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let name = view::name(v, t);
+    if (c.s.in_sig) {
+        // s4: replace_self (declare) rewrote `Self` / the parser's self_spelled target to a
+        // non-generic local owner; `Self.Name` reads the owner's associated definitions.
+        let spelled = slice::eq<u8>(name, "Self".bytes()) || flag(v, t, CxfTag.self_spelled);
+        if (spelled && c.s.self_name != 0) {
+            return self_type(c);
+        }
+        if (spelled || has_prefix(name, "Self.")) {
+            return punt(c, "sig-self");
+        }
+    }
     if (simd_like(name)) {
         return punt(c, "type-simd");
     }
@@ -4761,6 +5880,58 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     }
     let n = s - 1;
     return use_nominal(c, n, name, target, "generic struct '", start, end);
+}
+
+// `Self` in a method of the unit's non-generic struct / enum `self_name`.
+fn self_type(c: &mut C): u8 {
+    let unit = c.unit;
+    let owner = c.s.self_name;
+    var n = registered(c, unit, owner, 0);
+    if (n == 0) {
+        n = registered(c, unit, owner, 1);
+    }
+    if (n == 0 || c.n_poison[n - 1] == 2) {
+        return punt(c, "sig-self");
+    }
+    if (c.n_poison[n - 1] == 1) {
+        return poison;
+    }
+    if (c.n_generic[n - 1] == 1) {
+        return self_instance(c, n - 1);
+    }
+    c.rt = c.n_type[n - 1];
+    return ok;
+}
+
+// The parametric instance `Owner<A, B>` of generic nominal `n` over its own parameter names
+// (the adopted copies in scope meet its bounds, so check_instance_bounds passes).
+fn self_instance(c: &mut C, n: usize): u8 {
+    if (c.n_poison[n] == 2) {
+        return punt(c, "type-foreign");
+    }
+    if (c.n_poison[n] == 1) {
+        return poison;
+    }
+    let first = c.g.n_tp_first[n] as usize;
+    let count = c.g.n_tp_count[n] as usize;
+    let base = c.g.args.len();
+    for (var i: usize = 0; i < count; i += 1) {
+        let flags = c.g.tp_flags[first + i];
+        if ((flags & tp_const) != 0) {
+            c.g.args.truncate(base);
+            return punt(c, "type-const-arg");
+        }
+        var r: u32 = 0;
+        if ((flags & tp_ref) != 0) {
+            r = 1;
+        }
+        let name = c.g.tp_name[first + i];
+        let arg = c.types.make(table::k_param, name, r);
+        c.g.args.push(arg);
+    }
+    let r = make_instance(c, n, base);
+    c.g.args.truncate(base);
+    return r;
 }
 
 // The registered struct (kind 0) / enum (1) `member` of unit `u`: its index + 1 (the last one,

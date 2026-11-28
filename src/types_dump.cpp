@@ -30,6 +30,11 @@
 //       variant <name>                                    (an enum's, unless poisoned)
 //         field <name> <type name>
 //     diag <code> <span> <message>                      (the field loops' diagnostics)
+//     sig <name> <poisoned>                               (each fn, P3.4b s4)
+//       bound <param> ...                                 (its generics, as above)
+//       param <name> <type name>
+//       result <type name> <never>
+//     diag <code> <span> <message>     (the interface / impl target / fn loops' diagnostics)
 // <traits> = `-` or the copyable / borrows / mutable_borrows digits; an interface prints as
 // `<owner module>.<name>`. Traits print `- -` while a type has none (declare stopped before
 // it). Strings are quoted as frontend_dump.cpp does. A check the error limit stops (E0002)
@@ -96,19 +101,9 @@ void diagnostics_since(std::string& out, const Unit& unit, const std::vector<siz
     }
 }
 
-// P3.4b: one template's resolve_bounds result (D478); a poisoned one prints no parameters
-// (its parameters stop where the failing bound stopped them).
-template <typename Template>
-void bounds_of(std::string& out, const char* label, const Template& d) {
-    if (d.generics.empty()) {
-        return;
-    }
-    out += std::string("  generics ") + label + ' ' + quote_text(d.name) +
-           (d.poisoned ? " 1\n" : " 0\n");
-    if (d.poisoned) {
-        return;
-    }
-    for (const auto& p : d.generics) {
+// One `bound` line per resolved parameter (template or fn generics).
+void bounds_lines(std::string& out, const std::vector<GenericParam>& generics) {
+    for (const auto& p : generics) {
         out += "    bound " + quote_text(p.name);
         for (const bool b :
              {p.copy_bound, p.plain_bound, p.share_bound, p.transfer_bound, p.linear_bound}) {
@@ -125,6 +120,20 @@ void bounds_of(std::string& out, const char* label, const Template& d) {
                                     interface->name);
         }
         out += '\n';
+    }
+}
+
+// P3.4b: one template's resolve_bounds result (D478); a poisoned one prints no parameters
+// (its parameters stop where the failing bound stopped them).
+template <typename Template>
+void bounds_of(std::string& out, const char* label, const Template& d) {
+    if (d.generics.empty()) {
+        return;
+    }
+    out += std::string("  generics ") + label + ' ' + quote_text(d.name) +
+           (d.poisoned ? " 1\n" : " 0\n");
+    if (!d.poisoned) {
+        bounds_lines(out, d.generics);
     }
 }
 
@@ -266,6 +275,27 @@ void end_fields_unit(const Program& program, TypesDump& dump, size_t unit) {
                 }
             }
         }
+    }
+    diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
+}
+
+// P3.4b s4: one unit's fn signatures after the interface / impl target / fn loops of
+// Phases::signatures (a poisoned fn prints no bounds, parameters or result).
+void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit) {
+    if (!dump.active || dump.crux || unit >= dump.sections.size()) {
+        return;
+    }
+    auto& out = dump.sections[unit];
+    for (const auto& f : program.units[unit]->module.functions) {
+        out += "  sig " + quote_text(f.name) + (f.poisoned ? " 1\n" : " 0\n");
+        if (f.poisoned) {
+            continue;
+        }
+        bounds_lines(out, f.generics);
+        for (const auto& p : f.parameters) {
+            out += "    param " + quote_text(p.name) + ' ' + quote_text(p.type.name.str()) + '\n';
+        }
+        out += "    result " + quote_text(f.result.name.str()) + (f.never_result ? " 1\n" : " 0\n");
     }
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
 }

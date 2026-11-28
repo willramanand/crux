@@ -2584,6 +2584,8 @@ void begin_bounds_dump(const Program& program, TypesDump& dump);
 void end_bounds_dump(const Program& program, TypesDump& dump);
 void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit);
 void end_fields_unit(const Program& program, TypesDump& dump, size_t unit);
+// P3.4b s4: the unit's fn signatures (after begin_fields_dump again, before its interfaces).
+void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit);
 void end_fields_dump(const Program& program, const TypesDump& dump);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.

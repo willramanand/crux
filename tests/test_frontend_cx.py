@@ -541,6 +541,10 @@ CHECK_FILES = {
     ),
 }
 
+# P3.4b signature tails these samples still carry (frontend-crux.md P3.4b carry).
+CARRY_SIG_TAILS = {"statements": ("sig-sealed",), "owner_bounds": ("sig-owner-bounds",),
+                   "qualified": ("sig-member",)}
+
 # P3.4a carry samples: (main.cx, dump lines it must hold).
 CARRY_FILES = {
     "statements": ("""module main;
@@ -1292,10 +1296,140 @@ fn main(): i32 {
 }
 
 
-def types_parity(cruxc, work, name, files, want):
+SIGS_FILES = {
+    "main.cx": """module main;
+
+struct S {
+    a: i32;
+}
+
+ref struct View {
+    s: &i32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+enum Mode {
+    on,
+    off,
+}
+
+fn plain(x: i32, y: &mut S): i32? {
+    return none;
+}
+
+fn bounded<T: Copy, ref U>(t: T, u: U): T {
+    return t;
+}
+
+fn S.get(self: &Self): i32 {
+    return self.a;
+}
+
+fn S.peek(self: &S): &i32 {
+    return &self.a;
+}
+
+fn Pair.first(self: &Self): &A {
+    return &self.a;
+}
+
+fn Mode.flip(self: Mode): Mode {
+    return self;
+}
+
+fn stop(): never {
+    while (true) {}
+}
+
+fn pick(a: &i32, b: &i32): &i32 from b {
+    return b;
+}
+
+fn both(a: &i32, b: &i32): &i32 from a, b {
+    return a;
+}
+
+fn text(): StringView {
+    return "hi";
+}
+
+fn void_param(v: void) {
+}
+
+interface Shape {
+    fn bad(self: &Self): Self.Missing;
+}
+
+interface Lines {
+    fn all(self: &Self): Self[2];
+}
+
+interface Pick {
+    fn pick(self: &Self, a: i32): &i32 from a;
+    fn fine(self: &Self, a: &i32): (Self, i32);
+}
+
+extern C fn c_ok(a: i32, p: u8*, q: const u8*): u64;
+
+extern C fn c_bool(b: bool);
+
+extern C fn c_char(): char;
+
+fn ref_ref(v: &View?) {
+}
+
+fn ret_ref(v: View): &View {
+    return &v;
+}
+
+fn S.a(self: &S) {
+}
+
+fn Missing.m(self: i32) {
+}
+
+fn S.bad(self: i32) {
+}
+
+fn from_plain(a: &i32): i32 from a {
+    return 0;
+}
+
+fn ambiguous(a: &i32, b: &i32): &i32 {
+    return a;
+}
+
+fn no_input(): &mut i32 {
+    return none;
+}
+
+fn unshared(a: &i32): &mut i32 {
+    return a;
+}
+
+fn not_borrowed(a: i32): &i32 from a {
+    return &a;
+}
+
+fn twice(a: &i32): &i32 from a, a {
+    return a;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
+def types_parity(cruxc, work, name, files, want, tails=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
-    `crux-types-3` dump equals the C++ one, no unit (or unit tail) unsupported, and it holds
-    every `want`."""
+    `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
+    named signature `tails` still carried (P3.4b), and it holds every `want`."""
     project = work / name
     project.mkdir()
     for file, text in files.items():
@@ -1314,11 +1448,35 @@ def types_parity(cruxc, work, name, files, want):
     bodies, heads = dumps["crux"]
     check(bodies != [] and set(heads) == {"crux"} and set(dumps["cxx"][1]) == {"cxx"},
           f"types {name}: both sides dump, headed by their checker")
-    check(bodies == dumps["cxx"][0], f"types {name}: crux dump == cxx dump")
-    text = "".join(bodies)
+    crux_text, cxx_text = "".join(bodies), "".join(dumps["cxx"][0])
+    check(units_agree(crux_text, cxx_text, tails), f"types {name}: crux dump == cxx dump")
+    text = "".join(b for u, b in dump_units(crux_text) if not u.startswith("std"))
+    text = re.sub(r"(?m)^  unsupported-tail (%s)\n" % "|".join(tails), "", text) if tails else text
     missing = [w for w in want if w not in text]
     check(not missing and " unsupported " not in text and "unsupported-tail" not in text,
           f"types {name}: sample covers {missing or want}")
+
+
+def dump_units(text):
+    """A types dump split at its `unit` lines: [(name, block)], the header first as ("", ...)."""
+    parts = re.split(r"(?m)^(?=unit \d+ )", text)
+    return [(part.split('"', 2)[1] if part.startswith("unit ") else "", part) for part in parts]
+
+
+def units_agree(crux_text, cxx_text, tails):
+    """Unit by unit, as frontend_diff reads them: equal, or the Crux unit stops at an
+    `unsupported-tail` line and the C++ unit starts with everything before it. A std unit may
+    tail on any reason (frontend_diff's tail counts track std coverage); a project unit only
+    on one of `tails`."""
+    crux_units, cxx_units = dump_units(crux_text), dump_units(cxx_text)
+    if [u for u, _ in crux_units] != [u for u, _ in cxx_units]:
+        return False
+    for (unit, crux_block), (_, cxx_block) in zip(crux_units, cxx_units):
+        head, tail, reason = crux_block.partition("  unsupported-tail ")
+        allowed = unit.startswith("std") or reason.strip() in tails
+        if not (crux_block == cxx_block or (tail and allowed and cxx_block.startswith(head))):
+            return False
+    return True
 
 
 def crux_checker(cruxc, work):
@@ -1335,7 +1493,7 @@ def crux_checker(cruxc, work):
     # P3.4a carry: conformance statements (desugar_statements), bounded members (owner bounds)
     # and marker overrides (register_marker_overrides over the unit's source text).
     for name, (text, want) in CARRY_FILES.items():
-        types_parity(cruxc, work, name, {"main.cx": text}, want)
+        types_parity(cruxc, work, name, {"main.cx": text}, want, CARRY_SIG_TAILS.get(name, ()))
     types_parity(cruxc, work, "bounds", BOUNDS_FILES, [
         'generics struct "Plainly" 0', 'bound "T" 0 1 0 0 0 100', 'bound "U" 1 0 0 0 0 100',
         'bound "W" 0 0 1 1 0 -', '"main.Show" "util.Eq2" "util.Ord2"',
@@ -1350,7 +1508,8 @@ def crux_checker(cruxc, work):
         "bound util::Pair3 needs its type argument(s): write `T: util::Pair3<..>`",
         "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
         "'util::NotI' is not an interface", 'generics struct "Scaled" 0',
-        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"])
+        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"],
+        ("sig-member",))
     # P3.4b s3: the field loops' resolved field types and diagnostics.
     types_parity(cruxc, work, "fields", FIELDS_FILES, [
         'fields struct "Ok" 0', 'field "c" "i32*?"', 'field "t" "&mut (main.Ok)"', 'field "e" "Result<i32,util.Err>"',
@@ -1390,6 +1549,23 @@ def crux_checker(cruxc, work):
         'field "a" "std.string.view.StringView"', 'field "b" "std.string.view.StringView"',
         'field "c" "std.ffi.cstr.CStr"', 'fields struct "Owned" 1',
         "a ref struct can only be a field of another ref struct"])
+    # P3.4b s4: fn signatures (bounds, parameter / result types, method and borrow rules).
+    types_parity(cruxc, work, "sigs", SIGS_FILES, [
+        'sig "plain" 0', 'param "y" "&mut (main.S)"', 'result "i32?" 0', 'bound "T" 1 0 0 0 0 100',
+        'param "self" "&(main.S)"', 'param "self" "&(main.Pair<A, B>)"', 'result "void" 1',
+        'param "self" "main.Mode"', 'sig "both" 0', "parameters cannot have type void",
+        "a reference to a ref struct is supported only as a whole parameter type",
+        "returning a reference to a ref struct is not supported yet",
+        "field and method names cannot collide",
+        "methods must be defined on a type in its defining module",
+        "self must be the defining type or a reference to it",
+        "'from' requires a borrowed result", "ambiguous returned borrow; specify 'from NAME'",
+        "a returned borrow requires a borrowed input",
+        "a mutable returned borrow requires an exclusive input",
+        "'from' must name a borrowed input", "'from' names an input more than once",
+        'sig "c_ok" 0', 'param "q" "const u8*"', "native type 'bool' cannot be exposed in a C signature; use `c_bool`",
+        "native type 'char' cannot be exposed in a C signature; use C scalars",
+        "interface has no associated type 'Missing'", "arrays of Self in interfaces are not implemented"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

@@ -21170,6 +21170,7 @@ class Phases {
             }
             if (types_dump) {
                 end_fields_unit(program, *types_dump, index);
+                begin_fields_dump(program, *types_dump, index);
             }
             // Requirement types resolve at the interface, implemented or not (c2 slice 3).
             for (auto& interface : unit->module.interfaces) {
@@ -21664,6 +21665,9 @@ class Phases {
                                            f.span);
                     }
                 });
+            }
+            if (types_dump) {
+                end_signatures_unit(program, *types_dump, index);
             }
             for (auto& global : unit->module.globals) {
                 if (global.c_extern && checkers[index]) {
