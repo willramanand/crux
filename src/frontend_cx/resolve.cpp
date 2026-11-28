@@ -7,7 +7,9 @@
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
 
+#include <array>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -53,48 +55,50 @@ struct LocalTable {
     }
 };
 
-Facts program_facts(const Program& program, const SourcePlan* plan) {
-    Facts facts;
+std::map<std::string, uint32_t> package_indices(const SourcePlan* plan) {
     std::map<std::string, uint32_t> package_index;
     if (plan) {
         for (const auto& [id, package] : plan->packages) {
             package_index.emplace(id, narrow(package_index.size()));
         }
     }
-    facts.words = {facts_format, plan ? 1U : 0U, narrow(package_index.size()),
-                   narrow(program.units.size())};
-    if (plan) {
-        for (const auto& [id, package] : plan->packages) {
-            facts.global(id);
-            facts.words.push_back(package.entry.empty() ? 0 : 1);
-            facts.words.push_back(narrow(package.dependencies.size()));
-            for (const auto& [alias, target] : package.dependencies) {
-                facts.global(alias);
-                const auto found = package_index.find(target);
-                facts.words.push_back(found == package_index.end() ? no_package : found->second);
-            }
-        }
+    return package_index;
+}
+
+// The plan's packages (both facts formats share this head; load facts add the roots after
+// each package's dependencies).
+void append_packages(Facts& facts, const SourcePlan* plan,
+                     const std::map<std::string, uint32_t>& package_index,
+                     const std::vector<std::array<uint32_t, 3>>* roots = nullptr) {
+    if (!plan) {
+        return;
     }
-    for (size_t i = 0; i < program.units.size(); ++i) {
-        const auto& unit = *program.units[i];
-        const auto& module = unit.module;
-        LocalTable table(facts.bytes);
-        std::vector<uint32_t> records;
-        records.push_back(table.id(module.name));
-        uint32_t package = no_package;
-        bool entry_of = false;
-        if (plan) {
-            const auto found = package_index.find(unit.package_id);
-            package = found == package_index.end() ? no_package : found->second;
-            // Loader::load: the unit is its package's entry when the files are one (host I/O).
-            const auto at = plan->packages.find(unit.package_id);
-            if (i != 0 && at != plan->packages.end() && !at->second.entry.empty()) {
-                std::error_code error;
-                entry_of =
-                    std::filesystem::equivalent(unit.source->path, at->second.entry, error) &&
-                    !error;
-            }
+    size_t p = 0;
+    for (const auto& [id, package] : plan->packages) {
+        facts.global(id);
+        facts.words.push_back(package.entry.empty() ? 0 : 1);
+        facts.words.push_back(narrow(package.dependencies.size()));
+        for (const auto& [alias, target] : package.dependencies) {
+            facts.global(alias);
+            const auto found = package_index.find(target);
+            facts.words.push_back(found == package_index.end() ? no_package : found->second);
         }
+        if (roots) {
+            const auto& r = p < roots->size() ? (*roots)[p] : std::array<uint32_t, 3>{};
+            facts.words.insert(facts.words.end(), r.begin(), r.end());
+        }
+        ++p;
+    }
+}
+
+// One unit record (names/resolve.cx `read_unit`); `name` = its module name.
+void append_unit(Facts& facts, const Unit& unit, const std::string& name, uint32_t package,
+                 bool entry_of) {
+    const auto& module = unit.module;
+    LocalTable table(facts.bytes);
+    std::vector<uint32_t> records;
+    records.push_back(table.id(name));
+    {
         records.push_back(package);
         records.push_back(unit.shipped_std ? 1 : 0);
         records.push_back(entry_of ? 1 : 0);
@@ -132,8 +136,8 @@ Facts program_facts(const Program& program, const SourcePlan* plan) {
         records.push_back(narrow(decl_count));
         records.insert(records.end(), decls.begin(), decls.end());
         records.push_back(narrow(module.std_only.size()));
-        for (const auto& [name, written] : module.std_only) {
-            records.push_back(table.id(name));
+        for (const auto& [std_name, written] : module.std_only) {
+            records.push_back(table.id(std_name));
         }
         records.push_back(narrow(module.imports.size()));
         for (const auto& import : module.imports) {
@@ -141,12 +145,214 @@ Facts program_facts(const Program& program, const SourcePlan* plan) {
                                            import.public_symbol ? 1U : 0U,
                                            narrow(import.span.start), narrow(import.span.end)});
         }
-        facts.words.push_back(narrow(table.base));
-        facts.words.push_back(narrow(table.ends.size()));
-        facts.words.insert(facts.words.end(), table.ends.begin(), table.ends.end());
-        facts.words.insert(facts.words.end(), records.begin(), records.end());
+    }
+    facts.words.push_back(narrow(table.base));
+    facts.words.push_back(narrow(table.ends.size()));
+    facts.words.insert(facts.words.end(), table.ends.begin(), table.ends.end());
+    facts.words.insert(facts.words.end(), records.begin(), records.end());
+}
+
+uint32_t package_of(const Unit& unit, const SourcePlan* plan,
+                    const std::map<std::string, uint32_t>& package_index) {
+    if (!plan) {
+        return no_package;
+    }
+    const auto found = package_index.find(unit.package_id);
+    return found == package_index.end() ? no_package : found->second;
+}
+
+Facts program_facts(const Program& program, const SourcePlan* plan) {
+    Facts facts;
+    const auto package_index = package_indices(plan);
+    facts.words = {facts_format, plan ? 1U : 0U, narrow(package_index.size()),
+                   narrow(program.units.size())};
+    append_packages(facts, plan, package_index);
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        const auto& unit = *program.units[i];
+        bool entry_of = false;
+        if (plan) {
+            // Loader::load: the unit is its package's entry when the files are one (host I/O).
+            const auto at = plan->packages.find(unit.package_id);
+            if (i != 0 && at != plan->packages.end() && !at->second.entry.empty()) {
+                std::error_code error;
+                entry_of =
+                    std::filesystem::equivalent(unit.source->path, at->second.entry, error) &&
+                    !error;
+            }
+        }
+        append_unit(facts, unit, unit.module.name, package_of(unit, plan, package_index), entry_of);
     }
     return facts;
+}
+
+// --- P3.3b load walk (D-P3.60) ---------------------------------------------------------------
+// names/resolve.cx op / status numbers.
+constexpr uint32_t load_format = 2;
+constexpr uint32_t op_probe = 0, op_load = 1, op_report = 2, op_forget = 3, op_complete = 4,
+                   op_within = 5;
+// A host failure (an exception, a malformed query): the walk reads it as a bad reply.
+constexpr uint32_t host_error = 0xfffffffe;
+
+Facts load_facts(const LoadFacts& in) {
+    Facts facts;
+    const auto package_index = package_indices(in.plan);
+    facts.words = {
+        load_format,    in.plan ? 1U : 0U, narrow(package_index.size()), narrow(in.roots.size()),
+        in.module_root, in.std_root};
+    for (const auto& root : in.roots) {
+        facts.global(root);
+    }
+    append_packages(facts, in.plan, package_index, &in.package_roots);
+    append_unit(facts, *in.entry, in.entry->module.name,
+                package_of(*in.entry, in.plan, package_index), false);
+    return facts;
+}
+
+// One walk's query context: the host, the reply buffers (valid until the next query), the
+// first exception a host call threw (rethrown after cxf_load).
+struct Walk {
+    LoadHost& host;
+    const SourcePlan* plan;
+    Facts reply;
+    std::exception_ptr error;
+};
+
+std::string_view text_of(const uint8_t* bytes, uint64_t len) {
+    return len == 0 ? std::string_view{}
+                    : std::string_view(reinterpret_cast<const char*>(bytes), len);
+}
+
+uint32_t answer(Walk& walk, uint32_t op, const uint32_t* words, uint64_t word_count,
+                std::string_view bytes) {
+    auto& host = walk.host;
+    auto& reply = walk.reply;
+    const auto word = [&](size_t i) { return words[i]; };
+    const auto reply_error = [&](bool too_long, const std::string& text) {
+        reply.words.push_back(too_long ? 2 : 0);
+        reply.bytes = text;
+    };
+    switch (op) {
+    case op_probe: {
+        if (word_count != 1) {
+            return host_error;
+        }
+        bool too_long = false;
+        std::string text;
+        const uint32_t status = host.probe(word(0), bytes, too_long, text);
+        if (status == 2) {
+            reply_error(too_long, text);
+        }
+        return status;
+    }
+    case op_within:
+        if (word_count != 2) {
+            return host_error;
+        }
+        return host.within(word(0), bytes, word(1)) ? 1 : 0;
+    case op_load: {
+        if (word_count != 5 || word(3) > 1 || word(4) > 1) {
+            return host_error;
+        }
+        const Unit* unit = nullptr;
+        std::string name, text;
+        bool entry_of = false, too_long = false;
+        const uint32_t status = host.load(word(0), bytes, word(1), word(2), word(3) == 1,
+                                          word(4) == 1, unit, name, entry_of, too_long, text);
+        if (status == 0 && unit) {
+            append_unit(reply, *unit, name, word(2), entry_of);
+        } else if (status == 2) {
+            reply_error(too_long, text);
+        } else if (status == 4) {
+            reply.bytes = text;
+        }
+        return status;
+    }
+    case op_report: {
+        // [unit, code, start, end, message end, related count, R x (start, end, text end)]
+        if (word_count < 6 || word(1) > 9999 || word(4) > bytes.size() ||
+            word(5) > (word_count - 6) / 3 || word_count != 6 + 3 * uint64_t{word(5)}) {
+            return host_error;
+        }
+        std::string code = std::to_string(word(1));
+        code = "E" + std::string(4 - code.size(), '0') + code;
+        std::vector<std::pair<Span, std::string>> related;
+        size_t from = word(4);
+        for (uint32_t k = 0; k < word(5); ++k) {
+            const size_t at = 6 + 3 * size_t{k};
+            if (word(at + 2) < from || word(at + 2) > bytes.size()) {
+                return host_error;
+            }
+            related.emplace_back(Span{word(at), word(at + 1)},
+                                 std::string(bytes.substr(from, word(at + 2) - from)));
+            from = word(at + 2);
+        }
+        const uint32_t status =
+            host.report(word(0), std::move(code), std::string(bytes.substr(0, word(4))),
+                        Span{word(2), word(3)}, related);
+        return status == 2 ? host_error : status;
+    }
+    case op_forget:
+        if (word_count != 1) {
+            return host_error;
+        }
+        return host.forget(word(0)) ? 0 : host_error;
+    case op_complete:
+        if (word_count != 1) {
+            return host_error;
+        }
+        return host.frame_complete(word(0)) ? 1 : 0;
+    default:
+        return host_error;
+    }
+}
+
+uint32_t query(void* context, uint32_t op, const uint32_t* words, uint64_t word_count,
+               const uint8_t* bytes, uint64_t byte_len, CxfReply* out) {
+    auto& walk = *static_cast<Walk*>(context);
+    walk.reply.words.clear();
+    walk.reply.bytes.clear();
+    if (!out || (word_count != 0 && !words) || (byte_len != 0 && !bytes) || walk.error) {
+        return host_error;
+    }
+    uint32_t status = host_error;
+    try {
+        status = answer(walk, op, words, word_count, text_of(bytes, byte_len));
+    } catch (...) {
+        walk.error = std::current_exception();
+        walk.reply.words.clear();
+        walk.reply.bytes.clear();
+        return host_error;
+    }
+    out->words = walk.reply.words.data();
+    out->word_count = walk.reply.words.size();
+    out->bytes = reinterpret_cast<const uint8_t*>(walk.reply.bytes.data());
+    out->byte_len = walk.reply.bytes.size();
+    return status;
+}
+
+uint32_t load_walk_hook(const LoadFacts& in, LoadHost& host, std::string& dump) {
+    CxfSession* session = thread_session();
+    if (!session || !in.entry) {
+        return 3; // no walk on this thread
+    }
+    const auto facts = load_facts(in);
+    Walk walk{host, in.plan, {}, nullptr};
+    CxfLoadInput input{};
+    input.words = facts.words.data();
+    input.word_count = facts.words.size();
+    input.bytes = reinterpret_cast<const uint8_t*>(facts.bytes.data());
+    input.byte_len = facts.bytes.size();
+    input.context = &walk;
+    input.query = &query;
+    CxfResolved out{};
+    const auto status = cxf_load(session, &input, &out);
+    if (walk.error) {
+        std::rethrow_exception(walk.error);
+    }
+    if (out.dump) {
+        dump.assign(reinterpret_cast<const char*>(out.dump), out.dump_len);
+    }
+    return static_cast<uint32_t>(status);
 }
 
 CxfResolveStatus resolve_facts(CxfSession* session, const Facts& facts, CxfResolved* out,
@@ -165,6 +371,11 @@ bool resolve_hook(const Program& program, const SourcePlan* plan, std::string& b
     if (!session) {
         error = "has no session";
         return false;
+    }
+    // P3.3b: the load walk's own dump (D-P3.61); the facts walk only without one.
+    if (auto walked = take_load_walk_dump(program.units[0]->source->path)) {
+        body = std::move(*walked);
+        return true;
     }
     const auto facts = program_facts(program, plan);
     CxfResolved out{};
@@ -229,10 +440,200 @@ Facts sample_facts() {
     };
     return facts;
 }
+// The load selftest's host: module `lib` (`pub fn f`) is root 0's "lib.cx"; nothing else exists.
+struct FakeHost final : LoadHost {
+    Unit lib;
+    std::vector<std::string> reports;
+    size_t forgets = 0;
+    FakeHost() {
+        lib.module.name = "lib";
+        Function f;
+        f.name = "f";
+        f.public_symbol = true;
+        f.span = {5, 9};
+        lib.module.functions.push_back(std::move(f));
+    }
+    uint32_t probe(uint32_t, std::string_view rel, bool&, std::string&) override {
+        return rel == "lib.cx" ? 1 : 0;
+    }
+    bool within(uint32_t, std::string_view, uint32_t) override {
+        return false;
+    }
+    uint32_t load(uint32_t, std::string_view rel, uint32_t, uint32_t, bool, bool, const Unit*& unit,
+                  std::string& name, bool& entry_of, bool&, std::string&) override {
+        if (rel != "lib.cx") {
+            return 1;
+        }
+        unit = &lib;
+        name = "lib";
+        entry_of = false;
+        return 0;
+    }
+    uint32_t report(uint32_t unit, std::string code, std::string message, Span,
+                    const std::vector<std::pair<Span, std::string>>&) override {
+        reports.push_back(std::to_string(unit) + ' ' + code + ' ' + message);
+        return 0;
+    }
+    bool forget(uint32_t) override {
+        ++forgets;
+        return true;
+    }
+    bool frame_complete(uint32_t) override {
+        return false;
+    }
+};
+
+// Raw query callbacks for the reply bounds: a count past reply_limit, a null pointer with a
+// count, a status no op answers, a unit record past its bounds.
+uint32_t huge_reply(void*, uint32_t, const uint32_t*, uint64_t, const uint8_t*, uint64_t,
+                    CxfReply* out) {
+    static const uint32_t word = 0;
+    out->words = &word;
+    out->word_count = 0xffffffffULL;
+    return 0;
+}
+uint32_t null_reply(void*, uint32_t, const uint32_t*, uint64_t, const uint8_t*, uint64_t,
+                    CxfReply* out) {
+    out->words = nullptr;
+    out->word_count = 1;
+    return 0;
+}
+uint32_t odd_status(void*, uint32_t, const uint32_t*, uint64_t, const uint8_t*, uint64_t,
+                    CxfReply*) {
+    return 7;
+}
+uint32_t host_failed(void*, uint32_t, const uint32_t*, uint64_t, const uint8_t*, uint64_t,
+                     CxfReply*) {
+    return host_error;
+}
+uint32_t bad_record(void*, uint32_t op, const uint32_t*, uint64_t, const uint8_t*, uint64_t,
+                    CxfReply* out) {
+    static const uint32_t words[] = {0, 5, 1, 2};
+    if (op == op_load) {
+        out->words = words;
+        out->word_count = 4;
+        return 0;
+    }
+    return op == op_probe ? 1 : 0;
+}
 } // namespace
+
+bool load_selftest() {
+    CxfSession* session = thread_session();
+    if (!session) {
+        return false;
+    }
+    Unit main_unit;
+    main_unit.module.name = "main";
+    for (const auto& [path, alias] : {std::pair{"lib", "lib"}, {"lib.f", "f"}, {"nope", "nope"}}) {
+        Import import;
+        import.path = path;
+        import.alias = alias;
+        import.span = {0, 3};
+        main_unit.module.imports.push_back(std::move(import));
+    }
+    LoadFacts in;
+    in.entry = &main_unit;
+    in.roots = {"root"};
+    FakeHost host;
+    std::string dump;
+    if (load_walk_hook(in, host, dump) != CxfResolveStatus_resolved) {
+        return false;
+    }
+    const bool expected =
+        dump.find("  import \"lib\" 1\n") != std::string::npos &&
+        dump.find("  symbol \"f\" 2 1 \"f\" 5..9 0..3 0\n") != std::string::npos &&
+        dump.find("\norder 1 0\nloaded 0 1\n") != std::string::npos && host.forgets == 1 &&
+        host.reports == std::vector<std::string>{
+                            "0 E0110 cannot find module or symbol import 'nope' under root"};
+    if (!expected) {
+        return false;
+    }
+    const auto facts = load_facts(in);
+    const auto walk = [&](const Facts& f, decltype(&query) callback, void* context) {
+        CxfLoadInput input{};
+        input.words = f.words.data();
+        input.word_count = f.words.size();
+        input.bytes = reinterpret_cast<const uint8_t*>(f.bytes.data());
+        input.byte_len = f.bytes.size();
+        input.context = context;
+        input.query = callback;
+        CxfResolved out{};
+        return cxf_load(session, &input, &out);
+    };
+    // One refusal per load-facts bound (names/resolve.cx `read_load`): words 0..5 = format,
+    // plan, packages, roots, module root, std root; 6, 7 = root 0's string.
+    struct Bad {
+        size_t at;
+        uint32_t value;
+    };
+    const Bad cases[] = {
+        {0, 1},          // facts format
+        {1, 2},          // plan flag
+        {2, 1},          // packages without a plan
+        {3, 0},          // no root
+        {3, 0x10000000}, // past root_limit
+        {4, 1},          // module root past the roots
+        {5, 1},          // std root past the roots
+        {7, 0},          // an empty / inverted root string
+    };
+    Walk fake{host, nullptr, {}, nullptr};
+    for (const auto& bad : cases) {
+        auto mutated = facts;
+        mutated.words[bad.at] = bad.value;
+        if (walk(mutated, &query, &fake) != CxfResolveStatus_invalid) {
+            return false;
+        }
+    }
+    // Plan facts: one package (id = root 0's string, no entry, one dependency on itself, every root
+    // = root 0) inserted after the root strings; words 8.. = id s, e, has entry, deps, alias s, e,
+    // pkg, source root, package root, entry root.
+    auto planned = facts;
+    planned.words[1] = 1;
+    planned.words[2] = 1;
+    const uint32_t s = facts.words[6], e = facts.words[7];
+    const std::vector<uint32_t> package{s, e, 0, 1, s, e, 0, 0, 0, 0xffffffff};
+    planned.words.insert(planned.words.begin() + 8, package.begin(), package.end());
+    // The entry record (base, T, T ends, name, package, ..) now belongs to package 0.
+    planned.words[18 + 2 + size_t{facts.words[9]} + 1] = 0;
+    if (walk(planned, &query, &fake) != CxfResolveStatus_resolved) {
+        return false;
+    }
+    const Bad plan_cases[] = {
+        {10, 2},          // has-entry flag
+        {11, 0x7fffffff}, // dependency count past words left
+        {13, 0},          // empty / inverted dependency alias
+        {14, 1},          // dependency package past the packages
+        {15, 1},          // source root past the roots
+        {16, 1},          // package root past the roots
+        {17, 0},          // entry root without has-entry
+    };
+    for (const auto& bad : plan_cases) {
+        auto mutated = planned;
+        mutated.words[bad.at] = bad.value;
+        if (walk(mutated, &query, &fake) != CxfResolveStatus_invalid) {
+            return false;
+        }
+    }
+    auto truncated = facts;
+    truncated.words.pop_back();
+    auto trailing = facts;
+    trailing.words.push_back(0);
+    // Reply bounds: each bad answer refuses the walk.
+    return walk(truncated, &query, &fake) == CxfResolveStatus_invalid &&
+           walk(trailing, &query, &fake) == CxfResolveStatus_invalid &&
+           walk(facts, &huge_reply, nullptr) == CxfResolveStatus_invalid &&
+           walk(facts, &null_reply, nullptr) == CxfResolveStatus_invalid &&
+           walk(facts, &odd_status, nullptr) == CxfResolveStatus_invalid &&
+           walk(facts, &host_failed, nullptr) == CxfResolveStatus_invalid &&
+           walk(facts, &bad_record, nullptr) == CxfResolveStatus_invalid &&
+           cxf_load(session, nullptr, nullptr) == CxfResolveStatus_invalid &&
+           walk(facts, &query, &fake) == CxfResolveStatus_resolved;
+}
 
 void install_resolver() {
     set_resolve_hook(&resolve_hook);
+    set_load_walk_hook(&load_walk_hook);
 }
 
 bool resolve_selftest() {

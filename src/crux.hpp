@@ -2547,6 +2547,19 @@ void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 // lazily parsed `function`); parse() dumps its result (what = "file"), parse_lazy_body a success
 // ("lazy"). parse_hooked() = a parser hook is set (the block's frontend field).
 void dump_module(const Source& source, const Module& module, const char* what);
+// While alive, this thread's AST (dump_module) and token dumps write nothing (the P3.3b load
+// walk's re-lexes / re-parses); dumps_paused() reads it.
+bool dumps_paused();
+class DumpPause {
+  public:
+    DumpPause();
+    ~DumpPause();
+    DumpPause(const DumpPause&) = delete;
+    DumpPause& operator=(const DumpPause&) = delete;
+
+  private:
+    bool previous;
+};
 void dump_lazy_body(const Source& source, const Function& function);
 bool parse_hooked();
 // P3.3 test-only resolve dump (src/resolve_dump.cpp): with CRUX_INTERNAL_DUMP=resolve:<path>,
@@ -2556,6 +2569,47 @@ bool parse_hooked();
 using ResolveHook = bool (*)(const Program& program, const SourcePlan* plan, std::string& body,
                              std::string& error);
 void set_resolve_hook(ResolveHook hook);
+// P3.3b (D-P3.60, D-P3.61): the Crux load walk (compiler/src/names/resolve.cx `run_load`).
+// Under --frontend=crux every non-editor load_program also runs the walk on a scratch loader
+// whose file-system answers come from LoadHost (src/modules.cpp): on a failed load its
+// diagnostics replace the C++ walk's, on a successful one its dump is the resolve dump body
+// (resolve_dump.cpp) and any diagnostic is an E9000. Roots are indices into LoadFacts::roots,
+// `rel` a `/` path relative to one (empty = the root itself); `package` indexes the plan's
+// packages in map order (none = 0xffffffff).
+struct LoadHost {
+    virtual ~LoadHost() = default;
+    // 0 missing, 1 found, 2 unusable (`too_long` = E0002, `text` = the error message).
+    virtual uint32_t probe(uint32_t root, std::string_view rel, bool& too_long,
+                           std::string& text) = 0;
+    virtual bool within(uint32_t root, std::string_view rel, uint32_t other) = 0;
+    // resolve.cx ld_* statuses; ld_ok: `unit` = the new last unit, `name` = its declared module
+    // name (before any package prefix), `entry` = its package's entry file. Unusable sets
+    // `too_long` / `text`, TooLarge `text` (the size limit).
+    virtual uint32_t load(uint32_t root, std::string_view rel, uint32_t allowed, uint32_t package,
+                          bool shipped_std, bool package_entry, const Unit*& unit,
+                          std::string& name, bool& entry, bool& too_long, std::string& text) = 0;
+    // 0 = reported, 1 = fatal (E0002, the error limit), 2 = out of range (unit, span).
+    virtual uint32_t report(uint32_t unit, std::string code, std::string message, Span span,
+                            const std::vector<std::pair<Span, std::string>>& related) = 0;
+    virtual bool forget(uint32_t kept) = 0;
+    // The unit's frame completed: its @build::embeds resolve. True = fatal.
+    virtual bool frame_complete(uint32_t unit) = 0;
+};
+struct LoadFacts {
+    const Unit* entry = nullptr;
+    const SourcePlan* plan = nullptr;
+    std::vector<std::string> roots;
+    uint32_t module_root = 0, std_root = 0xffffffff;
+    // Per plan package (map order): module root, package root, entry file (none = no entry).
+    std::vector<std::array<uint32_t, 3>> package_roots;
+};
+// CxfResolveStatus numbers (0 resolved, 1 invalid, 2 stopped) or 3 = not run (no frontend
+// session on this thread: the C++ result stands); `dump` = the walk's dump body.
+// An exception a LoadHost call threw is rethrown after the walk.
+using LoadWalkHook = uint32_t (*)(const LoadFacts& facts, LoadHost& host, std::string& dump);
+void set_load_walk_hook(LoadWalkHook hook);
+// The dump of the last successful load walk of `entry_path` on this thread (taken once).
+std::optional<std::string> take_load_walk_dump(const std::string& entry_path);
 std::string resolution_text(const Program& program);
 void dump_resolution(const Program& program, const SourcePlan* plan, Source& diagnostics);
 // P3.4a test-only types dump (src/types_dump.cpp): with CRUX_INTERNAL_DUMP=types:<path>, each

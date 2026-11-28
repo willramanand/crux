@@ -21,6 +21,9 @@ CxfSession* thread_session();
 bool ast_selftest(Source& source, const std::string& which);
 // CRUX_INTERNAL_FRONTEND_SELFTEST=resolve: the cxf_resolve facts bounds (resolve.cpp).
 bool resolve_selftest();
+// CRUX_INTERNAL_FRONTEND_SELFTEST=load: the cxf_load walk over a fake host, its load-facts and
+// reply bounds (resolve.cpp, P3.3b).
+bool load_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=check: the cxf_check facts + arena bounds (check.cpp).
 bool check_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse: the cxf_parse bounds (ast_import.cpp).

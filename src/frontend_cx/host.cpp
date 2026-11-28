@@ -372,6 +372,10 @@ void start(Source& source, const std::string& crash_report, bool json) {
         if (!resolve_selftest()) {
             internal_error(source, "resolver boundary selftest failed");
         }
+    } else if (mode == "load") {
+        if (!load_selftest()) {
+            internal_error(source, "load walk boundary selftest failed");
+        }
     } else if (mode == "check") {
         if (!check_selftest()) {
             internal_error(source, "checker boundary selftest failed");

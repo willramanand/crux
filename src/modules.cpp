@@ -33,7 +33,12 @@ void refuse_std_only(const Unit& unit) {
                           unit.module.std_only.begin()->second);
     }
 }
-class Loader {
+LoadWalkHook load_walk_hook = nullptr;
+thread_local std::optional<std::pair<std::string, std::string>> load_walk_dump;
+constexpr uint32_t no_index = 0xffffffff;
+constexpr uint32_t walk_not_run = 3; // LoadWalkHook: no frontend session on this thread
+
+class Loader final : public LoadHost {
     Source& entry;
     fs::path root;
     Program program;
@@ -741,11 +746,11 @@ class Loader {
         }
         return listing.failed || listing.names.contains(path.filename());
     }
-    bool probe(Unit& unit, const Import& import, const fs::path& path) {
-        std::error_code error;
+    // Exists + exact case; an unusable path leaves `error` set (nothing logged then).
+    bool probe_path(const fs::path& path, std::error_code& error) {
         bool found = overlay(path) || exists_of(path, error);
         if (error) {
-            unusable(unit, import, error);
+            return false;
         }
         if (found && !overlay(path)) {
             found = exact_case(path);
@@ -753,48 +758,52 @@ class Loader {
         note(InputProbe::Exists, path, found);
         return found;
     }
+    bool probe(Unit& unit, const Import& import, const fs::path& path) {
+        std::error_code error;
+        const bool found = probe_path(path, error);
+        if (error) {
+            unusable(unit, import, error);
+        }
+        return found;
+    }
     bool available(Unit& unit, const Import& import, const Request& requested) {
         return names.contains(requested.key) ||
                (!requested.path.empty() && probe(unit, import, requested.path));
     }
-    size_t load(Unit& unit, const Import& import, const Request& requested) {
-        if (names.contains(requested.key)) {
-            return names.at(requested.key);
-        }
-        auto path = requested.path;
-        if (requested.package_entry && path.empty()) {
-            unit.source->fail(
-                "E0901",
-                "this dependency has no Crux entry module; prepare supported bindings explicitly",
-                import.span);
-        }
-        std::error_code error;
+    // Loader::load's file part (shared with the Crux load walk's host, D-P3.60): `path` must
+    // be a regular file whose canonical form (written back to `path`) lies within
+    // `allowed_root`; it is read within the source size limit, validated, lexed, parsed and
+    // target-selected into a new unit (`dependency`). Anything else is the failure it reports
+    // (Unusable leaves `error` set). A diagnostic in the loaded file is a Stop; a read failure
+    // other than the size or file kind throws runtime_error.
+    enum class Opened { Ok, Missing, Unusable, Outside, TooLarge, NotRegular };
+    Opened open_unit(fs::path& path, const fs::path& allowed_root, bool shipped_std,
+                     const std::string& package_id, size_t& dependency, std::error_code& error) {
         const auto* open = overlay(path);
-        const bool regular = open || (probe(unit, import, path) && regular_of(path, error));
+        bool regular = open != nullptr;
+        if (!regular) {
+            regular = probe_path(path, error);
+            if (error) {
+                return Opened::Unusable;
+            }
+            regular = regular && regular_of(path, error);
+        }
         if (!error) {
             note(InputProbe::Regular, path, regular);
         }
         if (!regular) {
-            if (error) {
-                unusable(unit, import, error);
-            }
-            unit.source->fail("E0110",
-                              "cannot find module or symbol import '" +
-                                  import_spelling(import.path) + "' under " +
-                                  requested.module_root.string(),
-                              import.span);
+            return error ? Opened::Unusable : Opened::Missing;
         }
         const auto requested_path = path;
         // An open document need not exist on disk yet: it resolves lexically.
         path = open && !fs::exists(path, error) ? fs::weakly_canonical(path, error)
                                                 : canonical_of(path, error);
         if (error) {
-            unusable(unit, import, error);
+            return Opened::Unusable;
         }
         note(InputProbe::Canonical, requested_path, probe_path_bytes(path));
-        if (!within_root(path, requested.allowed_root)) {
-            unit.source->fail("E0114", "module resolves outside the declared module root",
-                              import.span);
+        if (!within_root(path, allowed_root)) {
+            return Opened::Outside;
         }
         // Overlay text gets the same size bound as a disk read.
         if (const auto* resolved = overlay(path)) {
@@ -813,22 +822,16 @@ class Loader {
         const auto after = before ? disk_stamp(path) : std::nullopt;
         read_scope.stop();
         if (read.status == BoundedRead::TooLarge) {
-            unit.source->fail("E0002",
-                              "imported module '" + import_spelling(import.path) + "' exceeds " +
-                                  source_size_limit_text(),
-                              import.span);
+            return Opened::TooLarge;
         }
         if (read.status == BoundedRead::NotRegular) {
-            unit.source->fail("E0110",
-                              "module import '" + import_spelling(import.path) +
-                                  "' does not resolve to a regular file",
-                              import.span);
+            return Opened::NotRegular;
         }
         if (read.status != BoundedRead::Ok) {
             throw std::runtime_error("cannot read " + path.string());
         }
         auto loaded = std::make_unique<Unit>();
-        loaded->shipped_std = requested.key.starts_with("std#");
+        loaded->shipped_std = shipped_std;
         loaded->storage =
             hit ? std::move(hit->source)
                 : std::make_unique<Source>(Source{path.string(), std::move(read.text), {}});
@@ -837,7 +840,7 @@ class Loader {
             after->size == loaded->source->text.size()) {
             loaded->disk_stamp = after;
         }
-        const size_t dependency = program.units.size();
+        dependency = program.units.size();
         program.units.push_back(std::move(loaded));
         auto& target = *program.units[dependency];
         progress::advance(&target.source->path);
@@ -857,8 +860,49 @@ class Loader {
         refuse_std_only(target);
         std::optional<BuildConfig> package_build;
         select_target(*target.source, target.module,
-                      program.build.for_package(requested.package_id, package_build),
-                      target.inactive_spans);
+                      program.build.for_package(package_id, package_build), target.inactive_spans);
+        return Opened::Ok;
+    }
+    size_t load(Unit& unit, const Import& import, const Request& requested) {
+        if (names.contains(requested.key)) {
+            return names.at(requested.key);
+        }
+        auto path = requested.path;
+        if (requested.package_entry && path.empty()) {
+            unit.source->fail(
+                "E0901",
+                "this dependency has no Crux entry module; prepare supported bindings explicitly",
+                import.span);
+        }
+        std::error_code error;
+        size_t dependency = 0;
+        switch (open_unit(path, requested.allowed_root, requested.key.starts_with("std#"),
+                          requested.package_id, dependency, error)) {
+        case Opened::Ok:
+            break;
+        case Opened::Missing:
+            unit.source->fail("E0110",
+                              "cannot find module or symbol import '" +
+                                  import_spelling(import.path) + "' under " +
+                                  requested.module_root.string(),
+                              import.span);
+        case Opened::Unusable:
+            unusable(unit, import, error);
+        case Opened::Outside:
+            unit.source->fail("E0114", "module resolves outside the declared module root",
+                              import.span);
+        case Opened::TooLarge:
+            unit.source->fail("E0002",
+                              "imported module '" + import_spelling(import.path) + "' exceeds " +
+                                  source_size_limit_text(),
+                              import.span);
+        case Opened::NotRegular:
+            unit.source->fail("E0110",
+                              "module import '" + import_spelling(import.path) +
+                                  "' does not resolve to a regular file",
+                              import.span);
+        }
+        auto& target = *program.units[dependency];
         if (!requested.package_entry && target.module.name != requested.logical_name) {
             unit.source->fail("E0112",
                               "import '" + import_spelling(import.path) +
@@ -1236,6 +1280,166 @@ class Loader {
             }
         }
     }
+    // P3.3b (D-P3.60): the Crux load walk's host. Its roots (LoadFacts::roots) and the plan's
+    // package ids in map order; every index the walk sends is checked against them.
+    std::vector<fs::path> walk_roots;
+    std::vector<std::string> walk_packages;
+    fs::path walk_path(uint32_t base, std::string_view rel) const {
+        return rel.empty() ? walk_roots[base] : walk_roots[base] / std::string(rel);
+    }
+    uint32_t probe(uint32_t base, std::string_view rel, bool& too_long,
+                   std::string& text) override {
+        if (base >= walk_roots.size()) {
+            return no_index;
+        }
+        std::error_code error;
+        const bool found = probe_path(walk_path(base, rel), error);
+        if (error) {
+            too_long = error == std::errc::filename_too_long;
+            text = error.message();
+            return 2;
+        }
+        return found ? 1 : 0;
+    }
+    bool within(uint32_t base, std::string_view rel, uint32_t other) override {
+        return base < walk_roots.size() && other < walk_roots.size() &&
+               within_root(walk_path(base, rel), walk_roots[other]);
+    }
+    uint32_t load(uint32_t base, std::string_view rel, uint32_t allowed, uint32_t package,
+                  bool shipped_std, bool package_entry, const Unit*& unit, std::string& name,
+                  bool& entry_of, bool& too_long, std::string& text) override {
+        if (base >= walk_roots.size() || allowed >= walk_roots.size() ||
+            (package == no_index) != (source_plan == nullptr) ||
+            (package != no_index && package >= walk_packages.size())) {
+            return no_index;
+        }
+        auto path = walk_path(base, rel);
+        const std::string package_id = package == no_index ? std::string() : walk_packages[package];
+        std::error_code error;
+        size_t dependency = 0;
+        Opened opened = Opened::Ok;
+        try {
+            opened =
+                open_unit(path, walk_roots[allowed], shipped_std, package_id, dependency, error);
+        } catch (const Stop&) {
+            return 6;
+        }
+        switch (opened) {
+        case Opened::Ok:
+            break;
+        case Opened::Missing:
+            return 1;
+        case Opened::Unusable:
+            too_long = error == std::errc::filename_too_long;
+            text = error.message();
+            return 2;
+        case Opened::Outside:
+            return 3;
+        case Opened::TooLarge:
+            text = source_size_limit_text();
+            return 4;
+        case Opened::NotRegular:
+            return 5;
+        }
+        auto& target = *program.units[dependency];
+        name = target.module.name;
+        target.package_id = package_id;
+        if (source_plan && !target.shipped_std) {
+            target.module.name = package_id + '.' + target.module.name;
+        }
+        static_cast<void>(package_entry);
+        entry_of = false;
+        if (source_plan) {
+            const auto& owner = source_plan->packages.at(package_id);
+            entry_of =
+                !owner.entry.empty() && entry_file(owner.entry) && equivalent(path, owner.entry);
+        }
+        unit = &target;
+        return 0;
+    }
+    uint32_t report(uint32_t unit, std::string code, std::string message, Span span,
+                    const std::vector<std::pair<Span, std::string>>& related) override {
+        if (unit >= program.units.size()) {
+            return 2;
+        }
+        auto& source = *program.units[unit]->source;
+        const auto fits = [&](Span s) { return s.start <= s.end && s.end <= source.text.size(); };
+        if (!fits(span) ||
+            !std::ranges::all_of(related, [&](const auto& r) { return fits(r.first); })) {
+            return 2;
+        }
+        const bool limit_code = code == "E0002";
+        Diagnostic diagnostic{std::move(code), std::move(message), span, source.locate(span)};
+        for (const auto& [at, text] : related) {
+            diagnostic.related.push_back({source.locate(at), text});
+        }
+        // recover(): a reported import failure moves on unless it is E0002 or the file
+        // reaches error_limit() (which first appends the E0002 note).
+        try {
+            source.fail(std::move(diagnostic));
+        } catch (const Stop&) {}
+        if (limit_code) {
+            return 1;
+        }
+        if (const size_t limit = error_limit(); limit != 0 && source.diagnostics.size() >= limit) {
+            try {
+                source.fail("E0002", error_limit_note(limit), source.diagnostics.back().span);
+            } catch (const Stop&) {}
+            return 1;
+        }
+        return 0;
+    }
+    bool forget(uint32_t kept) override {
+        if (kept == 0 || kept > program.units.size()) {
+            return false;
+        }
+        program.units.erase(program.units.begin() + static_cast<ptrdiff_t>(kept),
+                            program.units.end());
+        return true;
+    }
+    bool frame_complete(uint32_t unit) override {
+        if (unit >= program.units.size()) {
+            return true;
+        }
+        try {
+            resolve_embeds(*program.units[unit]);
+        } catch (const Stop&) {
+            return true;
+        }
+        return false;
+    }
+
+  public:
+    // Runs the Crux load walk from the entry unit with this loader as its host, then merges
+    // every unit's diagnostics into the entry (as run() does). The walk's status + dump body.
+    uint32_t run_walk(LoadWalkHook hook, std::string& dump) {
+        const size_t entry_start = entry.diagnostics.size();
+        LoadFacts facts;
+        facts.entry = program.units[0].get();
+        facts.plan = source_plan;
+        const auto add = [&](const fs::path& path) {
+            walk_roots.push_back(path);
+            facts.roots.push_back(path.string());
+            return static_cast<uint32_t>(walk_roots.size() - 1);
+        };
+        facts.module_root = add(root);
+        if (!std_root().empty()) {
+            facts.std_root = add(std_root());
+        }
+        if (source_plan) {
+            for (const auto& [id, package] : source_plan->packages) {
+                walk_packages.push_back(id);
+                const uint32_t source_root = add(package.source_root);
+                const uint32_t package_root = add(package.root);
+                const uint32_t entry_root = package.entry.empty() ? no_index : add(package.entry);
+                facts.package_roots.push_back({source_root, package_root, entry_root});
+            }
+        }
+        const uint32_t status = hook(facts, *this, dump);
+        merge(entry_start);
+        return status;
+    }
+
     // `partial`: return what loaded even after errors (load_program_partial).
     Program run(bool keep_partial = false) {
         partial = keep_partial;
@@ -1265,21 +1469,115 @@ class Loader {
         return std::move(program);
     }
 };
+// P3.3b (D-P3.61): the Crux load walk over a scratch loader (a fresh parse of the entry, the
+// given imports, the entry's diagnostics before the load, so the error limit counts alike).
+// Its status, dump body and the diagnostics it added to the entry copy.
+struct WalkResult {
+    uint32_t status = 1;
+    std::string dump;
+    std::vector<Diagnostic> diagnostics;
+};
+WalkResult shadow_walk(const Source& entry, size_t entry_start, const std::vector<Import>& imports,
+                       const fs::path& root, const SourcePlan* plan, const BuildConfig& build) {
+    const DumpPause pause;
+    WalkResult result;
+    Source copy{entry.path, entry.text, {}};
+    Module module;
+    try {
+        copy.validate();
+        auto tokens = lex(copy);
+        module = parse(copy, tokens);
+    } catch (const Stop&) {}
+    module.imports = imports;
+    copy.diagnostics.assign(entry.diagnostics.begin(),
+                            entry.diagnostics.begin() + static_cast<ptrdiff_t>(entry_start));
+    try {
+        Loader scratch(copy, std::move(module), root, plan, build);
+        result.status = scratch.run_walk(load_walk_hook, result.dump);
+    } catch (const Stop&) {
+        result.status = 1;
+    }
+    result.diagnostics.assign(copy.diagnostics.begin() + static_cast<ptrdiff_t>(entry_start),
+                              copy.diagnostics.end());
+    return result;
+}
+Program run_loader(Source& entry, Module module, const fs::path& root,
+                   const SourcePlan* source_plan, const BuildConfig& build,
+                   const BodySkips* skips) {
+    if (!load_walk_hook) {
+        Loader loader(entry, std::move(module), root, source_plan, build);
+        loader.skip_bodies(skips);
+        return loader.run();
+    }
+    const size_t entry_start = entry.diagnostics.size();
+    const auto imports = module.imports;
+    Loader loader(entry, std::move(module), root, source_plan, build);
+    loader.skip_bodies(skips);
+    try {
+        auto program = loader.run();
+        auto walk = shadow_walk(entry, entry_start, imports, root, source_plan, build);
+        if (walk.status == walk_not_run) {
+            return program;
+        }
+        if (walk.status != 0 || !walk.diagnostics.empty()) {
+            entry.diagnostics.push_back(
+                {"E9000",
+                 "internal compiler error: the Crux load walk diverged (" +
+                     (walk.diagnostics.empty()
+                          ? "status " + std::to_string(walk.status)
+                          : walk.diagnostics[0].code + ' ' + walk.diagnostics[0].message) +
+                     "); please report",
+                 {0, 0},
+                 std::nullopt});
+        } else {
+            load_walk_dump.emplace(entry.path, std::move(walk.dump));
+        }
+        return program;
+    } catch (const Stop&) {
+        // The C++ walk failed: the Crux walk's diagnostics replace its (frontend_diff diags).
+        auto walk = shadow_walk(entry, entry_start, imports, root, source_plan, build);
+        if (walk.status == walk_not_run) {
+            throw;
+        }
+        entry.diagnostics.resize(entry_start);
+        if (walk.status == 1 || walk.diagnostics.empty()) {
+            entry.diagnostics.push_back(
+                {"E9000",
+                 "internal compiler error: the Crux load walk " +
+                     std::string(walk.status == 1 ? "refused the program" : "reported nothing") +
+                     "; please report",
+                 {0, 0},
+                 std::nullopt});
+        }
+        entry.diagnostics.insert(entry.diagnostics.end(), walk.diagnostics.begin(),
+                                 walk.diagnostics.end());
+        throw;
+    }
+}
 } // namespace
+void set_load_walk_hook(LoadWalkHook hook) {
+    load_walk_hook = hook;
+}
+std::optional<std::string> take_load_walk_dump(const std::string& entry_path) {
+    if (!load_walk_dump || load_walk_dump->first != entry_path) {
+        return std::nullopt;
+    }
+    auto dump = std::move(load_walk_dump->second);
+    load_walk_dump.reset();
+    return dump;
+}
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target) {
-    return Loader(entry, std::move(module), root, source_plan, BuildConfig{&target}).run();
+    return run_loader(entry, std::move(module), root, source_plan, BuildConfig{&target}, nullptr);
 }
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const BuildConfig& build) {
-    return Loader(entry, std::move(module), root, source_plan, build).run();
+    return run_loader(entry, std::move(module), root, source_plan, build, nullptr);
 }
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const BuildConfig& build,
                      const BodySkips* skips) {
-    Loader loader(entry, std::move(module), root, source_plan, build);
-    loader.skip_bodies(skips);
-    return loader.run();
+    return run_loader(entry, std::move(module), root, source_plan, build, skips);
 }
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target,

@@ -1170,8 +1170,22 @@ void emit(const Source& source, const char* what, const std::string& body) {
 }
 } // namespace
 
+namespace {
+thread_local bool ast_dump_paused = false;
+} // namespace
+
+bool dumps_paused() {
+    return ast_dump_paused;
+}
+DumpPause::DumpPause() : previous(ast_dump_paused) {
+    ast_dump_paused = true;
+}
+DumpPause::~DumpPause() {
+    ast_dump_paused = previous;
+}
+
 void dump_module(const Source& source, const Module& module, const char* what) {
-    if (dump_path().empty()) {
+    if (dump_path().empty() || ast_dump_paused) {
         return;
     }
     Dumper dumper;

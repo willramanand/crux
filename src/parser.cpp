@@ -421,7 +421,7 @@ static void dump_tokens(const Source& s, const char* what, size_t from,
         const auto value = environment_value("CRUX_INTERNAL_DUMP").value_or("");
         return value.starts_with("tokens:") ? value.substr(7) : std::string();
     }();
-    if (path.empty()) {
+    if (path.empty() || dumps_paused()) {
         return;
     }
     std::string block = "file " + s.path + " " + what + " " + std::to_string(from) + " " +
