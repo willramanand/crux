@@ -480,3 +480,33 @@ Calls:
 - **D-C233:** `if let PATTERN` is sugar for a two-arm statement `match` (bindings scoped to the block, no
   exhaustiveness demand); `if let name = v` keeps the optional-unwrap meaning, so a bare identifier is never a
   binding-pattern catch-all there.
+
+### L2 slice 1 (`l2-1`: tuple types, multiple return, tuple destructuring)
+
+- Tuple types `(A, B, ...)` (D633): parsed as `Type::Form::Tuple` with elements in `params`; resolved canonically in
+  `make_tuple` (`src/checker.cpp`) to structural `Type::Named` records (`Structure::tuple = true` in
+  `Program::tuple_structures`) named `"(A, B, ...)"` with public fields `"0"`, `"1"`, ... so layout (`src/layout.cpp`),
+  `Plain` padding checks (D691), `Copy`/destructor/borrow/linear traits, borrow checking (`src/borrowing.cpp`), lowering
+  (`src/lowering/*`), debug info, and build-cache `layout_text` handle tuples uniformly. Resource trace logging
+  (`src/lowering/module.cpp`) skips tuple wrappers so space-containing canonical tuple names do not pollute drop traces.
+- Parser (`src/parser.cpp`): 2+ element tuple types and literals (`Expr::Initializer` with `text = "$tuple"`), postfix
+  `.0` and split `Token::FloatNumber` `.0.1` / `.0.x` index access, plus E0003 rejections for `()`, `(T,)`/`(x,)`, and
+  named tuple elements `(x: T, ...)` / `(x: v, ...)` noting `"use a struct for named fields"`. Struct initializers
+  `{ ... }` reject tuple target types (`E0102`), `wraps` rejects tuples (`E0305`), and `extern C` signatures / function
+  pointers / storage / `c struct` fields reject tuples (`E0609`, `"use a \`c struct\`"`).
+- Generics and interfaces: `substitute_instance_type`, `instance_parts` (`unify`), `mentions_type_parameter`,
+  `canonical_type_text`, `spells_self`/`mentions_self`/`requirement_type`/`requirement_matches`, `Instantiator::clone`
+  (`src/codegen/instances.cpp` cloning `Stmt::destructure` / `destructure_part` / `destructure_end`), and
+  `forget_root_checking` / `body_effect_mark` support tuples across generic calls, structs, and incremental rebuilds.
+- Tuple destructuring (D635, D-C204, D-C206): `let (a, b) = expr;`, `var (a, b)`, per-element `var`, `_`, trailing
+  `..`, optional `: Type` annotation, and recursive nested `let ((a, b), c) = expr;`. `let _ = expr;` fails E0003
+  (`discard expr;`), `(a, b) = ...;` fails E0106 (`swap`), and `_` / `..` over linear (`E0208`) or `Result` (`E0301`)
+  elements is rejected.
+- Tests (`tests/test_compiler.py`): `test_l2_1_tuples_basics_and_multi_return`,
+  `test_l2_1_tuple_destructuring_and_diagnostics`, `test_l2_1_tuples_borrows_plain_c_abi_generics`, and
+  `test_l2_1_tuples_incremental` (`--verify-incremental`), verified at debug+O0, release+O2, and
+  `CRUX_INTERNAL_RECHECK_INSTANCES=1`.
+- Not done yet (next batches):
+  - `L2.2`: struct destructuring `let { x, y } = p` + renames, patterns in `match` arms and `for ((k, v) in pairs)`,
+    `L1` `enumerate()`, and `H7.7` `sin_cos()` returning `(f32, f32)` / `(f64, f64)` (D921).
+  - `L2.3`: LSP hover / completion, `fmt-cx`, tree-sitter / VS Code / Zed grammars.

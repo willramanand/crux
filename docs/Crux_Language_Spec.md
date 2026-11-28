@@ -156,6 +156,7 @@ fn Player.is_alive(self: &Player): bool {
 | `Simd<T, N>`, `f32x4`, `u8x16`, ... | Fixed-lane SIMD vectors (SIMD and numeric hardware below) |
 | `void` | No result; not an instantiable variable type |
 | `T[N]` | Fixed-size array with compile-time length |
+| `(A, B, ...)` | Structural tuple of 2 or more elements (indexed access `.0`, `.1`, ...) |
 | `ArrayList<T>` | Owned dynamic contiguous storage |
 | `own T` | Unique ownership of a separately allocated `T` |
 | `&T` | Temporary shared read-only reference |
@@ -168,7 +169,9 @@ fn Player.is_alive(self: &Player): bool {
 
 `&Enemy?` means an optional read-only reference, not a reference to an optional enemy. A reference to optional storage is written `&(Enemy?)`. Similarly `own Image?` means `(own Image)?`. This grouping rule is intentional and must have parser tests. Repeated `??` optional type suffixes are forbidden. `??` in expressions is the null-default operator.
 
-Types are nominal except fundamental type constructors. `distinct EntityId: u64;` introduces a nominal value type requiring explicit checked conversion to/from its representation. Native enum and struct layouts are implementation details unless C layout is requested.
+Types are nominal except fundamental type constructors (including `(A, B, ...)` tuples). `distinct EntityId: u64;` introduces a nominal value type requiring explicit checked conversion to/from its representation. Native enum and struct layouts (and tuple layout, ordered as an anonymous struct) are implementation details unless C layout is requested; C ABI signatures, `c struct`/`c union` fields, and `extern C` storage reject tuples (`E0609`, with the fix to use a `c struct`).
+
+Tuples `(A, B, ...)` require at least 2 value elements (no `()` unit and no 1-tuples; unnamed elements access via `.0`, `.1`, etc., including nested `.0.1` and `&mut t.0` places). Multiple returns use tuples and compose with `fails` (`fn f(): (A, B) fails E`). A tuple is copyable iff every element is copyable, is `Plain` iff every element is `Plain` with no padding bytes, and holds borrows with `ref struct` storage rules when any element contains a borrow (D-C207). Destructuring binds tuple elements by position: `let (a, b) = expr;`, `var (a, b) = expr;`, per-element `var`, `_` wildcards, trailing `..`, and nested patterns `let ((a, b), c) = expr;`. `let _ = expr;` is invalid (`E0003`: use `discard expr;`), assignment destructuring `(a, b) = ...;` is invalid (`E0106`: use `swap`), and `_` / `..` cannot drop linear (`E0208`) or `Result` (`E0301`) elements (D-C204, D-C206).
 
 Arithmetic rules:
 
