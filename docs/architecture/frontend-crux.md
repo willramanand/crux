@@ -683,3 +683,18 @@ type-projection 2, sig-async 1, bound-foreign 1. Tests: `MEMBER_FILES`, `QUALIFI
 statements / qualified carry samples and bounds-display lose their sig-member allowance (each fails on
 86511f97). Carry (in order): sig-member-struct (interface_methods across tailed units), sig-fn-bound,
 globals, then s6 const items + named lengths, fields-annotation, s7, s8, `p_` display, bound-foreign.
+
+s4 closure bounds built (p3-4b9): `parameter_bounds(.., fn_bounds)` ports the C++ Fn-bound path for
+sealed and sig generics (template bounds keep refusing them); a `Fn` param's traits follow D766
+(closure => ref traits unless `Transfer`), `closure_ref` sets the scope ref bit for method own
+generics. Only an owner (`i < owners`) Fn bound still punts sig-fn-bound. Corpus 195 -> 104 tail
+units, 0 diffs; sig-fn-bound 63 -> 0, sig-member-struct 33 -> 5 (fewer tailed units), bound-foreign
+1 -> 0. Tails now: fields-annotation 33, array-length 21, fields-c-layout 13, type-foreign 7, type-form 7,
+type-fn 6, sig-member-struct 5, sig-c-abi 4, type-projection 3, fields-variant 2, type-dyn 2, sig-async 1.
+Test: `CLOSURE_FILES` (fails on 86511f97). The fmt-cx harness now reads sources + oracle tables via
+`@build::embed` .bin files (declare.cx passed the 1 MiB one-value cap). Globals (`storage` dump lines
++ E0207 / E0204 statics, extern C global name / runtime / duplicate / c_storage_fits) not started on
+the Crux side: needs link_symbol / c_symbol_name ports; D-P3.41 still free. Carry (in order):
+globals, sig-member-struct 5, owner Fn bounds, Self-mentioning arrays in interfaces (`Slice<Self.Item>`,
+`Self.X[N]`: C++ accepts them since fric-assoc, declare.cx still refuses every one), then s6 const items
++ named lengths, fields-annotation, s7, s8 c6 + c7, `p_` display.
