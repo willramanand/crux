@@ -1102,21 +1102,22 @@ if(BUILD_TESTING)
     add_test(NAME frontend-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode version --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff")
     set_tests_properties(frontend-diff PROPERTIES LABELS fast TIMEOUT 300)
+    # T2 (D-T2.2): frontend-diff-full / -tokens / -ast / -resolve run their own cpu/2 pool -> PROCESSORS 4 = ctest -j weight.
     add_test(NAME frontend-diff-full COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode diags --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-full")
-    set_tests_properties(frontend-diff-full PROPERTIES TIMEOUT 900)
+    set_tests_properties(frontend-diff-full PROPERTIES TIMEOUT 900 PROCESSORS 4)
     # P3.1: diags + every lex's token dump (C++ vs Crux lexer) over the same corpus.
     add_test(NAME frontend-diff-tokens COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode tokens --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-tokens")
-    set_tests_properties(frontend-diff-tokens PROPERTIES TIMEOUT 900)
+    set_tests_properties(frontend-diff-tokens PROPERTIES TIMEOUT 900 PROCESSORS 4)
     # P3.2: diags + every parse's AST dump (C++ parser vs the Crux parser) over the same corpus.
     add_test(NAME frontend-diff-ast COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode ast --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-ast")
-    set_tests_properties(frontend-diff-ast PROPERTIES TIMEOUT 900)
+    set_tests_properties(frontend-diff-ast PROPERTIES TIMEOUT 900 PROCESSORS 4)
     # P3.3: diags + every loaded program's module resolution (C++ loader vs the Crux resolver).
     add_test(NAME frontend-diff-resolve COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
       "$<TARGET_FILE:cruxc>" --mode resolve --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-resolve")
-    set_tests_properties(frontend-diff-resolve PROPERTIES TIMEOUT 900)
+    set_tests_properties(frontend-diff-resolve PROPERTIES TIMEOUT 900 PROCESSORS 4)
   endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
