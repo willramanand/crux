@@ -2648,7 +2648,12 @@ std::string byte_cast_instance_error(const Program& program, const std::string& 
 // associated type for a concrete argument, a projection of a parameter argument (a generic body
 // calling another), else the projection unchanged (the bound check reports).
 // DF.3b (D124): a projection of a `ref type` carries an opaque loan set (like `<ref T>`).
-Type projection_type(const Type& parameter, const std::string& name, bool borrows = false);
+// RF2.d.7 (F-049): `copies` = the associated type is bounded `Copy` / `Plain` (copyable leaf).
+Type projection_type(const Type& parameter, const std::string& name, bool borrows = false,
+                     bool copies = false);
+// RF2.d.7 (F-049): whether associated type `a` is written `type Name: Copy` / `Plain` (markers
+// are builtin names, so this needs no resolved bound).
+bool associated_copies(const AssociatedType& a);
 std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t);
 Type project_associated(const Program& program, const GenericParam& parameter, const Type& argument,
                         const Type& projection);

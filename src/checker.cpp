@@ -982,6 +982,7 @@ bool c_distinct_value(const Program& program, const Type& t) {
     }
     return repr.integer() && repr.bits() <= 64;
 }
+const GenericParam* scope_type_parameter(const Program& program, const Type& t);
 // H2.3b (spec section 15 Raw memory rule 7, D672): whether every bit pattern of `t` is a valid
 // value. Plain = integers, floats, sized arrays of Plain, structs (incl. instances) of all-Plain
 // fields with no padding bytes and no destructor; a type parameter is Plain when bounded
@@ -1012,6 +1013,11 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
                     break;
                 }
             }
+        }
+        // RF2.d.7 (F-049): a projection `T.Name` of a `type Name: Plain;`.
+        if (const auto* q = projection_parts(t) ? scope_type_parameter(program, t) : nullptr;
+            q && q->plain_bound) {
+            return true;
         }
         return fail([&] { return shown() + " has no `" + display_type(t) + ": Plain` bound"; });
     case Type::Array: {
@@ -4288,17 +4294,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             const auto name = spelled.substr(dot + 1);
             bool declared = false;
             bool borrows = false;
+            bool copies = false; // RF2.d.7 (F-049): `type Name: Copy;`
             for (const auto& [_, interface] : parameter.interfaces) {
                 for (const auto& a : interface->types) {
                     declared = declared || a.name == name;
                     borrows = borrows || (a.name == name && a.ref);
+                    copies = copies || (a.name == name && associated_copies(a));
                 }
             }
             if (declared && parameter.type.form != Type::Parameter) {
                 // RF2.d.2 (F-030): an instance's field `B.Device` with B bound to its argument
                 // (instantiate binds the template's params to the args): the argument's type.
-                return project_associated(program, parameter, parameter.type,
-                                          projection_type(Type{parameter.name}, name, borrows));
+                return project_associated(
+                    program, parameter, parameter.type,
+                    projection_type(Type{parameter.name}, name, borrows, copies));
             }
             if (!declared) {
                 std::string message = "type parameter '" + parameter.name;
@@ -4314,7 +4323,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 })) {
                 return parameter.type; // D740: `T.Output` of an operator bound is T
             }
-            return projection_type(parameter.type, name, borrows);
+            return projection_type(parameter.type, name, borrows, copies);
         }
     }
     Module* target = &unit.module;
@@ -4806,16 +4815,24 @@ std::string atomic_instance_lock_free(const Program& program, const Type& type) 
     }
     return atomic_lock_free(program, atomic->instance_args[0]);
 }
-Type projection_type(const Type& parameter, const std::string& name, bool borrows) {
+Type projection_type(const Type& parameter, const std::string& name, bool borrows, bool copies) {
     Type projection{parameter.name.str() + "." + name};
     projection.form = Type::Parameter;
-    if (borrows) {
-        // D124 + D760: one opaque loan set, exclusive (a `&mut` may hide inside), not Copy.
+    if (borrows || copies) {
         projection.traits = std::make_shared<TypeTraits>();
+        projection.traits->copyable = copies;
+    }
+    if (borrows) {
+        // D124 + D760: one opaque loan set, exclusive (a `&mut` may hide inside) unless Copy.
         projection.traits->borrows = true;
-        projection.traits->mutable_borrows = true;
+        projection.traits->mutable_borrows = !copies;
     }
     return projection;
+}
+bool associated_copies(const AssociatedType& a) {
+    return !a.bound.empty() && std::ranges::any_of(a.bound.front().bounds, [](const auto& b) {
+        return b == "Copy" || b == "Plain";
+    });
 }
 std::optional<std::pair<std::string, std::string>> projection_parts(const Type& t) {
     if (t.form != Type::Parameter) {
@@ -4835,7 +4852,8 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
         return projection;
     }
     if (argument.form == Type::Parameter) {
-        return projection_type(argument, parts->second, projection.borrow_parameter());
+        return projection_type(argument, parts->second, projection.borrow_parameter(),
+                               projection.copyable());
     }
     // c7 slice 3 (D735): a builtin scalar's operator Output is the scalar itself.
     // With bound args naming another type (`f32 impl ops::Mul<V>;`, bound `Mul<V>`) the
@@ -4998,6 +5016,24 @@ static void reproject_instance_fields(Program& program) {
         }
     }
 }
+// RF2.d.7 (F-049): the first marker of associated type bound `bound` that binding `t` misses
+// ("Copy" / "Plain" / "Share" / "Transfer"), or null.
+static const char* associated_marker_miss(const Program& program, const GenericParam& bound,
+                                          const Type& t) {
+    if ((bound.copy_bound || bound.plain_bound) && !t.copyable()) {
+        return bound.copy_bound ? "Copy" : "Plain";
+    }
+    if (bound.plain_bound && !plain_type(program, t)) {
+        return "Plain";
+    }
+    if (bound.share_bound && !marker_type(program, t, true)) {
+        return "Share";
+    }
+    if (bound.transfer_bound && !marker_type(program, t, false)) {
+        return "Transfer";
+    }
+    return nullptr;
+}
 std::string associated_bound_miss(const Program& program, const GenericParam& parameter,
                                   const Type& argument, const std::string& name,
                                   const Type& projected) {
@@ -5013,6 +5049,12 @@ std::string associated_bound_miss(const Program& program, const GenericParam& pa
                 continue;
             }
             const auto& bound = a.bound.front();
+            if (const char* marker = associated_marker_miss(program, bound, projected)) {
+                return "associated type '" + name + "' of " + owner->name + " for " +
+                       display_type(argument) + " is `" + display_type(projected) +
+                       "`, which is not " + marker + " (its bound in the interface)" +
+                       bound_failure_tail(program, marker, projected);
+            }
             for (size_t j = 0; j < bound.interfaces.size(); ++j) {
                 const auto* interface = bound.interfaces[j].second;
                 static const std::vector<Type> none;
@@ -8251,7 +8293,10 @@ class Checker {
             const bool borrows = bound && std::ranges::any_of(bound->types, [&](const auto& a) {
                                      return a.name == name && a.ref;
                                  });
-            return projection_type(self, name, borrows);
+            const bool copies = bound && std::ranges::any_of(bound->types, [&](const auto& a) {
+                                    return a.name == name && associated_copies(a);
+                                });
+            return projection_type(self, name, borrows, copies);
         }
         if (want.form == Type::Named && want.args && mentions_self(want)) {
             return resolve_self_args(program, owner, bound, want, self,
@@ -21766,8 +21811,10 @@ class Phases {
     void resolve_bounds(Unit& unit, Function& f) {
         resolve_bounds(unit, f.generics, true);
     }
-    // R4-2 (D1013): `type Name: B1 + B2;` resolved once, in the interface's unit `owner`;
-    // interface bounds only (a marker bound is E0901). Null when Name has no bound.
+    // R4-2 (D1013): `type Name: B1 + B2;` resolved once, in the interface's unit `owner`.
+    // RF2.d.7 (F-049): the Copy / Plain / Share / Transfer markers join the interface bounds
+    // (every binding must meet them, check_associated_bounds / associated_bound_miss). Null
+    // when Name has no bound.
     const GenericParam* associated_type_bound(Unit& owner, const AssociatedType& a) {
         if (a.bound.empty()) {
             return nullptr;
@@ -21784,14 +21831,10 @@ class Phases {
                 }
             } restore{program, scope};
             resolve_bounds(owner, a.bound, false);
-            const auto& b = a.bound.front();
-            if (b.copy_bound || b.plain_bound || b.share_bound || b.transfer_bound ||
-                b.linear_bound) {
-                owner.source->fail("E0901",
-                                   "a marker bound (Copy / Plain / Share / Transfer) on "
-                                   "associated type '" +
-                                       a.name + "' is not supported; bound it by interfaces",
-                                   a.span);
+            if (a.bound.front().linear_bound) {
+                owner.source->fail(
+                    "E0901", "a linear bound on associated type '" + a.name + "' is not supported",
+                    a.span);
             }
         }
         return &a.bound.front();
@@ -22134,9 +22177,15 @@ class Phases {
                         GenericParam q;
                         q.name = p.name + "." + a.name;
                         q.span = p.span;
-                        q.type = projection_type(p.type, a.name, a.ref);
+                        q.type = projection_type(p.type, a.name, a.ref, associated_copies(a));
                         q.interfaces = bound->interfaces;
                         q.interface_args = bound->interface_args;
+                        // RF2.d.7 (F-049): the markers too (marker_rule / plain_rule / bound
+                        // checks read them off the scope's projection).
+                        q.copy_bound = bound->copy_bound;
+                        q.plain_bound = bound->plain_bound;
+                        q.share_bound = bound->share_bound;
+                        q.transfer_bound = bound->transfer_bound;
                         p.projections.push_back(std::move(q));
                     }
                 }
@@ -23469,6 +23518,12 @@ class Phases {
                     // a bare `T` or a conditional / arg-carrying conformance is checked per
                     // instance (instances.cpp, associated_bound_miss).
                     const bool generic = type_mentions_parameter(b.type);
+                    // RF2.d.7 (F-049): marker bounds wait for final traits (the traits phase
+                    // runs after signatures: a destructor clears Copy there).
+                    if (!generic && (bound->copy_bound || bound->plain_bound ||
+                                     bound->share_bound || bound->transfer_bound)) {
+                        pending_associated_markers.push_back({b, bound});
+                    }
                     if (generic && (b.type.form != Type::Named || !b.type.traits ||
                                     !b.type.traits->parametric)) {
                         continue;
@@ -23497,6 +23552,25 @@ class Phases {
             });
         }
         pending_associated_bounds.clear();
+    }
+    // RF2.d.7 (F-049): a concrete binding of `type Device: Copy;` (or Plain / Share / Transfer)
+    // that misses the marker; a generic one is checked per instance (associated_bound_miss).
+    std::vector<std::pair<PendingAssociatedBound, const GenericParam*>> pending_associated_markers;
+    void check_associated_markers() {
+        for (const auto& [b, bound] : pending_associated_markers) {
+            recover(*b.unit->source, [&] {
+                if (const char* marker = associated_marker_miss(program, *bound, b.type)) {
+                    b.unit->source->fail("E0414",
+                                         "associated type '" + b.name + "' of " +
+                                             b.interface->name + " is `" + display_type(b.type) +
+                                             "`, which is not " + marker +
+                                             " (its bound in the interface)" +
+                                             bound_failure_tail(program, marker, b.type),
+                                         b.span);
+                }
+            });
+        }
+        pending_associated_markers.clear();
     }
     void check_associated_consts(Unit& unit, Unit* interface_unit, const Interface& interface,
                                  const std::string& written, const std::string& key,
@@ -24578,6 +24652,7 @@ class Phases {
     void bodies() {
         program.checking_phase = Program::phase_bodies;
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
+        check_associated_markers();
         for (size_t index : units_in_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];

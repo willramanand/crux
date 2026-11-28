@@ -11021,6 +11021,74 @@ fn main(): i32 {
                 self.reject("module main;\ninterface L { fn all(self: &Self): " + bare + "; }\n"
                             "fn main(): i32 { return 0; }\n", "E0901", status="unsupported")
 
+    def test_interface_associated_type_marker_bounds(self):
+        # RF2.d.7 (Rhift F-049): `type Device: Copy + Share + Transfer;` was E0901. The markers
+        # now ride on the projection (`self.raw` of a `B.Device` copies, no E0205; `&B.Device`
+        # meets `T: Share + Transfer + Copy`) and every binding is checked: a concrete one when
+        # traits are final, a generic one per instance that uses it (E0414 both).
+        rhift = ("module main;\ninterface Backend {\n    type Device: Copy + Share + Transfer;\n"
+                 "    type Queue: Copy;\n    fn open(): Self.Device;\n"
+                 "    fn queue(dev: Self.Device): Self.Queue;\n"
+                 "    fn wait(dev: Self.Device, q: Self.Queue): i32;\n    fn close(dev: Self.Device);\n}\n"
+                 "struct NullDevice { id: i32; }\nstruct Null impl Backend {}\n"
+                 "type Null.Device = NullDevice;\ntype Null.Queue = u32;\n"
+                 "fn Null.open(): NullDevice { return NullDevice { id: 20 }; }\n"
+                 "fn Null.queue(dev: NullDevice): u32 { return 1; }\n"
+                 "fn Null.wait(dev: NullDevice, q: u32): i32 { return dev.id + q as i32; }\n"
+                 "fn Null.close(dev: NullDevice) {}\n"
+                 "struct Core<B: Backend> { raw: B.Device; q: B.Queue; }\n"
+                 "fn Core.new(): Core<B> { let d = B.open(); return Core<B> { raw: d, q: B.queue(d) }; }\n"
+                 "fn Core.ping(self: &Core<B>): i32 { return B.wait(self.raw, self.q); }\n"
+                 "drop fn Core(self: &mut Core<B>) { B.close(self.raw); }\n"
+                 "fn shared<T: Share + Transfer + Copy>(t: &T): i32 { let u = *t; discard u; return 0; }\n"
+                 "fn twice<B: Backend>(c: &Core<B>): i32 {\n    let d = c.raw;\n    let e = d;\n"
+                 "    return B.wait(d, c.q) + B.wait(e, c.q) - 42 + shared(&c.raw);\n}\n"
+                 "fn main(): i32 { let c = Core<Null>.new(); return c.ping() * 2 + twice(&c); }\n")
+        self.native(rhift, exit_code=42)  # 21 * 2 + (21 + 21 - 42)
+        self.native(rhift, exit_code=42, mode="release")
+        # Unbounded, a field read still moves (the soundness side of the projection's Copy).
+        self.reject(rhift.replace("type Device: Copy + Share + Transfer;", "type Device;"), "E0102")
+        self.reject("module main;\ninterface Dev {\n    type Raw;\n    fn id(x: Self.Raw): Self.Raw;\n}\n"
+                    "struct C<B: Dev> { raw: B.Raw; }\n"
+                    "fn peek<B: Dev>(c: &C<B>) { let r = c.raw; discard r; }\n"
+                    "fn main(): i32 { return 0; }\n", "E0205")
+
+        def misses(bound, binding, extra, needle):
+            text = ("module main;\ninterface Dev {\n    type Raw: " + bound + ";\n"
+                    "    fn id(x: Self.Raw): Self.Raw;\n}\n" + extra +
+                    "struct N impl Dev {}\ntype N.Raw = " + binding + ";\n"
+                    "fn N.id(x: " + binding + "): " + binding + " { return x; }\n"
+                    "fn main(): i32 { return 0; }\n")
+            result = self.invoke("check", self.fixture(text), "--format", "json")
+            data = self.envelope(result)
+            self.assertNotEqual(result.returncode, 0)
+            messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0414"]
+            self.assertTrue(any(needle in m for m in messages), data)
+
+        owned = "struct Owned { id: i32; }\ndrop fn Owned(self: &mut Owned) {}\n"
+        for bound, binding, extra, needle in (
+                ("Copy", "Owned", owned, "is `main::Owned`, which is not Copy"),
+                ("Plain", "bool", "", "is `bool`, which is not Plain"),
+                ("Share", "u8*", "", "is `u8*`, which is not Share"),
+                ("Copy + Transfer", "u8*", "", "is `u8*`, which is not Transfer")):
+            with self.subTest(bound=bound, binding=binding):
+                misses(bound, binding, extra, needle)
+        # A generic binding (`type W.Raw = T;`) is checked per instance that relies on it.
+        generic = ("module main;\ninterface Dev {\n    type Raw: Copy;\n    fn make(): Self.Raw;\n}\n"
+                   + owned + "struct W<T> impl Dev {}\ntype W.Raw = T;\n"
+                   "fn W.make(): T { return W.make(); }\nstruct C<B: Dev> { raw: B.Raw; }\n"
+                   "drop fn C(self: &mut C<B>) { let a = self.raw; let b = self.raw; }\n"
+                   "fn g(): i32 { let c = C<W<Owned>> { raw: W<Owned>.make() }; return 0; }\n"
+                   "fn main(): i32 { return g(); }\n")
+        source = self.fixture(generic)
+        result = self.invoke("build", source, "-o", source.parent / "p.exe", "--format", "json")
+        data = self.envelope(result)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0414"], data)
+        self.assertIn("for main::W<main::Owned> is `main::Owned`, which is not Copy",
+                      data["diagnostics"][0]["message"])
+        self.accept(generic.replace("W<Owned>", "W<i32>"))
+
     def test_fn_types_over_generic_params(self):
         # RF2.d.2 (Rhift F-035): `type Callback<T> = &Fn(&mut Boxed<T>);` and `fn(&mut Boxed<T>)`
         # params were E0901 "function pointer types over generic parameters"; substitute / unify
@@ -16571,8 +16639,10 @@ fn main(): i32 {
             (rhi + " u8 impl Rhi; type u8.Dev = bool; fn u8.device(self: &u8): bool"
                    " { return true; } fn main() {}",
              "E0414", "is `bool`", "error"),
-            (rhi.replace("type Dev: Device;", "type Dev: Copy;") + " fn main() {}",
-             "E0901", "marker bound", "unsupported"),
+            # RF2.d.7 (D1103): Copy / Plain / Share / Transfer are accepted (was E0901);
+            # `Linear` is no bound spelling (a `<linear T>` prefix).
+            (rhi.replace("type Dev: Device;", "type Dev: Linear;") + " fn main() {}",
+             "E0102", "'Linear' is not a bound", "error"),
             (rhi.replace("type Dev: Device;", "type Dev: Nope;") + " fn main() {}",
              "E0102", "unknown interface 'Nope'", "error"),
         ]:
