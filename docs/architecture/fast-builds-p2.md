@@ -875,7 +875,7 @@ D-P2.63: Linux link-size PASS, Windows link-size + perf-gate PASS, G8 `-TidySinc
 - lsp-incremental-full (G10 only): 600 s ctest timeout, twice (gate + isolated rerun); same test 190 s on Linux
   Debug (G4 PASS) -> TSan slowdown x host load, no race report; not compared against base under TSan. Open for the lead.
 - conformance + ir-sink-equivalence (G3 + G4 + G10): only `test_std_alloc_ref_heap_path_has_no_indirect_call` (> 1 `.ll`
-  since a3 per-module CGUs) -> **pre-existing main** (fails on `57f15568` / `d1e34801` too); separate fixer, not touched.
+  since a3 per-module CGUs) -> **fixed on main 57637d06 (test expectations)** (was failing on `57f15568` / `d1e34801`); not an a7 defect.
 - borrow-scaling (G3): widematch pass ratio 6.04..7.19 > 6, mixed pass / fail in isolated reruns on the tip; base
   `8de355b6` (pre-a-lane) fails worse every rerun (10.06 / 10.78 / 10.73) -> pre-existing load-sensitive, not a-lane.
 - link-size (G4 + G10 Linux; Windows passes): **a-lane regression, fixed** (D-P2.63). `--why-live` showed std.fs

@@ -1044,8 +1044,8 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       bounded (D-P2.39), summary self dep refused (D-P2.61); debt sweep; heavy gates on the tip -> ELF jump-table
       gc leak fixed (D-P2.63). Timing pending (D-P2.62). Sign-off:
   - [x] automated: G1 G8 green; O1 incremental fuzz 40 seq green; link-size Linux fixed (D-P2.63)
-  - [ ] automated: G3 / G4 / G10 fully green on the tip (Notes `### a7`: alloc_ref .ll = pre-existing main, other
-        fixer; borrow-scaling load-sensitive, base worse; perf-gate Linux record stale since copied from Windows;
+  - [ ] automated: G3 / G4 / G10 fully green on the tip (Notes `### a7`: alloc_ref .ll = fixed on main 57637d06
+        (test expectations); borrow-scaling load-sensitive, base worse; perf-gate Linux record stale since copied from Windows;
         TSan lsp-incremental-full 600 s timeout x2)
   - [ ] quiet window (lead): a5 Win / Linux 1M + 100k cold O2 pair x3, gate 1M Linux / Win <= 1.25x
   - [ ] quiet window (lead): a6 O1 / O2 100k compile rows + runtime kernels `--crux-variant o1=--opt-level=1`,
