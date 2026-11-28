@@ -245,6 +245,10 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   of a unit that tails before its requirements resolve is not known clean: its later bound uses punt
   `bound-foreign`. types_parity compares unit by unit like frontend_diff (std units may tail; project
   units only on the `sig-*` reasons a sample names).
+- D-P3.40 (P3.4b s4 carry) Facts format 4: one target word after the units (1 = LLP64 `long`,
+  2 = unsigned plain `char`, 4 = the program has a target), bounded at 7 (selftest refusal), so the
+  Crux resolver maps C scalars exactly as target.cpp c_scalar_type without a target table of its own.
+  Statement members are found by the target's written name (first or last dot) and punt sig-member.
 
 ## Format-bump plan
 
@@ -644,3 +648,22 @@ sig-destructor, sig-member (statement_method_type / statement_structure, needs s
 sig-sealed (sealed std owners), sig-mutable-borrow (contains_mutable_borrow on params / instances),
 type-c-scalar, sig-target, sig-arena, globals (static_signature / c_storage), then s6 const items +
 named lengths, fields-annotation, s7, s8, `p_` display, bound-foreign.
+
+s4 carry built (p3-4b8, D-P3.40): owner bounds (a fitting re-spell merges its bounds + `linear` into
+the adopted params), destructors (E0111 / E0102 / E0609, method rules skipped), mutable_borrows read as
+C++ does before Phases::traits (struct / enum instances unsettled = false, tuples settled from their
+elements; a parametric tuple punts), sealed built-in owners (`fn Slice.m` / `fn Option.m` adopt a plain
+`T`, `Self` = `&T[]` / `&mut T[]` / `T?` / the scalar; E0415 outside shipped std, E0102 / E0101, receiver
+read stripped), the arena carriers (sealed_carrier + fresh_loan / carried_view), target-gated fns
+(target.cpp drops inactive ones first; the punt guarded nothing), target C scalars. D-P3.40: facts
+format 4 appends one target word (1 = LLP64 `long`, 2 = unsigned plain `char`, 4 = has a target;
+bounded at 7, selftest refusal case) so `c_int` etc. map as target.cpp c_scalar_type. A `fn T.m` whose
+target (first or last dot) has a statement `T impl I;` is a statement member there (sig-member, over-
+approximate by written name). Corpus 1611 checked, 838 -> 396 tail units, 0 diffs. Tails now:
+sig-member 186, sig-fn-bound 63, bound-foreign 48, fields-annotation 33, array-length 21,
+fields-c-layout 13, type-foreign 7, type-form 7, type-fn 6, sig-c-abi 4, fields-variant 2, type-dyn 2,
+type-projection 2, sig-async 1, sig-from-field 1. Tests: `DESTRUCTOR_FILES`, `MUTABLE_FILES`,
+`SEALED_FILES`, `ARENA_FILES` (std_want), `TARGET_FILES`, `C_SCALAR_FILES`, owner_bounds carry sample
+(each fails on 88af8964). Carry (in order): sig-member (statement_method_type / statement_structure),
+sig-fn-bound (closure bounds), globals, then s6 const items + named lengths, fields-annotation, s7, s8,
+`p_` display, bound-foreign.
