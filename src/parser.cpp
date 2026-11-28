@@ -5368,6 +5368,9 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
         std::cerr << "type-scan " << parser.type_scan_tokens() << '\n';
         std::cerr << "statement-scan " << parser.statement_scan_tokens() << '\n';
     }
+    if (!layout) {
+        dump_module(source, result, "file");
+    }
     return result;
 }
 bool parse_lazy_body(Source& source, Function& f) {
@@ -5394,6 +5397,7 @@ bool parse_lazy_body(Source& source, Function& f) {
     }
     f.body = std::move(body);
     f.lazy_body = {};
+    dump_lazy_body(source, f);
     return true;
 }
 } // namespace crux

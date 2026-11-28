@@ -11,9 +11,12 @@
 - The crux driver passes CRUX_FRONTEND through to cruxc.
 - P3.1 lexer: selftest `lex` (cxf_lex bounds + skip refusals), every lex of a crux run goes through the
   hook (token dump), lex errors / E0002 nesting identical to C++, skipping + lazy-body lexes hooked.
+- P3.2 AST dump: CRUX_INTERNAL_DUMP=ast:<path> writes one `crux-ast-1` block per parsed module,
+  byte-identical across runs.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -119,8 +122,56 @@ def lexer(cruxc, work):
           "crux lazy bodies lex through the hook", lazy)
 
 
+AST_PROGRAM = """module shapes;
+struct Point {
+    x: i32;
+    y: i32;
+}
+enum Event {
+    quit,
+    resize { width: i32, height: i32 },
+}
+fn pick<T: Copy>(a: T, b: T): T {
+    return a;
+}
+fn main(): i32 {
+    let k = 2;
+    let add = fn(x: i32): i32 => x + k;
+    let event = Event.resize { width: 20, height: 22 };
+    let p = Point { x: pick<i32>(1, 2), y: add(3) };
+    return match event {
+        .quit => p.x,
+        .resize { width, height } => width + height + p.y,
+    };
+}
+"""
+
+
+def ast_dump(cruxc, work):
+    """P3.2: CRUX_INTERNAL_DUMP=ast:<path> dumps every parsed Module, deterministically."""
+    program = work / "shapes.cx"
+    program.write_text(AST_PROGRAM, encoding="utf-8")
+    dumps = []
+    for n in range(2):
+        dump = work / f"ast{n}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", program, "--frontend=cxx"], work,
+                     CRUX_INTERNAL_DUMP=f"ast:{dump}")
+        dumps.append(dump.read_bytes() if dump.exists() else b"")
+        check(result.returncode == 0, "ast dump run", result)
+    text = dumps[0].decode("utf-8", "replace")
+    blocks = re.split(r"(?m)^file ", text)[1:]
+    ours = [b for b in blocks if b.split("\n", 1)[0].endswith("shapes.cx file cxx")]
+    check(len(ours) == 1 and ours[0].split("\n")[1] == "crux-ast-1",
+          "ast dump: one `file` block for the entry, headed crux-ast-1 (" + text[:200] + ")")
+    for needle in ('name "shapes"', 'Function "main"', 'Function "pick"', 'Structure "Point"',
+                   'Enumeration "Event"', "generics 1", "MatchArm", "Expr Binary", "\n    closure\n"):
+        check(needle in text, f"ast dump has {needle!r}")
+    check(dumps[0] != b"" and dumps[0] == dumps[1], "ast dump is byte-identical across runs")
+
+
 def main():
-    cruxc, crux, work = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    cruxc, crux, work =Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     hello = work / "hello.cx"
@@ -193,6 +244,7 @@ def main():
           "crux passes CRUX_FRONTEND to cruxc", result)
 
     lexer(cruxc, work)
+    ast_dump(cruxc, work)
 
     for failure in failures:
         print("FAIL", failure)

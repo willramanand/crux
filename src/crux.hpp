@@ -2507,6 +2507,13 @@ std::optional<std::vector<Token>> lex_skipping(Source& source, const std::vector
 using LexHook = std::optional<std::vector<Token>> (*)(Source& source, size_t from, size_t to,
                                                       const std::vector<Span>* skips);
 void set_lex_hook(LexHook hook);
+// P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
+// block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the
+// lazily parsed `function`); parse() dumps its result (what = "file"), parse_lazy_body a success
+// ("lazy"). parse_hooked() = a parser hook is set (the block's frontend field); false until P3.2.
+void dump_module(const Source& source, const Module& module, const char* what);
+void dump_lazy_body(const Source& source, const Function& function);
+bool parse_hooked();
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);
