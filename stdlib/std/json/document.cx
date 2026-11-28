@@ -418,7 +418,7 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                 if (n.is_integer()) {
                     match n.as_i64() {
                         ok(iv) => {
-                            try push_node(&mut tape, input_slice, NK_I64, iv as u64);
+                            try push_node(&mut tape, input_slice, NK_I64, memory::bitcast<u64>(iv));
                         },
                         err(_e1) => {
                             match n.as_u64() {

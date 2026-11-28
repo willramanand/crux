@@ -1,0 +1,48 @@
+/// File-backed JSON loading helper (`docs/architecture/std-json.md`, File map / J.4-J.5).
+///
+/// Layer: os.
+module std::json::file;
+
+import std::fmt;
+import std::fs;
+import std::io;
+import std::json::document::Document;
+import std::json::error::Error as JsonError;
+import std::json::error::Options;
+import std::memory::AllocRef;
+import std::path::PathLike;
+import std::string::StringView;
+
+/// Error returned when loading and parsing a JSON file from disk.
+pub enum LoadError impl fmt::Describe {
+    io {
+        pub error: io::Error,
+    },
+    parse {
+        pub error: JsonError,
+    },
+}
+
+/// Readable description of a file load/parse error (`fmt::Describe`).
+pub fn LoadError.description(self: &Self): StringView {
+    return match self {
+        .io { error: e } => e.description(),
+        .parse { error: e } => e.description(),
+    };
+}
+
+/// Reads `path` using `allocator` and parses it as JSON under `options`.
+pub fn load_file<ref P: PathLike>(
+    path: P,
+    options: &Options,
+    allocator: AllocRef
+): Document fails LoadError {
+    var bytes = match fs::read_file(move path, move allocator) {
+        ok(b) => move b,
+        err(e) => { return err(LoadError.io { error: e }); },
+    };
+    match Document.from_bytes(move bytes, options) {
+        ok(doc) => { return ok(move doc); },
+        err(e) => { return err(LoadError.parse { error: e }); },
+    }
+}

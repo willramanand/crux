@@ -1,0 +1,31 @@
+/// RFC 8259 / JSONC / RFC 6901 JSON parser, DOM, and writer (`docs/architecture/std-json.md`).
+///
+/// Layer: coll. (`std::json::file` is in the `os` layer; import it directly when reading files.)
+module std::json;
+
+pub import std::json::error::ErrorKind;
+pub import std::json::error::Error;
+pub import std::json::error::Duplicates;
+pub import std::json::error::Surrogates;
+pub import std::json::error::Options;
+
+pub import std::json::reader::Token;
+pub import std::json::reader::Str;
+pub import std::json::reader::Number;
+pub import std::json::reader::Reader;
+
+pub import std::json::document::Kind;
+pub import std::json::document::Document;
+pub import std::json::document::Value;
+pub import std::json::document::Member;
+pub import std::json::document::Members;
+pub import std::json::document::Items;
+pub import std::json::document::parse;
+pub import std::json::document::parse_bytes;
+
+pub import std::json::writer::Format;
+pub import std::json::writer::WriteError;
+pub import std::json::writer::Writer;
+pub import std::json::writer::value_to_string;
+pub import std::json::writer::try_to_string;
+pub import std::json::writer::to_string;
