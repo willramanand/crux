@@ -115,6 +115,11 @@ pub ref struct G {
     owner_names: ArrayList<u32>;
     /// The current top-level item's `@target` conditions (k_predicate ids).
     conds: ArrayList<u32>;
+    /// C++ `builtins`: the `@ns::name` stack not attached yet (k_annotation ids) + each one's
+    /// registry bits (host predicate mode 2); `fn_notes` = the ones the next fn node takes.
+    builtins: ArrayList<u32>;
+    builtin_bits: ArrayList<u32>;
+    fn_notes: ArrayList<u32>;
     /// The current declaration's `pub(std)` span (`std_end` 0 = none).
     std_start: usize;
     std_end: usize;
@@ -167,6 +172,9 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         owners_scanned: false,
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
+        builtins: ArrayList<u32>.new(),
+        builtin_bits: ArrayList<u32>.new(),
+        fn_notes: ArrayList<u32>.new(),
         std_start: 0,
         std_end: 0,
         refused: false,
@@ -2970,6 +2978,8 @@ struct Head {
     c_abi: u32;
     abi: u32;
     c_variadic: bool;
+    /// `@runtime::builtin` (no body).
+    builtin: bool;
     receiver_path: u32;
     qualifier: u32;
     result: u32;
@@ -2989,7 +2999,7 @@ fn head_new(start: usize): Head {
     return Head {
         start: start, end: start, name: 0, public_symbol: false, inline_hint: 0, destructor_target: 0,
         const_fn: false, unsafe_function: false, async_function: false, generator: false, c_abi: 0,
-        abi: 0, c_variadic: false, receiver_path: 0, qualifier: 0, result: 0, borrow_from: 0,
+        abi: 0, c_variadic: false, builtin: false, receiver_path: 0, qualifier: 0, result: 0, borrow_from: 0,
         generics_from: 0, generics_to: 0, params_from: 0, params_to: 0, fields_from: 0,
         fields_to: 0, more_from: 0, more_to: 0,
     };
@@ -3377,9 +3387,9 @@ fn last_part(g: &mut G, id: u32): u32 {
 }
 
 /// `struct` fields (after `{`) into structure node `s` (+ default constants into `m`).
-fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool) fails Stop {
+fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool, gpu_record: bool, c_record: bool) fails Stop {
     while (at(g, "}") == false && peek_kind(g) != lex::end) {
-        try no_directive(g);
+        let target = try field_builtins(g, gpu_record, c_record);
         let visible = try field_visibility(g);
         let field = try identifier(g);
         discard try need(g, ":");
@@ -3399,6 +3409,7 @@ fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool) fai
         let f = leaf(g, ast::k_field, 0, fs, fe, field_id);
         add(g, f, CxfTag.type_, ty);
         add_flag(g, f, CxfTag.public_symbol, visible);
+        try attach_builtins(g, f, target);
         if (default_value != 0) {
             add(g, f, CxfTag.has_default, 1);
             buf_clear(g);
@@ -3424,6 +3435,9 @@ fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool) fai
 fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) fails Stop {
     let start = peek_start(g);
     try target_annotations(g);
+    if (g.builtins.len() != 0 && directive_attachable(g) == false) {
+        return err(bail(g));
+    }
     let here = g.pos;
     let public_import = at(g, "pub") && next_is(g, 1, "import");
     if (public_import) {
@@ -3597,6 +3611,14 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
         try no_directive(g);
         let s = leaf(g, ast::k_structure, 0, start, start, name);
         add(g, s, CxfTag.module_name, module_name);
+        var record_target = at_struct;
+        if (c_union) {
+            record_target = at_c_union;
+        } else if (c_struct) {
+            record_target = at_c_struct;
+        }
+        let gpu_record = stack_has(g, "layout", "gpu");
+        try attach_builtins(g, s, record_target);
         let from = g.list.len();
         discard try generic_params(g);
         let generic = g.list.len() > from;
@@ -3620,7 +3642,7 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
         discard try need(g, "{");
         g.tparams.clear();
         g.tparams.extend_from_slice(generics.as_slice());
-        try struct_fields(g, m, s, name, generic);
+        try struct_fields(g, m, s, name, generic, gpu_record, c_struct && c_union == false);
         g.tparams.clear();
         let close = try need(g, "}");
         let end = end_at(g, close);
@@ -3661,6 +3683,9 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
             h.c_abi = 1;
         }
         h.unsafe_function = is_extern;
+        if (c_storage == false) {
+            try attach_builtins(g, 0, at_c_function);
+        }
     }
     if (at(g, "fn") == false) {
         var per_thread = false;
@@ -3679,6 +3704,10 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
             let close = try need(g, ";");
             let close_end2 = end_at(g, close);
             let gl = leaf(g, ast::k_global, 0, start, close_end2, name);
+            if (stack_has_space(g, "link")) {
+                return err(bail(g));
+            }
+            try attach_builtins(g, gl, at_static);
             add(g, gl, CxfTag.annotation, ty);
             add(g, gl, CxfTag.initializer, value);
             add_flag(g, gl, CxfTag.public_symbol, h.public_symbol);
@@ -3711,6 +3740,10 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
             let close = try need(g, ";");
             let close_end3 = end_at(g, close);
             let gl = leaf(g, ast::k_global, 0, start, close_end3, name);
+            if (stack_has(g, "layout", "align") || (c_storage == false && stack_has(g, "link", "name"))) {
+                return err(bail(g));
+            }
+            try attach_builtins(g, gl, at_static);
             add_some(g, gl, CxfTag.annotation, ty);
             add_some(g, gl, CxfTag.initializer, value);
             add_flag(g, gl, CxfTag.mutable_binding, mutable_binding);
@@ -3749,6 +3782,10 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
         discard take(g);
         h.async_function = true;
         h.generator = true;
+    }
+    if (h.c_abi == 0 && at(g, "fn")) {
+        try attach_builtins(g, 0, at_function);
+        h.builtin = notes_have(g, "runtime", "builtin");
     }
     // A conformance statement, `impl`, a `later` word or an error: not ported / C++ reports it.
     discard try need(g, "fn");
@@ -3806,7 +3843,7 @@ fn function_declaration(g: &mut G, m: &mut Lists, h: &mut Head, written_unsafe: 
     var lazy_end: usize = 0;
     var portable_body = false;
     var expression_form = false;
-    if (h.c_abi == 1) {
+    if (h.c_abi == 1 || h.builtin) {
         if (at(g, "{") || at(g, "=>")) {
             return err(bail(g));
         }
@@ -3835,6 +3872,23 @@ fn function_declaration(g: &mut G, m: &mut Lists, h: &mut Head, written_unsafe: 
     g.tparams.clear();
     h.end = end_of(g, body);
     let f = function_node(g, h, body);
+    for (var i: usize = 0; i < g.fn_notes.len(); i += 1) {
+        let a = g.fn_notes[i];
+        add(g, f, CxfTag.annotations, a);
+        let space = get(g, a, CxfTag.space);
+        let name = text_of(g, a);
+        if (h.c_abi == 0 && str_is(g, space, "codegen") && str_is(g, name, "target_feature") && (*g.a).has(a, CxfTag.text)) {
+            let first = get(g, a, CxfTag.text);
+            add(g, f, CxfTag.target_features, first);
+            var more = ArrayList<u32>.new();
+            (*g.a).values(a, CxfTag.more_texts, &mut more);
+            for (var j: usize = 0; j < more.len(); j += 1) {
+                add(g, f, CxfTag.target_features, more[j]);
+            }
+        }
+    }
+    g.fn_notes.clear();
+    add_flag(g, f, CxfTag.builtin, h.builtin);
     if (lazy_end != 0) {
         add(g, f, CxfTag.lazy_body, lazy_start as u32);
         add(g, f, CxfTag.lazy_body_end, lazy_end as u32);
@@ -4240,13 +4294,363 @@ fn target_annotations(g: &mut G) fails Stop {
         let start = take(g);
         let space = try identifier(g);
         if (tok(g, space, "target") == false) {
-            return err(bail(g));
+            if (tok(g, space, "build") && at(g, "::") && (next_is(g, 1, "feature") || next_is(g, 1, "profile"))) {
+                // `@build::feature("x")` conditions: not ported yet.
+                return err(bail(g));
+            }
+            try builtin_annotation(g, start, space);
+            continue;
         }
         discard try need(g, "::");
         let c = try condition_term(g, start);
         g.conds.push(c);
     }
     return ok();
+}
+
+// C++ `annotations::Argument` + 1 (host predicate mode 2, bits 0-7).
+const arg_none: u32 = 1;
+const arg_power_of_two: u32 = 3;
+const arg_optional_power_of_two: u32 = 4;
+const arg_bit_width: u32 = 5;
+const arg_choice: u32 = 6;
+const arg_embed_path: u32 = 7;
+const arg_symbol: u32 = 8;
+const arg_feature_list: u32 = 9;
+
+// C++ `annotations::Target` bits.
+const at_struct: u32 = 2;
+const at_c_struct: u32 = 4;
+const at_c_union: u32 = 8;
+const at_field: u32 = 16;
+const at_gpu_field: u32 = 32;
+const at_static: u32 = 64;
+const at_c_function: u32 = 256;
+const at_function: u32 = 512;
+const at_c_field: u32 = 1024;
+
+/// One host registry query (CxfHost.predicate, modes 2-4).
+fn registry(g: &mut G, name: Slice<u8>, value: Slice<u8>, mode: u32): u32 {
+    let f = g.host.predicate;
+    let context = g.host.context;
+    var r: u32 = 0;
+    unsafe {
+        r = f(context, name.as_ptr(), name.len() as u64, value.as_ptr(), value.len() as u64, mode);
+    }
+    return r;
+}
+
+/// C++ `literal_number`: an unsuffixed integer literal's value (`16`, `0x10`, `1_024`).
+fn literal_number(g: &mut G, k: usize, value: &mut u64): bool {
+    let s = start_at(g, k);
+    let e = end_at(g, k);
+    var digits = ArrayList<u8>.new();
+    for (var i = s; i < e; i += 1) {
+        let c = g.src[i];
+        if (c != b'_') {
+            digits.push(c);
+        }
+    }
+    var base: u64 = 10;
+    var from: usize = 0;
+    if (digits.len() > 2 && digits[0] == b'0' && ((digits[1] >= b'a' && digits[1] <= b'z') || (digits[1] >= b'A' && digits[1] <= b'Z'))) {
+        base = 0;
+        if (digits[1] == b'x') {
+            base = 16;
+        } else if (digits[1] == b'o') {
+            base = 8;
+        } else if (digits[1] == b'b') {
+            base = 2;
+        }
+        from = 2;
+    }
+    if (base == 0 || from >= digits.len()) {
+        return false;
+    }
+    var v: u64 = 0;
+    for (var i = from; i < digits.len(); i += 1) {
+        let c = digits[i];
+        var d: u64 = base;
+        if (c >= b'0' && c <= b'9') {
+            d = (c - b'0') as u64;
+        } else if (c >= b'a' && c <= b'f') {
+            d = (c - b'a') as u64 + 10;
+        } else if (c >= b'A' && c <= b'F') {
+            d = (c - b'A') as u64 + 10;
+        }
+        if (d >= base || v > (0xffffffffffffffff - d) / base) {
+            return false;
+        }
+        v = v * base + d;
+    }
+    *value = v;
+    return true;
+}
+
+/// One `"..."` text argument decoded (any other text form: the C++ parser decides).
+fn text_argument(g: &mut G, k: usize): u32 fails Stop {
+    if (kind_at(g, k) != lex::text) {
+        return err(bail(g));
+    }
+    let s = start_at(g, k);
+    let e = end_at(g, k);
+    if (g.src[s] != b'"') {
+        return err(bail(g));
+    }
+    buf_clear(g);
+    discard try decode_text(g, s, e);
+    return ok(buf_done(g));
+}
+
+/// C++ `builtin_annotation` (after `@ns`, `start` = the `@` token): one directive pushed to
+/// `builtins`. Every error path (E0801 / E0802 / E0803 / E0901) stops the parse.
+fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
+    let ss = start_at(g, space);
+    let se = end_at(g, space);
+    var space_bytes = ArrayList<u8>.new();
+    space_bytes.extend_from_slice(g.src[ss..se]);
+    if (registry(g, space_bytes.as_slice(), space_bytes.as_slice()[0..0], 4) != 1) {
+        return err(bail(g));
+    }
+    discard try need(g, "::");
+    let name = try identifier(g);
+    let ns = start_at(g, name);
+    let ne = end_at(g, name);
+    var name_bytes = ArrayList<u8>.new();
+    name_bytes.extend_from_slice(g.src[ns..ne]);
+    let bits = registry(g, space_bytes.as_slice(), name_bytes.as_slice(), 2);
+    if (bits == 0) {
+        return err(bail(g));
+    }
+    let space_id = str_at(g, space);
+    let name_id = str_at(g, name);
+    for (var i: usize = 0; i < g.builtins.len(); i += 1) {
+        let seen = g.builtins[i];
+        if (text_of(g, seen) == name_id && get(g, seen, CxfTag.space) == space_id) {
+            return err(bail(g));
+        }
+    }
+    let argument = bits & 0xff;
+    let a_start = start_at(g, start);
+    let a = leaf(g, ast::k_annotation, 0, a_start, ne, name_id);
+    add(g, a, CxfTag.space, space_id);
+    var parenthesized = false;
+    var has_number = false;
+    var number: u64 = 0;
+    var text: u32 = 0;
+    var has_text = false;
+    var has_constant = false;
+    if (eat(g, "(")) {
+        parenthesized = true;
+        if (at(g, ")") == false) {
+            let arg = take(g);
+            let kind = kind_at(g, arg);
+            if (kind == lex::number) {
+                if (literal_number(g, arg, &mut number) == false) {
+                    return err(bail(g));
+                }
+                has_number = true;
+                add(g, a, CxfTag.number, (number & 0xffffffff) as u32);
+                if (number >> 32 != 0) {
+                    add(g, a, CxfTag.number_hi, (number >> 32) as u32);
+                }
+            } else if (kind == lex::text) {
+                text = try text_argument(g, arg);
+                has_text = true;
+                add(g, a, CxfTag.text, text);
+            } else if (kind == lex::word) {
+                buf_clear(g);
+                buf_tok(g, arg);
+                var ce = end_at(g, arg);
+                while (eat(g, "::")) {
+                    let part = try identifier(g);
+                    buf_byte(g, b'.');
+                    buf_tok(g, part);
+                    ce = end_at(g, part);
+                }
+                let constant = buf_done(g);
+                has_constant = true;
+                let cs = start_at(g, arg);
+                add(g, a, CxfTag.constant, constant);
+                add(g, a, CxfTag.constant_span, cs as u32);
+                add(g, a, CxfTag.constant_span_end, ce as u32);
+            } else {
+                return err(bail(g));
+            }
+            var more: usize = 0;
+            while (argument == arg_feature_list && has_text && at(g, ",")) {
+                discard take(g);
+                let next = take(g);
+                let more_text = try text_argument(g, next);
+                add(g, a, CxfTag.more_texts, more_text);
+                more += 1;
+                if (more > 255) {
+                    return err(bail(g));
+                }
+            }
+            if (at(g, ",")) {
+                return err(bail(g));
+            }
+        }
+        let close = try need(g, ")");
+        let close_end = end_at(g, close);
+        set_end(g, a, close_end);
+    }
+    let numeric = argument == arg_power_of_two || argument == arg_optional_power_of_two || argument == arg_bit_width;
+    if (has_constant) {
+        if (numeric == false) {
+            return err(bail(g));
+        }
+        g.builtins.push(a);
+        g.builtin_bits.push(bits);
+        return ok();
+    }
+    let power = has_number && number != 0 && (number & (number - 1)) == 0 && number <= 0x100000000;
+    var valid = true;
+    if (argument == arg_none) {
+        valid = parenthesized == false;
+    } else if (argument == arg_power_of_two) {
+        valid = power;
+    } else if (argument == arg_optional_power_of_two) {
+        valid = parenthesized == false || power;
+    } else if (argument == arg_bit_width) {
+        valid = has_number;
+    } else if (argument == arg_choice) {
+        valid = false;
+        if (has_text) {
+            var spelled = ArrayList<u8>.new();
+            spelled.extend_from_slice(space_bytes.as_slice());
+            spelled.extend_from_slice("::".bytes());
+            spelled.extend_from_slice(name_bytes.as_slice());
+            var choice = ArrayList<u8>.new();
+            choice.extend_from_slice((*g.a).string_bytes(text));
+            valid = registry(g, spelled.as_slice(), choice.as_slice(), 3) == 1;
+        }
+    } else if (argument == arg_embed_path) {
+        valid = false;
+    } else if (argument == arg_symbol || argument == arg_feature_list) {
+        valid = has_text;
+    }
+    if (valid == false) {
+        return err(bail(g));
+    }
+    g.builtins.push(a);
+    g.builtin_bits.push(bits);
+    return ok();
+}
+
+/// C++ `attach_builtins(into, target)`: the stack's directives, each attachable to `target` and
+/// effective there, added to node `into` (0 = into `fn_notes`); the stack empties.
+fn attach_builtins(g: &mut G, into: u32, target: u32) fails Stop {
+    for (var i: usize = 0; i < g.builtins.len(); i += 1) {
+        let bits = g.builtin_bits[i];
+        let targets = (bits >> 8) & 0xfff;
+        let refused = bits >> 20;
+        if ((targets & target) == 0 || (refused & target) != 0) {
+            return err(bail(g));
+        }
+        let a = g.builtins[i];
+        let space = get(g, a, CxfTag.space);
+        let name = text_of(g, a);
+        let text = get(g, a, CxfTag.text);
+        if (str_is(g, space, "layout") && str_is(g, name, "gpu") && str_is(g, text, "hlsl_cbuffer")) {
+            return err(bail(g));
+        }
+    }
+    for (var i: usize = 0; i < g.builtins.len(); i += 1) {
+        let a = g.builtins[i];
+        if (into == 0) {
+            g.fn_notes.push(a);
+        } else {
+            add(g, into, CxfTag.annotations, a);
+        }
+    }
+    g.builtins.clear();
+    g.builtin_bits.clear();
+    return ok();
+}
+
+/// Whether the `builtins` stack holds directive `space::name`.
+fn stack_has(g: &mut G, space: StringView, name: StringView): bool {
+    for (var i: usize = 0; i < g.builtins.len(); i += 1) {
+        let a = g.builtins[i];
+        let s = get(g, a, CxfTag.space);
+        let n = text_of(g, a);
+        if (str_is(g, s, space) && str_is(g, n, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether the stack holds a directive of namespace `space`.
+fn stack_has_space(g: &mut G, space: StringView): bool {
+    for (var i: usize = 0; i < g.builtins.len(); i += 1) {
+        let a = g.builtins[i];
+        let s = get(g, a, CxfTag.space);
+        if (str_is(g, s, space)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `fn_notes` holds directive `space::name`.
+fn notes_have(g: &mut G, space: StringView, name: StringView): bool {
+    for (var i: usize = 0; i < g.fn_notes.len(); i += 1) {
+        let a = g.fn_notes[i];
+        let s = get(g, a, CxfTag.space);
+        let n = text_of(g, a);
+        if (str_is(g, s, space) && str_is(g, n, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// C++ `directive_attachable`: the declaration after an `@` stack can take built-in directives.
+fn directive_attachable(g: &mut G): bool {
+    var k = g.pos;
+    if (tok(g, k, "pub")) {
+        k += 1;
+    }
+    if (tok(g, k, "reflect") && (tok(g, k + 1, "struct") || tok(g, k + 1, "c"))) {
+        k += 1;
+    }
+    if (k >= count(g)) {
+        return false;
+    }
+    if ((tok(g, k, "extern") || tok(g, k, "export")) && word_is_abi(g, k + 1) &&
+        (tok(g, k + 2, "let") || tok(g, k + 2, "var") || tok(g, k + 2, "fn") || tok(g, k + 2, "unsafe"))) {
+        return true;
+    }
+    let c_record = tok(g, k, "c") && (tok(g, k + 1, "struct") || tok(g, k + 1, "union"));
+    let ref_record = tok(g, k, "ref") && tok(g, k + 1, "struct");
+    let function = tok(g, k, "fn") || (tok(g, k, "unsafe") && tok(g, k + 1, "fn"));
+    return tok(g, k, "struct") || tok(g, k, "let") || tok(g, k, "var") || tok(g, k, "static") ||
+        tok(g, k, "thread_local") || c_record || ref_record || function;
+}
+
+/// C++ `field_builtins(gpu_record, c_record)`: a struct field's `@` stack onto `builtins`; the
+/// target the field node attaches them to.
+fn field_builtins(g: &mut G, gpu_record: bool, c_record: bool): u32 fails Stop {
+    while (at(g, "@")) {
+        let start = take(g);
+        let space = try identifier(g);
+        if (tok(g, space, "target") || tok(g, space, "build")) {
+            // A condition on a field (E0122) or `@build::`: the C++ parser decides.
+            return err(bail(g));
+        }
+        try builtin_annotation(g, start, space);
+    }
+    var target = at_field;
+    if (gpu_record) {
+        target |= at_gpu_field;
+    }
+    if (c_record) {
+        target |= at_c_field;
+    }
+    return ok(target);
 }
 
 /// C++ `condition_term` (`start` = the token the condition's span starts at).
@@ -4562,6 +4966,9 @@ fn add_all(g: &mut G, id: u32, tag: CxfTag, items: &ArrayList<u32>) {
 /// C++ `module()`.
 fn module_file(g: &mut G): u32 fails Stop {
     try target_annotations(g);
+    if (g.builtins.len() != 0) {
+        return err(bail(g));
+    }
     var module_conds = ArrayList<u32>.new();
     module_conds.extend_from_slice(g.conds.as_slice());
     discard try need(g, "module");
@@ -4604,6 +5011,9 @@ fn module_file(g: &mut G): u32 fails Stop {
         };
         g.std_end = 0;
         try declaration(g, &mut m, name, &mut started);
+        if (g.builtins.len() != 0) {
+            return err(bail(g));
+        }
         if (g.std_end != 0) {
             std_names(g, &mut m.std_only, &m.functions, before.functions);
             std_names(g, &mut m.std_only, &m.constants, before.constants);

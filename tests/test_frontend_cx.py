@@ -246,7 +246,7 @@ def ast_import(cruxc, work):
               and words in result.stderr, f"ast bound {case} is E9000", result)
 
 
-# Every declaration form grammar.cx ports (no closures / interpolation: those fall back).
+# Every declaration form grammar.cx ports, built-in `@ns::name` annotations included.
 DECLS_PROGRAM = """module decls;
 
 import std::io;
@@ -281,7 +281,24 @@ fn Point.size(self: &Point): i32 {
 static_assert(LIMIT == 4);
 
 @target::os("windows")
-extern C fn GetTickCount(): u32;
+@link::name("GetTickCount")
+extern C fn ticks(): u32;
+
+@layout::packed
+struct Packed {
+    @layout::bits(4) low: u8;
+    @layout::bits(0x4) high: u8;
+}
+
+@layout::align(16)
+struct Wide {
+    v: i32;
+}
+
+@codegen::target_feature("avx2", "fma")
+fn fast(): i32 {
+    return 1;
+}
 
 pub(std) fn helper(): Count {
     return LIMIT;

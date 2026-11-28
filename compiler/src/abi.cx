@@ -119,7 +119,10 @@ pub c struct CxfHost {
     pub now_ns: extern C fn(void*?): u64;
     /// P3.2 target predicate tables (src/target.cpp): `mode` 0 = is `name` a condition
     /// predicate (C++ `condition_predicate`), 1 = is `value` valid for it
-    /// (`target_predicate_value`). 1 = yes, 0 = no.
+    /// (`target_predicate_value`). 1 = yes, 0 = no. P3.2b, the annotation registry
+    /// (src/annotations.hpp): 2 = entry `value` of space `name` (0 = unknown, else bits 0-7 =
+    /// argument + 1, 8-19 = targets, 20-31 = targets refused as not landed), 3 = text `value` is
+    /// a choice of entry `name` ("space::name"), 4 = `name` is a reserved namespace.
     pub predicate: extern C fn(void*?, (const u8*)?, u64, (const u8*)?, u64, u32): u32;
 }
 
