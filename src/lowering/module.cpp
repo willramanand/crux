@@ -303,10 +303,10 @@ void Backend::emit_drop(const Type& type) {
         }
         begin(end);
     } else {
-        if (options.trace_resources) {
+        const auto& structure = *program.structures->at(type.name);
+        if (options.trace_resources && !structure.tuple) {
             note();
         }
-        const auto& structure = *program.structures->at(type.name);
         if (structure.destructor) {
             const auto& link = structure.destructor->link_name;
             fn.call(module.callee(link), {Arg(object, types)});

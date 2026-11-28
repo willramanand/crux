@@ -2684,6 +2684,13 @@ class Parser {
             if (at(")")) {
                 s.fail("E0003", "empty tuple literal '()' does not exist", peek().span);
             }
+            const auto check_named = [&] {
+                if (peek().kind == Token::Word && pos + 1 < ts.size() && ts[pos + 1].text == ":") {
+                    fail_note("E0003", "tuple elements cannot be named", ts[pos + 1].span,
+                              "use a struct for named fields");
+                }
+            };
+            check_named();
             auto first = expr();
             if (eat(",")) {
                 if (at(")")) {
@@ -2696,6 +2703,7 @@ class Parser {
                 left->text = "$tuple";
                 left->args.push_back(std::move(first));
                 while (!at(")")) {
+                    check_named();
                     left->args.push_back(expr());
                     if (!eat(",")) {
                         break;
