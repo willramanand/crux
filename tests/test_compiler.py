@@ -12043,13 +12043,13 @@ fn main(): i32 {
                    "holders.cx": "module holders; pub struct Holder<T> { pub a: T; }\n"}
         found = self.envelope(self.invoke("check", self.module_fixture(foreign), "--format", "json"))["diagnostics"]
         self.assertTrue(any(d["code"] == "E0102" and "write `h::Holder impl I;`" in d["message"] for d in found), found)
-        # nit: a projection on a template parameter in a definition (`type Holder.Item = T.Item`)
-        # cannot be written, so project_associated never maps one (comment narrowed; pinned).
+        # A projection on a template parameter in a definition (`type Holder.Item = T.Item`)
+        # forwards the parameter's associated type (Rhift F-045 lifted the old E0003 pin).
         projection = ("module tests::is1;\ninterface Inner { type Item; }\n"
                       "interface Get { type Item; }\n"
                       "struct Holder<T: Inner> impl Get { item: T; }\ntype Holder.Item = T.Item;\nfn main() {}\n")
-        data = self.reject(projection, "E0003")
-        self.assertIn("module-qualified types use '::'", data["diagnostics"][0]["message"])
+        checked = self.invoke("check", self.fixture(projection), "--format", "json")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
     IS1_STATEMENT_FILES = {
         "main.cx": "module app; import squares as q; import shapes as s; import vec as v;\n"
