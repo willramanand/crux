@@ -1388,4 +1388,14 @@ if(BUILD_TESTING)
       set_tests_properties(${crux_cost_name} PROPERTIES COST ${crux_cost_seconds})
     endif()
   endwhile()
+  # T2 (D-T2.9): tests whose check reads the machine itself run alone under ctest -j: litmus needs its
+  # threads on CPUs at once (IRIW >= 20000 rounds in its time box), borrow-scaling compares CPU of two
+  # sizes (6.56 > 6 with the small side at the 0.05 s floor), lsp-rename-cap waits on a 100000-edit rename.
+  # Each failed once in a -j 8 G3 beside the suite shards; alone (9 / 17 / 21 s serial) they keep the
+  # same checks.
+  foreach(crux_alone litmus borrow-scaling lsp-rename-cap)
+    if(TEST ${crux_alone})
+      set_tests_properties(${crux_alone} PROPERTIES RUN_SERIAL ON)
+    endif()
+  endforeach()
 endif()
