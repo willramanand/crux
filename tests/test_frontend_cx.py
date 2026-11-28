@@ -654,6 +654,55 @@ fn main(): i32 {
       "is inferred from the type's parts", "`i32 impl unsafe Share;` belongs in the module",
       "as declared: 'T', not 'i32'", "comment directly above the statement",
       'fn "Tag.get" "crux_fn_main$Tag.get" 1 0 0', 'fn "Wrap.get" "crux_fn_main$Wrap.get" 1 0 0']),
+    "qualified": ("""module main;
+
+interface Mul<R> {
+    fn mul(self: Self, rhs: R): Self;
+}
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct Vec3 impl Mul<f32>, Mul<Vec3> {
+    x: f32;
+}
+
+struct NotI {
+    x: i32;
+}
+
+i32 impl Show;
+
+u8 impl Mul<u8>;
+
+fn Vec3.Mul<f32>.mul(self: Vec3, rhs: f32): Vec3 {
+    return self;
+}
+
+fn Vec3.Mul<Vec3>.mul(self: Vec3, rhs: Vec3): Vec3 {
+    return self;
+}
+
+fn Vec3.NotI.mul(self: Vec3, rhs: Vec3): Vec3 {
+    return self;
+}
+
+fn i32.Show.show(self: &Self): i32 {
+    return 1;
+}
+
+fn u8.Mul<u8>.mul(self: u8, rhs: u8): u8 {
+    return self;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""", ['fn "Vec3.mul" "crux_fn_main$Vec3.Mul<f32>.mul" 0 0 0',
+      'fn "Vec3.mul" "crux_fn_main$Vec3.Mul<Vec3>.mul" 0 0 0',
+      'fn "i32.show" "crux_fn_main$i32.Show.show" 0 0 0',
+      'fn "u8.mul" "crux_fn_main$u8.Mul<u8>.mul" 0 0 0', "'NotI' is not an interface"]),
 }
 
 

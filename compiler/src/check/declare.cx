@@ -39,6 +39,10 @@ const ok: u8 = 0;
 const stop: u8 = 1;
 const poison: u8 = 2;
 
+// Unit::ImportedSymbol::Kind numbers.
+const symbol_interface: u32 = 5;
+const symbol_static: u32 = 6;
+
 // Function::CAbi numbers.
 const abi_extern: u32 = 1;
 const abi_export: u32 = 2;
@@ -76,6 +80,11 @@ pub struct C {
     u_src_start: ArrayList<u32>;
     u_src_end: ArrayList<u32>;
     source: ArrayList<u8>;
+    /// Per unit: its symbol imports (key name id, ImportedSymbol::Kind).
+    u_sym_first: ArrayList<u32>;
+    u_sym_count: ArrayList<u32>;
+    s_key: ArrayList<u32>;
+    s_kind: ArrayList<u8>;
     /// Program-wide C symbols by name id: the declaring module's name id (0 = none) and the
     /// importing unit + 1 for an `extern C fn` (0 = a definition).
     sym_module: ArrayList<u32>;
@@ -111,7 +120,10 @@ pub struct C {
     /// desugar_statements: target name ids of the statements made / failed; per fn of the
     /// unit, a statement member (1) and poisoned by a failed statement (1).
     made: ArrayList<u32>;
+    made_node: ArrayList<u32>;
     failed: ArrayList<u32>;
+    /// Qualified members matched to a statement: (made index << 32 | method name id).
+    claimed: ArrayList<u64>;
     f_member: ArrayList<u8>;
     f_failed: ArrayList<u8>;
     /// register_marker_overrides: (target name id << 1 | share) already opted in.
@@ -154,6 +166,10 @@ pub fn C.new(): C {
         u_src_start: ArrayList<u32>.new(),
         u_src_end: ArrayList<u32>.new(),
         source: ArrayList<u8>.new(),
+        u_sym_first: ArrayList<u32>.new(),
+        u_sym_count: ArrayList<u32>.new(),
+        s_key: ArrayList<u32>.new(),
+        s_kind: ArrayList<u8>.new(),
         sym_module: ArrayList<u32>.new(),
         sym_import: ArrayList<u32>.new(),
         unit: 0,
@@ -178,7 +194,9 @@ pub fn C.new(): C {
         cf_statement: ArrayList<u8>.new(),
         cf_poison: ArrayList<u8>.new(),
         made: ArrayList<u32>.new(),
+        made_node: ArrayList<u32>.new(),
         failed: ArrayList<u32>.new(),
+        claimed: ArrayList<u64>.new(),
         f_member: ArrayList<u8>.new(),
         f_failed: ArrayList<u8>.new(),
         marker_seen: ArrayList<u64>.new(),
@@ -216,6 +234,10 @@ fn C.reset(self: &mut C) {
     self.u_src_start.clear();
     self.u_src_end.clear();
     self.source.clear();
+    self.u_sym_first.clear();
+    self.u_sym_count.clear();
+    self.s_key.clear();
+    self.s_kind.clear();
     self.sym_module.clear();
     self.sym_import.clear();
     self.seen.clear();
@@ -236,7 +258,9 @@ fn C.reset(self: &mut C) {
 ///   type_name_budget and alias_result_budget before prepare (u64 each), source bytes (u64)
 ///   U x: exported (0 / 1), shipped std (0 / 1), diagnostics before the check, module import
 ///        alias count A, A x (start, end), builtin type count B, B x (alias start, alias end,
-///        internal name start, internal name end), source text (start, end; may be empty)
+///        internal name start, internal name end), source text (start, end; may be empty),
+///        symbol import count S, S x (key start, key end, ImportedSymbol::Kind 0..=6): the
+///        keys imported_symbol finds (aliases, then paths no alias shadows)
 pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
     c.reset();
     if (!read(c, w, bytes) || units != c.unit_count as u64) {
@@ -342,6 +366,25 @@ fn read(c: &mut C, w: Slice<u32>, bytes: Slice<u8>): bool {
         c.u_src_start.push(w[at]);
         c.u_src_end.push(w[at + 1]);
         at += 2;
+        if (n - at < 1) {
+            return false;
+        }
+        let symbols = w[at] as usize;
+        at += 1;
+        if (symbols > (n - at) / 3) {
+            return false;
+        }
+        c.u_sym_first.push(c.s_key.len() as u32);
+        c.u_sym_count.push(symbols as u32);
+        for (var k: usize = 0; k < symbols; k += 1) {
+            let key = global(c, bytes, w[at], w[at + 1]);
+            if (key == 0 || w[at + 2] > symbol_static) {
+                return false;
+            }
+            c.s_key.push(key);
+            c.s_kind.push(w[at + 2] as u8);
+            at += 3;
+        }
     }
     if (at == n) {
         c.source.extend_from_slice(bytes);
@@ -489,13 +532,7 @@ fn unsupported_reason(c: &mut C, v: &View, root: u32): bool {
             return why(c, "statement");
         }
     }
-    let defs = view::count(v, root, CxfTag.associated_definitions);
-    for (var i: u32 = 0; i < defs; i += 1) {
-        let d = child(c, v, root, CxfTag.associated_definitions, i, ast::k_associated_definition);
-        if (d == 0 || view::has(v, d, CxfTag.interface_)) {
-            return why(c, "associated-definition");
-        }
-    }
+
     var c_functions = false;
     let fns = view::count(v, root, CxfTag.functions);
     for (var i: u32 = 0; i < fns; i += 1) {
@@ -503,9 +540,7 @@ fn unsupported_reason(c: &mut C, v: &View, root: u32): bool {
         if (f == 0 || view::has(v, f, CxfTag.conformance_statement)) {
             return why(c, "statement-member");
         }
-        if (view::has(v, f, CxfTag.conformance_qualifier)) {
-            return why(c, "qualified-member");
-        }
+
         if (view::num(v, f, CxfTag.owner_generics, 0) != 0 ||
             view::has(v, f, CxfTag.owner_generics_hi)) {
             return why(c, "owner-generics");
@@ -689,6 +724,8 @@ fn declare_unit(c: &mut C, v: &View, root: u32) {
             var r = ok;
             if (pass == 1) {
                 r = statement_member(c, v, root, node);
+            } else if (view::has(v, node, CxfTag.conformance_qualifier)) {
+                r = qualified(c, v, root, node);
             } else if (view::has(v, node, CxfTag.receiver_path)) {
                 msg_start(c);
                 msg_text(c, "define functions inside their module; members use 'Type.member'");
@@ -1159,13 +1196,24 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
     c.cf_statement.clear();
     c.cf_poison.clear();
     c.made.clear();
+    c.made_node.clear();
     c.failed.clear();
+    c.claimed.clear();
     c.f_member.clear();
     c.f_failed.clear();
     let fns = view::count(v, root, CxfTag.functions);
     for (var i: u32 = 0; i < fns; i += 1) {
         c.f_member.push(0);
         c.f_failed.push(0);
+        // The link names spell every qualified member (qualified_member_name).
+        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
+        if (f != 0 && view::has(v, f, CxfTag.conformance_qualifier)) {
+            msg_start(c);
+            if (!qualified_name(c, v, f)) {
+                let r = punt(c, "qualified-display");
+                return recover(c, r);
+            }
+        }
     }
     for (var i: u32 = 0; i < n; i += 1) {
         let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
@@ -1175,12 +1223,7 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
     c.marker_seen.clear();
     for (var i: u32 = 0; i < n; i += 1) {
         let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
-        let m = marker_kind(c, v, root, d);
-        if (m == marker_unknown) {
-            let r = punt(c, "marker-scope");
-            return recover(c, r);
-        }
-        if (m == marker_yes) {
+        if (marker_override(c, v, root, d)) {
             if (c.cf_poison[i as usize] == 1) {
                 continue;
             }
@@ -1220,10 +1263,11 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
         let target_node = child(c, v, d, CxfTag.target, 0, ast::k_type);
         let target = c.names.intern(type_name(v, target_node));
         // H4.1: a marker override is no statement record (register_marker_overrides).
-        if (c.cf_poison[i as usize] == 0 && marker_kind(c, v, root, d) == marker_no) {
+        if (c.cf_poison[i as usize] == 0 && !marker_override(c, v, root, d)) {
             let r = statement(c, v, root, d);
             if (r == ok) {
                 c.made.push(target);
+                c.made_node.push(d);
             } else {
                 c.cf_poison[i as usize] = 1;
                 if (!recover(c, r)) {
@@ -1238,75 +1282,121 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
     if (c.made.len() == 0 && c.failed.len() == 0) {
         return true;
     }
-    // `fn T.m` (no qualifier: qualified members are unsupported) joins T's first statement.
-    for (var i: u32 = 0; i < fns; i += 1) {
-        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
-        if (f == 0 || view::has(v, f, CxfTag.conformance_statement) || view::has(v, f, CxfTag.conformance_qualifier)) {
-            continue;
-        }
-        let name = view::name(v, f);
-        var dot = name.len();
-        for (var j: usize = 0; j < name.len(); j += 1) {
-            if (name[j] == b'.') {
-                dot = j;
+    // Qualified members first (each claims the statement its qualifier reads like), then
+    // `fn T.m` joins T's first statement; members of a failed target are poisoned.
+    for (var pass: u8 = 0; pass < 2; pass += 1) {
+        for (var i: u32 = 0; i < fns; i += 1) {
+            let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
+            if (f == 0 || view::has(v, f, CxfTag.conformance_statement)) {
+                continue;
             }
-        }
-        if (dot == name.len()) {
-            continue;
-        }
-        let target = c.names.intern(name[0..dot]);
-        if (listed(c.failed.as_slice(), target)) {
-            c.f_failed[i as usize] = 1;
-        } else if (listed(c.made.as_slice(), target)) {
-            c.f_member[i as usize] = 1;
+            let qualified_member = view::has(v, f, CxfTag.conformance_qualifier);
+            if (qualified_member != (pass == 0)) {
+                continue;
+            }
+            let name = view::name(v, f);
+            var dot = name.len();
+            for (var j: usize = 0; j < name.len(); j += 1) {
+                if (name[j] == b'.') {
+                    dot = j;
+                }
+            }
+            if (dot == name.len()) {
+                continue;
+            }
+            let target = c.names.intern(name[0..dot]);
+            let method = c.names.intern(name[dot + 1..name.len()]);
+            if (listed(c.failed.as_slice(), target)) {
+                c.f_failed[i as usize] = 1;
+            } else if (qualified_member) {
+                let m = qualified_match(c, v, root, f, target);
+                if (m == match_unknown) {
+                    let r = punt(c, "qualified-statement");
+                    return recover(c, r);
+                }
+                if (m != match_none) {
+                    c.f_member[i as usize] = 1;
+                    c.claimed.push((((m - 2) as u64) << 32) | (method as u64));
+                }
+            } else if (listed(c.made.as_slice(), target)) {
+                // A requirement a qualified member meets is not met twice (D721): which
+                // statements declare `method` (owners_of) is not ported.
+                for (var k: usize = 0; k < c.claimed.len(); k += 1) {
+                    let claim = c.claimed[k];
+                    if (c.made[(claim >> 32) as usize] == target && (claim & 0xffffffff) as u32 == method) {
+                        let r = punt(c, "qualified-claim");
+                        return recover(c, r);
+                    }
+                }
+                c.f_member[i as usize] = 1;
+            }
         }
     }
     return true;
 }
 
-// marker_kind results: not a marker override, one, or a name this pass cannot see (a symbol
-// import may bind `Share` / `Transfer`: the unit punts).
-const marker_no: u8 = 0;
-const marker_yes: u8 = 1;
-const marker_unknown: u8 = 2;
-
 // checker.cpp marker_override: `impl Share` / `impl Transfer` without args that no scope item
 // (interface / struct / enum of the module, imported symbol) names.
-fn marker_kind(c: &mut C, v: &View, root: u32, d: u32): u8 {
+fn marker_override(c: &mut C, v: &View, root: u32, d: u32): bool {
     let interface_type = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
     let path = type_name(v, interface_type);
-    if (!marker_name(path) || (interface_type != 0 && view::has(v, interface_type, CxfTag.args))) {
-        return marker_no;
-    }
-    return scope_kind(c, v, root, path);
+    return marker_name(path) && !(interface_type != 0 && view::has(v, interface_type, CxfTag.args)) &&
+        !scope_item(c, v, root, path);
 }
 
 fn marker_name(path: Slice<u8>): bool {
     return slice::eq<u8>(path, "Share".bytes()) || slice::eq<u8>(path, "Transfer".bytes());
 }
 
-// checker.cpp scope_item for `name`: marker_no when a local interface / struct / enum has it,
-// marker_unknown when an import alias spells it (imported_symbol is not in the facts), else
-// marker_yes (no scope item).
-fn scope_kind(c: &mut C, v: &View, root: u32, name: Slice<u8>): u8 {
-    if (local_type(c, v, root, name) != 0) {
-        return marker_no;
+// written_interface results: no interface, one, or a path this pass does not resolve
+// (exact_member over another module's lists).
+const written_no: u8 = 0;
+const written_yes: u8 = 1;
+const written_unknown: u8 = 2;
+
+// checker.cpp written_interface: a local interface, else an interface symbol import.
+fn written_interface(c: &mut C, v: &View, root: u32, t: u32): u8 {
+    if (t == 0 || v.subs[t as usize] != ast::ty_named) {
+        return written_unknown;
     }
+    let name = view::name(v, t);
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            return written_unknown;
+        }
+    }
+    if (local_interface(c, v, root, name) != 0 || imported_kind(c, name) == symbol_interface + 1) {
+        return written_yes;
+    }
+    return written_no;
+}
+// checker.cpp scope_item: an imported symbol or a local interface / struct / enum.
+fn scope_item(c: &mut C, v: &View, root: u32, name: Slice<u8>): bool {
+    return imported_kind(c, name) != 0 || local_type(c, v, root, name) != 0 ||
+        local_interface(c, v, root, name) != 0;
+}
+
+fn local_interface(c: &mut C, v: &View, root: u32, name: Slice<u8>): u32 {
     let interfaces = view::count(v, root, CxfTag.interfaces);
     for (var i: u32 = 0; i < interfaces; i += 1) {
         let node = child(c, v, root, CxfTag.interfaces, i, ast::k_interface);
         if (node != 0 && slice::eq<u8>(view::name(v, node), name)) {
-            return marker_no;
+            return node;
         }
     }
-    let imports = view::count(v, root, CxfTag.imports);
-    for (var i: u32 = 0; i < imports; i += 1) {
-        let node = child(c, v, root, CxfTag.imports, i, ast::k_import);
-        if (node != 0 && slice::eq<u8>(view::text(v, string(c, v, node, CxfTag.alias)), name)) {
-            return marker_unknown;
+    return 0;
+}
+
+// checker.cpp imported_symbol(unit, name): its ImportedSymbol::Kind + 1, 0 = none.
+fn imported_kind(c: &mut C, name: Slice<u8>): u32 {
+    let first = c.u_sym_first[c.unit as usize] as usize;
+    let count = c.u_sym_count[c.unit as usize] as usize;
+    for (var k = first; k < first + count; k += 1) {
+        if (slice::eq<u8>(c.names.bytes_of(c.s_key[k]), name)) {
+            return c.s_kind[k] as u32 + 1;
         }
     }
-    return marker_yes;
+    return 0;
 }
 
 // The last local struct named `name`, else the last enum (checker.cpp keeps both and prefers
@@ -1445,15 +1535,7 @@ fn marker_needs(c: &mut C, v: &View, root: u32, d: u32, owner: u32): u8 {
             let bounds = view::count(v, p, CxfTag.bounds);
             for (var j: u32 = 0; j < bounds; j += 1) {
                 let bound = view::text(v, view::str_of(v, view::nth(v, p, CxfTag.bounds, j), &mut c.bad));
-                var refused = !marker_name(bound) || view::has(v, p, CxfTag.const_type);
-                if (!refused) {
-                    let scope = scope_kind(c, v, root, bound);
-                    if (scope == marker_unknown) {
-                        return punt(c, "marker-scope");
-                    }
-                    refused = scope == marker_no;
-                }
-                if (refused) {
+                if (!marker_name(bound) || scope_item(c, v, root, bound) || view::has(v, p, CxfTag.const_type)) {
                     msg_start(c);
                     msg_text(c, "a marker statement bounds its parameters by `Share` / `Transfer` only; '");
                     c.msg.extend_from_slice(view::name(v, p));
@@ -1614,6 +1696,164 @@ fn trimmed_starts(text: Slice<u8>, from: usize, to: usize, prefix: Slice<u8>): b
     return slice::eq<u8>(text[k..k + prefix.len()], prefix);
 }
 
+// checker.cpp qualified_member_name into `msg`: `Vec3.Mul<f32>.mul` for `fn Vec3.Mul<f32>.mul`
+// (name `Vec3.mul`). False = a qualifier this slice does not spell.
+fn qualified_name(c: &mut C, v: &View, f: u32): bool {
+    let name = view::name(v, f);
+    var dot = name.len();
+    for (var j: usize = 0; j < name.len(); j += 1) {
+        if (name[j] == b'.') {
+            dot = j;
+        }
+    }
+    if (dot == name.len()) {
+        return false;
+    }
+    c.msg.extend_from_slice(name[0..dot]);
+    c.msg.push(b'.');
+    let q = child(c, v, f, CxfTag.conformance_qualifier, 0, ast::k_type);
+    if (!qualifier_text(c, v, q)) {
+        return false;
+    }
+    c.msg.extend_from_slice(name[dot..name.len()]);
+    return true;
+}
+
+// The declare pass's qualified member (IS1 A6, D701, D721): on a local type (receiver without
+// a module path) it declares under name + qualifier after the qualifier names an interface;
+// through a module path it is E0413.
+fn qualified(c: &mut C, v: &View, root: u32, f: u32): u8 {
+    let receiver = child(c, v, f, CxfTag.receiver_path, 0, ast::k_type);
+    let receiver_name = type_name(v, receiver);
+    var local = true;
+    for (var j: usize = 0; j < receiver_name.len(); j += 1) {
+        local = local && receiver_name[j] != b'.';
+    }
+    let start = v.starts[f as usize];
+    let end = v.ends[f as usize];
+    if (!local) {
+        msg_start(c);
+        msg_text(c, "'");
+        if (!qualified_name(c, v, f)) {
+            return punt(c, "qualified-display");
+        }
+        msg_text(c, "' is not a requirement of a conformance of ");
+        c.msg.extend_from_slice(receiver_name);
+        msg_text(c, " (qualifier names no conformance statement here)");
+        return fail(c, "E0413", start, end);
+    }
+    let q = child(c, v, f, CxfTag.conformance_qualifier, 0, ast::k_type);
+    let written = written_interface(c, v, root, q);
+    if (written == written_unknown) {
+        return punt(c, "qualified-member");
+    }
+    if (written == written_no) {
+        msg_start(c);
+        msg_text(c, "'");
+        if (view::has(v, q, CxfTag.args) || !plain_display(c, v, q)) {
+            return punt(c, "qualified-display");
+        }
+        msg_text(c, "' is not an interface; a member is 'fn Type.member' or 'fn Type.Interface<A>.member'");
+        return fail(c, "E0003", start, end);
+    }
+    msg_start(c);
+    if (!qualified_name(c, v, f)) {
+        return punt(c, "qualified-display");
+    }
+    var spelled = ArrayList<u8>.new();
+    spelled.extend_from_slice(c.msg.as_slice());
+    var r = declare_name(c, spelled.as_slice(), start, end, flag(v, f, CxfTag.placeholder));
+    if (r == ok) {
+        r = adopt_owner_generics(c, v, root, f, false);
+    }
+    if (r == ok) {
+        r = fn_generics(c, v, f);
+    }
+    return r;
+}
+
+// Results of qualified_match: no statement of the target reads like the qualifier, a spelling
+// this pass cannot compare (spelling_key through aliases / paths), else c.made[k] for k + 2.
+const match_none: usize = 0;
+const match_unknown: usize = 1;
+
+// desugar_statements' qualified member match (IS1 A6 slice 3, D721, D726): the first made
+// statement of `target` whose interface + args read the same as the qualifier.
+fn qualified_match(c: &mut C, v: &View, root: u32, f: u32, target: u32): usize {
+    let q = child(c, v, f, CxfTag.conformance_qualifier, 0, ast::k_type);
+    var target_text = ArrayList<u8>.new();
+    target_text.extend_from_slice(c.names.bytes_of(target));
+    let direct_target = direct_name(c, v, root, target_text.as_slice());
+    for (var k: usize = 0; k < c.made.len(); k += 1) {
+        if (c.made[k] != target) {
+            var spelled = ArrayList<u8>.new();
+            spelled.extend_from_slice(c.names.bytes_of(c.made[k]));
+            if (direct_target && direct_name(c, v, root, spelled.as_slice())) {
+                continue;
+            }
+            return match_unknown;
+        }
+        if (written_interface(c, v, root, q) != written_yes) {
+            return match_unknown;
+        }
+        let statement_node = c.made_node[k];
+        let written = child(c, v, statement_node, CxfTag.interface_type, 0, ast::k_type);
+        if (written_interface(c, v, root, written) != written_yes) {
+            return match_unknown;
+        }
+        if (!slice::eq<u8>(type_name(v, written), type_name(v, q))) {
+            // Two names: two local interfaces differ; an import may name a local one.
+            if (local_interface(c, v, root, type_name(v, written)) != 0 &&
+                local_interface(c, v, root, type_name(v, q)) != 0) {
+                continue;
+            }
+            return match_unknown;
+        }
+        msg_start(c);
+        if (!qualifier_text(c, v, written)) {
+            return match_unknown;
+        }
+        var written_text = ArrayList<u8>.new();
+        written_text.extend_from_slice(c.msg.as_slice());
+        msg_start(c);
+        if (!qualifier_text(c, v, q)) {
+            return match_unknown;
+        }
+        if (!slice::eq<u8>(c.msg.as_slice(), written_text.as_slice())) {
+            // The same interface with args spelled apart may still read the same (D726).
+            return match_unknown;
+        }
+        return k + 2;
+    }
+    return match_none;
+}
+
+// A spelling no alias or import can make read like another one: a builtin scalar or a local
+// struct / enum that no local alias, builtin type import or imported symbol also names.
+fn direct_name(c: &mut C, v: &View, root: u32, name: Slice<u8>): bool {
+    if (bits(name) == 0 && local_type(c, v, root, name) == 0) {
+        return false;
+    }
+    if (imported_kind(c, name) != 0) {
+        return false;
+    }
+    let aliases = view::count(v, root, CxfTag.aliases);
+    for (var i: u32 = 0; i < aliases; i += 1) {
+        let node = child(c, v, root, CxfTag.aliases, i, ast::k_alias);
+        if (node == 0 || slice::eq<u8>(view::name(v, node), name)) {
+            return false;
+        }
+    }
+    let first = c.u_builtin_first[c.unit as usize] as usize;
+    let count = c.u_builtin_count[c.unit as usize] as usize;
+    for (var k = first; k < first + count; k += 1) {
+        if (slice::eq<u8>(c.names.bytes_of(c.b_alias[k]), name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn listed(ids: Slice<u32>, id: u32): bool {
     for (var k: usize = 0; k < ids.len(); k += 1) {
         if (ids[k] == id) {
@@ -1659,9 +1899,12 @@ fn conditional_conformance(c: &mut C, v: &View, root: u32, d: u32): bool {
 // desugar_statements' checks of one statement `T impl I;` (D575 / D702 / D725).
 fn statement(c: &mut C, v: &View, root: u32, d: u32): u8 {
     let interface_type = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
-    if (slice::eq<u8>(type_name(v, interface_type), "Plain".bytes())) {
-        // E0832 unless a user interface named Plain resolves (imports: not visible here).
-        return punt(c, "plain-interface");
+    if (slice::eq<u8>(type_name(v, interface_type), "Plain".bytes()) &&
+        written_interface(c, v, root, interface_type) == written_no) {
+        // D575: the same refusal as the list form, before placement rules.
+        msg_start(c);
+        msg_text(c, "'Plain' is inferred from the type's layout and cannot be implemented");
+        return fail(c, "E0832", view::num(v, d, CxfTag.interface_span, 0), view::num(v, d, CxfTag.interface_span_end, 0));
     }
     let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
     let target = type_name(v, t);
@@ -1839,18 +2082,26 @@ fn named_form(v: &View, t: u32): bool {
 // The declare pass's statement-member body (checker.cpp, after the inherent loop): E0416 on a
 // name already declared, the name, no generics of its own (E0901), then the owner's params.
 fn statement_member(c: &mut C, v: &View, root: u32, f: u32): u8 {
-    let name = view::name(v, f);
-    let id = c.names.intern(name);
+    // IS1 A6 slice 3: a statement's qualified member keys by its qualifier.
+    var key = ArrayList<u8>.new();
+    if (view::has(v, f, CxfTag.conformance_qualifier)) {
+        msg_start(c);
+        qualified_name(c, v, f);
+        key.extend_from_slice(c.msg.as_slice());
+    } else {
+        key.extend_from_slice(view::name(v, f));
+    }
+    let id = c.names.intern(key.as_slice());
     let start = v.starts[f as usize];
     let end = v.ends[f as usize];
     if ((id as usize) < c.seen.len() && c.seen[id as usize] != 0) {
         msg_start(c);
         msg_text(c, "method '");
-        c.msg.extend_from_slice(name);
+        c.msg.extend_from_slice(key.as_slice());
         msg_text(c, "' is already defined for this type (inherent or by another conformance); interfaces sharing a method name need distinct methods or an adapter type");
         return fail(c, "E0416", start, end);
     }
-    let r = declare_node(c, v, f);
+    let r = declare_name(c, key.as_slice(), start, end, flag(v, f, CxfTag.placeholder));
     if (r != ok) {
         return r;
     }
@@ -2410,7 +2661,12 @@ fn write_unit(c: &mut C, v: &View, root: u32) {
         } else {
             msg_start(c);
             msg_text(c, "crux_fn_");
-            link_tail(c, view::name(v, node));
+            if (view::has(v, node, CxfTag.conformance_qualifier)) {
+                link_tail(c, "".bytes());
+                qualified_name(c, v, node);
+            } else {
+                link_tail(c, view::name(v, node));
+            }
             quote(&mut c.out, c.msg.as_slice());
         }
         flags(c, k);

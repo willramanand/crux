@@ -69,8 +69,25 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
             facts.global(alias);
             facts.global(name);
         }
-        // Format 2: the unit's source text (doc_comment_above, marker overrides).
+        // Format 2: the unit's source text (doc_comment_above, marker overrides) and its
+        // symbol imports as imported_symbol sees them (alias keys, then path keys no alias
+        // shadows): key + ImportedSymbol::Kind.
         facts.global(unit.source->text);
+        std::vector<std::pair<std::string_view, uint32_t>> symbols;
+        symbols.reserve(unit.imported_symbols.size() + unit.symbol_paths.size());
+        for (const auto& [key, symbol] : unit.imported_symbols) {
+            symbols.emplace_back(key, static_cast<uint32_t>(symbol.kind));
+        }
+        for (const auto& [key, symbol] : unit.symbol_paths) {
+            if (!unit.imported_symbols.contains(key)) {
+                symbols.emplace_back(key, static_cast<uint32_t>(symbol.kind));
+            }
+        }
+        facts.words.push_back(narrow(symbols.size()));
+        for (const auto& [key, kind] : symbols) {
+            facts.global(key);
+            facts.words.push_back(kind);
+        }
     }
     return facts;
 }
@@ -156,6 +173,9 @@ Facts sample_facts() {
     facts.global("Vec");                                 // 17, 18
     facts.global("Slice");                               // 19, 20
     facts.global("module m;");                           // 21, 22: source text
+    facts.words.push_back(1);                            // 23: symbol imports
+    facts.global("Eq");                                  // 24, 25
+    facts.words.push_back(5);                            // 26: ImportedSymbol::Interface
     return facts;
 }
 
@@ -225,7 +245,11 @@ bool check_selftest() {
         {16, 0x7fffffff}, // a builtin count past the words left
         {20, 200},        // a builtin name past the bytes
         {22, 200},        // the source text past the bytes
-        {21, 30},         // an inverted source text (30..22)
+        {21, 30},         // an inverted source text (30..20)
+        {23, 0x7fffffff}, // a symbol import count past the words left
+        {25, 200},        // a symbol key past the bytes
+        {24, 22},         // an empty / inverted symbol key (22..22)
+        {26, 7},          // a symbol kind past ImportedSymbol::Static
     };
     for (const auto& bad : cases) {
         auto facts = sample;
