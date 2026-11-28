@@ -30,7 +30,7 @@ perf matters: UTF-8/unicode, JSON, base64/hex, CSV, URI, non-crypto hashes (SipH
 | DNS (async) | c-ares (MIT) | system resolver fallback |
 | XML (if in std) | expat (MIT) | libxml2 avoided (CVE history); entity expansion off |
 | Locale collation/formatting, bidi | ICU4C (Unicode license), optional add-on, never a core std dep (C++ inside) | own: normalization, segmentation, case |
-| Password hashing | Argon2 via AWS-LC / libsodium (ISC) | |
+| Password hashing | Argon2 via vendored libargon2 (CC0-1.0 / Apache-2.0); AWS-LC has no Argon2 | |
 | Randomness | OS CSPRNG (BCryptGenRandom, getrandom) thin wrapper | no own CSPRNG |
 
 Wrapper rules:
