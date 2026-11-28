@@ -2042,6 +2042,10 @@ struct Loan {
     bool mut;
     Span span;
     bool handle_read = false;
+    // CX-688: a loan on a raw pointer's place taken by `&*p` / `&mut *p` (D662). It stands for
+    // the untracked pointee, so a reborrow through it (`let s = &mut *p; f(s)`) is mutable per
+    // the reference's type and is taken as another shared anchor loan on the pointer.
+    bool anchor = false;
 };
 struct Access {
     Path path;
@@ -2053,6 +2057,7 @@ struct Access {
     // sp6g2: the loans of the references this place was reached through (`permits` = the union
     // of their permits), the direct parents of a loan taken here (the C side's child edges).
     IdSet parents = {};
+    bool anchor = false; // CX-688: reached through a raw-pointer anchor loan (Loan::anchor)
 };
 
 // Engine switch (borrow-sparse.md sp6b, D160). The sp6 region-dense engine decides by default
@@ -4341,6 +4346,9 @@ class BorrowChecker {
             source.fail("E0202", "exclusive access cannot be obtained from a shared loan",
                         point.span);
         }
+        // CX-688: through an anchor the pointee's exclusivity is the unsafe block's contract;
+        // the loan on the pointer place stays shared (as the anchor's own, D662).
+        mut = mut && !place.anchor;
         auto& by_path = identities[&point];
         auto key = std::pair{place.path, mut};
         auto found = by_path.find(key);
@@ -4354,7 +4362,7 @@ class BorrowChecker {
         }
         if (found == by_path.end()) {
             by_path[std::move(key)] = id;
-            add_loan({place.path, mut, point.span, place.handle_read});
+            add_loan({place.path, mut, point.span, place.handle_read, place.anchor});
             if (oracle_loans != SIZE_MAX) {
                 oracle_indexed.resize(loans.size() - oracle_loans, true);
             }
@@ -4939,8 +4947,10 @@ class BorrowChecker {
             for (const auto& reference : value_refs) {
                 const auto& loan = loans.at(static_cast<size_t>(reference.loan));
                 result.push_back({loan.path, reference.permits,
-                                  e.args[0]->type.form == Type::MutableReference && loan.mut,
+                                  e.args[0]->type.form == Type::MutableReference &&
+                                      (loan.mut || loan.anchor),
                                   value_refs.size() == 1});
+                result.back().anchor = loan.anchor;
                 add_parent(result.back(), reference.loan);
             }
             if (!state.reachable()) {
@@ -5700,7 +5710,8 @@ class BorrowChecker {
                 if (state.reachable()) {
                     // A shared loan on the pointer, even for `&mut *p`: the pointee's
                     // exclusivity is the unsafe block's contract, not the pointer binding's.
-                    for (const auto& place : pointer_places) {
+                    for (auto place : pointer_places) {
+                        place.anchor = true;
                         value.references.add(borrow(e, place, false, state));
                     }
                 }
@@ -6037,8 +6048,9 @@ class BorrowChecker {
                             continue;
                         }
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-                        Access place{loan.path, reference.permits, loan.mut,
+                        Access place{loan.path, reference.permits, loan.mut || loan.anchor,
                                      value_refs.size() == 1};
+                        place.anchor = loan.anchor; // CX-688: `let s = &mut *p; f(s)`
                         add_parent(place, reference.loan);
                         place.ignore_local = reborrow_root->symbol;
                         place.held_limit = argument_start;
@@ -6521,14 +6533,15 @@ class BorrowChecker {
                     for (const auto& reference : anchor_refs) {
                         // Copy the loan before borrow() can grow and reallocate the loan table.
                         const auto loan = loans.at(static_cast<size_t>(reference.loan));
-                        Access place{loan.path, reference.permits, loan.mut,
+                        Access place{loan.path, reference.permits, loan.mut || loan.anchor,
                                      anchor_refs.size() == 1};
+                        place.anchor = loan.anchor; // CX-688: a view over `&mut *p`
                         add_parent(place, reference.loan);
                         if (reborrow) {
                             place.ignore_local = arg.symbol;
                             place.held_limit = start;
                         }
-                        result.references.add(borrow(e, place, mut && loan.mut, state));
+                        result.references.add(borrow(e, place, mut && place.mut, state));
                     }
                 } else {
                     // places() evaluates index operands and borrow() reports a moved-from place

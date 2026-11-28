@@ -21676,6 +21676,25 @@ fn main(): i32 {
         self.reject("module main; fn f(p:const u32*):&u32{unsafe{return &*p;}} fn main(){}",
                     "E0204")
 
+    def test_raw_pointer_reborrow_named_local_passed_on(self):
+        # CX-688 (P3-F2): `let s = &mut *p;` then `bump(s)` reborrows `*s` through the shared
+        # anchor loan on `p` (D662); it was E0202 "exclusive access cannot be obtained from a
+        # shared loan". The inline `bump(&mut *p)` always worked. A shared `&*p` still is no
+        # `&mut` (type error), and the reference still cannot outlive the pointer (E0204).
+        program = ("module main; struct S{n:i32;}"
+                   "fn bump(s:&mut S){s.n+=1;}"
+                   "fn add(x:&mut i32,v:i32){*x+=v;}"
+                   "fn go(p:S*){unsafe{let s=&mut *p;bump(s);bump(s);let t=&mut *s;bump(t);"
+                   "add(&mut s.n,30);}}"
+                   "fn main():i32{var v=S{n:9};go(&raw mut v);return v.n;}")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.reject("module main; struct S{n:i32;} fn bump(s:&mut S){s.n+=1;}"
+                    "fn go(p:S*){unsafe{let s=&*p;bump(s);}} fn main(){}", "E0102")
+        self.reject("module main; fn f(p:u32*):&mut u32{unsafe{let s=&mut *p;let t=&mut *s;"
+                    "return t;}} fn main(){}", "E0204")
+
     def test_raw_view_pnext_chain(self):
         # Rhift H2-1 (D576): a Vulkan-style pNext chain built in safe code (`&raw mut` links,
         # `void*?` fields, `cast<void>()`); only the fake consumer call is unsafe. O0 + O2.
