@@ -48,6 +48,35 @@ struct CImportLock {
 };
 inline constexpr size_t max_c_import_lock_entries = 1024;
 inline constexpr size_t max_c_import_target_bytes = 64;
+// VG G3a/G3b (PK.2 / PK.2b): `[c-source.<name>]` host C / C++ library source definition.
+// Typed fields only (no arbitrary cflags / script hooks). Untrusted manifest bounds below.
+struct CSource {
+    std::string name;
+    std::string lang = "c"; // "c" or "c++"
+    std::string std_ver;    // "c99"|"c11"|"c17"|"c23" (default c11) / "c++17"|"c++20"
+    std::string git, rev;
+    fs::path path, subdir;
+    std::vector<fs::path> files;
+    std::vector<fs::path> includes;
+    std::map<std::string, std::string> defines;
+    std::vector<fs::path> headers;
+    std::string module;
+    std::string license;
+    fs::path notice;
+    std::map<std::string, std::vector<std::string>> links;
+    std::string feature;
+    std::string symbol_prefix;
+};
+struct CSourceLock {
+    std::string name, source, git, rev, checksum, license, notice;
+};
+inline constexpr size_t max_c_sources = 32;
+inline constexpr size_t max_c_source_files = 256;
+inline constexpr size_t max_c_source_includes = 64;
+inline constexpr size_t max_c_source_defines = 128;
+inline constexpr size_t max_c_source_define_bytes = 1024;
+inline constexpr size_t max_c_source_total_bytes = size_t{64} * 1024;
+inline constexpr size_t max_c_source_lock_entries = 256;
 // Bounds on `[c-import.*]` (untrusted manifest, D985): tables, include roots, defines, one
 // define's bytes, and every c-import string together.
 inline constexpr size_t max_c_imports = 64;
@@ -74,6 +103,8 @@ struct Package {
     std::string id, name, version, declaration;
     // R6a.9e: `[c-import.<name>]` tables of this package, by name (root package only builds them).
     std::map<std::string, CImport> c_imports;
+    // VG G3a (PK.2): `[c-source.<name>]` host C / C++ tables (root or dependency package).
+    std::map<std::string, CSource> c_sources;
     fs::path root, source_root, entry;
     // RF2.c PK.1: set when the package lies in a git checkout (crux.lock `source = "git"` row);
     // `subdir` is its directory inside the checkout (empty at the checkout root).
@@ -161,10 +192,14 @@ std::vector<CImportLock> read_c_import_lock(const fs::path& root);
 // replaced, rows of tables no longer declared dropped, other targets' rows kept.
 void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
                           const std::vector<CImportLock>& current, bool locked);
+// VG G3a (PK.2): reads / records `[[c_source]]` rows in crux.lock (format_version 3).
+std::vector<CSourceLock> read_c_source_lock(const fs::path& root);
+void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& current,
+                          bool locked);
 // R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
 // c-imports (source root = its cache directory) and the alias to the entry package. A missing
 // generated module -> PKG0002 "run crux build" (check / LSP never run libclang).
-void attach_c_imports(Graph& graph);
+void attach_c_imports(Graph& graph, const std::vector<CImport>& extra = {});
 // `crux add ALIAS --path DIR` or (PK.1) `--git URL --rev HASH`: exactly one source.
 struct AddSource {
     fs::path path;

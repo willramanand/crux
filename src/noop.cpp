@@ -267,7 +267,8 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
     // crux-input-3 (H1.3a): + debug level + remap pairs, so a build of one level never takes
     // the executable another level recorded. crux-input-4 (H5.3a slice 2): + `conditions=`
     // (CGU keys stopped carrying the profile / feature key; the plan identity carries it).
-    std::vector<std::string> fields{"crux-input-4",
+    // crux-input-5 (VG G3a): + link_archives + link_cpp.
+    std::vector<std::string> fields{"crux-input-5",
                                     "conditions=" + request.conditions,
                                     "debug=" + request.debug,
                                     request.remap,
@@ -308,6 +309,16 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
         if (const auto value = environment_value(name); value && !value->empty()) {
             fields.push_back(std::string(name) + "=" + *value);
         }
+    }
+    for (const auto& archive : request.link_archives) {
+        std::error_code ec;
+        const auto abs = fs::weakly_canonical(fs::path(archive), ec);
+        const std::string digest =
+            (!ec && fs::is_regular_file(abs, ec)) ? file_fingerprint(abs) : std::string("missing");
+        fields.push_back("archive=" + archive + ":" + digest);
+    }
+    if (request.link_cpp) {
+        fields.push_back("cpp=1");
     }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);

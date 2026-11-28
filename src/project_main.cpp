@@ -1,5 +1,6 @@
 #include "bind_c/bind_c.hpp"
 #include "bind_c/manifest.hpp"
+#include "c_source.hpp"
 #include "config.hpp"
 #include "diagnostic_index.hpp"
 #include "formatter.hpp"
@@ -125,10 +126,21 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
 // A vendored module root (D792) is never generated (no libclang) unless `vendor` re-vendors.
 // Each output's lock row is recorded / checked (`locked`, D791) once all are generated.
 void generate_c_imports(const cp::Package& package, const crux::TargetDescription& target,
-                        bool locked, bool vendor = false) {
+                        bool locked, bool vendor = false,
+                        const std::vector<cp::CImport>& extra = {}) {
     std::vector<cp::CImportLock> rows;
+    std::vector<std::pair<const cp::CImport*, bool>> work;
     for (const auto& [name, import] : package.c_imports) {
-        if (!vendor && cp::c_import_is_vendored(package.root, import)) {
+        (void)name;
+        work.emplace_back(&import, true);
+    }
+    for (const auto& import : extra) {
+        work.emplace_back(&import, false);
+    }
+    for (const auto& [import_ptr, declared] : work) {
+        const auto& import = *import_ptr;
+        const auto& name = import.name;
+        if (declared && !vendor && cp::c_import_is_vendored(package.root, import)) {
             const auto vendored = cp::c_import_vendored(package.root, import);
             if (!fs::is_regular_file(vendored)) {
                 throw cp::Error("PKG0002", "[c-import." + name +
@@ -192,8 +204,10 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         if (code != 0) {
             throw cp::Error("PKG0001", "[c-import." + name + "] crux bind-c failed (see above)");
         }
-        rows.push_back(c_import_lock_row(package, name, import, target, output));
-        if (vendor) {
+        if (declared) {
+            rows.push_back(c_import_lock_row(package, name, import, target, output));
+        }
+        if (declared && vendor) {
             // D792: the output and its manifest (lock row inputs) are committed under
             // vendor/c-import; no link anywhere from the package root down to them.
             const auto vendored = cp::c_import_vendored(package.root, import);
@@ -1093,7 +1107,8 @@ std::optional<InProcessHit> noop_in_process(
     const fs::path& cache_root, const fs::path& destination, const fs::path& timings_path,
     const std::string& option, const std::string& debug, const std::string& sanitize,
     const std::string& jobs, const std::string& borrow_scale, const crux::TargetDescription& target,
-    bool json, const std::string& library, const std::string& header, bool& checked_miss) {
+    bool json, const std::string& library, const std::string& header,
+    const std::vector<std::string>& link_archives, bool link_cpp, bool& checked_miss) {
     checked_miss = false;
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
@@ -1116,6 +1131,8 @@ std::optional<InProcessHit> noop_in_process(
         request.sanitize = sanitize;
         request.library = library;
         request.header = header;
+        request.link_archives = link_archives;
+        request.link_cpp = link_cpp;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -1633,22 +1650,57 @@ int run_project(int argc, char** argv) {
         report.phases.push_back(
             {report.graph->reused_lock ? "locked_graph_validation" : "local_resolution",
              elapsed(start), report.graph->reused_lock});
-        if (report.command == "fetch" || report.command == "plan") {
+        if (report.command == "fetch") {
+            const auto cs_fetch = cp::prepare_c_sources(
+                *report.graph, feature_sets, *selected,
+                profile_chain.empty() ? (release ? "release" : "dev") : profile_chain.front(),
+                release ? 2 : 0, release ? "none" : "full",
+                report.offline ? cp::GitFetch::offline : cp::GitFetch::allowed, false);
+            cp::record_c_source_lock(root, cs_fetch.lock_rows, report.locked);
             report.emit(0);
             return 0;
+        }
+        if (report.command == "plan") {
+            report.emit(0);
+            return 0;
+        }
+        // VG G3a (PK.2): prepare active [c-source.*] entries across the package graph.
+        const auto& cs_entry_pkg = report.graph->packages.at(report.graph->entry);
+        const int cs_manifest_opt =
+            release ? cs_entry_pkg.opt_level_release : cs_entry_pkg.opt_level_dev;
+        const int cs_opt = !opt_level.empty()     ? (opt_level[0] - '0')
+                           : cs_manifest_opt >= 0 ? cs_manifest_opt
+                                                  : (release ? 2 : 0);
+        const auto& cs_manifest_dbg = release ? cs_entry_pkg.debug_release : cs_entry_pkg.debug_dev;
+        const std::string cs_dbg = !debug.empty()             ? debug
+                                   : !cs_manifest_dbg.empty() ? cs_manifest_dbg
+                                   : release                  ? "none"
+                                                              : "full";
+        const auto cs_build = cp::prepare_c_sources(
+            *report.graph, feature_sets, *selected,
+            profile_chain.empty() ? (release ? "release" : "dev") : profile_chain.front(), cs_opt,
+            cs_dbg,
+            !prepare         ? cp::GitFetch::unprepared
+            : report.offline ? cp::GitFetch::offline
+                             : cp::GitFetch::allowed,
+            prepare);
+        if (prepare) {
+            cp::record_c_source_lock(root, cs_build.lock_rows, report.locked);
+        } else if (!cs_build.lock_rows.empty()) {
+            cp::record_c_source_lock(root, cs_build.lock_rows, report.locked);
         }
         // R6a.9e: build / run / test / fuzz run bind-c for each `[c-import.*]` (its manifest
         // cache makes an unchanged header a no-op that never loads libclang); check / doc only
         // read the cache.
         if (prepare) {
             generate_c_imports(report.graph->packages.at(report.graph->entry), *selected,
-                               report.locked, vendor);
+                               report.locked, vendor, cs_build.synthetic_c_imports);
         }
         if (vendor) {
             report.emit(0);
             return 0;
         }
-        cp::attach_c_imports(*report.graph);
+        cp::attach_c_imports(*report.graph, cs_build.synthetic_c_imports);
         auto compiler =
             crux::executable_path().parent_path() / (std::string("cruxc") + executable_suffix);
         if (!fs::is_regular_file(compiler)) {
@@ -1807,6 +1859,12 @@ int run_project(int argc, char** argv) {
                         }
                     }
                 }
+                for (const auto& library : cs_build.link_libraries) {
+                    if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
+                        link_libraries.end()) {
+                        link_libraries.push_back(library);
+                    }
+                }
                 if (link_libraries.size() > crux::max_link_libraries) {
                     throw cp::Error("PKG0001", "the package graph names more than " +
                                                    std::to_string(crux::max_link_libraries) +
@@ -1814,6 +1872,15 @@ int run_project(int argc, char** argv) {
                 }
                 if (const auto key = crux::link_libraries_key(link_libraries); !key.empty()) {
                     sanitize_key += (sanitize_key.empty() ? "" : " ") + key;
+                }
+            }
+            std::vector<std::string> link_archives;
+            if (!checking) {
+                for (const auto& archive : cs_build.archives) {
+                    link_archives.push_back(archive.string());
+                }
+                if (cs_build.used_cpp) {
+                    sanitize_key += (sanitize_key.empty() ? "" : " ") + std::string("cpp=1");
                 }
             }
             // H5.2 (D-H5.3): the root package's `[target.<selected>] cpu` / `features` only.
@@ -1856,10 +1923,11 @@ int run_project(int argc, char** argv) {
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
-                if (auto hit = noop_in_process(
-                        compiler, plan_text, entry.entry, cache_root, destination, report_path,
-                        crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
-                        *selected, report.json, library_kind, header, noop_missed)) {
+                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
+                                               destination, report_path, crux::opt_option(opt),
+                                               debug_level, sanitize_key, jobs, borrow_scale,
+                                               *selected, report.json, library_kind, header,
+                                               link_archives, cs_build.used_cpp, noop_missed)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1900,6 +1968,12 @@ int run_project(int argc, char** argv) {
                 }
                 for (const auto& library : link_libraries) {
                     command.push_back("--link-lib=" + library); // R6a.8
+                }
+                for (const auto& archive : link_archives) {
+                    command.push_back("--link-archive=" + archive); // VG G3a
+                }
+                if (!checking && cs_build.used_cpp) {
+                    command.push_back("--link-cpp"); // VG G3b
                 }
                 if (fuzz) {
                     command.push_back("--fuzz-target=" + fuzz_target);

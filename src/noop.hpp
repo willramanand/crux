@@ -162,6 +162,9 @@ struct NoopRequest {
     std::string header;
     // P3.0: `cxx` / `crux` (frontend_from_environment, cruxc's --frontend=); keyed when not cxx.
     std::string frontend = frontend_from_environment();
+    // VG G3a/G3b (PK.2): compiled host C/C++ archives and C++ runtime flag.
+    std::vector<std::string> link_archives = {};
+    bool link_cpp = false;
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.

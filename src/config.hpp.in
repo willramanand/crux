@@ -3,6 +3,7 @@
 #define CRUX_LANGUAGE_VERSION "0.2-draft"
 #define CRUX_SYNTAX_ADDENDUM_VERSION "0.3-draft"
 #define CRUX_CLANG_PATH R"(@CRUX_CLANG@)"
+#define CRUX_HOST_INCLUDE R"(@CRUX_HOST_INCLUDE@)"
 #define CRUX_LLVM_VERSION "@CRUX_LLVM_VERSION@"
 // In-process LLVM (P1b D19): absolute path of the library cruxc loads at run time; "" if none.
 #define CRUX_LLVM_LIBRARY R"(@CRUX_LLVM_LIBRARY@)"

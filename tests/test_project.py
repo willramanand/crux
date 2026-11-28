@@ -2319,7 +2319,7 @@ fn main(): i32 {
         self.invoke('fetch','--manifest-path',manifest,'--offline')
         lock=app/'crux.lock'
         locked=lock.read_text()
-        self.assertTrue(locked.startswith('format_version = 2'),locked[:40])
+        self.assertTrue(locked.startswith('format_version = 3'),locked[:40])
         import tomllib
         rows={row['name']:row for row in tomllib.loads(locked)['packages']}
         # Diamond: simd (app edge) + base (mid's default edge) + extra / loops (app's default fast).
@@ -2374,7 +2374,7 @@ fn main(): i32 {
                         (row,'features = [ '+', '.join('"m"' for _ in range(1025))+' ]'),
                         (row,'features = [ "'+long+'" ]'),
                         (row,'features = [ "base" ]'),
-                        ('format_version = 2','format_version = 1')):
+                        ('format_version = 3','format_version = 1')):
             with self.subTest(lock=new[:40]):
                 self.assertIn(old,good)
                 lock.write_text(good.replace(old,new,1))
@@ -2809,6 +2809,152 @@ fn main(): i32 {
 
         self.invoke('bench', 'sum_loop', '--manifest-path', app / 'crux.toml',
                     '--offline', '--ab', str(other_bin), '--max-ratio', '0.0001', expected=1)
+
+    def test_vg_g3a_c_source_c_tier(self):
+        import tomllib
+        app = self.new('csource-c')
+        (app / 'vendor_c/include').mkdir(parents=True)
+        (app / 'vendor_c/LICENSE').write_text('MIT License\n')
+        (app / 'vendor_c/include/calc.h').write_text(
+            '#pragma once\n'
+            'int calc_add(int a, int b);\n'
+        )
+        (app / 'vendor_c/include/bias.h').write_text('#define EXTRA_VAL 0\n')
+        (app / 'vendor_c/calc.c').write_text(
+            '#include "calc.h"\n'
+            '#include "bias.h"\n'
+            'int calc_add(int a, int b) { return a + b + CALC_BIAS + EXTRA_VAL; }\n'
+        )
+        (app / 'vendor_opt').mkdir(parents=True)
+        (app / 'vendor_opt/opt.c').write_text('int opt_fn(void) { return 7; }\n')
+
+        dep_a = self.new('dep-a', library=True)
+        (dep_a / 'shared_src').mkdir(parents=True)
+        (dep_a / 'shared_src/s.c').write_text('int shared_helper(void) { return 3; }\n')
+        (dep_a / 'crux.toml').write_text(
+            '[package]\nname = "dep-a"\nversion = "0.1.0"\n'
+            '[c-source.shared_s]\npath = "shared_src"\nfiles = ["s.c"]\n'
+        )
+        dep_b = self.new('dep-b', library=True)
+        (dep_b / 'shared_src').mkdir(parents=True)
+        (dep_b / 'shared_src/s.c').write_text('int shared_helper(void) { return 3; }\n')
+        # git+rev/path uniqueness uses hash; let's test same-spec dedup through a common shared crate
+        dep_b_manifest = dep_b / 'crux.toml'
+        dep_b_manifest.write_text(
+            '[package]\nname = "dep-b"\nversion = "0.1.0"\n'
+            '[dependencies]\ndep_a = { path = "../dep-a" }\n'
+        )
+
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-c"\nversion = "0.1.0"\n\n'
+            '[dependencies]\n'
+            'dep_a = { path = "../dep-a" }\n'
+            'dep_b = { path = "../dep-b" }\n\n'
+            '[features]\n'
+            'extra = []\n\n'
+            '[c-source.calc]\n'
+            'lang = "c"\n'
+            'std = "c11"\n'
+            'path = "vendor_c"\n'
+            'files = ["calc.c"]\n'
+            'includes = ["include"]\n'
+            'defines = { CALC_BIAS = "10" }\n'
+            'headers = ["include/calc.h"]\n'
+            'module = "calc"\n'
+            'license = "MIT"\n'
+            'notice = "LICENSE"\n\n'
+            '[c-source.opt_c]\n'
+            'path = "vendor_opt"\n'
+            'files = ["opt.c"]\n'
+            'feature = "extra"\n'
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import calc;\n'
+            'fn main(): i32 {\n'
+            '    unsafe { return calc::calc_add(20, 12); }\n'
+            '}\n'
+        )
+        # 1. Build & run: feature gate keeps opt_c out; calc compiles, binds, links, returns 42.
+        self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=42)
+        self.assertFalse((app / '.crux/c-source/opt_c').exists())
+        lock_data = tomllib.loads((app / 'crux.lock').read_text())
+        self.assertEqual(lock_data['format_version'], 3)
+        cs_rows = {r['name']: r for r in lock_data.get('c_source', [])}
+        self.assertEqual(cs_rows['calc']['license'], 'MIT')
+        self.assertEqual(cs_rows['calc']['notice'], 'LICENSE')
+
+        # 2. Header change tracked via depfile (crux-cobj-1) invalidates cache and relinks.
+        (app / 'vendor_c/include/bias.h').write_text('#define EXTRA_VAL 5\n')
+        self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=47)
+
+        # 3. Feature gate open compiles opt_c cleanly.
+        self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline',
+                    '--features', 'extra', expected=0)
+        self.assertTrue((app / '.crux/c-source/opt_c/libopt_c.a').is_file())
+
+        # 4. Clash check (D-GX.16): same [c-source.shared_s] name with different spec fails PKG0001.
+        dep_b_manifest.write_text(
+            '[package]\nname = "dep-b"\nversion = "0.1.0"\n'
+            '[dependencies]\ndep_a = { path = "../dep-a" }\n'
+            '[c-source.shared_s]\npath = "shared_src"\nfiles = ["s.c"]\ndefines = { DIFF = "1" }\n'
+        )
+        clash = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+        self.assertEqual(clash['diagnostics'][0]['code'], 'PKG0001', clash)
+
+    def test_vg_g3a_c_source_security_bounds(self):
+        app = self.new('csource-sec')
+        (app / 'csrc').mkdir(parents=True)
+        (app / 'csrc/ok.c').write_text('int ok_fn(void) { return 1; }\n')
+        (app / 'src/main.cx').write_text('module main;\nfn main(): i32 { return 0; }\n')
+
+        bad_manifests = [
+            ('raw_cflags', '[c-source.bad]\npath = "csrc"\nfiles = ["ok.c"]\ncflags = ["-fplugin=x"]\n'),
+            ('bad_std', '[c-source.bad]\npath = "csrc"\nstd = "gnu11"\nfiles = ["ok.c"]\n'),
+            ('dotdot_file', '[c-source.bad]\npath = "csrc"\nfiles = ["../ok.c"]\n'),
+            ('leading_dash', '[c-source.bad]\npath = "csrc"\nfiles = ["-ok.c"]\n'),
+            ('bad_def_key', '[c-source.bad]\npath = "csrc"\nfiles = ["ok.c"]\ndefines = { "1BAD" = "1" }\n'),
+            ('huge_def_val', f'[c-source.bad]\npath = "csrc"\nfiles = ["ok.c"]\ndefines = {{ X = "{"A"*1025}" }}\n'),
+        ]
+        for label, section in bad_manifests:
+            with self.subTest(case=label):
+                (app / 'crux.toml').write_text(
+                    '[package]\nname = "csource-sec"\nversion = "0.1.0"\n' + section
+                )
+                rep = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+                self.assertEqual(rep['diagnostics'][0]['code'], 'PKG0001', (label, rep))
+
+        # Outside header include caught by depfile confinement check.
+        (app / 'outside_secret.h').write_text('#define SECRET 99\n')
+        (app / 'csrc/esc.c').write_text('#include "../outside_secret.h"\nint f(void) { return SECRET; }\n')
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-sec"\nversion = "0.1.0"\n'
+            '[c-source.esc]\npath = "csrc"\nfiles = ["esc.c"]\n'
+        )
+        rep = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+        self.assertEqual(rep['diagnostics'][0]['code'], 'PKG0001', rep)
+
+        # Symlink escape in files refused.
+        sym = app / 'csrc/link.c'
+        sym.symlink_to(app / 'outside_secret.h')
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-sec"\nversion = "0.1.0"\n'
+            '[c-source.sym]\npath = "csrc"\nfiles = ["link.c"]\n'
+        )
+        rep = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+        self.assertIn(rep['diagnostics'][0]['code'], ('PKG0001', 'PKG0002', 'PKG0003'), rep)
+
+        # Lock tamper on [[c_source]] refused with PKG0007.
+        sym.unlink()
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-sec"\nversion = "0.1.0"\n'
+            '[c-source.good]\npath = "csrc"\nfiles = ["ok.c"]\n'
+        )
+        self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=0)
+        lock_file = app / 'crux.lock'
+        lock_file.write_text(lock_file.read_text() + '\n[[c_source]]\nname = "1bad"\nsource = "git"\n')
+        rep = self.invoke('build', '--manifest-path', app / 'crux.toml', '--offline', expected=1)
+        self.assertEqual(rep['diagnostics'][0]['code'], 'PKG0007', rep)
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

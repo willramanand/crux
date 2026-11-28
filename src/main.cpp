@@ -487,6 +487,9 @@ static int run_compiler(int argc, char** argv) {
     std::string header_abi_symbol;
     // R6a.8: `--link-lib=NAME` system libraries, in first-use order.
     std::vector<std::string> link_libraries;
+    // VG G3a/G3b: `--link-archive=PATH` static archives and `--link-cpp`.
+    std::vector<std::string> link_archives;
+    bool link_cpp = false;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
     bool test_build = false;
     // VG (G1b): `--bench` builds the bench runner executable (LoweringOptions::bench).
@@ -604,6 +607,20 @@ static int run_compiler(int argc, char** argv) {
                                 "at most " + std::to_string(max_link_libraries) + " --link-lib",
                                 {0, 0});
                 }
+            } else if (arg.starts_with("--link-archive=")) {
+                const auto archive = arg.substr(15);
+                if (archive.empty()) {
+                    source.fail("E0005", "--link-archive requires a file path", {0, 0});
+                }
+                if (std::find(link_archives.begin(), link_archives.end(), archive) ==
+                    link_archives.end()) {
+                    link_archives.push_back(archive);
+                }
+                if (link_archives.size() > 64) {
+                    source.fail("E0005", "at most 64 --link-archive entries", {0, 0});
+                }
+            } else if (arg == "--link-cpp") {
+                link_cpp = true;
             } else if (arg.starts_with("--cpu=")) {
                 cpu = arg.substr(6);
             } else if (arg.starts_with("--target-feature=")) {
@@ -816,8 +833,10 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && !sanitize.empty()) {
             source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
         }
-        if (command == "check" && !link_libraries.empty()) {
-            source.fail("E0005", "--link-lib is a build option (check links nothing)", {0, 0});
+        if (command == "check" && (!link_libraries.empty() || !link_archives.empty() || link_cpp)) {
+            source.fail("E0005",
+                        "--link-lib/--link-archive are build options (check links nothing)",
+                        {0, 0});
         }
         // H7.0b (D919): objects only, so the commands that link or run refuse it.
         if (emit_obj && command != "build") {
@@ -1081,7 +1100,8 @@ static int run_compiler(int argc, char** argv) {
             // What the executable is linked with besides the CGU objects (D40 executable record).
             // H1.1 (D76): the debug level shapes the link (Windows /DEBUG + PDB).
             // crux-link-3: H1.6b /PDBSOURCEPATH (D523) changes the PDB.
-            link_identity = "crux-link-3\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
+            // crux-link-4 (VG G3a/G3b): + [c-source] archives and C++ runtime flag.
+            link_identity = "crux-link-4\n" + toolchain + "\n" + triple + "\n" + option + "\n" +
                             runtime_context + "\ndebug=" + debug_name;
             if (library) {
                 link_identity += "\nlibrary=" + library_kind; // RF2.a1: another link line
@@ -1098,6 +1118,17 @@ static int run_compiler(int argc, char** argv) {
             }
             if (!link_libraries.empty()) {
                 link_identity += "\n" + link_libraries_key(link_libraries); // R6a.8
+            }
+            for (const auto& archive : link_archives) {
+                std::error_code ec;
+                const auto abs = fs::weakly_canonical(fs::path(archive), ec);
+                if (ec || !fs::is_regular_file(abs, ec)) {
+                    source.fail("E9002", "missing --link-archive file: " + archive, {0, 0});
+                }
+                link_identity += "\narchive=" + archive + ":" + file_fingerprint(abs);
+            }
+            if (link_cpp) {
+                link_identity += "\ncpp=1";
             }
         }
         const auto slot_for = [&](const fs::path& destination) {
@@ -1140,6 +1171,8 @@ static int run_compiler(int argc, char** argv) {
         // by kind (library_products_missing).
         request.library = library_kind;
         request.header = header_path.string();
+        request.link_archives = link_archives;
+        request.link_cpp = link_cpp;
         // P2 b1: `crux build` ran this same check in its own process to a miss just before
         // spawning cruxc: not repeated here. Removed, so nothing cruxc spawns inherits it.
         const bool noop_checked =
@@ -2154,6 +2187,10 @@ static int run_compiler(int argc, char** argv) {
             }
             for (const auto& archive : vendored.archives) {
                 link_inputs.push_back(archive.string());
+            }
+            // VG G3a (PK.2): compiled host C / C++ archives from [c-source.*].
+            for (const auto& archive : link_archives) {
+                link_inputs.push_back(archive);
             }
             // R1d step 2 (D531): the 128-bit helpers, after every object that may call them
             // (an archive resolves only earlier references) and before the toolchain's own

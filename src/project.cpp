@@ -27,12 +27,12 @@ std::string shown_key(std::string_view key) {
 }
 // RF2.c PK.1: whether resolve may fetch a git dependency missing from the cache (set per resolve).
 GitFetch git_fetch = GitFetch::unprepared;
-// H5.3a slice 2: crux.lock format 2 adds per-package `features`. Very early project: no reader
-// for format 1 (memory autonomy-refactors) -> PKG0007 telling the user to regenerate it.
-constexpr int64_t lock_format_version = 2;
+// H5.3a slice 2: crux.lock format 2 adds per-package `features`. VG G3a (PK.2): format 3 adds
+// `[[c_source]]` pins & license metadata.
+constexpr int64_t lock_format_version = 3;
 void check_lock_format(const toml::table& data) {
     if (data["format_version"].value_or(int64_t{0}) != lock_format_version) {
-        fail("PKG0007", "crux.lock is not format 2 (format 1 locks are no longer read); delete "
+        fail("PKG0007", "crux.lock is not format 3 (earlier locks are no longer read); delete "
                         "crux.lock and run crux fetch");
     }
 }
@@ -357,6 +357,214 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
     }
     return result;
 }
+std::map<std::string, CSource> c_sources_from_toml(const toml::node& node) {
+    const auto* tables = node.as_table();
+    if (!tables) {
+        fail("PKG0001", "[c-source] must be a table of [c-source.<name>] tables");
+    }
+    if (tables->size() > max_c_sources) {
+        fail("PKG0001", "[c-source] holds at most " + std::to_string(max_c_sources) + " tables");
+    }
+    size_t total = 0;
+    const auto text_of = [&](const toml::node& value, const std::string& where) {
+        const auto* entry = value.as_string();
+        if (!entry || entry->get().empty()) {
+            fail("PKG0001", where + " must be a non-empty string");
+        }
+        const auto& s = entry->get();
+        if (s.find('\0') != std::string::npos || s.find('\n') != std::string::npos ||
+            s.find('\r') != std::string::npos) {
+            fail("PKG0001", where + " must not contain control characters");
+        }
+        total += s.size();
+        if (total > max_c_source_total_bytes) {
+            fail("PKG0001", "[c-source] strings exceed " +
+                                std::to_string(max_c_source_total_bytes) + " bytes together");
+        }
+        return s;
+    };
+    const auto rel_path = [&](const std::string& raw, const std::string& where) {
+        if (raw.front() == '-') {
+            fail("PKG0001", where + " path must not start with '-'");
+        }
+        const fs::path p(raw);
+        if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) {
+            fail("PKG0001", where + " must be a relative path");
+        }
+        for (const auto& seg : p) {
+            if (seg == "..") {
+                fail("PKG0001", where + " must not contain '..'");
+            }
+        }
+        return p;
+    };
+    std::map<std::string, CSource> result;
+    for (const auto& [key, value] : *tables) {
+        const std::string name(key.str());
+        if (name.size() > 64 || !c_import_identifier(name)) {
+            fail("PKG0001", "[c-source.*] names must be ASCII identifiers (<= 64 bytes)");
+        }
+        const std::string where = "[c-source." + name + "]";
+        const auto* table = value.as_table();
+        if (!table) {
+            fail("PKG0001", where + " must be a table");
+        }
+        CSource cs;
+        cs.name = name;
+        for (const auto& [field, entry] : *table) {
+            const auto k = field.str();
+            if (k == "lang") {
+                cs.lang = text_of(entry, where + " lang");
+                if (cs.lang != "c" && cs.lang != "c++") {
+                    fail("PKG0001", where + " lang must be \"c\" or \"c++\"");
+                }
+                if (cs.lang == "c++") {
+                    fail("PKG0001", where + " lang = \"c++\" requires VG G3b (C++ tier)");
+                }
+            } else if (k == "std") {
+                cs.std_ver = text_of(entry, where + " std");
+            } else if (k == "git") {
+                cs.git = text_of(entry, where + " git");
+                if (!valid_git_url(cs.git)) {
+                    fail("PKG0001",
+                         where + " git must be a valid https://, ssh://, or file:// URL");
+                }
+            } else if (k == "rev") {
+                cs.rev = text_of(entry, where + " rev");
+                if (!valid_git_rev(cs.rev)) {
+                    fail("PKG0001", where + " rev must be a full 40- or 64-digit commit hash");
+                }
+            } else if (k == "path") {
+                cs.path = rel_path(text_of(entry, where + " path"), where + " path");
+            } else if (k == "subdir") {
+                cs.subdir = rel_path(text_of(entry, where + " subdir"), where + " subdir");
+            } else if (k == "files") {
+                const auto* list = entry.as_array();
+                if (!list || list->size() > max_c_source_files) {
+                    fail("PKG0001", where + " files must be an array of at most " +
+                                        std::to_string(max_c_source_files) + " paths");
+                }
+                for (const auto& item : *list) {
+                    cs.files.push_back(rel_path(text_of(item, where + " files"), where + " files"));
+                }
+            } else if (k == "includes") {
+                const auto* list = entry.as_array();
+                if (!list || list->size() > max_c_source_includes) {
+                    fail("PKG0001", where + " includes holds at most " +
+                                        std::to_string(max_c_source_includes) + " dirs");
+                }
+                for (const auto& item : *list) {
+                    cs.includes.push_back(
+                        rel_path(text_of(item, where + " includes"), where + " includes"));
+                }
+            } else if (k == "headers") {
+                const auto* list = entry.as_array();
+                if (!list || list->size() > max_c_source_includes) {
+                    fail("PKG0001", where + " headers holds at most " +
+                                        std::to_string(max_c_source_includes) + " headers");
+                }
+                for (const auto& item : *list) {
+                    cs.headers.push_back(
+                        rel_path(text_of(item, where + " headers"), where + " headers"));
+                }
+            } else if (k == "defines") {
+                const auto* defs = entry.as_table();
+                if (!defs || defs->size() > max_c_source_defines) {
+                    fail("PKG0001", where + " defines must be a table of at most " +
+                                        std::to_string(max_c_source_defines) + " entries");
+                }
+                for (const auto& [dk, dv] : *defs) {
+                    if (!valid_c_symbol(dk.str())) {
+                        fail("PKG0001", where + " define key must be a valid C identifier");
+                    }
+                    const auto val = text_of(dv, where + " defines." + std::string(dk.str()));
+                    const bool printable = std::all_of(val.begin(), val.end(),
+                                                       [](char c) { return c >= ' ' && c <= '~'; });
+                    if (val.size() > max_c_source_define_bytes || !printable) {
+                        fail("PKG0001", where + " define value must be printable ASCII (<= " +
+                                            std::to_string(max_c_source_define_bytes) + " bytes)");
+                    }
+                    cs.defines.emplace(std::string(dk.str()), val);
+                }
+            } else if (k == "module") {
+                cs.module = text_of(entry, where + " module");
+                const auto segs = c_import_segments(cs.module);
+                if (segs.empty() || !std::all_of(segs.begin(), segs.end(), c_import_identifier) ||
+                    segs.front() == "std" || segs.front() == "crux") {
+                    fail("PKG0001", where + " module must be valid Crux identifier segments");
+                }
+            } else if (k == "license") {
+                cs.license = text_of(entry, where + " license");
+                if (cs.license.size() > 128) {
+                    fail("PKG0001", where + " license exceeds 128 bytes");
+                }
+            } else if (k == "notice") {
+                cs.notice = rel_path(text_of(entry, where + " notice"), where + " notice");
+            } else if (k == "links") {
+                const auto* ltbl = entry.as_table();
+                if (!ltbl) {
+                    fail("PKG0001",
+                         where + " links must be a table by OS (windows/linux/macos/all)");
+                }
+                for (const auto& [os_key, os_val] : *ltbl) {
+                    const auto os = os_key.str();
+                    if (os != "windows" && os != "linux" && os != "macos" && os != "all") {
+                        fail("PKG0001",
+                             where + " links keys may only be windows, linux, macos, all");
+                    }
+                    const auto* list = os_val.as_array();
+                    if (!list || list->size() > max_link_libraries) {
+                        fail("PKG0001", where + " links." + std::string(os) +
+                                            " must be an array of library names");
+                    }
+                    auto& libs = cs.links[std::string(os)];
+                    for (const auto& lib_item : *list) {
+                        const auto lib = text_of(lib_item, where + " links");
+                        if (!valid_link_library(lib)) {
+                            fail("PKG0001", where + " link library name is invalid");
+                        }
+                        libs.push_back(lib);
+                    }
+                }
+            } else if (k == "feature") {
+                cs.feature = text_of(entry, where + " feature");
+                if (!crux::valid_build_name(cs.feature)) {
+                    fail("PKG0001", where + " feature must be a valid feature identifier");
+                }
+            } else if (k == "symbol_prefix") {
+                cs.symbol_prefix = text_of(entry, where + " symbol_prefix");
+                if (cs.symbol_prefix.size() > 64 || !valid_c_symbol(cs.symbol_prefix)) {
+                    fail("PKG0001", where + " symbol_prefix must be a valid C identifier (<= 64)");
+                }
+            } else {
+                fail("PKG0001",
+                     where + " supports only typed fields (raw compiler flags and unknown key '" +
+                         shown_key(k) + "' are forbidden)");
+            }
+        }
+        if (cs.git.empty() != cs.rev.empty()) {
+            fail("PKG0001", where + " git and rev must be specified together");
+        }
+        if (!cs.git.empty() && !cs.path.empty()) {
+            fail("PKG0001", where + " cannot specify both git and path");
+        }
+        if (cs.git.empty() && !cs.subdir.empty()) {
+            fail("PKG0001", where + " subdir is only valid with git");
+        }
+        if (cs.files.empty()) {
+            fail("PKG0001", where + " requires at least one entry in files");
+        }
+        if (!cs.std_ver.empty() && cs.lang == "c" && cs.std_ver != "c99" && cs.std_ver != "c11" &&
+            cs.std_ver != "c17" && cs.std_ver != "c23") {
+            fail("PKG0001", where + " std for C must be one of c99, c11, c17, c23");
+        }
+        if (!cs.module.empty() && cs.headers.empty()) {
+            fail("PKG0001", where + " module requires at least one header in headers");
+        }
+        result.emplace(name, std::move(cs));
+    }
+    return result;
+}
 Package package_at(const fs::path& root, const fs::path& workspace,
                    const toml::table* replacement = nullptr) {
     auto data = replacement ? *replacement : document(root / "crux.toml");
@@ -364,8 +572,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
-            key.str() != "c-import" && key.str() != "features" && key.str() != "lib" &&
-            key.str() != "workspace") { // D-B20: read by workspace_at, ignored in a dependency
+            key.str() != "c-import" && key.str() != "c-source" && key.str() != "features" &&
+            key.str() != "lib" && key.str() != "workspace") { // D-B20
             fail("PKG0901", "unsupported manifest section: " + shown_key(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
@@ -546,6 +754,9 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                                 root.string() + " declares it");
         }
         package.c_imports = c_imports(*data["c-import"].node(), fs::canonical(root));
+    }
+    if (data.contains("c-source")) {
+        package.c_sources = c_sources_from_toml(*data["c-source"].node());
     }
     const auto* declaration = data["package"].as_table();
     if (!declaration) {
@@ -943,6 +1154,9 @@ toml::table with_c_import_rows(toml::table fresh, const toml::table& old) {
     if (const auto* rows = old.get("c_import")) {
         fresh.insert("c_import", *rows);
     }
+    if (const auto* rows = old.get("c_source")) {
+        fresh.insert("c_source", *rows);
+    }
     return fresh;
 }
 void writable_metadata(const fs::path& path) {
@@ -1253,7 +1467,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "format_version" && key.str() != "root" && key.str() != "members" &&
-            key.str() != "packages" && key.str() != "c_import") {
+            key.str() != "packages" && key.str() != "c_import" && key.str() != "c_source") {
             fail("PKG0007", "unsupported lock metadata: " + shown_key(key.str()));
         }
     }
@@ -1472,9 +1686,10 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         graph.packages.emplace(id, std::move(package));
     }
     validate_cycle(graph);
-    // D791: `[[c_import]]` rows are build outputs (record_c_import_lock), not selections.
+    // D791 / VG G3a: `[[c_import]]` and `[[c_source]]` rows are build outputs, not selections.
     auto selections = data;
     selections.erase("c_import");
+    selections.erase("c_source");
     if (selections != locked_graph(graph)) {
         fail("PKG0007", "locked metadata is inconsistent with its declared selections");
     }
@@ -1888,14 +2103,19 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
 }
 fs::path c_import_output(const fs::path& root, const CImport& import) {
     auto path = root / ".crux" / "c-import";
-    for (const auto& segment : c_import_segments(import.module)) {
+    const auto segments = c_import_segments(import.module);
+    for (const auto& segment : segments) {
         path /= segment;
+    }
+    if (segments.size() == 1) {
+        path /= "lib";
     }
     path += ".cx";
     return path;
 }
 std::string c_import_module_declaration(const CImport& import) {
-    return import.module.substr(import.module.find("::") + 2);
+    const auto pos = import.module.find("::");
+    return pos == std::string::npos ? import.module : import.module.substr(pos + 2);
 }
 fs::path c_import_vendored(const fs::path& root, const CImport& import) {
     auto path = root / "vendor" / "c-import";
@@ -2051,10 +2271,21 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
     }
     write_metadata(lock, text(data));
 }
-void attach_c_imports(Graph& graph) {
+void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
     auto& entry = graph.packages.at(graph.entry);
-    for (const auto& [name, import] : entry.c_imports) {
-        const auto alias = c_import_segments(import.module).front();
+    std::vector<const CImport*> all;
+    for (const auto& [unused_name, import] : entry.c_imports) {
+        (void)unused_name;
+        all.push_back(&import);
+    }
+    for (const auto& import : extra) {
+        all.push_back(&import);
+    }
+    for (const auto* import_ptr : all) {
+        const auto& import = *import_ptr;
+        const auto& name = import.name;
+        const auto segments = c_import_segments(import.module);
+        const auto alias = segments.front();
         const auto id = "c_import_" + alias;
         if (const auto found = entry.dependencies.find(alias);
             found != entry.dependencies.end() && found->second != id) {
@@ -2084,10 +2315,113 @@ void attach_c_imports(Graph& graph) {
             synthetic.root =
                 fs::canonical(entry.root / (vendored ? "vendor" : ".crux") / "c-import" / alias);
             synthetic.source_root = synthetic.root;
+            if (segments.size() == 1) {
+                synthetic.entry = fs::canonical(output);
+            }
             graph.packages.emplace(id, std::move(synthetic));
+        } else if (segments.size() == 1) {
+            graph.packages.at(id).entry = fs::canonical(output);
         }
         graph.packages.at(graph.entry).dependencies.emplace(alias, id);
     }
+}
+std::vector<CSourceLock> read_c_source_lock(const fs::path& root) {
+    const auto lock = lock_scope(root).root / "crux.lock";
+    std::vector<CSourceLock> rows;
+    if (!fs::is_regular_file(lock)) {
+        return rows;
+    }
+    const auto data = document(lock);
+    const auto* node = data.get("c_source");
+    if (!node) {
+        return rows;
+    }
+    const auto* list = node->as_array();
+    if (!list || list->size() > max_c_source_lock_entries) {
+        fail("PKG0007", "crux.lock c_source must be a bounded array of tables");
+    }
+    for (size_t i = 0; i < list->size(); ++i) {
+        const auto* row = list->get(i)->as_table();
+        if (!row) {
+            fail("PKG0007", "crux.lock c_source entry must be a table");
+        }
+        const auto str_field = [&](const char* k, bool required_nonempty) -> std::string {
+            const auto* v = row->get(k);
+            if (!v) {
+                if (required_nonempty) {
+                    fail("PKG0007", "crux.lock c_source missing required field");
+                }
+                return {};
+            }
+            const auto* s = v->as_string();
+            if (!s || s->get().size() > 2048 || (required_nonempty && s->get().empty())) {
+                fail("PKG0007", "crux.lock c_source field must be a bounded string");
+            }
+            return s->get();
+        };
+        CSourceLock entry;
+        entry.name = str_field("name", true);
+        entry.source = str_field("source", true);
+        entry.git = str_field("git", false);
+        entry.rev = str_field("rev", false);
+        entry.checksum = str_field("checksum", false);
+        entry.license = str_field("license", false);
+        entry.notice = str_field("notice", false);
+        if (!c_import_identifier(entry.name) || (entry.source != "git" && entry.source != "path")) {
+            fail("PKG0007", "crux.lock c_source entry has invalid name or source");
+        }
+        if (entry.source == "git" && (!lower_hex64(entry.checksum) || !valid_git_url(entry.git) ||
+                                      !valid_git_rev(entry.rev))) {
+            fail("PKG0007", "crux.lock c_source git entry has invalid checksum, url, or rev");
+        }
+        rows.push_back(std::move(entry));
+    }
+    return rows;
+}
+void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& current,
+                          bool locked) {
+    const auto lock = lock_scope(root).root / "crux.lock";
+    if (!fs::is_regular_file(lock)) {
+        if (locked && !current.empty()) {
+            fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
+        }
+        return;
+    }
+    const auto old = read_c_source_lock(root);
+    if (locked) {
+        for (const auto& row : current) {
+            const auto found = std::find_if(
+                old.begin(), old.end(), [&](const CSourceLock& o) { return o.name == row.name; });
+            if (found == old.end() || found->source != row.source || found->git != row.git ||
+                found->rev != row.rev || found->checksum != row.checksum) {
+                fail("PKG0007", "[c-source." + row.name +
+                                    "] drifted from crux.lock; run without --locked to update");
+            }
+        }
+        return;
+    }
+    auto data = document(lock);
+    data.erase("c_source");
+    if (!current.empty()) {
+        toml::array list;
+        for (const auto& row : current) {
+            toml::table t{{"name", row.name}, {"source", row.source}};
+            if (!row.git.empty()) {
+                t.insert("git", row.git);
+                t.insert("rev", row.rev);
+                t.insert("checksum", row.checksum);
+            }
+            if (!row.license.empty()) {
+                t.insert("license", row.license);
+            }
+            if (!row.notice.empty()) {
+                t.insert("notice", row.notice);
+            }
+            list.push_back(std::move(t));
+        }
+        data.insert("c_source", std::move(list));
+    }
+    write_metadata(lock, text(data));
 }
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
                     bool locked, bool offline) {
