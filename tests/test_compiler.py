@@ -228,7 +228,7 @@ def math_vector_program(table):
         call = f"x.{name}(memory::bitcast<{ty}>(ys[i]))" if binary else f"x.{name}()"
         results = [call]
         if name in ("sin", "cos"):
-            results.append(f"x.sin_cos()[{0 if name == 'sin' else 1}]")
+            results.append(f"x.sin_cos().{0 if name == 'sin' else 1}")
         out.append(f"        acc = acc ^ (memory::bitcast<{bits}>({call}) as u64);")
         for r in results:
             out.append(f"        let d{len(r)} = dist(memory::bitcast<{bits}>({r}) as u64, ws[i] as u64, {sign}, {inf});")
@@ -18707,7 +18707,7 @@ fn main(): i32 {
             ("(-0.0 as f64).asinh()", f64(-0.0)), ("(1.0 as f64 / 0.0).tanh()", f64(1.0)),
             ("(-1.0 as f64 / 0.0).tanh()", f64(-1.0)), ("(-1.0 as f64 / 0.0).sinh()", f64(-inf)),
             ("(-1.0 as f64 / 0.0).cosh()", f64(inf)), ("(0.0 as f64 / 0.0).tanh()", f64(nan)),
-            ("(0.0 as f64).sin_cos()[1]", f64(1.0)), ("(3.0 as f64).hypot(4.0)", f64(5.0)),
+            ("(0.0 as f64).sin_cos().1", f64(1.0)), ("(3.0 as f64).hypot(4.0)", f64(5.0)),
             ("(2.5 as f32).round_ties_even()", f32(2.0)), ("(16777215.0 as f32).round_ties_even()", f32(16777215.0)),
             ("(-0.0 as f32).signum()", f32(-1.0)), ("(180.0 as f32).to_radians()", f32(math.pi)),
             ("(2.0 as f32).powi(3)", f32(8.0)), ("(0.0 as f32).ln()", f32(-inf)),
@@ -18900,7 +18900,7 @@ fn main(): i32 {
         for x in (0.5, -1.25, 3.0, 100.0, -1000.5, 8000.0):
             approx += [(f"fast::sin(idf({x}))", math.sin(f32(x)), 2),
                        (f"fast::cos(idf({x}))", math.cos(f32(x)), 2),
-                       (f"fast::sin_cos(idf({x}))[1]", math.cos(f32(x)), 2)]
+                       (f"fast::sin_cos(idf({x})).1", math.cos(f32(x)), 2)]
         for x in (0.3, -1.2, 50.0):
             approx.append((f"fast::tan(idf({x}))", math.tan(f32(x)), 3))
         for x in (0.1, -0.7, 2.0, -30.0, 1e10):
@@ -18978,7 +18978,8 @@ fn main(): i32 {
             lines.append(f"        if (!same(fast::{name}(v)[i], fast::{name}(v[i]))) {{ bad += 1; }}")
         lines += ["        if (!same(fast::atan2(v, w)[i], fast::atan2(v[i], w[i]))) { bad += 1; }",
                   "        if (!same(fast::pow(v, w)[i], fast::pow(v[i], w[i]))) { bad += 1; }",
-                  "        if (!same(fast::sin_cos(v)[1][i], fast::cos(v[i]))) { bad += 1; }"]
+                  "        if (!same(fast::sin_cos(v).1[i], fast::cos(v[i]))) { bad += 1; }",
+                  "        if (!same(fast::sin_cos(v).0[i], fast::sin(v[i]))) { bad += 1; }"]
         for name in ("sin", "exp", "ln", "atan", "cbrt", "tanh"):
             lines.append(f"        if (!same(v.{name}()[i], v[i].{name}())) {{ bad += 1; }}")
         lines += ["        if (!same(v.atan2(w)[i], v[i].atan2(w[i]))) { bad += 1; }",

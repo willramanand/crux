@@ -351,15 +351,12 @@ Value Backend::fast_math(const Expr& e, Value* cosine) {
     }
     throw std::logic_error("internal error: unknown fast math function " + std::string(op));
 }
-// `fast::sin_cos(x)`: [sin, cos] from one reduction, stored into the destination array.
+// `fast::sin_cos(x)`: (sin, cos) from one reduction, stored into the destination tuple.
 void Backend::fast_sin_cos(const Expr& e, const Addr& dest) {
     Value cosine;
     const auto sine = fast_math(e, &cosine);
-    const auto at = [&](int i) {
-        return fn.element(dest, fn.integer(types.i64(), std::to_string(i)), true);
-    };
-    fn.store(sine, at(0));
-    fn.store(cosine, at(1));
+    fn.store(sine, fn.field(dest, 0));
+    fn.store(cosine, fn.field(dest, 1));
 }
 namespace {
 // Simd lane method -> libm base name (the `f` suffix added for f32 lanes).

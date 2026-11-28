@@ -1273,16 +1273,13 @@ Value Backend::float_method(const Expr& e) {
     }
     throw std::logic_error("internal error: unknown float method " + std::string(op));
 }
-// `x.sin_cos()`: crux_math_sincos{f}(x, &out[0], &out[1]) straight into the destination.
+// `x.sin_cos()`: crux_math_sincos{f}(x, &out.0, &out.1) straight into the destination tuple.
 void Backend::float_sin_cos(const Expr& e, const Addr& dest) {
     const bool f32 = e.cast_type.name == "f32";
     const auto x = expression(*e.args[0]);
     const auto& callee = module.callee(f32 ? "crux_math_sincosf" : "crux_math_sincos");
-    const auto at = [&](int i) {
-        return fn.element(dest, fn.integer(types.i64(), std::to_string(i)), true).value(types);
-    };
-    const auto sin_out = at(0);
-    const auto cos_out = at(1);
+    const auto sin_out = fn.field(dest, 0).value(types);
+    const auto cos_out = fn.field(dest, 1).value(types);
     fn.call(callee, {x, sin_out, cos_out});
 }
 Value Backend::int_method(const Expr& e) {

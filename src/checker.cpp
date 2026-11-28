@@ -5799,7 +5799,7 @@ class Checker {
             }
         }
         e->kind = Expr::PointerMethod;
-        e->type = op == "sin_cos" ? Type::array(t, 2) : t; // D921 shape: [sin, cos]
+        e->type = op == "sin_cos" ? make_tuple(program, &unit, {t, t}, e->span) : t;
         e->cast_type = t;
         e->is_place = false;
         e->text = "fast." + op;
@@ -12115,7 +12115,7 @@ class Checker {
         const auto found = table.find(name);
         return found == table.end() ? nullptr : &found->second;
     }
-    static std::optional<Type> float_method_type(Type receiver, std::string_view name) {
+    std::optional<Type> float_method_type(Type receiver, std::string_view name, Span span = {}) {
         while (receiver.reference()) {
             receiver = *receiver.element;
         }
@@ -12124,7 +12124,8 @@ class Checker {
             return std::nullopt;
         }
         if (name == "sin_cos") {
-            return Type::array(receiver, 2); // D921: [sin, cos] (no tuples)
+            return program.navigating ? Type::tuple({receiver, receiver})
+                                      : make_tuple(program, &unit, {receiver, receiver}, span);
         }
         return receiver;
     }
@@ -12174,7 +12175,7 @@ class Checker {
                    e->span);
         }
         e->kind = Expr::PointerMethod;
-        e->type = *float_method_type(t, op);
+        e->type = *float_method_type(t, op, e->span);
         e->cast_type = t;
         e->is_place = false;
         e->text = "float." + op;
@@ -14719,8 +14720,11 @@ class Checker {
         }
         if (fast_math_arity(*e) > 0) {
             const Type t = fast_math_type(e); // H7.8 `fast::sin(v).reduce_add()`
-            return module_member(program, unit, e->text)->second == "sin_cos" ? Type::array(t, 2)
-                                                                              : t;
+            if (module_member(program, unit, e->text)->second == "sin_cos") {
+                return program.navigating ? Type::tuple({t, t})
+                                          : make_tuple(program, &unit, {t, t}, e->span);
+            }
+            return t;
         }
         if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
             return Type::compose(Type::Optional, Type{"char"});

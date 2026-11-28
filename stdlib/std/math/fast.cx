@@ -16,7 +16,7 @@
 /// | function      | domain                  | max error | notes                               |
 /// |---------------|-------------------------|-----------|-------------------------------------|
 /// | `sin`, `cos`  | abs(x) <= 8192          | 2 ulp     | abs error <= 6e-8 near the zeros    |
-/// | `sin_cos`     | abs(x) <= 8192          | 2 ulp     | `[sin(x), cos(x)]`, one reduction   |
+/// | `sin_cos`     | abs(x) <= 8192          | 2 ulp     | `(sin(x), cos(x))`, one reduction   |
 /// | `tan`         | abs(x) <= 100           | 3 ulp     | near poles at larger x: 400+ ulp    |
 /// | `atan`        | all                     | 3 ulp     |                                     |
 /// | `atan2(y, x)` | all                     | 3 ulp     | IEEE signed zero / inf quadrants    |
