@@ -476,6 +476,7 @@ export C fn cxf_check(
                                     let units = Slice.from_raw_parts(u, i.unit_count as usize);
                                     var status = declare::invalid;
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
+                                        declare::set_units(&mut (*p).c, i.units, i.unit_count);
                                         // P3.4b: every unit's interface names, then declare, then
                                         // the template bounds once every unit declared, then the field types.
                                         for (var pass: u8 = 0; pass < 4; pass += 1) {

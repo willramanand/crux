@@ -1027,6 +1027,99 @@ pub enum Err {
 }
 
 
+# P3.4b s5: generic instances (make_instance), generic and plain type aliases.
+INSTANCE_FILES = {
+    "main.cx": """module main;
+
+import std::collection::array_list::ArrayList;
+import util;
+
+c opaque Handle;
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+enum Maybe<T> {
+    none,
+    some { value: T },
+}
+
+struct List<T> {
+    value: T;
+    next: own List<T>?;
+}
+
+type Twin<T> = Pair<T, T>;
+type Bytes = ArrayList<u8>;
+type Raw = Handle;
+
+struct Holder<T> {
+    p: Pair<i32, bool>;
+    q: Twin<u8>;
+    v: ArrayList<i32>;
+    b: Bytes;
+    n: Pair<Pair<u8, u8>, T>?;
+    m: Maybe<T>;
+    l: List<i32>;
+    u: util::Cell<T>;
+    w: util::Wide;
+    r: Raw*;
+}
+
+struct Arity {
+    p: Pair<i32>;
+}
+
+struct Constant {
+    p: Pair<i32, 4>;
+}
+
+struct VoidArg {
+    p: Pair<i32, void>;
+}
+
+struct NotGeneric {
+    p: util::Wide<i32>;
+}
+
+struct BareAlias {
+    t: Twin;
+}
+
+struct PrivateTemplate {
+    s: util::Secret<i32>;
+}
+
+struct PrivateAlias {
+    s: util::Hidden;
+}
+
+struct OpaqueValue {
+    h: Raw;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Cell<T> {
+    t: T;
+}
+
+struct Secret<T> {
+    t: T;
+}
+
+pub type Wide = Cell<u64>;
+type Hidden = Cell<u8>;
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no unit (or unit tail) unsupported, and it holds
@@ -1096,6 +1189,16 @@ def crux_checker(cruxc, work):
         "struct fields cannot have type void", "c opaque type 'Handle'",
         "an enum requires at least one variant", "duplicate enum variant 'a'",
         "enum payload fields cannot have type void", 'fields struct "Dup" 1'])
+    # P3.4b s5: instances and aliases in field types.
+    types_parity(cruxc, work, "instances", INSTANCE_FILES, [
+        'field "p" "main.Pair<i32, bool>"', 'field "q" "main.Pair<u8, u8>"',
+        'field "b" "std.collection.array_list.ArrayList<u8>"', 'field "n" "main.Pair<main.Pair<u8, u8>, T>?"',
+        'field "m" "main.Maybe<T>"', 'field "l" "main.List<i32>"', 'field "u" "util.Cell<T>"',
+        'field "w" "util.Cell<u64>"', 'field "r" "main.Handle*"', "takes 2 type argument(s), got 1",
+        "takes a type, not a constant", "a type argument must be a value type",
+        "generic type arguments are parsed but not checked yet",
+        "generic type alias 'Twin' needs type arguments", "type 'util.Secret' is private",
+        "type alias 'util.Hidden' is private", "c opaque type 'Handle'"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

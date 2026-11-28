@@ -14,6 +14,7 @@
 // C functions are unsupported too (the program-wide C symbol table is no longer the C++ one).
 module check::declare;
 
+import abi::CxfAst;
 import abi::CxfTag;
 import check::view;
 import check::view::View;
@@ -234,6 +235,164 @@ pub struct C {
     pub unsupported: u32;
     pub diag_count: u32;
     pub out: ArrayList<u8>;
+    /// P3.4b s5: generic instances and type aliases.
+    g: Generic;
+}
+
+/// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
+/// unit), the template parameter pool, per nominal / alias its parameters and home, the
+/// instances made so far (checker.cpp make_instance) and the scope frames of resolve_type.
+struct Generic {
+    asts: (const CxfAst*)?;
+    ast_count: u64;
+    /// Template parameters: name id, flags (tp_ref | tp_const | tp_linear | tp_bounded).
+    tp_name: ArrayList<u32>;
+    tp_flags: ArrayList<u8>;
+    /// Per nominal (parallel to C.n_*): home unit, declared `linear`, parameters.
+    n_unit: ArrayList<u32>;
+    n_linear: ArrayList<u8>;
+    n_tp_first: ArrayList<u32>;
+    n_tp_count: ArrayList<u32>;
+    /// Per alias (parallel to C.al_name): node, home unit, public, state (al_*), the resolved
+    /// target, its type depth and result positions, parameters.
+    al_node: ArrayList<u32>;
+    al_unit: ArrayList<u32>;
+    al_public: ArrayList<u8>;
+    al_state: ArrayList<u8>;
+    al_type: ArrayList<u32>;
+    al_depth: ArrayList<u32>;
+    al_positions: ArrayList<u64>;
+    al_tp_first: ArrayList<u32>;
+    al_tp_count: ArrayList<u32>;
+    /// Per instance: template nominal, state (0 made / building, 1 poisoned, 2 unknown),
+    /// nesting depth, linear (0 no, 1 yes, 2 unknown), parametric.
+    i_nom: ArrayList<u32>;
+    i_state: ArrayList<u8>;
+    i_depth: ArrayList<u32>;
+    i_linear: ArrayList<u8>;
+    i_params: ArrayList<u8>;
+    /// Per instance: its args (first into `i_arg_pool`) and field types (`i_field_pool`, set
+    /// once built), a holds_linear_parameter walk mark.
+    i_arg_first: ArrayList<u32>;
+    i_field_first: ArrayList<u32>;
+    i_field_count: ArrayList<u32>;
+    i_visit: ArrayList<u8>;
+    i_arg_pool: ArrayList<u32>;
+    i_field_pool: ArrayList<u32>;
+    /// Instance TypeId -> its instance index + 1 (0 = none).
+    ty_inst: ArrayList<u32>;
+    name_bytes: u64;
+    /// Resolved type args (a stack: nested instantiations push above), a build's field types.
+    args: ArrayList<u32>;
+    fields: ArrayList<u32>;
+    job_base: usize;
+    /// Scope frames parallel to C.sc_name: the bound argument (0 = an unbound parameter), the
+    /// parameter is `linear` (1); names resolve from `sc_base` on.
+    sc_bound: ArrayList<u32>;
+    sc_linear: ArrayList<u8>;
+    sc_base: usize;
+    /// Alias result positions spent and the open alias resolutions (checker.cpp
+    /// alias_result_positions / alias_targets_resolving); TypeId -> positions + 1.
+    positions: u64;
+    resolving: u32;
+    rp_memo: ArrayList<u64>;
+}
+
+const tp_ref: u8 = 1;
+const tp_const: u8 = 2;
+const tp_linear: u8 = 4;
+const tp_bounded: u8 = 8;
+
+const al_unresolved: u8 = 0;
+const al_active: u8 = 1;
+const al_resolved: u8 = 2;
+const al_poisoned: u8 = 3;
+const al_unknown: u8 = 4;
+
+fn Generic.new(): Generic {
+    return Generic {
+        asts: null,
+        ast_count: 0,
+        tp_name: ArrayList<u32>.new(),
+        tp_flags: ArrayList<u8>.new(),
+        n_unit: ArrayList<u32>.new(),
+        n_linear: ArrayList<u8>.new(),
+        n_tp_first: ArrayList<u32>.new(),
+        n_tp_count: ArrayList<u32>.new(),
+        al_node: ArrayList<u32>.new(),
+        al_unit: ArrayList<u32>.new(),
+        al_public: ArrayList<u8>.new(),
+        al_state: ArrayList<u8>.new(),
+        al_type: ArrayList<u32>.new(),
+        al_depth: ArrayList<u32>.new(),
+        al_positions: ArrayList<u64>.new(),
+        al_tp_first: ArrayList<u32>.new(),
+        al_tp_count: ArrayList<u32>.new(),
+        i_nom: ArrayList<u32>.new(),
+        i_state: ArrayList<u8>.new(),
+        i_depth: ArrayList<u32>.new(),
+        i_linear: ArrayList<u8>.new(),
+        i_params: ArrayList<u8>.new(),
+        i_arg_first: ArrayList<u32>.new(),
+        i_field_first: ArrayList<u32>.new(),
+        i_field_count: ArrayList<u32>.new(),
+        i_visit: ArrayList<u8>.new(),
+        i_arg_pool: ArrayList<u32>.new(),
+        i_field_pool: ArrayList<u32>.new(),
+        ty_inst: ArrayList<u32>.new(),
+        name_bytes: 0,
+        args: ArrayList<u32>.new(),
+        fields: ArrayList<u32>.new(),
+        job_base: 0,
+        sc_bound: ArrayList<u32>.new(),
+        sc_linear: ArrayList<u8>.new(),
+        sc_base: 0,
+        positions: 0,
+        resolving: 0,
+        rp_memo: ArrayList<u64>.new(),
+    };
+}
+
+fn Generic.reset(self: &mut Generic) {
+    self.asts = null;
+    self.ast_count = 0;
+    self.tp_name.clear();
+    self.tp_flags.clear();
+    self.n_unit.clear();
+    self.n_linear.clear();
+    self.n_tp_first.clear();
+    self.n_tp_count.clear();
+    self.al_node.clear();
+    self.al_unit.clear();
+    self.al_public.clear();
+    self.al_state.clear();
+    self.al_type.clear();
+    self.al_depth.clear();
+    self.al_positions.clear();
+    self.al_tp_first.clear();
+    self.al_tp_count.clear();
+    self.i_nom.clear();
+    self.i_state.clear();
+    self.i_depth.clear();
+    self.i_linear.clear();
+    self.i_params.clear();
+    self.i_arg_first.clear();
+    self.i_field_first.clear();
+    self.i_field_count.clear();
+    self.i_visit.clear();
+    self.i_arg_pool.clear();
+    self.i_field_pool.clear();
+    self.ty_inst.clear();
+    self.name_bytes = 0;
+    self.args.clear();
+    self.fields.clear();
+    self.job_base = 0;
+    self.sc_bound.clear();
+    self.sc_linear.clear();
+    self.sc_base = 0;
+    self.positions = 0;
+    self.resolving = 0;
+    self.rp_memo.clear();
 }
 
 pub fn C.new(): C {
@@ -374,6 +533,7 @@ pub fn C.new(): C {
         unsupported: 0,
         diag_count: 0,
         out: ArrayList<u8>.new(),
+        g: Generic.new(),
     };
 }
 
@@ -469,6 +629,14 @@ fn C.reset(self: &mut C) {
     self.unsupported = 0;
     self.diag_count = 0;
     self.out.clear();
+    self.g.reset();
+}
+
+/// P3.4b s5: the host's arenas (index = unit), read when a template or alias of another unit
+/// resolves in its own unit. Set before the fields pass.
+pub fn set_units(c: &mut C, units: (const CxfAst*)?, count: u64) {
+    c.g.asts = units;
+    c.g.ast_count = count;
 }
 
 /// Reads the program facts (format below) and starts the dump; `false` = the facts break a
@@ -3134,6 +3302,7 @@ fn bounds_run(c: &mut C, v: &View, u: u32) {
             c.b_out.extend_from_slice(c.punt_reason.as_slice());
             c.u_b_punt[u as usize] = 1;
             forget_nominals(c, u, 0);
+            forget_aliases(c, u);
             c.diag_count = diags_before;
             return;
         }
@@ -3565,6 +3734,11 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         c.n_opaque.push(bit(structure && node != 0 && flag(v, node, CxfTag.c_opaque)));
         c.n_borrows.push(bit(borrows));
         c.n_node.push(node);
+        c.g.n_unit.push(u as u32);
+        c.g.n_linear.push(bit(node != 0 && flag(v, node, CxfTag.linear)));
+        c.g.n_tp_first.push(c.g.tp_name.len() as u32);
+        record_params(c, v, node);
+        c.g.n_tp_count.push(c.g.tp_name.len() as u32 - c.g.n_tp_first[c.g.n_tp_first.len() - 1]);
         let t = c.d_type[k];
         if (t != 0) {
             while (c.ty_nom.len() <= t as usize) {
@@ -3579,6 +3753,20 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
         let node = c.d_node[alias_first + i];
         if (node != 0) {
             c.al_name.push(c.names.intern(view::name(v, node)));
+            c.g.al_node.push(node);
+            c.g.al_unit.push(u as u32);
+            c.g.al_public.push(bit(flag(v, node, CxfTag.public_symbol)));
+            var state = al_unresolved;
+            if (poisoned_of(c, alias_first + i) != 0) {
+                state = al_poisoned;
+            }
+            c.g.al_state.push(state);
+            c.g.al_type.push(0);
+            c.g.al_depth.push(0);
+            c.g.al_positions.push(0);
+            c.g.al_tp_first.push(c.g.tp_name.len() as u32);
+            record_params(c, v, node);
+            c.g.al_tp_count.push(c.g.tp_name.len() as u32 - c.g.al_tp_first[c.g.al_tp_first.len() - 1]);
         }
     }
     c.u_al_count[u] = c.al_name.len() as u32 - c.u_al_first[u];
@@ -3593,7 +3781,36 @@ fn record_nominals(c: &mut C, v: &View, u: usize, structs: usize, enums: usize, 
     c.u_so_count[u] = c.so_name.len() as u32 - c.u_so_first[u];
 }
 
-// The bounds loop poisoned template `node` of unit `u` (a struct or enum one).
+// A template's generic parameters into the pool (s5).
+fn record_params(c: &mut C, v: &View, node: u32) {
+    if (node == 0) {
+        return;
+    }
+    let count = view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        if (g == 0) {
+            return;
+        }
+        var flags: u8 = 0;
+        if (flag(v, g, CxfTag.ref)) {
+            flags |= tp_ref;
+        }
+        if (view::has(v, g, CxfTag.const_type)) {
+            flags |= tp_const;
+        }
+        if (flag(v, g, CxfTag.linear)) {
+            flags |= tp_linear;
+        }
+        if (view::count(v, g, CxfTag.bounds) != 0) {
+            flags |= tp_bounded;
+        }
+        c.g.tp_name.push(c.names.intern(view::name(v, g)));
+        c.g.tp_flags.push(flags);
+    }
+}
+
+// The bounds loop poisoned template `node` of unit `u`.
 fn bounds_poisoned(c: &mut C, u: u32, node: u32) {
     let first = c.u_n_first[u as usize] as usize;
     let count = c.u_n_count[u as usize];
@@ -3604,6 +3821,20 @@ fn bounds_poisoned(c: &mut C, u: u32, node: u32) {
         if (c.n_node[k] == node) {
             c.n_poison[k] = 1;
         }
+    }
+    let afirst = c.u_al_first[u as usize] as usize;
+    for (var k = afirst; k < afirst + c.u_al_count[u as usize] as usize; k += 1) {
+        if (c.g.al_node[k] == node) {
+            c.g.al_state[k] = al_poisoned;
+        }
+    }
+}
+
+// Unit `u`'s aliases: their C++ state is unknown here (a bounds punt).
+fn forget_aliases(c: &mut C, u: u32) {
+    let afirst = c.u_al_first[u as usize] as usize;
+    for (var k = afirst; k < afirst + c.u_al_count[u as usize] as usize; k += 1) {
+        c.g.al_state[k] = al_unknown;
     }
 }
 
@@ -3704,17 +3935,61 @@ fn template_scope(c: &mut C, v: &View, node: u32): bool {
     c.sc_name.clear();
     c.sc_ref.clear();
     c.sc_const.clear();
+    c.g.sc_bound.clear();
+    c.g.sc_linear.clear();
+    c.g.sc_base = 0;
     let count = view::count(v, node, CxfTag.generics);
     for (var i: u32 = 0; i < count; i += 1) {
         let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
         if (g == 0) {
             return false;
         }
+        // linear_bound = linear (D-C216: the prefix is the only spelling).
+        var linear: u8 = 0;
+        if (flag(v, g, CxfTag.linear)) {
+            linear = 1;
+        }
         c.sc_name.push(c.names.intern(view::name(v, g)));
         c.sc_ref.push(bit(flag(v, g, CxfTag.ref)));
         c.sc_const.push(bit(view::has(v, g, CxfTag.const_type)));
+        c.g.sc_bound.push(0);
+        c.g.sc_linear.push(linear);
     }
     return true;
+}
+
+// Pushes a frame of `count` pool parameters from `first` (s5): bound to g.args[base..] when
+// `bound`, else opaque. Names resolve in the new frame only; `pop_frame` restores.
+fn push_frame(c: &mut C, first: usize, count: usize, base: usize, bound: bool): usize {
+    let outer = c.g.sc_base;
+    c.g.sc_base = c.sc_name.len();
+    for (var i: usize = 0; i < count; i += 1) {
+        let flags = c.g.tp_flags[first + i];
+        var arg: u32 = 0;
+        if (bound && (flags & tp_const) == 0) {
+            arg = c.g.args[base + i];
+        }
+        var linear: u8 = 0;
+        if ((flags & tp_linear) != 0) {
+            linear = 1;
+        }
+        c.sc_name.push(c.g.tp_name[first + i]);
+        c.sc_ref.push(bit((flags & tp_ref) != 0));
+        c.sc_const.push(bit((flags & tp_const) != 0));
+        c.g.sc_bound.push(arg);
+        c.g.sc_linear.push(linear);
+    }
+    return outer;
+}
+
+fn pop_frame(c: &mut C, outer: usize) {
+    let at = c.g.sc_base;
+    c.sc_name.truncate(at);
+    c.sc_ref.truncate(at);
+    c.sc_const.truncate(at);
+    c.g.sc_bound.truncate(at);
+    c.g.sc_linear.truncate(at);
+    c.g.sc_base = outer;
 }
 
 // A name already in `seen_names` (else it joins).
@@ -3988,7 +4263,13 @@ fn resolve_shape(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return ok;
     }
     if (view::has(v, t, CxfTag.args)) {
-        return punt(c, "type-args");
+        if (v.subs[t as usize] != ast::ty_named || view::num(v, t, CxfTag.form, 0) != 0) {
+            return punt(c, "type-form");
+        }
+        let base = c.g.args.len();
+        let r = instantiate(c, v, t, start, end);
+        c.g.args.truncate(base);
+        return r;
     }
     let sub = v.subs[t as usize];
     if (sub == ast::ty_result) {
@@ -4162,7 +4443,8 @@ fn reference_interface(c: &mut C, v: &View, element: u32): bool {
         if (home == no_unit) {
             return false;
         }
-        return indexed_interface(c, home, found as u32) != written_no;
+        let real = (found & 0xffffffff) as u32;
+        return indexed_interface(c, home, real) != written_no;
     }
     let id = c.names.intern(name);
     let here = c.unit;
@@ -4250,9 +4532,13 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     }
     let dot = last_dot(name, name.len());
     if (dot == name.len()) {
-        for (var k: usize = 0; k < c.sc_name.len(); k += 1) {
+        for (var k = c.g.sc_base; k < c.sc_name.len(); k += 1) {
             if (c.sc_name[k] == id && c.sc_const[k] == 0) {
-                c.rt = c.types.make(table::k_param, id, c.sc_ref[k] as u32);
+                if (c.g.sc_bound[k] != 0) {
+                    c.rt = c.g.sc_bound[k];
+                } else {
+                    c.rt = c.types.make(table::k_param, id, c.sc_ref[k] as u32);
+                }
                 return ok;
             }
         }
@@ -4262,7 +4548,7 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             first += 1;
         }
         let head = c.names.intern(name[0..first]);
-        for (var k: usize = 0; k < c.sc_name.len(); k += 1) {
+        for (var k = c.g.sc_base; k < c.sc_name.len(); k += 1) {
             if (c.sc_name[k] == head && c.sc_const[k] == 0) {
                 return punt(c, "type-projection");
             }
@@ -4288,25 +4574,13 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
         return punt(c, "type-foreign");
     }
-    let afirst = c.u_al_first[tu] as usize;
-    for (var k = afirst; k < afirst + c.u_al_count[tu] as usize; k += 1) {
-        if (c.al_name[k] == member) {
-            return punt(c, "type-alias");
-        }
+    let a = find_alias(c, target, member);
+    if (a != 0) {
+        return use_alias(c, a - 1, name, target, start, end);
     }
-    if (c.u_std[c.unit as usize] == 0 && target != c.unit) {
-        let sfirst = c.u_so_first[tu] as usize;
-        for (var k = sfirst; k < sfirst + c.u_so_count[tu] as usize; k += 1) {
-            if (c.so_name[k] == member) {
-                msg_start(c);
-                msg_text(c, "'");
-                c.msg.extend_from_slice(name);
-                msg_text(c, "' is std-internal (pub(std)) in module ");
-                c.msg.extend_from_slice(c.names.bytes_of(c.u_module[tu]));
-                msg_text(c, "; use the public std API");
-                return fail(c, "E0111", start, end);
-            }
-        }
+    let internal = std_internal(c, target, member, name, start, end);
+    if (internal != ok) {
+        return internal;
     }
     let e = registered(c, target, member, 1);
     if (e != 0) {
@@ -4384,6 +4658,811 @@ fn use_nominal(c: &mut C, n: usize, name: Slice<u8>, target: u32, generic: Strin
     }
     c.rt = c.n_type[n];
     return ok;
+}
+
+// checker.cpp refuse_std_internal: a pub(std) member of another unit, named outside std.
+fn std_internal(c: &mut C, target: u32, member: u32, name: Slice<u8>, start: u32, end: u32): u8 {
+    let tu = target as usize;
+    if (c.u_std[c.unit as usize] == 0 && target != c.unit) {
+        let sfirst = c.u_so_first[tu] as usize;
+        for (var k = sfirst; k < sfirst + c.u_so_count[tu] as usize; k += 1) {
+            if (c.so_name[k] == member) {
+                msg_start(c);
+                msg_text(c, "'");
+                c.msg.extend_from_slice(name);
+                msg_text(c, "' is std-internal (pub(std)) in module ");
+                c.msg.extend_from_slice(c.names.bytes_of(c.u_module[tu]));
+                msg_text(c, "; use the public std API");
+                return fail(c, "E0111", start, end);
+            }
+        }
+    }
+    return ok;
+}
+
+// --- generic instances and type aliases (P3.4b s5) ---
+// checker.cpp instantiate_type / make_instance / resolve_alias / expand_generic_alias. An
+// alias resolves on its first use here (C++ resolves every alias in Phases::constants, whose
+// diagnostics no dump shows): a failed one is a punt. An instance's fields resolve in the
+// template's unit with its parameters bound (C++ reports there): a diagnostic is a punt too.
+// FRICTION(P3.2-1): table reads passed to a `c` call are hoisted to locals.
+
+// The alias `member` of unit `u`: its index + 1, 0 = none.
+fn find_alias(c: &mut C, u: u32, member: u32): usize {
+    let first = c.u_al_first[u as usize] as usize;
+    for (var k = first; k < first + c.u_al_count[u as usize] as usize; k += 1) {
+        if (c.al_name[k] == member) {
+            return k + 1;
+        }
+    }
+    return 0;
+}
+
+// resolve_type's alias path (a use without type arguments).
+fn use_alias(c: &mut C, a: usize, name: Slice<u8>, target: u32, start: u32, end: u32): u8 {
+    let state = c.g.al_state[a];
+    if (state == al_poisoned) {
+        return poison;
+    }
+    if (state == al_unknown) {
+        return punt(c, "alias-foreign");
+    }
+    if (c.g.al_tp_count[a] != 0) {
+        msg_start(c);
+        msg_text(c, "generic type alias '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' needs type arguments");
+        return fail(c, "E0102", start, end);
+    }
+    if (target != c.unit && c.g.al_public[a] == 0) {
+        msg_start(c);
+        msg_text(c, "type alias '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' is private to module ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.u_module[target as usize]));
+        return fail(c, "E0111", start, end);
+    }
+    let alias_name = c.al_name[a];
+    let internal = std_internal(c, target, alias_name, name, start, end);
+    if (internal != ok) {
+        return internal;
+    }
+    let r = settle_alias(c, a);
+    if (r != ok) {
+        return r;
+    }
+    if (c.depth + c.g.al_depth[a] > depth_limit) {
+        return punt(c, "type-depth");
+    }
+    if (c.g.resolving == 0) {
+        c.g.positions = saturating_add(c.g.positions, c.g.al_positions[a]);
+    }
+    if (c.g.positions > c.alias_result_budget) {
+        return punt(c, "alias-budget");
+    }
+    c.rt = c.g.al_type[a];
+    return ok;
+}
+
+fn saturating_add(a: u64, b: u64): u64 {
+    let max: u64 = 0xffffffffffffffff;
+    if (a > max - b) {
+        return max;
+    }
+    return a + b;
+}
+
+// resolve_alias: the alias target once, in its unit (a generic one with its parameters opaque).
+fn settle_alias(c: &mut C, a: usize): u8 {
+    let state = c.g.al_state[a];
+    if (state == al_resolved) {
+        return ok;
+    }
+    if (state == al_poisoned) {
+        return poison;
+    }
+    if (state != al_unresolved) {
+        return punt(c, "alias-fail");
+    }
+    c.g.al_state[a] = al_active;
+    c.g.resolving += 1;
+    let home = c.g.al_unit[a];
+    let r = at_unit(c, home, job_alias, a);
+    c.g.resolving -= 1;
+    if (r != ok) {
+        c.g.al_state[a] = al_unknown;
+        if (!c.punt) {
+            return punt(c, "alias-fail");
+        }
+        return stop;
+    }
+    c.g.al_state[a] = al_resolved;
+    return ok;
+}
+
+// FRICTION(P3.4-1): a fn cannot return a View built from raw arena columns (P3.2-4), so each
+// job that reads another unit's arena builds it here and dispatches.
+const job_alias: u8 = 0;
+const job_expand: u8 = 1;
+const job_instance: u8 = 2;
+
+fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
+    let asts = c.g.asts;
+    let count = c.g.ast_count;
+    if (u as u64 >= count) {
+        return punt(c, "type-foreign");
+    }
+    if let base = asts {
+        unsafe {
+            let all = Slice.from_raw_parts(base, count as usize);
+            let a = all[u as usize];
+            let n = a.node_count as usize;
+            if let kinds = a.kinds {
+                if let subs = a.subs {
+                    if let starts = a.starts {
+                        if let ends = a.ends {
+                            if let texts = a.texts {
+                                if let firsts = a.firsts {
+                                    if let lens = a.lens {
+                                        if let extra = a.extra {
+                                            if let strings = a.strings {
+                                                if let string_ends = a.string_ends {
+                                                    let ends_of = Slice.from_raw_parts(string_ends, a.string_count as usize);
+                                                    var bytes: usize = 0;
+                                                    if (ends_of.len() > 0) {
+                                                        bytes = ends_of[ends_of.len() - 1] as usize;
+                                                    }
+                                                    let v = View {
+                                                        kinds: Slice.from_raw_parts(kinds, n),
+                                                        subs: Slice.from_raw_parts(subs, n),
+                                                        starts: Slice.from_raw_parts(starts, n),
+                                                        ends: Slice.from_raw_parts(ends, n),
+                                                        texts: Slice.from_raw_parts(texts, n),
+                                                        firsts: Slice.from_raw_parts(firsts, n),
+                                                        lens: Slice.from_raw_parts(lens, n),
+                                                        extra: Slice.from_raw_parts(extra, a.extra_len as usize),
+                                                        strings: Slice.from_raw_parts(strings, bytes),
+                                                        string_ends: ends_of,
+                                                        root: a.root,
+                                                    };
+                                                    return in_unit(c, &v, u, job, x);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return punt(c, "type-foreign");
+}
+
+// Runs `job` with unit `u` as the resolving unit (its imports and module), then restores.
+fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
+    let unit = c.unit;
+    let module_name = c.module_name;
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    var r = ok;
+    if (job == job_alias) {
+        r = alias_target(c, v, x);
+    } else if (job == job_expand) {
+        r = expand_alias(c, v, x);
+    } else {
+        r = build_instance(c, v, x);
+    }
+    c.unit = unit;
+    c.module_name = module_name;
+    return r;
+}
+
+fn alias_target(c: &mut C, v: &View, a: usize): u8 {
+    let node = c.g.al_node[a];
+    if (view::count(v, node, CxfTag.target_conditions) != 0) {
+        return punt(c, "alias-target");
+    }
+    let t = child(c, v, node, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return stop;
+    }
+    let first = c.g.al_tp_first[a] as usize;
+    let count = c.g.al_tp_count[a] as usize;
+    let outer = push_frame(c, first, count, 0, false);
+    // HX1.5: `type H = Op;` only names a c opaque type (a value use refuses it where it resolves).
+    c.pointee = v.subs[t as usize] == ast::ty_named && view::num(v, t, CxfTag.form, 0) == 0 &&
+        !view::has(v, t, CxfTag.args);
+    let r = resolve(c, v, t, v.starts[node as usize], v.ends[node as usize]);
+    c.pointee = false;
+    pop_frame(c, outer);
+    if (r != ok) {
+        return r;
+    }
+    let rt = c.rt;
+    c.g.al_type[a] = rt;
+    c.g.al_depth[a] = type_depth(c, rt);
+    c.g.al_positions[a] = result_positions(c, rt);
+    return ok;
+}
+
+// expand_generic_alias: the alias target re-resolved in its unit, parameters bound to
+// g.args[job_base..].
+fn expand_alias(c: &mut C, v: &View, a: usize): u8 {
+    let base = c.g.job_base;
+    let node = c.g.al_node[a];
+    let t = child(c, v, node, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return stop;
+    }
+    let first = c.g.al_tp_first[a] as usize;
+    let count = c.g.al_tp_count[a] as usize;
+    let outer = push_frame(c, first, count, base, true);
+    c.pointee = false;
+    let r = resolve(c, v, t, v.starts[node as usize], v.ends[node as usize]);
+    pop_frame(c, outer);
+    return r;
+}
+
+fn type_depth(c: &mut C, t: u32): u32 {
+    if (!has_element(c, t)) {
+        return 1;
+    }
+    let element = c.types.operand(t);
+    var depth = type_depth(c, element);
+    let error = error_of(c, t);
+    if (error != 0) {
+        let e = type_depth(c, error);
+        if (e > depth) {
+            depth = e;
+        }
+    }
+    return depth + 1;
+}
+
+fn result_positions(c: &mut C, t: u32): u64 {
+    if (!has_element(c, t)) {
+        return 0;
+    }
+    let at = t as usize;
+    if (at < c.g.rp_memo.len() && c.g.rp_memo[at] != 0) {
+        return c.g.rp_memo[t as usize] - 1;
+    }
+    var count: u64 = 0;
+    if (c.types.kind(t) == table::k_result) {
+        count = 1;
+    }
+    let element = c.types.operand(t);
+    count = saturating_add(count, result_positions(c, element));
+    let error = error_of(c, t);
+    if (error != 0) {
+        count = saturating_add(count, result_positions(c, error));
+    }
+    while (c.g.rp_memo.len() <= t as usize) {
+        c.g.rp_memo.push(0);
+    }
+    if (count < 0xffffffffffffffff) {
+        c.g.rp_memo[t as usize] = count + 1;
+    }
+    return count;
+}
+
+// instantiate_type: `Name<..>` in a field type (`t` has args; g.args is free from its length).
+fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let name = view::name(v, t);
+    if (slice::eq<u8>(name, "Simd".bytes()) || slice::eq<u8>(name, "simd.Simd".bytes()) ||
+        slice::eq<u8>(name, "std.simd.Simd".bytes())) {
+        return punt(c, "type-simd");
+    }
+    let id = c.names.intern(name);
+    if (lang_name(name) || builtin_import(c, id)) {
+        return punt(c, "type-lang");
+    }
+    let list = view::node_of(v, view::num(v, t, CxfTag.args, 0), ast::k_list, &mut c.bad);
+    if (list == 0) {
+        return stop;
+    }
+    let written = view::count(v, list, CxfTag.item);
+    // find_template, then find_generic_alias.
+    var target = c.unit;
+    var member = id;
+    var found = true;
+    let selected = module_member(c, name);
+    if (c.punt) {
+        return stop;
+    }
+    if (selected) {
+        target = c.m_unit;
+        member = c.m_member;
+    } else if (last_dot(name, name.len()) != name.len()) {
+        found = false;
+    }
+    var n: usize = 0;
+    var a: usize = 0;
+    if (found) {
+        let tu = target as usize;
+        if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
+            return punt(c, "type-foreign");
+        }
+        let s = registered(c, target, member, 0);
+        let e = registered(c, target, member, 1);
+        if (s != 0 && c.n_generic[s - 1] == 1) {
+            n = s;
+        } else if (e != 0 && c.n_generic[e - 1] == 1) {
+            n = e;
+        } else {
+            a = find_alias(c, target, member);
+            if (a != 0 && c.g.al_tp_count[a - 1] == 0) {
+                a = 0;
+            }
+        }
+    }
+    if (n == 0 && a == 0) {
+        var s0 = start;
+        var e0 = end;
+        if (written != 0) {
+            let first = child(c, v, list, CxfTag.item, 0, ast::k_type_argument);
+            if (first == 0) {
+                return stop;
+            }
+            s0 = v.starts[first as usize];
+            e0 = v.ends[first as usize];
+        }
+        msg_start(c);
+        msg_text(c, "generic type arguments are parsed but not checked yet");
+        return fail(c, "E0901", s0, e0);
+    }
+    var shared = false;
+    if (n != 0) {
+        shared = c.n_public[n - 1] == 1;
+    } else {
+        shared = c.g.al_public[a - 1] == 1;
+    }
+    if (target != c.unit && !shared) {
+        msg_start(c);
+        if (n != 0) {
+            msg_text(c, "type '");
+        } else {
+            msg_text(c, "type alias '");
+        }
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' is private to module ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.u_module[target as usize]));
+        return fail(c, "E0111", start, end);
+    }
+    if (selected) {
+        let internal = std_internal(c, target, member, name, start, end);
+        if (internal != ok) {
+            return internal;
+        }
+    }
+    var first: usize = 0;
+    var count: usize = 0;
+    if (n != 0) {
+        let p = c.n_poison[n - 1];
+        if (p == 2) {
+            return punt(c, "type-foreign");
+        }
+        if (p == 1) {
+            return poison;
+        }
+        first = c.g.n_tp_first[n - 1] as usize;
+        count = c.g.n_tp_count[n - 1] as usize;
+    } else {
+        let state = c.g.al_state[a - 1];
+        if (state == al_poisoned) {
+            return poison;
+        }
+        if (state == al_unknown) {
+            return punt(c, "alias-foreign");
+        }
+        let r = settle_alias(c, a - 1);
+        if (r != ok) {
+            return r;
+        }
+        first = c.g.al_tp_first[a - 1] as usize;
+        count = c.g.al_tp_count[a - 1] as usize;
+    }
+    if (written as usize != count) {
+        msg_start(c);
+        msg_text(c, "type '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' takes ");
+        number(&mut c.msg, count as u64);
+        msg_text(c, " type argument(s), got ");
+        number(&mut c.msg, written as u64);
+        return fail(c, "E0102", start, end);
+    }
+    let base = c.g.args.len();
+    var bounded = false;
+    var concrete = true;
+    for (var i: usize = 0; i < count; i += 1) {
+        let flags = c.g.tp_flags[first + i];
+        if ((flags & tp_const) != 0) {
+            return punt(c, "type-const-arg");
+        }
+        let w = child(c, v, list, CxfTag.item, i as u32, ast::k_type_argument);
+        if (w == 0) {
+            return stop;
+        }
+        let ws = v.starts[w as usize];
+        let we = v.ends[w as usize];
+        if (view::has(v, w, CxfTag.value)) {
+            msg_start(c);
+            msg_text(c, "type parameter '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+            msg_text(c, "' of '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "' takes a type, not a constant");
+            return fail(c, "E0102", ws, we);
+        }
+        if (flag(v, w, CxfTag.resolved)) {
+            return punt(c, "type-arg-resolved");
+        }
+        let at = child(c, v, w, CxfTag.type_, 0, ast::k_type);
+        if (view::has(v, w, CxfTag.type_) && at == 0) {
+            return stop;
+        }
+        let r = resolve(c, v, at, ws, we);
+        if (r != ok) {
+            return r;
+        }
+        let arg = c.rt;
+        if (is_void(c, arg)) {
+            msg_start(c);
+            msg_text(c, "a type argument must be a value type");
+            return fail(c, "E0102", ws, we);
+        }
+        if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
+            return punt(c, "instance-borrow");
+        }
+        if ((flags & tp_linear) == 0 && linear_of(c, arg) != 0) {
+            return punt(c, "instance-linear");
+        }
+        bounded = bounded || (flags & tp_bounded) != 0;
+        concrete = concrete && !mentions_param(c, arg);
+        c.g.args.push(arg);
+    }
+    // check_instance_bounds runs now when an arg is parametric (concrete sets wait): it skips
+    // a parametric composite and checks a parameter or a concrete arg (not ported: a punt).
+    if (bounded && !concrete) {
+        for (var i: usize = 0; i < count; i += 1) {
+            let arg = c.g.args[base + i];
+            if ((c.g.tp_flags[first + i] & tp_bounded) != 0 &&
+                (c.types.kind(arg) == table::k_param || !mentions_param(c, arg))) {
+                return punt(c, "instance-bounds");
+            }
+        }
+    }
+    if (a != 0) {
+        c.g.job_base = base;
+        let home = c.g.al_unit[a - 1];
+        let r = at_unit(c, home, job_expand, a - 1);
+        if (r == stop && !c.punt) {
+            return punt(c, "alias-fail");
+        }
+        return r;
+    }
+    return make_instance(c, n - 1, base);
+}
+
+const instance_depth_limit: u32 = 256;
+
+// make_instance: the instance named by its template and g.args[base..] (bounds of concrete
+// args wait for Phases::signatures' end in C++: nothing to report here).
+fn make_instance(c: &mut C, n: usize, base: usize): u8 {
+    let home = c.g.n_unit[n] as usize;
+    if (slice::eq<u8>(c.names.bytes_of(c.n_name[n]), "Atomic".bytes()) &&
+        slice::eq<u8>(c.names.bytes_of(c.u_module[home]), "std.atomic".bytes()) && c.g.args.len() == base + 1) {
+        let arg = c.g.args[base];
+        if (!atomic_lock_free(c, arg)) {
+            return punt(c, "instance-atomic");
+        }
+    }
+    c.tname.clear();
+    c.tname.extend_from_slice(c.names.bytes_of(c.types.operand(c.n_type[n])));
+    c.tname.push(b'<');
+    var depth: u32 = 0;
+    var parametric = false;
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        if (i != base) {
+            c.tname.extend_from_slice(", ".bytes());
+        }
+        let arg = c.g.args[i];
+        type_text(c, arg);
+        let d = instance_nesting(c, arg);
+        if (d > depth) {
+            depth = d;
+        }
+        parametric = parametric || mentions_param(c, arg);
+    }
+    c.tname.push(b'>');
+    let id = c.names.intern(c.tname.as_slice());
+    var kind = table::k_struct;
+    if (c.n_kind[n] == 1) {
+        kind = table::k_enum;
+    }
+    let tid = c.types.make(kind, id, 0);
+    let known = instance_of(c, tid);
+    if (known != 0) {
+        let state = c.g.i_state[known - 1];
+        if (state == 1) {
+            return poison;
+        }
+        if (state == 2) {
+            return punt(c, "instance-foreign");
+        }
+        c.rt = tid;
+        return ok;
+    }
+    c.g.name_bytes = saturating_add(c.g.name_bytes, c.tname.len() as u64);
+    if (c.g.name_bytes > c.type_name_budget) {
+        return punt(c, "instance-budget");
+    }
+    depth += 1;
+    if (depth > instance_depth_limit) {
+        return punt(c, "instance-depth");
+    }
+    let k = c.g.i_nom.len();
+    c.g.i_nom.push(n as u32);
+    c.g.i_state.push(0);
+    c.g.i_depth.push(depth);
+    c.g.i_linear.push(c.g.n_linear[n]);
+    c.g.i_params.push(bit(parametric));
+    c.g.i_arg_first.push(c.g.i_arg_pool.len() as u32);
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        let arg = c.g.args[i];
+        c.g.i_arg_pool.push(arg);
+    }
+    c.g.i_field_first.push(0);
+    c.g.i_field_count.push(0);
+    c.g.i_visit.push(0);
+    while (c.g.ty_inst.len() <= tid as usize) {
+        c.g.ty_inst.push(0);
+    }
+    c.g.ty_inst[tid as usize] = (k + 1) as u32;
+    let fields = c.g.fields.len();
+    c.g.job_base = base;
+    let r = at_unit(c, home as u32, job_instance, k);
+    if (r != ok) {
+        c.g.fields.truncate(fields);
+        if (r == poison && !c.punt) {
+            c.g.i_state[k] = 1;
+            return poison;
+        }
+        c.g.i_state[k] = 2;
+        if (!c.punt) {
+            return punt(c, "instance-fail");
+        }
+        return stop;
+    }
+    c.g.i_field_first[k] = c.g.i_field_pool.len() as u32;
+    var linear = c.g.n_linear[n];
+    for (var i = fields; i < c.g.fields.len(); i += 1) {
+        let field = c.g.fields[i];
+        c.g.i_field_pool.push(field);
+        if (!parametric) {
+            linear = linear_join(linear, linear_of(c, field));
+        }
+    }
+    c.g.i_field_count[k] = (c.g.fields.len() - fields) as u32;
+    c.g.fields.truncate(fields);
+    c.g.i_linear[k] = linear;
+    c.rt = tid;
+    return ok;
+}
+
+// holds_linear_parameter of a parametric instance, in the current scope (D869): a `linear`
+// parameter's arg or a field holding a linear parameter.
+fn instance_linear(c: &mut C, i: usize): u8 {
+    if (c.g.i_params[i] == 0) {
+        return c.g.i_linear[i];
+    }
+    if (c.g.i_visit[i] == 1) {
+        return 0;
+    }
+    c.g.i_visit[i] = 1;
+    let n = c.g.i_nom[i] as usize;
+    let first = c.g.n_tp_first[n] as usize;
+    let args = c.g.i_arg_first[i] as usize;
+    var linear: u8 = 0;
+    for (var j: usize = 0; j < c.g.n_tp_count[n] as usize; j += 1) {
+        if ((c.g.tp_flags[first + j] & tp_linear) != 0) {
+            let arg = c.g.i_arg_pool[args + j];
+            linear = linear_join(linear, linear_of(c, arg));
+        }
+    }
+    let ff = c.g.i_field_first[i] as usize;
+    for (var j = ff; j < ff + c.g.i_field_count[i] as usize; j += 1) {
+        let field = c.g.i_field_pool[j];
+        linear = linear_join(linear, linear_of(c, field));
+    }
+    c.g.i_visit[i] = 0;
+    return linear;
+}
+
+// checker.cpp atomic_lock_free reports nothing for `value` (H4.2): a parameter, bool, an
+// integer below 128 bits, a raw pointer or an optional one. Else (an E0860 or a target-
+// dependent 128-bit answer) the caller punts.
+fn atomic_lock_free(c: &mut C, value: u32): bool {
+    let k = c.types.kind(value);
+    if (k == table::k_param || is_pointer(c, value)) {
+        return true;
+    }
+    if (k == table::k_optional) {
+        let element = c.types.operand(value);
+        return is_pointer(c, element);
+    }
+    if (k != table::k_scalar) {
+        return false;
+    }
+    let name = c.names.bytes_of(c.types.operand(value));
+    if (slice::eq<u8>(name, "bool".bytes()) || slice::eq<u8>(name, "usize".bytes()) || slice::eq<u8>(name, "isize".bytes())) {
+        return true;
+    }
+    let b = bits(name);
+    return b != 0 && b < 128 && (name[0] == b'i' || name[0] == b'u');
+}
+
+fn instance_of(c: &mut C, t: u32): usize {
+    if (t as usize >= c.g.ty_inst.len()) {
+        return 0;
+    }
+    return c.g.ty_inst[t as usize] as usize;
+}
+
+// The template's written fields with its parameters bound to g.args[job_base..] (each field
+// type joins g.fields).
+fn build_instance(c: &mut C, v: &View, k: usize): u8 {
+    let base = c.g.job_base;
+    let n = c.g.i_nom[k] as usize;
+    let node = c.n_node[n];
+    if (view::count(v, node, CxfTag.target_conditions) != 0) {
+        return punt(c, "instance-target");
+    }
+    let first = c.g.n_tp_first[n] as usize;
+    let count = c.g.n_tp_count[n] as usize;
+    let outer = push_frame(c, first, count, base, true);
+    var r = ok;
+    if (c.n_kind[n] == 0) {
+        r = instance_fields(c, v, node);
+    } else {
+        let variants = view::count(v, node, CxfTag.variants);
+        for (var i: u32 = 0; i < variants && r == ok; i += 1) {
+            let x = child(c, v, node, CxfTag.variants, i, ast::k_variant);
+            if (x == 0) {
+                r = stop;
+            } else if (flag(v, x, CxfTag.wraps) || flag(v, x, CxfTag.inactive) ||
+                view::count(v, x, CxfTag.target_conditions) != 0) {
+                r = punt(c, "instance-variant");
+            } else {
+                r = instance_fields(c, v, x);
+            }
+        }
+    }
+    pop_frame(c, outer);
+    return r;
+}
+
+fn instance_fields(c: &mut C, v: &View, node: u32): u8 {
+    let fields = view::count(v, node, CxfTag.fields);
+    for (var i: u32 = 0; i < fields; i += 1) {
+        let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
+        if (f == 0) {
+            return stop;
+        }
+        let t = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+        if (view::has(v, f, CxfTag.type_) && t == 0) {
+            return stop;
+        }
+        c.pointee = false;
+        let r = resolve(c, v, t, v.starts[f as usize], v.ends[f as usize]);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        c.g.fields.push(rt);
+    }
+    return ok;
+}
+
+// D481 instance_nesting: the deepest instance a type holds.
+fn instance_nesting(c: &mut C, t: u32): u32 {
+    let k = c.types.kind(t);
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0) {
+            return c.g.i_depth[i - 1];
+        }
+        return 0;
+    }
+    if (!has_element(c, t)) {
+        return 0;
+    }
+    let element = c.types.operand(t);
+    var depth = instance_nesting(c, element);
+    let error = error_of(c, t);
+    if (error != 0) {
+        let e = instance_nesting(c, error);
+        if (e > depth) {
+            depth = e;
+        }
+    }
+    return depth;
+}
+
+// type_mentions_parameter.
+fn mentions_param(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        return true;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        return i != 0 && c.g.i_params[i - 1] == 1;
+    }
+    if (!has_element(c, t)) {
+        return false;
+    }
+    let error = error_of(c, t);
+    let element = c.types.operand(t);
+    return mentions_param(c, element) || (error != 0 && mentions_param(c, error));
+}
+
+// contains_linear || holds_linear_parameter: 0 no, 1 yes, 2 unknown here.
+fn linear_of(c: &mut C, t: u32): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_scalar || is_pointer(c, t) || is_reference(c, t)) {
+        return 0;
+    }
+    if (k == table::k_param) {
+        // A scope parameter declared `linear` whose type (its bound arg in an instance) is t.
+        for (var s = c.g.sc_base; s < c.sc_name.len(); s += 1) {
+            var entry = c.g.sc_bound[s];
+            if (entry == 0) {
+                let name = c.sc_name[s];
+                let shared = c.sc_ref[s] as u32;
+                entry = c.types.make(table::k_param, name, shared);
+            }
+            if (entry == t && c.sc_const[s] == 0 && c.g.sc_linear[s] == 1) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0) {
+            return instance_linear(c, i - 1);
+        }
+        let n = nominal_of(c, t);
+        if (n != 0) {
+            return c.g.n_linear[n - 1];
+        }
+        return 2;
+    }
+    if (!has_element(c, t)) {
+        return 2;
+    }
+    let element = c.types.operand(t);
+    var linear = linear_of(c, element);
+    let error = error_of(c, t);
+    if (error != 0) {
+        linear = linear_join(linear, linear_of(c, error));
+    }
+    return linear;
+}
+
+fn linear_join(a: u8, b: u8): u8 {
+    if (a == 1 || b == 1) {
+        return 1;
+    }
+    if (a == 2 || b == 2) {
+        return 2;
+    }
+    return 0;
 }
 
 // checker.cpp module_member: the unit + member a dotted or imported name selects (`m_unit`,
@@ -4559,6 +5638,10 @@ fn ref_struct(c: &mut C, t: u32): bool {
         return c.types.second(t) == 1;
     }
     if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i != 0) {
+            return c.n_borrows[c.g.i_nom[i - 1] as usize] == 1;
+        }
         let n = nominal_of(c, t);
         return n != 0 && c.n_borrows[n - 1] == 1;
     }
