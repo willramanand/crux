@@ -1,0 +1,210 @@
+/// JSON error kinds, positions, and parser safety options (`docs/architecture/std-json.md`, J.2).
+///
+/// Layer: core.
+module std::json::error;
+
+import std::fmt;
+import std::ops as ops;
+import std::string::StringView;
+
+/// Reason a JSON read or typed decode failed.
+pub enum ErrorKind impl ops::Eq {
+    unexpected_end,
+    unexpected_byte,
+    invalid_number,
+    invalid_escape,
+    lone_surrogate,
+    invalid_utf8,
+    control_in_string,
+    trailing_content,
+    too_deep,
+    input_too_large,
+    string_too_long,
+    number_too_long,
+    duplicate_key,
+    number_out_of_range,
+    out_of_memory,
+    missing_field,
+    unknown_field,
+    wrong_type,
+}
+
+fn ErrorKind.code(self: &Self): u32 {
+    return match *self {
+        .unexpected_end => 0,
+        .unexpected_byte => 1,
+        .invalid_number => 2,
+        .invalid_escape => 3,
+        .lone_surrogate => 4,
+        .invalid_utf8 => 5,
+        .control_in_string => 6,
+        .trailing_content => 7,
+        .too_deep => 8,
+        .input_too_large => 9,
+        .string_too_long => 10,
+        .number_too_long => 11,
+        .duplicate_key => 12,
+        .number_out_of_range => 13,
+        .out_of_memory => 14,
+        .missing_field => 15,
+        .unknown_field => 16,
+        .wrong_type => 17,
+    };
+}
+
+/// Equality on `ErrorKind`.
+pub fn ErrorKind.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// JSON error with kind, byte offset, and 1-based line/column.
+pub struct Error impl fmt::Describe, ops::Eq {
+    pub kind: ErrorKind;
+    pub offset: usize;
+    pub line: u32;
+    pub column: u32;
+}
+
+/// Equality on `Error`.
+pub fn Error.eq(self: &Self, other: &Self): bool {
+    return self.kind == other.kind && self.offset == other.offset && self.line == other.line &&
+           self.column == other.column;
+}
+
+/// Readable kind description for `$"{err}"` and `main(): .. fails json::Error` (D-GX.33).
+pub fn Error.description(self: &Self): StringView {
+    return match self.kind {
+        .unexpected_end => "unexpected end of JSON input",
+        .unexpected_byte => "unexpected byte in JSON input",
+        .invalid_number => "invalid JSON number",
+        .invalid_escape => "invalid JSON string escape",
+        .lone_surrogate => "lone UTF-16 surrogate in JSON string",
+        .invalid_utf8 => "invalid UTF-8 sequence in JSON input",
+        .control_in_string => "unescaped control character in JSON string",
+        .trailing_content => "trailing content after JSON value",
+        .too_deep => "JSON nesting exceeds maximum depth",
+        .input_too_large => "JSON input exceeds maximum byte limit",
+        .string_too_long => "JSON string exceeds maximum decoded length",
+        .number_too_long => "JSON number exceeds maximum byte length",
+        .duplicate_key => "duplicate key in JSON object",
+        .number_out_of_range => "JSON number out of target range",
+        .out_of_memory => "out of memory while building JSON document",
+        .missing_field => "missing required JSON object field",
+        .unknown_field => "unknown JSON object field",
+        .wrong_type => "JSON value has unexpected type",
+    };
+}
+
+/// How `Document` handles repeated object keys (`D-GX.20`).
+pub enum Duplicates impl ops::Eq {
+    /// Reject objects containing duplicate keys (default, RFC 7493 I-JSON).
+    reject,
+    /// Keep the first entry and ignore later duplicates.
+    keep_first,
+    /// Keep the last entry and overwrite earlier duplicates.
+    keep_last,
+}
+
+fn Duplicates.code(self: &Self): u32 {
+    return match *self {
+        .reject => 0,
+        .keep_first => 1,
+        .keep_last => 2,
+    };
+}
+
+/// Equality on `Duplicates`.
+pub fn Duplicates.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// How JSON string decoding handles lone UTF-16 surrogates (`\uD800`..`\uDFFF`, `D-GX.22`).
+pub enum Surrogates impl ops::Eq {
+    /// Reject lone surrogates (default, preserves strict UTF-8).
+    reject,
+    /// Replace lone surrogates with U+FFFD (`\xEF\xBF\xBD`).
+    replace,
+}
+
+fn Surrogates.code(self: &Self): u32 {
+    return match *self {
+        .reject => 0,
+        .replace => 1,
+    };
+}
+
+/// Equality on `Surrogates`.
+pub fn Surrogates.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Trust-boundary bounds and parser options (`D-GX.23`, `D-GX.30`).
+pub struct Options {
+    pub max_depth: u32;
+    pub max_input_bytes: usize;
+    pub max_string_bytes: usize;
+    pub max_number_bytes: usize;
+    pub duplicates: Duplicates;
+    pub surrogates: Surrogates;
+    pub comments: bool;
+    pub trailing_commas: bool;
+    pub enforce_i_json: bool;
+}
+
+/// Strict RFC 8259 options with trust-boundary defaults (depth 128, 1 GiB input, 64 MiB string,
+/// 4096-byte number, duplicate keys rejected, lone surrogates rejected).
+pub fn Options.new(): Self {
+    return Options {
+        max_depth: 128,
+        max_input_bytes: 1073741824,
+        max_string_bytes: 67108864,
+        max_number_bytes: 4096,
+        duplicates: .reject,
+        surrogates: .reject,
+        comments: false,
+        trailing_commas: false,
+        enforce_i_json: false,
+    };
+}
+
+/// Lenient JSONC options (adds `//` + `/* */` comments and trailing commas, `D-GX.30`).
+pub fn Options.jsonc(): Self {
+    var opt = Options.new();
+    opt.comments = true;
+    opt.trailing_commas = true;
+    return opt;
+}
+
+/// Strict RFC 7493 I-JSON options (also rejects noncharacters and integers beyond +-(2^53 - 1)).
+pub fn Options.i_json(): Self {
+    var opt = Options.new();
+    opt.enforce_i_json = true;
+    return opt;
+}
+
+/// Computes 1-based `(line, column)` at `offset` within `bytes` (called on error path only).
+pub(std) fn compute_line_col(bytes: Slice<u8>, offset: usize): (u32, u32) {
+    var end = offset;
+    if (end > bytes.len()) {
+        end = bytes.len();
+    }
+    var line: u32 = 1;
+    var col: u32 = 1;
+    var i: usize = 0;
+    while (i < end) {
+        if (bytes[i] == b'\n') {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+        i += 1;
+    }
+    return (line, col);
+}
+
+/// Builds an `Error` with computed line/column at `offset`.
+pub(std) fn fail_at(bytes: Slice<u8>, kind: ErrorKind, offset: usize): Error {
+    let (line, col) = compute_line_col(bytes, offset);
+    return Error { kind: kind, offset: offset, line: line, column: col };
+}
