@@ -1225,6 +1225,30 @@ enum Later<U> {
     some { n: Need<U> },
 }
 
+linear struct Token {
+    x: i32;
+}
+
+ref struct Borrowing {
+    p: Pair<&i32, u8>;
+}
+
+ref struct BorrowSlice {
+    p: Pair<Slice<i32>, u8>?;
+}
+
+ref struct BorrowTuple {
+    p: Pair<(&mut Pair<i32, u8>, u8), u8>;
+}
+
+struct Linear {
+    p: Pair<Token, u8>;
+}
+
+struct LinearParam<linear U> {
+    p: Pair<own U?, u8>;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -1357,7 +1381,11 @@ def crux_checker(cruxc, work):
         "type U does not implement Show, required by the bound of 'T' in Shown",
         "type U does not implement Scale<f32>, required by the bound of 'T' in Scaled",
         "required by the bound of 'T' in Twin", "type U does not implement Key, required by the bound of 'T' in Keyed",
-        'fields enum "Later" 1'])
+        'fields enum "Later" 1',
+        "generic type arguments cannot be borrowed references: type &i32 borrows, but 'A' in 'Pair' does not admit borrowed types (declare `<ref A>`)",
+        "type Slice<i32> borrows", "type (&mut main::Pair<i32, u8>, u8) borrows",
+        "type main::Token is linear, but 'A' in 'Pair' does not admit linear types (declare `<linear A>`)",
+        "type own U? is linear"])
     types_parity(cruxc, work, "lang", LANG_FILES, [
         'field "a" "std.string.view.StringView"', 'field "b" "std.string.view.StringView"',
         'field "c" "std.ffi.cstr.CStr"', 'fields struct "Owned" 1',

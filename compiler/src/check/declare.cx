@@ -5258,10 +5258,41 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             return fail(c, "E0102", ws, we);
         }
         if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
-            return punt(c, "instance-borrow");
+            // borrowed_argument_message
+            msg_start(c);
+            msg_text(c, "generic type arguments cannot be borrowed references: type ");
+            if (!display_type(c, arg)) {
+                return punt(c, "type-display");
+            }
+            msg_text(c, " borrows, but '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+            msg_text(c, "' in '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "' does not admit borrowed types (declare `<ref ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+            msg_text(c, ">`)");
+            return fail(c, "E0204", ws, we);
         }
-        if ((flags & tp_linear) == 0 && linear_of(c, arg) != 0) {
-            return punt(c, "instance-linear");
+        if ((flags & tp_linear) == 0) {
+            let linear = linear_of(c, arg);
+            if (linear == 2) {
+                return punt(c, "instance-linear");
+            }
+            if (linear == 1) {
+                msg_start(c);
+                msg_text(c, "type ");
+                if (!display_type(c, arg)) {
+                    return punt(c, "type-display");
+                }
+                msg_text(c, " is linear, but '");
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+                msg_text(c, "' in '");
+                c.msg.extend_from_slice(name);
+                msg_text(c, "' does not admit linear types (declare `<linear ");
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+                msg_text(c, ">`)");
+                return fail(c, "E0102", ws, we);
+            }
         }
         bounded = bounded || (flags & tp_bounded) != 0;
         concrete = concrete && !mentions_param(c, arg);
@@ -6130,6 +6161,138 @@ fn type_text(c: &mut C, t: u32) {
         type_text(c, error);
         c.tname.push(b'>');
     }
+}
+
+// resolution.cpp display_type into `msg` (messages); false = a spelling display_name cannot
+// show here (a package identity).
+fn display_type(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    let a = c.types.operand(t);
+    if (k == table::k_struct && (t as usize) < c.g.ty_inst.len() && c.g.ty_inst[t as usize] != 0 &&
+        c.g.i_nom[c.g.ty_inst[t as usize] as usize - 1] == tuple_nom) {
+        let i = c.g.ty_inst[t as usize] as usize - 1;
+        c.msg.push(b'(');
+        let first = c.g.i_arg_first[i] as usize;
+        for (var e = first; e < first + c.g.i_field_count[i] as usize; e += 1) {
+            if (e != first) {
+                msg_text(c, ", ");
+            }
+            let element = c.g.i_arg_pool[e];
+            if (!display_type(c, element)) {
+                return false;
+            }
+        }
+        c.msg.push(b')');
+        return true;
+    }
+    if (k >= table::k_struct && k <= table::k_scalar) {
+        let name = c.names.bytes_of(a);
+        if (slice::eq<u8>(name, "std.string.view.StringView".bytes())) {
+            msg_text(c, "StringView");
+        } else if (slice::eq<u8>(name, "std.ffi.cstr.CStr".bytes())) {
+            msg_text(c, "CStr");
+        } else if (slice::eq<u8>(name, "std.ffi.cstr.WStr".bytes())) {
+            msg_text(c, "WStr");
+        } else if (k == table::k_param) {
+            c.msg.extend_from_slice(name);
+        } else {
+            var copy = ArrayList<u8>.new();
+            copy.extend_from_slice(name);
+            return display_name(c, copy.as_slice());
+        }
+        return true;
+    }
+    let ek = c.types.kind(a);
+    if (k == table::k_optional) {
+        let group = ek == table::k_optional || ek == table::k_cptr;
+        if (group) {
+            c.msg.push(b'(');
+        }
+        if (!display_type(c, a)) {
+            return false;
+        }
+        if (group) {
+            c.msg.push(b')');
+        }
+        c.msg.push(b'?');
+        return true;
+    }
+    if (k == table::k_shared || k == table::k_mut) {
+        if (ek == table::k_array && c.types.second(a) == table::unsized) {
+            if (k == table::k_shared) {
+                msg_text(c, "Slice<");
+            } else {
+                msg_text(c, "SliceMut<");
+            }
+            let inner = c.types.operand(a);
+            if (!display_type(c, inner)) {
+                return false;
+            }
+            c.msg.push(b'>');
+            return true;
+        }
+        if (k == table::k_shared) {
+            c.msg.push(b'&');
+        } else {
+            msg_text(c, "&mut ");
+        }
+        return display_type(c, a);
+    }
+    if (k == table::k_owner) {
+        msg_text(c, "own ");
+        return display_type(c, a);
+    }
+    if (k == table::k_ptr || k == table::k_cptr) {
+        var group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner;
+        if (k == table::k_cptr) {
+            msg_text(c, "const ");
+            group = group || ek == table::k_ptr || ek == table::k_cptr;
+        }
+        if (group) {
+            c.msg.push(b'(');
+        }
+        if (!display_type(c, a)) {
+            return false;
+        }
+        if (group) {
+            c.msg.push(b')');
+        }
+        c.msg.push(b'*');
+        return true;
+    }
+    if (k == table::k_array) {
+        let group = ek == table::k_optional || ek == table::k_shared || ek == table::k_mut || ek == table::k_owner;
+        if (group) {
+            c.msg.push(b'(');
+        }
+        if (!display_type(c, a)) {
+            return false;
+        }
+        if (group) {
+            c.msg.push(b')');
+        }
+        c.msg.push(b'[');
+        let length = c.types.second(t);
+        if (length != table::unsized) {
+            number(&mut c.msg, length as u64);
+        }
+        c.msg.push(b']');
+        return true;
+    }
+    if (k == table::k_result) {
+        msg_text(c, "Result<");
+        if (!display_type(c, a)) {
+            return false;
+        }
+        msg_text(c, ", ");
+        let error = c.types.second(t);
+        if (!display_type(c, error)) {
+            return false;
+        }
+        c.msg.push(b'>');
+        return true;
+    }
+    return false;
 }
 
 fn grouped(c: &mut C, t: u32, group: bool) {
