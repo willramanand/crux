@@ -238,8 +238,8 @@ import std::math::fast;
 
 fn main(): i32 {
     let angles: f32x4 = [0.0, 0.5, 1.0, 1.5];
-    let waves = fast::sin_cos(angles);
-    let unit = waves[0] * waves[0] + waves[1] * waves[1];
+    let (s, c) = fast::sin_cos(angles);
+    let unit = s * s + c * c;
     return (unit.reduce_add() / 4.0).round() as i32;
 }
 ```

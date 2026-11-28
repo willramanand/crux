@@ -506,7 +506,27 @@ Calls:
   `test_l2_1_tuple_destructuring_and_diagnostics`, `test_l2_1_tuples_borrows_plain_c_abi_generics`, and
   `test_l2_1_tuples_incremental` (`--verify-incremental`), verified at debug+O0, release+O2, and
   `CRUX_INTERNAL_RECHECK_INSTANCES=1`.
-- Not done yet (next batches):
-  - `L2.2`: struct destructuring `let { x, y } = p` + renames, patterns in `match` arms and `for ((k, v) in pairs)`,
-    `L1` `enumerate()`, and `H7.7` `sin_cos()` returning `(f32, f32)` / `(f64, f64)` (D921).
+### L2 slice 2 (`l2-2`: struct destructuring, `match`/`for` patterns, `enumerate()`, `sin_cos()`)
+
+- Untyped and recursive binding destructuring (`src/parser.cpp`, `src/checker.cpp` `Stmt::Block` /
+  `check_destructure`): `BindingPattern` parses arbitrary nested `(a, var b, _)`, `{ x, y: z, .. }`, and
+  `Type<A> { x, .. }` patterns, allowing omitted struct type names (`let { x, y } = p;`), renames, per-binding
+  `var`, and borrowed destructuring (`let { x, y } = &p;` / `let (a, b) = &mut t;` binding shared/mutable references).
+- `for-in` destructuring + L1 `.enumerate()` fast path (`src/crux.hpp`, `src/parser.cpp`, `src/checker.cpp`,
+  `src/codegen/instances.cpp`): `for (PATTERN in expr)` desugars the pattern via `Stmt::for_enumerate` /
+  `for_in_form`. `for ((i, x) in xs.enumerate())` (and `(&mut xs).enumerate()`) compiles arrays, slices, and
+  `as_slice()` / `as_mut_slice()` containers to a direct counter loop with zero intermediate tuple-iterator
+  allocation; arbitrary `Iterator` implementations fall back to an enumerated loop yielding `(usize, Item)`.
+- `match` / `if let` / `while let` tuple & struct patterns (`src/crux.hpp`, `src/parser.cpp`, `src/checker.cpp`
+  `check_match_subpattern`, `src/borrowing.cpp`, `src/lowering/expressions.cpp`, `src/codegen/instances.cpp`):
+  recursive `MatchPattern` supports tuple `(p1, p2, ..)`, untyped `{ f, f: p, .. }`, and typed `T { f, .. }`
+  patterns (plus nested subpatterns inside `.var { .. }` / `ok(p)` / `err(p)`), with refutability/value-range
+  field tests, borrow narrowing per field path, and reverse-order cleanup for unconsumed elements.
+- `H7.7` `sin_cos()` & `fast::sin_cos()` (`src/checker.cpp`, `src/lowering/expressions.cpp`,
+  `src/lowering/math_fast.cpp`, `stdlib/std/math/fast.cx`): switched from `T[2]` to `(T, T)` `(sin, cos)` per
+  D921.
+- Tests (`tests/test_compiler.py`): `test_l2_2_struct_and_nested_destructuring`,
+  `test_l2_2_for_destructuring_and_enumerate`, `test_l2_2_match_tuple_and_struct_patterns`, plus updated math
+  & fast-math tests (`test_float_math_*`, `test_fast_math_*`).
+- Not done yet (next batch):
   - `L2.3`: LSP hover / completion, `fmt-cx`, tree-sitter / VS Code / Zed grammars.

@@ -1147,7 +1147,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
 - [ ] L2 tuples + multiple returns + destructuring `let (a, b) = f();` / `let { x, y } = p;`; tuple Plain rule = raw-memory.md D691; then L1 `enumerate` (`for ((i, x) in xs.enumerate())`, D627 fast path); **then H7.7 `sin_cos()` -> tuple
   `(sin, cos)` instead of `T[2]` (D921, user 2026-11-25)**
   - [x] L2.1 tuples core (`l2-1`): `(A, B, ...)` types, literals, `.0`/`.0.1`/`&mut` place access, multiple return + `fails`, `Copy`/`Plain`/borrow/drop/generic/incremental support, C-ABI `E0609`, tuple destructuring (`let (a, b)`, `_`, `..`, nested), `let _ =` -> `discard` (D-C206), `(a, b) =` -> `swap` (D-C204)
-  - [ ] L2.2 struct destructuring `let { x, y } = p`, `match`/`for` tuple+struct patterns, `L1` `enumerate()`, `H7.7` `sin_cos()` -> tuple
+  - [x] L2.2 struct destructuring `let { x, y } = p`, `match`/`for` tuple+struct patterns, `L1` `enumerate()`, `H7.7` `sin_cos()` -> tuple (`a3853b6f`)
   - [ ] L2.3 tooling: LSP hover / completion, `fmt-cx`, tree-sitter / VS Code / Zed grammars
 - [x] L3 `test "name" { }` declarations + `assert` + runner (restart after panic, filters, json)
 - [x] L4 `@embed("file")` / `@embed_text` (package-root bound, cache-key input; security review) -> `@build::embed` / `embed_text` (D-C231); `align = N` = slice 2 (hardening-debt.md L4)

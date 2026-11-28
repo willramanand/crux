@@ -213,7 +213,7 @@ lib + GPU stance, H3-2 rows (`docs/architecture/layout-control.md` D-C60 / D-C62
   function, `crux_math_<name>[f]`), not a separate `math.a`: one archive, members still lazy, no extra link arg.
   Runtime fingerprint `crux-runtime-8`. Vendored freestanding (`LIBC_FULL_BUILD`, errno mode undefined, OS
   macros undefined, `-fno-math-errno`): `llvm-nm -u` shows only `_fltused` (Windows). Alt: separate math.a.
-- D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row).** `sin_cos()` returns `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
+- D921 (H7.7) **User 2026-11-25: switch to a tuple once L2 tuples land (ROADMAP L2 row) — Done in L2.2d: `sin_cos()` and `fast::sin_cos()` now return `(T, T)` (`(sin, cos)`).** Previously returned `T[2]` = `[sin, cos]` (no tuples yet). Alt: out pointers / named struct.
 - D922 (H7.7) **Overruled (user 2026-11-25) -> trap on lo > hi / NaN bound; implemented H7.7f (D929).** `clamp(lo, hi)` = select chain `x < lo ? lo : x > hi ? hi : x`: NaN x stays NaN, `lo > hi` not
   checked (no panic, unlike Rust). Alt: P-code trap on lo > hi or NaN bounds.
 - D923 (H7.7) **Overruled (user 2026-11-25) -> vendor CORE-MATH CR versions; implemented H7.7f (D930).** f64 `sinh cosh tanh asinh acosh atanh` are missing from LLVM libc -> derived in runtime/math.cpp
