@@ -508,7 +508,7 @@ G2 note: quiet-host G2 / G3 (targets <= 4 / <= 25 min) not measured - no quiet w
 G3 runs in this step: both red only on 5 deterministic conformance tests that also fail alone on main d1e34801
 (test_generic_type_impls / _destructors / _method_cache: CGUs (3, 0) != (2, 0); test_interface_is1_a7_review_fixes;
 test_std_alloc_ref_heap_path_has_no_indirect_call) - in conformance-0/1/3/4 + ir-sink-equivalence-0/3/5/6; src
-is unchanged on this branch, likely D1101 (8f2fe849). Run 1 also: conformance-5 Timeout at the 1500 s default
+is unchanged on this branch; fixed on main meanwhile (854a0e13, 3ffffa33, 57637d06 test expectations). Run 1 also: conformance-5 Timeout at the 1500 s default
 (-> D-T2.8) and lsp-incremental + lsp-incremental-full `FAIL shapes root lib bound back` (passes alone and in
 run 2: a load-dependent race, pre-existing, debt row).
 
