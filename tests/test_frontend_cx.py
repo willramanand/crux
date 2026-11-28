@@ -2438,6 +2438,48 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b: `wraps` variants (check_wrap_target E0305, check_wraps E0304).
+WRAPS_FILES = {
+    "main.cx": """module main;
+
+enum ReadError {
+    eof,
+}
+
+enum WriteError {
+    full,
+}
+
+enum LoadError {
+    missing,
+    io wraps ReadError,
+    out wraps WriteError,
+}
+
+enum Twice {
+    a wraps ReadError,
+    b wraps ReadError,
+}
+
+enum Opt {
+    a wraps ReadError?,
+}
+
+enum Gen<E> {
+    a wraps E,
+}
+
+enum GenTwo<E> {
+    a wraps E,
+    b wraps ReadError,
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
@@ -2707,6 +2749,12 @@ def crux_checker(cruxc, work):
         "type Self.View borrows, but 'T' in 'Maybe' does not admit borrowed types",
         "type parameter 'Self' has no associated type 'Nope'",
         "type parameter 'T' has no associated type 'Missing': no interface in its bounds declares `type Missing;`"])
+    types_parity(cruxc, work, "wraps-variants", WRAPS_FILES, [
+        'variant "io"\n      field "cause" "main.ReadError"', 'field "cause" "main.WriteError"',
+        'variant "a"\n      field "cause" "E"',
+        "variants 'a' and 'b' both wrap main::ReadError",
+        "`wraps` needs a nominal error type; main::ReadError? (tuple, optional",
+        "a variant wrapping type parameter E must be the enum's only `wraps` variant"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])

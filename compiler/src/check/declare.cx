@@ -7291,14 +7291,20 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
         return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
     }
     var names = ArrayList<u32>.new();
+    // The `wraps` variants: name, target, field span (check_wraps).
+    var w_var = ArrayList<u32>.new();
+    var w_type = ArrayList<u32>.new();
+    var w_start = ArrayList<u32>.new();
+    var w_end = ArrayList<u32>.new();
     for (var i: u32 = 0; i < variants; i += 1) {
         let x = child(c, v, node, CxfTag.variants, i, ast::k_variant);
         if (x == 0) {
             return stop;
         }
-        if (flag(v, x, CxfTag.wraps) || flag(v, x, CxfTag.inactive) || view::count(v, x, CxfTag.target_conditions) != 0) {
+        if (flag(v, x, CxfTag.inactive) || view::count(v, x, CxfTag.target_conditions) != 0) {
             return punt(c, "fields-variant");
         }
+        let wraps = flag(v, x, CxfTag.wraps);
         let vname = view::name(v, x);
         let vid = c.names.intern(vname);
         for (var n: usize = 0; n < names.len(); n += 1) {
@@ -7336,6 +7342,12 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
                 return r;
             }
             let t = c.rt;
+            if (wraps) {
+                let rw = wrap_target(c, t, start, end);
+                if (rw != ok) {
+                    return rw;
+                }
+            }
             if (!ref_enum && contains_ref_struct(c, t)) {
                 // DF.3a nit: a `<ref T>` value is not spelled a ref struct.
                 var leaf = t;
@@ -7364,7 +7376,61 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
                 msg_text(c, "enum payload fields cannot have type void");
                 return fail(c, "E0102", start, end);
             }
+            if (wraps && j == 0) {
+                w_var.push(vid);
+                w_type.push(t);
+                w_start.push(start);
+                w_end.push(end);
+            }
             field_line(c, "      field ", name, t);
+        }
+    }
+    return check_wraps(c, &w_var, &w_type, &w_start, &w_end);
+}
+
+// check_wrap_target (E0305: a wrap target is a nominal or a type parameter, not a tuple or
+// a composite) is checked as each wraps field resolves (enum_fields); check_wraps E0304: a
+// parameter target is the only `wraps` variant, no two variants wrap one type.
+fn wrap_target(c: &mut C, t: u32, start: u32, end: u32): u8 {
+    let k = c.types.kind(t);
+    let i = instance_of(c, t);
+    let tuple = k == table::k_struct && i != 0 && c.g.i_nom[i - 1] == tuple_nom;
+    if ((k == table::k_struct || k == table::k_enum || k == table::k_scalar || k == table::k_param) && !tuple) {
+        return ok;
+    }
+    msg_start(c);
+    msg_text(c, "`wraps` needs a nominal error type; ");
+    if (!display_type(c, t)) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, " (tuple, optional, reference, owner, pointer, array or Result) cannot be wrapped");
+    return fail(c, "E0305", start, end);
+}
+
+fn check_wraps(c: &mut C, w_var: &ArrayList<u32>, w_type: &ArrayList<u32>, w_start: &ArrayList<u32>, w_end: &ArrayList<u32>): u8 {
+    let n = w_var.len();
+    for (var i: usize = 0; i < n; i += 1) {
+        let target = w_type[i];
+        if (c.types.kind(target) == table::k_param && n > 1) {
+            msg_start(c);
+            msg_text(c, "a variant wrapping type parameter ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.types.operand(target)));
+            msg_text(c, " must be the enum's only `wraps` variant (an instance could wrap one type twice)");
+            return fail(c, "E0304", w_start[i], w_end[i]);
+        }
+        for (var j: usize = 0; j < i; j += 1) {
+            if (w_type[j] == target) {
+                msg_start(c);
+                msg_text(c, "variants '");
+                c.msg.extend_from_slice(c.names.bytes_of(w_var[j]));
+                msg_text(c, "' and '");
+                c.msg.extend_from_slice(c.names.bytes_of(w_var[i]));
+                msg_text(c, "' both wrap ");
+                if (!display_type(c, target)) {
+                    return punt(c, "type-display");
+                }
+                return fail(c, "E0304", w_start[i], w_end[i]);
+            }
         }
     }
     return ok;
