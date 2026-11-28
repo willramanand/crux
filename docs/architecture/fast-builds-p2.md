@@ -102,7 +102,11 @@ P2a (measure, creep, O2):
   (D-P2.35..D-P2.38, Notes `### a6`): `--opt-level=0|1|2` + `[profile.*] opt-level`; O1 = `default<O1>` + CodeGen
   Less + unrolling; 100k one-body 0.46 s, kernels + map twin <= 1.08x O2 (map 1.21x worst row); cold only
   0.92-1.0x O2 (a3 made O2 cheap); LLVM O1 cliff found (unrolling off -> 22x codegen, clang -O1 too).
-- a7 [O] Phase end: gates, security review (a4), budgets re-fit (tighten only), phase_bench, ask user re 1M O2.
+- a7 [~] Phase end: gates, security review (a4), budgets re-fit (tighten only), phase_bench, ask user re 1M O2.
+  Non-timing part done (`p2-a7`, D-P2.39, D-P2.61..63, Notes `### a7`): review found 2 (O1 recipe into
+  fingerprints, summary self dep), both fixed + tested; heavy gates on the tip found a3 ELF jump-table gc leak
+  (fixed, D-P2.63). Owed: quiet rows + phase_bench +
+  budgets re-fit + 1M O2 ask (commands in Notes `### a7`).
 
 P2b (O0 floor, Vortex gate, sign-off):
 - b1 [O] Cheap residuals, one A/B each: parallel object + source hashing (`src/main.cpp:1465` loop on pool),
@@ -298,6 +302,19 @@ P2c (conditional: only on a b8 miss or trigger; else backlog):
   name / key / digest / reused / object) = what verify compares; CGU objects by digest in CGU order, then exe.
   Stale-cache mutant `CRUX_INTERNAL_CACHE_FAULT=stale-object` (test only) reuses the previous manifest's object
   at a missing CGU's index. Alt: compare object bytes directly (digest already = content MAC).
+- D-P2.39 (a7, security) `CRUX_INTERNAL_O1_PIPELINE` = printable ASCII without spaces, <= 1 KiB; anything else keys
+  as the fixed `-O1[!malformed]` and is E9001 before LLVM (it reached newline-joined fingerprints: a newline could
+  spell another slot). Alt: escape it into the key (keeps odd recipes; no pass pipeline needs them).
+- D-P2.61 (a7, security) A `crux-summary-3` dep naming the unit's own prediction refuses the file (grammar break;
+  the writer never emits one). No format bump: the writer is unchanged. Alt: ignore the line (it was fail-closed).
+- D-P2.62 (a7) Phase end split: security review, debt sweep and heavy gates here; the quiet timing rows (a5 pair, a6
+  O1 rows), phase_bench, budgets re-fit and the 1M O2 question wait for a lead quiet window (commands in Notes
+  `### a7`). Alt: time on the shared host (a5 / a6 rows were all CONTENDED already).
+- D-P2.63 (a7, G4 link-size fix) ELF functions get the nodeduplicate COMDAT COFF already had (on top of
+  `.text.<name>`): LLVM moves a switch jump table to `.rodata.<name>` only for FunctionSections or a comdat, so one
+  shared `.rodata` per CGU kept every switch function alive; a3 per-module O2 CGUs exposed it (std.fs write /
+  atomic / remove survived the release fs link). Cost: Linux link_input_bytes +~27 KB (group sections). Alt: a
+  vendored FunctionSections setter on the target machine (C API has none, D-C40); `no-jump-tables` (runtime cost).
 
 ## Format-bump plan
 
@@ -832,3 +849,64 @@ Compile, 100k (gen_project), ms:
 - Sign-off script `scripts/p2_signoff.py` smoke only, CONTENDED (not a verdict): 100k noop 71 ms vs cpp 46 ms,
   link-only 1067 ms vs 426 ms. Final timing waits for a quiet window (ROADMAP P2 Sign-off checklist).
 - Docs: TOOLCHAIN documents both flags.
+
+### a7 phase end, non-timing part (`p2-a7`, 2026-11-27; timing rows owed to a lead quiet window)
+
+Security review of the a-lane (`8de355b6..ed3f42e0`: a3 CGUs + copies, a4 copy keys, a4b summaries, a5 / a6
+process tuning, a6 opt-level):
+
+| Surface | Verdict | Mitigation + test |
+|---------|---------|-------------------|
+| `<slot>/copies` (`crux-cgu-copies 1`) | ok | size bound before read (`copies_size_bound`: max(16 MiB, 64 KiB x CGUs)), MAC before parse, count <= bytes / 5, bases distinct, names ascending; a record only picks a key (a4 rows above) |
+| CGU manifest `crux-cgu-8` | ok | `manifest_read_entries(cgus)` bound, MAC'd entries, object re-hash (P1c rules unchanged) |
+| `crux-summary-3` `dep` lines | **fixed** (D-P2.61) | a dep naming the unit's own prediction was accepted (fail-closed: unit never skipped). Writer never emits it -> refused as a grammar break; hash.cpp `dep self` + `dep self after another`, seed `refuse-dep-self`, both fail on the old parser |
+| `[profile.*] opt-level` (crux.toml) | ok | integer 0..2 only, else one PKG0001, value never echoed; a7 pins int64 edges, -1, 3, float, bool, array + `--opt-level=` empty / `01` / `1x` / `-1` (coverage, no bug) |
+| `CRUX_INTERNAL_O1_PIPELINE` | **fixed** (D-P2.39) | raw text reached newline-joined fingerprints (`cache_slot`, link identity) -> a newline could spell another build's slot. Now printable ASCII, no space, <= 1 KiB; else keyed `-O1[!malformed]` + E9001 before LLVM; `test_o1_pipeline_override_refusals` (newline / control / space / 1.4 KiB fail on old) + grammar cases (unknown token, `cg=fast`, no pipeline) |
+| `tune_process` / `tune_child` | ok | no input; best-effort syscalls (mallopt, SetProcessInformation on own / spawned-lld handle); never the user's program |
+
+Debt sweep: `BodySummaries::taken` map<string, bool> -> unordered_set (a4b nit); O1 recipe grammar tests (a6 debt);
+`incremental_fuzz.py --opt-level N` (a6 debt "no O1 fuzz") + O1 fuzz run (below).
+
+Gates on the tip (Windows Debug + WSL Linux Debug / TSan), run on `cd1d6673` under ~70 % host load: G1 PASS, G8 PASS
+(132 files; `-TidySince` re-run after D-P2.63), O1 incremental fuzz (`--release --opt-level 1`, 40 seq, 1500 lines,
+5 modules) 148 ops 0 failed. G3 163 / 166, G4 157 / 161, G10 TSan 156 / 161 (0 ThreadSanitizer reports). After
+D-P2.63: Linux link-size PASS, Windows link-size + perf-gate PASS, G8 `-TidySince` PASS, Linux std / incremental / lsp subset 10 / 10, sanitizer / coverage / debug / cgu subset 27 / 28
+(perf-gate, below); Windows ir-sink re-run timed out at 1500 s under load (COFF path unchanged). Failures:
+- lsp-incremental-full (G10 only): 600 s ctest timeout, twice (gate + isolated rerun); same test 190 s on Linux
+  Debug (G4 PASS) -> TSan slowdown x host load, no race report; not compared against base under TSan. Open for the lead.
+- conformance + ir-sink-equivalence (G3 + G4 + G10): only `test_std_alloc_ref_heap_path_has_no_indirect_call` (> 1 `.ll`
+  since a3 per-module CGUs) -> **pre-existing main** (fails on `57f15568` / `d1e34801` too); separate fixer, not touched.
+- borrow-scaling (G3): widematch pass ratio 6.04..7.19 > 6, mixed pass / fail in isolated reruns on the tip; base
+  `8de355b6` (pre-a-lane) fails worse every rerun (10.06 / 10.78 / 10.73) -> pre-existing load-sensitive, not a-lane.
+- link-size (G4 + G10 Linux; Windows passes): **a-lane regression, fixed** (D-P2.63). `--why-live` showed std.fs
+  `write_atomic_view` / `File.write` / `remove_file_view` kept by the CGU's one `.rodata` (switch jump tables of every
+  function in it); base `8de355b6` passes, tip fails, fixed tip passes.
+- perf-gate (G4 + G10 Linux, identical numbers; Windows passes): same failure on base `8de355b6` (link_input_bytes +372 KB,
+  object_bytes_rehashed +367 / +388 KB): the Linux record is copied from Windows (reason line in expected.json) and
+  ELF objects are larger -> pre-existing, not re-recorded here. D-P2.63 adds ~+27 KB Linux link_input_bytes (Windows
+  unchanged). Owed: a real Linux record (separate step, needs a quiet run).
+
+Quiet-window rows (owed; NOT run here, host shared with 2 builders). `scripts/p2_signoff.py` is not on main, so the
+exact commands live here. Release builds of the a7 tip first: Windows `pwsh -NoProfile -File <wt>/scripts/build.ps1
+-Configuration Release -SkipTests` (-> `<wt>/build-release`), Linux
+`pwsh -NoProfile -File scripts/gates.ps1 -Gates G12 -Worktree <wt>` (mirror `build-linux-release`). Quiet check =
+`\Processor(_Total)\% Processor Time` (a5 lesson), Windows terminal in the foreground (EcoQoS, D-P2.34).
+
+1. a5 Win / Linux 1M + 100k cold O2 pair, 3 rounds, interleaved per round (Win round, then Linux round):
+   - Win: `python scripts/benchmark_builds.py --crux <wt>/build-release/crux.exe --work C:/repos/tmp/a7q/win
+     --label p2-a7-o2-win --sizes 100k,1M --opts O2 --opts-1m O2 --scenarios cold --tools crux --samples 1
+     --samples-1m 1 --wait-idle 10 --max-wait 1800 --quiet-cpu 10`
+   - Linux (mirror path from `gates.ps1 -MirrorOnly`): `wsl bash -lc "cd <mirror> && python3
+     scripts/benchmark_builds.py --crux build-linux-release/crux --work ~/tmp/a7q/lin --label p2-a7-o2-linux
+     --sizes 100k,1M --opts O2 --opts-1m O2 --scenarios cold --tools crux --samples 1 --samples-1m 1"`
+   - x3 rounds; gate: 1M Linux / Win median <= 1.25x (estimate ~1.08x, Notes `### a5`).
+2. a6 O1 / O2 quiet rows, Windows 100k, paired:
+   - compile: `python scripts/benchmark_builds.py --crux <wt>/build-release/crux.exe --work C:/repos/tmp/a7q/o1
+     --label p2-a7-o1 --sizes 100k --opts O0,O1,O2 --scenarios one-body,public,cold,noop,link-only --samples 3
+     --wait-idle 10 --max-wait 1800 --quiet-cpu 10` (C / C++ twins included: `--tools` default)
+   - runtime: `python scripts/benchmark_runtime.py <wt>/build-release/cruxc.exe --work C:/repos/tmp/a7q/rt
+     --crux-variant o1=--opt-level=1 --samples 7 --wait-idle 10 --max-wait 1800` (gate: O1 / O2 <= 2x per kernel)
+   - gate: one-body O1 1-2 s, rows quiet (0 contended samples) -> replace the CONTENDED a6 tables.
+3. phase_bench record: `python scripts/phase_bench.py --crux <wt>/build-release/crux.exe` (memory
+   `bench-1m-o0-only`: 1M O0 only); then budgets re-fit, tighten only (`benchmarks/budgets.json`).
+4. Ask the user: re-enable 1M O2 rows in the T1 bench (1M O2 cold ~20 s since a3).

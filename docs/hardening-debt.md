@@ -2653,3 +2653,19 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: the four quirks had no exact Rhift repro; D1097 (annotation between `///` and head) is the one inline-list E0863 form found | src/checker.cpp doc_comment_above.
 - skipped: fail-on-old shown by running the new tests on the pre-fix binaries (scratch copy) with the new std | tests/.
 - skipped: reviewer pass (fast mode).
+
+## P2 a7 phase end, non-timing (`p2-a7`)
+- closed (a7): O1 recipe parser tests: newline / control / space / over 1 KiB (D-P2.39) + unknown token, `cg=fast`, no pipeline | tests/test_compiler.py test_o1_pipeline_override_refusals.
+- closed (a7): O1 fuzz: `incremental_fuzz.py --opt-level N`; 40 seq at O1 green (1500 lines, 5 modules); 1M / Linux / Vortex-shape O1 compile rows still open (a6 row) | scripts/incremental_fuzz.py.
+- closed (a7): a4b nit `BodySummaries::taken` map<string, bool> -> unordered_set; self dep refused (D-P2.61) | src/summary.cpp.
+- owed: quiet-window rows (a5 Win / Linux O2 pair, a6 O1 / O2 rows), phase_bench, budgets re-fit, user 1M O2 ask (D-P2.62) | fast-builds-p2.md Notes `### a7`.
+- gap: `copies_size_bound` = 64 KiB x CGUs (10 k CGUs -> 640 MiB): a planted file that large is read whole before its MAC fails (memory only, scales with the project) -> stream the MAC or bound by the previous write | src/build_cache.cpp copies_size_bound.
+- skipped: `benchmark_runtime.py --crux-variant` parser still untested | scripts/benchmark_runtime.py.
+- closed (a7): ELF jump tables in one shared `.rodata` kept unused switch functions (link-size Linux red since a3) ->
+  nodeduplicate COMDAT on ELF too (D-P2.63); guard = link-size gate (fails on old) | src/codegen/emit.cpp function_sections.
+- gap: perf-gate Linux record copied from Windows -> red on Linux since before the a-lane (+372 KB link input);
+  needs a real Linux record | benchmarks/perf-gate/expected.json.
+- gap: borrow-scaling widematch ratio load-sensitive (6.0..7.2 vs 6 cap on the tip, 10+ on base under ~70 % load) |
+  tests borrow-scaling.
+- gap: TSan lsp-incremental-full hits the 600 s ctest timeout under load (x2; 190 s non-TSan), no race report |
+  tests/test_lsp_incremental.py --sequences 300.

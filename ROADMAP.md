@@ -1040,6 +1040,18 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       opt-level` (D-P2.35); O1 = `default<O1>` + CodeGen Less + unrolling (D-P2.36; unrolling off = LLVM 22x codegen
       cliff, clang -O1 too); 100k one-body 0.46 s, kernels <= 1.08x O2, map twin 1.01x; cold 0.93x O2; budgets 100k
       O1 = O2 cells; a5 nits: mmap threshold no cost (D-P2.37), lld EcoQoS opt-out (D-P2.38)
+- [~] P2 a7 phase end (fast-builds-p2.md a7; `p2-a7`, Notes `### a7`): security review a3..a6 -> O1 recipe override
+      bounded (D-P2.39), summary self dep refused (D-P2.61); debt sweep; heavy gates on the tip -> ELF jump-table
+      gc leak fixed (D-P2.63). Timing pending (D-P2.62). Sign-off:
+  - [x] automated: G1 G8 green; O1 incremental fuzz 40 seq green; link-size Linux fixed (D-P2.63)
+  - [ ] automated: G3 / G4 / G10 fully green on the tip (Notes `### a7`: alloc_ref .ll = pre-existing main, other
+        fixer; borrow-scaling load-sensitive, base worse; perf-gate Linux record stale since copied from Windows;
+        TSan lsp-incremental-full 600 s timeout x2)
+  - [ ] quiet window (lead): a5 Win / Linux 1M + 100k cold O2 pair x3, gate 1M Linux / Win <= 1.25x
+  - [ ] quiet window (lead): a6 O1 / O2 100k compile rows + runtime kernels `--crux-variant o1=--opt-level=1`,
+        0 contended samples, gate one-body O1 1-2 s + kernels <= 2x O2
+  - [ ] `scripts/phase_bench.py` record + budgets re-fit (tighten only)
+  - [ ] user: re-enable 1M O2 rows in the T1 bench? (1M O2 cold ~20 s since a3)
 - [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
       incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
       + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
