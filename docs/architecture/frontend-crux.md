@@ -283,8 +283,8 @@ Phase P3a:
 - P3.2 [O] Parser + AST arena. (1) `ast.cx` layout. (2) Declarations, types, annotations, target predicates, tests. (3)
   Statements + expressions (precedence, generic `<`, closures, match, interpolation). (4) Recovery, error limit, depth
   caps, lazy bodies. (5) `ast` dump C++ (`frontend_dump.cpp`) + Crux. (6) `ast_import.cpp` hybrid. (7) Fuzz stage
-  `parse`. Check: AST + parse diags identical on corpus / 100k / Vortex; whole suite crux mode; parse >= 100 MB/s;
-  AST RSS <= 10x source.
+  `parse`. Check: AST + parse diags identical on corpus / 100k / Vortex; whole suite crux mode; parse >= 100 MB/s
+  (AST RSS 10x target dropped 2026-11-28: wall-time only gate).
 - P3.3 [O] Modules + resolver + interner (slice 1 done: (1) (3) (4) shadow, D-P3.32; rest = P3.3b). (1) Interner + merge / remap. (2) Loader walk over `CxfHost` I/O: source plan,
   packages, re-exports, cycles, prefetch waves (b3 scheme). (3) Declare + imports / aliases / visibility + scope
   tables. (4) `resolve` dump vs `ResolutionIndex`. (5) Summary facts in / out, lazy bodies; `<slot>/summaries`
@@ -328,7 +328,7 @@ Phase P3b:
 
 | Feature | Commit | Spec | Owning step | State |
 |---|---|---|---|---|
-| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2c (parse) onward | tokens: 0 diffs; Crux parser falls back on tuple syntax (D-P3.31). No corpus file uses it; the AST format has no tuple Type recipe nor Destructure `tuple` / `arity` / `indices` / `allow_ref` tags yet (D-P3.2b.2) |
+| L2 tuples: `(A, B)` types / literals / `.0`, `let` / `for` / `match` / `if let` destructuring, tuple + struct patterns | l2 `063d1c23..b97e12d7` | Language spec Types (tuples) | P3.2c (parse) done; checker ports onward | tokens / ast / diags / resolve / types: 0 diffs; Crux parser takes every valid tuple form (fallback 0, `tests/frontend_diff/parse/tuple_*.cx`), the E0003 / E0106 tuple errors bail to C++ (D-P3.2c.1) |
 | Crux parser: `@runtime` / `@link` / `@layout` builtin annotations | - | 4 | P3.2b | ported (registry via host predicate modes 2-4) |
 | Crux parser: closures `fn(..)` / `fn [move ..]`, interpolated `$"..."` | - | 7, 10 | P3.2b | ported (raw `$"""` too); a hole holding a closure / embed falls back |
 | Crux parser: explicit owner args (`fn Cell<T: Copy>.get`, `type H<T>.I.X`), legacy impl blocks | - | 6 | P3.2b | owner args ported; legacy `impl` blocks are E0003 rejects (fallback by design, D-P3.2b.1) |
@@ -428,7 +428,7 @@ best of 5, single run, CONTENDED: Win CPU 93%):
 | Crux `cxf_parse` (arena, no import) | 58.4 (gate >= 100: rerun quiet, P3.2 carry) |
 
 Carries: P3.2b = Port queue parser rows (fallback -> 0); fuzz stage `parse`; 100k / Vortex AST diff; AST RSS
-<= 10x source; quiet perf rerun incl. import cost.
+<= 10x source (dropped 2026-11-28, wall-time only); quiet perf rerun incl. import cost.
 
 ### P3.2b
 
@@ -451,9 +451,31 @@ Coverage: fallback 564 -> 17 of 2212 corpus parses; all 17 are rejects.
   0 diffs, 123 s; Vortex 1511 files (4.3 GB dumped; `main.cx` skipped, its flat-layout check alone > 300 s),
   0 diffs, 1150 s, contended (host load 13% before, 43% after).
 - AST RSS (one package merged into a 1.74 MB module, parsed whole): peak 552 MB crux vs 502 MB cxx, +50 MB = ~29x
-  source for the arena on top of the imported C++ AST. Over the 10x target: tuning stays with the quiet perf rerun
-  (first free the arena after import).
+  source for the arena on top of the imported C++ AST. RSS 10x target dropped (user 2026-11-28: wall-time only gate;
+  never trade speed for memory): no arena RSS work.
 - Tests: test_frontend_cx `crux_parser` program grew one case per construct (fallback 0, same dump + diags).
+
+### P3.2c
+
+Built (`p3-2c`): L2 tuples in grammar.cx: `(A, B)` types (`ty_tuple` recipe), `$tuple` literals, `.N` / `.N.M` /
+`.N.name` access (a `1.a` FloatNumber splits as C++ `second_ident`), `let` / `var` binding patterns (tuple /
+struct / typed heads, nesting, `..`, per-element `var`, `: T` annotation; C++ `BindingPattern` = `bp_*` records in
+`G.pats`), match sub-patterns (k_match_pattern / k_pattern_entry: `match`, `if let`, `while let`, `ok(..)` /
+variant-field payload patterns), `for` patterns + `.enumerate()` (method and dotted-call forms, `for_enumerate`).
+AST format: Destructure `indices` / `arity` / `tuple` / `allow_ref`, Stmt `for_enumerate`, MatchArm
+`is_struct_pattern` / `pattern` / `payload_patterns`; reader bounds selftested (`pattern-kind`, `tuple-arity`,
+recipe 7). Corpus: 4 valid files fall back on 06fb9518 (`:182` / `:344` / `:408` / `:411`), 0 after; 26
+`tuple_err_*` files (one C++ error path each) bail to C++ on both.
+
+- D-P3.2c.1: every C++ tuple error (`()` / 1-tuple / named element types + literals, `let _`, destructuring
+  assignment, non-decimal `.N`, empty / 1-element / misplaced `..` patterns, `var` in match patterns, `var x:`,
+  `var _`, `for (i, v in xs)`) is a bail (D-P3.31), proven by `diags` parity.
+- D-P3.2c.2: `k_list` stays the last node kind (patterns = 34 / 35, list = 36): check/view.cx bounds kinds by
+  `k_list`, so the Crux checker reads tuple-pattern units unchanged.
+- D-P3.2c.3: pattern trees are never shared (reader `owned_pattern`: one fresh MatchPattern per node).
+- RSS 10x target dropped (user 2026-11-28: wall-time only gate); no RSS work in P3.2c.
+- Friction: C++ checker reports `match (bool, bool) { (true, true), (true, false), (false, _) }` non-exhaustive
+  (E0310; fixture adds `_`), checker row for L2.
 
 ### P3.3
 

@@ -1127,9 +1127,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
 - [x] P3.1 Lexer: SoA token arrays (kind / offset / len), no per-token allocation; token stream identical vs C++
 - [x] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
   - [ ] P3.2b carry: port the fallback constructs (frontend-crux.md `## Port queue`) -> fallback 0; fuzz stage
-        `parse`; 100k / Vortex AST diff; AST RSS <= 10x source; quiet perf rerun (parse >= 100 MB/s)
-        (done: valid-source fallback 0 bar tuples, fuzz stage, 100k + Vortex diff 0; left: RSS ~29x, perf rerun)
-  - [ ] P3.2c carry: tuples (D-P3.2b.2): AST format `ty_tuple` + Destructure tags, then grammar.cx port
+        `parse`; 100k / Vortex AST diff; quiet perf rerun (parse >= 100 MB/s; RSS 10x target dropped
+        2026-11-28, wall-time only) (done: valid-source fallback 0 incl. tuples, fuzz stage, 100k + Vortex diff 0;
+        left: perf rerun)
+  - [x] P3.2c carry: tuples (D-P3.2b.2): AST format `ty_tuple` + Destructure / pattern tags, grammar.cx port
+        (fallback 0 on valid tuple sources; frontend-crux.md `### P3.2c`)
 - [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries
       (P2 b4 format) read / written identically
   - [x] P3.3 slice 1: Crux resolver shadow (`compiler/src/names/resolve.cx`, D-P3.32), interner merge / remap,
