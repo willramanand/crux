@@ -36,6 +36,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 24 | [SIMD: `Simd<T, N>`](24-simd.md) | started (H7.3) |
 | 25 | [Native interop: COM, `BSTR`, binding overlays](25-native-interop.md) | written (H9.6) |
 | 26 | [Async: `std::task`, `async fn`, `await`](26-async.md) | started (R9) |
+| 27 | [User annotations and `const for`](27-annotations.md) | written (UA) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 

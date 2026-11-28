@@ -216,5 +216,5 @@ cruxc capabilities
   for the rest: objects, no link).
 - `crux fmt` keeps every alternative as written; it never selects for the host.
 
-Not yet: cross linking (objects only), 32-bit / musl / freestanding profiles (ROADMAP H8) and general annotations.
+Not yet: cross linking (objects only), 32-bit / musl / freestanding profiles (ROADMAP H8). For user-defined annotations and `const for` reflection, see [27](27-annotations.md).
 Details: `docs/TARGETS.md`.

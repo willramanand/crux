@@ -925,11 +925,11 @@ inline fn square(value: f32): f32 {
 }
 ```
 
-`reflect` explicitly emits runtime descriptors for public fields. Private fields require an explicit serializer/editor registration mechanism inside the defining module; that extension's syntax is deferred. Metadata alone does not grant unchecked mutable access, private access, or an allocation-lifetime exemption. Descriptor queries may be read-only; checked mutation must acquire an appropriate loan and validate field type. Disabled runtime reflection emits no mandatory descriptor table.
+`reflect` explicitly emits runtime descriptors for public fields (and, when user annotations attach to a `reflect` type, its variants or its payload fields, typed read-only annotation tables via `FieldInfo.annotation<A>()`). Non-public fields remain hidden outside the defining module unless the defining type opts in with `@meta::fields("all")` for compile-time `meta::fields<T>()` in its own module or across modules. Metadata alone does not grant unchecked mutable access, private access, or an allocation-lifetime exemption. Descriptor queries may be read-only; checked mutation must acquire an appropriate loan and validate field type. Disabled runtime reflection emits no mandatory descriptor table.
 
-Compile-time `const fn` evaluates ordinary checked code in constant contexts. It cannot perform ambient filesystem/network I/O, spawn tasks, depend on wall-clock time, or invoke foreign functions. Evaluation has deterministic resource limits and caching; exceeding the budget produces an actionable diagnostic rather than an unbounded compiler hang. Generic reflection/code-generation loops are not introduced merely because queries exist.
+Compile-time `const fn` evaluates ordinary checked code in constant contexts. It cannot perform ambient filesystem/network I/O, spawn tasks, depend on wall-clock time, or invoke foreign functions. Evaluation has deterministic resource limits and caching; exceeding the budget produces an actionable diagnostic rather than an unbounded compiler hang.
 
-Compiler-supported derived equality/hash/serialization may be considered after M4; they are not arbitrary user macros and are not needed to implement this draft. Serialization must define an explicit schema/versioning contract; native layout and runtime type IDs are not durable file formats.
+Compiler-supported derivation uses ordinary interface default bodies and `const for` field/variant iteration (below); there are no arbitrary user macros or syntax rewrites, and native layout and runtime type IDs are not durable file formats. Serialization defines an explicit schema/versioning contract (`std::json` or domain codecs).
 
 `inline` and `noinline` are optimization requests, not alternate execution semantics. There is no mandatory force-inline feature initially. Cross-module inlining may invalidate caller caches when an implementation changes; ordinary non-inlined callers depend on published interface hashes. Expensive whole-program optimization and LTO are opt-in.
 
@@ -955,11 +955,11 @@ The approved `@target::` mechanism (sections 13 and 16) carries compiler directi
 2026-11-22, D-C217 part 2): the modifier keywords `inline` / `noinline` (function optimization hints, this
 section), `reflect` (struct descriptors, this section; contextual before `struct`, so `std::reflect` is a plain path, D1065) and `thread_local` (statics, section 12, R8.5)
 stay keywords. No other directive becomes a keyword; new directives use a built-in namespace.
-Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`. Each name declares its
+Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`, `meta`. Each name declares its
 attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the std struct the
 compiler uses for a compiler-known type (section 10); outside shipped std, or on another struct, it is E0801. Order within a stack never matters. Unknown name or wrong
-attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Every other namespace stays
-a user annotation (E0901 until the section 13 annotation design). Directives that affect ABI or layout enter the module
+attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Every other namespace is
+resolved as a user annotation (`### User annotations`, below). Directives that affect ABI or layout enter the module
 interface hash; `capabilities` lists all built-ins. [T7: one mechanism instead of a dozen keywords; T2; T4; T9]
 `@build::embed("path")` (`Slice<u8>`) and `@build::embed_text("path")` (UTF-8 `StringView`) are the one
 expression-position built-ins: a compile-time file embed, path relative to the module file, bound to the package root
@@ -973,19 +973,21 @@ expression-position built-ins: a compile-time file embed, path relative to the m
 valid in array lengths and `static_assert`. `offset_of` respects field privacy and never goes through references
 or pointers (E0834). [T7: C11 `_Static_assert` shape; T13]
 
-### Future design: namespaced annotations
+### User annotations
 
-Compiler-built-in `target::os`, `target::arch` and `target::family` conditions are an approved independent feature described in section 16. They do not enable general user-defined annotations, reflection or adapter generation.
+Any non-generic struct declared with `@meta::annotation(target, ...)` is a user-defined annotation type, where each `target` string literal names a valid attachment site from `"struct"`, `"enum"`, `"field"`, `"variant"`, and `"fn"`. Annotation structs must be `Copy` (allowing `ref struct` with `StringView` literals), non-union, non-distinct, and hold only compile-time-representable field types (booleans, integers, floats, `char`, `StringView`, payload-free enums, fixed arrays, and nested annotation structs); invalid declarations report `E0807` (generic `@meta::annotation` structs report `E0901`). Fields may carry defaults.
 
-This is a future design item. Continue the current compiler and asset-packer milestones; annotation generation is not part of their implementation scope.
+Annotations attach to declarations (`struct`, `enum`, `fn`), struct or variant fields, and enum variants using a module-qualified path `@module::Type { field: value }`, or bare `@module::Type` when defaulted. Resolution obeys ordinary module imports and symbol visibility (`E0110` / `E0111`). Unqualified annotations (`@Type`), reserved namespaces, unknown names, non-annotation structs, and mismatched target sites report `E0801`. Repeating the same annotation struct on one item reports `E0803`. Stacks are order-independent. Initializers are type-checked against the annotation struct and evaluated by the compile-time evaluator under the 1M-step constant budget (`E0802` on type error, non-constant expression, or budget overrun). Unused annotations produce no diagnostic and emit no runtime data unless inspected; attached annotations are recorded injectively in module interface and CGU layout keys with length-prefixed strings so cross-module annotation edits rekey dependent importers and specialized instances cleanly.
 
-The intended annotation forms are stacked, namespaced metadata such as `@json::object` and `@json::member("full_name")`. Arguments must be typed compile-time values. An annotation declares its permitted attachment targets. Annotation behavior is order-independent: rearranging a stack cannot change its meaning. Unknown annotations, conflicting annotations, invalid attachment targets or argument types, and improper repetition must produce diagnostics. Unsupported annotations must never be silently ignored.
+By default, external modules using `meta::fields<T>()` see only `pub` fields of `T` (and can check `meta::has_hidden<T>()`). Marking a `struct` or `c struct` with `@meta::fields("all")` explicitly opts its non-`pub` fields into external `meta::fields<T>()` iteration. On `reflect` records and enums, attached user annotations are also emitted into read-only constant descriptor tables queried without string parsing through `std::reflect` (`annotation<A>(): A?`).
 
-Metadata annotations and explicit derivation requests are distinct concepts. Metadata declaration, attachment, typed argument checking and validation precede broader generation capabilities. The declaration and explicit derivation-request syntax remains to be designed. The previously illustrated `using derive_object` and `meta::AdapterPlan` APIs are exploratory and are not approved language syntax or APIs.
+### Field iteration
 
-Future generated adapters must preserve ownership, module privacy and normal type checking. They do not authorize arbitrary syntax rewriting, bypasses around private declarations, or hidden public methods. Generated code must pass the same semantic and safety checks as ordinary code. Merely attaching metadata does not request adapter generation.
+`std::meta` provides compile-time reflection markers and handles (`Record`, `Enum`, `Field<T, F>`, `Variant<E>`, `fields<T>()`, `variants<E>()`, `has_hidden<T>()`, `of<T>()`, and `annotation<A>(fn_path)`). Only `struct` and `c struct` satisfy `meta::Record`; only `enum` satisfies `meta::Enum` (`E0102` otherwise).
 
-Built-in annotation namespaces (above) are compiler directives, not general annotations. The current compiler rejects other annotations explicitly as unsupported (E0901). It does not implement annotation metadata, attachment validation, derivation or generation yet.
+Compile-time iteration uses `const for [<F: Bounds>] (item in iterable) { body }`, where `iterable` is `meta::fields<T>()`, `meta::variants<E>()`, or `v.fields()` inside an enclosing `meta::variants<E>()` loop (any other use or a `Field` / `Variant` handle escaping `const for` reports `E0805`). The loop body is type-checked and borrow-checked once: `F` is a fresh type parameter carrying the header bounds (without instancing per field during type checking), `f.get(v)` borrows the whole aggregate value in the checked body, and control flow (`break`, `continue`, labels) operates across the unrolled loop. When a field or payload field fails a header bound, `E0806` names the field, aggregate type, and loop site (reported eagerly for concrete types and conformance sites, or with the instantiation chain for generic calls).
+
+Per specialized instance (and during constant evaluation when `const for` runs inside a `const fn`), the compiler unrolls one body copy per visible field or active variant in declaration order, substituting `F` and handle constants (`name()`, `index()`, `offset()`, `tag()`, `annotation<A>()`, `has<A>()`, `is<X>()`, `has_defaults()`). Any `if` or `if let` whose condition evaluates to a compile-time constant (including annotation queries, `f.is<T>()`, `v.is(e)`, and `const` flags) folds away the untaken arm at every optimization level, yielding straight-line code with zero reflection tables or dispatch overhead. Interfaces may define derived behavior in ordinary default method bodies using `const for` over `Self`; concrete types request derivation via a standard conformance (`struct Player impl Encode`) and may override it with an explicit hand-written implementation.
 
 ## 14. C interoperability and ABI
 
@@ -1930,10 +1932,13 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 
 | Code | Meaning |
 | --- | --- |
-| E0801 | Unknown built-in annotation in a reserved namespace, or invalid attachment |
-| E0802 | Invalid built-in annotation argument (type, value, power of two, feature name) |
-| E0803 | Repeated or conflicting directive (including source vs binding configuration) |
+| E0801 | Unknown annotation (built-in or user), unqualified `@Name`, non-annotation struct, or invalid attachment target |
+| E0802 | Invalid annotation argument/initializer (type mismatch, non-constant expression, or constant evaluation limit exceeded) |
+| E0803 | Repeated or conflicting annotation or directive (including source vs binding configuration) |
 | E0804 | Undeclared package feature, or non-additive feature gating of a `pub` item |
+| E0805 | Invalid `const for` iterable, non-compile-time `std::meta` query use, or `Field` / `Variant` handle escaping `const for` |
+| E0806 | Field type fails a `const for` header bound (names the field, aggregate type, and loop or conformance site) |
+| E0807 | Invalid `@meta::annotation` struct declaration (non-Copy or non-const-representable field type, or unsupported record kind) |
 | E0810 | Runtime hook outside an executable's root package, or defined twice |
 | E0811 | Runtime hook signature wrong, allocator pair incomplete, or freestanding program has no panic hook |
 | E0812 | Entry error: freestanding without `@runtime::entry`, `fn main` on freestanding, entry hook on hosted |
@@ -1972,7 +1977,7 @@ New stable codes (range E08xx was unused; envelope schema 1.0 unchanged):
 | P0012 | An async operation polled again after it completed (runtime) |
 | PKG0011 | Linker script or link arguments declared outside the root package |
 
-Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901 (user annotations),
+Reused: E0608 (calling conventions), E0607, E0609, E0611, E0120-E0123, E0005, E0901,
 P0001-P0006.
 
 ### Discovery and context

@@ -365,7 +365,9 @@ Calls:
 Left: none for R4-14. Debt: requirement `from p.field` through generic-bound / `&I` calls still conservative
 (hardening-debt.md `R4-14 fix` row).
 
-## R4-12 Compile-time field iteration: `fields_of<T>()` (proposal only, lane A)
+## R4-12 Compile-time field iteration: `fields_of<T>()` (superseded by UA)
+
+**Superseded by UA (`docs/architecture/user-annotations.md`, D-GX.82 / D-GX.84): `const for` + `std::meta::fields<T>()` replaces this data-only `fields_of<T>()` proposal and its `inline for` rejection; checked once via header bounds, unrolled per specialization, and usable in `const fn` and interface default bodies.**
 
 ### 1. Need
 rhift-design.md 4.6 :509 alternative (a), 7 :973 R4-12, 11 R-G7 :1283. Derive vertex input / binding-group layouts

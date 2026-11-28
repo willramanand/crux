@@ -474,10 +474,13 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0612` | `c union` member read / write / borrow outside an `unsafe { }` block (no active member is tracked) | 13 |
 | `E0613` | an `export C fn` named by `--deny-panic-from` can reach a panic (run-time check, `panic`, allocation failure, or a call through a function pointer); the message names the call chain | [17](17-c-interop.md) |
 | `E0614` | `--emit-header` cannot spell an export in C: a bitfield or packed record, a non-C calling convention, a type with no C form, or two types with one C name | [17](17-c-interop.md) |
-| `E0801` | unknown built-in annotation (`@layout::...`), or one on a declaration it does not attach to | 13 |
-| `E0802` | bad built-in annotation argument (`@layout::align(3)`: not a power of two) | 13 |
-| `E0803` | built-in directive repeated on one declaration | 13 |
+| `E0801` | unknown built-in or user annotation, unqualified `@Name`, non-annotation struct, or invalid attachment target | 13, [27](27-annotations.md) |
+| `E0802` | bad annotation argument or initializer (wrong type, non-constant expression, or evaluation limit exceeded) | 13, [27](27-annotations.md) |
+| `E0803` | directive or user annotation repeated on one declaration, field, or variant | 13, [27](27-annotations.md) |
 | `E0804` | `@build::feature` names a feature the package does not declare, or a `pub` item hides behind `not(feature)` | [12](12-targets.md) |
+| `E0805` | invalid `const for` iterable, non-compile-time `std::meta` query, or `meta::Field` / `meta::Variant` handle escaping `const for` | [27](27-annotations.md) |
+| `E0806` | field type misses a `const for` header bound (names the field, aggregate type, and loop or conformance) | [27](27-annotations.md) |
+| `E0807` | invalid `@meta::annotation` struct declaration (non-`Copy`, non-const-representable field, or unsupported record kind) | [27](27-annotations.md) |
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |

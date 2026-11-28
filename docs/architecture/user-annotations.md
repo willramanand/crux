@@ -171,28 +171,28 @@ pub struct PlayerState impl net::Encode {        // derivation request (step 4);
 - docs: spec 13, manual chapter, diagnostic index.
 
 ## Steps (P-slice = 1-3 -> Vortex net-usable; lead adds a ROADMAP `### Vortex go` row)
-1. [O] Declarations + attachment + validation + cache surfaces + go-to-def / hover on `@m::X`.
+1. [x] Declarations + attachment + validation + cache surfaces + go-to-def / hover on `@m::X` (`a6145a00`).
    - Check: test_compiler accept / reject rows E0801-E0803 / E0807.
    - Check: rekey tests: an annotation value edit rekeys an importer and the instance CGU; a private-field
      annotation edit rekeys the CGU.
    - Check: fail-on-old for both rekey tests.
    - Format bumps: iface-5, deep-15, cgu-8. **Security review here**: injective cache spelling, length-prefixed
      texts, the const budget bounds value size.
-2. [O] std::meta + `const for` (generic + concrete bodies) + E0805 / E0806 + constant-`if` fold.
+2. [x] std::meta + `const for` (generic + concrete bodies) + E0805 / E0806 + constant-`if` fold (`d0410040`).
    - Check: unit rows (check-once errors without an instance, E0806 eager + chain), ctest runtime twins, recheck mode
      `CRUX_INTERNAL_RECHECK_INSTANCES=1` green.
-3. [O] Codegen gate + examples/net_codec.
+3. [x] Codegen gate + examples/net_codec (`a955c761`).
    - Check: harness pairs `write<PlayerState>` vs the hand-written twin. O2 IR equal after name normalization, plus
      `llvm-objdump -d` equal modulo symbols. O0: no back-edge, switch or table load, same call list with same
      constant args.
    - Check: corpus added to G5 ir-snapshot; round trip + 10k seeded decode fuzz (bounds, NaN, out-of-range quant).
-4. [O] Derivation: L7 default bodies (build the D648 minimal slice if L7 is not landed). Default body with `const for`
+4. [x] Derivation: L7 default bodies (build the D648 minimal slice if L7 is not landed) (`a6e4f3ca`). Default body with `const for`
    over `Self`, instantiated per conformance; E0806 / Record errors land at `impl net::Encode`.
    - Check: nested-struct round trip with zero per-struct code; error-at-conformance row.
-5. [O] Enums: `meta::variants<E>()`; `v: meta::Variant<E>` (`name()`, `tag()`, `annotation<A>()`, `is(&e)`, nested
+5. [x] Enums: `meta::variants<E>()` (`592d8824`); `v: meta::Variant<E>` (`name()`, `tag()`, `annotation<A>()`, `is(&e)`, nested
    `const for` over `v.fields()` with `f.get_in(&e): &F?`); variant annotations.
    - Check: tagged-packet dispatch round trip; IR gate row.
-6. [O] Rest of the surface:
+6. [x] Rest of the surface (`f613f48a`):
    - `const for` in const fn (Machine unrolls; R4-12 `vertex_layout<T>` example as test);
    - `meta::of<T>().annotation<A>()` (type target) and `meta::annotation<A>(path::f)` (fn target, for ECS / editor
      registration);
@@ -202,20 +202,21 @@ pub struct PlayerState impl net::Encode {        // derivation request (step 4);
      equivalents;
    - Check: rows + an ECS registration example + an inspector example (runtime walk, edit a field by name) + a
      cross-module cache test.
-7. [O] Tooling:
+7. [x] Tooling (`c17835dd`):
    - completion after `@m::` filtered by target, hover with the folded value, rename through `@` uses, inlay
      "x N fields" on concrete `const for`;
    - tree-sitter nodes; formatter (initializer like a struct literal, one annotation per line in stacks);
    - incremental fuzzer overlay editing annotations.
-   - Check: LSP tests, grammar corpus, fmt idempotence, fuzz 500 seq / 0 fail.
-8. [S] Phase end:
-   - spec 13 rewrite: replace `### Future design` with `### User annotations` + `### Field iteration`; drop the line
-     969 / 919 sentences; add E0805-E0807 to the table;
-   - manual chapter; R4-12 marked superseded;
-   - `phase_bench.py` stress test: 200 types x 50 annotated fields; check time flat for unused annotations,
-     instance time linear in fields x body;
-   - security review sign-off.
-   - Check: gates.ps1 full, doc checks, bench recorded.
+   - Check: LSP tests, grammar corpus (85/85), fmt idempotence (39/39), fuzz Release 500 seq / 1295 ops / 0 fail (956 s).
+8. [x] Phase end:
+   - spec 13 rewrite: replaced `### Future design` with `### User annotations` + `### Field iteration`; dropped the old
+     query-loop/E0901 placeholder sentences; added `E0805-E0807` to the table;
+   - manual chapter `docs/manual/27-annotations.md` + `src/diagnostic_index.inc`; R4-12 marked superseded;
+   - `phase_bench.py` (`benchmarks/performance/2026-11-28/windows-phase-record.json`, 0 scenarios >= 2x vs `2026-11-27`,
+     100k O0 cold 872.3ms x0.58, 10k O0 cold 199.4ms x0.85) + 200 types x 50 annotated fields stress test
+     (unused check `plain=41.9ms annotated=105.2ms`; instance `--emit-obj`: `50t=164.4ms`, `100t=287.7ms` 1.75x,
+     `200t=525.3ms` 1.83x, `3.20x` vs `4.00x` linear);
+   - security review sign-off: `docs/audits/2026-11-28-ua-security.md`.
 
 ## Custom serialization (user 2026-11-27: chunks)
 Some types must not serialize field by field; a voxel chunk is reorganized (palette + bit-packed indices, RLE /

@@ -79,8 +79,7 @@ shape through the private `link_table<T>()` builtin (D-C69) that `reflect` shoul
   associated consts. A `const fn` stays callable at run time (same body, ordinary codegen).
 - Interface hash: a `pub const fn` body is part of the module interface (cross-module callers fold it), so its
   body hash keys dependents (spec 13 "body hash becomes a build-cache dependency").
-- R4-12 `fields_of<T>()` (D1040-D1043, r4-rhift-spec-notes.md `## R4-12`) folds in naturally after slice 4: it
-  returns the same descriptor data as a const slice; parked until then (D1043 stands).
+- R4-12 `fields_of<T>()` (D1040-D1043, r4-rhift-spec-notes.md `## R4-12` — **superseded by UA `const for` / `std::meta::fields<T>()`**, `docs/architecture/user-annotations.md`, D-GX.82 / D-GX.84).
 
 ### Slices (each < 1 h, in order)
 1. reflect parse + flag + `info` / `fields` builtin (descriptor text) + std::reflect walker + get / set; tests:
