@@ -75,7 +75,7 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 // reached (unused std / Crux functions survived in O0 builds). Each defined function gets a
 // section of its own, as clang -ffunction-sections emits it: COFF = a `nodeduplicate` COMDAT
 // keyed by the function (IMAGE_COMDAT_SELECT_NODUPLICATES, what /Gy emits), so /OPT:REF can drop
-// it; ELF = `.text.<name>`, so --gc-sections can. Functions that already have a comdat (drop
+// it; ELF = `.text.<name>` (plus the same COMDAT, see below), so --gc-sections can. Functions that already have a comdat (drop
 // helpers, sanitizer ctors) or a section keep theirs; private functions have no COFF symbol to
 // key a COMDAT and stay in `.text` (internal ones are COMDAT leaders like clang's statics).
 // Mach-O: nothing to do; `.subsections_via_symbols` (LLVM's default there) already lets ld64
@@ -100,16 +100,21 @@ void function_sections(const LlvmApi& api, LLVMModuleRef module, ObjectFormat fo
             continue;
         }
         const std::string spelled(name, length);
-        if (coff) {
-            if (api.LLVMGetLinkage(fn) == LLVMPrivateLinkage) {
-                continue;
-            }
-            LLVMComdatRef comdat = api.LLVMGetOrInsertComdat(module, spelled.c_str());
-            api.LLVMSetComdatSelectionKind(comdat, LLVMNoDeduplicateComdatSelectionKind);
-            api.LLVMSetComdat(fn, comdat);
-        } else {
+        if (!coff) {
             api.LLVMSetSection(fn, (".text." + spelled).c_str());
         }
+        if (api.LLVMGetLinkage(fn) == LLVMPrivateLinkage) {
+            continue;
+        }
+        // P2 a7: on ELF too, the nodeduplicate COMDAT (a zero-flag section group) is what moves a
+        // function's switch jump table out of the CGU's shared `.rodata` into a `.rodata.<name>`
+        // of the function's group (LLVM keys a unique jump-table section on FunctionSections or
+        // a comdat, never on an explicit section). Without it the one `.rodata` pointed into every
+        // switch function of the CGU, so a live jump table kept them all: with a3's per-module O2
+        // CGUs the unused std.fs write / remove / atomic code survived --gc-sections.
+        LLVMComdatRef comdat = api.LLVMGetOrInsertComdat(module, spelled.c_str());
+        api.LLVMSetComdatSelectionKind(comdat, LLVMNoDeduplicateComdatSelectionKind);
+        api.LLVMSetComdat(fn, comdat);
     }
 }
 // H1.5 slice 5d (D517): the C API target machine leaves UseInitArray off (clang turns it on), so
