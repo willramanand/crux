@@ -152,9 +152,21 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(counters['cgus_built'],0,counters) # the O1 objects are still cached
         bad=self.invoke('build','--manifest-path',manifest,'--offline','--opt-level=3',expected=1)
         self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001')
-        manifest.write_text(manifest.read_text().replace('opt-level = 1','opt-level = "1"'))
-        bad=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
-        self.assertIn('opt-level must be 0, 1 or 2',bad['diagnostics'][0]['message'])
+        # P2 a7 (crux.toml = untrusted input): every non-level value is the one PKG0001, the
+        # value never echoed; the int64 edges and a float too. `--opt-level=` forms likewise.
+        written='opt-level = 1'
+        for value in ('"1"','3','-1','9223372036854775807','-9223372036854775808','1.0','true','[1]'):
+            with self.subTest(value=value):
+                manifest.write_text(manifest.read_text().replace(written,f'opt-level = {value}'))
+                written=f'opt-level = {value}'
+                bad=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+                self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
+                self.assertIn('opt-level must be 0, 1 or 2',bad['diagnostics'][0]['message'])
+        manifest.write_text(manifest.read_text().replace(written,'opt-level = 1'))
+        for flag in ('--opt-level=','--opt-level=01','--opt-level=1x','--opt-level=-1'):
+            with self.subTest(flag=flag):
+                bad=self.invoke('build','--manifest-path',manifest,'--offline',flag,expected=1)
+                self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
 
     def test_release_body_edit_reaches_a_transitive_copy(self):
         # P2 a3 (D-P2.30): main's CGU copies mid::get, whose copy pulls in leaf::value (two
