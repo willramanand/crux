@@ -4614,6 +4614,35 @@ fn lang_name(name: Slice<u8>): bool {
         slice::eq<u8>(name, "std.ffi.CStr".bytes()) || slice::eq<u8>(name, "std.ffi.WStr".bytes());
 }
 
+// checker.cpp resolve_type's lang item paths: `CStr` / `WStr` by path, an imported lang item
+// (unit.builtin_types), `StringView` by path; lang_item_type = the program's struct of that
+// name (one this side did not record, or the canonical fallback: a punt).
+fn lang_type(c: &mut C, name: Slice<u8>, id: u32): u8 {
+    var target: u32 = 0;
+    if (slice::eq<u8>(name, "std.ffi.CStr".bytes()) || slice::eq<u8>(name, "std.ffi.cstr.CStr".bytes())) {
+        target = c.names.intern("std.ffi.cstr.CStr".bytes());
+    } else if (slice::eq<u8>(name, "std.ffi.WStr".bytes()) || slice::eq<u8>(name, "std.ffi.cstr.WStr".bytes())) {
+        target = c.names.intern("std.ffi.cstr.WStr".bytes());
+    } else {
+        let first = c.u_builtin_first[c.unit as usize] as usize;
+        for (var k = first; k < first + c.u_builtin_count[c.unit as usize] as usize; k += 1) {
+            if (c.b_alias[k] == id) {
+                target = c.b_name[k];
+                break;
+            }
+        }
+        if (target == 0) {
+            target = c.names.intern("std.string.view.StringView".bytes());
+        }
+    }
+    let tid = c.types.make(table::k_struct, target, 0);
+    if (tid as usize >= c.ty_nom.len() || c.ty_nom[tid as usize] == 0) {
+        return punt(c, "type-lang");
+    }
+    c.rt = tid;
+    return ok;
+}
+
 fn builtin_import(c: &mut C, id: u32): bool {
     let first = c.u_builtin_first[c.unit as usize] as usize;
     for (var k = first; k < first + c.u_builtin_count[c.unit as usize] as usize; k += 1) {
@@ -4644,7 +4673,7 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     }
     let id = c.names.intern(name);
     if (lang_name(name) || builtin_import(c, id)) {
-        return punt(c, "type-lang");
+        return lang_type(c, name, id);
     }
     let dot = last_dot(name, name.len());
     if (dot == name.len()) {
@@ -4731,9 +4760,6 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return fail(c, "E0100", start, end);
     }
     let n = s - 1;
-    if (lang_name(c.names.bytes_of(c.types.operand(c.n_type[n])))) {
-        return punt(c, "type-lang");
-    }
     return use_nominal(c, n, name, target, "generic struct '", start, end);
 }
 

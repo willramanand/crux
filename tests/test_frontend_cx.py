@@ -1242,6 +1242,32 @@ pub struct Keyed<T: Key> {
 }
 
 
+# P3.4b s5 carry: lang item types (an imported StringView, `std::string::StringView` /
+# `std::ffi::CStr` by path) resolve to their std struct.
+LANG_FILES = {
+    "main.cx": """module main;
+
+import std::ffi;
+import std::string::StringView;
+
+ref struct Views {
+    a: StringView;
+    b: std::string::StringView;
+    c: std::ffi::CStr;
+    d: StringView?;
+}
+
+struct Owned {
+    s: StringView;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 def types_parity(cruxc, work, name, files, want):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no unit (or unit tail) unsupported, and it holds
@@ -1332,6 +1358,10 @@ def crux_checker(cruxc, work):
         "type U does not implement Scale<f32>, required by the bound of 'T' in Scaled",
         "required by the bound of 'T' in Twin", "type U does not implement Key, required by the bound of 'T' in Keyed",
         'fields enum "Later" 1'])
+    types_parity(cruxc, work, "lang", LANG_FILES, [
+        'field "a" "std.string.view.StringView"', 'field "b" "std.string.view.StringView"',
+        'field "c" "std.ffi.cstr.CStr"', 'fields struct "Owned" 1',
+        "a ref struct can only be a field of another ref struct"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
