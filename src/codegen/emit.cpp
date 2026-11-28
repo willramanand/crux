@@ -75,9 +75,9 @@ bool initialize_target(const LlvmApi& api, std::string_view triple) {
 // reached (unused std / Crux functions survived in O0 builds). Each defined function gets a
 // section of its own, as clang -ffunction-sections emits it: COFF = a `nodeduplicate` COMDAT
 // keyed by the function (IMAGE_COMDAT_SELECT_NODUPLICATES, what /Gy emits), so /OPT:REF can drop
-// it; ELF = `.text.<name>` (plus the same COMDAT, see below), so --gc-sections can. Functions that already have a comdat (drop
-// helpers, sanitizer ctors) or a section keep theirs; private functions have no COFF symbol to
-// key a COMDAT and stay in `.text` (internal ones are COMDAT leaders like clang's statics).
+// it; ELF = `.text.<name>` + the same COMDAT (below), so --gc-sections can. Functions with a comdat
+// (drop helpers, sanitizer ctors) or a section keep theirs; private functions have no COFF symbol
+// to key a COMDAT and stay in `.text` (internal ones are COMDAT leaders like clang's statics).
 // Mach-O: nothing to do; `.subsections_via_symbols` (LLVM's default there) already lets ld64
 // -dead_strip drop each function, and a `.text.<name>` section is a fatal "segment,section"
 // specifier error.
