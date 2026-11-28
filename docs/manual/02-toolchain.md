@@ -132,7 +132,7 @@ test "adds two numbers" {
 
 test "overflow is caught" panics P0001 {
     let big: i32 = 2147483647;
-    let _ = add(big, 1);
+    discard add(big, 1);
 }
 
 fn main(): i32 {
