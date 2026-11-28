@@ -2081,15 +2081,17 @@ class CompilerTests(unittest.TestCase):
                 self.assertEqual([d["code"] for d in result["diagnostics"]], ["E0005"], result)
                 self.assertIn(message, result["diagnostics"][0]["message"])
 
-    def test_o1_pipeline_override_refuses_control_characters(self):
+    def test_o1_pipeline_override_refusals(self):
         # P2 a7: CRUX_INTERNAL_O1_PIPELINE reaches newline-joined fingerprints (cache slot, link
         # identity); a newline, control character, space or an over-long text is the malformed
         # recipe (E9001), never handed to LLVM or keyed into a slot.
         source = WORK / "o1_pipeline_refusals.cx"
         source.write_text("module o1_pipeline_refusals;\nfn main(): i32 { return 0; }\n")
         executable = WORK / ("o1_pipeline_refusals" + (".exe" if os.name == "nt" else ""))
+        # The grammar itself (a6 had only a smoke test): an unknown token or no pipeline.
         for recipe in ("default<O1>\n-O2", "default<O1>\x01", "default<O1> ;unroll",
-                       "default<O1>" + ";unroll" * 200):
+                       "default<O1>" + ";unroll" * 200, "default<O1>;bogus", ";unroll",
+                       "default<O1>;cg=fast"):
             with self.subTest(recipe=recipe[:24]):
                 result = self.envelope(self.invoke("build", source, "-o", executable,
                                                    "--opt-level=1", "--format", "json",
