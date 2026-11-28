@@ -311,11 +311,14 @@ struct ProcessOutput {
 // `unset_environment` (when given) names variables the child must not inherit, and
 // `set_environment` (when given) variables it sees with the given values; this process's own
 // values are restored afterwards (the driver is serial, like the descriptor redirection here).
+// `watch` (when given) sees the child's stdout as it is written, in chunks, on a helper thread
+// (polled every 50 ms; the last chunk before this returns): live progress (`crux test`).
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
                 bool tail = false, unsigned timeout_ms = 0, const std::string* input = nullptr,
                 const std::vector<std::string>* unset_environment = nullptr,
-                const std::vector<std::pair<std::string, std::string>>* set_environment = nullptr);
+                const std::vector<std::pair<std::string, std::string>>* set_environment = nullptr,
+                const std::function<void(std::string_view)>* watch = nullptr);
 // Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 // BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.

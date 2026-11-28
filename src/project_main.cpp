@@ -7,6 +7,7 @@
 #include "lsp.hpp"
 #include "noop.hpp"
 #include "process_tuning.hpp"
+#include "progress.hpp"
 #include "project.hpp"
 #include "stack.hpp"
 
@@ -318,6 +319,7 @@ struct Report {
     size_t unit_filtered = 0;
     bool unit_ran = false;
     void emit(int code, const std::string& diagnostic = {}, const std::string& message = {}) const {
+        crux::progress::stop(); // the report never lands on the progress line
         if (!json) {
             if (compiler) {
                 std::cout << compiler->out;
@@ -439,6 +441,37 @@ std::vector<std::string> test_module_names(const cp::Package& package) {
     std::sort(names.begin(), names.end());
     return names;
 }
+// The `crux test` progress summary (stderr, progress on only): counts, wall time, and the
+// slowest tests by begin-to-end time as the watch saw it.
+void print_test_summary(
+    size_t passed, size_t failed, size_t skips, std::chrono::steady_clock::duration wall,
+    const std::vector<size_t>& pending, const std::vector<std::string>& labels,
+    const std::vector<std::optional<std::chrono::steady_clock::time_point>>& began,
+    const std::vector<std::optional<std::chrono::steady_clock::time_point>>& ended) {
+    const auto seconds = [](std::chrono::steady_clock::duration spent) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(spent).count();
+        return ms < 1000 ? std::to_string(ms) + " ms"
+                         : std::to_string(ms / 1000) + "." + std::to_string(ms / 100 % 10) + "s";
+    };
+    std::vector<std::pair<std::chrono::steady_clock::duration, size_t>> times;
+    for (const size_t index : pending) {
+        if (began[index] && ended[index] && *ended[index] >= *began[index]) {
+            times.emplace_back(*ended[index] - *began[index], index);
+        }
+    }
+    constexpr size_t slowest = 3;
+    const auto shown = std::min(times.size(), slowest);
+    std::partial_sort(times.begin(), times.begin() + static_cast<std::ptrdiff_t>(shown),
+                      times.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::string line = "progress: tests done: " + std::to_string(passed) + " passed, " +
+                       std::to_string(failed) + " failed, " + std::to_string(skips) +
+                       " skipped in " + seconds(wall);
+    for (size_t i = 0; i < shown; ++i) {
+        line +=
+            (i ? ", " : "; slowest: ") + labels[times[i].second] + " " + seconds(times[i].first);
+    }
+    crux::progress::print_line(line);
+}
 // L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, keeps
 // those whose `module::name` contains `filter`, and runs them; a panic ends the process, which
 // is restarted after the failed test. Nonzero = a build failure or a failed test (emitted).
@@ -491,6 +524,60 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     }
     const auto start = std::chrono::steady_clock::now();
     std::vector<bool> done(all.size());
+    // Live progress (progress.hpp): the watch thread counts `crux-test-end` lines as the
+    // binary writes them; after each run the main thread sets the exact count. Each test's
+    // time is from its begin line to its end line (or the run's end), as seen by the watch.
+    using Clock = std::chrono::steady_clock;
+    const bool live = crux::progress::enabled();
+    std::vector<std::string> labels;
+    std::vector<std::optional<Clock::time_point>> began, ended;
+    if (live) {
+        labels.reserve(all.size());
+        for (const auto& test : all) {
+            labels.push_back(test.module + "::" + test.name);
+        }
+        began.resize(all.size());
+        ended.resize(all.size());
+    }
+    std::optional<crux::progress::Scope> stage;
+    if (live) {
+        stage.emplace(crux::progress::Stage::tests, pending.size());
+    }
+    std::string partial_line; // the watch's unfinished line (one run at a time)
+    const std::function<void(std::string_view)> watch = [&](std::string_view chunk) {
+        for (const char c : chunk) {
+            if (c != '\n') {
+                if (partial_line.size() < 64) { // markers are short; longer lines are output
+                    partial_line += c;
+                }
+                continue;
+            }
+            std::string_view line(partial_line);
+            if (line.ends_with('\r')) {
+                line.remove_suffix(1);
+            }
+            const bool begin = line.starts_with("crux-test-begin ");
+            if (begin || line.starts_with("crux-test-end ")) {
+                const auto digits = line.substr(begin ? 16 : 14);
+                const auto index = crux::parse_count(std::string(digits));
+                if (index && *index < all.size()) {
+                    (begin ? began : ended)[*index] = Clock::now();
+                    if (begin) {
+                        crux::progress::working_on(&labels[*index]);
+                    } else {
+                        crux::progress::advance();
+                    }
+                }
+            }
+            partial_line.clear();
+        }
+    };
+    // A test result printed to stdout: never on the progress line.
+    const auto print_result = [&](const std::string& text) {
+        const crux::progress::Hold hold;
+        std::cout << text;
+        std::cout.flush();
+    };
     const auto finish = [&](size_t index, bool returned, const std::string& panic) {
         auto& test = all[index];
         const bool expected = test.expected_panic.empty() ? returned : panic == test.expected_panic;
@@ -504,12 +591,13 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         }
         done[index] = true;
         report.unit_tests.push_back(test);
+        if (!expected) {
+            crux::progress::add(crux::progress::state.failed);
+        }
         if (!report.json) {
-            std::cout << "test " << test.module << "::" << test.name << " ... "
-                      << (expected ? "ok" : "FAILED") << '\n';
-            if (!expected) {
-                std::cout << "  " << test.message << '\n' << test.err;
-            }
+            print_result("test " + test.module + "::" + test.name + " ... " +
+                         (expected ? "ok" : "FAILED") + '\n' +
+                         (expected ? std::string() : "  " + test.message + '\n' + test.err));
         }
     };
     // L-3 (D1049): `std::test::skip(reason)` printed `crux-test-skip <reason>` and exited 77.
@@ -519,9 +607,10 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         test.message = reason;
         done[index] = true;
         report.unit_tests.push_back(test);
+        crux::progress::add(crux::progress::state.skipped);
         if (!report.json) {
-            std::cout << "test " << test.module << "::" << test.name << " ... skipped"
-                      << (reason.empty() ? std::string() : ": " + reason) << '\n';
+            print_result("test " + test.module + "::" + test.name + " ... skipped" +
+                         (reason.empty() ? std::string() : ": " + reason) + '\n');
         }
     };
     constexpr int skip_status = 77;
@@ -530,6 +619,7 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     // quotes included), so a package with thousands of tests runs them in batches.
     constexpr size_t test_run_command_limit = 16384;
     while (next < pending.size()) {
+        crux::progress::reset_counts(pending.size(), report.unit_tests.size());
         std::vector<std::string> run{binary.string(), "--crux-test-run"};
         size_t length = binary.string().size() + 20;
         size_t batch_end = next;
@@ -541,7 +631,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             length += index.size() + 3; // quotes + separator
             run.push_back(std::move(index));
         }
-        auto result = crux::capture_process(run, program_output_limit);
+        auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr, nullptr,
+                                            nullptr, live ? &watch : nullptr);
+        const auto run_ended = Clock::now();
         std::optional<size_t> current;
         std::optional<std::string> skip_reason; // of `current`
         std::string output;
@@ -575,6 +667,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             if (current) {
                 output += line + '\n';
             }
+        }
+        if (live && current && !ended[*current]) {
+            ended[*current] = run_ended; // a skip or a panic ends the run inside the test
         }
         if (current && skip_reason && result.exit_code == skip_status) {
             while (!output.empty() && output.back() == '\n') {
@@ -631,6 +726,12 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     for (const auto& test : report.unit_tests) {
         failed += test.status == "fail" ? 1 : 0;
         skips += test.status == "skipped" ? 1 : 0;
+    }
+    if (live) {
+        crux::progress::reset_counts(pending.size(), report.unit_tests.size());
+        stage.reset(); // the plain `progress: tests` line, before the summary
+        print_test_summary(report.unit_tests.size() - failed - skips, failed, skips,
+                           Clock::now() - start, pending, labels, began, ended);
     }
     if (!report.json) {
         std::cout << "test result: " << (failed ? "FAILED" : "ok") << ". "
@@ -692,6 +793,8 @@ void help() {
            "  crux lsp [--stdio]  (language server over stdio; analysis only)\n"
            "  crux capabilities [--format json]\n"
            "  cruxc check|build FILE.cx  (direct standalone compiler)\n"
+           "  --progress=auto|always|never  (build / run / test stage progress on stderr; default "
+           "auto = a terminal only; CRUX_PROGRESS)\n"
            "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
            "parsed.\n";
 }
@@ -832,6 +935,7 @@ int run_project(int argc, char** argv) {
             return 1;
         }
     }
+    const crux::progress::Session progress_session; // every exit clears the progress line
     Report report;
     report.command = argc > 1 ? argv[1] : "help";
     for (int i = 2; i + 1 < argc; ++i) {
@@ -865,6 +969,9 @@ int run_project(int argc, char** argv) {
         // panic-allowlist.
         std::vector<std::string> deny_panic_from;
         fs::path panic_allowlist;
+        // `--progress=auto|always|never` (progress.hpp): this driver's own line (`crux test`)
+        // and, through CRUX_PROGRESS, cruxc's stages.
+        std::string progress_flag;
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if (passthrough) {
@@ -1006,6 +1113,11 @@ int run_project(int argc, char** argv) {
                 doc_out = value();
             } else if (arg == "--open") {
                 open_site = true;
+            } else if (arg.starts_with("--progress=")) {
+                progress_flag = arg.substr(11);
+                if (!crux::progress::valid_value(progress_flag)) {
+                    throw cp::Error("PKG0001", "--progress takes auto, always or never");
+                }
             } else if (arg.starts_with('-')) {
                 throw cp::Error("PKG0001", "unknown option: " + arg);
             } else {
@@ -1016,6 +1128,18 @@ int run_project(int argc, char** argv) {
             help();
             return 0;
         }
+        // The terminal line is drawn on the console device: while a child runs, this
+        // process's stderr points at the capture file (capture_process).
+        const auto progress_mode =
+            crux::progress::resolve(progress_flag, report.json).value_or(crux::progress::Mode::off);
+        if (!crux::progress::start(progress_mode, progress_mode == crux::progress::Mode::tty)) {
+            crux::progress::start(crux::progress::Mode::off);
+        }
+        // cruxc inherits the decision (its stderr is captured, so it cannot see the terminal).
+        const std::vector<std::pair<std::string, std::string>> progress_environment{
+            {"CRUX_PROGRESS", crux::progress::enabled() ? "always" : "never"},
+            {"CRUX_INTERNAL_PROGRESS_CONSOLE",
+             crux::progress::mode() == crux::progress::Mode::tty ? "1" : ""}};
         if (report.command == "--version") {
             std::cout << "crux " CRUX_COMPILER_VERSION "\n";
             return 0;
@@ -1530,9 +1654,11 @@ int run_project(int argc, char** argv) {
                 if (noop_missed) {
                     origin.emplace_back("CRUX_INTERNAL_NOOP_CHECKED", "miss");
                 }
+                origin.insert(origin.end(), progress_environment.begin(),
+                              progress_environment.end());
+                const crux::progress::Hold compiler_draws; // cruxc owns the line meanwhile
                 report.compiler =
-                    crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr,
-                                          origin.empty() ? nullptr : &origin);
+                    crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr, &origin);
                 report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
                                          elapsed(start), std::nullopt});
             }

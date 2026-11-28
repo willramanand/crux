@@ -1,11 +1,19 @@
 #include "crux.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <optional>
+#include <thread>
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
+#include <share.h>
+#include <sys/stat.h>
 #else
 #include <unistd.h>
 #endif
@@ -26,6 +34,35 @@ File temporary() {
         throw std::runtime_error("cannot create a temporary tool-output stream");
     }
     return File(file, &std::fclose);
+}
+// Windows: a watched capture is a named delete-on-close file, so the watch can open its own
+// descriptor (its own read position) on it; a tmpfile stream cannot be reopened. POSIX: the
+// watch reads the tmpfile with pread, so any capture works.
+File watched_temporary(std::wstring& path) {
+#ifdef _WIN32
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        std::array<wchar_t, L_tmpnam_s> name{};
+        if (_wtmpnam_s(name.data(), name.size())) {
+            break;
+        }
+        int fd = -1;
+        if (_wsopen_s(&fd, name.data(), _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+                      _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0) {
+            continue; // the name was taken meanwhile
+        }
+        FILE* file = _fdopen(fd, "w+b");
+        if (!file) {
+            _close(fd);
+            break;
+        }
+        path = name.data();
+        return File(file, &std::fclose);
+    }
+    throw std::runtime_error("cannot create a temporary tool-output stream");
+#else
+    (void)path;
+    return temporary();
+#endif
 }
 int descriptor(FILE* file) {
 #ifdef _WIN32
@@ -209,15 +246,115 @@ class EnvironmentScrub {
         }
     }
 };
+// Reads what the child appends to a capture file while it runs, through its own file position
+// (Windows: its own descriptor on the named file; POSIX: pread), so the child's shared write
+// position never moves.
+class CaptureReader {
+    int fd = -1;
+#ifdef _WIN32
+    bool owned = false;
+#else
+    off_t offset = 0;
+#endif
+
+  public:
+    CaptureReader(int descriptor, const std::wstring& path) {
+#ifdef _WIN32
+        (void)descriptor;
+        // _O_TEMPORARY = the delete share the writer's delete-on-close handle requires.
+        owned =
+            _wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY | _O_TEMPORARY, _SH_DENYNO, 0) == 0;
+        if (!owned) {
+            fd = -1;
+        }
+#else
+        (void)path;
+        fd = descriptor;
+#endif
+    }
+    CaptureReader(const CaptureReader&) = delete;
+    CaptureReader& operator=(const CaptureReader&) = delete;
+    CaptureReader(CaptureReader&&) = delete;
+    CaptureReader& operator=(CaptureReader&&) = delete;
+    ~CaptureReader() {
+#ifdef _WIN32
+        if (owned) {
+            _close(fd);
+        }
+#endif
+    }
+    // Everything appended since the last call, handed to `watch` in chunks.
+    void drain(const std::function<void(std::string_view)>& watch) {
+        if (fd < 0) {
+            return;
+        }
+        std::array<char, 16384> buffer{};
+        for (;;) {
+#ifdef _WIN32
+            const int count = _read(fd, buffer.data(), static_cast<unsigned>(buffer.size()));
+#else
+            const auto count = ::pread(fd, buffer.data(), buffer.size(), offset);
+#endif
+            if (count <= 0) {
+                return;
+            }
+#ifndef _WIN32
+            offset += count;
+#endif
+            watch(std::string_view(buffer.data(), static_cast<size_t>(count)));
+        }
+    }
+}; // The watch thread of one capture: drains the output file every 50 ms and once more after
+// the child exits (joined on every exit path, a launch failure included).
+class CaptureWatch {
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool finished = false;
+    std::thread thread;
+
+  public:
+    CaptureWatch(int descriptor, const std::wstring& path,
+                 const std::function<void(std::string_view)>& watch) {
+        thread = std::thread([this, descriptor, &path, &watch] {
+            CaptureReader reader(descriptor, path);
+            std::unique_lock lock(mutex);
+            for (;;) {
+                const bool last = finished;
+                lock.unlock();
+                reader.drain(watch);
+                lock.lock();
+                if (last) {
+                    return;
+                }
+                wake.wait_for(lock, std::chrono::milliseconds(50));
+            }
+        });
+    }
+    CaptureWatch(const CaptureWatch&) = delete;
+    CaptureWatch& operator=(const CaptureWatch&) = delete;
+    CaptureWatch(CaptureWatch&&) = delete;
+    CaptureWatch& operator=(CaptureWatch&&) = delete;
+    ~CaptureWatch() {
+        {
+            const std::lock_guard lock(mutex);
+            finished = true;
+        }
+        wake.notify_all();
+        thread.join();
+    }
+};
 } // namespace
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
                 unsigned timeout_ms, const std::string* input,
                 const std::vector<std::string>* unset_environment,
-                const std::vector<std::pair<std::string, std::string>>* set_environment) {
+                const std::vector<std::pair<std::string, std::string>>* set_environment,
+                const std::function<void(std::string_view)>* watch) {
     // The project driver is serial. Parallel scheduling needs child-local redirection,
     // rather than changing this process's descriptors while other threads may write.
-    auto output = temporary(), error = temporary();
+    std::wstring watched_path; // Windows: the watched stdout capture's name
+    auto output = watch ? watched_temporary(watched_path) : temporary();
+    auto error = temporary();
     File source(nullptr, &std::fclose);
     if (input) {
         source = temporary();
@@ -236,6 +373,10 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         EnvironmentScrub scrub(unset_environment, set_environment);
         if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
             throw std::runtime_error("cannot redirect tool output");
+        }
+        std::optional<CaptureWatch> watching;
+        if (watch) {
+            watching.emplace(descriptor(output.get()), watched_path, *watch);
         }
         status = process(arguments, timeout_ms);
     }
