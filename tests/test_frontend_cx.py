@@ -2523,6 +2523,226 @@ fn main(): i32 {
 }
 
 
+# P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
+# for, ranges): one clean body + one failing body per ported diagnostic.
+BODY_FILES = {
+    "main.cx": """module main;
+
+fn clean(a: i32, b: i64, mut_flag: bool): i64 {
+    let c: i32 = a + 1;
+    var d = b;
+    d += c as i64;
+    d <<= 2;
+    let e: u8 = 0xff;
+    let f = 'x';
+    let g = b'y';
+    let h = 1.5;
+    let k: f32 = 2;
+    let m = -128 as i8;
+    let n: u16 = e;
+    let p = !mut_flag && (a < 3 || f == 'y');
+    let q = ~e;
+    let r = 1_000 * 3 / 7 % 5 - 2;
+    let s = 3 +% 4;
+    if (p) {
+        d -= 1;
+    } else if (g == 0) {
+        d = 0;
+    }
+    outer: while (true) {
+        inner: for (var i = 0; i < 3; i += 1) {
+            if (i == 2) {
+                break outer;
+            }
+            continue inner;
+        }
+    }
+    for (j in 0..a) {
+        d += j as i64;
+    }
+    for (j in 1..=4) {
+        d += 1;
+    }
+    while (d > 100) {
+        d = d >> 1;
+        if (d == 7) {
+            break;
+        }
+    }
+    let t = h * 2.0 + 0.5;
+    let u = k < 1.0;
+    let w = r + s + (q as i32) + (m as i32) + (n as i32);
+    if (u || t > 0.0) {
+        return d + w as i64;
+    }
+    return d;
+}
+
+fn forever(): i32 {
+    while (true) {
+    }
+}
+
+fn sep() {
+    let a = 1__0;
+}
+
+fn digit() {
+    let a = 0b102;
+}
+
+fn empty_hex() {
+    let a = 0x;
+}
+
+fn wide() {
+    let a: u8 = 256;
+}
+
+fn fold_div() {
+    let a = 1 / 0;
+}
+
+fn fold_add() {
+    let a: i8 = 100 + 100;
+}
+
+fn fold_shift() {
+    let a = 1 << 40;
+}
+
+fn cast_range() {
+    let a = 300 as u8;
+}
+
+fn coerce(a: i64) {
+    let b: i32 = a;
+}
+
+fn coerce_bool(a: bool) {
+    let b: i32 = a;
+}
+
+fn as_char(a: u32) {
+    let c = a as char;
+}
+
+fn char_float(c: char) {
+    let f = c as f64;
+}
+
+fn as_bool(a: i32) {
+    let b = a as bool;
+}
+
+fn not_int(a: i32) {
+    let b = !a;
+}
+
+fn neg_bool(a: bool) {
+    let b = -a;
+}
+
+fn tilde_float(a: f64) {
+    let b = ~a;
+}
+
+fn wrap_float(a: f64) {
+    let b = a +% 1.0;
+}
+
+fn shift_float(a: i32, b: f64) {
+    let c = a << b;
+}
+
+fn logic_int(a: i32) {
+    let b = a && a;
+}
+
+fn char_add(c: char) {
+    let d = c + c;
+}
+
+fn bool_add(a: bool) {
+    let b = a + a;
+}
+
+fn float_mod(a: f64) {
+    let b = a % 2.0;
+}
+
+fn dup(a: i32) {
+    let a = 1;
+}
+
+fn immutable(a: i32) {
+    a = 2;
+}
+
+fn loose() {
+    break;
+}
+
+fn no_return(a: i32): i32 {
+    if (a > 0) {
+        return 1;
+    }
+}
+
+fn return_value(): i32 {
+    return;
+}
+
+fn no_label() {
+    while (true) {
+        break missing;
+    }
+}
+
+fn shadow() {
+    outer: while (true) {
+        outer: while (true) {
+            break outer;
+        }
+    }
+}
+
+fn unused() {
+    spare: while (true) {
+        break;
+    }
+}
+
+fn range_float(a: f64) {
+    for (j in 0.0..a) {
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+BODY_WANT = [
+    "numeric separators must occur between digits", "invalid digit in integer literal",
+    "integer literal requires digits", "integer literal is outside the range of u8",
+    "invalid constant arithmetic: '/' for i32", "invalid constant arithmetic: '+' for i8",
+    "invalid constant arithmetic: '<<' for i32", "constant checked cast is out of range",
+    "expected i32, found i64; use an explicit checked 'as' conversion", "expected i32, found bool",
+    "'as char' is not a conversion", "a char converts only to integer types with 'as'",
+    "'as' requires numeric types", "expected bool, found i32",
+    "numeric unary operator requires a number", "bitwise complement requires an integer",
+    "wrapping operator requires integers", "shift count must be an integer",
+    "char has no arithmetic; convert with 'as u32' (D534)", "operator requires numeric operands",
+    "operator requires integers", "duplicate name in the same block: 'a'",
+    "cannot assign through an immutable place", "break/continue requires an enclosing loop",
+    "non-void function must return on every path", "return requires a i32 value",
+    "no enclosing loop is labeled 'missing'", "label 'outer' shadows the label of an enclosing loop",
+    "label 'spare' is never used", "a range `for` needs integer bounds, found f64",
+]
+
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -2532,14 +2752,14 @@ def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     project.mkdir()
     for file, text in files.items():
         (project / file).write_text(text, encoding="utf-8")
-    dumps, results = {}, {}
+    dumps, results, bodies_of = {}, {}, {}
     for side in ("cxx", "crux"):
         dump = work / f"types-{name}-{side}.dump"
         dump.unlink(missing_ok=True)
         results[side] = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
                              "--cache-root", work / (f"cache-{name}-" + side)], project,
                             CRUX_INTERNAL_DUMP=f"types:{dump}")
-        dumps[side] = resolve_text(dump)
+        dumps[side], bodies_of[side] = types_text(dump)
     check(results["cxx"].returncode == 1 and results["crux"].returncode == 1 and
           results["cxx"].stderr == results["crux"].stderr,
           f"types {name}: same diagnostics both sides", results["crux"])
@@ -2556,6 +2776,38 @@ def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     std_text = "".join(b for u, b in dump_units(crux_text) if u.startswith("std"))
     std_missing = [w for w in std_want if w not in std_text]
     check(not std_missing, f"types {name}: std units cover {std_missing or std_want}")
+    return bodies_of
+
+
+def types_text(dump):
+    """A types dump as resolve_text reads it, its `bodies` blocks (P3.4a carry (c)) split off:
+    (([block], [frontend]), bodies text)."""
+    if not dump.exists():
+        return ([], []), ""
+    blocks = re.split(r"(?m)^file ", dump.read_text(encoding="utf-8"))[1:]
+    plain = [b for b in blocks if b.split("\n", 1)[0].split(" ")[-2:-1] != ["bodies"]]
+    bodies = "".join(b.split("\n", 1)[1] for b in blocks if b not in plain)
+    return ([b.split("\n", 1)[1] for b in plain],
+            [b.split("\n", 1)[0].rpartition(" ")[2] for b in plain]), bodies
+
+
+def body_parity(cruxc, work):
+    """P3.4a carry (c) c2 (compiler/src/check/body.cx): every body of the sample checks under
+    the Crux port (none unsupported), its `crux-bodies-1` unit equals the C++ one (typed trees,
+    widening casts, compound assigns; each failing body's first diagnostic) and it holds every
+    ported diagnostic."""
+    bodies = types_parity(cruxc, work, "bodies", BODY_FILES, [])
+    crux_units = dict(dump_units(bodies["crux"]))
+    cxx_units = dict(dump_units(bodies["cxx"]))
+    main = crux_units.get("main", "")
+    check(main != "" and main == cxx_units.get("main"), "bodies: crux unit == cxx unit")
+    check(" unsupported" not in main and " skipped" not in main and
+          main.count("\n  body ") == 34 and main.count(" failed\n") == 31,
+          "bodies: 34 bodies, 31 failed, none unsupported / skipped")
+    missing = [w for w in BODY_WANT if w not in main]
+    check(not missing, f"bodies: sample covers {missing or BODY_WANT}")
+    for line in ('e 7 "" ', 'e 18 "" ', 's 3 "" "i64"', 'e 6 "<<" ', 'e 5 "-" '):
+        check(line in main, f"bodies: tree holds {line!r}")
 
 
 def dump_units(text):
@@ -2808,6 +3060,7 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
+    body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
                  CRUX_INTERNAL_FRONTEND_SELFTEST="check")
