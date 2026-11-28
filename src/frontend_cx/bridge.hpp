@@ -27,5 +27,8 @@ void install_lexer();
 // P3.2: routes parse() / parse_lazy_body (crux.hpp set_parse_hook) through the Crux parser;
 // `unsupported` falls back to the C++ parser. No-op without the library.
 void install_parser();
+// P3.3: the resolve dump (crux.hpp set_resolve_hook) comes from the Crux resolver over the loaded
+// program's facts (shadow mode, D-P3.32). No-op without the library.
+void install_resolver();
 } // namespace frontend_cx
 } // namespace crux

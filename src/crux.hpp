@@ -2537,6 +2537,15 @@ void set_parse_hook(ParseHook file, LazyBodyHook lazy);
 void dump_module(const Source& source, const Module& module, const char* what);
 void dump_lazy_body(const Source& source, const Function& function);
 bool parse_hooked();
+// P3.3 test-only resolve dump (src/resolve_dump.cpp): with CRUX_INTERNAL_DUMP=resolve:<path>,
+// appends the loaded program's module resolution as `crux-resolve-1` text. A set ResolveHook
+// (frontend_cx/resolve.cpp under --frontend=crux) writes the body instead (the Crux resolver over
+// the program's facts); false + `error` = E9000 on `diagnostics`.
+using ResolveHook = bool (*)(const Program& program, const SourcePlan* plan, std::string& body,
+                             std::string& error);
+void set_resolve_hook(ResolveHook hook);
+std::string resolution_text(const Program& program);
+void dump_resolution(const Program& program, const SourcePlan* plan, Source& diagnostics);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);

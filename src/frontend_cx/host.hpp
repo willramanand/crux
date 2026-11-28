@@ -19,6 +19,8 @@ CxfSession* thread_session();
 // sample and rejects one tampered view per bound; `ast:<case>` reports that case's E9000 on
 // `source` (ast_import.cpp). False = the selftest failed.
 bool ast_selftest(Source& source, const std::string& which);
+// CRUX_INTERNAL_FRONTEND_SELFTEST=resolve: the cxf_resolve facts bounds (resolve.cpp).
+bool resolve_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse: the cxf_parse bounds (ast_import.cpp).
 bool parse_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse-bench: C++ vs Crux parse throughput over the

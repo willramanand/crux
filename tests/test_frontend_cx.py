@@ -18,6 +18,9 @@
 - P3.2 parser: a program of every ported declaration form parses in Crux (fallback 0) to the C++
   ast dump with the same diagnostics; selftest `parse`: every cxf_parse bound (`invalid`), lazy
   locals + refusal, nesting / expression limits and syntax errors stop (`unsupported`).
+- P3.3 resolver: CRUX_INTERNAL_DUMP=resolve:<path> from the Crux resolver (module / symbol /
+  re-exported / builtin imports, a package plan) equals the C++ loader's; selftest `resolve`:
+  every cxf_resolve facts bound (`invalid`).
 """
 import json
 import os
@@ -331,6 +334,68 @@ def crux_parser(cruxc, work):
           "selftest parse (cxf_parse bounds, lazy refusal, depth limits)", result)
 
 
+RESOLVE_FILES = {
+    "main.cx": "module main;\nimport std::string::StringView;\nimport util;\nimport util::helper;\n"
+               "import util::Point;\nimport shapes as geo;\n\nfn main(): i32 {\n"
+               "    let p = Point { x: helper() };\n    let s: StringView = \"hi\";\n"
+               "    let t = s;\n    return p.x - util::helper() + geo::area(p);\n}\n",
+    "util.cx": "module util;\nimport shapes;\npub import shapes::Point;\n\n"
+               "pub fn helper(): i32 {\n    return 1;\n}\n",
+    "shapes.cx": "module shapes;\n\npub struct Point {\n    pub x: i32;\n}\n\n"
+                 "pub fn area(p: Point): i32 {\n    return p.x - 1;\n}\n",
+}
+
+
+def resolve_text(dump):
+    """The resolve dump's blocks with each header's frontend field split off: ([body], [frontend])."""
+    if not dump.exists():
+        return [], []
+    blocks = dump.read_text(encoding="utf-8").split("file ")[1:]
+    heads = [block.split("\n", 1)[0].rpartition(" ")[2] for block in blocks]
+    return [block.split("\n", 1)[1] for block in blocks], heads
+
+
+def crux_resolver(cruxc, crux, work):
+    """P3.3 resolver (compiler/src/names/resolve.cx): module, symbol, re-exported and builtin
+    imports + a package plan resolve to the C++ loader's maps (`crux-resolve-1` dump)."""
+    project = work / "resolve"
+    project.mkdir()
+    for name, text in RESOLVE_FILES.items():
+        (project / name).write_text(text, encoding="utf-8")
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "packages",
+                    work / "packages")
+    runs = {
+        "modules": lambda side, env: run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                                          "--cache-root", work / ("cache-resolve-" + side)],
+                                         project, **env),
+        "plan": lambda side, env: run([crux, "check", "--offline"], work / "packages" /
+                                      "vortex-packer", CRUX_FRONTEND=side, **env),
+    }
+    for label, start in runs.items():
+        dumps = {}
+        for side in ("cxx", "crux"):
+            dump = work / f"resolve-{label}-{side}.dump"
+            dump.unlink(missing_ok=True)
+            result = start(side, {"CRUX_INTERNAL_DUMP": f"resolve:{dump}"})
+            check(result.returncode == 0, f"resolve {label}: {side} check passes", result)
+            dumps[side] = resolve_text(dump)
+        bodies, heads = dumps["crux"]
+        check(bodies != [] and set(heads) == {"crux"} and set(dumps["cxx"][1]) == {"cxx"},
+              f"resolve {label}: both sides dump, headed by their resolver")
+        check(bodies == dumps["cxx"][0], f"resolve {label}: crux dump == cxx dump")
+        # The sample really exercises the maps (re-export, builtin, plan dependency).
+        text = "".join(bodies)
+        want = (['symbol "Point" 0', 'builtin "StringView"', 'import "geo"']
+                if label == "modules" else ['import "vortex_common"', 'package "p_'])
+        check(all(w in text for w in want), f"resolve {label}: sample covers {want}")
+
+    hello = work / "hello.cx"
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="resolve")
+    check(result.returncode == 0 and "cxfront selftest resolve: ok" in result.stderr,
+          "selftest resolve (cxf_resolve facts bounds)", result)
+
+
 def main():
     cruxc, crux, work =Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     shutil.rmtree(work, ignore_errors=True)
@@ -411,6 +476,7 @@ def main():
     ast_dump(cruxc, work)
     ast_import(cruxc, work)
     crux_parser(cruxc, work)
+    crux_resolver(cruxc, crux, work)
 
     for failure in failures:
         print("FAIL", failure)

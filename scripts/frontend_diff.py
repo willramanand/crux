@@ -14,9 +14,13 @@ Modes:
   ast       diags plus CRUX_INTERNAL_DUMP=ast:<file> (P3.2): the Module every parse() produced (the
             entry and each module it loads) and every lazily parsed body, as the text dump of
             src/frontend_dump.cpp, compared as sorted blocks.
-  resolve, types, summaries
-            the per-stage dumps; stubs until their step (P3.3 resolve + summaries, P3.4 types):
-            print "not ported" and exit 0.
+  resolve   diags plus CRUX_INTERNAL_DUMP=resolve:<file> (P3.3): each loaded program's module
+            resolution (src/resolve_dump.cpp `crux-resolve-1`: every unit's imports / paths /
+            imported symbols / builtins, the import order), the Crux side from
+            compiler/src/names/resolve.cx over the program's facts (shadow mode, D-P3.32).
+  types, summaries
+            the per-stage dumps; stubs until their step (P3.3b summaries, P3.4 types): print
+            "not ported" and exit 0.
 
 Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
 (`case:<file>/<id>`, materialized under --scratch as first_diag_parity.py does), every .cx under
@@ -42,9 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_diag_parity import case_fixtures  # noqa: E402
 
-STUB_MODES = {"resolve": "P3.3", "summaries": "P3.3", "types": "P3.4"}
-COMPARE_MODES = ["diags", "tokens", "ast"]
-DUMP_MODES = ("tokens", "ast")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
+STUB_MODES = {"summaries": "P3.3b", "types": "P3.4"}
+COMPARE_MODES = ["diags", "tokens", "ast", "resolve"]
+DUMP_MODES = ("tokens", "ast", "resolve")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
 # --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): a crux run whose
 # ast blocks are not headed `crux` shows up as a diff. CRUX_INTERNAL_AST_ROUNDTRIP=1 in the
 # environment makes the crux side export the C++ parse and import it back (the arena-format
@@ -210,7 +214,7 @@ def mode_compare(args, items, scratch, pending):
                 if a != b:
                     detail += ", first differing block " + a.split(b"\n", 1)[0].decode(
                         "utf-8", "replace")
-                    if args.mode == "ast":
+                    if args.mode in ("ast", "resolve"):
                         detail += first_difference(a, b)
                     break
         print(f"DIFF {args.mode} {item_id}: cxx exit {cxx[0]}, crux exit {crux[0]}{detail}")

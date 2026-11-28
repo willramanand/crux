@@ -1174,6 +1174,7 @@ static int run_compiler(int argc, char** argv) {
                 frontend_cx::start(source, text.str(), json);
                 frontend_cx::install_lexer();
                 frontend_cx::install_parser();
+                frontend_cx::install_resolver();
             });
         }
         auto tokens = timings.measure("lex", [&] {
@@ -1238,6 +1239,8 @@ static int run_compiler(int argc, char** argv) {
                                 source_plan ? &*source_plan : nullptr, build,
                                 summaries ? &*summaries : nullptr);
         });
+        // P3.3: CRUX_INTERNAL_DUMP=resolve:<path> (frontend_diff.py --mode resolve).
+        dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
         if (summaries) {
             summaries->begin(program);
             program.body_summaries = &*summaries;

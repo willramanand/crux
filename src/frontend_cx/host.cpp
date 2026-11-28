@@ -337,6 +337,10 @@ void start(Source& source, const std::string& crash_report, bool json) {
         if (!parse_bench()) {
             internal_error(source, "parser bench had no file the Crux parser takes");
         }
+    } else if (mode == "resolve") {
+        if (!resolve_selftest()) {
+            internal_error(source, "resolver boundary selftest failed");
+        }
     } else if (mode == "ast" || mode.rfind("ast:", 0) == 0) {
         if (!ast_selftest(source, mode == "ast" ? std::string() : mode.substr(4))) {
             internal_error(source, "AST import selftest failed");
