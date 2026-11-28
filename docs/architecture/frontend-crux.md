@@ -249,6 +249,24 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   2 = unsigned plain `char`, 4 = the program has a target), bounded at 7 (selftest refusal), so the
   Crux resolver maps C scalars exactly as target.cpp c_scalar_type without a target table of its own.
   Statement members are found by the target's written name (first or last dot) and punt sig-member.
+- D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
+  query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
+  per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
+  copied before the next call). Crux owns key / alias / plan / std-root / E0113 / E0116 / E0112 decisions and all
+  E01xx texts; host owns paths, stat, read, size limit, lex + parse (summary lazy spans), the error limit and
+  E0002. `stopped` = host said fatal (E0002 / error limit), mirrors C++ `Stop`.
+- D-P3.61 (P3.3b) Walk shadow: under --frontend=crux `run_loader` runs the C++ Loader, then the walk on a scratch
+  Loader (entry re-parsed, dumps paused). C++ failed -> walk diagnostics replace the C++ load diagnostics (E01xx
+  parity by construction checked in test_frontend_cx `crux_load_walk`); C++ succeeded -> any walk diagnostic /
+  status = E9000, else the walk dump feeds the resolve dump (no second `cxf_resolve`). No session = C++ result.
+- D-P3.62 (P3.3b) Summaries wait for the checker: `<slot>/summaries` records check results (body shapes, async
+  frames, P2 b4) -> Crux cannot write them before P3.4 owns check; the read side (MAC, lazy spans) stays host
+  (security points: only C++ reads files). `summaries` frontend_diff mode + its reader fuzz move to P3.4 carry.
+- D-P3.63 (P3.3b) `ResolutionIndex` is checker-made (references filled during check) -> ported with P3.4, not
+  in the resolver.
+- D-P3.64 (P3.3b) Shadow cost accepted: the walk's host re-reads + re-parses every unit on one thread (100k:
+  ~1.4 s host vs ~9 ms Crux) -> only under --frontend=crux; the walk replaces the C++ Loader at P3.7, where
+  host loads reuse the prefetch waves.
 
 ## Format-bump plan
 
@@ -519,6 +537,35 @@ C++) + selftest `resolve`; ctest `frontend-diff-resolve`.
 Carries (P3.3b): (2) loader walk over `CxfHost` I/O (plan, prefetch waves), (5) summary facts in / out +
 `summaries` mode + security review, (6) E01xx parity on failing loads (C++ stops before the dump), `ResolutionIndex`
 references (checker-made, with P3.4), perf row load + resolve <= 20 ms (100k), `incremental_fuzz.py` both frontends.
+
+P3.3b built (`p3-3b`, D-P3.60..64): resolve.cx `run_load` / `read_load` / `lrequest` / `lload` / `forget` /
+`diag_full` (~830 lines) + `cxf_load` (lib.cx, ABI 6, `CxfReply` / `CxfLoadInput`); host `LoadHost`
+(crux.hpp) implemented by the C++ `Loader` (modules.cpp: `open_unit` split out of `load`, `run_walk`,
+`shadow_walk`, `run_loader`), facts + query trampoline in frontend_cx/resolve.cpp (`load_facts`, `answer`,
+`load_walk_hook`; host exceptions stashed, rethrown after the walk). `DumpPause` keeps the shadow's re-lex /
+re-parse out of the tokens / ast dumps.
+
+Load facts format 2: `[2, plan, P, N roots, module_root, std_root|none]`, N root strings, P packages (id, has
+entry, deps (alias, pkg), source / package / entry roots), then the entry unit record (slice-1 layout).
+
+Bounds at the boundary (selftest `load`, one check each; all -> `invalid`, nothing resolved): format != 2, plan
+flag > 1, packages without plan, 0 roots, roots > `root_limit` (0x0fffffff), module / std root index past the
+roots, empty / inverted root string, truncated, trailing words. Replies: word / byte count >= `reply_limit` (0xfffffffe),
+null pointer with a count, status outside the op's set, unit record failing the slice-1 bounds, host error
+(0xfffffffe; a host exception also returns it and is rethrown), null input. Plan cases (one valid package
+first): has-entry flag > 1, dependency count past words left, empty / inverted alias, dependency package past
+the packages, source / package root past the roots, entry root without has-entry. Host side (`answer`) checks exact word counts per op, report
+layout (related count vs words, text ends ascending within bytes, code <= 9999), unit / span range.
+
+Results: frontend_diff diags / tokens / ast / resolve / types 287 compared, 0 diffs (version ok); test_frontend_cx
+`crux_load_walk` (missing module / symbol, E0101 related, std miss, E0112 name mismatch, cycle, private symbol,
+std/ shadow E0116, `pub import`, nested miss, parse error; also `--error-limit 2`: crux stderr + exit == cxx) +
+selftest `load` (fails on 2df479fb: E0005 unknown mode). Perf (Release, gen_project 100k, 5 runs, host contended
+by a parallel fuzz run): Crux walk self time 4.2-15.5 ms (median 9.2 ms) <= 20 ms target; host answers ~1.4 s
+(D-P3.64). incremental_fuzz `--reexport` 40 sequences: cxx + CRUX_FRONTEND=crux green.
+
+Carries left: summaries (D-P3.62) + `summaries` mode + reader fuzz + security review -> P3.4; `ResolutionIndex`
+(D-P3.63) -> P3.4; host loads reuse prefetch waves / skip re-parse (D-P3.64) -> P3.7.
 
 ### P3.4a
 

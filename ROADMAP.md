@@ -1136,8 +1136,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
       (P2 b4 format) read / written identically
   - [x] P3.3 slice 1: Crux resolver shadow (`compiler/src/names/resolve.cx`, D-P3.32), interner merge / remap,
         `frontend_diff.py --mode resolve` 0 diffs (frontend-crux.md `### P3.3`)
-  - [ ] P3.3b carry: loader walk over `CxfHost` I/O, summary facts in / out + `summaries` mode + security review,
-        E01xx parity on failing loads, `ResolutionIndex`, load + resolve <= 20 ms (100k), incremental_fuzz both
+  - [x] P3.3b: Crux load walk `cxf_load` over host queries (D-P3.60), shadow + E01xx parity on failing loads
+        (D-P3.61), selftest `load` bounds, Crux walk 9 ms median at 100k (contended), incremental_fuzz both
+        frontends; frontend_diff 0 diffs (frontend-crux.md `### P3.3`)
+  - [ ] P3.3c carry: summary facts in / out + `summaries` mode + reader fuzz + security review (D-P3.62, with
+        P3.4), `ResolutionIndex` (D-P3.63, with P3.4), walk host loads reuse prefetch (D-P3.64, P3.7)
 - [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
   - [x] P3.4a slice 1: Crux declare pass shadow (`compiler/src/check/declare.cx`, D-P3.33), `frontend_diff.py --mode
         types` 0 diffs, 916 / 1563 units checked (frontend-crux.md `### P3.4a`)
