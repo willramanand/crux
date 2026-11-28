@@ -2138,7 +2138,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 
 ## R7 Applications
 
-- [ ] JSON, hashing, compression; Vortex asset packer with independent archive verification
+- [ ] JSON (`std::json` J.1/J.2/J.4/J.5 + `std::string::float` landed in `docs/architecture/std-json.md`; J.7 typed decode waits on UA; J.3/J.6/J.8 hardening deferred), hashing, compression; Vortex asset packer with independent archive verification
 - [ ] More collections, native integration
 
 ## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18) — design: `docs/architecture/concurrency.md`

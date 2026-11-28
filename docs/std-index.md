@@ -33,6 +33,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
+- `std::json` (23 items, `stdlib/std/json.cx`)
+- `std::json::document` (26 items, `stdlib/std/json/document.cx`)
+- `std::json::error` (13 items, `stdlib/std/json/error.cx`)
+- `std::json::file` (3 items, `stdlib/std/json/file.cx`)
+- `std::json::reader` (20 items, `stdlib/std/json/reader.cx`)
+- `std::json::writer` (24 items, `stdlib/std/json/writer.cx`)
 - `std::math` (43 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
@@ -60,8 +66,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::string` (45 items, `stdlib/std/string.cx`)
+- `std::string` (48 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
+- `std::string::float` (5 items, `stdlib/std/string/float.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (6 items, `stdlib/std/string/view.cx`)
@@ -573,6 +580,145 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Handle` | struct | `pub struct Handle<linear R>` | A started job: `join` waits for it (running queued jobs meanwhile) and returns its result; dropping it lets the job finish on its own (its scope still waits for it, and drops an unclaimed result). |
 | `Scope.start` | fn | `pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): Handle<R>` | Queues `f` as a job of this scope; it may borrow what lives outside the scope body (see `scope`). |
 | `Handle.join` | fn | `pub fn Handle.join(self: Self): R` | Waits for the job (running queued jobs meanwhile) and returns what its closure returned. |
+
+## `std::json`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ErrorKind` | re-export | `pub import std::json::error::ErrorKind` |  |
+| `Error` | re-export | `pub import std::json::error::Error` |  |
+| `Duplicates` | re-export | `pub import std::json::error::Duplicates` |  |
+| `Surrogates` | re-export | `pub import std::json::error::Surrogates` |  |
+| `Options` | re-export | `pub import std::json::error::Options` |  |
+| `Token` | re-export | `pub import std::json::reader::Token` |  |
+| `Str` | re-export | `pub import std::json::reader::Str` |  |
+| `Number` | re-export | `pub import std::json::reader::Number` |  |
+| `Reader` | re-export | `pub import std::json::reader::Reader` |  |
+| `Kind` | re-export | `pub import std::json::document::Kind` |  |
+| `Document` | re-export | `pub import std::json::document::Document` |  |
+| `Value` | re-export | `pub import std::json::document::Value` |  |
+| `Member` | re-export | `pub import std::json::document::Member` |  |
+| `Members` | re-export | `pub import std::json::document::Members` |  |
+| `Items` | re-export | `pub import std::json::document::Items` |  |
+| `parse` | re-export | `pub import std::json::document::parse` |  |
+| `parse_bytes` | re-export | `pub import std::json::document::parse_bytes` |  |
+| `Format` | re-export | `pub import std::json::writer::Format` |  |
+| `WriteError` | re-export | `pub import std::json::writer::WriteError` |  |
+| `Writer` | re-export | `pub import std::json::writer::Writer` |  |
+| `value_to_string` | re-export | `pub import std::json::writer::value_to_string` |  |
+| `try_to_string` | re-export | `pub import std::json::writer::try_to_string` |  |
+| `to_string` | re-export | `pub import std::json::writer::to_string` |  |
+
+## `std::json::document`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Kind` | enum | `pub enum Kind impl ops::Eq` | JSON value discriminator (`Value.kind()`). |
+| `Kind.eq` | fn | `pub fn Kind.eq(self: &Self, other: &Self): bool` | Equality on `Kind`. |
+| `Document` | struct | `pub struct Document` | Owned flat-tape JSON document (two backing allocations: input bytes + flat node tape). |
+| `Value` | ref struct | `pub ref struct Value` | Borrowed cursor into a parsed `Document` (`Kind.missing` when lookup missed). |
+| `Member` | ref struct | `pub ref struct Member` | One object member `{ key, value }` yielded by `Value.members()`. |
+| `Members` | ref struct | `pub ref struct Members impl iter::Iterator` | Iterator over an object value's members in source order (`Value.members()`). |
+| `Members.next` | fn | `pub fn Members.next(self: &mut Self): Member? from self.doc` | Next object member, or `null` at the end. |
+| `Items` | ref struct | `pub ref struct Items impl iter::Iterator` | Iterator over an array value's elements in source order (`Value.items()`). |
+| `Items.next` | fn | `pub fn Items.next(self: &mut Self): Value? from self.doc` | Next array element, or `null` at the end. |
+| `parse_bytes` | fn | `pub fn parse_bytes(bytes: Slice<u8>, options: &Options): Document fails Error` | Parses UTF-8 JSON bytes into an owned `Document` using `Heap` allocator and `options`. |
+| `parse` | fn | `pub fn parse<ref T: Text>(text: T): Document fails Error` | Parses any `Text` (`StringView`, `&String`) using strict RFC 8259 defaults (`Options.new()`). |
+| `Document.from_bytes` | fn | `pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error` | Builds a `Document` taking ownership of `bytes` directly without copying the input buffer. |
+| `Document.using` | fn | `pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef): Document fails Error` | Builds a `Document` copying `bytes` into an input buffer backed by `allocator`. |
+| `Document.root` | fn | `pub fn Document.root(self: &Self): Value from self` | Returns the root `Value` of this `Document`. |
+| `Value.kind` | fn | `pub fn Value.kind(self: Self): Kind` | Returns the `Kind` of this `Value`. |
+| `Value.len` | fn | `pub fn Value.len(self: Self): usize` | Returns number of elements (array) or members (object), or `0` otherwise. |
+| `Value.get` | fn | `pub fn Value.get<ref T: Text>(self: Self, key: T): Value` | Looks up `key` on an object `Value`; returns `.missing` when absent or not an object. |
+| `Value.at` | fn | `pub fn Value.at(self: Self, index: usize): Value` | Indexes element `index` of an array `Value`; returns `.missing` if out of bounds or not an array. |
+| `Value.pointer` | fn | `pub fn Value.pointer(self: Self, path: StringView): Value` | Evaluates an RFC 6901 JSON Pointer (`""` -> `self`, `"/a/0/b~1c"` -> member/index traversal). |
+| `Value.as_bool` | fn | `pub fn Value.as_bool(self: Self): bool?` | Returns boolean value if this `Value` is a boolean, else `null`. |
+| `Value.as_i64` | fn | `pub fn Value.as_i64(self: Self): i64?` | Returns exact signed `i64` if this `Value` is an integer in `[i64::MIN, i64::MAX]`, else `null`. |
+| `Value.as_u64` | fn | `pub fn Value.as_u64(self: Self): u64?` | Returns exact unsigned `u64` if this `Value` is a non-negative integer in `0..=u64::MAX`, else `null`. |
+| `Value.as_f64` | fn | `pub fn Value.as_f64(self: Self): f64?` | Returns finite `f64` if this `Value` is a finite number, else `null`. |
+| `Value.as_str` | fn | `pub fn Value.as_str(self: Self): StringView?` | Returns string view if this `Value` is a string, else `null`. |
+| `Value.members` | fn | `pub fn Value.members(self: Self): Members` | Returns an iterator over an object's `(key, value)` members (empty if not an object). |
+| `Value.items` | fn | `pub fn Value.items(self: Self): Items` | Returns an iterator over an array's element `Value`s (empty if not an array). |
+
+## `std::json::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ErrorKind` | enum | `pub enum ErrorKind impl ops::Eq` | Reason a JSON read or typed decode failed. |
+| `ErrorKind.eq` | fn | `pub fn ErrorKind.eq(self: &Self, other: &Self): bool` | Equality on `ErrorKind`. |
+| `Error` | struct | `pub struct Error impl fmt::Describe, ops::Eq` | JSON error with kind, byte offset, and 1-based line/column. |
+| `Error.eq` | fn | `pub fn Error.eq(self: &Self, other: &Self): bool` | Equality on `Error`. |
+| `Error.description` | fn | `pub fn Error.description(self: &Self): StringView` | Readable kind description for `$"{err}"` and `main(): .. |
+| `Duplicates` | enum | `pub enum Duplicates impl ops::Eq` | How `Document` handles repeated object keys (`D-GX.20`). |
+| `Duplicates.eq` | fn | `pub fn Duplicates.eq(self: &Self, other: &Self): bool` | Equality on `Duplicates`. |
+| `Surrogates` | enum | `pub enum Surrogates impl ops::Eq` | How JSON string decoding handles lone UTF-16 surrogates (`\uD800`..`\uDFFF`, `D-GX.22`). |
+| `Surrogates.eq` | fn | `pub fn Surrogates.eq(self: &Self, other: &Self): bool` | Equality on `Surrogates`. |
+| `Options` | struct | `pub struct Options` | Trust-boundary bounds and parser options (`D-GX.23`, `D-GX.30`). |
+| `Options.new` | fn | `pub fn Options.new(): Self` | Strict RFC 8259 options with trust-boundary defaults (depth 128, 1 GiB input, 64 MiB string, 4096-byte number, duplicate keys rejected, lone surrogates rejected). |
+| `Options.jsonc` | fn | `pub fn Options.jsonc(): Self` | Lenient JSONC options (adds `//` + `/* */` comments and trailing commas, `D-GX.30`). |
+| `Options.i_json` | fn | `pub fn Options.i_json(): Self` | Strict RFC 7493 I-JSON options (also rejects noncharacters and integers beyond +-(2^53 - 1)). |
+
+## `std::json::file`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `LoadError` | enum | `pub enum LoadError impl fmt::Describe` | Error returned when loading and parsing a JSON file from disk. |
+| `LoadError.description` | fn | `pub fn LoadError.description(self: &Self): StringView` | Readable description of a file load/parse error (`fmt::Describe`). |
+| `load_file` | fn | `pub fn load_file<ref P: PathLike>(path: P, options: &Options, allocator: AllocRef ): Document fails LoadError` | Reads `path` using `allocator` and parses it as JSON under `options`. |
+
+## `std::json::reader`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Token` | enum | `pub enum Token impl ops::Eq` | Token returned by `Reader.next()`. |
+| `Token.eq` | fn | `pub fn Token.eq(self: &Self, other: &Self): bool` | Equality on `Token`. |
+| `Str` | ref struct | `pub ref struct Str` | Borrowed JSON string token payload (unescaped on demand). |
+| `Str.raw` | fn | `pub fn Str.raw(self: Self): StringView` | Raw encoded bytes inside quotes (without surrounding quotes). |
+| `Str.raw_len` | fn | `pub fn Str.raw_len(self: Self): usize` | Length in bytes of the raw encoded token payload (`decode_to` buffer >= `raw_len()` always fits). |
+| `Str.view` | fn | `pub fn Str.view(self: Self): StringView?` | Zero-copy `StringView` if the string held no backslash escapes; otherwise `null`. |
+| `Str.decode_to` | fn | `pub fn Str.decode_to(self: Self, buf: SliceMut<u8>): StringView fails Error from buf` | Unescapes `self` into `buf` (`buf.len() >= self.raw_len()` always fits). |
+| `Number` | ref struct | `pub ref struct Number` | Borrowed JSON number token payload. |
+| `Number.raw` | fn | `pub fn Number.raw(self: Self): StringView` | Exact raw JSON number slice. |
+| `Number.is_integer` | fn | `pub fn Number.is_integer(self: Self): bool` | True when the token had neither a fraction (`.`) nor an exponent (`e`/`E`). |
+| `Number.as_i64` | fn | `pub fn Number.as_i64(self: Self): i64 fails Error` | Parses an integer token strictly as signed `i64`; rejects fractional/exponent or out-of-range values. |
+| `Number.as_u64` | fn | `pub fn Number.as_u64(self: Self): u64 fails Error` | Parses a non-negative integer token strictly as `u64`. |
+| `Number.as_f64` | fn | `pub fn Number.as_f64(self: Self): f64 fails Error` | Parses the JSON number as IEEE 754 `f64` (`number_out_of_range` on overflow to Inf). |
+| `Reader` | ref struct | `pub ref struct Reader` | Zero-allocation pull parser over `Slice<u8>` (core layer, 1024-level inline stack). |
+| `Reader.new` | fn | `pub fn Reader.new(input: Slice<u8>, options: &Options): Self from input` | Creates a `Reader` borrowing `input` with `options`. |
+| `Reader.str` | fn | `pub fn Reader.str(self: &Self): Str from self` | Returns the string payload after `.key` or `.string`. |
+| `Reader.number` | fn | `pub fn Reader.number(self: &Self): Number from self` | Returns the number payload after `.number`. |
+| `Reader.boolean` | fn | `pub fn Reader.boolean(self: &Self): bool` | Returns the boolean payload after `.boolean`. |
+| `Reader.next` | fn | `pub fn Reader.next(self: &mut Self): Token fails Error` | Advances to and returns the next structural or scalar JSON `Token`. |
+| `Reader.skip` | fn | `pub fn Reader.skip(self: &mut Self) fails Error` | Skips the complete next JSON value (including nested arrays and objects). |
+
+## `std::json::writer`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Format` | struct | `pub struct Format` | JSON serialization formatting options. |
+| `Format.compact` | fn | `pub fn Format.compact(): Self` | Compact JSON formatting (no extra whitespace, minimal escapes). |
+| `Format.pretty` | fn | `pub fn Format.pretty(): Self` | Indented JSON formatting (2 spaces per nesting level, LF newlines). |
+| `WriteError` | enum | `pub enum WriteError<E> impl fmt::Describe` | Error returned by streaming JSON `Writer` methods. |
+| `WriteError.description` | fn | `pub fn WriteError.description(self: &Self): StringView` | Readable description of a `WriteError`. |
+| `Writer` | ref struct | `pub ref struct Writer<W: fmt::Writer>` | Streaming RFC 8259 JSON serializer writing to any `fmt::Writer`. |
+| `Writer.new` | fn | `pub fn Writer.new(out: &mut W, format: Format): Self from out` | Creates a JSON `Writer` writing to `out` with `format`. |
+| `Writer.begin_object` | fn | `pub fn Writer.begin_object(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON object (`{`). |
+| `Writer.end_object` | fn | `pub fn Writer.end_object(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON object (`}`). |
+| `Writer.key` | fn | `pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Error>` | Writes an object member key `name` followed by `:` (and space in pretty mode). |
+| `Writer.begin_array` | fn | `pub fn Writer.begin_array(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON array (`[`). |
+| `Writer.end_array` | fn | `pub fn Writer.end_array(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON array (`]`). |
+| `Writer.null_value` | fn | `pub fn Writer.null_value(self: &mut Self) fails WriteError<W.Error>` | Writes JSON `null`. |
+| `Writer.boolean` | fn | `pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<W.Error>` | Writes JSON `true` or `false`. |
+| `Writer.int` | fn | `pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<W.Error>` | Writes a signed `i64` JSON integer. |
+| `Writer.uint` | fn | `pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<W.Error>` | Writes an unsigned `u64` JSON integer. |
+| `Writer.float` | fn | `pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<W.Error>` | Writes a finite `f64` JSON number; fails with `.non_finite` for NaN/Inf. |
+| `Writer.string` | fn | `pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<W.Error>` | Writes a JSON string, escaping control characters and delimiters per RFC 8259. |
+| `Writer.value` | fn | `pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error>` | Serializes a parsed DOM `Value` subtree into the writer. |
+| `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails WriteError<W.Error>` | Verifies the JSON root value is complete and all containers are closed. |
+| `ByteListSink.write` | fn | `pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` |  |
+| `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<AllocError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
+| `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<AllocError>` | Serializes a `Document` into an owned `String` with `format`. |
+| `to_string` | fn | `pub fn to_string(doc: &Document, format: Format): String` | Serializes a `Document` into an owned `String` with `format`; panics if allocation fails. |
 
 ## `std::math`
 
@@ -1535,6 +1681,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ParseFloatError` | re-export | `pub import std::string::float::ParseFloatError` | Why decimal float parsing refused its text (`std::string::float`). |
 | `String` | struct | `pub struct String impl Eq, Eq<StringView>, fmt::Describe, Text` | Owned, growable, always well-formed UTF-8 text. |
 | `String.new` | fn | `pub fn String.new(): Self` | An empty string on the global heap. |
 | `String.using` | fn | `pub fn String.using(allocator: AllocRef): Self` | An empty string whose bytes come from `allocator`. |
@@ -1568,18 +1715,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `StringView.split` | fn | `pub fn StringView.split(self: Self, sep: StringView): Split from self, sep` | The pieces of `self` between non-overlapping occurrences of `sep`, left to right (Rust `str::split` with a `&str` pattern): `"a,b,,c"` splits on `","` into `a`, `b`, empty, `c`; text without `sep`... |
 | `Split.next` | fn | `pub fn Split.next(self: &mut Self): StringView? from self.rest` | The next piece, or `null` after the last one. |
 | `ParseIntError` | enum | `pub enum ParseIntError` | Why `StringView.parse` refused its text (Rust `IntErrorKind`). |
-| `ParseInt` | interface | `pub interface ParseInt` | An integer type `StringView.parse` reads (every fixed-width integer and `usize` / `isize`). |
-| `StringView.parse` | fn | `pub fn StringView.parse<T: ParseInt>(self: Self): T fails ParseIntError` | `self` as decimal digits of a `T` (Rust `str::parse::<T>()` on integers): an optional leading `+` (and `-` for a signed `T`), then one or more ASCII digits; no whitespace, no `_`, no radix prefix. |
-| `u8.parse_int` | fn | `pub fn u8.parse_int(text: StringView): u8 fails ParseIntError` | Decimal text as a `u8` (`StringView.parse<u8>()`). |
-| `u16.parse_int` | fn | `pub fn u16.parse_int(text: StringView): u16 fails ParseIntError` | Decimal text as a `u16` (`StringView.parse<u16>()`). |
-| `u32.parse_int` | fn | `pub fn u32.parse_int(text: StringView): u32 fails ParseIntError` | Decimal text as a `u32` (`StringView.parse<u32>()`). |
-| `u64.parse_int` | fn | `pub fn u64.parse_int(text: StringView): u64 fails ParseIntError` | Decimal text as a `u64` (`StringView.parse<u64>()`). |
-| `usize.parse_int` | fn | `pub fn usize.parse_int(text: StringView): usize fails ParseIntError` | Decimal text as a `usize` (`StringView.parse<usize>()`). |
-| `i8.parse_int` | fn | `pub fn i8.parse_int(text: StringView): i8 fails ParseIntError` | Decimal text as an `i8` (`StringView.parse<i8>()`). |
-| `i16.parse_int` | fn | `pub fn i16.parse_int(text: StringView): i16 fails ParseIntError` | Decimal text as an `i16` (`StringView.parse<i16>()`). |
-| `i32.parse_int` | fn | `pub fn i32.parse_int(text: StringView): i32 fails ParseIntError` | Decimal text as an `i32` (`StringView.parse<i32>()`). |
-| `i64.parse_int` | fn | `pub fn i64.parse_int(text: StringView): i64 fails ParseIntError` | Decimal text as an `i64` (`StringView.parse<i64>()`). |
-| `isize.parse_int` | fn | `pub fn isize.parse_int(text: StringView): isize fails ParseIntError` | Decimal text as an `isize` (`StringView.parse<isize>()`). |
+| `Parse` | interface | `pub interface Parse` | A type `StringView.parse<T>()` reads from text (integers, `f32`, `f64`). |
+| `StringView.parse` | fn | `pub fn StringView.parse<T: Parse>(self: Self): T fails T.Error` | `self` as a `T` (`"42".parse<u32>()`, `"1.5".parse<f64>()`): strict decimal syntax; no whitespace or underscores. |
+| `u8.parse_str` | fn | `pub fn u8.parse_str(text: StringView): u8 fails ParseIntError` | Decimal text as a `u8` (`StringView.parse<u8>()`). |
+| `u16.parse_str` | fn | `pub fn u16.parse_str(text: StringView): u16 fails ParseIntError` | Decimal text as a `u16` (`StringView.parse<u16>()`). |
+| `u32.parse_str` | fn | `pub fn u32.parse_str(text: StringView): u32 fails ParseIntError` | Decimal text as a `u32` (`StringView.parse<u32>()`). |
+| `u64.parse_str` | fn | `pub fn u64.parse_str(text: StringView): u64 fails ParseIntError` | Decimal text as a `u64` (`StringView.parse<u64>()`). |
+| `usize.parse_str` | fn | `pub fn usize.parse_str(text: StringView): usize fails ParseIntError` | Decimal text as a `usize` (`StringView.parse<usize>()`). |
+| `i8.parse_str` | fn | `pub fn i8.parse_str(text: StringView): i8 fails ParseIntError` | Decimal text as an `i8` (`StringView.parse<i8>()`). |
+| `i16.parse_str` | fn | `pub fn i16.parse_str(text: StringView): i16 fails ParseIntError` | Decimal text as an `i16` (`StringView.parse<i16>()`). |
+| `i32.parse_str` | fn | `pub fn i32.parse_str(text: StringView): i32 fails ParseIntError` | Decimal text as an `i32` (`StringView.parse<i32>()`). |
+| `i64.parse_str` | fn | `pub fn i64.parse_str(text: StringView): i64 fails ParseIntError` | Decimal text as an `i64` (`StringView.parse<i64>()`). |
+| `isize.parse_str` | fn | `pub fn isize.parse_str(text: StringView): isize fails ParseIntError` | Decimal text as an `isize` (`StringView.parse<isize>()`). |
+| `f32.parse_str` | fn | `pub fn f32.parse_str(text: StringView): f32 fails ParseFloatError` | Decimal text as an `f32` (`StringView.parse<f32>()`). |
+| `f64.parse_str` | fn | `pub fn f64.parse_str(text: StringView): f64 fails ParseFloatError` | Decimal text as an `f64` (`StringView.parse<f64>()`). |
 
 ## `std::string::ascii`
 
@@ -1599,6 +1748,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `u8.is_ascii_whitespace` | fn | `pub fn u8.is_ascii_whitespace(self: Self): bool` | Space, tab, line feed, form feed or carriage return (not vertical tab). |
 | `u8.to_ascii_lowercase` | fn | `pub fn u8.to_ascii_lowercase(self: Self): u8` | `A`..=`Z` mapped to `a`..=`z`; every other byte unchanged. |
 | `u8.to_ascii_uppercase` | fn | `pub fn u8.to_ascii_uppercase(self: Self): u8` | `a`..=`z` mapped to `A`..=`Z`; every other byte unchanged. |
+
+## `std::string::float`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ParseFloatError` | enum | `pub enum ParseFloatError impl ops::Eq` | Why decimal float parsing failed (`std::string::ParseFloatError`). |
+| `ParseFloatError.eq` | fn | `pub fn ParseFloatError.eq(self: &Self, other: &Self): bool` | Equality on `ParseFloatError`. |
+| `parse_f64` | fn | `pub fn parse_f64(text: StringView): f64 fails ParseFloatError` | Parses `text` as a decimal `f64` (exact IEEE 754 round-to-nearest-even). |
+| `parse_f32` | fn | `pub fn parse_f32(text: StringView): f32 fails ParseFloatError` | Parses `text` as a decimal `f32` (exact IEEE 754 round-to-nearest-even, no double rounding). |
+| `format_f64` | fn | `pub fn format_f64(value: f64, out: SliceMut<u8>): usize` | Formats finite `value` using ECMAScript / JSON shortest round-trip notation into `out`. |
 
 ## `std::string::utf16`
 

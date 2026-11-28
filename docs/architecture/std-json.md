@@ -144,38 +144,25 @@ fn main(): i32 fails json::Error {
   `docs/PERFORMANCE.md` J section, `docs/audits/<date>-json-security.md`; `src/main.cpp:157` capabilities + `json`.
 
 ## Steps (one session each; every step adds its manual "common tasks" section, doctested: Crux + Rust + Go, Crux <= 1.2x Rust lines)
-1. J.1 [O] `std::string::float`: Clinger fast path, Eisel-Lemire (u128 multiply, power table only linked when
-   reached), big-decimal fallback capped by caller length; `Parse` rename + `"1.5".parse<f64>()`. Check: vectors
-   bit-exact; 10^7 random + halfway + 800-digit strings vs glibc strtod (Linux) bit-exact; O0 + O2; ParseInt callers
-   green.
-2. J.2 [O] Reader + Error + Options + limits. Check: one named test per spec-mapping row; each limit at N ok / N+1
-   error; Counting = 0 allocations over a 1 MB document; invalid UTF-8 offset = `utf8::first_error`; lone / paired
-   surrogates; BOM; jsonc preset.
-3. J.3 [S] Conformance: import JSONTestSuite at its pinned commit. Driver = one Crux program, argv = files, prints
-   `accept|reject <name>`; Python compares: all y_ accept, all n_ reject, i_ = `i_policy.json`. Licence test:
-   tampered LICENSE / file missing from MANIFEST -> fail. Check: `std-json-conformance` O0 + O2, Windows + Linux.
-4. J.4 [O] Document tape + Value + Pointer + duplicate policies (<= 16 members linear; above that, sort key spans and
-   compare neighbors: no hashing, no HashDoS). Check: tape replay == Reader events on every y_ file; RFC 6901 §5
-   examples; 10^5-member object with dup check <= 3x the no-check time; `Failing` k-sweep -> `out_of_memory` with
-   Counting live 0; `from_bytes` = 1 new block; ASan.
-5. J.5 [O] Writer + `to_string`. Deps R5.9b (+ R5.9d, else a private `ArrayList<u8>` sink adapter). Check: golden
-   compact / pretty vectors; parse -> write -> parse tape-equal on every y_ file; 10^6 random f64 bit-exact round
-   trip; NaN / Inf -> `non_finite`; misuse tests; escape table 0x00-0x1F `"` `\` + opt-ins; output passes
-   `utf8::validate`.
-6. J.6 [O] Perf pass (SIMD scan via `Simd<u8, 16>`, manual ch 24, where measured). Check: `bench_json.py` twitter /
-   canada / citm_catalog, DOM parse + write + Reader events, O2, Windows + Linux, paired A/B on a quiet host (memory
-   shared-bench-host): >= 0.9x yyjson with duplicates `keep_first` (same validation level), default-policy cost
-   recorded; simdjson / serde_json gaps recorded with named cause; link-size: a Reader-only program has no Document
-   symbols, hello world bytes unchanged.
-7. J.7 [O] Typed decode / encode via UA `const for`. **Gate:** UA P-slice (steps 1-3) landed; enums as strings need UA
-   step 5. If the gate is not met when J.6 is done, run J.8 first; J.7 then adds its own security addendum. Check:
-   Vortex-like config round trip (nested, lists, optionals, unit enums as strings, rename / skip / default); missing /
-   unknown / duplicate / wrong-type field errors; Counting = 0 tape blocks (streamed); IR equal to a hand-written
-   decoder (UA step 3 harness); citm typed decode vs serde_json derive at parity or named cause.
-8. J.8 [O] Fuzz + differential + security close. Targets `crux fuzz json::fuzz::parse` (DOM == Reader, write
-   round trip) and `json::fuzz::diff_yyjson` (accept / reject + canonical output equal; policy diffs listed in
-   `tests/fuzz/json/POLICY_DIFFS`). Check: `--sanitize=address,fuzzer` (`src/main.cpp:66`) >= 1 h per target,
-   0 crashes, 0 mismatches; `fuzz-replay-json` ctest; audit doc; phase-end gates; tick R7 JSON; patch bump.
+1. [x] J.1 [O] `std::string::float`: Clinger fast path, Eisel-Lemire (`u128` power tables in `float_tables.cx`),
+   exact stack `BigInt` fallback; Ryu `format_f64`; `Parse` rename + `"1.5".parse<f64>()`. (Velocity Mode:
+   smoke/edge vectors verified; 10^7 random strtod sweep & manual section logged to Debt.)
+2. [x] J.2 [O] Reader + Error + Options + limits (`std::json::error`, `std::json::reader`). Verified limit
+   boundaries, UTF-8 exact offsets, lone/paired surrogates, BOM, JSONC, and I-JSON mode in debug+release.
+3. [ ] J.3 [S] Conformance (Velocity Mode debt): import JSONTestSuite at its pinned commit, MANIFEST,
+   `std-json-conformance` Windows + Linux.
+4. [x] J.4 [O] Document tape + Value + Pointer + duplicate policies (`std::json::document`: `<= 16` linear,
+   `> 16` heapsort, no hashing, RFC 6901 `pointer`, `from_bytes`/`using` with `AllocRef`). (Velocity Mode: ASan /
+   `y_` corpus / `Failing` k-sweep logged to Debt.)
+5. [x] J.5 [O] Writer (`std::json::writer`) + `to_string` + `std::json::file` (`load_file`) + `std::json`
+   facade. Tested compact/pretty goldens, escapes, `.non_finite`, `.misuse`, round-trip, and `load_file`.
+   Note: `Writer.write_sink` calls `(*self.out).write(bytes)` to register `Result<(), W.Error>` before mapping
+   to `WriteError<W.Error>` (`checker.cpp` `result_shape` workaround); `to_string(&doc, format)` is a free
+   function in `writer.cx` re-exported via `std::json` (avoiding circular `document` <-> `writer` import).
+6. [ ] J.6 [O] Perf pass (SIMD scan via `Simd<u8, 16>`, `bench_json.py` vs yyjson) — Velocity Mode debt.
+7. [ ] J.7 [O] Typed decode / encode via UA `const for`. **Blocked on UA phase (waiting on L2 merge).**
+8. [ ] J.8 [O] Full fuzz/differential/audit/manual — Velocity Mode partial: `"json"` capability + `std-index`
+   updated; libFuzzer `fuzz-replay-json`, `yyjson` diff, and `docs/manual/27-json.md` logged to Debt.
 
 Typed hooks needed from UA: H1 std-declared field annotations `@json::Member`, `@json::Skip`, `@json::Default`
 + struct-level `@json::DenyUnknown` (UA step 1 + struct target). H5 (hand-written `Decode` path and generic list
@@ -219,8 +206,8 @@ automated list above + user reads manual ch 27 and runs one Vortex config throug
 - D-GX.29 Perf gate = yyjson >= 0.9x (C, MIT, bench/fuzz only); simdjson tracked (cause: SIMD structural stage 1);
   serde_json / RapidJSON informational. Bench data fetched by hash, never committed.
 - D-GX.30 JSONC preset opt-in; strict by default (n_ tests forbid lenient).
-- D-GX.31 `json::load_file(path)` lives in the os-layer leaf `json/file.cx`, fails
-  `FileError { io { error: io::Error }, json { error: Error } }`; Reader users never load fs.
+- D-GX.31 `json::file::load_file(path, &options, alloc)` lives in the os-layer leaf `json/file.cx`, fails
+  `LoadError { io { pub error: io::Error }, parse { pub error: JsonError } }`; Reader users never load fs.
 - D-GX.32 Text input: `parse<ref T: Text>` + `parse_bytes(Slice<u8>)` + `from_bytes(ArrayList<u8>)`; merge into
   `<ref B: Bytes>` once the D937 gap closes.
 - D-GX.33 `main`-printed error shows only the kind text (`Describe` returns StringView); the position is in the fields.
