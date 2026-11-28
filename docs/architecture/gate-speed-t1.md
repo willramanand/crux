@@ -546,3 +546,25 @@ run 2: a load-dependent race, pre-existing, debt row).
 - Shard balance data: run_parallel prints the ten slowest batches. Pole = test_vendor_intrinsics_every_row
   (461 s alone; conformance-5 1027 s vs 400-550 s for the rest). Debt row: cost-balanced split.
 - Debt: hardening-debt.md `## T2 gate speed`.
+
+### Nightly (branch nightly, user 2026-11-28 velocity mode)
+
+Step gates stay < 5 min (G1 + G7 + touched tests); full suites move to one nightly run at 02:00 local, report only,
+never block a merge.
+- Runner `scripts/nightly.ps1`: own persistent detached worktree `.claude\worktrees\__NIGHTLY__` moved to
+  `origin/main` after `git fetch` (fetch fails -> local main, noted), `git clean -fd` (ignored build dirs stay warm).
+  Never touches the main tree or other worktrees.
+- Order: G1 | G12+G3+G4 concurrent (D89, G3 parallel -j + heavy-gate slot, -HeavyWaitMin 30) | G8 full | G6 | G10
+  alone (D132) | G11 | Win Release build | fuzz (20 min: frontend_fuzz parse chunks with date seeds 40 %,
+  incremental_fuzz --time-limit 30 %, libFuzzer manifest + parser by count 30 %; libFuzzer build not counted) |
+  link-size on Release | phase_bench.py (record JSON moved to the log dir) | perf-target Win + Linux Release.
+  G3 / G11 skip when that night's G1 failed (stale binaries); not covered: G5 (needs a frozen -SnapshotRef).
+- Bounds: 5 h wall cap, per-step timeouts capped by the time left (< 1 min left = SKIP wall cap); gates.ps1 gets
+  -TimeoutMin 5 min under the outer kill so it stops its own (and Linux) processes first; outer kill = Process.Kill
+  tree + the wsl-pg.sh process group of direct WSL steps. Only PIDs started here.
+- Output: `C:\repos\tmp\nightly\<yyyy-MM-dd>\` (gate logs, `summary.md`: per gate PASS / FAIL / TIMEOUT / SKIP,
+  seconds, first 5 failing tests, tip sha), `C:\repos\tmp\nightly\latest.md`; rewritten after every step; day dirs
+  older than 7 days deleted. Exit 0 always.
+- `-DryRun` prints the plan (commands + timeouts), runs / fetches / writes nothing; `-Only G1,G3,...` runs a subset.
+- Task: `pwsh -NoProfile -File scripts/register_nightly.ps1` registers "CruxNightly" (daily 02:00, current user,
+  on battery, StartWhenAvailable, 6 h scheduler limit); idempotent; `-Unregister` removes it.
