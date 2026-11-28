@@ -603,4 +603,5 @@ test_frontend_cx `INSTANCE_FILES` (struct / enum / recursive instances, generic 
 aliases, arity, const / void args, non-generic args, bare generic alias, private template / alias,
 opaque alias). Carry: instance-bounds (satisfies_bound + markers), type-lang (StringView etc.), tuples
 (rebase on P3.2c), display-based E0204 / linear E0102 (punt instance-borrow / instance-linear),
-const args (punt). Next: rebase on P3.2c + tuples, then s4.
+const args (punt). Tuples landed after the P3.2c rebase: make_tuple port, a tuple = templateless instance
+(`tuple_nom`); corpus 1610 checked, 222 tail (instance-bounds 97), 0 diffs. Next: s5 carry, then s4.

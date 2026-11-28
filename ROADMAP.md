@@ -1151,9 +1151,9 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         (D-P3.36), scalar bound args; 1564 / 1564 units checked, 0 diffs
   - [x] P3.4b s3: field loops over a resolve_type core, `crux-types-3` fields lines + `unsupported-tail`
         prefix compare (D-P3.37); 1564 checked, 901 full fields / 663 tail, 0 diffs
-  - [x] P3.4b s5: instances + aliases (D-P3.38); 1344 full / 220 tail, 0 diffs
+  - [x] P3.4b s5: instances + aliases (D-P3.38) + tuples (make_tuple); 1610 checked / 222 tail, 0 diffs
   - [ ] P3.4b rest (plan s4-s8 in frontend-crux.md `### P3.4b`): s5 carry (instance-bounds 95, type-lang 39,
-        tuples after P3.2c rebase, const args, instance borrow / linear msgs), s4 fn signatures + fn bounds + globals, s6 const items +
+        const args, instance borrow / linear msgs), s4 fn signatures + fn bounds + globals, s6 const items +
         named lengths, s7 conformances / instance requests, s8 c6 + c7; non-scalar bound args ride s5
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
