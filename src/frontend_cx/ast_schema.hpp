@@ -695,7 +695,7 @@ struct Malformed : std::runtime_error {
 // ast_export.cpp. The literal flags become the Module tags `text_literals` / `c_text_literals`.
 void export_module(const Module& m, bool text_literals, bool c_text_literals, Arena& out);
 void export_lazy_body(const Stmt& body, Arena& out);
-// Diagnostics in order (code `E1234` -> 1234; the location is rebuilt from the span on import).
+// Diagnostics in order (code `Ennnn` -> nnnn; the location is rebuilt from the span on import).
 void export_diagnostics(const std::vector<Diagnostic>& diagnostics, Arena& out);
 
 // ast_import.cpp. `limits` bound the Reader's recursion (nesting + expression + 256).
