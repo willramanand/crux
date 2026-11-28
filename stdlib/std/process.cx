@@ -11,10 +11,16 @@ import std::sys::rt;
 import std::time::Duration;
 
 pub import std::process::child::Child;
+pub import std::process::child::ChildExit;
+pub import std::process::child::ChildOutcome;
 pub import std::process::child::ExitStatus;
 pub import std::process::command::Command;
+pub import std::process::command::Output;
 pub import std::process::command::Stdio;
 pub import std::process::command::find_program;
+pub import std::process::pipe::ChildStderr;
+pub import std::process::pipe::ChildStdin;
+pub import std::process::pipe::ChildStdout;
 
 /// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
 /// (`drop`) of live values included: a live `io::BufWriter` loses the bytes it holds (call its

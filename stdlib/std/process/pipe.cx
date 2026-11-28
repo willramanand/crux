@@ -1,0 +1,128 @@
+/// Child stdio pipes (`ChildStdin`, `ChildStdout`, `ChildStderr`) (`docs/architecture/vortex-mid-gaps.md`, RO.2).
+///
+/// Layer: os.
+module std::process::pipe;
+
+import std::io;
+@target::family("posix")
+import std::sys::posix as sys;
+@target::os("windows")
+import std::sys::windows as sys;
+
+fn io_err(code: i32): io::Error {
+    if (code == sys::NO_MEMORY) {
+        return io::Error { kind: .out_of_memory, code: 0 };
+    }
+    return io::Error.from_os(code);
+}
+
+/// Write end of a child's piped `stdin`; closes when dropped.
+pub struct ChildStdin impl io::Write {
+    open: bool;
+    handle: usize;
+}
+
+/// Creates a `ChildStdin` owning OS handle/fd `handle`.
+pub(std) fn child_stdin_new(handle: usize): ChildStdin {
+    return ChildStdin { open: true, handle: handle };
+}
+
+/// Writes bytes into the child's standard input pipe.
+pub fn ChildStdin.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    if (!self.open) {
+        return err(io::Error { kind: .broken_pipe, code: 0 });
+    }
+    @target::os("windows") {
+        match sys::pipe_write_overlapped(self.handle, bytes) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::write_handle(self.handle, bytes) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+}
+
+drop fn ChildStdin(self: &mut ChildStdin) {
+    if (self.open) {
+        self.open = false;
+        sys::close_handle(self.handle);
+    }
+}
+
+/// Read end of a child's piped `stdout`; closes when dropped.
+pub struct ChildStdout impl io::Read {
+    open: bool;
+    handle: usize;
+}
+
+/// Creates a `ChildStdout` owning OS handle/fd `handle`.
+pub(std) fn child_stdout_new(handle: usize): ChildStdout {
+    return ChildStdout { open: true, handle: handle };
+}
+
+/// Reads bytes from the child's standard output pipe.
+pub fn ChildStdout.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    if (!self.open) {
+        return ok(0);
+    }
+    @target::os("windows") {
+        match sys::pipe_read_overlapped(self.handle, buf) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::read_handle(self.handle, buf) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+}
+
+drop fn ChildStdout(self: &mut ChildStdout) {
+    if (self.open) {
+        self.open = false;
+        sys::close_handle(self.handle);
+    }
+}
+
+/// Read end of a child's piped `stderr`; closes when dropped.
+pub struct ChildStderr impl io::Read {
+    open: bool;
+    handle: usize;
+}
+
+/// Creates a `ChildStderr` owning OS handle/fd `handle`.
+pub(std) fn child_stderr_new(handle: usize): ChildStderr {
+    return ChildStderr { open: true, handle: handle };
+}
+
+/// Reads bytes from the child's standard error pipe.
+pub fn ChildStderr.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    if (!self.open) {
+        return ok(0);
+    }
+    @target::os("windows") {
+        match sys::pipe_read_overlapped(self.handle, buf) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+    @target::family("posix") {
+        match sys::read_handle(self.handle, buf) {
+            ok(n) => { return ok(n); },
+            err(ec) => { return err(io_err(ec)); },
+        }
+    }
+}
+
+drop fn ChildStderr(self: &mut ChildStderr) {
+    if (self.open) {
+        self.open = false;
+        sys::close_handle(self.handle);
+    }
+}

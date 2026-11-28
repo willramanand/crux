@@ -3,6 +3,7 @@
 /// Layer: os.
 module std::process::command;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection;
 import std::env;
@@ -10,21 +11,34 @@ import std::ffi::OsStr;
 import std::ffi::OsString;
 import std::fs;
 import std::io;
+import std::memory::AllocRef;
 import std::path::Path;
 import std::path::PathLike;
 import std::path::PathView;
 import std::process::child as child_mod;
 import std::process::child::Child;
+import std::process::child::ExitStatus;
+import std::random::os as os_rng;
 import std::string::view::Text;
 @target::family("posix")
 import std::sys::posix as sys;
 @target::os("windows")
 import std::sys::windows as sys;
 
+static PIPE_SEQ: Atomic<u64> = Atomic.new(0);
+
+/// Exit status and captured stdout/stderr bytes from `Command.output`.
+pub struct Output {
+    pub status: ExitStatus;
+    pub stdout: ArrayList<u8>;
+    pub stderr: ArrayList<u8>;
+}
+
 /// Configuration for one standard stream (`stdin`, `stdout`, `stderr`) of a spawned child.
 pub enum Stdio {
     inherit,
     null_io,
+    piped,
 }
 
 /// Builder for spawning a child process with explicit arguments, environment, and working dir.
@@ -226,11 +240,37 @@ fn stdio_mode(s: Stdio): u8 {
     return match s {
         .inherit => 0,
         .null_io => 1,
+        .piped => 2,
     };
+}
+
+fn is_piped(s: Stdio): bool {
+    return match s {
+        .piped => true,
+        _ => false,
+    };
+}
+
+fn make_pipe(child_writes: bool): sys::PipePair fails io::Error {
+    let seq = PIPE_SEQ.fetch_add_wrapping_explicit(1, .relaxed);
+    let rand_bits = os_rng::seed_u64();
+    match sys::create_pipe_pair(child_writes, seq, rand_bits) {
+        ok(pair) => { return ok(pair); },
+        err(ec) => { return err(io_err(ec)); },
+    }
 }
 
 /// Validates inputs and starts the child process (`start` matches `thread::Builder.start`; `spawn` is a keyword).
 pub fn Command.start(self: &Self): Child fails io::Error {
+    return self.start_with_modes(self.in_mode, self.out_mode, self.err_mode);
+}
+
+fn Command.start_with_modes(
+    self: &Self,
+    in_m: Stdio,
+    out_m: Stdio,
+    err_m: Stdio
+): Child fails io::Error {
     let prog_bytes = self.program.as_bytes();
     if (prog_bytes.len() == 0 || has_nul(prog_bytes) || !sys::os_bytes_ok(prog_bytes)) {
         return err(invalid_input());
@@ -263,16 +303,61 @@ pub fn Command.start(self: &Self): Child fails io::Error {
         cwd_bytes = cb;
     }
 
+    var has_in = false;
+    var in_parent: usize = 0;
+    var in_child: usize = 0;
+    var has_out = false;
+    var out_parent: usize = 0;
+    var out_child: usize = 0;
+    var has_err = false;
+    var err_parent: usize = 0;
+    var err_child: usize = 0;
+
+    if (is_piped(in_m)) {
+        let p = try make_pipe(false);
+        has_in = true;
+        in_parent = p.parent;
+        in_child = p.child;
+    }
+    if (is_piped(out_m)) {
+        match make_pipe(true) {
+            ok(p) => { has_out = true; out_parent = p.parent; out_child = p.child; },
+            err(e) => {
+                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                return err(e);
+            },
+        }
+    }
+    if (is_piped(err_m)) {
+        match make_pipe(true) {
+            ok(p) => { has_err = true; err_parent = p.parent; err_child = p.child; },
+            err(e) => {
+                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+                return err(e);
+            },
+        }
+    }
+
     @target::os("windows") {
         if (!validate_windows_program(prog_bytes)) {
+            if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+            if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+            if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
             return err(invalid_input());
         }
         var abs_prog = ArrayList<u8>.new();
         match sys::full_path(prog_bytes, &mut abs_prog) {
             ok() => {},
-            err(ec) => { return err(io_err(ec)); },
+            err(ec) => {
+                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                return err(io_err(ec));
+            },
         }
-        let spawned = match sys::spawn_process(
+        var spawned = sys::SpawnedProcess { handle: 0, pid: 0 };
+        match sys::spawn_process(
             abs_prog.as_slice(),
             self.args.as_slice(),
             cwd_bytes,
@@ -280,21 +365,30 @@ pub fn Command.start(self: &Self): Child fails io::Error {
             self.env_vals.as_slice(),
             self.env_set.as_slice(),
             self.env_cleared,
-            stdio_mode(self.in_mode),
-            0,
-            stdio_mode(self.out_mode),
-            0,
-            stdio_mode(self.err_mode),
-            0
+            stdio_mode(in_m),
+            in_child,
+            stdio_mode(out_m),
+            out_child,
+            stdio_mode(err_m),
+            err_child
         ) {
-            ok(sp) => sp,
-            err(ec) => { return err(io_err(ec)); },
-        };
-        return ok(child_mod::child_from_spawned(spawned));
+            ok(sp) => { spawned = sp; },
+            err(ec) => {
+                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                return err(io_err(ec));
+            },
+        }
+        if (has_in) { sys::close_handle(in_child); }
+        if (has_out) { sys::close_handle(out_child); }
+        if (has_err) { sys::close_handle(err_child); }
+        return ok(child_mod::child_from_spawned(spawned, has_in, in_parent, has_out, out_parent, has_err, err_parent));
     }
 
     @target::family("posix") {
-        let spawned = match sys::spawn_process(
+        var spawned = sys::SpawnedProcess { handle: 0, pid: 0 };
+        match sys::spawn_process(
             prog_bytes,
             self.args.as_slice(),
             cwd_bytes,
@@ -302,18 +396,36 @@ pub fn Command.start(self: &Self): Child fails io::Error {
             self.env_vals.as_slice(),
             self.env_set.as_slice(),
             self.env_cleared,
-            stdio_mode(self.in_mode),
-            0,
-            stdio_mode(self.out_mode),
-            0,
-            stdio_mode(self.err_mode),
-            0
+            stdio_mode(in_m),
+            in_child,
+            stdio_mode(out_m),
+            out_child,
+            stdio_mode(err_m),
+            err_child
         ) {
-            ok(sp) => sp,
-            err(ec) => { return err(io_err(ec)); },
-        };
-        return ok(child_mod::child_from_spawned(spawned));
+            ok(sp) => { spawned = sp; },
+            err(ec) => {
+                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                return err(io_err(ec));
+            },
+        }
+        if (has_in) { sys::close_handle(in_child); }
+        if (has_out) { sys::close_handle(out_child); }
+        if (has_err) { sys::close_handle(err_child); }
+        return ok(child_mod::child_from_spawned(spawned, has_in, in_parent, has_out, out_parent, has_err, err_parent));
     }
+}
+
+/// Runs the command with null stdin and piped stdout/stderr, drains both without deadlock, and waits.
+pub fn Command.output(self: &Self, allocator: AllocRef): Output fails io::Error {
+    var child = try self.start_with_modes(.null_io, .piped, .piped);
+    var out_buf = ArrayList<u8>.using(move allocator);
+    var err_buf = ArrayList<u8>.new();
+    try child.drain_pipes(&mut out_buf, &mut err_buf);
+    let status = try child.wait();
+    return ok(Output { status: status, stdout: move out_buf, stderr: move err_buf });
 }
 
 fn check_candidate_file(candidate: &Path): bool {

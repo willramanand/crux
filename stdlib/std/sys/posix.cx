@@ -1842,3 +1842,90 @@ pub(std) fn process_kill(pid: u32) fails i32 {
     }
     return ok();
 }
+
+// ---- Process pipes + poll dual-drain + pidfd (RO.2) ----
+
+extern C fn crux_rt_pipe2(fds: c_int*): c_int;
+extern C fn crux_rt_poll2(fd0: c_int, fd1: c_int, rev0: i16*, rev1: i16*): c_int;
+extern C fn crux_rt_pidfd_open(pid: c_int): c_int;
+
+pub(std) struct PipePair {
+    pub parent: usize;
+    pub child: usize;
+}
+
+/// Creates a close-on-exec POSIX pipe pair (`parent` and `child`).
+pub(std) fn create_pipe_pair(child_writes: bool, _seq: u64, _rand_bits: u64): PipePair fails i32 {
+    var fds: c_int[2] = [-1, -1];
+    var r: c_int = 0;
+    unsafe {
+        r = crux_rt_pipe2(&raw mut fds[0]);
+    }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    if (child_writes) {
+        return ok(PipePair { parent: fds[0] as usize, child: fds[1] as usize });
+    }
+    return ok(PipePair { parent: fds[1] as usize, child: fds[0] as usize });
+}
+
+/// Opens a pollable pidfd for `pid` when available (`ENOSYS` if unsupported).
+pub(std) fn process_wait_fd(pid: u32): usize fails i32 {
+    var r: c_int = 0;
+    unsafe {
+        r = crux_rt_pidfd_open(pid as c_int);
+    }
+    if (r < 0) {
+        return err((0 - r) as i32);
+    }
+    return ok(r as usize);
+}
+
+/// Drains stdout & stderr POSIX pipe fds concurrently via `poll`.
+pub(std) fn drain_two_pipes(
+    out_h: usize,
+    err_h: usize,
+    out_buf: &mut ArrayList<u8>,
+    err_buf: &mut ArrayList<u8>
+) fails i32 {
+    var fd0: c_int = out_h as c_int;
+    var fd1: c_int = err_h as c_int;
+    var chunk: u8[16384] = [0; 16384];
+    while (fd0 >= 0 || fd1 >= 0) {
+        var r0: i16 = 0;
+        var r1: i16 = 0;
+        var pr: c_int = 0;
+        unsafe {
+            pr = crux_rt_poll2(fd0, fd1, &raw mut r0, &raw mut r1);
+        }
+        if (pr < 0) {
+            return err((0 - pr) as i32);
+        }
+        if (fd0 >= 0 && r0 != 0) {
+            match read_fd(fd0 as usize, &mut chunk) {
+                ok(n) => {
+                    if (n == 0) {
+                        fd0 = -1;
+                    } else if (!match collection::try_extend_from_slice(out_buf, (&chunk)[0..n]) { ok() => true, err(_) => false, }) {
+                        return err(NO_MEMORY);
+                    }
+                },
+                err(ec) => { return err(ec); },
+            }
+        }
+        if (fd1 >= 0 && r1 != 0) {
+            match read_fd(fd1 as usize, &mut chunk) {
+                ok(n) => {
+                    if (n == 0) {
+                        fd1 = -1;
+                    } else if (!match collection::try_extend_from_slice(err_buf, (&chunk)[0..n]) { ok() => true, err(_) => false, }) {
+                        return err(NO_MEMORY);
+                    }
+                },
+                err(ec) => { return err(ec); },
+            }
+        }
+    }
+    return ok();
+}

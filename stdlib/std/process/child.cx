@@ -3,12 +3,18 @@
 /// Layer: os.
 module std::process::child;
 
+import std::collection::ArrayList;
 import std::io;
 import std::os::WaitHandle;
+import std::process::pipe as pipe_mod;
+import std::process::pipe::ChildStderr;
+import std::process::pipe::ChildStdin;
+import std::process::pipe::ChildStdout;
 @target::family("posix")
 import std::sys::posix as sys;
 @target::os("windows")
 import std::sys::windows as sys;
+import std::task;
 
 fn io_err(code: i32): io::Error {
     if (code == sys::NO_MEMORY) {
@@ -80,10 +86,24 @@ pub struct Child {
     wait_obj: WaitHandle?;
     waited: bool;
     exit_raw: u32;
+    has_in: bool;
+    in_h: usize;
+    has_out: bool;
+    out_h: usize;
+    has_err: bool;
+    err_h: usize;
 }
 
 @target::os("windows")
-pub(std) fn child_from_spawned(spawned: sys::SpawnedProcess): Child {
+pub(std) fn child_from_spawned(
+    spawned: sys::SpawnedProcess,
+    has_in: bool,
+    in_h: usize,
+    has_out: bool,
+    out_h: usize,
+    has_err: bool,
+    err_h: usize
+): Child {
     // SAFETY: `spawned.handle` is a newly created OS process HANDLE owned uniquely here.
     unsafe {
         return Child {
@@ -91,18 +111,107 @@ pub(std) fn child_from_spawned(spawned: sys::SpawnedProcess): Child {
             wait_obj: WaitHandle.from_raw(spawned.handle),
             waited: false,
             exit_raw: 0,
+            has_in: has_in,
+            in_h: in_h,
+            has_out: has_out,
+            out_h: out_h,
+            has_err: has_err,
+            err_h: err_h,
         };
     }
 }
 
 @target::family("posix")
-pub(std) fn child_from_spawned(spawned: sys::SpawnedProcess): Child {
+pub(std) fn child_from_spawned(
+    spawned: sys::SpawnedProcess,
+    has_in: bool,
+    in_h: usize,
+    has_out: bool,
+    out_h: usize,
+    has_err: bool,
+    err_h: usize
+): Child {
     return Child {
         pid: spawned.pid,
         wait_obj: null,
         waited: false,
         exit_raw: 0,
+        has_in: has_in,
+        in_h: in_h,
+        has_out: has_out,
+        out_h: out_h,
+        has_err: has_err,
+        err_h: err_h,
     };
+}
+
+drop fn Child(self: &mut Child) {
+    if (self.has_in) {
+        self.has_in = false;
+        sys::close_handle(self.in_h);
+    }
+    if (self.has_out) {
+        self.has_out = false;
+        sys::close_handle(self.out_h);
+    }
+    if (self.has_err) {
+        self.has_err = false;
+        sys::close_handle(self.err_h);
+    }
+}
+
+/// Takes ownership of the piped child `stdin` stream (or `null` if already taken / not piped).
+pub fn Child.take_stdin(self: &mut Self): ChildStdin? {
+    if (!self.has_in) {
+        return null;
+    }
+    self.has_in = false;
+    return pipe_mod::child_stdin_new(self.in_h);
+}
+
+/// Takes ownership of the piped child `stdout` stream (or `null` if already taken / not piped).
+pub fn Child.take_stdout(self: &mut Self): ChildStdout? {
+    if (!self.has_out) {
+        return null;
+    }
+    self.has_out = false;
+    return pipe_mod::child_stdout_new(self.out_h);
+}
+
+/// Takes ownership of the piped child `stderr` stream (or `null` if already taken / not piped).
+pub fn Child.take_stderr(self: &mut Self): ChildStderr? {
+    if (!self.has_err) {
+        return null;
+    }
+    self.has_err = false;
+    return pipe_mod::child_stderr_new(self.err_h);
+}
+
+/// Drains both `stdout` and `stderr` pipes concurrently until EOF and closes both handles.
+pub(std) fn Child.drain_pipes(
+    self: &mut Self,
+    out_buf: &mut ArrayList<u8>,
+    err_buf: &mut ArrayList<u8>
+) fails io::Error {
+    if (!self.has_out || !self.has_err) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    let oh = self.out_h;
+    let eh = self.err_h;
+    self.has_out = false;
+    self.has_err = false;
+    match sys::drain_two_pipes(oh, eh, out_buf, err_buf) {
+        ok() => {
+            sys::close_handle(oh);
+            sys::close_handle(eh);
+            return ok();
+        },
+        err(ec) => {
+            sys::close_handle(oh);
+            sys::close_handle(eh);
+            return err(io_err(ec));
+        },
+    }
 }
 
 /// OS process identifier (`PID`) of the child.
@@ -205,4 +314,93 @@ pub fn Child.wait_handle(self: &Self): &WaitHandle from self {
     }
     assert(false, "Child.wait_handle: missing handle");
     sys::exit_process(3);
+}
+
+/// Completion outcome of `Child.exited()`.
+pub enum ChildOutcome {
+    exited {
+        pub status: ExitStatus,
+    },
+    error {
+        pub error: io::Error,
+    },
+}
+
+/// Async wait operation returned by `Child.exited()`.
+pub ref struct ChildExit impl task::Operation {
+    child: &mut Child;
+    reg: task::Registration?;
+}
+
+type ChildExit.Output = ChildOutcome;
+
+/// Polls until the child exits, registering its `WaitHandle` with the reactor when pending.
+pub fn ChildExit.poll(self: &mut Self, cx: &mut task::Context): task::Poll<ChildOutcome> {
+    match (*self.child).try_wait() {
+        ok(maybe) => {
+            if let st = maybe {
+                self.reg = null;
+                return task::Poll<ChildOutcome>.ready { value: .exited { status: st } };
+            }
+        },
+        err(e) => {
+            self.reg = null;
+            return task::Poll<ChildOutcome>.ready { value: .error { error: e } };
+        },
+    }
+    self.reg = null;
+    @target::os("windows") {
+        match cx.register((*self.child).wait_handle()) {
+            ok(r) => {
+                if (r == null) {
+                    match (*self.child).wait() {
+                        ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
+                        err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                    }
+                }
+                self.reg = move r;
+                return task::Poll<ChildOutcome>.pending;
+            },
+            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+        }
+    }
+    @target::family("posix") {
+        if (self.child.wait_obj == null) {
+            match sys::process_wait_fd(self.child.pid) {
+                ok(fd) => {
+                    unsafe { self.child.wait_obj = WaitHandle.from_raw(fd as i32); }
+                },
+                err(_ec) => {
+                    match (*self.child).wait() {
+                        ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
+                        err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                    }
+                },
+            }
+        }
+        if let w = &self.child.wait_obj {
+            match cx.register(w) {
+                ok(r) => {
+                    if (r == null) {
+                        match (*self.child).wait() {
+                            ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
+                            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+                        }
+                    }
+                    self.reg = move r;
+                    return task::Poll<ChildOutcome>.pending;
+                },
+                err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+            }
+        }
+        match (*self.child).wait() {
+            ok(st) => { return task::Poll<ChildOutcome>.ready { value: .exited { status: st } }; },
+            err(e) => { return task::Poll<ChildOutcome>.ready { value: .error { error: e } }; },
+        }
+    }
+}
+
+/// Returns an async `task::Operation` waiting for this child to exit.
+pub fn Child.exited(self: &mut Self): ChildExit from self {
+    return ChildExit { child: move self, reg: null };
 }

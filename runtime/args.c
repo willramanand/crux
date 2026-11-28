@@ -155,4 +155,83 @@ int crux_rt_waitpid(int pid, int nohang, int* raw_status) {
     *raw_status = status;
     return 1;
 }
+
+#include <poll.h>
+#ifdef __linux__
+#include <sys/eventfd.h>
+#include <sys/syscall.h>
+#endif
+
+// Creates a close-on-exec pipe pair `[read_fd, write_fd]`. Returns 0 on success or `-errno`.
+int crux_rt_pipe2(int fds[2]) {
+#if defined(__linux__)
+    if (pipe2(fds, O_CLOEXEC) != 0) {
+        return -errno;
+    }
+    return 0;
+#else
+    if (pipe(fds) != 0) {
+        return -errno;
+    }
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+#endif
+}
+
+// Polls up to 2 read fds (`< 0` = inactive). Stores revents masks in `rev0`/`rev1`.
+// Returns 0 on success, `-errno` on error (retries EINTR).
+int crux_rt_poll2(int fd0, int fd1, short* rev0, short* rev1) {
+    struct pollfd p[2];
+    nfds_t n = 0;
+    int map0 = -1;
+    int map1 = -1;
+    *rev0 = 0;
+    *rev1 = 0;
+    if (fd0 >= 0) {
+        map0 = (int)n;
+        p[n].fd = fd0;
+        p[n].events = POLLIN;
+        p[n].revents = 0;
+        n += 1;
+    }
+    if (fd1 >= 0) {
+        map1 = (int)n;
+        p[n].fd = fd1;
+        p[n].events = POLLIN;
+        p[n].revents = 0;
+        n += 1;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    int r = 0;
+    do {
+        r = poll(p, n, -1);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) {
+        return -errno;
+    }
+    if (map0 >= 0) {
+        *rev0 = p[map0].revents;
+    }
+    if (map1 >= 0) {
+        *rev1 = p[map1].revents;
+    }
+    return 0;
+}
+
+// Returns a pollable read fd (pidfd on Linux 5.3+) signalled when `pid` exits, or `-errno`.
+int crux_rt_pidfd_open(int pid) {
+#if defined(__linux__) && defined(__NR_pidfd_open)
+    long r = syscall(__NR_pidfd_open, (pid_t)pid, 0);
+    if (r >= 0) {
+        return (int)r;
+    }
+    return -errno;
+#else
+    (void)pid;
+    return -ENOSYS;
+#endif
+}
 #endif

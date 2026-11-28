@@ -2432,3 +2432,429 @@ pub(std) fn process_kill(handle: usize) fails i32 {
     }
     return ok();
 }
+
+// ---- Process pipes + overlapped dual-drain (RO.2) ----
+
+extern C fn CreateNamedPipeW(
+    name: const u16*,
+    open_mode: u32,
+    pipe_mode: u32,
+    max_instances: u32,
+    out_buf: u32,
+    in_buf: u32,
+    default_timeout: u32,
+    security: c_size
+): c_size;
+extern C fn GetOverlappedResult(
+    file: c_size,
+    overlapped: u8*,
+    transferred: u32*,
+    wait: c_int
+): c_int;
+
+const PIPE_ACCESS_INBOUND: u32 = 1;
+const PIPE_ACCESS_OUTBOUND: u32 = 2;
+const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 524288;
+const FILE_FLAG_OVERLAPPED: u32 = 1073741824;
+const PIPE_REJECT_REMOTE_CLIENTS: u32 = 8;
+const ERROR_HANDLE_EOF: u32 = 38;
+const ERROR_IO_INCOMPLETE: u32 = 996;
+const ERROR_IO_PENDING: u32 = 997;
+
+pub(std) struct PipePair {
+    pub parent: usize;
+    pub child: usize;
+}
+
+fn push_u64_dec_u16(v_in: u64, out: &mut ArrayList<u16>) {
+    var v = v_in;
+    var tmp: u16[20] = [0; 20];
+    var at: usize = 20;
+    while (true) {
+        at -= 1;
+        tmp[at] = (48 + (v % 10)) as u16;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    for (var i: usize = at; i < 20; i += 1) {
+        out.push(tmp[i]);
+    }
+}
+
+fn push_u64_hex_u16(v: u64, out: &mut ArrayList<u16>) {
+    var i: u32 = 16;
+    while (i > 0) {
+        i -= 1;
+        let nib = ((v >> (i * 4)) & 15) as u16;
+        if (nib < 10) {
+            out.push(48 + nib);
+        } else {
+            out.push(87 + nib);
+        }
+    }
+}
+
+/// Creates a uniquely-named local pipe pair (`parent` overlapped, `child` inheritable).
+pub(std) fn create_pipe_pair(child_writes: bool, seq: u64, rand_bits: u64): PipePair fails i32 {
+    var name = ArrayList<u16>.new();
+    if (!put_wide("\\\\.\\pipe\\crux-".bytes(), &mut name)) {
+        return err(NO_MEMORY);
+    }
+    var pid: u32 = 0;
+    unsafe { pid = GetCurrentProcessId(); }
+    push_u64_dec_u16(pid as u64, &mut name);
+    name.push(45);
+    push_u64_dec_u16(seq, &mut name);
+    name.push(45);
+    push_u64_hex_u16(rand_bits, &mut name);
+    name.push(0);
+
+    var open_mode = PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED;
+    var cli_access: u32 = 2147483648; // GENERIC_READ
+    if (child_writes) {
+        open_mode = PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED;
+        cli_access = 1073741824; // GENERIC_WRITE
+    }
+
+    var sa_none: u64[3] = [24, 0, 0];
+    var sa_inherit: u64[3] = [24, 0, 1];
+    var srv: c_size = 0;
+    var code: u32 = 0;
+    let ns = name.as_slice();
+    // SAFETY: `ns` is NUL-terminated UTF-16 and `sa_none` stays live.
+    unsafe {
+        srv = CreateNamedPipeW(
+            ns.as_ptr(),
+            open_mode,
+            PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            16384,
+            16384,
+            0,
+            (&raw mut sa_none[0]).expose_provenance()
+        );
+        if (srv as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (srv as usize == INVALID_HANDLE) {
+        return err(win32_code(code));
+    }
+
+    var cli: c_size = 0;
+    // SAFETY: opens client end of the pipe we just created; closes `srv` on error.
+    unsafe {
+        cli = CreateFileW(
+            ns.as_ptr(),
+            cli_access,
+            0,
+            (&raw mut sa_inherit[0]).expose_provenance(),
+            3, // OPEN_EXISTING
+            0,
+            0
+        );
+        if (cli as usize == INVALID_HANDLE) {
+            code = GetLastError();
+        }
+    }
+    if (cli as usize == INVALID_HANDLE) {
+        close_handle(srv as usize);
+        return err(win32_code(code));
+    }
+    return ok(PipePair { parent: srv as usize, child: cli as usize });
+}
+
+/// Reads from an overlapped `CreateNamedPipeW` handle synchronously via a private OVERLAPPED + event.
+pub(std) fn pipe_read_overlapped(handle: usize, buf: SliceMut<u8>): usize fails i32 {
+    var count: usize = buf.len();
+    if (count == 0) {
+        return ok(0);
+    }
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    var ev: c_size = 0;
+    var code: u32 = 0;
+    unsafe {
+        ev = CreateEventW(0, 1, 0, 0);
+        if (ev == 0) { code = GetLastError(); }
+    }
+    if (ev == 0) {
+        return err(win32_code(code));
+    }
+    var ol: u8[32] = [0; 32];
+    write_le64(&mut ol, 24, ev as u64);
+    var done: u32 = 0;
+    var status: c_int = 0;
+    let ol_s: SliceMut<u8> = &mut ol;
+    unsafe {
+        status = ReadFile(
+            handle,
+            buf.as_mut_ptr(),
+            count as u32,
+            &raw mut done,
+            ol_s.as_mut_ptr().expose_provenance()
+        );
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status != 0) {
+        close_handle(ev as usize);
+        return ok(done as usize);
+    }
+    if (code == ERROR_IO_PENDING) {
+        var wait_ok: c_int = 0;
+        unsafe {
+            wait_ok = GetOverlappedResult(handle, ol_s.as_mut_ptr(), &raw mut done, 1);
+            if (wait_ok == 0) { code = GetLastError(); }
+        }
+        close_handle(ev as usize);
+        if (wait_ok != 0) {
+            return ok(done as usize);
+        }
+        if (code == ERROR_BROKEN_PIPE || code == ERROR_HANDLE_EOF) {
+            return ok(0);
+        }
+        return err(win32_code(code));
+    }
+    close_handle(ev as usize);
+    if (code == ERROR_BROKEN_PIPE || code == ERROR_HANDLE_EOF) {
+        return ok(0);
+    }
+    return err(win32_code(code));
+}
+
+/// Writes to an overlapped `CreateNamedPipeW` handle synchronously via a private OVERLAPPED + event.
+pub(std) fn pipe_write_overlapped(handle: usize, bytes: Slice<u8>): usize fails i32 {
+    var count: usize = bytes.len();
+    if (count == 0) {
+        return ok(0);
+    }
+    if (count > MAX_CHUNK) {
+        count = MAX_CHUNK;
+    }
+    var ev: c_size = 0;
+    var code: u32 = 0;
+    unsafe {
+        ev = CreateEventW(0, 1, 0, 0);
+        if (ev == 0) { code = GetLastError(); }
+    }
+    if (ev == 0) {
+        return err(win32_code(code));
+    }
+    var ol: u8[32] = [0; 32];
+    write_le64(&mut ol, 24, ev as u64);
+    var done: u32 = 0;
+    var status: c_int = 0;
+    let ol_s: SliceMut<u8> = &mut ol;
+    unsafe {
+        status = WriteFile(
+            handle,
+            bytes.as_ptr(),
+            count as u32,
+            &raw mut done,
+            ol_s.as_mut_ptr().expose_provenance()
+        );
+        if (status == 0) {
+            code = GetLastError();
+        }
+    }
+    if (status != 0) {
+        close_handle(ev as usize);
+        return ok(done as usize);
+    }
+    if (code == ERROR_IO_PENDING) {
+        var wait_ok: c_int = 0;
+        unsafe {
+            wait_ok = GetOverlappedResult(handle, ol_s.as_mut_ptr(), &raw mut done, 1);
+            if (wait_ok == 0) { code = GetLastError(); }
+        }
+        close_handle(ev as usize);
+        if (wait_ok != 0) {
+            return ok(done as usize);
+        }
+        return err(win32_code(code));
+    }
+    close_handle(ev as usize);
+    return err(win32_code(code));
+}
+
+fn issue_pipe_read(
+    handle: usize,
+    ev: usize,
+    ol: SliceMut<u8>,
+    chunk: SliceMut<u8>,
+    out_buf: &mut ArrayList<u8>,
+    pending: &mut bool,
+    done_flag: &mut bool
+) fails i32 {
+    while (!*done_flag && !*pending) {
+        for (var i: usize = 0; i < 32; i += 1) {
+            ol[i] = 0;
+        }
+        write_le64(ol, 24, ev as u64);
+        var got: u32 = 0;
+        var ok_r: c_int = 0;
+        var code: u32 = 0;
+        unsafe {
+            ok_r = ReadFile(
+                handle,
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                &raw mut got,
+                ol.as_mut_ptr().expose_provenance()
+            );
+            if (ok_r == 0) {
+                code = GetLastError();
+            }
+        }
+        if (ok_r != 0) {
+            if (got == 0) {
+                *done_flag = true;
+            } else if (!match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) { ok() => true, err(_) => false, }) {
+                return err(NO_MEMORY);
+            }
+        } else if (code == ERROR_IO_PENDING) {
+            *pending = true;
+        } else if (code == ERROR_BROKEN_PIPE || code == ERROR_HANDLE_EOF) {
+            *done_flag = true;
+        } else {
+            return err(win32_code(code));
+        }
+    }
+    return ok();
+}
+
+fn check_pipe_overlapped(
+    handle: usize,
+    ol: SliceMut<u8>,
+    chunk: Slice<u8>,
+    out_buf: &mut ArrayList<u8>,
+    pending: &mut bool,
+    done_flag: &mut bool
+) fails i32 {
+    if (!*pending) {
+        return ok();
+    }
+    var got: u32 = 0;
+    var ok_g: c_int = 0;
+    var code: u32 = 0;
+    unsafe {
+        ok_g = GetOverlappedResult(handle, ol.as_mut_ptr(), &raw mut got, 0);
+        if (ok_g == 0) {
+            code = GetLastError();
+        }
+    }
+    if (ok_g != 0) {
+        *pending = false;
+        if (got == 0) {
+            *done_flag = true;
+        } else if (!match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) { ok() => true, err(_) => false, }) {
+            return err(NO_MEMORY);
+        }
+        return ok();
+    }
+    if (code == ERROR_IO_INCOMPLETE) {
+        return ok();
+    }
+    *pending = false;
+    if (code == ERROR_BROKEN_PIPE || code == ERROR_HANDLE_EOF) {
+        *done_flag = true;
+        return ok();
+    }
+    return err(win32_code(code));
+}
+
+/// Drains stdout & stderr overlapped pipes concurrently without threads or deadlock.
+pub(std) fn drain_two_pipes(
+    out_h: usize,
+    err_h: usize,
+    out_buf: &mut ArrayList<u8>,
+    err_buf: &mut ArrayList<u8>
+) fails i32 {
+    var ev_out: c_size = 0;
+    var ev_err: c_size = 0;
+    var code: u32 = 0;
+    unsafe {
+        ev_out = CreateEventW(0, 1, 0, 0);
+        if (ev_out == 0) { code = GetLastError(); }
+    }
+    if (ev_out == 0) {
+        return err(win32_code(code));
+    }
+    unsafe {
+        ev_err = CreateEventW(0, 1, 0, 0);
+        if (ev_err == 0) { code = GetLastError(); }
+    }
+    if (ev_err == 0) {
+        close_handle(ev_out as usize);
+        return err(win32_code(code));
+    }
+
+    var ol_out: u8[32] = [0; 32];
+    var ol_err: u8[32] = [0; 32];
+    var chunk_out: u8[16384] = [0; 16384];
+    var chunk_err: u8[16384] = [0; 16384];
+    var out_pending = false;
+    var err_pending = false;
+    var out_done = false;
+    var err_done = false;
+
+    while (!out_done || !err_done) {
+        match issue_pipe_read(out_h, ev_out as usize, &mut ol_out, &mut chunk_out, out_buf, &mut out_pending, &mut out_done) {
+            ok() => {},
+            err(ec) => {
+                close_handle(ev_out as usize);
+                close_handle(ev_err as usize);
+                return err(ec);
+            },
+        }
+        match issue_pipe_read(err_h, ev_err as usize, &mut ol_err, &mut chunk_err, err_buf, &mut err_pending, &mut err_done) {
+            ok() => {},
+            err(ec) => {
+                close_handle(ev_out as usize);
+                close_handle(ev_err as usize);
+                return err(ec);
+            },
+        }
+        if (out_done && err_done) {
+            break;
+        }
+        var wait_list: usize[2] = [0, 0];
+        var wc: usize = 0;
+        if (out_pending) { wait_list[wc] = ev_out as usize; wc += 1; }
+        if (err_pending) { wait_list[wc] = ev_err as usize; wc += 1; }
+        if (wc > 0) {
+            match handles_wait((&wait_list)[0..wc], INFINITE as u64) {
+                ok(_idx) => {},
+                err(ec) => {
+                    close_handle(ev_out as usize);
+                    close_handle(ev_err as usize);
+                    return err(ec);
+                },
+            }
+            match check_pipe_overlapped(out_h, &mut ol_out, (&chunk_out)[0..16384], out_buf, &mut out_pending, &mut out_done) {
+                ok() => {},
+                err(ec) => {
+                    close_handle(ev_out as usize);
+                    close_handle(ev_err as usize);
+                    return err(ec);
+                },
+            }
+            match check_pipe_overlapped(err_h, &mut ol_err, (&chunk_err)[0..16384], err_buf, &mut err_pending, &mut err_done) {
+                ok() => {},
+                err(ec) => {
+                    close_handle(ev_out as usize);
+                    close_handle(ev_err as usize);
+                    return err(ec);
+                },
+            }
+        }
+    }
+    close_handle(ev_out as usize);
+    close_handle(ev_err as usize);
+    return ok();
+}
