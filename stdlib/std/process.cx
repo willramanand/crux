@@ -6,6 +6,7 @@ import std::sys::windows as sys;
 @target::family("posix")
 import std::sys::posix as sys;
 import std::sys::rt;
+import std::time::Duration;
 
 /// Ends the process at once with exit status `code`. Nothing after the call runs, cleanup
 /// (`drop`) of live values included: a live `io::BufWriter` loses the bytes it holds (call its
@@ -23,4 +24,9 @@ pub fn exit(code: i64): never {
         low = low - 0x100000000;
     }
     sys::exit_process(low as i32);
+}
+
+/// Returns cumulative CPU time (user + system across process threads) consumed by this process.
+pub fn cpu_time(): Duration {
+    return Duration.from_nanos(sys::process_cpu_nanos());
 }

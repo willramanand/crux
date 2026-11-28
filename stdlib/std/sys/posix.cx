@@ -21,6 +21,7 @@ extern C fn exit(code: c_int);
 extern C fn open(path: const u8*, flags: c_int, ...): c_int;
 extern C fn close(fd: c_int): c_int;
 extern C fn isatty(fd: c_int): c_int;
+extern C fn clock_gettime(clock_id: c_int, tp: i64*): c_int;
 extern C fn unlink(path: const u8*): c_int;
 extern C fn rename(from: const u8*, to: const u8*): c_int;
 extern C fn getentropy(buffer: u8*, size: c_size): c_int;
@@ -1603,4 +1604,38 @@ pub(std) fn timerfd_arm(fd: usize, secs: u64, nanos: u32) fails i32 {
         return err(errno());
     }
     return ok();
+}
+
+@target::os("linux")
+const MONOTONIC_CLOCK_ID: c_int = 1;
+@target::os("macos")
+const MONOTONIC_CLOCK_ID: c_int = 6;
+
+@target::os("linux")
+const PROCESS_CPUTIME_CLOCK_ID: c_int = 2;
+@target::os("macos")
+const PROCESS_CPUTIME_CLOCK_ID: c_int = 12;
+
+fn posix_clock_nanos(clock_id: c_int): u64 {
+    // struct timespec { time_t tv_sec; long tv_nsec; } is `{ i64, i64 }` on 64-bit POSIX.
+    var ts: i64[2] = [0, 0];
+    var status: c_int = -1;
+    // SAFETY: `ts` is a live two-i64 timespec buffer.
+    unsafe {
+        status = clock_gettime(clock_id, &raw mut ts[0]);
+    }
+    if (status != 0 || ts[0] < 0 || ts[1] < 0) {
+        return 0;
+    }
+    return (ts[0] as u64) * 1000000000 + (ts[1] as u64);
+}
+
+/// Monotonic clock timestamp in nanoseconds (`CLOCK_MONOTONIC`).
+pub(std) fn monotonic_nanos(): u64 {
+    return posix_clock_nanos(MONOTONIC_CLOCK_ID);
+}
+
+/// Process CPU time in nanoseconds (`CLOCK_PROCESS_CPUTIME_ID`).
+pub(std) fn process_cpu_nanos(): u64 {
+    return posix_clock_nanos(PROCESS_CPUTIME_CLOCK_ID);
 }

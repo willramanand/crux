@@ -13957,7 +13957,7 @@ class Checker {
         e->type = name == "free" ? Type{"void"} : Type::compose(Type::Optional, byte_pointer);
         e->is_place = false;
     }
-    bool memory_intrinsic(E& e) {
+    bool memory_intrinsic(E& e, const std::optional<Type>& expected = std::nullopt) {
         const auto found = memory_intrinsic_name(e->text);
         if (!found) {
             return false;
@@ -13991,6 +13991,31 @@ class Checker {
             e->kind = Expr::PointerMethod;
             e->type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             e->cast_type = e->type;
+            e->type_args.reset();
+            e->is_place = false;
+            return true;
+        }
+        if (name == "black_box") {
+            if (e->args.size() != 1) {
+                s.fail("E0102", "hint::black_box takes one argument", e->span);
+            }
+            std::optional<Type> explicit_type;
+            if (e->type_args) {
+                if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
+                    s.fail("E0102", "hint::black_box takes at most one type argument", e->span);
+                }
+                explicit_type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            }
+            const auto inner_expected = explicit_type ? explicit_type : expected;
+            expression(e->args[0], inner_expected);
+            const Type result_type = explicit_type ? *explicit_type : e->args[0]->type;
+            if (result_type.name == "void") {
+                s.fail("E0102", "hint::black_box cannot take void", e->span);
+            }
+            e->kind = Expr::PointerMethod;
+            e->text = "black_box";
+            e->type = result_type;
+            e->cast_type = result_type;
             e->type_args.reset();
             e->is_place = false;
             return true;
@@ -15433,6 +15458,13 @@ class Checker {
             if (const auto query = memory_intrinsic_name(e->text);
                 query && (*query == "size_of" || *query == "align_of" || *query == "offset_of")) {
                 return Type{"usize"};
+            } else if (query && *query == "black_box") {
+                if (e->type_args && e->type_args->size() == 1 && !(*e->type_args)[0].value) {
+                    return resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+                }
+                if (!e->args.empty()) {
+                    return hint(e->args[0]);
+                }
             }
         }
         if (retype_primitive(*e)) {
@@ -17015,7 +17047,7 @@ class Checker {
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
             }
-            if (e->kind == Expr::Call && (memory_intrinsic(e) || atomic_fence(e) ||
+            if (e->kind == Expr::Call && (memory_intrinsic(e, expected) || atomic_fence(e) ||
                                           vendor_intrinsic(e) || fast_math_call(e))) {
                 break;
             }

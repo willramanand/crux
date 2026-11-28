@@ -1,0 +1,8 @@
+/// Compiler optimization barriers (VG, G1a): prevent constant folding and dead-code elimination.
+/// Layer: core.
+module std::hint;
+
+/// Identity barrier: the optimizer must assume arbitrary reads and writes of `value`
+/// (e.g. benchmark inputs and outputs). Compiler-provided (`@runtime::builtin`).
+@runtime::builtin
+pub fn black_box<T>(value: T): T;

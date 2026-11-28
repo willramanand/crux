@@ -80,6 +80,7 @@ class LlvmSink final : public lowering::Sink {
                           lowering::Ref desired, unsigned align, lowering::AtomicOrder success,
                           lowering::AtomicOrder failure, bool weak) override;
     void fence(lowering::AtomicOrder order, bool single_thread) override;
+    void black_box_barrier(lowering::Ref pointer) override;
     lowering::Ref gep(lowering::IrType source, lowering::Ref base,
                       const std::vector<std::pair<lowering::IrType, lowering::Ref>>& indices,
                       bool inbounds) override;

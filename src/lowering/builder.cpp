@@ -1253,6 +1253,9 @@ Value FunctionBuilder::cmpxchg(const Value& pointer, const Value& expected, cons
 void FunctionBuilder::fence(AtomicOrder order, bool single_thread) {
     emit().fence(order, single_thread);
 }
+void FunctionBuilder::black_box_barrier(const Value& pointer) {
+    emit().black_box_barrier(pointer.ref);
+}
 void FunctionBuilder::raw_memory(const char* intrinsic, const Value& dest, const Value& source,
                                  const Value& bytes) {
     expect("raw memory dest", types.ptr(), dest.type);

@@ -1,17 +1,23 @@
-/// The `duration` leaf of `std::time` (SO.1, docs/architecture/std-organization.md);
+/// The `duration` leaf of `std::time` (SO.1, docs/architecture/std-organization.md; VG G1a);
 /// users import it through the facade: `import std::time::Duration;`.
+/// Layer: core.
 module std::time::duration;
 
+import std::ops as ops;
 
+const NANOS_PER_SEC: u64 = 1000000000;
 const NANOS_PER_MILLI: u32 = 1000000;
-
 const NANOS_PER_MICRO: u32 = 1000;
+const U64_MAX: u64 = 18446744073709551615;
 
 /// A span of time: whole seconds plus `nanos` (always below one second).
-pub struct Duration {
+pub struct Duration impl ops::Eq, ops::Order, ops::Add, ops::Sub {
     secs: u64;
     nanos: u32;
 }
+
+type Duration.ops::Add.Output = Duration;
+type Duration.ops::Sub.Output = Duration;
 
 /// `secs` seconds.
 pub fn Duration.from_secs(secs: u64): Duration {
@@ -64,4 +70,107 @@ pub fn Duration.as_millis(self: &Self): u64 {
 /// True when the span is zero.
 pub fn Duration.is_zero(self: &Self): bool {
     return self.secs == 0 && self.nanos == 0;
+}
+
+/// Whole nanoseconds represented by `self`, or `null` if it overflows `u64`.
+pub fn Duration.as_nanos(self: &Self): u64? {
+    let max_secs = U64_MAX / NANOS_PER_SEC;
+    if (self.secs > max_secs) {
+        return null;
+    }
+    let whole = self.secs * NANOS_PER_SEC;
+    let sub = self.nanos as u64;
+    if (sub > U64_MAX - whole) {
+        return null;
+    }
+    return whole + sub;
+}
+
+/// Total length in seconds as `f64`.
+pub fn Duration.as_secs_f64(self: &Self): f64 {
+    return (self.secs as f64) + ((self.nanos as f64) / 1000000000.0);
+}
+
+/// Returns `self + rhs`, or `null` on `u64` second overflow.
+pub fn Duration.checked_add(self: Duration, rhs: Duration): Duration? {
+    let sum_nanos = self.nanos + rhs.nanos;
+    var nanos = sum_nanos;
+    var carry: u64 = 0;
+    if (nanos >= 1000000000) {
+        nanos = nanos - 1000000000;
+        carry = 1;
+    }
+    if (rhs.secs > U64_MAX - self.secs) {
+        return null;
+    }
+    let base_secs = self.secs + rhs.secs;
+    if (carry > U64_MAX - base_secs) {
+        return null;
+    }
+    return Duration { secs: base_secs + carry, nanos: nanos };
+}
+
+/// Returns `self - rhs`, or `null` if `rhs > self`.
+pub fn Duration.checked_sub(self: Duration, rhs: Duration): Duration? {
+    if (self.secs < rhs.secs) {
+        return null;
+    }
+    if (self.secs == rhs.secs && self.nanos < rhs.nanos) {
+        return null;
+    }
+    if (self.nanos >= rhs.nanos) {
+        return Duration { secs: self.secs - rhs.secs, nanos: self.nanos - rhs.nanos };
+    }
+    return Duration {
+        secs: (self.secs - rhs.secs) - 1,
+        nanos: (self.nanos + 1000000000) - rhs.nanos,
+    };
+}
+
+/// Returns `self - rhs`, clamping to `Duration.from_secs(0)` if `rhs > self`.
+pub fn Duration.saturating_sub(self: Duration, rhs: Duration): Duration {
+    if let d = self.checked_sub(rhs) {
+        return d;
+    }
+    return Duration.from_secs(0);
+}
+
+/// Equality check between two durations.
+pub fn Duration.eq(self: &Self, other: &Duration): bool {
+    return self.secs == other.secs && self.nanos == other.nanos;
+}
+
+/// Ordering comparison between two durations.
+pub fn Duration.compare(self: &Self, other: &Self): ops::Ordering {
+    if (self.secs < other.secs) {
+        return .less;
+    }
+    if (self.secs > other.secs) {
+        return .greater;
+    }
+    if (self.nanos < other.nanos) {
+        return .less;
+    }
+    if (self.nanos > other.nanos) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Adds two durations (`self + rhs`), panicking on overflow.
+pub fn Duration.add(self: Duration, rhs: Duration): Duration {
+    if let d = self.checked_add(rhs) {
+        return d;
+    }
+    assert(false, "overflow when adding durations");
+    return Duration.from_secs(0);
+}
+
+/// Subtracts `rhs` from `self` (`self - rhs`), panicking on underflow.
+pub fn Duration.sub(self: Duration, rhs: Duration): Duration {
+    if let d = self.checked_sub(rhs) {
+        return d;
+    }
+    assert(false, "underflow when subtracting durations");
+    return Duration.from_secs(0);
 }

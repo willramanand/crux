@@ -138,6 +138,8 @@ class Sink {
     virtual Ref cmpxchg(IrType type, Ref dest, Ref expected, Ref desired, unsigned align,
                         AtomicOrder success, AtomicOrder failure, bool weak) = 0;
     virtual void fence(AtomicOrder order, bool single_thread) = 0;
+    // Compiler optimization barrier (`std::hint::black_box`): opaque side-effecting asm call.
+    virtual void black_box_barrier(Ref pointer) = 0;
     // One `getelementptr` of `source` from `base` by the typed indices.
     virtual Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                     bool inbounds) = 0;
@@ -279,6 +281,7 @@ class TextSink final : public Sink {
     Ref cmpxchg(IrType type, Ref dest, Ref expected, Ref desired, unsigned align,
                 AtomicOrder success, AtomicOrder failure, bool weak) override;
     void fence(AtomicOrder order, bool single_thread) override;
+    void black_box_barrier(Ref pointer) override;
     Ref gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
             bool inbounds) override;
     bool folded(Ref value) const override;

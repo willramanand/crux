@@ -319,6 +319,13 @@ void TextSink::fence(AtomicOrder order, bool single_thread) {
     line(std::string("fence ") + (single_thread ? "syncscope(\"singlethread\") " : "") +
          lowering::text(order));
 }
+void TextSink::black_box_barrier(Ref pointer) {
+    if (!pointer) {
+        line("call void asm sideeffect \"\", \"~{memory}\"()");
+        return;
+    }
+    line("call void asm sideeffect \"\", \"r,~{memory}\"(ptr " + spelling(pointer) + ")");
+}
 Ref TextSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
     // W1b (capi-audit): the LlvmSink's IRBuilder folds a GEP on a global, on null or on such a

@@ -1193,6 +1193,22 @@ Ref LlvmSink::cmpxchg(IrType, Ref dest, Ref expected, Ref desired, unsigned alig
 void LlvmSink::fence(AtomicOrder order, bool single_thread) {
     api.LLVMBuildFence(builder, llvm_order(order), single_thread ? 1 : 0, "");
 }
+void LlvmSink::black_box_barrier(Ref pointer) {
+    auto* void_type = api.LLVMVoidTypeInContext(context);
+    if (!pointer) {
+        auto* fn_type = api.LLVMFunctionType(void_type, nullptr, 0, 0);
+        auto* asm_fn =
+            api.LLVMGetInlineAsm(fn_type, "", 0, "~{memory}", 9, 1, 0, LLVMInlineAsmDialectATT, 0);
+        api.LLVMBuildCall2(builder, fn_type, asm_fn, nullptr, 0, "");
+        return;
+    }
+    auto* ptr_type = api.LLVMPointerTypeInContext(context, 0);
+    auto* fn_type = api.LLVMFunctionType(void_type, &ptr_type, 1, 0);
+    auto* asm_fn =
+        api.LLVMGetInlineAsm(fn_type, "", 0, "r,~{memory}", 11, 1, 0, LLVMInlineAsmDialectATT, 0);
+    auto* arg = value(pointer);
+    api.LLVMBuildCall2(builder, fn_type, asm_fn, &arg, 1, "");
+}
 Ref LlvmSink::gep(IrType source, Ref base, const std::vector<std::pair<IrType, Ref>>& indices,
                   bool inbounds) {
     std::vector<LLVMValueRef> operands;

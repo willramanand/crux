@@ -633,6 +633,8 @@ class FunctionBuilder {
                   AtomicOrder success, AtomicOrder failure, bool weak);
     // `fence [syncscope("singlethread")] order` (compiler_fence = single thread).
     void fence(AtomicOrder order, bool single_thread);
+    // Compiler optimization barrier (`std::hint::black_box`).
+    void black_box_barrier(const Value& pointer);
     // `llvm.memmove` / `llvm.memcpy` (`source` a ptr) or `llvm.memset` (`source` an i8) over
     // `bytes` (i64) bytes at raw `dest`.
     void raw_memory(const char* intrinsic, const Value& dest, const Value& source,

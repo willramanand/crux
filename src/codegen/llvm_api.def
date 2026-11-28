@@ -213,6 +213,7 @@ CRUX_LLVM_FN(LLVMBuildAtomicRMW)
 CRUX_LLVM_FN(LLVMBuildAtomicCmpXchg)
 CRUX_LLVM_FN(LLVMSetWeak)
 CRUX_LLVM_FN(LLVMBuildFence)
+CRUX_LLVM_FN(LLVMGetInlineAsm)
 CRUX_LLVM_FN(LLVMSetThreadLocalMode)
 // H7.2: `f16` / `bf16`.
 CRUX_LLVM_FN(LLVMHalfTypeInContext)

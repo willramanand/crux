@@ -658,6 +658,12 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         if (e.text == "uninit_value") {
             return; // H2.3c: Uninit.new leaves the slot unwritten (no store at all)
         }
+        if (e.text == "black_box") {
+            into(*e.args[0], dest);
+            consume(*e.args[0]);
+            fn.black_box_barrier(dest.value(types));
+            return;
+        }
         if (e.text == "reflect_descriptor") {
             // H9.2b: the StringView holds the static text's {ptr, len} as field 0 (D780).
             fn.store(pointer_method(e, nullptr), fn.field(dest, 0));
@@ -1624,6 +1630,15 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
         }
         consume(value);
         return {};
+    }
+    if (op == "black_box") {
+        const auto& arg = *e.args[0];
+        auto slot = statement_slot(e.type);
+        auto value = expression(arg);
+        consume(arg);
+        fn.store(value, slot);
+        fn.black_box_barrier(slot.value(types));
+        return fn.load(slot);
     }
     auto base = expression(*e.args[0]);
     if (op == "cast" || op == "cast_mut" || op == "cast_const") {

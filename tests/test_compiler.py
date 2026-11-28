@@ -36014,6 +36014,81 @@ fn main(): i32 {
             with self.subTest(shape=source[30:60]):
                 self.reject(source, "E0002", env={"CRUX_INTERNAL_STACK_SIZE": str(8 << 20)})
 
+    def test_vg_g1a_instant_duration_cputime_blackbox(self):
+        program = (
+            "module main;\n"
+            "import std::hint;\n"
+            "import std::process;\n"
+            "import std::time::Duration;\n"
+            "import std::time::Instant;\n"
+            "\n"
+            "struct Pair { a: i64; b: i64; }\n"
+            "\n"
+            "fn work_loop(iters: i64): i64 {\n"
+            "    var acc: i64 = 0;\n"
+            "    for (i in 0..iters) {\n"
+            "        acc = acc +% hint::black_box(i * 3 + 1);\n"
+            "    }\n"
+            "    return acc;\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    let d1 = Duration.from_millis(1250);\n"
+            "    let d2 = Duration.from_nanos(750000000);\n"
+            "    let sum = d1 + d2;\n"
+            "    if (sum.as_secs() != 2 || sum.subsec_nanos() != 0) { return 1; }\n"
+            "    let diff = sum - Duration.from_millis(500);\n"
+            "    if (diff.as_millis() != 1500) { return 2; }\n"
+            "    if (d2 >= d1 || sum <= d1 || d1 == d2) { return 3; }\n"
+            "    if (!Duration.from_millis(5).saturating_sub(d1).is_zero()) { return 4; }\n"
+            "    if let _big = Duration.from_secs(30000000000).as_nanos() { return 5; }\n"
+            "    if (d1.as_secs_f64() < 1.24 || d1.as_secs_f64() > 1.26) { return 6; }\n"
+            "\n"
+            "    let t0 = Instant.now();\n"
+            "    let cpu0 = process::cpu_time();\n"
+            "    let v = hint::black_box(work_loop(20000));\n"
+            "    let pair = hint::black_box(Pair { a: v, b: 9 });\n"
+            "    let tup = hint::black_box((pair.a, 7));\n"
+            "    let u: u64 = hint::black_box(42);\n"
+            "    if (tup.1 != 7 || u != 42) { return 7; }\n"
+            "    let t1 = Instant.now();\n"
+            "    let elapsed = t1.duration_since(t0);\n"
+            "    discard t0.elapsed();\n"
+            "    let cpu1 = process::cpu_time();\n"
+            "    if (t1 < t0 || elapsed.as_millis() > 60000 || cpu1 < cpu0) { return 8; }\n"
+            "    if let later = t0.checked_add(Duration.from_millis(10)) {\n"
+            "        if (later <= t0) { return 9; }\n"
+            "    } else {\n"
+            "        return 10;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Verify release LLVM IR keeps inline asm barrier for black_box.
+        bb_src = self.fixture(
+            "module main;\n"
+            "import std::hint;\n"
+            "fn main(): i32 {\n"
+            "    let x = hint::black_box(21);\n"
+            "    return x - 21;\n"
+            "}\n"
+        )
+        bb_exe = bb_src.parent / ("bb_rel.exe" if os.name == "nt" else "bb_rel")
+        bb_res = self.invoke("build", bb_src, "-o", bb_exe, "--emit-llvm", "--format", "json", "--release")
+        self.assertEqual(bb_res.returncode, 0, bb_res.stdout)
+        slots = [
+            path.parent
+            for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(bb_exe)
+        ]
+        ir_text = "".join(slot_ir(slot) for slot in slots)
+        self.assertIn("asm sideeffect", ir_text)
+
+
+
 
 
 

@@ -4,6 +4,7 @@
 /// failed call, never a dangling pointer.
 module std::sys::windows;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsString;
@@ -54,6 +55,15 @@ extern C fn CloseHandle(handle: c_size): c_int;
 extern C fn DeleteFileW(name: const u16*): c_int;
 extern C fn MoveFileExW(from: const u16*, to: const u16*, flags: u32): c_int;
 extern C fn QueryPerformanceCounter(count: i64*): c_int;
+extern C fn QueryPerformanceFrequency(freq: i64*): c_int;
+extern C fn GetCurrentProcess(): c_size;
+extern C fn GetProcessTimes(
+    process: c_size,
+    creation: u32*,
+    exit: u32*,
+    kernel: u32*,
+    user: u32*
+): c_int;
 extern C fn GetCurrentProcessId(): u32;
 extern C fn GetCurrentThreadId(): u32;
 extern C fn GetFileInformationByHandle(handle: c_size, info: u8*): c_int;
@@ -1783,4 +1793,100 @@ pub(std) fn timer_arm(timer: usize, secs: u64, nanos: u32) fails i32 {
         return err(win32_code(code));
     }
     return ok();
+}
+
+static QPC_FREQ: Atomic<u64> = Atomic.new(0);
+
+fn qpc_frequency(): u64 {
+    let cached = QPC_FREQ.load_explicit(.acquire);
+    if (cached != 0) {
+        return cached;
+    }
+    var raw: i64 = 0;
+    // SAFETY: `raw` is live and aligned for QueryPerformanceFrequency.
+    unsafe {
+        if (QueryPerformanceFrequency(&raw mut raw) == 0 || raw <= 0) {
+            return 10000000;
+        }
+    }
+    let freq = raw as u64;
+    QPC_FREQ.store_explicit(freq, .release);
+    return freq;
+}
+
+// Exact `(ticks * 1_000_000_000) / freq` without 64-bit intermediate overflow.
+fn qpc_ticks_to_nanos(ticks: u64, freq: u64): u64 {
+    let q = ticks / freq;
+    let r = ticks % freq;
+    // For any normal QPC/TSC frequency <= 18.4 GHz, `(ticks % freq) * 1e9` fits in u64.
+    if (freq <= 18446744073) {
+        return q * 1000000000 + (r * 1000000000) / freq;
+    }
+    // High-frequency fallback: 64-step modular multiply+divide on `(r * 1e9) / freq`.
+    var rem: u64 = 0;
+    var acc: u64 = 0;
+    var bit: u64 = 32;
+    while (bit > 0) {
+        bit = bit - 1;
+        // Shift (rem, acc) by 1? Actually compute `(r * 1000000000) / freq` via scaling r bit-by-bit:
+        // Note `r < freq`, so at each step `(rem << 1) | bit_of(r)` won't exceed `2 * freq`? Wait:
+        // Use binary long multiplication/division on factor b = 1000000000 (30 bits):
+        // Let's double `r mod freq` for each bit of `b` from MSB (bit 29) down to 0!
+        let cur = (1000000000 >> bit) & 1;
+        // Double `(acc, rem)` cleanly via quotient contribution:
+        acc = acc << 1;
+        let carry_bit = rem >= (freq - rem);
+        if (carry_bit) {
+            rem = rem - (freq - rem);
+            acc = acc + 1;
+        } else {
+            rem = rem + rem;
+        }
+        if (cur != 0) {
+            if (rem >= freq - r) {
+                rem = rem - (freq - r);
+                acc = acc + 1;
+            } else {
+                rem = rem + r;
+            }
+        }
+    }
+    return q * 1000000000 + acc;
+}
+
+/// Monotonic clock timestamp in nanoseconds (QueryPerformanceCounter).
+pub(std) fn monotonic_nanos(): u64 {
+    var raw: i64 = 0;
+    // SAFETY: `raw` is a live i64 for QueryPerformanceCounter.
+    unsafe {
+        if (QueryPerformanceCounter(&raw mut raw) == 0 || raw <= 0) {
+            return 0;
+        }
+    }
+    return qpc_ticks_to_nanos(raw as u64, qpc_frequency());
+}
+
+/// Process CPU time (kernel + user) in nanoseconds (GetProcessTimes).
+pub(std) fn process_cpu_nanos(): u64 {
+    var creation: u32[2] = [0, 0];
+    var exit: u32[2] = [0, 0];
+    var kernel: u32[2] = [0, 0];
+    var user: u32[2] = [0, 0];
+    var ok_call: c_int = 0;
+    // SAFETY: each array holds two u32s matching Win32 FILETIME layout.
+    unsafe {
+        ok_call = GetProcessTimes(
+            GetCurrentProcess(),
+            &raw mut creation[0],
+            &raw mut exit[0],
+            &raw mut kernel[0],
+            &raw mut user[0]
+        );
+    }
+    if (ok_call == 0) {
+        return 0;
+    }
+    let k = ((kernel[1] as u64) << 32) | (kernel[0] as u64);
+    let u = ((user[1] as u64) << 32) | (user[0] as u64);
+    return (k + u) * 100;
 }

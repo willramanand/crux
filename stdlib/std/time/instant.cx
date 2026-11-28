@@ -1,0 +1,69 @@
+/// Monotonic clock timestamps (`Instant`) (VG, G1a).
+/// Layer: os.
+module std::time::instant;
+
+import std::hash as hash;
+import std::ops as ops;
+import std::time::duration::Duration;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+const U64_MAX: u64 = 18446744073709551615;
+
+/// A measurement of a monotonically non-decreasing clock, useful for elapsed intervals and
+/// benchmarks. Users import it through `std::time::Instant`.
+pub struct Instant impl ops::Eq, ops::Order, hash::Hash {
+    nanos: u64;
+}
+
+/// Returns an `Instant` corresponding to "now".
+pub fn Instant.now(): Instant {
+    return Instant { nanos: sys::monotonic_nanos() };
+}
+
+/// Returns the elapsed `Duration` since `self` was captured.
+pub fn Instant.elapsed(self: &Self): Duration {
+    return Instant.now().duration_since(*self);
+}
+
+/// Returns the `Duration` elapsed from `earlier` to `self`, saturating at zero if `self < earlier`.
+pub fn Instant.duration_since(self: &Self, earlier: Instant): Duration {
+    if (self.nanos <= earlier.nanos) {
+        return Duration.from_secs(0);
+    }
+    return Duration.from_nanos(self.nanos - earlier.nanos);
+}
+
+/// Returns `self + duration`, or `null` if the underlying nanosecond timestamp overflows.
+pub fn Instant.checked_add(self: &Self, duration: Duration): Instant? {
+    if let d_nanos = duration.as_nanos() {
+        if (d_nanos > U64_MAX - self.nanos) {
+            return null;
+        }
+        return Instant { nanos: self.nanos + d_nanos };
+    }
+    return null;
+}
+
+/// Equality check between two instants.
+pub fn Instant.eq(self: &Self, other: &Instant): bool {
+    return self.nanos == other.nanos;
+}
+
+/// Ordering comparison between two instants.
+pub fn Instant.compare(self: &Self, other: &Self): ops::Ordering {
+    if (self.nanos < other.nanos) {
+        return .less;
+    }
+    if (self.nanos > other.nanos) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Feeds the instant's internal nanosecond timestamp into `state`.
+pub fn Instant.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_u64(self.nanos);
+}
