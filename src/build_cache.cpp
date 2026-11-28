@@ -206,7 +206,18 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
             if (a.number) {
                 out += '(' + std::to_string(*a.number) + ')';
             } else if (a.text) {
-                out += "(\"" + std::to_string(a.text->size()) + ':' + *a.text + "\")";
+                out += "(\"" + std::to_string(a.text->size()) + ':' + *a.text + '"';
+                for (const auto& more : a.more_texts) {
+                    out += ",\"" + std::to_string(more.size()) + ':' + more + '"';
+                }
+                out += ')';
+            }
+        }
+    };
+    const auto user_annotations = [&](const std::vector<UserAnnotation>& list) {
+        for (const auto& ua : list) {
+            if (!ua.resolved_struct.empty()) {
+                out += " @@" + ua.resolved_struct + '=' + ua.canonical_value;
             }
         }
     };
@@ -252,6 +263,7 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                    " distinct=" + std::to_string(structure.distinct) +
                    " drop=" + std::to_string(structure.has_destructor());
             directives(structure.annotations);
+            user_annotations(structure.user_annotations);
             out += " {";
             const size_t mark = work.size();
             // Field defaults stay out: each is a hidden module constant (default_constant_name)
@@ -261,6 +273,7 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
             for (const auto& field : structure.fields) {
                 out += field.name + ':' + field.type.name.str();
                 directives(field.annotations);
+                user_annotations(field.user_annotations);
                 out += ';';
                 reach(reach, field.type);
             }
@@ -276,6 +289,7 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                    " ref=" + std::to_string(enumeration.ref_enum) +
                    " drop=" + std::to_string(enumeration.has_destructor());
             conditions(conditions, enumeration.target_conditions);
+            user_annotations(enumeration.user_annotations);
             out += " {";
             const size_t mark = work.size();
             for (const auto& variant : enumeration.variants) {
@@ -284,9 +298,12 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                     out += " off";
                 }
                 conditions(conditions, variant.target_conditions);
+                user_annotations(variant.user_annotations);
                 out += '{';
                 for (const auto& field : variant.fields) {
-                    out += field.name + ':' + field.type.name.str() + ';';
+                    out += field.name + ':' + field.type.name.str();
+                    user_annotations(field.user_annotations);
+                    out += ';';
                     reach(reach, field.type);
                 }
                 out += '}';
@@ -400,9 +417,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
-    // 9: owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
-    // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-9\n");
+    // 10: user annotations (UA.1), 9: owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on
+    // top of b5; a4: copies keyed by copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
+    base.update("crux-cgu-10\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);

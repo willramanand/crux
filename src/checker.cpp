@@ -19863,7 +19863,8 @@ class Checker {
     // PF1.c (P-007): the first element of a checked composite constant that is not a folded
     // scalar, `none` or a nested array / struct / enum literal of them; nullptr = all constant.
     static const Expr* non_constant_element(const Expr& e) {
-        if (e.constant || e.floating_constant || e.kind == Expr::Null) {
+        if (e.constant || e.floating_constant || e.kind == Expr::Null ||
+            (e.kind == Expr::Integer && e.literal == Expr::Literal::Text && e.type.string_view())) {
             return nullptr;
         }
         switch (e.kind) {
@@ -19936,6 +19937,19 @@ class Checker {
             e->kind = Expr::Name;
             return std::move(e);
         };
+        if (type.form == Type::Named && type.character()) {
+            e->kind = Expr::Integer;
+            e->literal = Expr::Literal::Char;
+            e->constant = v.bits;
+            e->text = wide_decimal(v.bits);
+            return e;
+        }
+        if (type.form == Type::Named && type.string_view() && v.text) {
+            e->kind = Expr::Integer;
+            e->literal = Expr::Literal::Text;
+            e->text = *v.text;
+            return e;
+        }
         if (type.form == Type::Named && (type.integer() || type.name == "bool")) {
             e->kind = type.name == "bool" ? Expr::Boolean : Expr::Integer;
             e->literal = Expr::Literal::Number;
@@ -20222,19 +20236,26 @@ class Checker {
                 }
             }
         }
-        std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
-        for (auto& f : module.functions) {
-            if (!f.const_fn) {
-                order.emplace_back(&f, nullptr);
+        const auto target_mask_text = [](uint8_t mask) {
+            static constexpr std::array<std::pair<uint8_t, std::string_view>, 5> labels = {{
+                {1U << 0, "struct"},
+                {1U << 1, "enum"},
+                {1U << 2, "field"},
+                {1U << 3, "variant"},
+                {1U << 4, "fn"},
+            }};
+            std::string out;
+            for (const auto& [bit, label] : labels) {
+                if ((mask & bit) != 0) {
+                    if (!out.empty()) {
+                        out += ", ";
+                    }
+                    out += label;
+                }
             }
-        }
-        for (const auto& [next, constant] : order) {
-            if (!next) {
-                const Unwind restore(*this);
-                check_constant(*constant);
-                continue;
-            }
-            Function& f = *next;
+            return out;
+        };
+        const auto check_body = [&](Function& f) {
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
             if (f.builtin && !unit.shipped_std) {
@@ -20271,21 +20292,21 @@ class Checker {
                 }
             }
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
-                continue; // R6a.1: an `extern C fn` (or a builtin) has no body to check
+                return; // R6a.1: an `extern C fn` (or a builtin) has no body to check
             }
             // const fn bodies always check: constants outside the focus run them.
             if (focused && !f.const_fn &&
                 !(f.body && f.body->span.start <= *index->probe_focus &&
                   *index->probe_focus <= f.body->span.end)) {
                 ++index->probe_bodies_skipped;
-                continue;
+                return;
             }
             // P2 b4: a summarized unit's plain bodies passed before with no effect; any other
             // plain body that reports or reaches program-wide state is never summarized.
             auto* const summaries = program.body_summaries;
             const bool plain = summaries && summary_plain_function(f);
             if (plain && f.summary_skipped) {
-                continue; // a4b: a skipped unit's copied bodies still run
+                return; // a4b: a skipped unit's copied bodies still run
             }
             const auto mark = plain ? body_effect_mark(program, s) : 0;
             const Unwind restore(*this);
@@ -20300,11 +20321,313 @@ class Checker {
                 summaries->current < summaries->tainted.size()) {
                 summaries->tainted[summaries->current] = 1;
             }
+        };
+        const std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
+        for (const auto& [next, constant] : order) {
+            if (!next) {
+                const Unwind restore(*this);
+                check_constant(*constant);
+                continue;
+            }
+            check_body(*next);
+        }
+        check_user_annotations(target_mask_text);
+        for (auto& f : module.functions) {
+            if (!f.const_fn) {
+                check_body(f);
+            }
         }
         if (!focused) {
             for (auto& assertion : module.static_asserts) {
                 const Unwind restore(*this);
                 recover(s, [&] { static_assertion(assertion.expr, true); });
+            }
+        }
+    }
+    static void annotation_value_text(const const_eval::Value& v, const Type& type,
+                                      const Program& program, std::ostringstream& out) {
+        if (type.form == Type::Named) {
+            if (type.name == "bool") {
+                out << (v.bits != 0 ? "b1" : "b0");
+                return;
+            }
+            if (type.character()) {
+                out << 'c' << static_cast<uint32_t>(v.bits);
+                return;
+            }
+            if (type.integer()) {
+                out << 'i' << type.name << ':' << wide_decimal(v.bits);
+                return;
+            }
+            if (type.floating()) {
+                out << 'f' << type.name << ':' << floating_bits(const_eval::float_value(v.bits));
+                return;
+            }
+            if (type.string_view()) {
+                const std::string& sv = v.text ? *v.text : std::string();
+                out << 't' << sv.size() << ':' << sv;
+                return;
+            }
+            if (program.enumerations->contains(type.name)) {
+                out << 'e' << type.name << ':' << wide_decimal(v.bits);
+                return;
+            }
+            if (const auto st = program.structures->find(type.name);
+                st != program.structures->end()) {
+                const Structure& structure = *st->second;
+                out << 's' << type.name << '{';
+                for (size_t i = 0; i < structure.fields.size() && i < v.parts.size(); ++i) {
+                    if (i > 0) {
+                        out << ',';
+                    }
+                    out << structure.fields[i].name << '=';
+                    annotation_value_text(v.parts[i], structure.fields[i].type, program, out);
+                }
+                out << '}';
+                return;
+            }
+        }
+        if (type.form == Type::Array && type.element) {
+            out << 'a' << type.length << '[';
+            for (size_t i = 0; i < v.parts.size(); ++i) {
+                if (i > 0) {
+                    out << ',';
+                }
+                annotation_value_text(v.parts[i], *type.element, program, out);
+            }
+            out << ']';
+        }
+    }
+    static void annotation_display_text(const const_eval::Value& v, const Type& type,
+                                        const Program& program, std::ostringstream& out) {
+        if (type.form == Type::Named) {
+            if (type.name == "bool") {
+                out << (v.bits != 0 ? "true" : "false");
+                return;
+            }
+            if (type.character()) {
+                const uint32_t ch = static_cast<uint32_t>(v.bits);
+                if (ch >= 0x20 && ch < 0x7f && ch != '\'' && ch != '\\') {
+                    out << '\'' << static_cast<char>(ch) << '\'';
+                } else {
+                    out << "'\\u{" << std::hex << ch << std::dec << "}'";
+                }
+                return;
+            }
+            if (type.integer()) {
+                out << wide_decimal(v.bits);
+                return;
+            }
+            if (type.floating()) {
+                out << const_eval::float_value(v.bits);
+                return;
+            }
+            if (type.string_view()) {
+                out << '"';
+                if (v.text) {
+                    for (const char ch : *v.text) {
+                        const auto c = static_cast<unsigned char>(ch);
+                        if (c == '"') {
+                            out << "\\\"";
+                        } else if (c == '\\') {
+                            out << "\\\\";
+                        } else if (c == '\n') {
+                            out << "\\n";
+                        } else if (c == '\r') {
+                            out << "\\r";
+                        } else if (c == '\t') {
+                            out << "\\t";
+                        } else {
+                            out << ch;
+                        }
+                    }
+                }
+                out << '"';
+                return;
+            }
+            if (const auto en = program.enumerations->find(type.name);
+                en != program.enumerations->end()) {
+                out << display_type(type);
+                const auto& variants = en->second->variants;
+                if (v.bits >= 0 && v.bits < static_cast<Wide>(variants.size())) {
+                    out << '.' << variants[static_cast<size_t>(v.bits)].name;
+                }
+                return;
+            }
+            if (const auto st = program.structures->find(type.name);
+                st != program.structures->end()) {
+                const Structure& structure = *st->second;
+                out << display_type(type) << " {";
+                for (size_t i = 0; i < structure.fields.size() && i < v.parts.size(); ++i) {
+                    out << (i == 0 ? " " : ", ") << structure.fields[i].name << ": ";
+                    annotation_display_text(v.parts[i], structure.fields[i].type, program, out);
+                }
+                out << (v.parts.empty() ? "}" : " }");
+                return;
+            }
+        }
+        if (type.form == Type::Array && type.element) {
+            out << '[';
+            for (size_t i = 0; i < v.parts.size(); ++i) {
+                if (i > 0) {
+                    out << ", ";
+                }
+                annotation_display_text(v.parts[i], *type.element, program, out);
+            }
+            out << ']';
+        }
+    }
+    template <typename MaskText> void check_user_annotations(const MaskText& mask_text) {
+        const auto check_list = [&](std::vector<UserAnnotation>& list, uint8_t target_bit,
+                                    std::string_view site_kind) {
+            std::unordered_set<std::string> seen;
+            for (auto& ua : list) {
+                recover(s, [&] {
+                    auto selected = module_member(program, unit, ua.path);
+                    if (!selected) {
+                        s.fail("E0801", "unknown annotation '@" + ua.path + "'", ua.path_span);
+                    }
+                    Module* target_mod = selected->first;
+                    const std::string& member = selected->second;
+                    const Unit* target_unit = unit_named(target_mod->name);
+                    const Structure* target_struct = nullptr;
+                    for (const auto& st : target_mod->structures) {
+                        if (st.name == member) {
+                            target_struct = &st;
+                            break;
+                        }
+                    }
+                    if (!target_struct) {
+                        bool exists = false;
+                        for (const auto& en : target_mod->enumerations) {
+                            exists = exists || en.name == member;
+                        }
+                        for (const auto& al : target_mod->aliases) {
+                            exists = exists || al.name == member;
+                        }
+                        for (const auto& c : target_mod->constants) {
+                            exists = exists || c.name == member;
+                        }
+                        s.fail("E0801",
+                               exists ? "'@" + ua.path + "' is not a `@meta::annotation` struct"
+                                      : "unknown annotation '@" + ua.path + "'",
+                               ua.path_span);
+                    }
+                    if (target_mod != &module && !target_struct->public_symbol) {
+                        s.fail("E0111",
+                               "annotation struct '" + target_struct->name +
+                                   "' is private to module " + target_mod->name,
+                               ua.path_span);
+                    }
+                    if (target_struct->poisoned) {
+                        throw Poisoned{};
+                    }
+                    if (target_struct->meta_annotation_targets == 0) {
+                        s.fail("E0801",
+                               "'" + target_struct->name +
+                                   "' is not declared with `@meta::annotation`",
+                               ua.path_span);
+                    }
+                    if ((target_struct->meta_annotation_targets & target_bit) == 0) {
+                        s.fail("E0801",
+                               "'@" + ua.path + "' attaches to " +
+                                   mask_text(target_struct->meta_annotation_targets) +
+                                   ", not this " + std::string(site_kind),
+                               ua.span);
+                    }
+                    const std::string canonical = target_mod->name + "." + target_struct->name;
+                    if (!seen.insert(canonical).second) {
+                        s.fail("E0803",
+                               "repeated annotation '@" + ua.path + "' on this " +
+                                   std::string(site_kind),
+                               ua.span);
+                    }
+                    // Record LSP references for `@m::X` so definition/hover work even if init
+                    // fails.
+                    if (target_unit && !ua.segment_spans.empty()) {
+                        if (ua.segment_spans.size() >= 2) {
+                            Span mod_span{ua.segment_spans.front().start,
+                                          ua.segment_spans[ua.segment_spans.size() - 2].end};
+                            index_link(mod_span, describe_module(*target_unit));
+                        }
+                        index_link(ua.segment_spans.back(), describe(*target_unit, *target_struct));
+                    }
+                    if (!ua.init) {
+                        return;
+                    }
+                    auto checked_expr = std::make_unique<Expr>(std::move(*ua.init));
+                    const size_t before = s.diagnostics.size();
+                    const Unwind restore(*this);
+                    const bool ok =
+                        recover(s, [&] { expression(checked_expr, target_struct->type); });
+                    for (size_t di = before; di < s.diagnostics.size(); ++di) {
+                        if (s.diagnostics[di].code != "E0111") {
+                            s.diagnostics[di].code = "E0802";
+                        }
+                    }
+                    ua.init = std::shared_ptr<Expr>(std::move(checked_expr));
+                    if (!ok) {
+                        return;
+                    }
+                    const auto hooks = const_generics();
+                    const auto outcome = const_eval::expression(
+                        *ua.init, [&](const Expr& call) { return const_callee(call, false); },
+                        &hooks);
+                    if (!outcome.error.empty() || !outcome.full) {
+                        s.fail("E0802",
+                               "annotation '@" + ua.path + "': " +
+                                   (outcome.error.empty() ? "value is not a compile-time constant"
+                                                          : outcome.error),
+                               outcome.at.end > outcome.at.start ? outcome.at : ua.span);
+                    }
+                    E tree = constant_tree(*outcome.full, target_struct->type, ua.span);
+                    if (const Expr* bad = non_constant_element(*tree)) {
+                        s.fail("E0802",
+                               "annotation '@" + ua.path +
+                                   "' did not evaluate to a compile-time constant",
+                               bad->span);
+                    }
+                    std::ostringstream canon_out, disp_out;
+                    annotation_value_text(*outcome.full, target_struct->type, program, canon_out);
+                    annotation_display_text(*outcome.full, target_struct->type, program, disp_out);
+                    ua.resolved_struct = canonical;
+                    ua.canonical_value = canon_out.str();
+                    ua.display_value = disp_out.str();
+                    ua.evaluated = std::shared_ptr<Expr>(std::move(tree));
+                });
+            }
+        };
+        for (auto& structure : module.structures) {
+            if (!structure.user_annotations.empty()) {
+                check_list(structure.user_annotations, 1U << 0, "struct");
+            }
+            for (auto& f : structure.fields) {
+                if (!f.user_annotations.empty()) {
+                    check_list(f.user_annotations, 1U << 2, "field");
+                }
+            }
+        }
+        for (auto& enumeration : module.enumerations) {
+            if (!enumeration.user_annotations.empty()) {
+                check_list(enumeration.user_annotations, 1U << 1, "enum");
+            }
+            for (auto& variant : enumeration.variants) {
+                if (variant.inactive) {
+                    continue;
+                }
+                if (!variant.user_annotations.empty()) {
+                    check_list(variant.user_annotations, 1U << 3, "variant");
+                }
+                for (auto& f : variant.fields) {
+                    if (!f.user_annotations.empty()) {
+                        check_list(f.user_annotations, 1U << 2, "field");
+                    }
+                }
+            }
+        }
+        for (auto& f : module.functions) {
+            if (!f.poisoned && f.destructor_target.empty() && !f.user_annotations.empty()) {
+                check_list(f.user_annotations, 1U << 4, "fn");
             }
         }
     }
@@ -25305,6 +25628,131 @@ class Phases {
             }
         }
     }
+    void annotations_declare() {
+        const auto representable = [&](const auto& self, const Type& t, std::set<std::string>& seen,
+                                       std::string& reason) -> bool {
+            if (t.form == Type::Named) {
+                if (t.name == "bool" || t.integer() || t.floating() || t.character() ||
+                    t.string_view()) {
+                    return true;
+                }
+                if (const auto en = program.enumerations->find(t.name);
+                    en != program.enumerations->end()) {
+                    for (const auto& variant : en->second->variants) {
+                        if (!variant.inactive && !variant.fields.empty()) {
+                            reason = display_type(t) + " (payload-carrying enum)";
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                if (const auto st = program.structures->find(t.name);
+                    st != program.structures->end()) {
+                    const Structure& nested = *st->second;
+                    if (nested.c_union || nested.distinct || nested.c_enum || nested.c_opaque ||
+                        nested.linear || nested.tuple || !nested.type.copyable()) {
+                        reason = display_type(t);
+                        return false;
+                    }
+                    if (!seen.insert(nested.type.name.str()).second) {
+                        return true;
+                    }
+                    for (const auto& f : nested.fields) {
+                        if (!f.type.copyable() || !self(self, f.type, seen, reason)) {
+                            if (reason.empty()) {
+                                reason = display_type(f.type);
+                            }
+                            seen.erase(nested.type.name.str());
+                            return false;
+                        }
+                    }
+                    seen.erase(nested.type.name.str());
+                    return true;
+                }
+                reason = display_type(t);
+                return false;
+            }
+            if (t.form == Type::Array) {
+                if (t.length == Type::unsized || !t.element) {
+                    reason = display_type(t);
+                    return false;
+                }
+                return self(self, *t.element, seen, reason);
+            }
+            reason = display_type(t);
+            return false;
+        };
+        for (size_t index : units_in_index_order()) {
+            auto& unit = program.units[index];
+            for (auto& structure : unit->module.structures) {
+                const BuiltinAnnotation* meta_ann = nullptr;
+                for (const auto& a : structure.annotations) {
+                    if (a.space == "meta" && a.name == "annotation") {
+                        meta_ann = &a;
+                        break;
+                    }
+                }
+                if (!meta_ann || structure.poisoned) {
+                    continue;
+                }
+                uint8_t targets = 0;
+                const auto add_target = [&](const std::string& t) {
+                    if (t == "struct") {
+                        targets |= 1U << 0;
+                    } else if (t == "enum") {
+                        targets |= 1U << 1;
+                    } else if (t == "field") {
+                        targets |= 1U << 2;
+                    } else if (t == "variant") {
+                        targets |= 1U << 3;
+                    } else if (t == "fn") {
+                        targets |= 1U << 4;
+                    }
+                };
+                if (meta_ann->text) {
+                    add_target(*meta_ann->text);
+                }
+                for (const auto& more : meta_ann->more_texts) {
+                    add_target(more);
+                }
+                structure.meta_annotation_targets = targets;
+                each(*unit->source, structure, [&] {
+                    if (!structure.generics.empty()) {
+                        unit->source->fail("E0901",
+                                           "generic `@meta::annotation` structs are not supported",
+                                           structure.span);
+                    }
+                    if (structure.c_union || structure.distinct || structure.c_enum ||
+                        structure.c_opaque || structure.linear) {
+                        unit->source->fail("E0807",
+                                           "@meta::annotation cannot mark '" + structure.name + "'",
+                                           structure.span);
+                    }
+                    if (!structure.type.copyable()) {
+                        unit->source->fail("E0807",
+                                           "@meta::annotation struct '" + structure.name +
+                                               "' must be Copy",
+                                           structure.span);
+                    }
+                    for (const auto& field : structure.fields) {
+                        std::set<std::string> seen{structure.type.name.str()};
+                        std::string bad;
+                        if (!field.type.copyable() ||
+                            !representable(representable, field.type, seen, bad)) {
+                            if (bad.empty()) {
+                                bad = display_type(field.type);
+                            }
+                            unit->source->fail(
+                                "E0807",
+                                "@meta::annotation struct '" + structure.name + "' field '" +
+                                    field.name + "' has non-const-representable type `" + bad + "`",
+                                field.span);
+                        }
+                    }
+                });
+            }
+        }
+    }
     void bodies() {
         program.checking_phase = Program::phase_bodies;
         program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
@@ -25605,6 +26053,7 @@ void run_phases(Program& program, bool executable, bool root_only) {
         timed("layouts", [&] { phases.layouts(); });
         timed("propagate", [&] { phases.propagate(); });
         timed("traits", [&] { phases.traits(); });
+        timed("annotations_declare", [&] { phases.annotations_declare(); });
         begin_bodies_dump(program, types_dump);
         timed("bodies", [&] { phases.bodies(); });
         end_bodies_dump(program, types_dump);
@@ -25855,6 +26304,10 @@ std::string generic_names(const std::vector<GenericParam>& generics) {
 // PF1.c: a checked composite constant tree as text: node kind, type, folded leaves (integers as
 // four 64-bit words, floats as bits), children in order.
 static void composite_constant_text(const Expr& e, std::ostringstream& out) {
+    if (e.kind == Expr::Integer && e.literal == Expr::Literal::Text) {
+        out << "(text " << e.text.size() << ':' << e.text << ')';
+        return;
+    }
     out << '(' << static_cast<int>(e.kind) << ' ' << display_type(e.type) << ' ' << e.text;
     if (e.constant) {
         const Wide value = *e.constant;
@@ -25992,7 +26445,18 @@ std::string interface_text(const Module& module) {
             if (a.number) {
                 out << '(' << *a.number << ')';
             } else if (a.text) {
-                out << "(\"" << a.text->size() << ':' << *a.text << "\")";
+                out << "(\"" << a.text->size() << ':' << *a.text << '"';
+                for (const auto& more : a.more_texts) {
+                    out << ",\"" << more.size() << ':' << more << '"';
+                }
+                out << ')';
+            }
+        }
+    };
+    const auto user_annotations = [&](const std::vector<UserAnnotation>& list) {
+        for (const auto& ua : list) {
+            if (!ua.resolved_struct.empty()) {
+                out << " @@" << ua.resolved_struct << '=' << ua.canonical_value;
             }
         }
     };
@@ -26003,15 +26467,18 @@ std::string interface_text(const Module& module) {
             << " cleanup=" << enumeration.type.needs_cleanup()
             << " results=" << enumeration.type.contains_result();
         // D-P2.20 audit: `linear` (E0208) / `ref` (E0207) decide an importer's check.
-        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "")
-            << " {";
+        out << (enumeration.linear ? " linear" : "") << (enumeration.ref_enum ? " ref" : "");
+        user_annotations(enumeration.user_annotations);
+        out << " {";
         for (const auto& variant : enumeration.variants) {
             // An inactive (gated off) variant keeps its tag but no importer may name it.
-            out << variant.name << (variant.inactive ? " off" : "")
-                << (variant.wraps ? " wraps{" : "{");
+            out << variant.name << (variant.inactive ? " off" : "");
+            user_annotations(variant.user_annotations);
+            out << (variant.wraps ? " wraps{" : "{");
             for (const auto& field : variant.fields) {
-                out << field.name << ':' << field.type.name << " public=" << field.public_symbol
-                    << ';';
+                out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
+                user_annotations(field.user_annotations);
+                out << ';';
             }
             out << '}';
         }
@@ -26041,6 +26508,7 @@ std::string interface_text(const Module& module) {
             }
         }
         directives(structure.annotations);
+        user_annotations(structure.user_annotations);
         out << " {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
@@ -26059,6 +26527,7 @@ std::string interface_text(const Module& module) {
                 }
             }
             directives(field.annotations);
+            user_annotations(field.user_annotations);
             out << ';';
         }
         out << "}\n";
@@ -26261,6 +26730,7 @@ std::string interface_text(const Module& module) {
                 out << " link=" << f.link_name;
                 directives(f.annotations);
             }
+            user_annotations(f.user_annotations);
             out << '\n';
             // D787 (crux-deep-11): an importer's lowering inlines a projection body, so the
             // body is interface: editing it rekeys every importer.
@@ -26415,7 +26885,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-14\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-15\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.
@@ -26554,7 +27024,7 @@ const std::string& interface_surface_hash(const Program& program, size_t unit) {
         std::ranges::sort(folded);
         folded.erase(std::unique(folded.begin(), folded.end()), folded.end());
         Hasher hasher;
-        hasher.update("crux-iface-4\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-iface-5\n").update(std::to_string(text.size()) + '\n').update(text);
         for (const auto digest : folded) {
             hasher.update(digest);
         }

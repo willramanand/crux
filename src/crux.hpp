@@ -377,6 +377,21 @@ struct BuiltinAnnotation {
     std::optional<std::string> constant = std::nullopt;
     Span constant_span = {};
 };
+// UA.1 (docs/architecture/user-annotations.md): one user annotation `@m::X [{ ... }]` attached to
+// a struct, enum, field, variant, or fn declaration.
+struct Expr;
+struct UserAnnotation {
+    std::string path;
+    std::vector<Span> segment_spans = {};
+    Span path_span = {};
+    Span span = {};
+    std::shared_ptr<Expr> init;
+    // Populated by the checker after resolving and evaluating against `@meta::annotation`:
+    std::string resolved_struct; // `<defining_module>.<Struct>`
+    std::string canonical_value; // injective text for interface_text and layout_text
+    std::string display_value;   // human-readable text for LSP hover
+    std::shared_ptr<Expr> evaluated;
+};
 struct Trivia {
     enum Kind { Whitespace, LineComment, BlockComment, ByteOrderMark } kind;
     Span span;
@@ -1489,6 +1504,8 @@ struct Function {
     std::string link_name;
     // R6a.8: an `extern` / `export C fn`'s directives (`@link::name`).
     std::vector<BuiltinAnnotation> annotations;
+    // UA.1: user annotations attached to this function declaration.
+    std::vector<UserAnnotation> user_annotations;
     std::string inline_hint;
     std::string destructor_target;
     std::string borrow_from;
@@ -1734,6 +1751,7 @@ struct Field {
     bool package_only = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     std::vector<BuiltinAnnotation> annotations = {};
+    std::vector<UserAnnotation> user_annotations = {};
     // RF1.a (spec section 9 field defaults): `name: T = const_expr;` -- the parser adds the
     // hidden module constant `default_constant_name(struct, field)` holding the value.
     bool has_default = false;
@@ -1790,6 +1808,10 @@ struct Structure {
     std::vector<Type> instance_args = {};
     std::vector<TargetPredicate> target_conditions = {};
     std::vector<BuiltinAnnotation> annotations = {};
+    std::vector<UserAnnotation> user_annotations = {};
+    // UA.1: bitmask of valid targets declared by `@meta::annotation(...)` (0 = not an annotation).
+    // Bits: 0=struct, 1=enum, 2=field, 3=variant, 4=fn.
+    uint8_t meta_annotation_targets = 0;
     struct CEnumMember {
         std::string name, value; // value = the integer literal as written (sign included)
         Span span;
@@ -1851,6 +1873,7 @@ struct Variant {
     // D-H5.10) with no payload, and every use of it is an unresolved name (D-H5.11).
     std::vector<TargetPredicate> target_conditions = {};
     bool inactive = false;
+    std::vector<UserAnnotation> user_annotations = {};
 };
 struct Enumeration {
     std::string name, module_name;
@@ -1858,6 +1881,7 @@ struct Enumeration {
     Span span;
     bool public_symbol = false;
     std::vector<Variant> variants;
+    std::vector<UserAnnotation> user_annotations = {};
     std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter payloads)
     // R4c c5 (D471): as Structure (written payload types per variant, in field order).
     Unit* generic_unit = nullptr;
@@ -1912,6 +1936,10 @@ struct GlobalDeclaration {
     std::string link_name = {};
     std::vector<TargetPredicate> target_conditions = {};
     std::vector<BuiltinAnnotation> annotations = {};
+    std::vector<UserAnnotation> user_annotations = {};
+    // UA.1: bitmask of valid targets declared by `@meta::annotation(...)` (0 = not an annotation).
+    // Bits: 0=struct, 1=enum, 2=field, 3=variant, 4=fn.
+    uint8_t meta_annotation_targets = 0;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     bool mutable_binding = false, public_symbol = false;
     bool c_extern = false, dllimport = false, poisoned = false;
@@ -2885,7 +2913,7 @@ std::string interface_text(const Module& module);
 const Expr* inline_projection(const Function& f);
 std::string projection_text(const Function& f, const Expr& body);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-14\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-15\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).
@@ -2893,7 +2921,7 @@ std::string projection_text(const Function& f, const Expr& body);
 // cycle (load_program rejects them first) throws std::logic_error.
 const std::string& deep_interface_hash(const Program& program, size_t unit);
 // P2 b5 early cutoff (D-P2.3): the part of the program a direct importer of `unit` can observe
-// through it. BLAKE3("crux-iface-4\n" + <text byte count> + "\n" + text) + the sorted surface
+// through it. BLAKE3("crux-iface-5\n" + <text byte count> + "\n" + text) + the sorted surface
 // hashes of every unit the text names, 64 hex digits; text = interface_text + "reexports\n" +
 // the `pub import` identities. A unit is named when a `module.Item` spelling in interface_text
 // has its module name as a dot prefix or its first segment is one of the unit's import aliases

@@ -5,8 +5,10 @@
 namespace crux::annotations {
 namespace {
 
-constexpr std::array<std::string_view, 6> namespaces = {"target",  "build",  "link",
-                                                        "codegen", "layout", "runtime"};
+constexpr std::array<std::string_view, 7> namespaces = {"target", "build",   "link", "codegen",
+                                                        "layout", "runtime", "meta"};
+constexpr std::array<std::string_view, 5> annotation_targets = {"struct", "enum", "field",
+                                                                "variant", "fn"};
 constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
                                                        "hlsl_cbuffer"};
 // D780: the compiler-known shipped-std structs (`@runtime::lang_item("StringView")`).
@@ -21,7 +23,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 18> table = {{
+constexpr std::array<Entry, 19> table = {{
     {"target",
      "os",
      Declaration,
@@ -135,6 +137,15 @@ constexpr std::array<Entry, 18> table = {{
      {}},
     // RO.5 (vortex-mid-gaps.md): hosted process-wide panic hook in executable builds.
     {"runtime", "panic", Function, Argument::None, {}, "free function", Function, {}},
+    // UA.1 (user-annotations.md, D-GX.79): marks a struct as a user annotation type.
+    {"meta",
+     "annotation",
+     Struct,
+     Argument::TargetList,
+     annotation_targets,
+     "struct declarations",
+     Struct,
+     {}},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -157,6 +168,8 @@ std::string_view argument_name(Argument argument) {
         return "symbol_text";
     case Argument::FeatureList:
         return "feature_texts";
+    case Argument::TargetList:
+        return "target_list";
     }
     return "none";
 }

@@ -22619,12 +22619,14 @@ fn main(): i32 {
         self.assertEqual(result['checks']['types'],'partial')
 
     def test_future_annotations_are_explicitly_unsupported(self):
-        source=self.fixture('module metadata; @json::object @json::member("full_name") struct Item{} fn main(){}')
+        # UA.1 landed concrete user annotations; generic `@meta::annotation` declarations stay
+        # unsupported (`E0901`).
+        source=self.fixture('module metadata; @meta::annotation("field") struct Item<T>{ pub v: T; } fn main(){}')
         result=self.envelope(self.invoke('check',source,'--format','json'))
         self.assertEqual(result['status'],'unsupported')
         self.assertEqual(result['diagnostics'][0]['code'],'E0901')
-        self.assertIn('annotations',result['diagnostics'][0]['message'])
-        self.assertEqual(result['checks']['types'],'not_run')
+        self.assertIn('@meta::annotation',result['diagnostics'][0]['message'])
+        self.assertEqual(result['checks']['types'],'unsupported')
         caps=json.loads(self.invoke('capabilities','--format','json').stdout)
         self.assertIn('annotations',caps['unsupported'])
         self.assertIn('annotation_generation',caps['unsupported'])
@@ -25067,7 +25069,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                ('@layout::align(8) @layout::align(16) struct S{x:i32;}','E0803'),
                ('struct S{ @layout::align(8) @layout::align(8) x:i32; }','E0803'),
                ('struct S{ @layout::vec x:f32; }','E0801'),('@layout::cb_element struct S{x:i32;}','E0801'),
-               ('struct S{ @target::os("windows") x:i32; }','E0122'),('@json::object struct S{x:i32;}','E0901')]
+               ('struct S{ @target::os("windows") x:i32; }','E0122'),('@json::object struct S{x:i32;}','E0801')]
         for text,code in cases:
             with self.subTest(text=text):
                 data=self.reject('module bad; '+text+' fn main(){}',code,'unsupported' if code=='E0901' else 'error')
@@ -25103,15 +25105,19 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                                     'link::dllimport','link::name',  # R6a.7 slice 4 (D-C241), R6a.8
                                     'runtime::lang_item',  # D780: shipped std's StringView
                                     'runtime::builtin','runtime::print',  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
+                                    'runtime::panic',  # RO.5: process panic hook
+                                    'meta::annotation',  # UA.1: user annotation declarations
                                     'codegen::target_feature'})  # H7.4
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
+        self.assertEqual(rows['meta::annotation']['choices'],['struct','enum','field','variant','fn'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
                          {'target::os','target::arch','target::family','layout::align',
                           'layout::packed','layout::bits','layout::gpu','layout::vec',
                           'build::embed','build::embed_text',
                           'link::dllimport','link::name','runtime::lang_item',
-                          'runtime::builtin','runtime::print','codegen::target_feature'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'runtime::builtin','runtime::print','runtime::panic',
+                          'meta::annotation','codegen::target_feature'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
@@ -38952,6 +38958,223 @@ fn main(): i32 {
                 syms = subprocess.run([llvm_nm, str(sha2_exe)], capture_output=True, text=True).stdout
                 self.assertNotIn("SSL_new", syms)
                 self.assertNotIn("library_init_constructor", syms)
+
+    def test_ua1_user_annotations(self):
+        # UA.1: @meta::annotation declarations, attachment on struct / enum / field / variant / fn,
+        # const-eval (scalars, char, StringView literal, payload-free enum, arrays, nested structs,
+        # field defaults, const fn calls), and E0801-E0803 / E0807 / E0901 / E0111 checks.
+        ann_mod = (
+            'module sub::net;\n'
+            'import std::string::StringView;\n'
+            'pub enum Kind { Fast, Reliable, }\n'
+            'pub struct Inner { pub flag: bool = true; pub code: char = \'Z\'; }\n'
+            '@meta::annotation("field")\n'
+            'pub struct Bits { pub bits: u8 = 8; }\n'
+            '@meta::annotation("field", "struct")\n'
+            'pub struct Quant { pub bits: u8; pub min: f32; pub max: f32; }\n'
+            '@meta::annotation("field")\n'
+            'pub struct Skip {}\n'
+            '@meta::annotation("struct", "enum", "field", "variant", "fn")\n'
+            'pub ref struct MetaTag {\n'
+            '    pub label: StringView = "def";\n'
+            '    pub kind: Kind = Kind.Fast;\n'
+            '    pub arr: u16[2] = [1, 2];\n'
+            '    pub inner: Inner = Inner { .. };\n'
+            '}\n'
+            '@meta::annotation("struct") pub struct StructOnly {}\n'
+            '@meta::annotation("enum") pub struct EnumOnly {}\n'
+            '@meta::annotation("variant") pub struct VariantOnly {}\n'
+            '@meta::annotation("fn") pub struct FnOnly {}\n'
+            'pub struct Plain { pub x: i32; }\n'
+            'pub enum SimpleEnum { A, B }\n'
+            '@meta::annotation("field") struct Secret { pub x: i32; }\n'
+            'pub const fn double_bits(n: u8): u8 { return n * 2; }\n'
+        )
+        main_ok = (
+            'module main;\n'
+            'import sub::net;\n'
+            'import sub::net as n;\n'
+            'import std::memory;\n'
+            'const FOUR: u8 = 4;\n'
+            '@sub::net::Quant { bits: 12, min: -512.0, max: 512.0 }\n'
+            '@n::StructOnly\n'
+            '@net::MetaTag { label: "player", kind: n::Kind.Reliable, arr: [3, net::double_bits(5) as u16], .. }\n'
+            'pub struct PlayerState {\n'
+            '    pub id: u32;\n'
+            '    @net::Bits { bits: net::double_bits(FOUR) }\n'
+            '    pub team: u32;\n'
+            '    @n::Bits\n'
+            '    pub defaulted: u32;\n'
+            '    @net::Skip\n'
+            '    priv_cached: u32;\n'
+            '}\n'
+            '@net::EnumOnly\n'
+            '@n::MetaTag\n'
+            'pub enum Msg {\n'
+            '    @net::VariantOnly\n'
+            '    @n::MetaTag { label: "ping", .. }\n'
+            '    Ping { @net::Bits { bits: 3 } seq: u32 },\n'
+            '    @net::VariantOnly\n'
+            '    Pong,\n'
+            '}\n'
+            '@net::MetaTag\n'
+            'c struct PacketHdr { @net::Bits { bits: 4 } magic: u8; }\n'
+            '@net::FnOnly\n'
+            '@n::MetaTag { label: "send", .. }\n'
+            'pub fn send(p: &PlayerState): u32 { return p.id + p.team + p.defaulted + p.priv_cached; }\n'
+            '@n::FnOnly\n'
+            'const fn pure_one(): i32 { return 1; }\n'
+            'fn main(): i32 {\n'
+            '    let st = PlayerState { id: 1, team: 2, defaulted: 3, priv_cached: 4 };\n'
+            '    let m = Msg.Ping { seq: 5 };\n'
+            '    let h = PacketHdr { magic: 6 };\n'
+            '    let k = match m { .Ping { seq } => seq, .Pong => 0, };\n'
+            '    if (send(&st) + k + h.magic as u32 + pure_one() as u32 == 22) { return 0; }\n'
+            '    return 1;\n'
+            '}\n'
+        )
+        self.import_program({"sub/net.cx": ann_mod, "main.cx": main_ok}, exit_code=0)
+        exe_rel = WORK / ("ua1_ok_rel" + (".exe" if os.name == "nt" else ""))
+        rel_src = self.module_fixture({"sub/net.cx": ann_mod, "main.cx": main_ok})
+        res = self.invoke("build", rel_src, "--opt-level=2", "-o", exe_rel, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        self.assertEqual(subprocess.run([str(exe_rel)]).returncode, 0)
+
+        def reject_pair(main_src, code, note_sub=None):
+            src = self.module_fixture({"sub/net.cx": ann_mod, "main.cx": main_src})
+            data = self.envelope(self.invoke("check", src, "--format", "json"))
+            self.assertTrue(data["diagnostics"], data)
+            self.assertEqual(data["diagnostics"][0]["code"], code, data)
+            if note_sub:
+                notes = [r["message"] for r in data["diagnostics"][0].get("related", [])]
+                self.assertTrue(any(note_sub in n for n in notes), data)
+
+        # Reserved namespace alias collision: `import a::meta;` then `@meta::Tag` -> E0801 + note.
+        meta_src = self.module_fixture({
+            "a/meta.cx": 'module a::meta; @meta::annotation("struct") pub struct Tag {}\n',
+            "main.cx": 'module main;\nimport a::meta;\n@meta::Tag\nstruct S { x: i32; }\nfn main() {}\n',
+        })
+        meta_diag = self.envelope(self.invoke("check", meta_src, "--format", "json"))
+        self.assertEqual(meta_diag["diagnostics"][0]["code"], "E0801", meta_diag)
+        notes = [r["message"] for r in meta_diag["diagnostics"][0].get("related", [])]
+        self.assertTrue(any("alias the import" in n for n in notes), meta_diag)
+        self.import_program({
+            "a/meta.cx": 'module a::meta; @meta::annotation("struct") pub struct Tag {}\n',
+            "main.cx": 'module main;\nimport a::meta as my_meta;\n@my_meta::Tag\nstruct S { x: i32; }\nfn main() {}\n',
+        }, exit_code=0)
+
+        reject_pair('module main; import sub::net; @Bits struct S { x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::Nope struct S { x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::Plain struct S { x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::SimpleEnum struct S { x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::Secret struct S { x: i32; } fn main() {}\n', 'E0111')
+        reject_pair('module main; import sub::net; @net::Bits struct S { x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; struct S { @net::StructOnly x: i32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::FnOnly enum E { A } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; enum E { @net::EnumOnly A } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::StructOnly fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::StructOnly static G: i32 = 1; fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::StructOnly const K: i32 = 1; fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::StructOnly c union U { x: i32; y: f32; } fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; @net::StructOnly distinct D: u32; fn main() {}\n', 'E0801')
+        reject_pair('module main; import sub::net; c union U { @net::Bits x: u32; } fn main() {}\n', 'E0801')
+
+        reject_pair('module main; import sub::net; struct S { @net::Bits(5) x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; struct S { @net::Bits { bits: "bad" } x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; struct S { @net::Bits { nope: 1 } x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; @net::Quant { bits: 4, min: 0.0 } struct S { x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; fn rt(): u8 { return 3; } struct S { @net::Bits { bits: rt() } x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; static ST: u8 = 3; struct S { @net::Bits { bits: ST } x: u32; } fn main() {}\n', 'E0802')
+        reject_pair('module main; import sub::net; const fn bad(a: u8): u8 { return a / 0; } struct S { @net::Bits { bits: bad(1) } x: u32; } fn main() {}\n', 'E0802')
+
+        reject_pair('module main; import sub::net; import sub::net as n; struct S { @net::Bits { bits: 4 } @n::Bits { bits: 5 } x: u32; } fn main() {}\n', 'E0803')
+        reject_pair('module main; import sub::net; @net::StructOnly @net::StructOnly struct S { x: i32; } fn main() {}\n', 'E0803')
+        reject_pair('module main; import sub::net; enum E { @net::VariantOnly @net::VariantOnly A } fn main() {}\n', 'E0803')
+        reject_pair('module main; import sub::net; @net::FnOnly @net::FnOnly fn main() {}\n', 'E0803')
+
+        for snippet, code in (
+            ('@meta::annotation() struct T { pub x: u8; }', 'E0802'),
+            ('@meta::annotation struct T { pub x: u8; }', 'E0802'),
+            ('@meta::annotation(1) struct T { pub x: u8; }', 'E0802'),
+            ('@meta::annotation("bogus") struct T { pub x: u8; }', 'E0802'),
+            ('@meta::annotation("field", "field") struct T { pub x: u8; }', 'E0802'),
+            ('import std::string::String; @meta::annotation("field") struct T { pub s: String; }', 'E0807'),
+            ('@meta::annotation("field") ref struct T { pub s: Slice<u8>; }', 'E0807'),
+            ('@meta::annotation("field") ref struct T { pub r: &i32; }', 'E0807'),
+            ('@meta::annotation("field") struct T { pub o: u8?; }', 'E0807'),
+            ('@meta::annotation("field") struct T { pub p: u8*; }', 'E0807'),
+            ('enum Payload { X { v: i32 } } @meta::annotation("field") struct T { pub e: Payload; }', 'E0807'),
+            ('@meta::annotation("field") c union T { x: u32; }', 'E0801'),
+            ('c union U { x: u32; } @meta::annotation("field") struct T { pub u: U; }', 'E0807'),
+            ('@meta::annotation("field") distinct T: u32;', 'E0801'),
+            ('@meta::annotation("field") linear struct T { pub x: u32; }', 'E0801'),
+            ('linear struct Lin { x: u32; } @meta::annotation("field") struct T { pub l: Lin; }', 'E0807'),
+            ('import std::string::String; struct Hold { pub s: String; } @meta::annotation("field") struct T { pub h: Hold; }', 'E0807'),
+            ('@meta::annotation("field") struct T<U> { pub x: U; }', 'E0901'),
+        ):
+            with self.subTest(snippet=snippet):
+                data = self.reject(f'module bad; {snippet} fn main() {{}}', code,
+                                   'unsupported' if code == 'E0901' else 'error')
+                self.assertEqual(data['diagnostics'][0]['code'], code, data)
+
+    def test_ua1_annotation_rekey(self):
+        # UA.1: annotation value edits rekey importers & generic instance CGUs (including private-field
+        # annotation edits), and @meta::annotation target edits rekey importers.
+        ann_tpl = 'module ann; @meta::annotation(TARGETS) pub struct Bits { pub bits: u8; }\n'
+        api_tpl = (
+            'module api;\n'
+            'import ann;\n'
+            'pub struct State {\n'
+            '    @ann::Bits { bits: PUB_BITS }\n'
+            '    pub team: u32;\n'
+            '    @ann::Bits { bits: PRIV_BITS }\n'
+            '    cached: u32;\n'
+            '}\n'
+            'pub fn mk(a: u32): State { return State { team: a, cached: 1 }; }\n'
+        )
+        main_src = (
+            'module main;\n'
+            'import api;\n'
+            'fn read_val<T>(v: &T): i32 { return 0; }\n'
+            'fn main(): i32 { let s = api::mk(4); return read_val(&s) + s.team as i32 - 4; }\n'
+        )
+        source = self.module_fixture({
+            'ann.cx': ann_tpl.replace('TARGETS', '"field"'),
+            'api.cx': api_tpl.replace('PUB_BITS', '5').replace('PRIV_BITS', '3'),
+            'main.cx': main_src,
+        })
+        output = source.parent / ('ua1-rekey.exe' if os.name == 'nt' else 'ua1-rekey')
+
+        def build_and_meta():
+            r = self.invoke('build', source, '-o', output, '--format', 'json')
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            self.assertEqual(subprocess.run([str(output)]).returncode, 0)
+            for path in (WORK / '.crux/compiler/cache').glob('*/metadata.json'):
+                d = json.loads(path.read_text())
+                if d['output'] == str(output):
+                    return d
+            self.fail('missing cache metadata')
+
+        def mod_fp(meta, name):
+            return next(m['public_interface_fingerprint'] for m in meta['modules'] if m['name'] == name)
+
+        def cgu_keys_map(meta):
+            return {c.get('unit', f'inst:{i}'): c['key'] for i, c in enumerate(meta['cgus'])}
+
+        m0 = build_and_meta()
+        (source.parent / 'api.cx').write_text(api_tpl.replace('PUB_BITS', '6').replace('PRIV_BITS', '3'))
+        m1 = build_and_meta()
+        self.assertNotEqual(mod_fp(m1, 'api'), mod_fp(m0, 'api'))
+        self.assertNotEqual(cgu_keys_map(m1), cgu_keys_map(m0))
+
+        (source.parent / 'api.cx').write_text(api_tpl.replace('PUB_BITS', '6').replace('PRIV_BITS', '7'))
+        m2 = build_and_meta()
+        self.assertNotEqual(mod_fp(m2, 'api'), mod_fp(m1, 'api'))
+        self.assertNotEqual(cgu_keys_map(m2), cgu_keys_map(m1))
+
+        (source.parent / 'ann.cx').write_text(ann_tpl.replace('TARGETS', '"field", "struct"'))
+        m3 = build_and_meta()
+        self.assertNotEqual(mod_fp(m3, 'ann'), mod_fp(m2, 'ann'))
 
 
 

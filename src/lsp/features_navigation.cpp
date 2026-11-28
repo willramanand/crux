@@ -36,6 +36,52 @@ struct OwnerWord {
 };
 std::optional<OwnerWord> owner_word(const Analysis& analysis, size_t offset);
 std::string owner_word_note(const OwnerWord& word, const std::string& params);
+std::optional<std::string> user_annotation_value(const Analysis& analysis, size_t offset) {
+    if (!analysis.program || analysis.program->units.empty()) {
+        return std::nullopt;
+    }
+    const auto scan = [&](const std::vector<UserAnnotation>& list) -> std::optional<std::string> {
+        for (const auto& ua : list) {
+            if (!ua.display_value.empty() && ua.path_span.start <= offset &&
+                offset < ua.path_span.end) {
+                return ua.display_value;
+            }
+        }
+        return std::nullopt;
+    };
+    const auto& mod = analysis.program->units[0]->module;
+    for (const auto& s : mod.structures) {
+        if (auto v = scan(s.user_annotations)) {
+            return v;
+        }
+        for (const auto& f : s.fields) {
+            if (auto v = scan(f.user_annotations)) {
+                return v;
+            }
+        }
+    }
+    for (const auto& e : mod.enumerations) {
+        if (auto v = scan(e.user_annotations)) {
+            return v;
+        }
+        for (const auto& var : e.variants) {
+            if (auto v = scan(var.user_annotations)) {
+                return v;
+            }
+            for (const auto& f : var.fields) {
+                if (auto v = scan(f.user_annotations)) {
+                    return v;
+                }
+            }
+        }
+    }
+    for (const auto& fn : mod.functions) {
+        if (auto v = scan(fn.user_annotations)) {
+            return v;
+        }
+    }
+    return std::nullopt;
+}
 } // namespace
 // The checker-recorded link under `offset` (the innermost; ties -> the first recorded), else a
 // type path resolved by the checker.
@@ -1425,6 +1471,10 @@ Json Server::hover(Document& document, const Json& params) {
     // Systems block (D262): layout / constant value / `@target` state, between code and docs.
     if (auto systems = systems_block(*analysis, *found); !systems.empty()) {
         documentation = systems + (documentation.empty() ? "" : "\n\n" + documentation);
+    }
+    if (const auto evaluated = user_annotation_value(*analysis, *offset)) {
+        const std::string line = "Evaluated annotation: `" + *evaluated + "`";
+        documentation = line + (documentation.empty() ? "" : "\n\n" + documentation);
     }
     // `Pair<u8, u64>` (c5): the instance's text in the code block, its layout first.
     if (const auto instance = instance_hover(*analysis, *offset, *found)) {

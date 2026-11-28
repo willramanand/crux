@@ -30,10 +30,12 @@ struct Generics {
 };
 
 // L-7 slice 4b: a Machine value. A scalar is `bits` (a float = its f64 bit pattern); a struct
-// is `parts` in field-index order, an array its elements (the static type says which).
+// is `parts` in field-index order, an array its elements, a `StringView` literal `text` (the
+// static type says which).
 struct Value {
     Wide bits = 0;
     std::vector<Value> parts;
+    std::optional<std::string> text = std::nullopt;
     Value() = default;
     Value(Wide b) : bits(b) {} // NOLINT(google-explicit-constructor): scalars read as values
 };

@@ -30,6 +30,9 @@ enum Target : unsigned {
     Function = 1U << 9,
     // H9.2b (D-C69): a field of a `c struct` (`@link::name` = the `load_table` symbol).
     CField = 1U << 10,
+    // UA.1 (D-GX.79): `enum` and `variant` targets for `@meta::annotation(...)`.
+    Enum = 1U << 11,
+    Variant = 1U << 12,
 };
 
 enum class Argument {
@@ -42,6 +45,7 @@ enum class Argument {
     EmbedPath,          // `@build::embed("file")`: a package-relative path literal (L4)
     Symbol,             // `@link::name("sym")`: a C symbol text (R6a.8; checked E0603 / E0611)
     FeatureList,        // `@codegen::target_feature("avx2", "fma")`: 1+ texts (H7.4, E0802)
+    TargetList,         // `@meta::annotation("field", "struct")`: 1+ texts from `choices` (UA.1)
 };
 
 struct Entry {
@@ -57,8 +61,8 @@ struct Entry {
     std::string_view lands;
 };
 
-// Fixed built-in namespaces (spec): `target build link codegen layout runtime`. Any other
-// namespace is a user annotation (E0901).
+// Fixed built-in namespaces (spec): `target build link codegen layout runtime meta`. Any other
+// namespace is a user annotation (UA.1).
 bool reserved_namespace(std::string_view space);
 const Entry* find(std::string_view space, std::string_view name);
 // The step that lands `entry` on `target` (E0901 text), empty when effective there.

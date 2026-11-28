@@ -38,21 +38,22 @@ Wide wrap(Wide v, const Type& t) {
                : static_cast<Wide>(r);
 }
 bool scalar(const Type& t) {
-    return t.form == Type::Named && (t.integer() || t.floating() || t.name == "bool");
+    return t.form == Type::Named &&
+           (t.integer() || t.floating() || t.name == "bool" || t.character());
 }
 bool floating(const Type& t) {
     return t.form == Type::Named && t.floating();
 }
-// L-7 slice 4b: what a Machine value may hold: scalars, sized arrays of them and named
-// (struct) types. A struct's fields are not checked here: any value built in a body comes from
-// the constructs the Subset admits, so a field the Machine cannot fill fails evaluation
+// L-7 slice 4b: what a Machine value may hold: scalars, `StringView` literals, sized arrays of them
+// and named (struct) types. A struct's fields are not checked here: any value built in a body comes
+// from the constructs the Subset admits, so a field the Machine cannot fill fails evaluation
 // (E0835 at the constant), not the run-time fn.
 bool runnable(const Type& t) {
     if (t.form == Type::Array) {
         return t.length != Type::unsized && t.element && runnable(*t.element);
     }
-    return t.form == Type::Named && t.name != "void" && !t.character() &&
-           (scalar(t) || (!t.integer() && !t.floating()));
+    return t.form == Type::Named && t.name != "void" &&
+           (scalar(t) || t.string_view() || (!t.integer() && !t.floating()));
 }
 // L-7 slice 4: a float travels as its f64 bit pattern; f32 results round through float
 // after each operation (exact for + - * / from double, so it matches f32 hardware).
@@ -106,6 +107,9 @@ struct Machine {
         charge(1, at);
     }
     static uint64_t cells(const Value& v) {
+        if (v.text) {
+            return std::max<uint64_t>(1, v.text->size());
+        }
         if (v.parts.empty()) {
             return 1;
         }
@@ -289,6 +293,14 @@ struct Machine {
             return encode(*e.floating_constant, e.type);
         }
         switch (e.kind) {
+        case Expr::Integer:
+            if (e.literal == Expr::Literal::Text && e.type.string_view()) {
+                charge(std::max<uint64_t>(1, e.text.size()), e.span);
+                Value v;
+                v.text = e.text;
+                return v;
+            }
+            break;
         case Expr::Boolean:
             return e.text == "true";
         case Expr::PlaceValue:

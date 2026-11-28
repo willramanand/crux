@@ -29,7 +29,8 @@ static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instanti
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
 // D1106: package_only is checker-only visibility (skipped, like public_symbol).
-static_assert(sizeof(Function) == 2024,
+// UA.1: user_annotations (+32 bytes) copied in create().
+static_assert(sizeof(Function) == 2056,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -374,6 +375,7 @@ class Instantiator {
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
+        f->user_annotations = g.user_annotations;
         f->target_features = g.target_features; // H7.4
         f->c_abi = g.c_abi; // H6.1: generic C fns are refused today; keep the convention
         f->abi = g.abi;

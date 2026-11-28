@@ -7207,6 +7207,76 @@ class LspTests(unittest.TestCase):
         self.assertIn('len',[item['label'] for item in for_items])
         self.assertEqual(client.stop(),0)
 
+    def test_user_annotation_definition_and_hover(self):
+        # UA.1: go-to-definition and hover on `@m::X`: module segment -> module, type name -> struct,
+        # hover shows struct signature + doc + evaluated constant value.
+        net_text = (
+            'module net;\n\n'
+            'import std::string::StringView;\n\n'
+            '/// Quantizes an unsigned field to `bits` bits.\n'
+            '@meta::annotation("field")\n'
+            'pub struct Bits {\n'
+            '    pub bits: u8;\n'
+            '}\n\n'
+            '/// Descriptive tag annotation.\n'
+            '@meta::annotation("struct", "fn")\n'
+            'pub ref struct Tag {\n'
+            '    pub label: StringView = "v1";\n'
+            '}\n'
+        )
+        net_path = self.write('net.cx', net_text)
+        main_text = (
+            'module main;\n\n'
+            'import net;\n\n'
+            '@net::Tag\n'
+            'struct Player {\n'
+            '    @net::Bits { bits: 5 }\n'
+            '    pub team: u32;\n'
+            '}\n\n'
+            '@net::Tag { label: "run" }\n'
+            'fn main(): i32 {\n'
+            '    let p = Player { team: 2 };\n'
+            '    return p.team as i32 - 2;\n'
+            '}\n'
+        )
+        main_path = self.write('main.cx', main_text)
+        client = self.client()
+        client.open(main_path, main_text)
+        self.assertEqual(errors(client.diagnostics(main_path)), [])
+
+        def at(needle, occurrence=0, shift=1):
+            idx = -1
+            for _ in range(occurrence + 1):
+                idx = main_text.index(needle, idx + 1)
+            return {'textDocument': {'uri': uri(main_path)},
+                    'position': position(main_text, idx + shift, False)}
+
+        def net_span(needle):
+            idx = net_text.index(needle)
+            return {'start': position(net_text, idx, False),
+                    'end': position(net_text, idx + len(needle), False)}
+
+        # Definition on `net` in `@net::Bits` -> module net.
+        mod_def = client.result('textDocument/definition', at('net::Bits', 0, 1))
+        self.assertEqual(uri_key(mod_def['uri']), uri_key(uri(net_path)))
+        # Definition on `Bits` -> `struct Bits` in net.cx.
+        bits_def = client.result('textDocument/definition', at('Bits { bits', 0, 1))
+        self.assertEqual(uri_key(bits_def['uri']), uri_key(uri(net_path)))
+        self.assertEqual(bits_def['range'], net_span('Bits'))
+        # Hover on `Bits` shows struct Bits, docstring, and evaluated annotation value.
+        bits_hover = client.result('textDocument/hover', at('Bits { bits', 0, 1))['contents']['value']
+        self.assertIn('struct Bits', bits_hover)
+        self.assertIn('Quantizes an unsigned field', bits_hover)
+        self.assertIn('Evaluated annotation: `net::Bits { bits: 5 }`', bits_hover)
+        # Bare `@net::Tag` hover shows defaulted evaluated value.
+        tag_hover = client.result('textDocument/hover', at('@net::Tag', 0, 6))['contents']['value']
+        self.assertIn('struct Tag', tag_hover)
+        self.assertIn('Evaluated annotation: `net::Tag { label: "v1" }`', tag_hover)
+        # Overridden `@net::Tag { label: "run" }` hover shows overridden value.
+        tag_run_hover = client.result('textDocument/hover', at('@net::Tag { label', 0, 6))['contents']['value']
+        self.assertIn('Evaluated annotation: `net::Tag { label: "run" }`', tag_run_hover)
+        self.assertEqual(client.stop(), 0)
+
     def at_range(self,r):
         return (r['start']['line'],r['start']['character'],r['end']['character'])
 

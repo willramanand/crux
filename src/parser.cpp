@@ -717,6 +717,8 @@ class Parser {
     } pending;
     // H3.1a: the current `@` stack's non-target directives until a declaration attaches them.
     std::vector<BuiltinAnnotation> builtins;
+    std::vector<UserAnnotation> user_annotations;
+    std::set<std::string> import_aliases;
     // A function whose signature parsed and whose body then failed at declaration level.
     std::optional<Function> partial;
     std::optional<Token> type_remainder;
@@ -1059,6 +1061,7 @@ class Parser {
     void recover(size_t origin, bool declaration) {
         drop_embeds(origin);
         builtins.clear(); // H3.1a: a failed declaration's stack is not "unattached" (E0801)
+        user_annotations.clear();
         const auto& code = s.diagnostics.back().code;
         if (code != "E0003" && code != "E0004" && code != "E0106") {
             throw Stop{};
@@ -1208,6 +1211,14 @@ class Parser {
         BuiltinAnnotation a{space.text, name.text, std::nullopt, std::nullopt, start.span};
         const auto* entry = annotations::find(a.space, a.name);
         if (!entry) {
+            if (import_aliases.contains(space.text)) {
+                const std::string note_text = "'" + space.text +
+                                              "' is a reserved annotation namespace; alias the "
+                                              "import (e.g. `import ... as my_" +
+                                              space.text + ";`) to use user annotations from it";
+                fail_note("E0801", "unknown built-in annotation '" + directive_name(a) + "'",
+                          name.span, note_text.c_str());
+            }
             s.fail("E0801", "unknown built-in annotation '" + directive_name(a) + "'", name.span);
         }
         for (const auto& seen : builtins) {
@@ -1249,19 +1260,28 @@ class Parser {
                            directive_name(a) + " takes an integer literal, a const name or a text",
                            argument.span);
                 }
-                // H7.4: a FeatureList takes more texts (`"avx2", "fma"`), bounded like the
-                // target feature change list.
-                while (entry && entry->argument == annotations::Argument::FeatureList && a.text &&
-                       at(",")) {
+                // H7.4 / UA.1: FeatureList / TargetList take comma-separated texts.
+                while (entry &&
+                       (entry->argument == annotations::Argument::FeatureList ||
+                        entry->argument == annotations::Argument::TargetList) &&
+                       a.text && at(",")) {
                     take();
                     const auto more = take();
                     if (more.kind != Token::Text) {
-                        s.fail("E0802", directive_name(a) + " takes feature names as texts",
+                        s.fail("E0802",
+                               directive_name(a) +
+                                   (entry->argument == annotations::Argument::TargetList
+                                        ? " takes target names as texts"
+                                        : " takes feature names as texts"),
                                more.span);
                     }
                     a.more_texts.push_back(decode_text(s, more));
                     if (a.more_texts.size() > 255) { // + the first > 256 (feature list bound)
-                        s.fail("E0802", directive_name(a) + " takes at most 256 features",
+                        s.fail("E0802",
+                               directive_name(a) +
+                                   (entry->argument == annotations::Argument::TargetList
+                                        ? " takes at most 256 targets"
+                                        : " takes at most 256 features"),
                                more.span);
                     }
                 }
@@ -1344,8 +1364,84 @@ class Parser {
                 bad("takes the C symbol as a text: `@link::name(\"symbol\")`");
             }
             break;
+        case annotations::Argument::TargetList: {
+            if (!a.text) {
+                bad("takes target names as texts: `@meta::annotation(\"field\")`");
+            }
+            std::set<std::string> seen_targets;
+            auto check_target = [&](const std::string& target_text) {
+                bool known = false;
+                for (const auto choice : entry->choices) {
+                    if (target_text == choice) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    std::string list;
+                    for (const auto choice : entry->choices) {
+                        list += (list.empty() ? "\"" : ", \"") + std::string(choice) + "\"";
+                    }
+                    bad("takes target names from " + list + ", not \"" + target_text + "\"");
+                }
+                if (!seen_targets.insert(target_text).second) {
+                    bad("repeated target \"" + target_text + "\"");
+                }
+            };
+            check_target(*a.text);
+            for (const auto& more : a.more_texts) {
+                check_target(more);
+            }
+            break;
+        }
         }
         builtins.push_back(std::move(a));
+    }
+    // UA.1: `@module::Type [{ ... }]` in annotation position (initializer evaluated at compile
+    // time).
+    void user_annotation(const Token& start, const Token& first) {
+        if (!at("::")) {
+            s.fail("E0801",
+                   "user annotations must be qualified (`@module::Name`), not '@" + first.text +
+                       "'",
+                   {start.span.start, first.span.end});
+        }
+        UserAnnotation ua;
+        ua.path = first.text;
+        ua.segment_spans.push_back(first.span);
+        size_t segments = 1;
+        while (at("::")) {
+            take();
+            auto seg = identifier();
+            ua.path += '.' + seg.text;
+            ua.segment_spans.push_back(seg.span);
+            ++segments;
+        }
+        ua.path_span = {first.span.start, ua.segment_spans.back().end};
+        if (at("(")) {
+            s.fail("E0802",
+                   "user annotation values use struct initializer syntax `@" + ua.path +
+                       " { field: value }`, not positional `(...)`",
+                   peek().span);
+        }
+        auto init = std::make_shared<Expr>();
+        init->kind = Expr::Initializer;
+        init->text = ua.path;
+        init->module_segments = segments - 1;
+        init->span = {start.span.start, ua.path_span.end};
+        if (eat("{")) {
+            initializer(*init);
+            ua.span = {start.span.start, init->span.end};
+        } else {
+            init->rest_defaults = true;
+            ua.span = {start.span.start, ua.path_span.end};
+        }
+        ua.init = std::move(init);
+        user_annotations.push_back(std::move(ua));
+    }
+    void attach_user_annotations(std::vector<UserAnnotation>& into) {
+        into = std::move(user_annotations);
+        user_annotations.clear();
     }
     // H3.1a: hand the stack's directives to a declaration of kind `target`, or E0801.
     void attach_builtins(std::vector<BuiltinAnnotation>& into, unsigned target) {
@@ -1384,6 +1480,67 @@ class Parser {
                        std::string(annotations::find(a.space, a.name)->attaches),
                    a.span);
         }
+        if (!user_annotations.empty()) {
+            const auto& ua = user_annotations.front();
+            s.fail("E0801",
+                   "user annotation '@" + ua.path +
+                       "' does not attach to this declaration; user annotations attach to struct, "
+                       "enum, field, variant, or fn declarations",
+                   ua.span);
+        }
+    }
+    bool user_annotation_attachable() const {
+        size_t at_token = pos;
+        if (at_token < ts.size() && ts[at_token].text == "pub") {
+            ++at_token;
+            if (at_token + 2 < ts.size() && ts[at_token].text == "(" &&
+                ts[at_token + 1].text == "std" && ts[at_token + 2].text == ")") {
+                at_token += 3;
+            }
+        }
+        if (at_token >= ts.size()) {
+            return false;
+        }
+        if ((ts[at_token].text == "extern" || ts[at_token].text == "export") &&
+            at_token + 2 < ts.size() && parse_abi(ts[at_token + 1].text) &&
+            (ts[at_token + 2].text == "fn" ||
+             (ts[at_token + 2].text == "unsafe" && at_token + 3 < ts.size() &&
+              ts[at_token + 3].text == "fn"))) {
+            return true;
+        }
+        // `[reflect] [linear] [ref] [c] struct` or `[linear] [ref] enum`
+        size_t s_tok = at_token;
+        if (s_tok < ts.size() && ts[s_tok].text == "reflect") {
+            ++s_tok;
+        }
+        if (s_tok < ts.size() && ts[s_tok].text == "linear") {
+            ++s_tok;
+        }
+        if (s_tok < ts.size() && ts[s_tok].text == "ref") {
+            ++s_tok;
+        }
+        if (s_tok < ts.size() && ts[s_tok].text == "c" && s_tok + 1 < ts.size() &&
+            ts[s_tok + 1].text == "struct") {
+            ++s_tok;
+        }
+        if (s_tok < ts.size() && (ts[s_tok].text == "struct" || ts[s_tok].text == "enum")) {
+            return true;
+        }
+        // `[inline|noinline] [const] [async|gen] [unsafe] fn`
+        size_t f_tok = at_token;
+        if (f_tok < ts.size() && (ts[f_tok].text == "inline" || ts[f_tok].text == "noinline")) {
+            ++f_tok;
+        }
+        if (f_tok < ts.size() && ts[f_tok].text == "const") {
+            ++f_tok;
+        }
+        if (f_tok < ts.size() && (ts[f_tok].text == "async" || ts[f_tok].text == "gen")) {
+            ++f_tok;
+        }
+        if (f_tok < ts.size() && ts[f_tok].text == "unsafe") {
+            ++f_tok;
+        }
+        return f_tok < ts.size() && ts[f_tok].text == "fn";
     }
     // Whether the declaration after an `@` stack can take built-in directives: `[pub] struct`,
     // `[pub] let` / `var`. Any other kind refuses the stack before it parses (E0801).
@@ -1425,7 +1582,9 @@ class Parser {
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
     // H9.2b: a `c struct` field also takes `@link::name` (CField).
-    std::vector<BuiltinAnnotation> field_builtins(bool gpu_record = false, bool c_record = false) {
+    std::vector<BuiltinAnnotation>
+    field_builtins(bool gpu_record = false, bool c_record = false, bool allow_user = true,
+                   std::vector<UserAnnotation>* field_users = nullptr) {
         auto conditions = target_annotations();
         if (!conditions.empty()) {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
@@ -1434,6 +1593,24 @@ class Parser {
         std::vector<BuiltinAnnotation> result;
         attach_builtins(result, annotations::Field | (gpu_record ? annotations::GpuField : 0U) |
                                     (c_record ? annotations::CField : 0U));
+        if (field_users && allow_user) {
+            attach_user_annotations(*field_users);
+        } else {
+            refuse_unattached();
+        }
+        return result;
+    }
+    std::vector<UserAnnotation> variant_field_annotations() {
+        auto conditions = target_annotations();
+        if (!conditions.empty()) {
+            s.fail("E0122", "target annotations attach to top-level imports and declarations",
+                   conditions.front().span);
+        }
+        if (!builtins.empty()) {
+            refuse_unattached();
+        }
+        std::vector<UserAnnotation> result;
+        attach_user_annotations(result);
         return result;
     }
     std::vector<TargetPredicate> target_annotations() {
@@ -1448,12 +1625,11 @@ class Parser {
                 space.text == "build" && at("::") && pos + 1 < ts.size() &&
                 (ts[pos + 1].text == "feature" || ts[pos + 1].text == "profile");
             if (space.text != "target" && !build_condition) {
-                if (!annotations::reserved_namespace(space.text)) {
-                    s.fail("E0901",
-                           "user-defined annotations remain unsupported; no annotation is ignored",
-                           start.span);
+                if (annotations::reserved_namespace(space.text)) {
+                    builtin_annotation(start, space);
+                } else {
+                    user_annotation(start, space);
                 }
-                builtin_annotation(start, space);
                 continue;
             }
             need("::");
@@ -3752,8 +3928,9 @@ class Parser {
     std::vector<TargetPredicate> gated_part(const char* what) {
         const size_t start = peek().span.start;
         auto conditions = target_annotations();
-        if (!builtins.empty()) {
+        if (!builtins.empty() || !user_annotations.empty()) {
             builtins.clear();
+            user_annotations.clear();
             s.fail("E0122", std::string("a ") + what + " takes conditions only",
                    Span{start, peek().span.start});
         }
@@ -3768,7 +3945,7 @@ class Parser {
             // H5.4 (spec 16 rule 5): conditions on a block statement; no `else` (D-H5.9).
             const size_t start = peek().span.start;
             auto conditions = target_annotations();
-            if (!builtins.empty() || !at("{")) {
+            if (!builtins.empty() || !user_annotations.empty() || !at("{")) {
                 s.fail("E0122",
                        "conditions inside a function attach to block statements only: "
                        "`@target::os(\"windows\") { .. }`",
@@ -3964,7 +4141,8 @@ class Parser {
                 // h3-1a nit: a stacked declaration starts at its first `@`, built-in or target.
                 const auto declaration_start = peek().span.start;
                 auto conditions = target_annotations();
-                if (!builtins.empty() && !directive_attachable()) {
+                if ((!builtins.empty() && !directive_attachable()) ||
+                    (!user_annotations.empty() && !user_annotation_attachable())) {
                     refuse_unattached(); // E0801 before the declaration parses (h3-1a nit)
                 }
                 pending.start = declaration_start;
@@ -3983,6 +4161,7 @@ class Parser {
                     const bool grouped = import_tree({}, items);
                     auto end = need(";").span.end;
                     for (auto& item : items) {
+                        import_aliases.insert(item.alias);
                         // D1104: a grouped item spans its own text (diagnostics, the editor
                         // index); a flat import keeps the whole declaration.
                         m.imports.push_back({std::move(item.path), std::move(item.alias),
@@ -4140,6 +4319,7 @@ class Parser {
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
                     enumeration.target_conditions = std::move(f.target_conditions);
+                    attach_user_annotations(enumeration.user_annotations);
                     enumeration.generics = generic_params();
                     if (eat("impl")) {
                         conformance_list(m, Type{enumeration.name}, enumeration_name.span, false,
@@ -4148,17 +4328,24 @@ class Parser {
                     }
                     mark(need("{"), SyntaxLayout::Enum);
                     while (!at("}") && peek().kind != Token::End) {
-                        // H5.4b: `@build::feature("d3d12") d3d12 { .. },` gates one variant.
+                        // H5.4b: `@build::feature("d3d12") d3d12 { .. },` gates one variant;
+                        // UA.1: user annotations may attach to variants too.
                         std::vector<TargetPredicate> variant_conditions;
+                        std::vector<UserAnnotation> variant_users;
                         const size_t variant_start = peek().span.start;
-                        if (at_condition()) {
-                            variant_conditions = gated_part("variant");
+                        if (at("@")) {
+                            variant_conditions = target_annotations();
+                            if (!builtins.empty()) {
+                                refuse_unattached();
+                            }
+                            attach_user_annotations(variant_users);
                         }
                         auto name = identifier();
                         Variant variant{name.text, name.span, {}};
-                        if (!variant_conditions.empty()) {
+                        if (!variant_conditions.empty() || !variant_users.empty()) {
                             variant.span.start = variant_start;
                             variant.target_conditions = std::move(variant_conditions);
+                            variant.user_annotations = std::move(variant_users);
                         }
                         if (at("wraps")) {
                             // R4b b3 (spec 8): contextual `name wraps E` = one field `cause: E`.
@@ -4170,12 +4357,14 @@ class Parser {
                             mark_previous(SyntaxLayout::List);
                             if (!at("}")) {
                                 do {
+                                    auto field_users = variant_field_annotations();
                                     bool visible = visibility();
                                     auto field = identifier();
                                     need(":");
                                     auto field_type = type();
                                     variant.fields.push_back(
                                         {field.text, field_type, field.span, visible});
+                                    variant.fields.back().user_annotations = std::move(field_users);
                                 } while (eat(",") && !at("}"));
                             }
                             variant.span.end = need("}").span.end;
@@ -4322,6 +4511,11 @@ class Parser {
                     attach_builtins(structure.annotations, c_union    ? annotations::CUnion
                                                            : c_struct ? annotations::CStruct
                                                                       : annotations::Struct);
+                    if (c_union) {
+                        refuse_unattached();
+                    } else {
+                        attach_user_annotations(structure.user_annotations);
+                    }
                     structure.generics = generic_params();
                     if (reflect_struct && !structure.generics.empty()) {
                         s.fail("E0901", "reflect of a generic struct is not implemented",
@@ -4350,7 +4544,9 @@ class Parser {
                                         return a.space == "layout" && a.name == "gpu";
                                     });
                     while (!at("}") && peek().kind != Token::End) {
-                        auto field_annotations = field_builtins(gpu_record, c_struct && !c_union);
+                        std::vector<UserAnnotation> field_users;
+                        auto field_annotations = field_builtins(gpu_record, c_struct && !c_union,
+                                                                !c_union, &field_users);
                         bool package = false;
                         bool visible = visibility(nullptr, &package);
                         auto name = identifier();
@@ -4371,6 +4567,7 @@ class Parser {
                             {name.text, field_type, {name.span.start, end.span.end}, visible});
                         structure.fields.back().package_only = package;
                         structure.fields.back().annotations = std::move(field_annotations);
+                        structure.fields.back().user_annotations = std::move(field_users);
                         if (default_value) {
                             structure.fields.back().has_default = true;
                             const Span at = default_value->span;
@@ -4506,6 +4703,7 @@ class Parser {
                     f.unsafe_function = f.c_abi == Function::CAbi::Extern;
                     if (!c_storage) {
                         attach_builtins(f.annotations, annotations::CFunction); // R6a.8
+                        attach_user_annotations(f.user_annotations);
                     }
                 }
                 if (!at("fn")) {
@@ -4673,6 +4871,11 @@ class Parser {
                 if (f.c_abi == Function::CAbi::None) {
                     // SA.6 slice 3 (D-C296): `@runtime::builtin` on a plain fn.
                     attach_builtins(f.annotations, annotations::Function);
+                    if (!f.destructor_target.empty()) {
+                        refuse_unattached();
+                    } else {
+                        attach_user_annotations(f.user_annotations);
+                    }
                     f.builtin = std::ranges::any_of(f.annotations, [](const auto& a) {
                         return a.space == "runtime" && a.name == "builtin";
                     });
