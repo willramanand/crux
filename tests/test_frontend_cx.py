@@ -1890,6 +1890,48 @@ pub extern C let shared_sym: i32;
 """,
 }
 
+# Struct and field directives: literal `@layout::align` / `packed` pass; check_bitfield's E0842 /
+# E0901 on native struct fields.
+DIRECTIVE_FILES = {
+    "main.cx": """module main;
+
+@layout::align(8)
+struct Aligned {
+    bytes: u8[52];
+}
+
+@layout::packed
+struct Bits {
+    @layout::bits(3)
+    low: u8;
+    @layout::bits(1)
+    on: bool;
+    @layout::align(4)
+    wide: u32;
+}
+
+struct Wide {
+    @layout::bits(9)
+    a: u8;
+}
+
+struct Real {
+    @layout::bits(3)
+    a: f32;
+}
+
+struct Both {
+    @layout::bits(3)
+    @layout::align(4)
+    a: u32;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 # Named array lengths (s6 subset): literal const items, `-` and `+ - * /` over them, and the
 # fold_length_value refusals.
 LENGTH_FILES = {
@@ -2149,6 +2191,11 @@ def crux_checker(cruxc, work):
         "invalid array length arithmetic: division by zero",
         "invalid array length arithmetic: negative result", "unknown constant 'Missing' in array length",
         "array length must be a constant expression of integer literals, const names and + - * /"])
+    types_parity(cruxc, work, "directives", DIRECTIVE_FILES, [
+        'fields struct "Aligned" 0', 'field "bytes" "u8[52]"', 'field "low" "u8"', 'field "on" "bool"',
+        'field "wide" "u32"', "@layout::bits(9) on field 'a' of type u8 needs a width from 1 to 8",
+        "@layout::bits needs an integer field type; field 'a' has type f32",
+        "'@layout::align' on a bitfield field is not modelled yet (H3.3b)"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
         "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])

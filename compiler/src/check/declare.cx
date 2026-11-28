@@ -6382,6 +6382,79 @@ fn repeated(c: &mut C, id: u32): bool {
     return false;
 }
 
+// check_bitfield on a native struct field: `@layout::bits(W)` needs an integer (or bool) field
+// type and 1 <= W <= its width (E0842); `@layout::align` beside it is not modelled (E0901).
+// A spelling other than a built-in scalar name punts (the alias display is not ported).
+fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32): u8 {
+    var at: u32 = 0;
+    var align = false;
+    let count = view::count(v, f, CxfTag.annotations);
+    for (var j: u32 = 0; j < count; j += 1) {
+        let a = child(c, v, f, CxfTag.annotations, j, ast::k_annotation);
+        if (a == 0) {
+            return stop;
+        }
+        let space = view::text(v, string(c, v, a, CxfTag.space));
+        if (slice::eq<u8>(space, "layout".bytes())) {
+            if (slice::eq<u8>(view::name(v, a), "bits".bytes()) && at == 0) {
+                at = a;
+            } else if (slice::eq<u8>(view::name(v, a), "align".bytes())) {
+                align = true;
+            }
+        }
+    }
+    if (at == 0) {
+        return ok;
+    }
+    let start = v.starts[at as usize];
+    let end = v.ends[at as usize];
+    if (align) {
+        msg_start(c);
+        msg_text(c, "'@layout::align' on a bitfield field is not modelled yet (H3.3b)");
+        return fail(c, "E0901", start, end);
+    }
+    let width = (view::num(v, at, CxfTag.number, 0) as u64) | ((view::num(v, at, CxfTag.number_hi, 0) as u64) << 32);
+    let written = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+    if (written == 0 || v.subs[written as usize] != ast::ty_named || view::has(v, written, CxfTag.args) ||
+        view::num(v, written, CxfTag.form, 0) != 0) {
+        return punt(c, "fields-bitfield");
+    }
+    let spelled = view::name(v, written);
+    if (bits(spelled) == 0 || !direct_name(c, v, v.root, spelled)) {
+        return punt(c, "fields-bitfield");
+    }
+    let is_bool = slice::eq<u8>(spelled, "bool".bytes());
+    if (!is_bool && (floating(spelled) || slice::eq<u8>(spelled, "char".bytes()))) {
+        msg_start(c);
+        msg_text(c, "@layout::bits needs an integer field type; field '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' has type ");
+        if (!display_type(c, t)) {
+            return punt(c, "type-display");
+        }
+        return fail(c, "E0842", start, end);
+    }
+    var limit: u64 = bits(spelled) as u64;
+    if (is_bool) {
+        limit = 1;
+    }
+    if (width == 0 || width > limit) {
+        msg_start(c);
+        msg_text(c, "@layout::bits(");
+        number(&mut c.msg, width);
+        msg_text(c, ") on field '");
+        c.msg.extend_from_slice(name);
+        msg_text(c, "' of type ");
+        if (!display_type(c, t)) {
+            return punt(c, "type-display");
+        }
+        msg_text(c, " needs a width from 1 to ");
+        number(&mut c.msg, limit);
+        return fail(c, "E0842", start, end);
+    }
+    return ok;
+}
+
 fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     let node = c.n_node[k];
     if (flag(v, node, CxfTag.c_layout) || flag(v, node, CxfTag.c_union) || flag(v, node, CxfTag.c_enum) ||
@@ -6397,10 +6470,12 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         if (a == 0) {
             return stop;
         }
-        let space = view::text(v, string(c, v, a, CxfTag.space));
-        if (!slice::eq<u8>(space, "runtime".bytes()) || !slice::eq<u8>(view::name(v, a), "lang_item".bytes())) {
+        // fold_directive_constants (`@layout::align(PAGE)`) is not ported; a literal directive
+        // (`@layout::align(8)` / `packed` / `lang_item`) has no fields-phase check on a struct.
+        if (view::has(v, a, CxfTag.constant)) {
             return punt(c, "fields-annotation");
         }
+
     }
     let tp = c.g.n_tp_first[k];
     if (!template_scope(c, v, node, tp, false)) {
@@ -6416,8 +6491,15 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         if (f == 0) {
             return stop;
         }
-        if (view::count(v, f, CxfTag.annotations) != 0) {
-            return punt(c, "fields-annotation");
+        let field_annotations = view::count(v, f, CxfTag.annotations);
+        for (var j: u32 = 0; j < field_annotations; j += 1) {
+            let a = child(c, v, f, CxfTag.annotations, j, ast::k_annotation);
+            if (a == 0) {
+                return stop;
+            }
+            if (view::has(v, a, CxfTag.constant)) {
+                return punt(c, "fields-annotation");
+            }
         }
         let start = v.starts[f as usize];
         let end = v.ends[f as usize];
@@ -6443,6 +6525,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             msg_start(c);
             msg_text(c, "borrowed references can only be stored in ref struct fields");
             return fail(c, "E0204", start, end);
+
         } else if (references_borrowing(c, t)) {
             msg_start(c);
             let kind = c.types.kind(t);
@@ -6460,6 +6543,10 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             msg_start(c);
             msg_text(c, "struct fields cannot have type void");
             return fail(c, "E0102", start, end);
+        }
+        let rb = bitfield(c, v, f, name, t);
+        if (rb != ok) {
+            return rb;
         }
         field_line(c, "    field ", name, t);
         c.s.nf_name.push(fid);
@@ -6521,9 +6608,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
             if (f == 0) {
                 return stop;
             }
-            if (view::count(v, f, CxfTag.annotations) != 0) {
-                return punt(c, "fields-annotation");
-            }
+            // An enum payload field's directives have no fields-phase check (no fold either).
             let start = v.starts[f as usize];
             let end = v.ends[f as usize];
             let name = view::name(v, f);
