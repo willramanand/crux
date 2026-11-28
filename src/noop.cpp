@@ -470,6 +470,11 @@ std::string sanitizers_json(const TargetDescription& target) {
     return json + "]";
 }
 
+bool incremental_disabled_by_environment() {
+    const auto value = environment_value("CRUX_NO_INCREMENTAL").value_or("");
+    return !value.empty() && value != "0";
+}
+
 bool noop_allowed(const NoopRequest& request) {
     // Fault-injected builds never use the store (D41), nor this; neither does a build that
     // will fail for a missing LLVM / linker (reported by the slow path), nor one whose compiler
@@ -479,7 +484,8 @@ bool noop_allowed(const NoopRequest& request) {
     const auto recheck = environment_value("CRUX_INTERNAL_RECHECK_INSTANCES").value_or("");
     return !environment_value("CRUX_INTERNAL_IR_FAULT") && recheck != "1" && recheck != "fault" &&
            !environment_value("CRUX_INTERNAL_IR_FAULT_CGU") &&
-           !environment_value("CRUX_INTERNAL_CACHE_FAULT") && !request.toolchain.llvm_missing &&
+           !environment_value("CRUX_INTERNAL_CACHE_FAULT") &&
+           !incremental_disabled_by_environment() && !request.toolchain.llvm_missing &&
            !request.toolchain.linker_missing && !request.toolchain.compiler.empty();
 }
 

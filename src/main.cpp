@@ -23,6 +23,7 @@
 #include "runtime_embed.hpp"
 #include "stack.hpp"
 #include "summary.hpp"
+#include "verify_incremental.hpp"
 
 #include <algorithm>
 #include <array>
@@ -93,7 +94,9 @@ void help() {
                  "function x N, default "
               << default_borrow_work_scale
               << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
-                 "thread)\n";
+                 "thread), --no-incremental (build: read no cache, like a clean build; "
+                 "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
+                 "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -481,6 +484,10 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::string> link_libraries;
     // L3 (D639): `--test` builds the test runner executable (LoweringOptions::test).
     bool test_build = false;
+    // P2 b8 kill switch: `--no-incremental` / CRUX_NO_INCREMENTAL=1 reads no cache (input-manifest
+    // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
+    // would; the records are still written.
+    bool no_incremental = incremental_disabled_by_environment();
     // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
     // never import, loaded anyway so their tests run.
     std::string test_modules_path;
@@ -674,6 +681,11 @@ static int run_compiler(int argc, char** argv) {
                 header_path = fs::absolute(value()).lexically_normal();
             } else if (arg == "--test") {
                 test_build = true;
+            } else if (arg == "--no-incremental") {
+                no_incremental = true;
+            } else if (arg == "--verify-incremental") {
+                // main() takes it off a build's arguments (verify_incremental.hpp).
+                source.fail("E0005", "--verify-incremental works with build only", {0, 0});
             } else if (arg == "--test-modules") {
                 test_modules_path = value();
             } else if (arg == "-o" || arg == "--output") {
@@ -1089,9 +1101,9 @@ static int run_compiler(int argc, char** argv) {
 #endif
         }
         const bool input_fast_path =
-            !noop_checked && command != "check" && !emit_llvm && !emit_obj && layout_path.empty() &&
-            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
-            fault == IrFault::None && noop_allowed(request);
+            !noop_checked && !no_incremental && command != "check" && !emit_llvm && !emit_obj &&
+            layout_path.empty() && panic_gate.entries.empty() &&
+            panic_gate.allowlist_path.empty() && fault == IrFault::None && noop_allowed(request);
         const auto input_hit =
             input_fast_path ? check_noop(request, timings, secret_value, entry_read) : std::nullopt;
         if (input_hit) {
@@ -1099,6 +1111,10 @@ static int run_compiler(int argc, char** argv) {
             // loaded); every check passed when the manifest was written and its inputs are equal.
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
+            }
+            if (const auto record = environment_value("CRUX_INTERNAL_BUILD_RECORD");
+                record && !record->empty()) {
+                write_file(*record, build_record_header(fs::absolute(input_hit->output), true));
             }
             const auto [out, err] = noop_hit_report(request, json, target, input_hit->output);
             std::cout << out;
@@ -1154,7 +1170,7 @@ static int run_compiler(int argc, char** argv) {
             test_modules_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
             environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
             summaries.emplace();
-            summaries->read = !summaries_retry();
+            summaries->read = !summaries_retry() && !no_incremental; // still recorded
             summaries->context = compiler_identity + "\n" + target_description_json(*selected) +
                                  "\ncommand=" + command + (test_build ? " test" : "") +
                                  "\nconditions=" + build_conditions_key(build) +
@@ -1598,12 +1614,14 @@ static int run_compiler(int argc, char** argv) {
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
                  o2_cgus_name(o2_cgus())},
                 program, cgus, unit_input);
-            if (use_store) {
+            // P2 b8: no manifest = no reuse and no early cutoff (its interface-keyed entries are
+            // what a cutoff hits); the one this build writes starts fresh, as a clean build's.
+            if (use_store && !no_incremental) {
                 manifest = read_manifest(secret, manifest_file, manifest_read_entries(cgu_count));
             }
             if (copying) {
                 base_keys = keys;
-                if (use_store) {
+                if (use_store && !no_incremental) { // P2 b8: as the manifest
                     copy_records = read_copies(secret, copies_file, copies_size_bound(cgu_count));
                 }
                 std::map<Digest, const CopyRecord*> by_base;
@@ -1650,6 +1668,11 @@ static int run_compiler(int argc, char** argv) {
                     std::rethrow_exception(error);
                 }
             }
+            // Test-only stale-cache mutant (P2 b8, --verify-incremental's RED proof):
+            // CRUX_INTERNAL_CACHE_FAULT=stale-object reuses a missing CGU's object from the
+            // previous build's entry at the same CGU index, as if its key had missed the edit.
+            const bool stale_fault = environment_value("CRUX_INTERNAL_CACHE_FAULT") ==
+                                     std::optional<std::string>("stale-object");
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
                 if (present[i] != 0) {
@@ -1658,6 +1681,15 @@ static int run_compiler(int argc, char** argv) {
                     digests[i] = found->second->digest;
                     sizes[i] = found->second->size;
                     objects[i] = store.path(keys[i]);
+                } else if (const ManifestEntry* old =
+                               stale_fault && manifest && i < manifest->cgus.size()
+                                   ? &manifest->cgus[i]
+                                   : nullptr;
+                           old && store.get(old->key, old->digest, old->size)) {
+                    reused[i] = true;
+                    digests[i] = old->digest;
+                    sizes[i] = old->size;
+                    objects[i] = store.path(old->key);
                 } else {
                     misses.push_back(i);
                 }
@@ -2277,6 +2309,12 @@ static int run_compiler(int argc, char** argv) {
         active.clear();
         // metadata.json, the CGU manifest and the input manifest (stage `metadata`).
         StageScope records("metadata");
+        // P2 b8: the build record --verify-incremental compares (verify_incremental.hpp).
+        const auto build_record_file = environment_value("CRUX_INTERNAL_BUILD_RECORD");
+        std::optional<std::string> build_record;
+        if (build_record_file && !build_record_file->empty()) {
+            build_record = build_record_header(fs::absolute(output), false);
+        }
         // Content hashes (sources, interfaces) count toward the bytes_hashed counter.
         auto content_fingerprint = [&](const std::string& text) {
             timings.counters.bytes_hashed += text.size();
@@ -2344,9 +2382,19 @@ static int run_compiler(int argc, char** argv) {
             metadata << (i ? "," : "") << "{\"name\":" << json_string(name) << ",\"key\":\""
                      << to_hex(keys[i]) << "\",\"digest\":\"" << to_hex(digests[i])
                      << "\",\"reused\":" << (reused[i] ? "true" : "false") << '}';
+            if (build_record) {
+                // Where the linked object is kept: the store (a built one that could not be
+                // stored stays in staging, removed below; the verifier then copies nothing).
+                *build_record +=
+                    build_record_cgu(i, name, to_hex(keys[i]), to_hex(digests[i]), reused[i],
+                                     reused[i] ? objects[i] : store.path(keys[i]));
+            }
         }
         metadata << "]}\n";
         replace_file(cache / "metadata.json", metadata.str());
+        if (build_record) {
+            write_file(*build_record_file, *build_record);
+        }
         if (linked && use_store) {
             // Written last (D40): it vouches only for objects already in the store and the
             // executable already published; an interrupted build leaves the old manifest, whose
@@ -2575,6 +2623,11 @@ static int run_compiler(int argc, char** argv) {
 int main(int argc, char** argv) {
     crux::tune_process();
     try {
+        // P2 b8: `build --verify-incremental` (or CRUX_VERIFY_INCREMENTAL=1) runs this build and
+        // a clean shadow of it as child processes and compares them (verify_incremental.hpp).
+        if (auto verified = verify_incremental_arguments(argc, argv)) {
+            return verify_incremental(*verified);
+        }
         // The whole invocation, destructors included, runs on the frontend stack (stack.hpp).
         // P2 b4: a stale module summary throws before anything is published; the build then
         // reruns once with summaries recorded but not read.

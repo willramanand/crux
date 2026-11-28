@@ -14002,6 +14002,97 @@ fn main():i32{
         main.write_text(main.read_text().replace("a + 6", "a + 7"))
         self.assertEqual(build(13), 1)
 
+    def incremental_fixture(self):
+        return self.module_fixture({
+            "main.cx": "module app; import lib; import dep;"
+                       " fn main(): i32 { return lib::twice(3) + dep::pick(1, 2); }",
+            "lib.cx": "module lib; pub fn twice(x: i32): i32 { let y = x * 2; return y; }",
+            "dep.cx": "module dep; pub fn pick<T: Copy>(a: T, b: T): T { return a; }"})
+
+    def test_no_incremental_kill_switch(self):
+        # P2 b8: `--no-incremental` / CRUX_NO_INCREMENTAL=1 reads no cache (no-op, summaries,
+        # CGU manifest + early cutoff): every CGU is built, the executable equals a clean build's.
+        source = self.incremental_fixture()
+        executable = source.parent / "inc.exe"; timing = source.parent / "t.json"
+        cache = source.parent / "cache"
+        def build(*extra, env=None, output=executable, cache_root=cache):
+            result = self.invoke("build", source, "-o", output, "--cache-root", cache_root,
+                                 "--timings", timing, *extra, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(timing.read_text())
+            c = data["counters"]
+            return data["cache_hit"], c["cgus_built"], c["cgus_reused"], c["units_summarized"]
+        cold = build()
+        self.assertEqual(cold[0], False)
+        self.assertEqual(build()[0], True) # the no-op
+        lib = source.parent / "lib.cx"
+        lib.write_text(lib.read_text().replace("x * 2", "x * 4"))
+        self.assertEqual(build()[2], cold[1] - 1) # incremental: only lib rebuilt
+        lib.write_text(lib.read_text().replace("x * 4", "x * 5"))
+        self.assertEqual(build("--no-incremental"), (False, cold[1], 0, 0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 16)
+        clean = source.parent / "clean" / "inc.exe"
+        build(output=clean, cache_root=source.parent / "clean-cache")
+        self.assertEqual(executable.read_bytes(), clean.read_bytes())
+        # Unchanged sources: the environment switch skips the no-op and every reuse too.
+        self.assertEqual(build(env={"CRUX_NO_INCREMENTAL": "1"}), (False, cold[1], 0, 0))
+        self.assertEqual(build(env={"CRUX_NO_INCREMENTAL": "0"})[0], True)
+
+    def test_verify_incremental(self):
+        # P2 b8: `--verify-incremental` shadows each build with a clean one in a temp dir and
+        # compares objects + executable: passes over body / interface / generic instance edits
+        # and an added / removed module; a stale reused object (test-only mutant) is caught
+        # with the module named and a repro dump kept.
+        source = self.incremental_fixture()
+        executable = source.parent / "ver.exe"; cache = source.parent / "cache"
+        temp = source.parent / "tmp"; temp.mkdir()
+        env = {"TMP": str(temp), "TEMP": str(temp), "TMPDIR": str(temp)}
+        def build(code, extra_env=None):
+            result = self.invoke("build", source, "-o", executable, "--cache-root", cache,
+                                 "--verify-incremental", env={**env, **(extra_env or {})})
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return result.stderr
+        def edit(name, old, new):
+            path = source.parent / name
+            path.write_text(path.read_text().replace(old, new))
+        self.assertIn("matches a clean build (4 CGUs", build(0)) # + the instance shard
+        self.assertIn("matches a clean build (no-op hit", build(0))
+        edit("lib.cx", "x * 2", "x * 3") # body
+        self.assertIn("matches a clean build", build(0))
+        edit("lib.cx", "pub fn twice", "pub fn extra(): i32 { return 1; } pub fn twice") # interface
+        self.assertIn("matches a clean build", build(0))
+        edit("main.cx", "fn main(): i32 {", # a new generic instance (pick<bool>)
+             "fn main(): i32 { if (!dep::pick(true, false)) { return 0; }")
+        self.assertIn("matches a clean build", build(0))
+        (source.parent / "added.cx").write_text("module added; pub fn one(): i32 { return 1; }")
+        edit("main.cx", "import dep;", "import dep; import added;")
+        edit("main.cx", "return lib::twice(3)", "return added::one() + lib::twice(3)")
+        self.assertIn("matches a clean build (5 CGUs", build(0))
+        edit("main.cx", "import dep; import added;", "import dep;")
+        edit("main.cx", "return added::one() + lib::twice(3)", "return lib::twice(3)")
+        self.assertIn("matches a clean build (4 CGUs", build(0))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 10)
+        self.assertEqual(list(temp.iterdir()), []) # a match keeps nothing
+        # RED proof: the stale-object mutant reuses lib's previous object after a body edit.
+        edit("lib.cx", "x * 3", "x * 7")
+        err = build(1, {"CRUX_INTERNAL_CACHE_FAULT": "stale-object"})
+        self.assertIn("differs from a clean build: CGU", err)
+        self.assertIn("(module `lib`) object differs (the incremental build reused", err)
+        dumps = list(temp.iterdir())
+        self.assertEqual(len(dumps), 1, dumps)
+        self.assertIn(str(dumps[0]), err)
+        for name in ("inputs.txt", "incremental.record", "clean.record", "incremental.o",
+                     "clean.o"):
+            self.assertTrue((dumps[0] / name).is_file(), name)
+        self.assertNotEqual((dumps[0] / "incremental.o").read_bytes(),
+                            (dumps[0] / "clean.o").read_bytes())
+        self.assertIn("CRUX_INTERNAL_CACHE_FAULT=stale-object",
+                      (dumps[0] / "inputs.txt").read_text())
+        # Only a build verifies; another command refuses the flag.
+        result = self.invoke("check", source, "--verify-incremental")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--verify-incremental works with build only", result.stdout + result.stderr)
+
     def test_module_summaries_lazy_bodies(self):
         # P2 b4 slice 2: a summarized unit's plain bodies are never lexed or parsed (spans in the
         # summary); a lazy unit whose prediction then misses (an import's surface changed)

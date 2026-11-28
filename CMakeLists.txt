@@ -388,7 +388,7 @@ target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend crux_noop ${CMAKE_DL_LIBS})
 target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(cruxc src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
+add_executable(cruxc src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
 target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared

@@ -666,6 +666,10 @@ void help() {
            "unlimited)\n"
            "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
            "function x N, 0 = unlimited)\n"
+           "  crux build|run|test [--no-incremental]  (read no build cache: a clean-equivalent "
+           "build; env CRUX_NO_INCREMENTAL=1)\n"
+           "  crux build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
+           "dir; a differing object / executable is an error with a repro dump)\n"
            "  crux test [FILTER] [--release]  (`test` declarations whose module::name contains "
            "FILTER, then standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
@@ -846,6 +850,14 @@ int run_project(int argc, char** argv) {
         std::string profile;
         std::vector<std::string> requested_features;
         bool no_default_features = false, all_features = false;
+        // P2 b8 (TOOLCHAIN.md "Incremental builds"): passed to cruxc; either skips the driver's
+        // own input-manifest no-op (CRUX_NO_INCREMENTAL is inherited and read by both).
+        bool no_incremental = false;
+        // CRUX_VERIFY_INCREMENTAL is the flag's alias: it must also skip the in-process no-op, or
+        // the stale no-op hit it exists to catch is never compared.
+        const auto verify_environment =
+            crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
+        bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
@@ -963,6 +975,10 @@ int run_project(int argc, char** argv) {
                     throw cp::Error("PKG0001",
                                     "--error-limit takes a decimal count (0 = unlimited)");
                 }
+            } else if (arg == "--no-incremental") {
+                no_incremental = true;
+            } else if (arg == "--verify-incremental") {
+                verify_incremental = true;
             } else if (arg == "--borrow-work-scale") {
                 borrow_scale = value();
                 if (!crux::parse_count(borrow_scale)) {
@@ -1393,7 +1409,7 @@ int run_project(int argc, char** argv) {
                 !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
-            if (!checking && !panic_gated) {
+            if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
                 if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
                                                destination, report_path, crux::opt_option(opt),
                                                debug_level, sanitize_key, jobs, borrow_scale,
@@ -1485,6 +1501,12 @@ int run_project(int argc, char** argv) {
                 }
                 if (!borrow_scale.empty()) {
                     command.insert(command.end(), {"--borrow-work-scale", borrow_scale});
+                }
+                if (no_incremental && !checking) {
+                    command.push_back("--no-incremental");
+                }
+                if (verify_incremental && !checking) {
+                    command.push_back("--verify-incremental");
                 }
                 if (!jobs.empty() && !checking) {
                     command.insert(command.end(), {"-j", jobs});

@@ -2533,6 +2533,38 @@ fn main(): i32 {
         self.assertEqual(data['counters'].get('cgus_built',0),0)
         build(command='run',expected=8)
 
+    def test_incremental_kill_switch_and_verify(self):
+        """P2 b8: `crux build --no-incremental` skips crux's own no-op and passes the switch to
+        cruxc (nothing reused); `--verify-incremental` reaches cruxc, whose clean shadow build
+        matches and leaves its temp directory empty."""
+        app=self.new('kill-app')
+        (app/'src/main.cx').write_text('module main; fn main():i32{return 9;}')
+        timings=self.root/'timings.json'
+        temp=self.root/'verify-tmp'; temp.mkdir()
+        env={**os.environ,'TMP':str(temp),'TEMP':str(temp),'TMPDIR':str(temp)}
+        def build(*extra):
+            timings.unlink(missing_ok=True)
+            report=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--timings',timings,*extra,env=env)
+            return report,json.loads(timings.read_text())
+        build()
+        report,data=build('--no-incremental')
+        self.assertNotIn('input_manifest',[phase['name'] for phase in report['phases']])
+        self.assertEqual(data['counters']['cgus_reused'],0)
+        self.assertGreater(data['counters']['cgus_built'],0)
+        report,_=build('--verify-incremental')
+        self.assertIn('--verify-incremental: matches a clean build',report['compiler_stderr'])
+        self.assertEqual(list(temp.iterdir()),[])
+        # CRUX_VERIFY_INCREMENTAL=1 is the flag's alias: the unchanged rebuild skips crux's own
+        # no-op too, so cruxc runs and compares (no silent no-op hit with nothing compared). The
+        # default Windows debug build skips cruxc's no-op under verify (D-P2.57): "(1 CGUs)" there.
+        build() # a plain build records the no-op state first
+        timings.unlink(missing_ok=True)
+        report=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--timings',timings,
+                           env={**env,'CRUX_VERIFY_INCREMENTAL':'1'})
+        self.assertNotIn('input_manifest',[phase['name'] for phase in report['phases']])
+        self.assertIn('matches a clean build',report['compiler_stderr'])
+        self.assertEqual(list(temp.iterdir()),[])
+
     def test_build_timings_cannot_overwrite_metadata(self):
         app=self.new('app')
         self.invoke('build','--manifest-path',app/'crux.toml','--offline')
