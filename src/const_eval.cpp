@@ -52,8 +52,44 @@ bool runnable(const Type& t) {
     if (t.form == Type::Array) {
         return t.length != Type::unsized && t.element && runnable(*t.element);
     }
+    if (t.form == Type::Optional) {
+        return t.element && runnable(*t.element);
+    }
     return t.form == Type::Named && t.name != "void" &&
            (scalar(t) || t.string_view() || (!t.integer() && !t.floating()));
+}
+bool is_std_meta_builtin(const Expr& e, const Program* program = nullptr) {
+    if (e.kind != Expr::Call || !e.instance_call || !e.instance_call->generic ||
+        !e.instance_call->generic->builtin) {
+        return false;
+    }
+    const Function* g = e.instance_call->generic;
+    if (g->link_name.starts_with("crux_fn_std.meta$")) {
+        return true;
+    }
+    if (!program) {
+        return false;
+    }
+    for (const auto& unit : program->units) {
+        if (unit->shipped_std && unit->module.name == "std.meta") {
+            const auto& fns = unit->module.functions;
+            if (!fns.empty() && g >= fns.data() && g < fns.data() + fns.size()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+std::string short_type_name(const Program& program, const Type& t) {
+    if (t.form == Type::Named) {
+        if (const auto st = program.structures->find(t.name); st != program.structures->end()) {
+            return st->second->name;
+        }
+        if (const auto en = program.enumerations->find(t.name); en != program.enumerations->end()) {
+            return en->second->name;
+        }
+    }
+    return display_type(t);
 }
 // L-7 slice 4: a float travels as its f64 bit pattern; f32 results round through float
 // after each operation (exact for + - * / from double, so it matches f32 hardware).
@@ -85,9 +121,55 @@ struct Machine {
     const Generics* generics = nullptr;
     const Function* instance_of = nullptr;
     std::vector<Type> instance_args{};
+    struct MetaScope {
+        enum class Kind { StructField, Variant, VariantField };
+        Kind kind = Kind::StructField;
+        int symbol = 0;
+        std::string param_name;
+        Type target_type;
+        Type field_type;
+        size_t index = 0;
+        const Structure* structure = nullptr;
+        const Enumeration* enumeration = nullptr;
+        size_t variant_index = 0;
+    };
+    std::vector<MetaScope> meta_scopes{};
 
+    const MetaScope* find_meta_scope(int sym) const {
+        for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+            if (it->symbol == sym) {
+                return &(*it);
+            }
+        }
+        return nullptr;
+    }
+    Type substitute_meta(const Type& t) const {
+        if (t.form == Type::Parameter) {
+            for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+                if (!it->param_name.empty() && it->param_name == t.name) {
+                    return it->field_type;
+                }
+            }
+            return t;
+        }
+        if (t.form == Type::Array && t.element) {
+            return Type::array(substitute_meta(*t.element), t.length, t.length_text);
+        }
+        if ((t.form == Type::Optional || t.form == Type::SharedReference ||
+             t.form == Type::MutableReference || t.form == Type::Pointer ||
+             t.form == Type::ConstPointer || t.form == Type::Owner) &&
+            t.element) {
+            return Type::compose(t.form, substitute_meta(*t.element));
+        }
+        if (t.form == Type::Result && t.element && t.error) {
+            return Type::result(substitute_meta(*t.element), substitute_meta(*t.error));
+        }
+        return t;
+    }
     Type concrete(const Type& t) const {
-        return instance_of ? generics->substitute(*instance_of, instance_args, t) : t;
+        const Type substituted =
+            instance_of ? generics->substitute(*instance_of, instance_args, t) : t;
+        return substitute_meta(substituted);
     }
 
     [[noreturn]] void fail(std::string why, Span at) {
@@ -303,6 +385,15 @@ struct Machine {
             break;
         case Expr::Boolean:
             return e.text == "true";
+        case Expr::Null:
+            return Value{0};
+        case Expr::Present:
+            if (e.args.size() == 1 && e.args[0]) {
+                Value v(1);
+                v.parts.push_back(eval(*e.args[0]));
+                return v;
+            }
+            break;
         case Expr::PlaceValue:
             if (e.args.empty() && place_value) {
                 return copied(*place_value, e.span);
@@ -384,6 +475,9 @@ struct Machine {
             }
             break;
         case Expr::Call:
+            if (is_std_meta_builtin(e, generics ? generics->program : nullptr)) {
+                return meta_call(e);
+            }
             if (const Function* f = resolve(e)) {
                 std::vector<Value> args;
                 args.reserve(e.args.size());
@@ -421,6 +515,34 @@ struct Machine {
                 out.parts.emplace_back(Wide(lo));
                 return out;
             }
+            if (e.text == "meta_has_hidden") {
+                if (!generics || !generics->program) {
+                    fail("meta::has_hidden cannot run here at compile time", e.span);
+                }
+                return meta_has_hidden(*generics->program, concrete(e.cast_type),
+                                       generics->site_module)
+                           ? Wide{1}
+                           : Wide{0};
+            }
+            if (e.text == "meta_fn_annotation" || e.text == "meta_fn_has_annotation") {
+                if (!generics || !generics->program) {
+                    fail("meta::annotation cannot run here at compile time", e.span);
+                }
+                const Type ann = concrete(e.cast_type);
+                const std::vector<UserAnnotation>* list = nullptr;
+                for (const auto& unit : generics->program->units) {
+                    for (const auto& fn_item : unit->module.functions) {
+                        if (fn_item.link_name == e.link_name) {
+                            list = &fn_item.user_annotations;
+                            break;
+                        }
+                    }
+                    if (list) {
+                        break;
+                    }
+                }
+                return annotation_lookup(list, ann, e.text == "meta_fn_has_annotation");
+            }
             break;
         case Expr::Variant: {
             // RF2.d.6 (D1098): an enum value = its tag in `bits`, payload fields in `parts`
@@ -444,6 +566,118 @@ struct Machine {
             break;
         }
         fail("this expression is not a compile-time value", e.span);
+    }
+    Value annotation_lookup(const std::vector<UserAnnotation>* list, const Type& ann,
+                            bool has_only) {
+        const UserAnnotation* hit = nullptr;
+        if (list) {
+            for (const auto& ua : *list) {
+                if (ua.resolved_struct == ann.name.str()) {
+                    hit = &ua;
+                    break;
+                }
+            }
+        }
+        if (has_only) {
+            return Value{Wide{hit ? 1 : 0}};
+        }
+        if (hit && hit->evaluated) {
+            Value out(1);
+            out.parts.push_back(eval(*hit->evaluated));
+            return out;
+        }
+        return Value{0};
+    }
+    Value meta_call(const Expr& e) {
+        if (!generics || !generics->program) {
+            fail("std::meta queries cannot run here at compile time", e.span);
+        }
+        const Program& prog = *generics->program;
+        const std::string& method = e.instance_call->generic->name;
+        if (method.starts_with("Field.")) {
+            const MetaScope* scope = e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+            if (!scope || scope->kind == MetaScope::Kind::Variant) {
+                fail("`meta::Field` method has no enclosing `const for` iteration", e.span);
+            }
+            const Field& fld =
+                scope->kind == MetaScope::Kind::VariantField
+                    ? scope->enumeration->variants[scope->variant_index].fields[scope->index]
+                    : scope->structure->fields[scope->index];
+            if (method == "Field.name") {
+                charge(std::max<uint64_t>(1, fld.name.size()), e.span);
+                Value v;
+                v.text = fld.name;
+                return v;
+            }
+            if (method == "Field.index") {
+                return Value{Wide(scope->index)};
+            }
+            if (method == "Field.offset") {
+                if (scope->kind != MetaScope::Kind::StructField) {
+                    fail("`meta::Field.offset` only applies to struct fields", e.span);
+                }
+                return Value{Wide(meta_field_offset(prog, scope->target_type, scope->index))};
+            }
+            if (method == "Field.is") {
+                const Type want = concrete(e.instance_call->args[2]);
+                return Value{Wide{scope->field_type == want ? 1 : 0}};
+            }
+            if (method == "Field.has" || method == "Field.annotation") {
+                const Type ann = concrete(e.instance_call->args[2]);
+                return annotation_lookup(&fld.user_annotations, ann, method == "Field.has");
+            }
+            fail("borrow method `" + method + "` cannot run inside a `const fn`", e.span);
+        }
+        if (method.starts_with("Variant.")) {
+            const MetaScope* scope = e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+            if (!scope || scope->kind != MetaScope::Kind::Variant) {
+                fail("`meta::Variant` method has no enclosing `const for` iteration", e.span);
+            }
+            const Variant& var = scope->enumeration->variants[scope->variant_index];
+            if (method == "Variant.name") {
+                charge(std::max<uint64_t>(1, var.name.size()), e.span);
+                Value v;
+                v.text = var.name;
+                return v;
+            }
+            if (method == "Variant.tag") {
+                return Value{Wide(scope->variant_index)};
+            }
+            if (method == "Variant.has" || method == "Variant.annotation") {
+                const Type ann = concrete(e.instance_call->args[1]);
+                return annotation_lookup(&var.user_annotations, ann, method == "Variant.has");
+            }
+            fail("borrow method `" + method + "` cannot run inside a `const fn`", e.span);
+        }
+        if (method.starts_with("Type.")) {
+            Type target = concrete(e.args[0]->type);
+            if (target.form == Type::Named && prog.structures) {
+                if (const auto st = prog.structures->find(target.name);
+                    st != prog.structures->end() && !st->second->instance_args.empty()) {
+                    target = concrete(st->second->instance_args[0]);
+                }
+            }
+            if (method == "Type.name") {
+                const std::string s = short_type_name(prog, target);
+                charge(std::max<uint64_t>(1, s.size()), e.span);
+                Value v;
+                v.text = s;
+                return v;
+            }
+            const Type ann = concrete(e.instance_call->args[1]);
+            const std::vector<UserAnnotation>* list = nullptr;
+            if (target.form == Type::Named) {
+                if (const auto st = prog.structures->find(target.name);
+                    st != prog.structures->end()) {
+                    list = &st->second->user_annotations;
+                } else if (const auto en = prog.enumerations->find(target.name);
+                           en != prog.enumerations->end()) {
+                    list = &en->second->user_annotations;
+                }
+            }
+            return annotation_lookup(list, ann, method == "Type.has");
+        }
+        fail("unsupported std::meta call '" + method + "' in const fn", e.span);
     }
     // RF2.d.6 (D1098): the arm a match over an enum / integer value takes, its bindings set
     // (payload fields copied into locals) and its guard true.
@@ -544,6 +778,128 @@ struct Machine {
                 return st.body ? statement(*st.body) : Flow::Normal;
             }
             return st.otherwise ? statement(*st.otherwise) : Flow::Normal;
+        case Stmt::IfLet: {
+            Value opt = eval(*st.condition);
+            if (opt.bits != 0 && !opt.parts.empty()) {
+                (*locals)[st.symbol] = copied(opt.parts[0], st.span);
+                return st.body ? statement(*st.body) : Flow::Normal;
+            }
+            return st.otherwise ? statement(*st.otherwise) : Flow::Normal;
+        }
+        case Stmt::ConstFor: {
+            if (!st.const_for || !generics || !generics->program) {
+                fail("`const for` requires a resolved compile-time program context", st.span);
+            }
+            const Program& prog = *generics->program;
+            const auto run_body = [&](Flow& out_flow) -> bool {
+                const Flow f = st.body ? statement(*st.body) : Flow::Normal;
+                if (f == Flow::Return) {
+                    out_flow = Flow::Return;
+                    return false;
+                }
+                if (f == Flow::Break) {
+                    return false;
+                }
+                return true;
+            };
+            if (st.const_for->kind == Stmt::ConstForInfo::Kind::Variants) {
+                const Type target = concrete(st.const_for->target_type);
+                const auto en = prog.enumerations ? prog.enumerations->find(target.name)
+                                                  : prog.enumerations->end();
+                if (!prog.enumerations || en == prog.enumerations->end()) {
+                    fail("`const for` enum target was not resolved", st.span);
+                }
+                const Enumeration* en_ptr = en->second;
+                Flow exit_flow = Flow::Normal;
+                for (size_t vi = 0; vi < en_ptr->variants.size(); ++vi) {
+                    if (en_ptr->variants[vi].inactive) {
+                        continue;
+                    }
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::Variant;
+                    scope.symbol = st.symbol;
+                    scope.target_type = target;
+                    scope.index = vi;
+                    scope.enumeration = en_ptr;
+                    scope.variant_index = vi;
+                    meta_scopes.push_back(std::move(scope));
+                    const bool keep_going = run_body(exit_flow);
+                    meta_scopes.pop_back();
+                    if (exit_flow == Flow::Return) {
+                        return Flow::Return;
+                    }
+                    if (!keep_going) {
+                        break;
+                    }
+                }
+                return Flow::Normal;
+            }
+            if (st.const_for->kind == Stmt::ConstForInfo::Kind::VariantFields) {
+                const MetaScope* parent = find_meta_scope(st.const_for->parent_variant_symbol);
+                if (!parent || parent->kind != MetaScope::Kind::Variant || !parent->enumeration) {
+                    fail("`v.fields()` requires an enclosing `meta::variants` `const for` loop",
+                         st.span);
+                }
+                // Copy parent values before pushing onto `meta_scopes` (push_back may reallocate).
+                const Enumeration* parent_enum = parent->enumeration;
+                const size_t parent_vi = parent->variant_index;
+                const Type parent_target = parent->target_type;
+                const auto& fields = parent_enum->variants[parent_vi].fields;
+                Flow exit_flow = Flow::Normal;
+                for (size_t fi = 0; fi < fields.size(); ++fi) {
+                    MetaScope scope;
+                    scope.kind = MetaScope::Kind::VariantField;
+                    scope.symbol = st.symbol;
+                    scope.param_name = st.const_for->param_name;
+                    scope.target_type = parent_target;
+                    scope.field_type = fields[fi].type;
+                    scope.index = fi;
+                    scope.enumeration = parent_enum;
+                    scope.variant_index = parent_vi;
+                    meta_scopes.push_back(std::move(scope));
+                    const bool keep_going = run_body(exit_flow);
+                    meta_scopes.pop_back();
+                    if (exit_flow == Flow::Return) {
+                        return Flow::Return;
+                    }
+                    if (!keep_going) {
+                        break;
+                    }
+                }
+                return Flow::Normal;
+            }
+            const Type target = concrete(st.const_for->target_type);
+            const auto found_st =
+                prog.structures ? prog.structures->find(target.name) : prog.structures->end();
+            if (!prog.structures || found_st == prog.structures->end()) {
+                fail("`const for` record target was not resolved", st.span);
+            }
+            const Structure* st_ptr = found_st->second;
+            Flow exit_flow = Flow::Normal;
+            for (size_t i = 0; i < st_ptr->fields.size(); ++i) {
+                if (!meta_field_visible(*st_ptr, st_ptr->fields[i], generics->site_module)) {
+                    continue;
+                }
+                MetaScope scope;
+                scope.kind = MetaScope::Kind::StructField;
+                scope.symbol = st.symbol;
+                scope.param_name = st.const_for->param_name;
+                scope.target_type = target;
+                scope.field_type = st_ptr->fields[i].type;
+                scope.index = i;
+                scope.structure = st_ptr;
+                meta_scopes.push_back(std::move(scope));
+                const bool keep_going = run_body(exit_flow);
+                meta_scopes.pop_back();
+                if (exit_flow == Flow::Return) {
+                    return Flow::Return;
+                }
+                if (!keep_going) {
+                    break;
+                }
+            }
+            return Flow::Normal;
+        }
         case Stmt::While:
             while (value(*st.condition) != 0) {
                 const Flow flow = st.body ? statement(*st.body) : Flow::Normal;
@@ -584,6 +940,7 @@ struct Machine {
 // The v1 subset check over a checked body: same constructs the Machine runs.
 struct Subset {
     const Resolve& resolve;
+    const Program* program = nullptr;
     std::optional<std::pair<Span, std::string>> found = std::nullopt;
     // Parameter and `let` / `var` symbols seen so far (bindings precede their uses).
     std::unordered_set<int> locals = {};
@@ -601,7 +958,14 @@ struct Subset {
         switch (e.kind) {
         case Expr::Integer:
         case Expr::Boolean:
+        case Expr::Null:
         case Expr::Name:
+            break;
+        case Expr::Present:
+            if (e.args.size() != 1 || !e.args[0] || !runnable(e.type)) {
+                refuse(e.span, "this optional value");
+                return;
+            }
             break;
         case Expr::PlaceValue:
             if (e.args.size() > 1) {
@@ -637,6 +1001,18 @@ struct Subset {
             }
             break;
         case Expr::Call:
+            if (is_std_meta_builtin(e, program)) {
+                const std::string& method = e.instance_call->generic->name;
+                if (method == "Field.name" || method == "Field.index" || method == "Field.offset" ||
+                    method == "Field.annotation" || method == "Field.has" || method == "Field.is" ||
+                    method == "Variant.name" || method == "Variant.tag" ||
+                    method == "Variant.annotation" || method == "Variant.has" ||
+                    method == "Type.name" || method == "Type.annotation" || method == "Type.has") {
+                    break;
+                }
+                refuse(e.span, "`meta::" + method + "` (borrows cannot run inside a `const fn`)");
+                return;
+            }
             if (!resolve(e)) {
                 refuse(e.span, "a call to a function that is not a `const fn`");
                 return;
@@ -653,7 +1029,8 @@ struct Subset {
         case Expr::PointerMethod:
             // L-7 slice 6: `memory::size_of<T>()` / `align_of<T>()` over a type parameter
             // (a concrete one folded above).
-            if (e.text == "type_id") {
+            if (e.text == "type_id" || e.text == "meta_has_hidden" ||
+                e.text == "meta_fn_annotation" || e.text == "meta_fn_has_annotation") {
                 return;
             }
             if (e.layout_query && (e.text == "size_of" || e.text == "align_of")) {
@@ -734,6 +1111,19 @@ struct Subset {
         case Stmt::Binding:
             locals.insert(st.symbol);
             break;
+        case Stmt::IfLet:
+            if (!runnable(st.type) || !st.condition || st.condition->type.reference()) {
+                refuse(st.span, "a borrowed or non-constant `if let`");
+                return;
+            }
+            locals.insert(st.symbol);
+            break;
+        case Stmt::ConstFor:
+            locals.insert(st.symbol);
+            if (st.body) {
+                statement(*st.body);
+            }
+            return;
         case Stmt::Expression:
         case Stmt::If:
         case Stmt::While:
@@ -813,9 +1203,9 @@ Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& re
     }
 }
 
-std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
-                                                              const Resolve& resolve) {
-    Subset subset{resolve};
+std::optional<std::pair<Span, std::string>>
+refused_construct(const Function& f, const Resolve& resolve, const Program* program) {
+    Subset subset{resolve, program};
     if (!runnable(f.result)) {
         subset.refuse(f.span, "a result type const fn v1 cannot hold (it returns integers, "
                               "floats, bools and structs / arrays of them)");

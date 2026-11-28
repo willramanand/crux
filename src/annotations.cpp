@@ -9,6 +9,7 @@ constexpr std::array<std::string_view, 7> namespaces = {"target", "build",   "li
                                                         "layout", "runtime", "meta"};
 constexpr std::array<std::string_view, 5> annotation_targets = {"struct", "enum", "field",
                                                                 "variant", "fn"};
+constexpr std::array<std::string_view, 1> meta_fields_choices = {"all"};
 constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
                                                        "hlsl_cbuffer"};
 // D780: the compiler-known shipped-std structs (`@runtime::lang_item("StringView")`).
@@ -23,7 +24,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 19> table = {{
+constexpr std::array<Entry, 20> table = {{
     {"target",
      "os",
      Declaration,
@@ -145,6 +146,16 @@ constexpr std::array<Entry, 19> table = {{
      annotation_targets,
      "struct declarations",
      Struct,
+     {}},
+    // UA.6 (spec 13, D-GX.85): opts a struct into exposing non-pub fields to external
+    // `meta::fields<T>()`.
+    {"meta",
+     "fields",
+     Struct | CStruct,
+     Argument::Choice,
+     meta_fields_choices,
+     "struct and c struct declarations",
+     Struct | CStruct,
      {}},
 }};
 

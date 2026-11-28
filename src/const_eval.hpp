@@ -27,6 +27,8 @@ struct Generics {
     std::function<Type(const Function& generic, const std::vector<Type>& args, const Type& t)>
         substitute;
     std::function<std::optional<Wide>(const std::string& query, const Type& t)> layout;
+    const Program* program = nullptr;
+    std::string site_module = {};
 };
 
 // L-7 slice 4b: a Machine value. A scalar is `bits` (a float = its f64 bit pattern); a struct
@@ -64,7 +66,7 @@ Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& re
 
 // The first construct of a checked const fn body outside the v1 subset (E0901 names it), as
 // (span, what); nullopt when the whole body can run at compile time.
-std::optional<std::pair<Span, std::string>> refused_construct(const Function& f,
-                                                              const Resolve& resolve);
+std::optional<std::pair<Span, std::string>>
+refused_construct(const Function& f, const Resolve& resolve, const Program* program = nullptr);
 
 } // namespace crux::const_eval

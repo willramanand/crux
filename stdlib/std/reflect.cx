@@ -35,6 +35,10 @@ import std::string::StringView;
 @runtime::builtin fn reflect_descriptor<T>(): StringView;
 // The FieldKind code of `V`.
 @runtime::builtin fn reflect_kind<V>(): u32;
+// UA-11: runtime annotation lookup tables (zero cost unless queried).
+@runtime::builtin fn reflect_field_annotation<T, ref A>(index: usize): A?;
+@runtime::builtin fn reflect_type_annotation<T, ref A>(): A?;
+@runtime::builtin fn reflect_variant_annotation<E, ref A>(tag: usize): A?;
 /// 128-bit structural layout identity returned by `reflect::layout_id<T>()`.
 pub struct LayoutId impl ops::Eq, hash::Hash {
     pub hi: u64;
@@ -226,6 +230,8 @@ pub struct StructInfo<T> {
 
 /// One public field of reflect struct `T` (from `Fields.next`).
 pub struct FieldInfo<T> {
+    /// The zero-based declaration order index among `T`'s public fields.
+    pub index: usize;
     /// The field's byte offset inside `T` (`memory::offset_of`).
     pub offset: usize;
     /// The field's size in bytes.
@@ -241,6 +247,7 @@ pub struct FieldInfo<T> {
 /// The public fields of reflect struct `T` in declaration order (`reflect::fields<T>()`).
 pub struct Fields<T> {
     at: usize;
+    next_index: usize;
 }
 
 /// The shape of `T`; `T` must be a `reflect struct` (E0102 otherwise).
@@ -260,12 +267,36 @@ pub fn fields<T>(): Fields<T> {
     let spec = reflect_descriptor<T>().bytes();
     let name_end = entry_end(spec, 0);
     let size_end = entry_end(spec, name_end + 1);
-    return Fields<T> { at: entry_end(spec, size_end + 1) + 1 };
+    return Fields<T> { at: entry_end(spec, size_end + 1) + 1, next_index: 0 };
 }
+
+/// Returns the attached user annotation value of type `A` on `T`, or `null` if absent.
+pub fn type_annotation<T, ref A>(): A? {
+    return reflect_type_annotation<T, A>();
+}
+
+/// Returns the attached user annotation value of type `A` on variant `tag` of enum `E`, or `null` if absent.
+pub fn variant_annotation<E, ref A>(tag: usize): A? {
+    return reflect_variant_annotation<E, A>(tag);
+}
+
+/// Returns the attached user annotation value of type `A` on function `f`, or `null` if absent.
+@runtime::builtin
+pub fn fn_annotation<ref A>(f: fn()): A?;
 
 /// `T`'s declared name.
 pub fn StructInfo.name(self: &Self): StringView {
     return entry_text<T>(0, self.name_end);
+}
+
+/// Returns the attached user annotation value of type `A` on `T`, or `null` if absent.
+pub fn StructInfo.annotation<ref A>(self: &Self): A? {
+    return reflect_type_annotation<T, A>();
+}
+
+/// Returns `true` if `T` carries a user annotation of type `A`.
+pub fn StructInfo.has<ref A>(self: &Self): bool {
+    return reflect_type_annotation<T, A>() != null;
 }
 
 /// `T`'s public fields (`reflect::fields<T>()`).
@@ -286,8 +317,11 @@ pub fn Fields.next(self: &mut Self): FieldInfo<T>? {
     let kind_end = entry_end(spec, size_end + 1);
     let optional_end = entry_end(spec, kind_end + 1);
     let link_end = entry_end(spec, optional_end + 1);
+    let index = self.next_index;
     self.at = link_end + 1;
+    self.next_index = index + 1;
     return FieldInfo<T> {
+        index: index,
         offset: entry_number(spec, name_end + 1),
         size: entry_number(spec, offset_end + 1),
         code: entry_number(spec, size_end + 1) as u32,
@@ -297,6 +331,16 @@ pub fn Fields.next(self: &mut Self): FieldInfo<T>? {
         link_at: optional_end + 1,
         link_end: link_end,
     };
+}
+
+/// Returns the attached user annotation value of type `A` on this field, or `null` if absent.
+pub fn FieldInfo.annotation<ref A>(self: &Self): A? {
+    return reflect_field_annotation<T, A>(self.index);
+}
+
+/// Returns `true` if this field carries a user annotation of type `A`.
+pub fn FieldInfo.has<ref A>(self: &Self): bool {
+    return reflect_field_annotation<T, A>(self.index) != null;
 }
 
 /// The field's declared name.

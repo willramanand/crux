@@ -64,7 +64,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
-- `std::meta` (27 items, `stdlib/std/meta.cx`)
+- `std::meta` (34 items, `stdlib/std/meta.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -86,7 +86,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::rng` (1 items, `stdlib/std/random/rng.cx`)
 - `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
-- `std::reflect` (36 items, `stdlib/std/reflect.cx`)
+- `std::reflect` (43 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
 - `std::slice` (28 items, `stdlib/std/slice.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
@@ -1663,9 +1663,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Enum` | interface | `pub interface Enum` | Marker interface implemented by every Crux `enum`. |
 | `Field` | struct | `pub struct Field<linear ref T, linear ref F>` | Compile-time descriptor for a single field of `T`, with field type `F`. |
 | `Variant` | struct | `pub struct Variant<linear ref E>` | Compile-time descriptor for a single variant of enum `E`. |
+| `Type` | struct | `pub struct Type<linear ref T>` | Compile-time descriptor for a type `T`, returned by `meta::of<T>()`. |
+| `of` | fn | `pub fn of<linear ref T>(): Type<T>` | Returns the compile-time type descriptor for `T`. |
 | `fields` | fn | `pub fn fields<ref T: Record>()` | Returns the compile-time field sequence of record `T`. |
 | `variants` | fn | `pub fn variants<linear ref E: Enum>()` | Returns the compile-time variant sequence of enum `E`. |
 | `has_hidden` | fn | `pub fn has_hidden<ref T: Record>(): bool` | Returns `true` if `T` has any non-`pub` fields hidden from external callers. |
+| `annotation` | fn | `pub fn annotation<ref A>(f: fn()): A?` | Returns the attached user annotation value of type `A` on function `f`, or `null` if absent. |
+| `has_annotation` | fn | `pub fn has_annotation<ref A>(f: fn()): bool` | Returns `true` if function `f` carries a user annotation of type `A`. |
+| `Type.annotation` | fn | `pub fn Type.annotation<ref A>(self: Self): A?` | Returns the attached user annotation value of type `A` on `T`, or `null` if absent. |
+| `Type.has` | fn | `pub fn Type.has<ref A>(self: Self): bool` | Returns `true` if `T` carries a user annotation of type `A`. |
+| `Type.name` | fn | `pub fn Type.name(self: Self): StringView` | Returns the declared identifier of `T`. |
 | `Field.name` | fn | `pub fn Field.name(self: Self): StringView` | Returns the field's declared identifier. |
 | `Field.index` | fn | `pub fn Field.index(self: Self): usize` | Returns the zero-based declaration index of the field within `T`. |
 | `Field.offset` | fn | `pub fn Field.offset(self: Self): usize` | Returns the byte offset of the field within `T`. |
@@ -2059,9 +2066,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Fields` | struct | `pub struct Fields<T>` | The public fields of reflect struct `T` in declaration order (`reflect::fields<T>()`). |
 | `info` | fn | `pub fn info<T>(): StructInfo<T>` | The shape of `T`; `T` must be a `reflect struct` (E0102 otherwise). |
 | `fields` | fn | `pub fn fields<T>(): Fields<T>` | The public fields of `T`; `T` must be a `reflect struct` (E0102 otherwise). |
+| `type_annotation` | fn | `pub fn type_annotation<T, ref A>(): A?` | Returns the attached user annotation value of type `A` on `T`, or `null` if absent. |
+| `variant_annotation` | fn | `pub fn variant_annotation<E, ref A>(tag: usize): A?` | Returns the attached user annotation value of type `A` on variant `tag` of enum `E`, or `null` if absent. |
+| `fn_annotation` | fn | `pub fn fn_annotation<ref A>(f: fn()): A?` | Returns the attached user annotation value of type `A` on function `f`, or `null` if absent. |
 | `StructInfo.name` | fn | `pub fn StructInfo.name(self: &Self): StringView` | `T`'s declared name. |
+| `StructInfo.annotation` | fn | `pub fn StructInfo.annotation<ref A>(self: &Self): A?` | Returns the attached user annotation value of type `A` on `T`, or `null` if absent. |
+| `StructInfo.has` | fn | `pub fn StructInfo.has<ref A>(self: &Self): bool` | Returns `true` if `T` carries a user annotation of type `A`. |
 | `StructInfo.fields` | fn | `pub fn StructInfo.fields(self: &Self): Fields<T>` | `T`'s public fields (`reflect::fields<T>()`). |
 | `Fields.next` | fn | `pub fn Fields.next(self: &mut Self): FieldInfo<T>?` | The next public field, or null after the last. |
+| `FieldInfo.annotation` | fn | `pub fn FieldInfo.annotation<ref A>(self: &Self): A?` | Returns the attached user annotation value of type `A` on this field, or `null` if absent. |
+| `FieldInfo.has` | fn | `pub fn FieldInfo.has<ref A>(self: &Self): bool` | Returns `true` if this field carries a user annotation of type `A`. |
 | `FieldInfo.name` | fn | `pub fn FieldInfo.name(self: &Self): StringView` | The field's declared name. |
 | `FieldInfo.kind` | fn | `pub fn FieldInfo.kind(self: &Self): FieldKind` | The field's kind. |
 | `FieldInfo.is_optional` | fn | `pub fn FieldInfo.is_optional(self: &Self): bool` | True when the field's type is an optional `X?`. |

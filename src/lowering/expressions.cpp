@@ -526,6 +526,69 @@ std::optional<Init> Backend::constant_init(const Expr& e) {
     // An all-zero literal is a memset, not a global as large as the value.
     return all_zero ? Init::zero() : Init::array(ir(*e.type.element), std::move(elements));
 }
+// UA-11: constant initializer for evaluated annotation values placed in static .rodata tables.
+std::optional<Init> Backend::const_annotation_init(const Expr& e) {
+    if (e.type.string_view() && e.kind == Expr::Integer) {
+        const auto sv_ir = ir(e.type);
+        const auto slice_ir = types.fields(sv_ir)->at(0);
+        const auto sym = text_global_name(e.text);
+        return Init::record(
+            sv_ir, {Init::record(slice_ir, {Init::address(sym),
+                                            Init::integer(std::to_string(e.text.size()))})});
+    }
+    if (e.constant) {
+        return Init::integer(number(*e.constant));
+    }
+    if (e.floating_constant) {
+        return Init::floating(floating_bits(*e.floating_constant));
+    }
+    if (e.kind == Expr::Variant) {
+        const auto enum_ir = ir(e.type);
+        const auto* ir_fields = types.fields(enum_ir);
+        if (!ir_fields || ir_fields->empty() || e.symbol < 0) {
+            return std::nullopt;
+        }
+        std::vector<Init> parts(ir_fields->size(), Init::zero());
+        parts[0] = Init::integer(std::to_string(e.symbol));
+        return Init::record(enum_ir, std::move(parts));
+    }
+    if (e.kind == Expr::ArrayLiteral) {
+        if (e.args.empty()) {
+            return Init::zero();
+        }
+        std::vector<Init> elements;
+        elements.reserve(e.args.size());
+        for (const auto& arg : e.args) {
+            auto el = const_annotation_init(*arg);
+            if (!el) {
+                return std::nullopt;
+            }
+            elements.push_back(std::move(*el));
+        }
+        return Init::array(ir(*e.type.element), std::move(elements));
+    }
+    if (e.kind == Expr::Initializer) {
+        const auto st_ir = ir(e.type);
+        const auto* ir_fields = types.fields(st_ir);
+        if (!ir_fields) {
+            return std::nullopt;
+        }
+        if (ir_fields->empty()) {
+            return Init::zero();
+        }
+        std::vector<Init> parts(ir_fields->size(), Init::zero());
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            auto val = const_annotation_init(*e.args[i]);
+            if (!val) {
+                return std::nullopt;
+            }
+            const size_t logical = i < e.field_indices.size() ? e.field_indices[i] : i;
+            parts[types.physical(st_ir, logical)] = std::move(*val);
+        }
+        return Init::record(st_ir, std::move(parts));
+    }
+    return std::nullopt;
+}
 // Builds the memory-typed rvalue `e` in the fresh slot `dest`.
 void Backend::construct(const Expr& e, const Addr& dest) {
     if (e.type.string_view() && e.kind == Expr::Integer) {
@@ -706,6 +769,124 @@ void Backend::construct(const Expr& e, const Addr& dest) {
             // H4.2 compare_exchange*: `T fails T` is the only memory-valued atomic (a niche
             // `T*?` load / swap is an SSA word, H4.2c), written straight into `dest`.
             atomic_operation(e, &dest);
+            return;
+        }
+        if (e.text == "meta_fn_annotation") {
+            const Type& ann = *e.type.element;
+            const UserAnnotation* hit = nullptr;
+            for (const auto& u : program.units) {
+                for (const auto& fn_item : u->module.functions) {
+                    if (fn_item.link_name == e.link_name) {
+                        for (const auto& ua : fn_item.user_annotations) {
+                            if (ua.resolved_struct == ann.name.str()) {
+                                hit = &ua;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (hit) {
+                    break;
+                }
+            }
+            if (hit && hit->evaluated) {
+                fn.store(fn.boolean(true), fn.field(dest, 0));
+                into(*hit->evaluated, optional_payload(dest, e.type));
+            } else {
+                optional_none(dest, e.type);
+            }
+            return;
+        }
+        if (e.text == "reflect_type_annotation") {
+            const Type& ann = *e.type.element;
+            const std::vector<UserAnnotation>* list = nullptr;
+            if (e.cast_type.form == Type::Named) {
+                if (const auto st = program.structures->find(e.cast_type.name);
+                    st != program.structures->end()) {
+                    list = &st->second->user_annotations;
+                } else if (const auto en = program.enumerations->find(e.cast_type.name);
+                           en != program.enumerations->end()) {
+                    list = &en->second->user_annotations;
+                }
+            }
+            const UserAnnotation* hit = nullptr;
+            if (list) {
+                for (const auto& ua : *list) {
+                    if (ua.resolved_struct == ann.name.str()) {
+                        hit = &ua;
+                        break;
+                    }
+                }
+            }
+            if (hit && hit->evaluated) {
+                fn.store(fn.boolean(true), fn.field(dest, 0));
+                into(*hit->evaluated, optional_payload(dest, e.type));
+            } else {
+                optional_none(dest, e.type);
+            }
+            return;
+        }
+        if (e.text == "reflect_field_annotation" || e.text == "reflect_variant_annotation") {
+            const Type& ann = *e.type.element;
+            const auto opt_ir = ir(e.type);
+            const auto idx = expression(*e.args[0]);
+            std::vector<Init> entries;
+            bool any_present = false;
+            const auto append_ua = [&](const std::vector<UserAnnotation>& list) {
+                for (const auto& ua : list) {
+                    if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
+                        if (auto val = const_annotation_init(*ua.evaluated)) {
+                            entries.push_back(
+                                Init::record(opt_ir, {Init::integer("1"), std::move(*val)}));
+                            any_present = true;
+                            return;
+                        }
+                    }
+                }
+                entries.push_back(Init::zero());
+            };
+            if (e.text == "reflect_field_annotation") {
+                std::string why;
+                if (!reflect_descriptor(program, e.cast_type, why)) {
+                    source->fail("E0102", why, e.span);
+                }
+                const auto& st = *program.structures->at(e.cast_type.name);
+                for (const auto& f : st.fields) {
+                    if (f.public_symbol) {
+                        append_ua(f.user_annotations);
+                    }
+                }
+            } else {
+                if (!is_meta_enum(program, e.cast_type)) {
+                    source->fail("E0102", "type " + display_type(e.cast_type) + " is not an enum",
+                                 e.span);
+                }
+                const auto& en = *program.enumerations->at(e.cast_type.name);
+                for (const auto& v : en.variants) {
+                    append_ua(v.user_annotations);
+                }
+            }
+            if (!any_present || entries.empty()) {
+                optional_none(dest, e.type);
+                return;
+            }
+            const size_t entry_count = entries.size();
+            const auto arr_ir = types.array(entry_count, opt_ir);
+            const auto table = module.global(
+                "@.reflect.ann." + std::to_string(reflect_ann_counter++),
+                "private unnamed_addr constant", arr_ir, Init::array(opt_ir, std::move(entries)));
+            const auto in_bounds =
+                fn.icmp(Pred::Ult, idx, fn.integer(idx.type, std::to_string(entry_count)));
+            auto hit = label(), miss = label(), done = label();
+            fn.br(in_bounds, hit, miss);
+            begin(hit);
+            copy(dest, fn.element(table, idx, true));
+            jump(done);
+            begin(miss);
+            optional_none(dest, e.type);
+            jump(done);
+            begin(done);
             return;
         }
         if (e.text == "meta_variant_field" || e.text == "meta_variant_field_mut") {
@@ -1602,6 +1783,26 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "type_name") {
         return text_view(reflect_type_name(e.cast_type));
+    }
+    if (op == "meta_fn_has_annotation") {
+        bool found_ann = false;
+        for (const auto& u : program.units) {
+            for (const auto& fn_item : u->module.functions) {
+                if (fn_item.link_name == e.link_name) {
+                    for (const auto& ua : fn_item.user_annotations) {
+                        if (ua.resolved_struct == e.cast_type.name.str()) {
+                            found_ann = true;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            if (found_ann) {
+                break;
+            }
+        }
+        return fn.boolean(found_ann);
     }
     if (op == "type_id" || op == "layout_id") {
         const auto [hi, lo] = op == "layout_id" ? reflect_layout_id(program, e.cast_type)

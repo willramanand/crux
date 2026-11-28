@@ -2020,7 +2020,8 @@ const Function* const_callee_of(const Program& program, const Expr& call, bool a
 }
 // L-7 slice 6: the Machine's hooks for generic const fns (substitution, layouts); `types`
 // caches the layouts and must outlive the hooks.
-const_eval::Generics const_generics_of(Program& program, lowering::IrTypes& types) {
+const_eval::Generics const_generics_of(Program& program, lowering::IrTypes& types,
+                                       std::string site_module = {}) {
     return {[&program](const Function& f, const std::vector<Type>& args, const Type& t) {
                 Bindings bound(f.generics.size());
                 for (size_t i = 0; i < bound.size() && i < args.size(); ++i) {
@@ -2035,7 +2036,8 @@ const_eval::Generics const_generics_of(Program& program, lowering::IrTypes& type
                     return std::nullopt;
                 }
                 return Wide(query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid));
-            }};
+            },
+            &program, std::move(site_module)};
 }
 // L-7 slice 3: the ready const fn (checked body, v1 subset) `name` spells from `unit`.
 const Function* ready_const_fn(Program& program, Unit& unit, const std::string& name) {
@@ -2300,7 +2302,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                 type_args.push_back(resolve_type(program, unit, arg.type, arg.span, locals));
             }
             lowering::IrTypes types;
-            const auto hooks = const_generics_of(program, types);
+            const auto hooks = const_generics_of(program, types, unit.module.name);
             const auto outcome = const_eval::call(
                 *f, values, [&](const Expr& call) { return const_callee_of(program, call, false); },
                 &hooks, std::move(type_args));
@@ -6195,9 +6197,18 @@ bool is_meta_enum(const Program& program, const Type& type) {
     }
     return program.enumerations->contains(type.name);
 }
+bool meta_fields_all_opt_in(const Structure& structure) {
+    for (const auto& a : structure.annotations) {
+        if (a.space == "meta" && a.name == "fields" && a.text && *a.text == "all") {
+            return true;
+        }
+    }
+    return false;
+}
 bool meta_field_visible(const Structure& structure, const Field& field,
                         const std::string& site_module) {
-    return field.public_symbol || structure.module_name == site_module;
+    return field.public_symbol || structure.module_name == site_module ||
+           meta_fields_all_opt_in(structure);
 }
 bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module) {
     if (type.form != Type::Named || !program.structures) {
@@ -6627,6 +6638,7 @@ class Checker {
     std::unordered_map<int, Type> const_for_variant_enums;
     std::vector<const GenericParam*> const_for_params;
     bool allow_meta_receiver = false;
+    bool user_annotations_checked = false;
 
   public:
     struct ConstForReq {
@@ -14418,10 +14430,187 @@ class Checker {
             s.fail("E0102", why, span);
         }
     }
+    void validate_meta_annotation_type(const Type& ann, Span span) {
+        if (type_mentions_parameter(ann)) {
+            return;
+        }
+        const auto found = ann.form == Type::Named ? program.structures->find(ann.name)
+                                                   : program.structures->end();
+        if (found == program.structures->end() || found->second->meta_annotation_targets == 0) {
+            s.fail("E0801", "type " + display_type(ann) + " is not a `@meta::annotation` struct",
+                   span);
+        }
+    }
+    static std::string meta_short_type_name(const Program& program, const Type& t) {
+        if (t.form == Type::Named) {
+            if (const auto st = program.structures->find(t.name); st != program.structures->end()) {
+                return st->second->name;
+            }
+            if (const auto en = program.enumerations->find(t.name);
+                en != program.enumerations->end()) {
+                return en->second->name;
+            }
+        }
+        return display_type(t);
+    }
+    void fold_meta_fn_query(E& e, bool has_only, const Function& target_fn, const Type& ann_type) {
+        if (!type_mentions_parameter(ann_type) && user_annotations_checked) {
+            const UserAnnotation* hit = nullptr;
+            for (const auto& ua : target_fn.user_annotations) {
+                if (ua.resolved_struct == ann_type.name.str()) {
+                    hit = &ua;
+                    break;
+                }
+            }
+            if (has_only) {
+                const bool found_ann = hit != nullptr;
+                e->kind = Expr::Boolean;
+                e->text = found_ann ? "true" : "false";
+                e->constant = Wide{found_ann ? 1 : 0};
+                e->type = Type{"bool"};
+                e->args.clear();
+                e->type_args.reset();
+                e->is_place = false;
+                return;
+            }
+            const Type opt_type = Type::compose(Type::Optional, ann_type);
+            e->args.clear();
+            e->type_args.reset();
+            e->is_place = false;
+            if (hit && hit->evaluated) {
+                e->kind = Expr::Present;
+                e->type = opt_type;
+                e->args.push_back(clone_constant_expr(*hit->evaluated, e->span));
+            } else {
+                e->kind = Expr::Null;
+                e->type = opt_type;
+            }
+            return;
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = has_only ? "meta_fn_has_annotation" : "meta_fn_annotation";
+        e->type = has_only ? Type{"bool"} : Type::compose(Type::Optional, ann_type);
+        e->cast_type = ann_type;
+        e->link_name = target_fn.link_name;
+        e->args.clear();
+        e->type_args.reset();
+        e->is_place = false;
+    }
+    void fold_meta_type_query(E& e, const std::string& method, const Type& target,
+                              const Type* ann_type) {
+        if (method == "Type.name") {
+            e->kind = Expr::Integer;
+            e->literal = Expr::Literal::Text;
+            e->text = meta_short_type_name(program, target);
+            e->type = string_view_type(program);
+            e->args.clear();
+            e->instance_call.reset();
+            e->type_args.reset();
+            e->is_place = false;
+            return;
+        }
+        const std::vector<UserAnnotation>* list = nullptr;
+        if (target.form == Type::Named) {
+            if (const auto st = program.structures->find(target.name);
+                st != program.structures->end()) {
+                list = &st->second->user_annotations;
+            } else if (const auto en = program.enumerations->find(target.name);
+                       en != program.enumerations->end()) {
+                list = &en->second->user_annotations;
+            }
+        }
+        const UserAnnotation* hit = nullptr;
+        if (list && ann_type) {
+            for (const auto& ua : *list) {
+                if (ua.resolved_struct == ann_type->name.str()) {
+                    hit = &ua;
+                    break;
+                }
+            }
+        }
+        if (method == "Type.has") {
+            const bool found_ann = hit != nullptr;
+            e->kind = Expr::Boolean;
+            e->text = found_ann ? "true" : "false";
+            e->constant = Wide{found_ann ? 1 : 0};
+            e->type = Type{"bool"};
+            e->args.clear();
+            e->instance_call.reset();
+            e->type_args.reset();
+            e->is_place = false;
+            return;
+        }
+        const Type opt_type = Type::compose(Type::Optional, *ann_type);
+        e->args.clear();
+        e->instance_call.reset();
+        e->type_args.reset();
+        e->is_place = false;
+        if (hit && hit->evaluated) {
+            e->kind = Expr::Present;
+            e->type = opt_type;
+            e->args.push_back(clone_constant_expr(*hit->evaluated, e->span));
+        } else {
+            e->kind = Expr::Null;
+            e->type = opt_type;
+        }
+    }
     // std::reflect's builtins: `reflect_descriptor<T>(): StringView` (T's descriptor text) and
     // `reflect_kind<V>(): u32` (V's FieldKind code). PointerMethod lowering answers per
     // instance (cast_type = T, a parameter in a generic body); a concrete T is checked here.
     void reflect_builtin(E& e, const std::string& name) {
+        if (name == "fn_annotation") {
+            if (e->args.size() != 1 || !e->type_args || e->type_args->size() != 1 ||
+                (*e->type_args)[0].value) {
+                s.fail("E0102",
+                       "reflect::fn_annotation<A>(f) takes one type argument and one function path",
+                       e->span);
+            }
+            const Type ann_type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            validate_meta_annotation_type(ann_type, e->span);
+            const auto& arg = e->args[0];
+            Function* target_fn = nullptr;
+            if (arg && arg->kind == Expr::Name && !local_root(arg->text)) {
+                target_fn = find_function(arg->text, arg->span);
+            }
+            if (!target_fn) {
+                s.fail(
+                    "E0805",
+                    "`reflect::fn_annotation<A>(f)` requires a function path, not a runtime value",
+                    arg ? arg->span : e->span);
+            }
+            fold_meta_fn_query(e, false, *target_fn, ann_type);
+            return;
+        }
+        if (name == "reflect_type_annotation" || name == "reflect_field_annotation" ||
+            name == "reflect_variant_annotation") {
+            const bool takes_index = name != "reflect_type_annotation";
+            if (e->args.size() != (takes_index ? 1U : 0U) || !e->type_args ||
+                e->type_args->size() != 2 || (*e->type_args)[0].value || (*e->type_args)[1].value) {
+                s.fail("E0102", name + "<T, A> takes two type arguments", e->span);
+            }
+            const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            const Type ann = resolve_local((*e->type_args)[1].type, (*e->type_args)[1].span);
+            validate_meta_annotation_type(ann, e->span);
+            if (!type_mentions_parameter(t)) {
+                if (name == "reflect_field_annotation") {
+                    reflect_check(t, e->span);
+                } else if (name == "reflect_variant_annotation" && !is_meta_enum(program, t)) {
+                    s.fail("E0102",
+                           "type " + display_type(t) + " is not an enum (expected an `enum`)",
+                           e->span);
+                }
+            }
+            if (takes_index) {
+                expression(e->args[0], Type{"usize"});
+            }
+            e->kind = Expr::PointerMethod;
+            e->text = name;
+            e->type = Type::compose(Type::Optional, ann);
+            e->cast_type = t;
+            e->type_args.reset();
+            e->is_place = false;
+            return;
+        }
         if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
             (*e->type_args)[0].value) {
             s.fail("E0102", name + "<T>() takes one type argument", e->span);
@@ -14454,7 +14643,7 @@ class Checker {
         e->type_args.reset();
         e->is_place = false;
     }
-    // UA.2: std::meta free builtins (`fields` rejected outside `const for`; `has_hidden` folded).
+    // UA.2 / UA.6: std::meta free builtins.
     std::optional<std::string> meta_builtin_name(const std::string& text) const {
         if (local_root(text)) {
             return std::nullopt;
@@ -14468,7 +14657,8 @@ class Checker {
             return std::nullopt;
         }
         if (selected->second == "fields" || selected->second == "variants" ||
-            selected->second == "has_hidden") {
+            selected->second == "has_hidden" || selected->second == "of" ||
+            selected->second == "annotation" || selected->second == "has_annotation") {
             return selected->second;
         }
         return std::nullopt;
@@ -14488,6 +14678,67 @@ class Checker {
                 "E0805",
                 "'meta::variants<E>()' can only appear as the iterable of a `const for` statement",
                 e->span);
+        }
+        if (*found == "of") {
+            if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
+                (*e->type_args)[0].value) {
+                s.fail("E0102", "meta::of<T>() takes one type argument and no arguments", e->span);
+            }
+            const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            const auto* type_template = [&]() -> const Structure* {
+                for (const auto& [sname, st_ptr] : *program.structures) {
+                    if (st_ptr->module_name == "std.meta" && st_ptr->name == "Type" &&
+                        !st_ptr->instance_of) {
+                        return st_ptr;
+                    }
+                }
+                return nullptr;
+            }();
+            if (!type_template) {
+                s.fail("E9000", "internal error: std::meta::Type not loaded", e->span);
+            }
+            const Type type_inst =
+                make_instance(program, type_template, nullptr, {t}, &unit, e->span);
+            auto zero = std::make_unique<Expr>();
+            zero->kind = Expr::Integer;
+            zero->literal = Expr::Literal::Number;
+            zero->text = "0";
+            zero->constant = Wide{0};
+            zero->type = Type{"u8"};
+            zero->span = e->span;
+            e->kind = Expr::Initializer;
+            e->text = type_inst.name.str();
+            e->type = type_inst;
+            e->args.clear();
+            e->field_names = {"_sealed"};
+            e->field_indices = {0};
+            e->args.push_back(std::move(zero));
+            e->type_args.reset();
+            e->is_place = false;
+            return true;
+        }
+        if (*found == "annotation" || *found == "has_annotation") {
+            const bool has_only = *found == "has_annotation";
+            if (e->args.size() != 1 || !e->type_args || e->type_args->size() != 1 ||
+                (*e->type_args)[0].value) {
+                s.fail("E0102",
+                       "meta::" + *found + "<A>(f) takes one type argument and one function path",
+                       e->span);
+            }
+            const Type ann_type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+            validate_meta_annotation_type(ann_type, e->span);
+            const auto& arg = e->args[0];
+            Function* target_fn = nullptr;
+            if (arg && arg->kind == Expr::Name && !local_root(arg->text)) {
+                target_fn = find_function(arg->text, arg->span);
+            }
+            if (!target_fn) {
+                s.fail("E0805",
+                       "`meta::" + *found + "<A>(f)` requires a function path, not a runtime value",
+                       arg ? arg->span : e->span);
+            }
+            fold_meta_fn_query(e, has_only, *target_fn, ann_type);
+            return true;
         }
         if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
             (*e->type_args)[0].value) {
@@ -14918,7 +15169,9 @@ class Checker {
             return true;
         }
         if (name == "reflect_descriptor" || name == "reflect_kind" || name == "type_id" ||
-            name == "layout_id" || name == "type_name") {
+            name == "layout_id" || name == "type_name" || name == "reflect_type_annotation" ||
+            name == "reflect_field_annotation" || name == "reflect_variant_annotation" ||
+            name == "fn_annotation") {
             reflect_builtin(e, name);
             return true;
         }
@@ -15287,13 +15540,21 @@ class Checker {
     // mentions the method's parameters.
     // A method of a generic struct (D476) whose only generics are the owner's: the receiver's
     // instance binds them, so `u.as_mut_ptr().cast<U>()` chains (h2-4a-checks).
-    std::optional<Type> method_hint(const Function* f, const std::optional<Type>& receiver = {}) {
+    std::optional<Type> method_hint(const Function* f, const std::optional<Type>& receiver = {},
+                                    const TypeArguments* type_args = nullptr) {
         if (!f) {
             return {};
         }
         if (!f->generics.empty() && mentions_parameter(f->result)) {
-            if (!receiver || !f->owner_generics || f->generics.size() != f->owner_generics ||
-                f->parameters.empty()) {
+            if (!receiver || f->parameters.empty()) {
+                return {};
+            }
+            const size_t method_params = f->generics.size() >= f->owner_generics
+                                             ? f->generics.size() - f->owner_generics
+                                             : 0;
+            const bool explicit_method_args =
+                type_args && type_args->size() == method_params && !type_args->empty();
+            if (f->generics.size() != f->owner_generics && !explicit_method_args) {
                 return {};
             }
             Type pattern = f->parameters[0].type, told = *receiver;
@@ -15304,7 +15565,19 @@ class Checker {
                 told = *told.element;
             }
             Bindings bound(f->generics.size());
-            if (!unify(*f, pattern, told, bound) || mentions_unbound(*f, f->result, bound)) {
+            if (!unify(*f, pattern, told, bound)) {
+                return {};
+            }
+            if (explicit_method_args) {
+                for (size_t i = 0; i < method_params; ++i) {
+                    const auto& w = (*type_args)[i];
+                    if (w.value) {
+                        return {};
+                    }
+                    bound[f->owner_generics + i] = resolve_local(w.type, w.span);
+                }
+            }
+            if (mentions_unbound(*f, f->result, bound)) {
                 return {};
             }
             return substitute(*f, f->result, bound);
@@ -16497,7 +16770,7 @@ class Checker {
                     return lanes;
                 }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
-                return method_hint(f, type);
+                return method_hint(f, type, e->type_args.get());
             }
             auto f = find_function(e->text, e->span);
             if (f && f->async_function && !f->generics.empty()) {
@@ -16506,10 +16779,25 @@ class Checker {
                 return std::nullopt;
             }
             // A generic result binds only at the checked call. Shape hints (`T?` vs a payload)
-            // keep the unsubstituted result, but while inferring an outer generic call the
-            // callee's own parameter must not leak into it: only explicit `f<..>` arguments
-            // tell a type there.
+            // keep the unsubstituted result, but while inferring an outer generic call or when the
+            // callee takes explicit `f<..>` arguments we substitute them here.
             if (f && !f->generics.empty() && mentions_parameter(f->result)) {
+                if (e->type_args && e->type_args->size() == f->generics.size() &&
+                    !e->type_args_on_type && f->owner_generics == 0) {
+                    Bindings explicit_bound(f->generics.size());
+                    bool all = true;
+                    for (size_t i = 0; i < explicit_bound.size(); ++i) {
+                        const auto& w = (*e->type_args)[i];
+                        if (w.value) {
+                            all = false;
+                            break;
+                        }
+                        explicit_bound[i] = resolve_local(w.type, w.span);
+                    }
+                    if (all) {
+                        return substitute(*f, f->result, explicit_bound);
+                    }
+                }
                 if (!infer_hint) {
                     if (f->result.form != Type::Parameter) {
                         return f->result;
@@ -16524,20 +16812,6 @@ class Checker {
                         if (!w.value) {
                             return resolve_local(w.type, w.span);
                         }
-                    }
-                } else if (e->type_args && e->type_args->size() == f->generics.size()) {
-                    Bindings explicit_bound(f->generics.size());
-                    bool all = true;
-                    for (size_t i = 0; i < explicit_bound.size(); ++i) {
-                        const auto& w = (*e->type_args)[i];
-                        if (w.value) {
-                            all = false;
-                            break;
-                        }
-                        explicit_bound[i] = resolve_local(w.type, w.span);
-                    }
-                    if (all) {
-                        return substitute(*f, f->result, explicit_bound);
                     }
                 }
             } else if (f) {
@@ -16566,7 +16840,7 @@ class Checker {
                 return lanes;
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
-            return method_hint(f, type);
+            return method_hint(f, type, e->type_args.get());
         }
         if (e->kind == Expr::Cast) {
             return resolve_local(e->cast_type, e->span);
@@ -18206,6 +18480,7 @@ class Checker {
                                      fn_unit->module.name == "std.meta";
             const bool meta_field_builtin = is_meta_std && function->name.starts_with("Field.");
             const bool meta_variant_builtin = is_meta_std && function->name.starts_with("Variant.");
+            const bool meta_type_builtin = is_meta_std && function->name.starts_with("Type.");
             if (instance && !e->args.empty() && e->args[0]->kind == Expr::Name &&
                 const_for_symbols.contains(e->args[0]->symbol)) {
                 const ConstForHandle handle_kind = const_for_symbols.at(e->args[0]->symbol);
@@ -18272,6 +18547,8 @@ class Checker {
                         "handle",
                         e->span);
                 }
+            } else if (meta_type_builtin) {
+                // `Type.{annotation,has,name}` are `@runtime::builtin` methods handled inline.
             } else {
                 refuse_builtin_reference(*function, e->span);
             }
@@ -18342,31 +18619,35 @@ class Checker {
                 generic_operator = outer_operator;
                 if (meta_field_builtin && (f.name == "Field.annotation" || f.name == "Field.has") &&
                     e->instance_call && e->instance_call->args.size() >= 3) {
-                    const Type& ann = e->instance_call->args[2];
-                    if (ann.form != Type::Parameter) {
-                        const auto found = program.structures->find(ann.name);
-                        if (found == program.structures->end() ||
-                            found->second->meta_annotation_targets == 0) {
-                            s.fail("E0801",
-                                   "type " + display_type(ann) +
-                                       " is not a `@meta::annotation` struct",
-                                   e->span);
-                        }
-                    }
+                    validate_meta_annotation_type(e->instance_call->args[2], e->span);
                 }
                 if (meta_variant_builtin &&
                     (f.name == "Variant.annotation" || f.name == "Variant.has") &&
                     e->instance_call && e->instance_call->args.size() >= 2) {
-                    const Type& ann = e->instance_call->args[1];
-                    if (ann.form != Type::Parameter) {
-                        const auto found = program.structures->find(ann.name);
-                        if (found == program.structures->end() ||
-                            found->second->meta_annotation_targets == 0) {
-                            s.fail("E0801",
-                                   "type " + display_type(ann) +
-                                       " is not a `@meta::annotation` struct",
+                    validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                }
+                if (meta_type_builtin && (f.name == "Type.annotation" || f.name == "Type.has") &&
+                    e->instance_call && e->instance_call->args.size() >= 2) {
+                    validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                }
+                if (fn_unit && fn_unit->shipped_std && fn_unit->module.name == "std.reflect" &&
+                    e->instance_call) {
+                    if (f.name == "variant_annotation" && e->instance_call->args.size() >= 2) {
+                        const Type& enum_arg = e->instance_call->args[0];
+                        if (!type_mentions_parameter(enum_arg) &&
+                            !is_meta_enum(program, enum_arg)) {
+                            s.fail("E0102",
+                                   "type " + display_type(enum_arg) +
+                                       " is not an enum (expected an `enum`)",
                                    e->span);
                         }
+                        validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                    } else if (f.name == "type_annotation" && e->instance_call->args.size() >= 2) {
+                        validate_meta_annotation_type(e->instance_call->args[1], e->span);
+                    } else if ((f.name == "StructInfo.annotation" || f.name == "StructInfo.has" ||
+                                f.name == "FieldInfo.annotation" || f.name == "FieldInfo.has") &&
+                               e->instance_call->args.size() >= 2) {
+                        validate_meta_annotation_type(e->instance_call->args[1], e->span);
                     }
                 }
                 // R8.3 (S1): the closure literal `thread::scope` runs is a scope body (a closure
@@ -18431,6 +18712,22 @@ class Checker {
             e->kind = Expr::Call;
             // H2.1d: a call to a `never` fn has no value (void) and ends reachability.
             e->terminates = f.never_result;
+            if (meta_type_builtin && !e->args.empty()) {
+                const auto recv = program.structures->find(e->args[0]->type.name.str());
+                if (recv != program.structures->end() && !recv->second->instance_args.empty()) {
+                    const Type& target = recv->second->instance_args[0];
+                    if (f.name == "Type.name" && !type_mentions_parameter(target)) {
+                        fold_meta_type_query(e, f.name, target, nullptr);
+                    } else if ((f.name == "Type.annotation" || f.name == "Type.has") &&
+                               e->instance_call && e->instance_call->args.size() >= 2) {
+                        const Type& ann = e->instance_call->args[1];
+                        if (!type_mentions_parameter(target) && !type_mentions_parameter(ann) &&
+                            user_annotations_checked) {
+                            fold_meta_type_query(e, f.name, target, &ann);
+                        }
+                    }
+                }
+            }
             break;
         }
         case Expr::Cast: {
@@ -20476,6 +20773,10 @@ class Checker {
             if (const auto m = memory_intrinsic_name(e.text); m && *m == "type_id") {
                 return true;
             }
+            if (const auto mb = meta_builtin_name(e.text);
+                mb && (*mb == "of" || *mb == "annotation" || *mb == "has_annotation")) {
+                return true;
+            }
             if (const auto found = functions.find(e.text);
                 found != functions.end() && found->second->const_fn) {
                 return true;
@@ -20521,7 +20822,7 @@ class Checker {
         }
     }
     const_eval::Generics const_generics() {
-        return const_generics_of(program, layout_types);
+        return const_generics_of(program, layout_types, module.name);
     }
     bool calls_const_fn(const Expr& e) const {
         return const_callee(e, true) ||
@@ -20534,7 +20835,7 @@ class Checker {
         // L-7 slice 6: a generic const fn runs per call with its type arguments; values of a
         // type parameter are not runnable (the Subset refuses them), layout queries are.
         if (const auto refused = const_eval::refused_construct(
-                f, [&](const Expr& call) { return const_callee(call, true); })) {
+                f, [&](const Expr& call) { return const_callee(call, true); }, &program)) {
             s.fail("E0901",
                    "const fn '" + f.name + "' uses " + refused->second +
                        ", which cannot run at compile time",
@@ -20959,6 +21260,7 @@ class Checker {
         case Expr::ArrayRepeat:
         case Expr::Initializer:
         case Expr::Variant:
+        case Expr::Present:
             for (const auto& arg : e.args) {
                 if (!arg) {
                     return &e;
@@ -21015,6 +21317,18 @@ class Checker {
             e->literal = Expr::Literal::Number;
             e->floating_constant = const_eval::float_value(v.bits);
             e->text = std::to_string(*e->floating_constant);
+            return e;
+        }
+        if (type.form == Type::Optional && type.element) {
+            if (v.bits == 0) {
+                e->kind = Expr::Null;
+                return e;
+            }
+            if (v.parts.size() != 1) {
+                return leaf_bad();
+            }
+            e->kind = Expr::Present;
+            e->args.push_back(constant_tree(v.parts[0], *type.element, span));
             return e;
         }
         if (type.form == Type::Array && type.element) {
@@ -21189,7 +21503,8 @@ class Checker {
         // L-7 slice 4b: a struct / array constant a const fn computes becomes the same checked
         // literal tree a PF1.c composite constant holds (each use copies it, importers too).
         if (call_names.contains(c.name) &&
-            (c.type.form == Type::Array || (c.type.form == Type::Named && c.type.bits() == 0))) {
+            (c.type.form == Type::Array || c.type.form == Type::Optional ||
+             (c.type.form == Type::Named && c.type.bits() == 0))) {
             expression(c.expr, c.type);
             const auto hooks = const_generics();
             const auto outcome = const_eval::expression(
@@ -21383,16 +21698,224 @@ class Checker {
                 summaries->tainted[summaries->current] = 1;
             }
         };
+        auto has_meta_stmt_or_call = [&](const auto& self_expr, const Expr& ex) -> bool {
+            if (const auto mb = meta_builtin_name(ex.text);
+                mb && (*mb == "of" || *mb == "annotation" || *mb == "has_annotation")) {
+                return true;
+            }
+            if (ex.kind == Expr::PointerMethod &&
+                (ex.text == "meta_fn_annotation" || ex.text == "meta_fn_has_annotation")) {
+                return true;
+            }
+            for (const auto& a : ex.args) {
+                if (a && self_expr(self_expr, *a)) {
+                    return true;
+                }
+            }
+            for (const auto& arm : ex.arms) {
+                for (const E* p : {&arm->guard, &arm->expr}) {
+                    if (*p && self_expr(self_expr, **p)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        auto has_meta_stmt = [&](const auto& self_stmt, const Stmt& st) -> bool {
+            if (st.kind == Stmt::ConstFor) {
+                return true;
+            }
+            for (const E* p : {&st.expr, &st.condition, &st.place}) {
+                if (*p && has_meta_stmt_or_call(has_meta_stmt_or_call, **p)) {
+                    return true;
+                }
+            }
+            if (st.expr) {
+                for (const auto& arm : st.expr->arms) {
+                    if (arm->body && self_stmt(self_stmt, *arm->body)) {
+                        return true;
+                    }
+                }
+            }
+            for (const auto& child : st.statements) {
+                if (child && self_stmt(self_stmt, *child)) {
+                    return true;
+                }
+            }
+            for (const S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+                if (*child && self_stmt(self_stmt, **child)) {
+                    return true;
+                }
+            }
+            return false;
+        };
         const std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
+        std::unordered_set<std::string> meta_const_fns;
         for (const auto& [next, constant] : order) {
-            if (!next) {
+            if (next) {
+                check_body(*next);
+                if (next->body && has_meta_stmt(has_meta_stmt, *next->body)) {
+                    meta_const_fns.insert(next->name);
+                }
+            }
+        }
+        // Transitive closure over calls between const_fns.
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const Function* cf : const_fns) {
+                if (meta_const_fns.contains(cf->name) || !cf->body) {
+                    continue;
+                }
+                std::vector<std::string> calls, names;
+                spelled(*cf->body, calls, names);
+                for (const std::string& callee : calls) {
+                    if (meta_const_fns.contains(callee)) {
+                        meta_const_fns.insert(cf->name);
+                        grew = true;
+                        break;
+                    }
+                }
+            }
+        }
+        std::unordered_set<const Constant*> deferred_constants;
+        std::unordered_set<std::string> deferred_names;
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto& [next, constant] : order) {
+                if (!constant || deferred_constants.contains(constant)) {
+                    continue;
+                }
+                bool needs_ua = has_meta_stmt_or_call(has_meta_stmt_or_call, *constant->expr);
+                if (!needs_ua) {
+                    std::vector<std::string> calls, names;
+                    spelled(*constant->expr, calls, names);
+                    for (const auto& c : calls) {
+                        if (meta_const_fns.contains(c)) {
+                            needs_ua = true;
+                            break;
+                        }
+                        if (const auto found_fn = functions.find(c);
+                            found_fn != functions.end() && found_fn->second->body &&
+                            has_meta_stmt(has_meta_stmt, *found_fn->second->body)) {
+                            needs_ua = true;
+                            break;
+                        }
+                        if (const auto sel = module_member(program, unit, c)) {
+                            for (const auto& rf : sel->first->functions) {
+                                if (rf.name == sel->second && rf.body &&
+                                    has_meta_stmt(has_meta_stmt, *rf.body)) {
+                                    needs_ua = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (needs_ua) {
+                            break;
+                        }
+                    }
+                    for (const auto& n : names) {
+                        if (deferred_names.contains(n.substr(0, n.find('.')))) {
+                            needs_ua = true;
+                            break;
+                        }
+                    }
+                }
+                if (needs_ua) {
+                    deferred_constants.insert(constant);
+                    deferred_names.insert(constant->name);
+                    grew = true;
+                }
+            }
+        }
+        for (const auto& [next, constant] : order) {
+            if (!next && !deferred_constants.contains(constant)) {
                 const Unwind restore(*this);
                 check_constant(*constant);
-                continue;
             }
-            check_body(*next);
         }
         check_user_annotations(target_mask_text);
+        user_annotations_checked = true;
+        // Fold concrete meta annotation queries that appeared in const_fn bodies before
+        // check_user_annotations ran so runtime calls to non-generic const fns work cleanly.
+        auto resolve_deferred_expr = [&](const auto& self_ex, E& ex) -> void {
+            if (!ex) {
+                return;
+            }
+            for (auto& a : ex->args) {
+                self_ex(self_ex, a);
+            }
+            for (auto& arm : ex->arms) {
+                self_ex(self_ex, arm->guard);
+                self_ex(self_ex, arm->expr);
+            }
+            if (ex->kind == Expr::PointerMethod &&
+                (ex->text == "meta_fn_annotation" || ex->text == "meta_fn_has_annotation") &&
+                !type_mentions_parameter(ex->cast_type)) {
+                for (const auto& u : program.units) {
+                    for (const auto& fn_item : u->module.functions) {
+                        if (fn_item.link_name == ex->link_name) {
+                            const Type ann_copy = ex->cast_type;
+                            fold_meta_fn_query(ex, ex->text == "meta_fn_has_annotation", fn_item,
+                                               ann_copy);
+                            return;
+                        }
+                    }
+                }
+            }
+            if (ex->kind == Expr::Call && ex->instance_call && ex->instance_call->generic &&
+                ex->instance_call->generic->builtin) {
+                const auto* fn_unit = unit_owning(*ex->instance_call->generic, &Module::functions);
+                if (fn_unit && fn_unit->shipped_std && fn_unit->module.name == "std.meta" &&
+                    (ex->instance_call->generic->name == "Type.annotation" ||
+                     ex->instance_call->generic->name == "Type.has") &&
+                    !ex->args.empty() && ex->instance_call->args.size() >= 2) {
+                    const auto recv = program.structures->find(ex->args[0]->type.name.str());
+                    if (recv != program.structures->end() && !recv->second->instance_args.empty()) {
+                        const Type target = recv->second->instance_args[0];
+                        const Type ann = ex->instance_call->args[1];
+                        if (!type_mentions_parameter(target) && !type_mentions_parameter(ann)) {
+                            fold_meta_type_query(ex, ex->instance_call->generic->name, target,
+                                                 &ann);
+                        }
+                    }
+                }
+            }
+        };
+        auto resolve_deferred_stmt = [&](const auto& self_st, Stmt& st) -> void {
+            for (E* p : {&st.expr, &st.condition, &st.place}) {
+                if (*p) {
+                    resolve_deferred_expr(resolve_deferred_expr, *p);
+                }
+            }
+            if (st.expr) {
+                for (auto& arm : st.expr->arms) {
+                    if (arm->body) {
+                        self_st(self_st, *arm->body);
+                    }
+                }
+            }
+            for (auto& child : st.statements) {
+                if (child) {
+                    self_st(self_st, *child);
+                }
+            }
+            for (S* child : {&st.body, &st.otherwise, &st.init, &st.increment}) {
+                if (*child) {
+                    self_st(self_st, **child);
+                }
+            }
+        };
+        for (Function* cf : const_fns) {
+            if (cf->body) {
+                resolve_deferred_stmt(resolve_deferred_stmt, *cf->body);
+            }
+        }
+        for (const auto& [next, constant] : order) {
+            if (!next && deferred_constants.contains(constant)) {
+                const Unwind restore(*this);
+                check_constant(*constant);
+            }
+        }
         for (auto& f : module.functions) {
             if (!f.const_fn) {
                 check_body(f);
@@ -23669,6 +24192,21 @@ class Phases {
                         }
                         return;
                     }
+                    if (f.borrow_from.empty() &&
+                        ((unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
+                          (f.name == "Field.annotation" || f.name == "Variant.annotation" ||
+                           f.name == "Type.annotation" || f.name == "annotation")) ||
+                         (unit->shipped_std && unit->module.name == "std.reflect" &&
+                          (f.name == "reflect_field_annotation" ||
+                           f.name == "reflect_type_annotation" ||
+                           f.name == "reflect_variant_annotation" || f.name == "type_annotation" ||
+                           f.name == "variant_annotation" || f.name == "fn_annotation" ||
+                           f.name == "StructInfo.annotation" ||
+                           f.name == "FieldInfo.annotation")))) {
+                        // UA.6: static meta / reflect annotations carry no borrow from `&self`.
+                        f.borrow_source.reset();
+                        return;
+                    }
                     if (!f.borrow_from.empty()) {
                         for (size_t i = 0; i < f.parameters.size(); ++i) {
                             if (f.parameters[i].name == f.borrow_from) {
@@ -23760,12 +24298,8 @@ class Phases {
                                 f.borrow_source = i;
                             }
                         }
-                        if (!f.borrow_source &&
-                            (static_text_result(f.result) ||
-                             (unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
-                              (f.name == "Field.annotation" || f.name == "Variant.annotation")))) {
-                            // D776: no borrowed input -> only static text or static meta
-                            // annotations can be returned.
+                        if (!f.borrow_source && static_text_result(f.result)) {
+                            // D776: no borrowed input -> only static text can be returned.
                             return;
                         }
                         if (!f.borrow_source) {

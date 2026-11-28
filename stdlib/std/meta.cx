@@ -24,6 +24,15 @@ pub struct Variant<linear ref E> {
     _sealed: u8;
 }
 
+/// Compile-time descriptor for a type `T`, returned by `meta::of<T>()`.
+pub struct Type<linear ref T> {
+    _sealed: u8;
+}
+
+/// Returns the compile-time type descriptor for `T`.
+@runtime::builtin
+pub fn of<linear ref T>(): Type<T>;
+
 /// Returns the compile-time field sequence of record `T`.
 /// Only valid as the iterable of a `const for` statement.
 @runtime::builtin
@@ -37,6 +46,27 @@ pub fn variants<linear ref E: Enum>();
 /// Returns `true` if `T` has any non-`pub` fields hidden from external callers.
 @runtime::builtin
 pub fn has_hidden<ref T: Record>(): bool;
+
+/// Returns the attached user annotation value of type `A` on function `f`, or `null` if absent.
+/// `f` must name a function declaration (e.g. `meta::annotation<System>(physics::step)`).
+@runtime::builtin
+pub fn annotation<ref A>(f: fn()): A?;
+
+/// Returns `true` if function `f` carries a user annotation of type `A`.
+@runtime::builtin
+pub fn has_annotation<ref A>(f: fn()): bool;
+
+/// Returns the attached user annotation value of type `A` on `T`, or `null` if absent.
+@runtime::builtin
+pub fn Type.annotation<ref A>(self: Self): A?;
+
+/// Returns `true` if `T` carries a user annotation of type `A`.
+@runtime::builtin
+pub fn Type.has<ref A>(self: Self): bool;
+
+/// Returns the declared identifier of `T`.
+@runtime::builtin
+pub fn Type.name(self: Self): StringView;
 
 /// Returns the field's declared identifier.
 @runtime::builtin

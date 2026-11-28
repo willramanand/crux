@@ -40463,6 +40463,448 @@ fn main(): i32 {
                 f'{fname}: {diags}',
             )
 
+    def test_ua6_const_fn_type_fn_private_and_reflect(self):
+        # 1. End-to-end multi-module check:
+        #    - const for in const fn (R4-12 vertex_layout<T>() + enum variants in const fn)
+        #    - meta::of<T>().annotation<A>() / has / name + meta::annotation<A>(path::f) (ECS reg)
+        #    - @meta::fields("all") exposing private fields cross-module + has_hidden == false
+        #    - runtime annotations on std::reflect descriptors (StructInfo, FieldInfo, variant, fn)
+        #    - O0 IR emits @.reflect.ann.* only for queried (T, A) pairs (unused annotation = zero IR)
+        ann_src = (
+            'module ann;\n'
+            'import std::string::StringView;\n'
+            '@meta::annotation("field") pub struct Location { pub slot: u8; }\n'
+            '@meta::annotation("struct", "enum") pub struct Component { pub id: u16; }\n'
+            '@meta::annotation("fn") pub ref struct System { pub stage: StringView; pub order: u16; }\n'
+            '@meta::annotation("field") pub struct Range { pub min: f32; pub max: f32; }\n'
+            '@meta::annotation("field", "struct") pub ref struct Label { pub text: StringView; }\n'
+            '@meta::annotation("variant") pub ref struct TagLabel { pub text: StringView; }\n'
+            '@meta::annotation("field") pub struct UnusedMeta { pub code: u32; }\n'
+        )
+        vault_src = (
+            'module vault;\n'
+            'import ann;\n'
+            'import std::reflect;\n'
+            '@meta::fields("all")\n'
+            'pub struct SecretBox {\n'
+            '    pub visible: u32;\n'
+            '    secret: u32;\n'
+            '}\n'
+            'pub fn mk_secret(a: u32, b: u32): SecretBox { return SecretBox { visible: a, secret: b }; }\n'
+            'pub struct NormalBox {\n'
+            '    pub visible: u32;\n'
+            '    secret: u32;\n'
+            '}\n'
+            '@ann::System { stage: "fixed", order: 10 }\n'
+            'pub fn physics_step(dt: f32, substeps: i32): i32 {\n'
+            '    return substeps + (dt as i32);\n'
+            '}\n'
+            'pub fn unannotated_helper(): i32 { return 7; }\n'
+            '@ann::Label { text: "Audio" }\n'
+            'pub reflect struct AudioParams {\n'
+            '    @ann::Range { min: 0.0, max: 2.0 }\n'
+            '    @ann::Label { text: "Gain" }\n'
+            '    @ann::UnusedMeta { code: 77 }\n'
+            '    pub gain: f32;\n'
+            '    @ann::Label { text: "Taps" }\n'
+            '    pub taps: i32;\n'
+            '    hidden_state: i32;\n'
+            '}\n'
+            'pub fn mk_audio(g: f32, t: i32): AudioParams {\n'
+            '    return AudioParams { gain: g, taps: t, hidden_state: 99 };\n'
+            '}\n'
+            'pub enum Mode {\n'
+            '    @ann::TagLabel { text: "Silent" }\n'
+            '    off,\n'
+            '    @ann::TagLabel { text: "Active" }\n'
+            '    on { pub gain: f32 },\n'
+            '    plain,\n'
+            '}\n'
+        )
+        main_src = (
+            'module main;\n'
+            'import ann;\n'
+            'import vault;\n'
+            'import std::memory;\n'
+            'import std::meta;\n'
+            'import std::reflect;\n'
+            'import std::string;\n'
+            'import std::string::StringView;\n'
+            '\n'
+            'fn same_sv(a: StringView, b: StringView): bool {\n'
+            '    return a.byte_len() == b.byte_len() && a.starts_with(b);\n'
+            '}\n'
+            '\n'
+            'struct VertexAttr {\n'
+            '    slot: u8;\n'
+            '    offset: usize;\n'
+            '    size: usize;\n'
+            '}\n'
+            'struct VertexLayout {\n'
+            '    count: usize;\n'
+            '    attrs: VertexAttr[4];\n'
+            '}\n'
+            'pub struct Vertex {\n'
+            '    @ann::Location { slot: 0 }\n'
+            '    pub pos: f32[3];\n'
+            '    pub skip_pad: u32;\n'
+            '    @ann::Location { slot: 1 }\n'
+            '    pub uv: f32[2];\n'
+            '}\n'
+            'const fn vertex_layout<T: meta::Record>(): VertexLayout {\n'
+            '    let empty = VertexAttr { slot: 0, offset: 0, size: 0 };\n'
+            '    var out = VertexLayout { count: 0, attrs: [empty; 4] };\n'
+            '    const for <F>(f in meta::fields<T>()) {\n'
+            '        if let loc = f.annotation<ann::Location>() {\n'
+            '            if (out.count < 4) {\n'
+            '                out.attrs[out.count] = VertexAttr {\n'
+            '                    slot: loc.slot,\n'
+            '                    offset: f.offset(),\n'
+            '                    size: memory::size_of<F>(),\n'
+            '                };\n'
+            '                out.count += 1;\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '    return out;\n'
+            '}\n'
+            'const VERTEX_LAYOUT: VertexLayout = vertex_layout<Vertex>();\n'
+            'static_assert(VERTEX_LAYOUT.count == 2, "two vertex attributes");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[0].slot == 0, "pos slot");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[0].offset == 0, "pos offset");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[0].size == 12, "pos size");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[1].slot == 1, "uv slot");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[1].offset == 16, "uv offset");\n'
+            'static_assert(VERTEX_LAYOUT.attrs[1].size == 8, "uv size");\n'
+            '\n'
+            'const fn enum_tag_sum<E: meta::Enum>(): usize {\n'
+            '    var sum: usize = 0;\n'
+            '    const for (v in meta::variants<E>()) {\n'
+            '        if (v.has<ann::TagLabel>()) {\n'
+            '            sum += v.tag() + 1;\n'
+            '        }\n'
+            '    }\n'
+            '    return sum;\n'
+            '}\n'
+            'const MODE_TAG_SUM: usize = enum_tag_sum<vault::Mode>();\n'
+            'static_assert(MODE_TAG_SUM == 3, "off(0)+1 + on(1)+1 = 3");\n'
+            '\n'
+            '@ann::Component { id: 42 }\n'
+            'struct Position { pub x: f32; pub y: f32; }\n'
+            '@ann::Component { id: 77 }\n'
+            'enum Team { red, blue }\n'
+            'struct PlainTag {}\n'
+            '\n'
+            'const POS_COMP: ann::Component? = meta::of<Position>().annotation<ann::Component>();\n'
+            'const HAS_PHYS_SYS: bool = meta::has_annotation<ann::System>(vault::physics_step);\n'
+            'static_assert(HAS_PHYS_SYS, "physics_step carries System annotation");\n'
+            '\n'
+            'fn register_component<T>(): i32 {\n'
+            '    if (meta::of<T>().has<ann::Component>()) {\n'
+            '        if let c = meta::of<T>().annotation<ann::Component>() {\n'
+            '            return (c.id as i32) + (meta::of<T>().name().byte_len() as i32);\n'
+            '        }\n'
+            '    }\n'
+            '    return -1;\n'
+            '}\n'
+            'fn register_ecs(): i32 {\n'
+            '    let p = register_component<Position>(); // 42 + 8 = 50\n'
+            '    let tm = register_component<Team>(); // 77 + 4 = 81\n'
+            '    let none = register_component<PlainTag>(); // -1\n'
+            '    var sys_ok: i32 = 0;\n'
+            '    if (meta::has_annotation<ann::System>(vault::physics_step)) {\n'
+            '        if let s = meta::annotation<ann::System>(vault::physics_step) {\n'
+            '            if (same_sv(s.stage, "fixed") && s.order == 10) {\n'
+            '                sys_ok += 1;\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '    if (!meta::has_annotation<ann::System>(vault::unannotated_helper)) {\n'
+            '        sys_ok += 1;\n'
+            '    }\n'
+            '    if (meta::annotation<ann::System>(vault::unannotated_helper) == null) {\n'
+            '        sys_ok += 1;\n'
+            '    }\n'
+            '    return p + tm + none + sys_ok;\n'
+            '}\n'
+            '\n'
+            'fn sum_secret_fields<T: meta::Record>(v: &T): u32 {\n'
+            '    var total: u32 = 0;\n'
+            '    const for <F>(f in meta::fields<T>()) {\n'
+            '        if let x = f.get_if<u32>(v) {\n'
+            '            total += *x;\n'
+            '        }\n'
+            '    }\n'
+            '    return total;\n'
+            '}\n'
+            '\n'
+            'fn clamp_inspector(p: &mut vault::AudioParams, vtag: usize): i32 {\n'
+            '    let info = reflect::info<vault::AudioParams>();\n'
+            '    var score: i32 = 0;\n'
+            '    if (info.has<ann::Label>()) {\n'
+            '        if let lbl = info.annotation<ann::Label>() {\n'
+            '            if (same_sv(lbl.text, "Audio")) { score += 1; }\n'
+            '        }\n'
+            '    }\n'
+            '    var seen: i32 = 0;\n'
+            '    var fields = reflect::fields<vault::AudioParams>();\n'
+            '    while (true) {\n'
+            '        if let f = fields.next() {\n'
+            '            seen += 1;\n'
+            '            if (same_sv(f.name(), "gain")) {\n'
+            '                if let r = f.annotation<ann::Range>() {\n'
+            '                    if let cur = f.get<f32>(&*p) {\n'
+            '                        var next = cur;\n'
+            '                        if (next > r.max) { next = r.max; }\n'
+            '                        if (next < r.min) { next = r.min; }\n'
+            '                        discard f.set<f32>(p, next);\n'
+            '                    }\n'
+            '                }\n'
+            '                if let fl = f.annotation<ann::Label>() {\n'
+            '                    if (same_sv(fl.text, "Gain")) { score += 2; }\n'
+            '                }\n'
+            '            }\n'
+            '            if (same_sv(f.name(), "taps")) {\n'
+            '                if (!f.has<ann::Range>()) { score += 4; }\n'
+            '                if let tl = f.annotation<ann::Label>() {\n'
+            '                    if (same_sv(tl.text, "Taps")) { score += 8; }\n'
+            '                }\n'
+            '                discard f.set<i32>(p, 12);\n'
+            '            }\n'
+            '        } else {\n'
+            '            break;\n'
+            '        }\n'
+            '    }\n'
+            '    if let vl = reflect::variant_annotation<vault::Mode, ann::TagLabel>(vtag) {\n'
+            '        if (same_sv(vl.text, "Active")) { score += 16; }\n'
+            '    }\n'
+            '    if (reflect::variant_annotation<vault::Mode, ann::TagLabel>(2) == null) {\n'
+            '        score += 32;\n'
+            '    }\n'
+            '    if (reflect::variant_annotation<vault::Mode, ann::TagLabel>(99) == null) {\n'
+            '        score += 64;\n'
+            '    }\n'
+            '    if let fs = reflect::fn_annotation<ann::System>(vault::physics_step) {\n'
+            '        if (fs.order == 10) { score += 128; }\n'
+            '    }\n'
+            '    if (seen != 2) { return -1; }\n'
+            '    return score;\n'
+            '}\n'
+            '\n'
+            'fn main(): i32 {\n'
+            '    if (VERTEX_LAYOUT.attrs[0].offset != 0 || VERTEX_LAYOUT.attrs[1].offset != 16) { return 1; }\n'
+            '    if (VERTEX_LAYOUT.attrs[0].size != 12 || VERTEX_LAYOUT.attrs[1].size != 8) { return 2; }\n'
+            '    if (enum_tag_sum<vault::Mode>() != 3) { return 3; }\n'
+            '    if (register_ecs() != 133) { return 4; }\n'
+            '    if let pc = POS_COMP { if (pc.id != 42) { return 5; } } else { return 6; }\n'
+            '    if (!HAS_PHYS_SYS) { return 7; }\n'
+            '    if (meta::has_hidden<vault::SecretBox>()) { return 9; }\n'
+            '    if (!meta::has_hidden<vault::NormalBox>()) { return 10; }\n'
+            '    let sb = vault::mk_secret(15, 27);\n'
+            '    if (sum_secret_fields(&sb) != 42) { return 11; }\n'
+            '    var audio = vault::mk_audio(3.5, 4);\n'
+            '    var runtime_tag: usize = 1;\n'
+            '    let score = clamp_inspector(&mut audio, runtime_tag);\n'
+            '    if (score != 255) { return 12; }\n'
+            '    if (audio.gain != 2.0 || audio.taps != 12) { return 13; }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        source = self.module_fixture({
+            'ann.cx': ann_src,
+            'vault.cx': vault_src,
+            'main.cx': main_src,
+        })
+        cache = WORK / 'ua6_cache'
+        exe = WORK / ('ua6_main.exe' if os.name == 'nt' else 'ua6_main')
+        res = self.invoke('build', source, '-o', exe, '--opt-level=0', '--emit-llvm',
+                          '--cache-root', cache, '--format', 'json')
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, encoding='utf-8',
+                             errors='replace')
+        self.assertEqual(run.returncode, 0, f'ua6_main failed rc={run.returncode}')
+
+        # Verify O0 IR emits @.reflect.ann.* tables ONLY for queried (T, A) pairs, and ZERO for UnusedMeta.
+        ir_text = ''
+        for path in (cache / 'cache').glob('*/metadata.json'):
+            if Path(json.loads(path.read_text())['output']) == exe:
+                for p in (path.parent / 'ir').glob('*.ll'):
+                    ir_text += p.read_text(encoding='utf-8', errors='replace')
+                break
+        self.assertIn('@.reflect.ann.', ir_text)
+        self.assertNotIn('UnusedMeta', ir_text)
+
+        # 2. Cross-module incremental cache rekey tests:
+        #    (a) Adding/removing @meta::fields("all") rekeys dependent module
+        #    (b) Editing reflect field annotation (@Range max 1.0 -> 2.0) rekeys inspector output
+        #    (c) Editing pub fn @System order (10 -> 20) rekeys importer meta::annotation<System>
+        rekey_ann = (
+            'module ann;\n'
+            'import std::string::StringView;\n'
+            '@meta::annotation("field") pub struct Range { pub min: f32; pub max: f32; }\n'
+            '@meta::annotation("fn") pub ref struct System { pub stage: StringView; pub order: u16; }\n'
+        )
+        rekey_dep_tpl = (
+            'module dep;\n'
+            'import ann;\n'
+            'import std::reflect;\n'
+            'FIELDS_ATTR\n'
+            'pub struct Boxed {\n'
+            '    pub pub_v: u32;\n'
+            '    priv_v: u32;\n'
+            '}\n'
+            'pub fn mk_box(a: u32, b: u32): Boxed { return Boxed { pub_v: a, priv_v: b }; }\n'
+            'pub reflect struct Controls {\n'
+            '    @ann::Range { min: 0.0, max: MAX_GAIN }\n'
+            '    pub gain: f32;\n'
+            '}\n'
+            'pub fn mk_ctrl(g: f32): Controls { return Controls { gain: g }; }\n'
+            '@ann::System { stage: "fixed", order: SYS_ORDER }\n'
+            'pub fn tick(dt: f32): i32 { return dt as i32; }\n'
+        )
+        rekey_main = (
+            'module main;\n'
+            'import ann;\n'
+            'import dep;\n'
+            'import std::meta;\n'
+            'import std::reflect;\n'
+            'fn count_fields<T: meta::Record>(): i32 {\n'
+            '    var n: i32 = 0;\n'
+            '    const for (f in meta::fields<T>()) {\n'
+            '        discard f.name();\n'
+            '        n += 1;\n'
+            '    }\n'
+            '    return n;\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    let nf = count_fields<dep::Boxed>();\n'
+            '    var max_i: i32 = 0;\n'
+            '    var fs = reflect::fields<dep::Controls>();\n'
+            '    if let f = fs.next() {\n'
+            '        if let r = f.annotation<ann::Range>() {\n'
+            '            max_i = r.max as i32;\n'
+            '        }\n'
+            '    }\n'
+            '    var ord: i32 = 0;\n'
+            '    if let s = meta::annotation<ann::System>(dep::tick) {\n'
+            '        ord = s.order as i32;\n'
+            '    }\n'
+            '    return nf * 100 + max_i * 10 + ord;\n'
+            '}\n'
+        )
+        rk_src = self.module_fixture({
+            'ann.cx': rekey_ann,
+            'dep.cx': rekey_dep_tpl.replace('FIELDS_ATTR', '').replace('MAX_GAIN', '1.0').replace('SYS_ORDER', '2'),
+            'main.cx': rekey_main,
+        })
+        rk_cache = WORK / 'ua6_rekey_cache'
+        rk_exe = WORK / ('ua6_rekey.exe' if os.name == 'nt' else 'ua6_rekey')
+
+        def run_rekey():
+            b = self.invoke('build', rk_src, '-o', rk_exe, '--cache-root', rk_cache, '--format', 'json')
+            self.assertEqual(b.returncode, 0, self.envelope(b))
+            return subprocess.run([str(rk_exe)]).returncode
+
+        self.assertEqual(run_rekey(), 112)
+        (rk_src.parent / 'dep.cx').write_text(
+            rekey_dep_tpl.replace('FIELDS_ATTR', '@meta::fields("all")').replace('MAX_GAIN', '1.0').replace('SYS_ORDER', '2'),
+            encoding='utf-8',
+        )
+        self.assertEqual(run_rekey(), 212)
+        (rk_src.parent / 'dep.cx').write_text(
+            rekey_dep_tpl.replace('FIELDS_ATTR', '@meta::fields("all")').replace('MAX_GAIN', '3.0').replace('SYS_ORDER', '2'),
+            encoding='utf-8',
+        )
+        self.assertEqual(run_rekey(), 232)
+        (rk_src.parent / 'dep.cx').write_text(
+            rekey_dep_tpl.replace('FIELDS_ATTR', '@meta::fields("all")').replace('MAX_GAIN', '3.0').replace('SYS_ORDER', '7'),
+            encoding='utf-8',
+        )
+        self.assertEqual(run_rekey(), 237)
+
+        # 3. Negative diagnostic checks for UA Step 6.
+        bad_cases = [
+            (
+                'ua6_bad_const_fn_get.cx',
+                'module main; import std::meta;\n'
+                'struct S { pub a: u32; }\n'
+                'const fn bad(v: &S): u32 {\n'
+                '    const for (f in meta::fields<S>()) {\n'
+                '        if let x = f.get_if<u32>(v) { return *x; }\n'
+                '    }\n'
+                '    return 0;\n'
+                '}\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0901',
+                'const fn',
+            ),
+            (
+                'ua6_bad_fn_local.cx',
+                'module main; import std::meta;\n'
+                '@meta::annotation("fn") struct Tag { pub x: u8; }\n'
+                'fn target() {}\n'
+                'fn main(): i32 {\n'
+                '    let f = target;\n'
+                '    discard meta::annotation<Tag>(f);\n'
+                '    return 0;\n'
+                '}\n',
+                'E0805',
+                'function path',
+            ),
+            (
+                'ua6_bad_type_non_ann.cx',
+                'module main; import std::meta;\n'
+                'struct NotAnn { pub x: u8; }\n'
+                'struct S { pub a: u8; }\n'
+                'fn main(): i32 {\n'
+                '    discard meta::of<S>().annotation<NotAnn>();\n'
+                '    return 0;\n'
+                '}\n',
+                'E0801',
+                '@meta::annotation',
+            ),
+            (
+                'ua6_bad_fields_arg.cx',
+                'module main;\n'
+                '@meta::fields("none")\n'
+                'struct S { pub a: u8; }\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0802',
+                'fields',
+            ),
+            (
+                'ua6_bad_fields_target.cx',
+                'module main;\n'
+                '@meta::fields("all")\n'
+                'enum E { a, b }\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0801',
+                'fields',
+            ),
+            (
+                'ua6_bad_reflect_var_struct.cx',
+                'module main; import std::reflect;\n'
+                '@meta::annotation("variant") struct Tag { pub x: u8; }\n'
+                'struct S { pub a: u8; }\n'
+                'fn main(): i32 {\n'
+                '    discard reflect::variant_annotation<S, Tag>(0);\n'
+                '    return 0;\n'
+                '}\n',
+                'E0102',
+                'enum',
+            ),
+        ]
+        for fname, code, want_code, want_sub in bad_cases:
+            p = WORK / fname
+            p.write_text(code, encoding='utf-8')
+            r = self.invoke('check', p, '--format', 'json')
+            self.assertNotEqual(r.returncode, 0, fname)
+            diags = json.loads(r.stdout).get('diagnostics', [])
+            self.assertTrue(
+                any(d.get('code') == want_code and want_sub in d.get('message', '') for d in diags),
+                f'{fname}: {diags}',
+            )
+
 
 
 

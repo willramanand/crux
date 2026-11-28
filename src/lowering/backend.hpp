@@ -148,6 +148,8 @@ class Backend {
     std::map<std::string, std::pair<Addr, std::string>> text_constants;
     // VG G4 (std::source::Caller): distinct static call-site records emitted per site.
     size_t caller_counter = 0;
+    // UA-11: runtime reflection annotation tables emitted only for queried (T, A) pairs.
+    size_t reflect_ann_counter = 0;
     // R6a.9f `w"..."` literals by UTF-8 text: the UTF-16 global + its unit count.
     std::map<std::string, std::pair<Addr, size_t>> wide_constants;
     // R4d d1: the `&T` -> `&I` vtables by symbol, each emitted once per module.
@@ -458,6 +460,7 @@ class Backend {
     void optional_none(const Addr& dest, const Type& type);
     void optional_pointer(const Addr& dest, const Type& type, const Value& present,
                           const Value& pointer);
+    std::optional<Init> const_annotation_init(const Expr& e);
     Value subslice(const Expr& e);
     // H2.2a `p.add(n)` .. `p.cast<U>()` (Expr::PointerMethod). `present`: the D588 null test of a
     // `T*?` result (wrapping_* / with_addr), set when non-null.

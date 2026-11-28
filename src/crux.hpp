@@ -1760,7 +1760,7 @@ inline bool composite_constant(const Constant& c) {
     return !x.constant && !x.floating_constant &&
            (x.kind == Expr::ArrayLiteral || x.kind == Expr::ArrayRepeat ||
             x.kind == Expr::Initializer || x.kind == Expr::Variant ||
-            (x.kind == Expr::Null && c.type.form == Type::Optional));
+            ((x.kind == Expr::Null || x.kind == Expr::Present) && c.type.form == Type::Optional));
 }
 struct Import {
     std::string path, alias;

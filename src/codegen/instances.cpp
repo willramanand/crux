@@ -1242,6 +1242,82 @@ class Instantiator {
             b->type = Type{"bool"};
             return b;
         }
+        if (e.kind == Expr::PointerMethod &&
+            (e.text == "meta_fn_annotation" || e.text == "meta_fn_has_annotation")) {
+            const Type ann = substitute(e.cast_type);
+            const auto found_st = ann.form == Type::Named ? program.structures->find(ann.name)
+                                                          : program.structures->end();
+            if (!program.structures || found_st == program.structures->end() ||
+                found_st->second->meta_annotation_targets == 0) {
+                fail(current_unit, "E0801",
+                     "type " + display_type(ann) + " is not a `@meta::annotation` struct", e.span);
+            }
+            const UserAnnotation* hit = nullptr;
+            for (const auto& u : program.units) {
+                for (const auto& fn_item : u->module.functions) {
+                    if (fn_item.link_name == e.link_name) {
+                        for (const auto& ua : fn_item.user_annotations) {
+                            if (ua.resolved_struct == ann.name.str()) {
+                                hit = &ua;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (hit) {
+                    break;
+                }
+            }
+            if (e.text == "meta_fn_has_annotation") {
+                const bool found_ann = hit != nullptr;
+                auto b = std::make_unique<Expr>();
+                b->kind = Expr::Boolean;
+                b->span = e.span;
+                b->text = found_ann ? "true" : "false";
+                b->constant = Wide{found_ann ? 1 : 0};
+                b->type = Type{"bool"};
+                return b;
+            }
+            const Type opt_type = Type::compose(Type::Optional, ann);
+            if (hit && hit->evaluated) {
+                auto p = std::make_unique<Expr>();
+                p->kind = Expr::Present;
+                p->span = e.span;
+                p->type = opt_type;
+                p->args.push_back(clone_constant_expr(*hit->evaluated, e.span));
+                return p;
+            }
+            auto n = std::make_unique<Expr>();
+            n->kind = Expr::Null;
+            n->span = e.span;
+            n->type = opt_type;
+            return n;
+        }
+        if (e.kind == Expr::PointerMethod &&
+            (e.text == "reflect_type_annotation" || e.text == "reflect_field_annotation" ||
+             e.text == "reflect_variant_annotation")) {
+            const Type target = substitute(e.cast_type);
+            const Type opt_type = substitute(e.type);
+            const Type& ann = *opt_type.element;
+            const auto found_st = ann.form == Type::Named ? program.structures->find(ann.name)
+                                                          : program.structures->end();
+            if (!program.structures || found_st == program.structures->end() ||
+                found_st->second->meta_annotation_targets == 0) {
+                fail(current_unit, "E0801",
+                     "type " + display_type(ann) + " is not a `@meta::annotation` struct", e.span);
+            }
+            if (e.text == "reflect_field_annotation") {
+                std::string why;
+                if (!reflect_descriptor(program, target, why)) {
+                    fail(current_unit, "E0102", why, e.span);
+                }
+            } else if (e.text == "reflect_variant_annotation" && !is_meta_enum(program, target)) {
+                fail(current_unit, "E0102",
+                     "type " + display_type(target) + " is not an enum (expected an `enum`)",
+                     e.span);
+            }
+        }
         if (e.kind == Expr::Call && e.instance_call && e.instance_call->generic &&
             e.instance_call->generic->builtin) {
             const size_t fn_unit = unit_of.at(e.instance_call->generic);
@@ -1267,6 +1343,92 @@ class Instantiator {
                     }
                     const MetaScope scope_copy = *scope;
                     return rewrite_meta_variant_call(e, e.instance_call->generic->name, scope_copy);
+                }
+                if (e.instance_call->generic->name.starts_with("Type.") && !e.args.empty()) {
+                    const std::string& method = e.instance_call->generic->name;
+                    const Type recv_type = substitute(e.args[0]->type);
+                    Type target = recv_type;
+                    if (recv_type.form == Type::Named && program.structures) {
+                        if (const auto st = program.structures->find(recv_type.name);
+                            st != program.structures->end() && !st->second->instance_args.empty()) {
+                            target = st->second->instance_args[0];
+                        }
+                    }
+                    if (method == "Type.name") {
+                        auto s = std::make_unique<Expr>();
+                        s->kind = Expr::Integer;
+                        s->literal = Expr::Literal::Text;
+                        s->span = e.span;
+                        if (target.form == Type::Named && program.structures) {
+                            if (const auto st = program.structures->find(target.name);
+                                st != program.structures->end()) {
+                                s->text = st->second->name;
+                            } else if (program.enumerations) {
+                                if (const auto en = program.enumerations->find(target.name);
+                                    en != program.enumerations->end()) {
+                                    s->text = en->second->name;
+                                }
+                            }
+                        }
+                        if (s->text.empty()) {
+                            s->text = display_type(target);
+                        }
+                        s->type = substitute(e.type);
+                        return s;
+                    }
+                    const Type ann = substitute(e.instance_call->args[1]);
+                    const auto found_st = ann.form == Type::Named
+                                              ? program.structures->find(ann.name)
+                                              : program.structures->end();
+                    if (!program.structures || found_st == program.structures->end() ||
+                        found_st->second->meta_annotation_targets == 0) {
+                        fail(current_unit, "E0801",
+                             "type " + display_type(ann) + " is not a `@meta::annotation` struct",
+                             e.span);
+                    }
+                    const std::vector<UserAnnotation>* list = nullptr;
+                    if (target.form == Type::Named) {
+                        if (const auto st = program.structures->find(target.name);
+                            st != program.structures->end()) {
+                            list = &st->second->user_annotations;
+                        } else if (const auto en = program.enumerations->find(target.name);
+                                   en != program.enumerations->end()) {
+                            list = &en->second->user_annotations;
+                        }
+                    }
+                    const UserAnnotation* hit = nullptr;
+                    if (list) {
+                        for (const auto& ua : *list) {
+                            if (ua.resolved_struct == ann.name.str()) {
+                                hit = &ua;
+                                break;
+                            }
+                        }
+                    }
+                    if (method == "Type.has") {
+                        const bool found_ann = hit != nullptr;
+                        auto b = std::make_unique<Expr>();
+                        b->kind = Expr::Boolean;
+                        b->span = e.span;
+                        b->text = found_ann ? "true" : "false";
+                        b->constant = Wide{found_ann ? 1 : 0};
+                        b->type = Type{"bool"};
+                        return b;
+                    }
+                    const Type opt_type = substitute(e.type);
+                    if (hit && hit->evaluated) {
+                        auto p = std::make_unique<Expr>();
+                        p->kind = Expr::Present;
+                        p->span = e.span;
+                        p->type = opt_type;
+                        p->args.push_back(clone_constant_expr(*hit->evaluated, e.span));
+                        return p;
+                    }
+                    auto n = std::make_unique<Expr>();
+                    n->kind = Expr::Null;
+                    n->span = e.span;
+                    n->type = opt_type;
+                    return n;
                 }
             }
         }
