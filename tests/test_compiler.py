@@ -21724,6 +21724,28 @@ fn main(): i32 {
         self.reject("module main; fn f(p:u32*):&mut u32{unsafe{let s=&mut *p;let t=&mut *s;"
                     "return t;}} fn main(){}", "E0204")
 
+    def test_raw_pointer_reborrow_through_anchor_stays_exclusive(self):
+        # CX-688 review: a reborrow of `s = &mut *p` takes an exclusive loan on the anchor's
+        # pointee place (below the shared anchor loan on `p`), so two live reborrows of one
+        # anchored `&mut` conflict as for a safe `&mut`, in safe and unsafe code alike. Two raw
+        # derefs of `p` stay the unsafe block's contract (distinct pointee places).
+        head = ("module main; fn two(a:&mut i32,b:&mut i32){*a+=*b;}"
+                "fn bump(a:&mut i32){*a+=1;}")
+        safe = "fn go(p:i32*){var x=0;var s=&mut x;unsafe{s=&mut *p;}"
+        raw = "fn go(p:i32*){unsafe{let s=&mut *p;"
+        for body in (safe + "two(s,s);}",
+                     safe + "let a=&mut *s;bump(s);bump(a);}",
+                     raw + "two(s,s);}}",
+                     raw + "two(&mut *s,&mut *s);}}",
+                     raw + "let t=&mut *s;two(t,s);}}",
+                     raw + "let a=&mut *s;let b=&mut *s;two(a,b);}}",
+                     raw + "let a=&mut *s;bump(s);*a=1;}}"):
+            with self.subTest(body=body):
+                self.reject(head + body + "fn main(){}", "E0202")
+        self.accept(head + raw + "bump(s);bump(s);let a=&mut *s;bump(a);bump(s);"
+                    "two(&mut *p,&mut *p);let q=&mut *p;let b=&mut *s;two(q,b);"
+                    "let v=p.add(0);two(&mut *v,s);}}fn main(){}")
+
     def test_raw_view_pnext_chain(self):
         # Rhift H2-1 (D576): a Vulkan-style pNext chain built in safe code (`&raw mut` links,
         # `void*?` fields, `cast<void>()`); only the fake consumer call is unsafe. O0 + O2.

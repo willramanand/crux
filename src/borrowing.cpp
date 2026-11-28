@@ -418,22 +418,39 @@ constexpr size_t fresh_origin = size_t{1} << 62;
 bool fresh_field(size_t field) {
     return field >= fresh_origin && field < fresh_origin + returned_origin_span;
 }
+// CX-688: the pointee of a raw-pointer anchor loan (`&*p` / `&mut *p`, D662) roots at
+// {pointer place, [pointee_origin + anchor loan id]}: a place of its own below the shared
+// anchor, disjoint from the pointer place itself and from every other anchor's pointee (two
+// raw derefs of one pointer are the unsafe block's contract). Reborrows of one anchored
+// reference meet there and exclude each other; writes / moves of the pointer still conflict
+// through the anchor loan, which the reborrows' permits keep live. Loan ids are ints, so the
+// range [2^63, 2^63 + 2^61) lies above the fresh origins and below the returned origins.
+constexpr size_t pointee_origin = size_t{1} << 63;
+bool pointee_field(size_t field) {
+    return field >= pointee_origin && field < pointee_origin + (size_t{1} << 61);
+}
+// A field that names new storage outside every place below its prefix (fresh / pointee).
+bool detached_field(size_t field) {
+    return fresh_field(field) || pointee_field(field);
+}
 
 bool overlaps(const Path& a, const Path& b) {
     if (a.root != b.root) {
         return false;
     }
     const size_t common = std::min(a.fields.size(), b.fields.size());
-    // A fresh place lies outside the place it was created from (and every place there).
+    // A fresh place lies outside the place it was created from (and every place there), as
+    // does an anchor's pointee (CX-688).
     if (a.fields.size() != b.fields.size() &&
-        fresh_field((a.fields.size() > b.fields.size() ? a.fields : b.fields)[common])) {
+        detached_field((a.fields.size() > b.fields.size() ? a.fields : b.fields)[common])) {
         return false;
     }
     for (size_t i = 0; i < common; ++i) {
         // R4-5 slice 3 (D1033): a fresh place is new memory, outside what any returned origin
         // of the same input designates (`g.pass(arena.create(..))` with `g` holding a
         // `from arena` loan). Reset / move of the input still overlaps both (a prefix).
-        if (a.fields[i] != b.fields[i] && (fresh_field(a.fields[i]) || fresh_field(b.fields[i]))) {
+        if (a.fields[i] != b.fields[i] &&
+            (detached_field(a.fields[i]) || detached_field(b.fields[i]))) {
             return false;
         }
         if (returned_origin(a.fields[i]) || returned_origin(b.fields[i])) {
@@ -2042,11 +2059,23 @@ struct Loan {
     bool mut;
     Span span;
     bool handle_read = false;
-    // CX-688: a loan on a raw pointer's place taken by `&*p` / `&mut *p` (D662). It stands for
-    // the untracked pointee, so a reborrow through it (`let s = &mut *p; f(s)`) is mutable per
-    // the reference's type and is taken as another shared anchor loan on the pointer.
-    bool anchor = false;
+    // CX-688: a shared loan on a raw pointer's place taken by `&*p` / `&mut *p` (D662). It
+    // stands for the untracked pointee: a deref through it reaches the pointee place below it
+    // (referent_path), exclusive for `&mut *p` (`anchor_mut`; `let s = &mut *p; f(s)`).
+    bool anchor = false, anchor_mut = false;
 };
+// The place a dereference through `loan` (id `id`) reaches, and whether it may be taken
+// exclusively: the loan's own place, or for a raw-pointer anchor its pointee (CX-688).
+Path referent_path(const Loan& loan, int id) {
+    Path path = loan.path;
+    if (loan.anchor) {
+        path.fields.push_back(pointee_origin + static_cast<size_t>(id));
+    }
+    return path;
+}
+bool referent_mut(const Loan& loan) {
+    return loan.anchor ? loan.anchor_mut : loan.mut;
+}
 struct Access {
     Path path;
     IdSet permits;
@@ -2057,7 +2086,6 @@ struct Access {
     // sp6g2: the loans of the references this place was reached through (`permits` = the union
     // of their permits), the direct parents of a loan taken here (the C side's child edges).
     IdSet parents = {};
-    bool anchor = false; // CX-688: reached through a raw-pointer anchor loan (Loan::anchor)
 };
 
 // Engine switch (borrow-sparse.md sp6b, D160). The sp6 region-dense engine decides by default
@@ -2805,7 +2833,7 @@ class BorrowChecker {
         }
         for (const size_t field : path.fields) {
             if (field == carried_loans || field == owner_deref || returned_origin(field) ||
-                fresh_field(field)) {
+                detached_field(field)) {
                 return std::nullopt;
             }
         }
@@ -4209,10 +4237,10 @@ class BorrowChecker {
         }
         for (const auto& reference : carried) {
             const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, own, loan.mut, certain};
+            Access place{referent_path(loan, reference.loan), own, referent_mut(loan), certain};
             place.path.fields.push_back(carried_use_origin);
             add_parent(place, reference.loan);
-            access(place, write && loan.mut, state, span);
+            access(place, write && referent_mut(loan), state, span);
         }
     }
     // HX1.2 (D1000): the destructor gets the value by `&mut`, so dropping it is an exclusive use
@@ -4346,9 +4374,6 @@ class BorrowChecker {
             source.fail("E0202", "exclusive access cannot be obtained from a shared loan",
                         point.span);
         }
-        // CX-688: through an anchor the pointee's exclusivity is the unsafe block's contract;
-        // the loan on the pointer place stays shared (as the anchor's own, D662).
-        mut = mut && !place.anchor;
         auto& by_path = identities[&point];
         auto key = std::pair{place.path, mut};
         auto found = by_path.find(key);
@@ -4362,7 +4387,7 @@ class BorrowChecker {
         }
         if (found == by_path.end()) {
             by_path[std::move(key)] = id;
-            add_loan({place.path, mut, point.span, place.handle_read, place.anchor});
+            add_loan({place.path, mut, point.span, place.handle_read});
             if (oracle_loans != SIZE_MAX) {
                 oracle_indexed.resize(loans.size() - oracle_loans, true);
             }
@@ -4946,11 +4971,10 @@ class BorrowChecker {
             }
             for (const auto& reference : value_refs) {
                 const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-                result.push_back({loan.path, reference.permits,
-                                  e.args[0]->type.form == Type::MutableReference &&
-                                      (loan.mut || loan.anchor),
-                                  value_refs.size() == 1});
-                result.back().anchor = loan.anchor;
+                result.push_back(
+                    {referent_path(loan, reference.loan), reference.permits,
+                     e.args[0]->type.form == Type::MutableReference && referent_mut(loan),
+                     value_refs.size() == 1});
                 add_parent(result.back(), reference.loan);
             }
             if (!state.reachable()) {
@@ -5090,7 +5114,8 @@ class BorrowChecker {
         const LoanSet parent_refs = parent.references.def();
         for (const auto& reference : parent_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, parent_refs.size() == 1};
+            Access place{referent_path(loan, reference.loan), reference.permits, referent_mut(loan),
+                         parent_refs.size() == 1};
             add_parent(place, reference.loan);
             place.ignore_local = arg.symbol;
             place.held_limit = held;
@@ -5158,7 +5183,8 @@ class BorrowChecker {
         const LoanSet scrutinee_refs = scrutinee.references.def();
         for (const auto& reference : scrutinee_refs) {
             const auto loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, scrutinee_refs.size() == 1};
+            Access place{referent_path(loan, reference.loan), reference.permits, referent_mut(loan),
+                         scrutinee_refs.size() == 1};
             add_parent(place, reference.loan);
             place.path.fields.insert(place.path.fields.end(), suffix.begin(), suffix.end());
             result.references.add(borrow(arg, place, type.form == Type::MutableReference, state));
@@ -5289,9 +5315,10 @@ class BorrowChecker {
         const LoanSet moved_refs = moved.references.def();
         for (const auto& reference : moved_refs) {
             const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, moved_refs.size() == 1};
+            Access place{referent_path(loan, reference.loan), reference.permits, referent_mut(loan),
+                         moved_refs.size() == 1};
             add_parent(place, reference.loan);
-            access(place, loan.mut, state, e.span);
+            access(place, referent_mut(loan), state, e.span);
         }
         restore_moved = true;
     }
@@ -5354,9 +5381,10 @@ class BorrowChecker {
         const LoanSet moved_refs = moved.references.def();
         for (const auto& reference : moved_refs) {
             const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-            Access place{loan.path, reference.permits, loan.mut, moved_refs.size() == 1};
+            Access place{referent_path(loan, reference.loan), reference.permits, referent_mut(loan),
+                         moved_refs.size() == 1};
             add_parent(place, reference.loan);
-            access(place, loan.mut, state, e.span);
+            access(place, referent_mut(loan), state, e.span);
         }
     }
     // K16a: a store of a hole (or an aggregate above it) through the parameter fills it.
@@ -5710,9 +5738,14 @@ class BorrowChecker {
                 if (state.reachable()) {
                     // A shared loan on the pointer, even for `&mut *p`: the pointee's
                     // exclusivity is the unsafe block's contract, not the pointer binding's.
-                    for (auto place : pointer_places) {
-                        place.anchor = true;
-                        value.references.add(borrow(e, place, false, state));
+                    // CX-688: the loan anchors the pointee place a deref through the
+                    // reference reaches (referent_path), exclusive for `&mut *p`.
+                    for (const auto& place : pointer_places) {
+                        const auto reference = borrow(e, place, false, state);
+                        auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                        loan.anchor = true;
+                        loan.anchor_mut = mut;
+                        value.references.add(reference);
                     }
                 }
                 return value;
@@ -6048,9 +6081,9 @@ class BorrowChecker {
                             continue;
                         }
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
-                        Access place{loan.path, reference.permits, loan.mut || loan.anchor,
-                                     value_refs.size() == 1};
-                        place.anchor = loan.anchor; // CX-688: `let s = &mut *p; f(s)`
+                        // CX-688: `let s = &mut *p; f(s)` reborrows the anchor's pointee.
+                        Access place{referent_path(loan, reference.loan), reference.permits,
+                                     referent_mut(loan), value_refs.size() == 1};
                         add_parent(place, reference.loan);
                         place.ignore_local = reborrow_root->symbol;
                         place.held_limit = argument_start;
@@ -6079,14 +6112,14 @@ class BorrowChecker {
                             }
                         }
                     }
-                    Access place{loan.path, reference.permits, loan.mut,
-                                 certain_reference(argument, reference)};
+                    Access place{referent_path(loan, reference.loan), reference.permits,
+                                 referent_mut(loan), certain_reference(argument, reference)};
                     add_parent(place, reference.loan);
                     // Alternatives of this one argument are mutually exclusive, not
                     // simultaneous loans. Earlier arguments and all other holders remain active.
                     place.ignore_local = source_local;
                     place.held_limit = argument_start;
-                    access(place, loan.mut, state, arg->span);
+                    access(place, referent_mut(loan), state, arg->span);
                     if (argument_type.form == Type::MutableReference &&
                         argument_type.element->contains_result()) {
                         // The callee may overwrite the referent: a result still pending under it
@@ -6257,12 +6290,14 @@ class BorrowChecker {
                 for (const auto& reference : returned_input_refs) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
-                    Access place{loan.path, reference.permits, loan.mut,
+                    Access place{referent_path(loan, reference.loan), reference.permits,
+                                 referent_mut(loan),
                                  returned_input_refs.size() == 1 &&
                                      returned_input.absences.empty() && !more_absences};
                     add_parent(place, reference.loan);
-                    const size_t at_origin =
-                        split_call && loan.mut ? split_projection - origin->second : projection;
+                    const size_t at_origin = split_call && referent_mut(loan)
+                                                 ? split_projection - origin->second
+                                                 : projection;
                     if (std::find(place.path.fields.begin(), place.path.fields.end(), at_origin) !=
                         place.path.fields.end()) {
                         source.fail(
@@ -6288,7 +6323,8 @@ class BorrowChecker {
                         }
                     }
                     for (const auto& [at, kind] : paths) {
-                        if (kind == Type::MutableReference && !loan.mut && !e.fresh_loan) {
+                        if (kind == Type::MutableReference && !referent_mut(loan) &&
+                            !e.fresh_loan) {
                             continue;
                         }
                         if (from_field) {
@@ -6503,7 +6539,8 @@ class BorrowChecker {
                 for (const auto& reference : anchor_refs) {
                     // Copy the loan before borrow() can grow and reallocate the loan table.
                     const auto loan = loans.at(static_cast<size_t>(reference.loan));
-                    Access place{loan.path, reference.permits, loan.mut, anchor_refs.size() == 1};
+                    Access place{referent_path(loan, reference.loan), reference.permits,
+                                 referent_mut(loan), anchor_refs.size() == 1};
                     add_parent(place, reference.loan);
                     if (std::find(place.path.fields.begin(), place.path.fields.end(),
                                   split_projection - origin) != place.path.fields.end()) {
@@ -6513,7 +6550,7 @@ class BorrowChecker {
                             e.span);
                     }
                     place.path.fields.push_back(split_projection - origin);
-                    result.references.add(borrow(e, place, loan.mut, state));
+                    result.references.add(borrow(e, place, referent_mut(loan), state));
                 }
                 return result;
             }
@@ -6533,9 +6570,9 @@ class BorrowChecker {
                     for (const auto& reference : anchor_refs) {
                         // Copy the loan before borrow() can grow and reallocate the loan table.
                         const auto loan = loans.at(static_cast<size_t>(reference.loan));
-                        Access place{loan.path, reference.permits, loan.mut || loan.anchor,
-                                     anchor_refs.size() == 1};
-                        place.anchor = loan.anchor; // CX-688: a view over `&mut *p`
+                        // CX-688: a view over `&mut *p` borrows the anchor's pointee.
+                        Access place{referent_path(loan, reference.loan), reference.permits,
+                                     referent_mut(loan), anchor_refs.size() == 1};
                         add_parent(place, reference.loan);
                         if (reborrow) {
                             place.ignore_local = arg.symbol;
