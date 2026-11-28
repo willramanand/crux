@@ -6,6 +6,7 @@
 
 #include "target.hpp"
 
+#include <llvm-c/TargetMachine.h>
 #include <llvm-c/Types.h>
 #include <string>
 #include <string_view>
@@ -28,7 +29,20 @@ struct EmitOptions {
     // H5.2: the target machine's CPU and features (llvm_target_cpu / llvm_target_features).
     std::string cpu = "x86-64";
     std::string features = {};
+    // P2 a6 (D-P2.35): the level `optimize` runs, 1 (fast-dev recipe, o1_recipe) or 2.
+    int opt_level = 2;
 };
+// P2 a6: one optimization level's LLVM settings (pass pipeline + PipelineTuningOptions + the
+// target machine's codegen level).
+struct OptRecipe {
+    std::string pipeline;
+    LLVMCodeGenOptLevel codegen = LLVMCodeGenLevelNone;
+    bool loop_vectorize = false, slp_vectorize = false, interleave = false, unroll = false;
+};
+// The recipe `emit_object` runs for `options` (the CRUX_INTERNAL_O1_PIPELINE A/B hook at level 1:
+// `<pipeline>[;cg=none|less|default|aggressive][;vec][;slp][;interleave][;unroll]`). Empty
+// pipeline -> the hook text is malformed (emit_object reports it).
+OptRecipe opt_recipe(const EmitOptions& options);
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
 };

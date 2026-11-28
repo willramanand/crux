@@ -103,9 +103,18 @@ struct NoopToolchain {
 };
 NoopToolchain noop_toolchain(const std::filesystem::path& compiler);
 
-// The per-output cache slot (crux-cache-5) under the cache root.
+// P2 a6 (D-P2.35): an optimization level (0 / 1 / 2) as cache slots, CGU keys, input manifests
+// and the link identity spell it: "-O0" / "-O1" / "-O2". At level 1 the A/B hook
+// CRUX_INTERNAL_O1_PIPELINE (codegen/emit.cpp) is appended, so a measured recipe never reuses
+// another recipe's objects or executable.
+std::string opt_option(int level);
+// The CRUX_INTERNAL_O1_PIPELINE text (empty = the shipped O1 recipe).
+std::string o1_pipeline_override();
+
+// The per-output cache slot (crux-cache-5) under the cache root; `option` = opt_option(level).
 std::filesystem::path cache_slot(const std::string& source_path,
-                                 const std::filesystem::path& destination, bool release, bool trace,
+                                 const std::filesystem::path& destination,
+                                 const std::string& option, bool trace,
                                  const std::string& sanitize = {});
 // Refuses a cache root / slot reached through a link (see main.cpp history: staging is emptied
 // with remove_all and artifacts are renamed into the slot).
@@ -122,7 +131,9 @@ struct NoopRequest {
     const SourcePlan* source_plan = nullptr; // the plan as cruxc resolves it
     const TargetDescription* target = nullptr;
     NoopToolchain toolchain;
-    bool release = false, trace = false;
+    // P2 a6: opt_option() of the optimization level.
+    std::string option = "-O0";
+    bool trace = false;
     // H1.3a (D76 rest): --debug level + --remap-path-prefix pairs (`from=to\n` each, in order).
     std::string debug = "none", remap;
     // H1.5 (D509): sanitizer set (`address`); empty = off (context + slot unchanged).

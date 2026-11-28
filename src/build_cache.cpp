@@ -298,8 +298,8 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     field(base, context.llvm_identity);
     field(base, context.target_json);
     field(base, context.triple);
-    field(base, context.optimize ? "O2" : "O0");
-    if (context.optimize) {
+    field(base, context.option.substr(1));
+    if (context.option != "-O0") {
         // P2 a3: one whole-program CGU, or unit CGUs importing small callee bodies.
         field(base, "cgus=" + context.cgus);
     }

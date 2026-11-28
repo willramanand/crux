@@ -62,6 +62,8 @@ void help() {
                  "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
                  "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
                  "  cruxc run FILE.cx [--release]\n"
+                 "  cruxc build|run FILE.cx [--opt-level=0|1|2] (default 0, 2 with --release; "
+                 "1 = fast-dev)\n"
                  "  cruxc build|run FILE.cx [--debug=none|lines|full] "
                  "[--remap-path-prefix=FROM=TO]...\n"
                  "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
@@ -483,6 +485,10 @@ static int run_compiler(int argc, char** argv) {
     std::string test_modules_path;
     std::vector<std::string> test_modules;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
+    // P2 a6 (D-P2.35): `--opt-level=0|1|2`; unset = 2 with --release, else 0. The level picks
+    // the code generator's recipe; --release keeps picking the profile (unsafe-checks default,
+    // source-plan chain, @build::profile).
+    int opt_level = -1;
     std::optional<bool> unsafe_checks_flag;
     // R6a-5: `--deny-panic-from=SYM,..` / `--panic-allowlist=FILE` (codegen/panic_gate.hpp).
     PanicGateOptions panic_gate;
@@ -615,6 +621,12 @@ static int run_compiler(int argc, char** argv) {
                                 "at most " + std::to_string(max_build_features) + " --feature",
                                 {0, 0});
                 }
+            } else if (arg.starts_with("--opt-level=")) {
+                const auto level = arg.substr(12);
+                if (level != "0" && level != "1" && level != "2") {
+                    source.fail("E0005", "--opt-level must be 0, 1 or 2", {0, 0});
+                }
+                opt_level = level[0] - '0';
             } else if (arg.starts_with("--unsafe-checks=")) {
                 const auto setting = arg.substr(16);
                 if (setting != "on" && setting != "off") {
@@ -763,6 +775,9 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && debug_level != LoweringOptions::Debug::None) {
             source.fail("E0005", "--debug is a build option (check emits no code)", {0, 0});
         }
+        if (command == "check" && opt_level >= 0) {
+            source.fail("E0005", "--opt-level is a build option (check emits no code)", {0, 0});
+        }
         if (command == "check" && !sanitize.empty()) {
             source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
         }
@@ -805,6 +820,12 @@ static int run_compiler(int argc, char** argv) {
         if (profile == "release") {
             release = true;
         }
+        if (opt_level < 0) {
+            opt_level = release ? 2 : 0;
+        }
+        // P2 a6: every code-generation choice (CGU strategy + copies, runtime variant, keys,
+        // recipe) follows the level, not the profile.
+        const bool optimize = opt_level > 0;
         if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
             !error.empty()) {
             source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
@@ -911,7 +932,7 @@ static int run_compiler(int argc, char** argv) {
         std::string_view runtime_bytes, int128_bytes;
         // --emit-obj links nothing, so it needs no embedded runtime (any profile, D919).
         if (command != "check" && !emit_obj) {
-            runtime_bytes = embedded_runtime(selected->llvm_triple, release, trace_resources,
+            runtime_bytes = embedded_runtime(selected->llvm_triple, optimize, trace_resources,
                                              address_sanitizer, thread_sanitizer);
             int128_bytes = embedded_int128(selected->llvm_triple);
             if (runtime_bytes.empty() || int128_bytes.empty()) {
@@ -957,7 +978,7 @@ static int run_compiler(int argc, char** argv) {
         if (module_root.empty()) {
             module_root = fs::path(source.path).parent_path();
         }
-        const std::string option = release ? "-O2" : "-O0";
+        const std::string option = opt_option(opt_level);
         const std::string debug_name = debug_level == LoweringOptions::Debug::Full    ? "full"
                                        : debug_level == LoweringOptions::Debug::Lines ? "lines"
                                                                                       : "none";
@@ -1016,7 +1037,7 @@ static int run_compiler(int argc, char** argv) {
             }
         }
         const auto slot_for = [&](const fs::path& destination) {
-            return cache_slot(source.path, destination, release, trace_resources, sanitize_key);
+            return cache_slot(source.path, destination, option, trace_resources, sanitize_key);
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
@@ -1031,7 +1052,7 @@ static int run_compiler(int argc, char** argv) {
         request.source_plan_path = source_plan_path;
         request.source_plan = source_plan.get();
         request.target = selected;
-        request.release = release;
+        request.option = option;
         request.trace = trace_resources;
         request.debug = debug_name;
         request.remap = remap_text;
@@ -1113,7 +1134,7 @@ static int run_compiler(int argc, char** argv) {
         std::optional<BodySummaries> summaries;
         const auto summary_file = fs::absolute(cache_root / request_slot / "summaries");
         const auto summary_size_file = fs::absolute(cache_root / request_slot / "summaries.size");
-        if (command != "check" && !(release && o2_cgus() == O2Cgus::whole) && !emit_obj &&
+        if (command != "check" && !(optimize && o2_cgus() == O2Cgus::whole) && !emit_obj &&
             !emit_llvm && fault == IrFault::None && !library && header_path.empty() &&
             layout_path.empty() && !lint_check && !doc_check && !doc_command && !fuzzer &&
             panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
@@ -1125,7 +1146,8 @@ static int run_compiler(int argc, char** argv) {
                                  "\ncommand=" + command + (test_build ? " test" : "") +
                                  "\nconditions=" + build_conditions_key(build) +
                                  "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
-                                 "\nrelease=" + (release ? o2_cgus_name(o2_cgus()) : "0");
+                                 "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
+                                 (opt_level == 1 ? "\nopt=" + option : std::string());
             // Every input-manifest context field too (borrow-work-scale, limits, stack size):
             // what can change a check's outcome must change the prediction.
             for (const auto& field : noop_context_fields(request)) {
@@ -1258,7 +1280,7 @@ static int run_compiler(int argc, char** argv) {
                 source.fail("E0005", "--panic-allowlist needs --deny-panic-from", {0, 0});
             }
             active = "panics";
-            panic_gate.release = release;
+            panic_gate.release = optimize;
             panic_gate.unsafe_checks = unsafe_checks;
             check_panic_reachability(program, source, panic_gate);
             checks[active] = "passed";
@@ -1398,7 +1420,7 @@ static int run_compiler(int argc, char** argv) {
             // objects reference the runtime (`crux_panic` ..) undefined; linking them is the
             // caller's (H8 owns cross links). Sequential, one LLVM context per CGU.
             active = "code_generation";
-            const auto cgus = partition(program, release);
+            const auto cgus = partition(program, optimize);
             const LoweringOptions lowering_options{
                 trace_resources, false, false,         false,         false, debug_level, remap,
                 false,           false, std::string(), unsafe_checks, false, false,       {}};
@@ -1425,8 +1447,8 @@ static int run_compiler(int argc, char** argv) {
                     built.api.LLVMDisposeMessage(message);
                 }
                 const auto emitted = emit_object(
-                    built.module, {triple, release, true, false, false, false, false,
-                                   llvm_target_cpu(build), llvm_target_features(build)});
+                    built.module, {triple, optimize, true, false, false, false, false,
+                                   llvm_target_cpu(build), llvm_target_features(build), opt_level});
                 if (!emitted.error.empty()) {
                     source.fail("E9001", "LLVM object generation failed: " + emitted.error, {0, 0});
                 }
@@ -1482,7 +1504,8 @@ static int run_compiler(int argc, char** argv) {
             });
         }
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
-        const auto cgus = timings.measure("partition", [&] { return partition(program, release); });
+        const auto cgus =
+            timings.measure("partition", [&] { return partition(program, optimize); });
         timings.counters.instances = cgus.instances.size(); // R4c c4 (D117)
         const size_t cgu_count = cgus.cgus.size();
         const auto object_name = [](size_t i) { return "cgu-" + std::to_string(i) + ".o"; };
@@ -1554,7 +1577,7 @@ static int run_compiler(int argc, char** argv) {
             keys = cgu_keys(
                 secret,
                 {compiler_identity, llvm_identity, target_description_json(*selected), triple,
-                 release, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
+                 option, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
                  o2_cgus_name(o2_cgus())},
@@ -1857,9 +1880,9 @@ static int run_compiler(int argc, char** argv) {
                     abort_for_test();
                 }
                 const auto emitted = emit_object(
-                    built->module,
-                    {triple, release, true, check_sinks_enabled, address_sanitizer, fuzzer,
-                     thread_sanitizer, llvm_target_cpu(build), llvm_target_features(build)});
+                    built->module, {triple, optimize, true, check_sinks_enabled, address_sanitizer,
+                                    fuzzer, thread_sanitizer, llvm_target_cpu(build),
+                                    llvm_target_features(build), opt_level});
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);

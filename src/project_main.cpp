@@ -670,6 +670,8 @@ void help() {
            "FILTER, then standalone tests/*.cx programs; zero means success)\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
+           "  crux build|run|test [--opt-level=0|1|2]  (1 = fast-dev; default: "
+           "[profile.dev|release] opt-level, else dev 0, release 2)\n"
            "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
            "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
@@ -697,13 +699,12 @@ struct InProcessHit {
     crux::ProcessOutput output;
     fs::path executable;
 };
-std::optional<InProcessHit>
-noop_in_process(const fs::path& compiler, const std::string& plan_text,
-                const fs::path& entry_source, const fs::path& cache_root,
-                const fs::path& destination, const fs::path& timings_path, bool release,
-                const std::string& debug, const std::string& sanitize, const std::string& jobs,
-                const std::string& borrow_scale, const crux::TargetDescription& target, bool json,
-                const std::string& library, const std::string& header) {
+std::optional<InProcessHit> noop_in_process(
+    const fs::path& compiler, const std::string& plan_text, const fs::path& entry_source,
+    const fs::path& cache_root, const fs::path& destination, const fs::path& timings_path,
+    const std::string& option, const std::string& debug, const std::string& sanitize,
+    const std::string& jobs, const std::string& borrow_scale, const crux::TargetDescription& target,
+    bool json, const std::string& library, const std::string& header) {
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
             return std::nullopt;
@@ -720,7 +721,7 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
         const auto plan = crux::read_source_plan(diagnostics, "inputs.toml", &plan_text);
         request.source_plan = plan.get();
         request.target = &target;
-        request.release = release;
+        request.option = option;
         request.debug = debug;
         request.sanitize = sanitize;
         request.library = library;
@@ -844,6 +845,7 @@ int run_project(int argc, char** argv) {
         std::vector<std::string> requested_features;
         bool no_default_features = false, all_features = false;
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
+        std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -911,6 +913,11 @@ int run_project(int argc, char** argv) {
                 debug = arg == "--debug" ? "full" : arg.substr(8);
                 if (debug != "none" && debug != "lines" && debug != "full") {
                     throw cp::Error("PKG0001", "--debug takes none, lines or full");
+                }
+            } else if (arg.starts_with("--opt-level=")) {
+                opt_level = arg.substr(12);
+                if (opt_level != "0" && opt_level != "1" && opt_level != "2") {
+                    throw cp::Error("PKG0001", "--opt-level takes 0, 1 or 2");
                 }
             } else if (arg.starts_with("--sanitize=")) {
                 // H1.5 slice 5c (D515): a cruxc set name or `none` (off); wins over the
@@ -1046,8 +1053,8 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
-            ((release || !debug.empty() || !sanitize.empty()) && !executable_command &&
-             report.command != "test" && !fuzz) ||
+            ((release || !debug.empty() || !sanitize.empty() || !opt_level.empty()) &&
+             !executable_command && report.command != "test" && !fuzz) ||
             (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
@@ -1277,6 +1284,14 @@ int run_project(int argc, char** argv) {
                                             : !manifest_debug.empty() ? manifest_debug
                                             : release                 ? "none"
                                                                       : "full";
+            // P2 a6 (D-P2.35): the same order for the optimization level: flag, else the
+            // profile's opt-level, else dev 0 / release 2. The default forwards nothing (the
+            // cruxc command line stays as before a6); `check` never forwards it.
+            const int manifest_opt = release ? profiles.opt_level_release : profiles.opt_level_dev;
+            const int default_opt = release ? 2 : 0;
+            const int opt = !opt_level.empty()  ? opt_level[0] - '0'
+                            : manifest_opt >= 0 ? manifest_opt
+                                                : default_opt;
             // H1.5 slice 5c: the same order for the sanitizer set; default off. `check` never
             // forwards it (cruxc check: E0005), like a manifest debug level (D505).
             const auto& manifest_sanitize =
@@ -1377,9 +1392,9 @@ int run_project(int argc, char** argv) {
             start = std::chrono::steady_clock::now();
             if (!checking && !panic_gated) {
                 if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, release, debug_level,
-                                               sanitize_key, jobs, borrow_scale, *selected,
-                                               report.json, library_kind, header)) {
+                                               destination, report_path, crux::opt_option(opt),
+                                               debug_level, sanitize_key, jobs, borrow_scale,
+                                               *selected, report.json, library_kind, header)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1398,6 +1413,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (release) {
                     command.push_back("--release");
+                }
+                if (opt != default_opt && !checking) {
+                    command.push_back("--opt-level=" + std::to_string(opt));
                 }
                 if (!cpu.empty()) {
                     command.push_back("--cpu=" + cpu); // H5.2

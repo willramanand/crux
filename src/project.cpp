@@ -610,9 +610,20 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                         set ? *set : std::string("none");
                     continue;
                 }
+                if (field.str() == "opt-level") {
+                    // P2 a6 (D-P2.35): the code generator's level; value never echoed.
+                    const auto* number = value.as_integer();
+                    if (!number || number->get() < 0 || number->get() > 2) {
+                        fail("PKG0001", "[profile." + std::string(name.str()) +
+                                            "] opt-level must be 0, 1 or 2");
+                    }
+                    (dev ? package.opt_level_dev : package.opt_level_release) =
+                        static_cast<int>(number->get());
+                    continue;
+                }
                 if (field.str() != "debug") {
                     fail("PKG0001", "[profile." + std::string(name.str()) +
-                                        "] supports only the debug and sanitize keys");
+                                        "] supports only the debug, opt-level and sanitize keys");
                 }
                 const auto* level = value.as_string();
                 if (!level ||

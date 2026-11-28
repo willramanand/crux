@@ -2,6 +2,7 @@
 
 #include "codegen/llvm_api.hpp"
 #include "crash.hpp"
+#include "noop.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -188,6 +189,45 @@ void initialize_fuzzer_coverage() {
                                                nullptr);
     });
 }
+OptRecipe opt_recipe(const EmitOptions& options) {
+    if (!options.optimize) {
+        return {"default<O0>"};
+    }
+    if (options.opt_level != 1) {
+        return {"default<O2>", LLVMCodeGenLevelDefault, true, true, true, true};
+    }
+    const std::string text = o1_pipeline_override();
+    if (text.empty()) {
+        return {"default<O1>", LLVMCodeGenLevelLess};
+    }
+    // A/B hook: `<pipeline>;cg=..;vec;slp;interleave;unroll` (unknown tokens -> malformed).
+    OptRecipe recipe{text.substr(0, text.find(';')), LLVMCodeGenLevelLess};
+    for (size_t at = text.find(';'); at != std::string::npos;) {
+        const size_t end = text.find(';', at + 1);
+        const std::string token = text.substr(at + 1, end - at - 1);
+        if (token == "cg=none") {
+            recipe.codegen = LLVMCodeGenLevelNone;
+        } else if (token == "cg=less") {
+            recipe.codegen = LLVMCodeGenLevelLess;
+        } else if (token == "cg=default") {
+            recipe.codegen = LLVMCodeGenLevelDefault;
+        } else if (token == "cg=aggressive") {
+            recipe.codegen = LLVMCodeGenLevelAggressive;
+        } else if (token == "vec") {
+            recipe.loop_vectorize = true;
+        } else if (token == "slp") {
+            recipe.slp_vectorize = true;
+        } else if (token == "interleave") {
+            recipe.interleave = true;
+        } else if (token == "unroll") {
+            recipe.unroll = true;
+        } else {
+            return {};
+        }
+        at = end;
+    }
+    return recipe;
+}
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     const LlvmApi& api = llvm_api();
     EmitResult result;
@@ -209,8 +249,12 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
                                 api.LLVMDisposeTargetMachineOptions);
     api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu.c_str());
     api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, options.features.c_str());
-    api.LLVMTargetMachineOptionsSetCodeGenOptLevel(
-        machine_options.handle, options.optimize ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelNone);
+    const OptRecipe recipe = opt_recipe(options);
+    if (recipe.pipeline.empty()) {
+        result.error = "CRUX_INTERNAL_O1_PIPELINE: malformed recipe";
+        return result;
+    }
+    api.LLVMTargetMachineOptionsSetCodeGenOptLevel(machine_options.handle, recipe.codegen);
     api.LLVMTargetMachineOptionsSetRelocMode(machine_options.handle,
                                              options.pic ? LLVMRelocPIC : LLVMRelocStatic);
     const Owned machine(api.LLVMCreateTargetMachineWithOptions(target, options.triple.c_str(),
@@ -226,16 +270,15 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
                            api.LLVMDisposeTargetData);
         api.LLVMSetModuleDataLayout(module, layout.handle);
     }
-    // clang's O2 PipelineTuningOptions: loop + SLP vectorization, interleaving, unrolling.
+    // PipelineTuningOptions per recipe (clang's O2: loop + SLP vectorization, interleaving,
+    // unrolling).
     const Owned pass_options(api.LLVMCreatePassBuilderOptions(), api.LLVMDisposePassBuilderOptions);
-    if (options.optimize) {
-        api.LLVMPassBuilderOptionsSetLoopVectorization(pass_options.handle, 1);
-        api.LLVMPassBuilderOptionsSetSLPVectorization(pass_options.handle, 1);
-        api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, 1);
-        api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, 1);
-    }
+    api.LLVMPassBuilderOptionsSetLoopVectorization(pass_options.handle, recipe.loop_vectorize);
+    api.LLVMPassBuilderOptionsSetSLPVectorization(pass_options.handle, recipe.slp_vectorize);
+    api.LLVMPassBuilderOptionsSetLoopInterleaving(pass_options.handle, recipe.interleave);
+    api.LLVMPassBuilderOptionsSetLoopUnrolling(pass_options.handle, recipe.unroll);
     // H1.5 (D81): sanitizer passes after default<Ox> (clang's OptimizerLast slot), sancov first.
-    std::string pipeline = options.optimize ? "default<O2>" : "default<O0>";
+    std::string pipeline = recipe.pipeline;
     if (options.fuzzer_coverage) {
         pipeline += ",sancov-module";
     }

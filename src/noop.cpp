@@ -206,12 +206,26 @@ std::string NoopToolchain::identity() const {
            "\nenvironment=" + environment + "\nlinker=" + linker;
 }
 
-fs::path cache_slot(const std::string& source_path, const fs::path& destination, bool release,
-                    bool trace, const std::string& sanitize) {
+std::string o1_pipeline_override() {
+    return environment_value("CRUX_INTERNAL_O1_PIPELINE").value_or("");
+}
+
+std::string opt_option(int level) {
+    std::string option = "-O" + std::to_string(level);
+    if (level == 1) {
+        if (auto recipe = o1_pipeline_override(); !recipe.empty()) {
+            option += "[" + recipe + "]";
+        }
+    }
+    return option;
+}
+
+fs::path cache_slot(const std::string& source_path, const fs::path& destination,
+                    const std::string& option, bool trace, const std::string& sanitize) {
     // H1.5 (D509): a sanitizer set gets its own slot; off keeps the slot name it always had.
     return fs::path("cache") /
            fingerprint("crux-cache-5\n" + source_path + '\n' + destination.string() + '\n' +
-                       (release ? "-O2" : "-O0") + "\ntrace=" + (trace ? "1" : "0") +
+                       option + "\ntrace=" + (trace ? "1" : "0") +
                        (sanitize.empty() ? std::string() : "\nsanitize=" + sanitize));
 }
 
@@ -252,7 +266,7 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
                                     request.toolchain.identity(),
                                     request.target->llvm_triple,
                                     target_description_json(*request.target),
-                                    request.release ? "-O2" : "-O0",
+                                    request.option,
                                     request.trace ? "trace" : "",
                                     "borrow-work-scale=" +
                                         std::to_string(request.borrow_work_scale),
@@ -308,7 +322,7 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
 
 fs::path noop_manifest_file(const NoopRequest& request) {
     return fs::absolute(request.cache_root /
-                        cache_slot(request.source_path, request.requested_output, request.release,
+                        cache_slot(request.source_path, request.requested_output, request.option,
                                    request.trace, request.sanitize) /
                         "input-manifest");
 }
@@ -475,7 +489,7 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     secret_value = cache_secret();
     const auto& secret = *secret_value;
     const auto request_slot = cache_slot(request.source_path, request.requested_output,
-                                         request.release, request.trace, request.sanitize);
+                                         request.option, request.trace, request.sanitize);
     check_cache_links(request.cache_root, request_slot);
     const auto recorded =
         read_input_manifest(secret, noop_manifest_file(request), input_manifest_size_bound());
@@ -569,7 +583,7 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
         sanitizer_runtime_missing(*request.target, request.sanitize, recorded_output)) {
         return std::nullopt;
     }
-    const auto slot_now = cache_slot(request.source_path, recorded_output, request.release,
+    const auto slot_now = cache_slot(request.source_path, recorded_output, request.option,
                                      request.trace, request.sanitize);
     check_cache_links(request.cache_root, slot_now);
     const auto cgu_manifest =

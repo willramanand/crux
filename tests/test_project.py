@@ -124,6 +124,38 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(4),1)
         self.assertEqual(json.loads(timings.read_text())['counters']['cgus_built'],2) # engine + main
 
+    def test_opt_level_profile_key_and_flag(self):
+        # P2 a6 (D-P2.35): `[profile.dev] opt-level = 1` builds the fast-dev level (per-module
+        # CGUs + copies like O2: a body edit still rebuilds the caller's copy); each level keeps
+        # its own objects (back to 1 after 0 rebuilds nothing); bad values are PKG0001.
+        app=self.new('opt-app')
+        manifest=app/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[profile.dev]\nopt-level = 1\n')
+        (app/'src/main.cx').write_text('module main;\nimport engine;\n'
+            'fn main(): i32 {\n    return engine::value() - 3;\n}\n')
+        engine=app/'src/engine.cx'
+        timings=self.root/'opt-timings.json'
+        def build(value,*flags):
+            engine.write_text(f'module engine;\npub fn value(): i32 {{\n    return {value};\n}}\n')
+            self.invoke('build','--manifest-path',manifest,'--offline','--debug=none','--timings',timings,*flags)
+            exe=next((app/'.crux/build/dev').glob('*.exe' if os.name=='nt' else 'opt-app'))
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode, json.loads(timings.read_text())['counters']
+        self.assertEqual(build(3)[0],0)
+        code,counters=build(4)
+        self.assertEqual(code,1)
+        self.assertEqual(counters['cgus_built'],2,counters) # engine + main's stale copy
+        code,counters=build(4,'--opt-level=0')
+        self.assertEqual(code,1)
+        self.assertEqual(counters['cgus_reused'],0,counters) # O0 has its own keys
+        code,counters=build(4)
+        self.assertEqual(code,1)
+        self.assertEqual(counters['cgus_built'],0,counters) # the O1 objects are still cached
+        bad=self.invoke('build','--manifest-path',manifest,'--offline','--opt-level=3',expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001')
+        manifest.write_text(manifest.read_text().replace('opt-level = 1','opt-level = "1"'))
+        bad=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+        self.assertIn('opt-level must be 0, 1 or 2',bad['diagnostics'][0]['message'])
+
     def test_release_body_edit_reaches_a_transitive_copy(self):
         # P2 a3 (D-P2.30): main's CGU copies mid::get, whose copy pulls in leaf::value (two
         # imports away). Editing leaf's body must rebuild main's CGU, else the stale inlined

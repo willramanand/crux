@@ -49,7 +49,9 @@ struct CguKeyContext {
     std::string llvm_identity; // configured LLVM library: version, path, size, mtime
     std::string target_json;   // target_description_json of the selected target
     std::string triple;
-    bool optimize = false;
+    // P2 a6: opt_option() of the level ("-O0" / "-O1[..]" / "-O2"); keyed without the dash, so
+    // O0 / O2 keep the keys they always had.
+    std::string option = "-O0";
     bool trace_resources = false;
     bool emit_llvm = false;
     // H1.1 (D76): `none` / `lines` / `full`, and the remap list as `from=to` lines.
@@ -63,7 +65,7 @@ struct CguKeyContext {
     // RF2.a1: `shared` / `static` for a library build (shared on Windows = dllexport objects);
     // empty = executable and keyed exactly as before.
     std::string library = {};
-    // P2 a3: the O2 CGU strategy (`whole` / `module`); keyed only when `optimize`.
+    // P2 a3: the O2 CGU strategy (`whole` / `module`); keyed only when optimizing.
     std::string cgus = {};
 };
 // The per-unit part of cgu_keys (raw 32-byte BLAKE3 of "crux-cgu-unit-4" and the unit's source,
