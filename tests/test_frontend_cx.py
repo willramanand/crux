@@ -317,7 +317,11 @@ fn fast(): i32 {
 }
 
 pub(std) fn helper(): Count {
-    return LIMIT;
+    var n: Count = LIMIT;
+    @target::os("linux") {
+        n = LIMIT;
+    }
+    return n;
 }
 
 let BASE: i32 = 0;

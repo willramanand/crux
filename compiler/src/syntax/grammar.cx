@@ -115,6 +115,8 @@ pub ref struct G {
     owner_names: ArrayList<u32>;
     /// The current top-level item's `@target` conditions (k_predicate ids).
     conds: ArrayList<u32>;
+    /// H5.4 k_condition_block nodes (Module::condition_blocks), inner first.
+    cond_blocks: ArrayList<u32>;
     /// C++ `builtins`: the `@ns::name` stack not attached yet (k_annotation ids) + each one's
     /// registry bits (host predicate mode 2); `fn_notes` = the ones the next fn node takes.
     builtins: ArrayList<u32>;
@@ -172,6 +174,7 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         owners_scanned: false,
         owner_names: ArrayList<u32>.new(),
         conds: ArrayList<u32>.new(),
+        cond_blocks: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
         builtin_bits: ArrayList<u32>.new(),
         fn_notes: ArrayList<u32>.new(),
@@ -2764,7 +2767,31 @@ fn stmt_inner(g: &mut G): u32 fails Stop {
         return block(g);
     }
     if (at_condition(g)) {
-        return err(bail(g));
+        // H5.4 (spec 16 rule 5): conditions on a block statement (E0122 otherwise: C++ reports).
+        let start = peek_start(g);
+        var outer = ArrayList<u32>.new();
+        outer.extend_from_slice(g.conds.as_slice());
+        try target_annotations(g);
+        var conditions = ArrayList<u32>.new();
+        conditions.extend_from_slice(g.conds.as_slice());
+        g.conds.clear();
+        g.conds.extend_from_slice(outer.as_slice());
+        if (g.builtins.len() != 0 || at(g, "{") == false) {
+            return err(bail(g));
+        }
+        let inner = try block(g);
+        set_start(g, inner, start);
+        let c = leaf(g, ast::k_condition_block, 0, 0, 0, 0);
+        add_all(g, c, CxfTag.conditions, &conditions);
+        add(g, c, CxfTag.block, inner);
+        if (start != 0) {
+            add(g, c, CxfTag.start, (start & 0xffffffff) as u32);
+            if (start >> 32 != 0) {
+                add(g, c, CxfTag.start_hi, (start >> 32) as u32);
+            }
+        }
+        g.cond_blocks.push(c);
+        return ok(inner);
     }
     if (at(g, "unsafe") && g.rem == false && next_is(g, 1, "{")) {
         let keyword = take(g);
@@ -2934,6 +2961,7 @@ struct Mark {
     pos: usize;
     hidden_loops: usize;
     hidden_destructures: usize;
+    cond_blocks: usize;
     flags: u32;
 }
 
@@ -2944,14 +2972,14 @@ fn flag_bits(g: &mut G): u32 {
 
 fn body_mark(g: &mut G): Mark {
     let bits = flag_bits(g);
-    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, flags: bits };
+    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, cond_blocks: g.cond_blocks.len(), flags: bits };
 }
 
 /// C++ `body_unchanged` (closures / embeds / conditions / diagnostics cannot change here: any of
 /// them stops the parse).
 fn body_unchanged(g: &mut G, m: Mark): bool {
     if (g.hidden_loops != m.hidden_loops || g.hidden_destructures != m.hidden_destructures ||
-        flag_bits(g) != m.flags) {
+        g.cond_blocks.len() != m.cond_blocks || flag_bits(g) != m.flags) {
         return false;
     }
     for (var k = m.pos; k < g.pos && k < count(g); k += 1) {
@@ -5200,6 +5228,9 @@ fn module_file(g: &mut G): u32 fails Stop {
         m.imports.push(i);
     }
     let root = leaf(g, ast::k_module, 0, 0, 0, name);
+    var blocks = ArrayList<u32>.new();
+    blocks.extend_from_slice(g.cond_blocks.as_slice());
+    add_all(g, root, CxfTag.condition_blocks, &blocks);
     add_all(g, root, CxfTag.imports, &m.imports);
     add_all(g, root, CxfTag.constants, &m.constants);
     add_all(g, root, CxfTag.aliases, &m.aliases);
