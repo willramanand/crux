@@ -215,7 +215,16 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   `imported_symbol` sees them (alias keys, then path keys no alias shadows; key + `ImportedSymbol::Kind` 0..6), so
   the pass reads interface-ness without the C++ tables. A unit whose spelling the pass cannot compare (alias /
   import / path qualifier) punts: output rewinds to the unit mark, diag count restores, `unsupported <reason>`.
-- D-P3.35 (P3.4b) Types dump `crux-types-2`, written at the bounds point (end of the D478 loop in`n  `Phases::signatures`; a check stopped before it writes no block): per unit the declare section, then`n  `generics <kind> <name> <poisoned>` + `bound` lines per template + that loop's diags. Facts format 3 (+ alias`n  target, symbol unit / real name / flags, logical name, import paths) so `exact_member` runs without C++ tables.`n  Bounds unit punts rewind only its bounds text (`unsupported <reason>` replaces the whole unit section).
+- D-P3.35 (P3.4b) Types dump `crux-types-2`, written at the bounds point (end of the D478 loop in
+  `Phases::signatures`; a check stopped before it writes no block): per unit the declare section, then
+  `generics <kind> <name> <poisoned>` + `bound` lines per template + that loop's diags. Facts format 3 (+ alias
+  target, symbol unit / real name / flags, logical name, import paths) so `exact_member` runs without C++ tables.
+  Bounds unit punts rewind only its bounds text (`unsupported <reason>` replaces the whole unit section).
+- D-P3.36 (P3.4b) Checker index pass: before any unit declares, `cxf_check` walks every arena once and
+  records each unit's interface names (a unit without a valid arena = unknown), so `written_interface`
+  resolves `m::I` through `exact_member` when the home unit declares later (unit order = load order:
+  `std.math.linalg` before `std.ops`). Messages show written paths via a `display_name` port (`.` -> `::`;
+  a leading package identity `p_..` still punts: package spellings are not in the facts).
 
 ## Format-bump plan
 
@@ -480,6 +489,25 @@ replacing the C++ ones (shadow today: `diag` lines in the dump).
 
 ### P3.4b
 
-Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias`ngenerics (Plain / Copy / Share / Transfer / `ref` traits, duplicate / default / Fn-signature / Linear / plain+linear /`nunknown / missing-args / too-many-args / private refusals, error-limit recover) + cross-module `exact_unit` /`n`exact_member` / `imported_interface`. Facts format 3 (new words bounded: alias target, symbol unit / kind / real name /`nflags, logical name, path count / span / unit -> one selftest refusal each). Units 1563 checked, 1 unsupported`n(qualified-display, unchanged), 0 bound punts on the corpus, 0 diffs (tokens / ast / resolve / types). Test:`ntest_frontend_cx `BOUNDS_FILES` (two modules, every refusal + local / imported / dotted bounds).
+Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
+generics (Plain / Copy / Share / Transfer / `ref` traits, duplicate / default / Fn-signature / Linear / plain+linear /
+unknown / missing-args / too-many-args / private refusals, error-limit recover) + cross-module `exact_unit` /
+`exact_member` / `imported_interface`. Facts format 3 (new words bounded: alias target, symbol unit / kind / real name /
+flags, logical name, path count / span / unit -> one selftest refusal each). Units 1563 checked, 1 unsupported
+(qualified-display, unchanged), 0 bound punts on the corpus, 0 diffs (tokens / ast / resolve / types). Test:
+test_frontend_cx `BOUNDS_FILES` (two modules, every refusal + local / imported / dotted bounds).
 
-Carries (P3.4b): bound punts `bound-args` (written type args need resolve_type = carry (b)), `bound-display` (dotted`nname inside a message), `bound-foreign` (interface home not declared by Crux); qualified-display (P3.4a item:`n`Vec2.ops::Mul<f32>.mul` needs `exact_member` in `qualified_match` + `ops::Mul<f32>` display); rest of c5 (fn`nbounds, conformances, instance requests); c6; c7.
+Slice 2 built (`p3-4b2`, D-P3.36): `display_name` for dotted paths (bound-display punt gone: unknown / private /
+arg-count / duplicate refusals show `util::X`; qualified-display gone: `fn Vec2.ops::Mul<f32>.mul` declares
+as `Vec2.ops::Mul<f32>.mul`, E0003 shows a qualifier with args), index pass (D-P3.36), scalar bound args
+(`T: ops::Mul<f32>`: each arg checked in order, builtin scalar = canonical type). Units 1564 checked, 0
+unsupported, 0 diffs (tokens / ast / resolve / types / full). Test: test_frontend_cx `BOUNDS_DISPLAY_FILES`
+(every dotted refusal + private + too-many-args + qualified member through a module path + scalar args).
+
+Carries (P3.4b): `bound-args` for a non-scalar written arg (needs resolve_type); `bound-foreign` (home
+unit unexported / punted: its poison flags are unknown; 0 on the corpus); a leading `p_..` identity in a
+displayed path; rest of c5 (fn bounds, conformances, instance requests), c6, c7. All of c5-rest / c6 / c7
+run after `Phases::constants` inside `Phases::signatures` / bodies, interleaved with resolve_type and
+constant evaluation, so they wait for P3.4a carry (b) (resolve_type, composite type kinds, constants,
+signatures) and (c) (expression checking for const items): plan that port first (planner), then
+fn bounds ride the signatures slice.
