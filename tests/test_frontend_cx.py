@@ -817,6 +817,14 @@ struct Again<T: util::Eq2 + util::Eq2> {
     t: T;
 }
 
+struct Scaled<T: util::Mul2<f32>, U: util::Mul2<u8> + Show> {
+    t: T;
+}
+
+struct ValueArg<T: util::Mul2<3>> {
+    t: T;
+}
+
 struct V impl util::Mul2<f32> {
     x: f32;
 }
@@ -914,7 +922,8 @@ def crux_checker(cruxc, work):
         "interface util::Eq2 takes 0 type argument(s), 2 given",
         "bound util::Pair3 needs its type argument(s): write `T: util::Pair3<..>`",
         "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
-        "'util::NotI' is not an interface"])
+        "'util::NotI' is not an interface", 'generics struct "Scaled" 0',
+        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

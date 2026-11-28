@@ -3321,8 +3321,8 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
         msg_text(c, " given");
         return fail(c, "E0102", start, end);
     }
-    if (given != 0) {
-        let a = child(c, v, list, CxfTag.item, 0, ast::k_type_argument);
+    for (var k: u32 = 0; k < given; k += 1) {
+        let a = child(c, v, list, CxfTag.item, k, ast::k_type_argument);
         if (a == 0) {
             return stop;
         }
@@ -3331,7 +3331,12 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
             msg_text(c, "interface type arguments are types");
             return fail(c, "E0102", v.starts[a as usize], v.ends[a as usize]);
         }
-        return punt(c, "bound-args");
+        // resolve_type of a builtin scalar (`T: ops::Mul<f32>`) is its canonical type, which
+        // names no parameter; any other written type waits for resolve_type (carry (b)).
+        let t = child(c, v, a, CxfTag.type_, 0, ast::k_type);
+        if (t == 0 || !named_form(v, t) || view::has(v, t, CxfTag.args) || bits(type_name(v, t)) == 0) {
+            return punt(c, "bound-args");
+        }
     }
     if (given < c.if_needs[i]) {
         msg_start(c);
