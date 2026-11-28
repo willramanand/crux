@@ -1058,6 +1058,7 @@ class Instantiator {
         c->range_for = s.range_for;
         c->for_in = s.for_in;
         c->for_exclusive = s.for_exclusive;
+        c->for_enumerate = s.for_enumerate;
         c->destructure_part = s.destructure_part;
         c->destructure_end = s.destructure_end;
         if (s.destructure) {

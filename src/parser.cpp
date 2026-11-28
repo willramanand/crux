@@ -2162,11 +2162,68 @@ class Parser {
     //          types the second hidden binding as the first, D-C264)
     //   view:  `{ let $sN = &xs[..]; var $iN: usize = 0; for (; $iN < $sN.len(); $iN += 1)
     //          { let x = &$sN[$iN]; .. } }` (the view holds the loan on xs for the whole loop)
+    bool for_in_pattern_follows() const {
+        if (pos >= ts.size()) {
+            return false;
+        }
+        if (ts[pos].kind == Token::Word && pos + 1 < ts.size() &&
+            (ts[pos + 1].text == "in" || ts[pos + 1].text == ",")) {
+            return true;
+        }
+        if (ts[pos].text != "(" && ts[pos].text != "{" && !typed_struct_pattern_follows()) {
+            return false;
+        }
+        size_t i = pos;
+        int paren = 0;
+        int brace = 0;
+        int angle = 0;
+        bool saw_delim = false;
+        while (i < ts.size()) {
+            const auto& txt = ts[i].text;
+            if (txt == ";" || ts[i].kind == Token::End) {
+                return false;
+            }
+            if (txt == "(") {
+                ++paren;
+                saw_delim = true;
+            } else if (txt == ")") {
+                if (paren == 0) {
+                    return false;
+                }
+                --paren;
+            } else if (txt == "{") {
+                ++brace;
+                saw_delim = true;
+            } else if (txt == "}") {
+                if (brace == 0) {
+                    return false;
+                }
+                --brace;
+            } else if (txt == "<") {
+                ++angle;
+            } else if (txt == ">" && angle > 0) {
+                --angle;
+            }
+            ++i;
+            if (saw_delim && paren == 0 && brace == 0 && angle == 0) {
+                return i < ts.size() && ts[i].text == "in";
+            }
+        }
+        return false;
+    }
     S range_for(S loop) {
-        const auto name = identifier();
-        if (at(",")) {
-            fail_note("E0003", "a `for` binds one name", peek().span,
-                      "index and element: `for ((i, x) in xs.enumerate())`");
+        BindingPattern pattern;
+        if (at("(") || at("{") || typed_struct_pattern_follows()) {
+            pattern = parse_binding_pattern(false);
+        } else {
+            const auto name = identifier();
+            if (at(",")) {
+                fail_note("E0003", "a `for` binds one pattern", peek().span,
+                          "index and element: `for ((i, x) in xs.enumerate())`");
+            }
+            pattern.kind = BindingPattern::Kind::Name;
+            pattern.name = name.text;
+            pattern.span = name.span;
         }
         need("in");
         const auto tag = std::to_string(++hidden_loops);
@@ -2178,17 +2235,37 @@ class Parser {
             take();
             last = expr();
         }
+        const bool is_method_enum = !range && first->kind == Expr::MethodCall &&
+                                    first->text == "enumerate" && first->args.size() == 1 &&
+                                    !first->type_args;
+        const bool is_call_enum = !range && first->kind == Expr::Call && first->args.empty() &&
+                                  !first->type_args && first->text.ends_with(".enumerate") &&
+                                  first->text.size() > std::string_view(".enumerate").size();
+        const bool is_enumerate = is_method_enum || is_call_enum;
+        if (is_method_enum) {
+            first = std::move(first->args[0]);
+            if (first->kind == Expr::Borrow) {
+                first->parenthesized = false;
+            }
+        } else if (is_call_enum) {
+            const size_t cut = first->text.size() - std::string_view(".enumerate").size();
+            auto base = synthetic(Expr::Name, first->text.substr(0, cut), first->span);
+            base->module_segments = first->module_segments;
+            first = std::move(base);
+        }
         const Span head{first->span.start, peek().span.start};
         need(")");
-        local_names.push_back(name.text);
+        const size_t saved_locals = local_names.size();
+        collect_binding_names(pattern, local_names);
         auto user = block();
-        local_names.pop_back();
+        local_names.resize(saved_locals);
         auto wrapper = std::make_unique<Stmt>();
         wrapper->kind = Stmt::Block;
         wrapper->range_for = range;
+        wrapper->for_enumerate = is_enumerate;
         wrapper->span = {loop->span.start, user->span.end};
         const auto index = "$i" + tag;
-        auto element = hidden_binding(name.text, false, nullptr, name.span);
+        E elem_init;
         if (range) {
             const auto end = "$end" + tag;
             const bool end_first = literal_bound(*first);
@@ -2200,7 +2277,7 @@ class Parser {
             compare->args.push_back(synthetic(Expr::Name, index, head));
             compare->args.push_back(synthetic(Expr::Name, end, head));
             loop->condition = std::move(compare);
-            element->expr = synthetic(Expr::Name, index, name.span);
+            elem_init = synthetic(Expr::Name, index, pattern.span);
         } else {
             const auto view = "$s" + tag;
             // L1 slice 2 (D630): `for (x in &mut xs)` binds `x: &mut T` through an exclusive
@@ -2241,11 +2318,18 @@ class Parser {
             compare->args.push_back(synthetic(Expr::Name, index, head));
             compare->args.push_back(synthetic(Expr::Call, view + ".len", head));
             loop->condition = std::move(compare);
-            auto at_index = synthetic(Expr::Index, "", name.span);
-            at_index->args.push_back(synthetic(Expr::Name, view, name.span));
-            at_index->args.push_back(synthetic(Expr::Name, index, name.span));
-            element->expr = synthetic(Expr::Borrow, exclusive ? "&mut" : "&", name.span);
-            element->expr->args.push_back(std::move(at_index));
+            auto at_index = synthetic(Expr::Index, "", pattern.span);
+            at_index->args.push_back(synthetic(Expr::Name, view, pattern.span));
+            at_index->args.push_back(synthetic(Expr::Name, index, pattern.span));
+            elem_init = synthetic(Expr::Borrow, exclusive ? "&mut" : "&", pattern.span);
+            elem_init->args.push_back(std::move(at_index));
+            if (is_enumerate) {
+                auto pair = synthetic(Expr::Initializer, "$tuple", pattern.span);
+                pair->field_names = {"0", "1"};
+                pair->args.push_back(synthetic(Expr::Name, index, pattern.span));
+                pair->args.push_back(std::move(elem_init));
+                elem_init = std::move(pair);
+            }
         }
         auto step = std::make_unique<Stmt>();
         step->kind = Stmt::Assign;
@@ -2265,7 +2349,16 @@ class Parser {
         auto body = std::make_unique<Stmt>();
         body->kind = Stmt::Block;
         body->span = user->span;
-        body->statements.push_back(std::move(element));
+        if (pattern.kind == BindingPattern::Kind::Name) {
+            body->statements.push_back(
+                hidden_binding(pattern.name, pattern.mut, std::move(elem_init), pattern.span));
+        } else {
+            const auto hidden = "$d" + std::to_string(++hidden_destructures);
+            auto head_bind = hidden_binding(hidden, false, std::move(elem_init), pattern.span);
+            head_bind->destructure = build_destructure_info(pattern, true);
+            body->statements.push_back(std::move(head_bind));
+            splice_pattern_elements(hidden, pattern, pattern.span, true, body->statements, false);
+        }
         body->statements.push_back(std::move(user));
         loop->body = std::move(body);
         loop->span.end = wrapper->span.end;
@@ -3452,8 +3545,7 @@ class Parser {
         } else if (eat("for")) {
             st->kind = Stmt::For;
             mark(need("("), SyntaxLayout::Control);
-            if (peek().kind == Token::Word && pos + 1 < ts.size() &&
-                (ts[pos + 1].text == "in" || ts[pos + 1].text == ",")) {
+            if (for_in_pattern_follows()) {
                 return range_for(std::move(st));
             }
             if (!at(";")) {

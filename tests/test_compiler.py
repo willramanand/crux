@@ -35012,6 +35012,84 @@ fn main(): i32 {
             "E0301",
         )
 
+    def test_l2_2_for_destructuring_and_enumerate(self):
+        # L2.2b (D627, D635): `for ((i, x) in xs.enumerate())` fast path on arrays, slices, `&mut`,
+        # `ArrayList`, range values, `Iterator` fallback, plus tuple/struct patterns in `for-in`.
+        program = (
+            "module main;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::iter;\n"
+            "struct Pt { x: i32; y: i32; }\n"
+            "struct Counter impl iter::Iterator {\n"
+            "    cur: i32;\n"
+            "    end: i32;\n"
+            "}\n"
+            "type Counter.Item = (i32, i32);\n"
+            "fn Counter.next(self: &mut Counter): (i32, i32)? {\n"
+            "    if (self.cur >= self.end) { return null; }\n"
+            "    let c = self.cur;\n"
+            "    self.cur += 1;\n"
+            "    return (c, c * 2);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let nums: i32[3] = [10, 20, 30];\n"
+            "    var sum: usize = 0;\n"
+            "    for ((i, v) in nums.enumerate()) {\n"
+            "        sum += i * 100 + ((*v) as usize);\n"
+            "    }\n"
+            "    if (sum != 360) { return 1; }\n"
+            "    var pairs: (i32, i32)[2] = [(1, 2), (3, 4)];\n"
+            "    var psum = 0;\n"
+            "    for ((a, b) in pairs) {\n"
+            "        psum += *a + *b;\n"
+            "    }\n"
+            "    if (psum != 10) { return 2; }\n"
+            "    for ((i, (a, b)) in (&mut pairs).enumerate()) {\n"
+            "        *a += (i as i32) + 1;\n"
+            "        *b *= 2;\n"
+            "    }\n"
+            "    if (pairs[0].0 != 2 || pairs[0].1 != 4 || pairs[1].0 != 5 || pairs[1].1 != 8) { return 3; }\n"
+            "    let pts: Pt[2] = [Pt { x: 1, y: 2 }, Pt { x: 3, y: 4 }];\n"
+            "    var pt_sum = 0;\n"
+            "    for ({ x, y } in pts) { pt_sum += *x + *y; }\n"
+            "    if (pt_sum != 10) { return 4; }\n"
+            "    var xs = ArrayList<i32>.new();\n"
+            "    xs.push(5); xs.push(6);\n"
+            "    var al_sum: usize = 0;\n"
+            "    for ((i, v) in (&mut xs).enumerate()) { *v += 1; al_sum += i + ((*v) as usize); }\n"
+            "    if (al_sum != 14) { return 5; }\n"
+            "    var csum = 0;\n"
+            "    for ((k, v) in Counter { cur: 1, end: 4 }) {\n"
+            "        csum += k + v;\n"
+            "    }\n"
+            "    if (csum != 18) { return 6; }\n"
+            "    var esum: usize = 0;\n"
+            "    for ((idx, (k, v)) in Counter { cur: 1, end: 3 }.enumerate()) {\n"
+            "        if (idx == 0) { continue; }\n"
+            "        esum += idx + ((k + v) as usize);\n"
+            "    }\n"
+            "    if (esum != 7) { return 7; }\n"
+            "    let r = 10..13;\n"
+            "    var rsum: usize = 0;\n"
+            "    for ((i, n) in r.enumerate()) { rsum += i + (n as usize); }\n"
+            "    if (rsum != 36) { return 8; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        # Loan held during enumerate loop forbids mutating the underlying array inside body.
+        self.reject(
+            "module main;\n"
+            "fn main() {\n"
+            "    var xs: i32[3] = [1, 2, 3];\n"
+            "    for ((i, x) in xs.enumerate()) { xs[0] = 9; discard i; discard x; }\n"
+            "}\n",
+            "E0202",
+        )
+
+
 
 
 def run_parallel(jobs):

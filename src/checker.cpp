@@ -16834,7 +16834,10 @@ class Checker {
             dereference->args.push_back(std::move(view.expr));
             view.expr = std::move(dereference);
         }
-        st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+        const std::string index_name = st.statements[at + 1]->name;
+        if (!st.for_enumerate) {
+            st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+        }
         auto& loop = *st.statements.back();
         auto compare = std::make_unique<Expr>();
         compare->kind = Expr::Binary;
@@ -16845,7 +16848,35 @@ class Checker {
         loop.condition = std::move(compare);
         loop.increment->place = range_field("start", head);
         auto& element = *loop.body->statements[0];
-        element.expr = range_field("start", element.span);
+        if (st.for_enumerate) {
+            auto idx = std::make_unique<Expr>();
+            idx->kind = Expr::Name;
+            idx->text = index_name;
+            idx->span = element.span;
+            auto pair = std::make_unique<Expr>();
+            pair->kind = Expr::Initializer;
+            pair->text = "$tuple";
+            pair->span = element.span;
+            pair->field_names = {"0", "1"};
+            pair->args.push_back(std::move(idx));
+            pair->args.push_back(range_field("start", element.span));
+            element.expr = std::move(pair);
+            auto bump = std::make_unique<Stmt>();
+            bump->kind = Stmt::Assign;
+            bump->op = "+=";
+            bump->span = head;
+            bump->place = std::make_unique<Expr>();
+            bump->place->kind = Expr::Name;
+            bump->place->text = index_name;
+            bump->place->span = head;
+            bump->expr = std::make_unique<Expr>();
+            bump->expr->kind = Expr::Integer;
+            bump->expr->text = "1";
+            bump->expr->span = head;
+            loop.body->statements.insert(loop.body->statements.begin() + 1, std::move(bump));
+        } else {
+            element.expr = range_field("start", element.span);
+        }
         if (inclusive) {
             // HX1.4 (L627, L1636): a RangeInclusive value ending at the type max stops there.
             auto flag = inclusive_range_step(
@@ -16928,14 +16959,18 @@ class Checker {
                    head);
         }
         const std::string view_name = view.name;
+        const std::string index_name = st.statements[at + 1]->name;
+        const bool enumerating = st.for_enumerate;
         if (place) {
-            // Drop the view and index bindings; the loop statement slides into `at`.
+            // Drop the view (and index unless enumerating); the loop statement slides into `at`.
             const auto first = st.statements.begin() + static_cast<std::ptrdiff_t>(at);
-            st.statements.erase(first, first + 2);
+            st.statements.erase(first, first + (enumerating ? 1 : 2));
         } else {
             view.mutable_binding = true;
             view.expr = std::move(iterator);
-            st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+            if (!enumerating) {
+                st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
+            }
         }
         auto& loop = *st.statements.back();
         auto truth = std::make_unique<Expr>();
@@ -16946,10 +16981,16 @@ class Checker {
         loop.increment = nullptr;
         auto& body = *loop.body;
         auto element = std::move(body.statements[0]);
-        auto user = std::move(body.statements[1]);
+        std::vector<S> tail_parts;
+        for (size_t k = 1; k + 1 < body.statements.size(); ++k) {
+            tail_parts.push_back(std::move(body.statements[k]));
+        }
+        auto user = std::move(body.statements.back());
         auto step = std::make_unique<Stmt>();
         step->kind = Stmt::IfLet;
-        step->name = element->name;
+        const bool wrap_body = enumerating || element->destructure || !tail_parts.empty();
+        const std::string iter_item = wrap_body ? (view_name + "$it") : element->name;
+        step->name = iter_item;
         step->span = {element->span.start, user->span.end};
         auto name = std::make_unique<Expr>();
         name->kind = Expr::Name;
@@ -16957,7 +16998,59 @@ class Checker {
         name->span = element->span;
         step->condition =
             method_call(place ? std::move(place) : std::move(name), "next", element->span);
-        step->body = std::move(user);
+        if (wrap_body) {
+            auto wrapped = std::make_unique<Stmt>();
+            wrapped->kind = Stmt::Block;
+            wrapped->span = user->span;
+            auto item_name = std::make_unique<Expr>();
+            item_name->kind = Expr::Name;
+            item_name->text = iter_item;
+            item_name->span = element->span;
+            auto moved_item = std::make_unique<Expr>();
+            moved_item->kind = Expr::Move;
+            moved_item->text = "move";
+            moved_item->span = element->span;
+            moved_item->args.push_back(std::move(item_name));
+            if (enumerating) {
+                auto idx = std::make_unique<Expr>();
+                idx->kind = Expr::Name;
+                idx->text = index_name;
+                idx->span = element->span;
+                auto pair = std::make_unique<Expr>();
+                pair->kind = Expr::Initializer;
+                pair->text = "$tuple";
+                pair->span = element->span;
+                pair->field_names = {"0", "1"};
+                pair->args.push_back(std::move(idx));
+                pair->args.push_back(std::move(moved_item));
+                element->expr = std::move(pair);
+            } else {
+                element->expr = std::move(moved_item);
+            }
+            wrapped->statements.push_back(std::move(element));
+            for (auto& part : tail_parts) {
+                wrapped->statements.push_back(std::move(part));
+            }
+            if (enumerating) {
+                auto bump = std::make_unique<Stmt>();
+                bump->kind = Stmt::Assign;
+                bump->op = "+=";
+                bump->span = head;
+                bump->place = std::make_unique<Expr>();
+                bump->place->kind = Expr::Name;
+                bump->place->text = index_name;
+                bump->place->span = head;
+                bump->expr = std::make_unique<Expr>();
+                bump->expr->kind = Expr::Integer;
+                bump->expr->text = "1";
+                bump->expr->span = head;
+                wrapped->statements.push_back(std::move(bump));
+            }
+            wrapped->statements.push_back(std::move(user));
+            step->body = std::move(wrapped);
+        } else {
+            step->body = std::move(user);
+        }
         auto brk = std::make_unique<Stmt>();
         brk->kind = Stmt::Break;
         brk->span = head;
