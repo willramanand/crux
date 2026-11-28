@@ -72,6 +72,9 @@ struct Partition {
     // declaring each one's generic fn.
     std::vector<std::unique_ptr<Function>> instances;
     std::vector<size_t> instance_units;
+    // UA.2: expanded non-generic functions containing `const for` (CGUs point into them).
+    std::vector<std::unique_ptr<Function>> expanded_functions;
+    std::vector<size_t> expanded_units;
     // P2 b7 (D-P2.49): each instance is defined once, in its instance shard CGU (`hidden`),
     // instead of a `linkonce_odr` copy in every CGU using it. Set by partition() for the O0
     // per-unit CGUs; never for the whole-program CGU, nor for O2 per-module CGUs (cross-unit

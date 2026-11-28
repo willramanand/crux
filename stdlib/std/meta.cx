@@ -1,0 +1,69 @@
+// Compile-time structural reflection over annotated records (`@m::A`) and variants.
+module std::meta;
+
+import std::string::StringView;
+
+/// Marker interface implemented by every `struct` and `c struct`.
+/// Cannot be implemented manually; satisfied by user `struct` and `c struct` types.
+pub interface Record {}
+
+/// Compile-time descriptor for a single field of `T`, with field type `F`.
+/// Only valid as the loop variable of a `const for` statement over `meta::fields<T>()`.
+pub struct Field<linear ref T, linear ref F> {
+    _sealed: u8;
+}
+
+/// Compile-time descriptor for a single variant of enum `E`.
+/// Only valid as the loop variable of a `const for` statement over `meta::variants<E>()`.
+pub struct Variant<ref E> {
+    _sealed: u8;
+}
+
+/// Returns the compile-time field sequence of record `T`.
+/// Only valid as the iterable of a `const for` statement.
+@runtime::builtin
+pub fn fields<ref T: Record>();
+
+/// Returns `true` if `T` has any non-`pub` fields hidden from external callers.
+@runtime::builtin
+pub fn has_hidden<ref T: Record>(): bool;
+
+/// Returns the field's declared identifier.
+@runtime::builtin
+pub fn Field.name(self: Self): StringView;
+
+/// Returns the zero-based declaration index of the field within `T`.
+@runtime::builtin
+pub fn Field.index(self: Self): usize;
+
+/// Returns the byte offset of the field within `T`.
+@runtime::builtin
+pub fn Field.offset(self: Self): usize;
+
+/// Returns the attached user annotation value of type `A`, or `nil` if absent.
+@runtime::builtin
+pub fn Field.annotation<ref A>(self: Self): A?;
+
+/// Returns `true` if the field carries a user annotation of type `A`.
+@runtime::builtin
+pub fn Field.has<ref A>(self: Self): bool;
+
+/// Returns `true` if the field's type `F` is identical to `X`.
+@runtime::builtin
+pub fn Field.is<ref X>(self: Self): bool;
+
+/// Projects a shared reference to this field from `&T`.
+@runtime::builtin
+pub fn Field.get(self: Self, v: &T): &F from v;
+
+/// Projects a mutable reference to this field from `&mut T`.
+@runtime::builtin
+pub fn Field.get_mut(self: Self, v: &mut T): &mut F from v;
+
+/// Projects a shared reference when `F` is `X`, or `nil` otherwise.
+@runtime::builtin
+pub fn Field.get_if<ref X>(self: Self, v: &T): &X? from v;
+
+/// Projects a mutable reference when `F` is `X`, or `nil` otherwise.
+@runtime::builtin
+pub fn Field.get_mut_if<ref X>(self: Self, v: &mut T): &mut X? from v;

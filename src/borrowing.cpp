@@ -7092,6 +7092,13 @@ class BorrowChecker {
                 return;
             }
             state.clear_held();
+            if (st.kind == Stmt::ConstFor && st.symbol >= 0) {
+                auto branch = state;
+                store(branch, st.symbol, st.type, Value{}, scope + 1, st.span);
+                outs[0] = std::move(branch);
+                outs[1] = std::move(state);
+                break;
+            }
             for (auto& out : outs) {
                 out = state;
             }

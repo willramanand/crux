@@ -522,6 +522,50 @@ class Builder {
             drops.pop_back();
             break;
         }
+        case Stmt::ConstFor: {
+            if (st.body) {
+                drops.emplace_back();
+                temp_level = drops.size() - 1;
+                const uint32_t head = block();
+                graph.blocks[head].loop_head = true;
+                edge(current, head);
+                current = head;
+                const uint32_t body = block(), exit = block();
+                edge(current, body);
+                edge(current, exit);
+                loops.push_back({exit, head});
+                current = body;
+                emit({Instruction::Kill, st.symbol});
+                drop_level({st.symbol}, {st.type}, [&] { statement(*st.body); });
+                edge(current, head);
+                loops.pop_back();
+                current = exit;
+                drop_uses(drops.size() - 1);
+                drops.pop_back();
+                break;
+            }
+            drops.emplace_back();
+            temp_level = drops.size() - 1;
+            const uint32_t exit = block();
+            for (size_t i = 0; i < st.statements.size(); ++i) {
+                const bool last = i + 1 == st.statements.size();
+                const uint32_t next = last ? exit : block();
+                loops.push_back({exit, next});
+                statement(*st.statements[i]);
+                edge(current, next);
+                loops.pop_back();
+                if (!last) {
+                    current = next;
+                }
+            }
+            if (st.statements.empty()) {
+                edge(current, exit);
+            }
+            current = exit;
+            drop_uses(drops.size() - 1);
+            drops.pop_back();
+            break;
+        }
         }
         emit({Instruction::After, -1, nullptr, &st});
     }
@@ -784,6 +828,53 @@ class ForwardBuilder {
                 edge(current, head);
             }
             loops.pop_back();
+            current = exit;
+            close();
+            emit({Step::Prune, 0, &st});
+            return;
+        }
+        case Stmt::ConstFor: {
+            if (st.body) {
+                open();
+                const uint32_t head = block();
+                edge(current, head);
+                current = head;
+                graph.blocks[head].loop_head = true;
+                branch(ForwardBlock::Loop, st);
+                const uint32_t body = block(), exit = block();
+                edge(head, body);
+                edge(head, exit);
+                loops.push_back({exit, head, level});
+                current = body;
+                open();
+                declare(st.symbol);
+                statement(*st.body);
+                close();
+                emit({Step::ClearHeld});
+                edge(current, head);
+                loops.pop_back();
+                current = exit;
+                close();
+                emit({Step::Prune, 0, &st});
+                return;
+            }
+            open();
+            const uint32_t exit = block();
+            for (size_t i = 0; i < st.statements.size(); ++i) {
+                const bool last = i + 1 == st.statements.size();
+                const uint32_t next = last ? exit : block();
+                loops.push_back({exit, next, level});
+                statement(*st.statements[i]);
+                emit({Step::ClearHeld});
+                edge(current, next);
+                loops.pop_back();
+                if (!last) {
+                    current = next;
+                }
+            }
+            if (st.statements.empty()) {
+                edge(current, exit);
+            }
             current = exit;
             close();
             emit({Step::Prune, 0, &st});

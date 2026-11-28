@@ -1000,6 +1000,8 @@ struct GenericParam {
     bool plain_bound = false;
     // H4.1: the builtin marker bounds `Share` / `Transfer` (spec 12 rule 7), structural.
     bool share_bound = false, transfer_bound = false, reload_safe_bound = false;
+    // UA.2: `std::meta::Record` builtin marker bound (all user `struct` and `c struct` types).
+    bool record_bound = false;
     // c7 slice 5 (D737): a bound's written interface args (`T: ops::Mul<f32>`), parallel to
     // `bounds` (null = none written); the checker's resolved ones parallel `interfaces`
     // (leading written args only; the rest take the interface defaults, `Self` = the type).
@@ -1335,7 +1337,8 @@ struct Stmt {
         Continue,
         Defer,
         Match,
-        Discard
+        Discard,
+        ConstFor
     } kind;
     Span span;
     std::string name, op;
@@ -1378,6 +1381,16 @@ struct Stmt {
         bool allow_ref = false;
     };
     std::shared_ptr<const Destructure> destructure;
+    // UA.2: `const for [<F: Bounds>] (f in meta::fields<T>()) { body }`.
+    struct ConstForInfo {
+        std::string var_name;
+        Span var_span;
+        std::string param_name;
+        std::vector<GenericParam> bounds;
+        Type target_type;
+        Type field_type;
+    };
+    std::shared_ptr<ConstForInfo> const_for;
     std::optional<Type> annotation;
     Type type;
     int symbol = -1;
@@ -3070,4 +3083,13 @@ void index_declarations(const Program& program, size_t unit, ResolutionIndex& in
 // Resolves a type path exactly as the checker would inside `unit`; no diagnostics remain.
 std::optional<SymbolReference> resolve_type_reference(Program& program, size_t unit,
                                                       const std::string& name);
+// UA.2 (checker.cpp -> instances.cpp): shared meta reflection queries and constant cloning.
+bool is_meta_record(const Program& program, const Type& type);
+std::string const_for_bound_miss(const Program& program, const GenericParam& param,
+                                 const Type& field_type);
+uint64_t meta_field_offset(const Program& program, const Type& type, size_t field_index);
+bool meta_field_visible(const Structure& structure, const Field& field,
+                        const std::string& site_module);
+bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module);
+E clone_constant_expr(const Expr& e, Span span);
 } // namespace crux

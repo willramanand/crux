@@ -41,7 +41,12 @@ class Backend {
     std::map<std::string, bool, std::less<>> native_features;
     // L3 (D638): `@.assert.<n>` message globals, one per assert site in the CGU.
     size_t assert_messages = 0;
-    std::vector<std::pair<std::string, std::string>> loops;
+    struct LoopTarget {
+        std::string exit, next;
+        bool* exit_used = nullptr;
+        bool* next_used = nullptr;
+    };
+    std::vector<LoopTarget> loops;
     // Addr is trivially copyable now, so the implicit copy assignment is noexcept, while
     // Type's by-value `operator=` copies (and may throw bad_alloc) at the call.
     // NOLINTNEXTLINE(bugprone-exception-escape)

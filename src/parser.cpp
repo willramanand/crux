@@ -3971,7 +3971,8 @@ class Parser {
             pos + 1 < ts.size() && ts[pos + 1].text == ":") {
             const auto label = take();
             take();
-            if (!at("while") && !at("for")) {
+            if (!at("while") && !at("for") &&
+                !(at("const") && pos + 1 < ts.size() && ts[pos + 1].text == "for")) {
                 s.fail("E0913", "a label must precede a 'while' or 'for' loop", label.span);
             }
             st->label = label.text;
@@ -4032,6 +4033,50 @@ class Parser {
                 st->increment = simple(false);
             }
             need(")");
+            st->body = block();
+        } else if (at("const") && pos + 1 < ts.size() && ts[pos + 1].text == "for") {
+            take(); // const
+            take(); // for
+            st->kind = Stmt::ConstFor;
+            auto info = std::make_shared<Stmt::ConstForInfo>();
+            if (at("<")) {
+                info->bounds = generic_params();
+                for (const auto& p : info->bounds) {
+                    if (p.const_type) {
+                        s.fail("E0003", "`const` parameters are not allowed on `const for`",
+                               p.span);
+                    }
+                    if (p.default_type) {
+                        s.fail("E0003", "type defaults are not allowed on `const for`", p.span);
+                    }
+                }
+            }
+            mark(need("("), SyntaxLayout::Control);
+            const auto var = identifier();
+            info->var_name = var.text;
+            info->var_span = var.span;
+            if (!eat("in")) {
+                s.fail("E0003", "expected 'in' in `const for` header", peek().span);
+            }
+            st->expr = expr();
+            need(")");
+            st->const_for = std::move(info);
+            const auto saved_types = type_parameter_names;
+            const auto saved_locals = local_names;
+            struct RestoreConstFor {
+                std::vector<std::string>& types;
+                std::vector<std::string> saved_t;
+                std::vector<std::string>& locals;
+                std::vector<std::string> saved_l;
+                ~RestoreConstFor() {
+                    types = std::move(saved_t);
+                    locals = std::move(saved_l);
+                }
+            } restore{type_parameter_names, saved_types, local_names, saved_locals};
+            for (const auto& p : st->const_for->bounds) {
+                type_parameter_names.push_back(p.name);
+            }
+            local_names.push_back(st->const_for->var_name);
             st->body = block();
         } else if (eat("discard")) {
             st->kind = Stmt::Discard;

@@ -105,9 +105,36 @@ bool parse_body_span(std::string_view text, SummaryFunction& function) {
 }
 } // namespace
 
+bool contains_const_for(const Stmt& st) {
+    if (st.kind == Stmt::ConstFor) {
+        return true;
+    }
+    for (const auto& s : st.statements) {
+        if (s && contains_const_for(*s)) {
+            return true;
+        }
+    }
+    for (const Stmt* s : {st.body.get(), st.otherwise.get(), st.init.get(), st.increment.get()}) {
+        if (s && contains_const_for(*s)) {
+            return true;
+        }
+    }
+    if (st.expr) {
+        for (const auto& arm : st.expr->arms) {
+            if (arm->body && contains_const_for(*arm->body)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool summary_plain_function(const Function& f) {
     if (!f.generics.empty() || f.owner_generics != 0 || f.const_fn || f.async_function ||
         f.generator || f.closure || f.instance || !f.body) {
+        return false;
+    }
+    if (contains_const_for(*f.body)) {
         return false;
     }
     // inline_projection needs one `return` statement; anything that shape stays checked.

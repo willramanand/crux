@@ -2809,6 +2809,42 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
     }
     return text;
 }
+crux::E crux::clone_constant_expr(const Expr& e, Span span) {
+    auto c = std::make_unique<Expr>();
+    c->span = span;
+    c->type = e.type;
+    c->constant = e.constant;
+    c->floating_constant = e.floating_constant;
+    if (e.constant || e.floating_constant) {
+        c->kind = e.kind == Expr::Boolean ? Expr::Boolean
+                  : e.floating_constant   ? Expr::Float
+                                          : Expr::Integer;
+        c->literal = e.literal == Expr::Literal::Char || e.literal == Expr::Literal::Byte
+                         ? e.literal
+                         : Expr::Literal::Number;
+        c->text = e.text;
+        return c;
+    }
+    c->kind = e.kind;
+    c->text = e.text;
+    if (e.kind == Expr::Variant) {
+        c->symbol = e.symbol;
+    }
+    c->cast_type = e.cast_type;
+    c->literal = e.literal;
+    c->count = e.count;
+    c->tree_depth = e.tree_depth;
+    c->rest_defaults = e.rest_defaults;
+    c->module_segments = e.module_segments;
+    c->type_args = e.type_args;
+    c->link_name = e.link_name;
+    c->field_names = e.field_names;
+    c->field_indices = e.field_indices;
+    for (const auto& arg : e.args) {
+        c->args.push_back(clone_constant_expr(*arg, span));
+    }
+    return c;
+}
 namespace crux {
 namespace {
 // L4: the type of `@build::embed(...)`: a shared view of static bytes.
@@ -3514,7 +3550,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         // args before every conformance is known wait in Program::alias_bound_checks.
         const bool bounded = std::ranges::any_of(generics, [](const GenericParam& p) {
             return p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
-                   !p.interfaces.empty();
+                   p.reload_safe_bound || p.record_bound || !p.interfaces.empty();
         });
         const bool concrete =
             std::ranges::none_of(args, [](const Type& a) { return type_mentions_parameter(a); });
@@ -3836,6 +3872,9 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         if (p.reload_safe_bound && !marker_type(program, argument, MarkerKind::ReloadSafe)) {
             unmet("ReloadSafe", "E0864");
         }
+        if (p.record_bound && !is_meta_record(program, argument)) {
+            unmet("meta::Record", "E0102");
+        }
         for (size_t j = 0; j < p.interfaces.size(); ++j) {
             const auto* interface = p.interfaces[j].second;
             const auto& written =
@@ -3917,7 +3956,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         bool bounded = false;
         for (const auto& p : generics) {
             bounded = bounded || p.copy_bound || p.plain_bound || p.share_bound ||
-                      p.transfer_bound || p.reload_safe_bound || !p.interfaces.empty();
+                      p.transfer_bound || p.reload_safe_bound || p.record_bound ||
+                      !p.interfaces.empty();
         }
         bool concrete = true;
         for (const auto& a : args) {
@@ -6114,6 +6154,377 @@ static const std::vector<GenericParam>& sealed_view_params() {
     }();
     return params;
 }
+} // namespace
+bool is_meta_record(const Program& program, const Type& type) {
+    if (type.form == Type::Parameter) {
+        if (program.type_parameters) {
+            for (const auto& p : *program.type_parameters) {
+                if (p.name == type.name && !p.const_type) {
+                    return p.record_bound;
+                }
+            }
+        }
+        return false;
+    }
+    if (type.form != Type::Named || !program.structures) {
+        return false;
+    }
+    const auto found = program.structures->find(type.name);
+    if (found == program.structures->end()) {
+        return false;
+    }
+    const auto& st = *found->second;
+    return !st.c_union && !st.distinct && !st.c_opaque && !st.c_enum && !st.closure;
+}
+bool meta_field_visible(const Structure& structure, const Field& field,
+                        const std::string& site_module) {
+    return field.public_symbol || structure.module_name == site_module;
+}
+bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module) {
+    if (type.form != Type::Named || !program.structures) {
+        return false;
+    }
+    const auto found = program.structures->find(type.name);
+    if (found == program.structures->end()) {
+        return false;
+    }
+    for (const auto& field : found->second->fields) {
+        if (!meta_field_visible(*found->second, field, site_module)) {
+            return true;
+        }
+    }
+    return false;
+}
+uint64_t meta_field_offset(const Program& program, const Type& type, size_t field_index) {
+    lowering::IrTypes types;
+    std::set<std::string> open;
+    const auto laid = laid_out(types, program, type, open);
+    if (!laid) {
+        return 0;
+    }
+    return lowering::field_offset(types, *laid, {field_index});
+}
+std::string const_for_bound_miss(const Program& program, const GenericParam& param,
+                                 const Type& field_type) {
+    const std::string shown = display_type(field_type);
+    if (param.copy_bound && !field_type.copyable()) {
+        return "type " + shown + " does not implement Copy";
+    }
+    if (param.plain_bound && !plain_type(program, field_type)) {
+        return "type " + shown + " does not implement Plain";
+    }
+    if (param.share_bound && !marker_type(program, field_type, true)) {
+        return "type " + shown + " does not implement Share";
+    }
+    if (param.transfer_bound && !marker_type(program, field_type, false)) {
+        return "type " + shown + " does not implement Transfer";
+    }
+    if (param.reload_safe_bound && !marker_type(program, field_type, MarkerKind::ReloadSafe)) {
+        return "type " + shown + " does not implement ReloadSafe";
+    }
+    if (param.record_bound && !is_meta_record(program, field_type)) {
+        return "type " + shown + " does not implement meta::Record";
+    }
+    if (std::unordered_set<std::string> seen;
+        !param.linear && holds_linear_parameter(program, field_type, seen)) {
+        return "type " + shown + " is linear, which '" + param.name + "' does not admit";
+    }
+    if (!param.ref && !param.fn_signature && stores_borrow(field_type)) {
+        return "type " + shown + " holds a borrow, which '" + param.name +
+               "' does not admit (write `<ref " + param.name + ": ...>`)";
+    }
+    for (size_t j = 0; j < param.interfaces.size(); ++j) {
+        const auto* interface = param.interfaces[j].second;
+        const auto& written =
+            j < param.interface_args.size() ? param.interface_args[j] : std::vector<Type>{};
+        if (!satisfies_bound(program, field_type, interface, written)) {
+            return "type " + shown + " does not implement " + bound_display(interface, written);
+        }
+        if (output_is_self(interface)) {
+            GenericParam one = param;
+            one.interfaces = {param.interfaces[j]};
+            one.interface_args.clear();
+            if (j < param.interface_args.size()) {
+                one.interface_args.push_back(param.interface_args[j]);
+            }
+            const auto output =
+                project_associated(program, one, field_type, projection_type(param.type, "Output"));
+            if (output.form != Type::Parameter && output != field_type) {
+                return "type " + shown + " has " + bound_display(interface, written) +
+                       ".Output = " + display_type(output) + " (expected " + shown + ")";
+            }
+        }
+    }
+    return {};
+}
+namespace {
+// Plain implies copyable (D677), which a Linear bound forbids (either order).
+void plain_linear_in(Source& source, const GenericParam& p) {
+    if (p.plain_bound && p.linear_bound) {
+        source.fail("E0102",
+                    "type parameter '" + p.name +
+                        "' cannot be both Plain and Linear (Plain types are copyable)",
+                    p.span);
+    }
+}
+// A module-scope item `name` the unit declares or imports (shadows a builtin bound name).
+bool scope_item_in(const Unit& unit, const std::string& name) {
+    const auto& m = unit.module;
+    const auto named = [&](const auto& item) { return item.name == name; };
+    return imported_symbol(unit, name) || std::ranges::any_of(m.interfaces, named) ||
+           std::ranges::any_of(m.structures, named) || std::ranges::any_of(m.enumerations, named);
+}
+void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& generics,
+                       bool function_bounds = false);
+const GenericParam* associated_type_bound_in(Program& program, Unit& owner,
+                                             const AssociatedType& a) {
+    if (a.bound.empty()) {
+        return nullptr;
+    }
+    if (!a.bound_resolved) {
+        a.bound_resolved = true;
+        const auto* scope = program.type_parameters;
+        program.type_parameters = nullptr;
+        struct Restore {
+            Program& program;
+            const std::vector<GenericParam>* scope;
+            ~Restore() {
+                program.type_parameters = scope;
+            }
+        } restore{program, scope};
+        resolve_bounds_in(program, owner, a.bound, false);
+        // RF2.d.7 (F-049): Copy / Plain / Share / Transfer join the interface bounds.
+        const auto& b = a.bound.front();
+        if (b.linear_bound || b.reload_safe_bound || b.record_bound) {
+            owner.source->fail("E0901",
+                               "a linear / ReloadSafe / Record bound on associated type '" +
+                                   a.name + "' is not supported",
+                               a.span);
+        }
+    }
+    return &a.bound.front();
+}
+void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& generics,
+                       bool function_bounds) {
+    auto& source = *unit.source;
+    for (auto& p : generics) {
+        p.interfaces.clear();
+        p.interface_args.clear();
+        p.fn_signature.reset();
+        p.fn_bound_mutable = p.fn_bound_once = false;
+        p.copy_bound = p.plain_bound = false;
+        p.share_bound = p.transfer_bound = p.reload_safe_bound = false;
+        p.record_bound = false;
+        p.linear_bound = p.linear;
+        p.type.traits = nullptr;
+        if (p.default_type) {
+            source.fail("E0102",
+                        "type parameter '" + p.name +
+                            "' cannot have a default (defaults are for interface parameters)",
+                        p.span);
+        }
+        for (size_t bound_index = 0; bound_index < p.bounds.size(); ++bound_index) {
+            const auto& path = p.bounds[bound_index];
+            const TypeArguments* written_args =
+                bound_index < p.bound_args.size() ? p.bound_args[bound_index].get() : nullptr;
+            if (path == "Fn" || path == "FnMut" || path == "FnOnce") {
+                if (!p.fn_bound) {
+                    std::string message = "bound '" + path + "' needs its signature: write `";
+                    message += p.name;
+                    message += ": ";
+                    message += path;
+                    message += "(A): R`";
+                    source.fail("E0102", message, p.span);
+                }
+                if (!function_bounds) {
+                    source.fail("E0901",
+                                "a closure bound on a type's parameter is not implemented "
+                                "(a borrowing closure cannot be stored; owned closures are "
+                                "R4d d4); bound a generic fn's parameter",
+                                p.span);
+                }
+                const auto other_bound = [](const std::string& bound) {
+                    return bound != "Share" && bound != "Transfer";
+                };
+                const auto others = std::count_if(p.bounds.begin(), p.bounds.end(), other_bound);
+                if (others != 1 || p.linear) {
+                    source.fail("E0901",
+                                "a closure bound '" + path +
+                                    "' combined with other bounds "
+                                    "is not implemented; give '" +
+                                    p.name + "' only the Fn bound",
+                                p.span);
+                }
+                std::vector<Type> params;
+                for (const auto& t : *p.fn_bound->params) {
+                    params.push_back(resolve_type(program, unit, t, p.span));
+                }
+                p.fn_signature = Type::function_pointer(
+                    std::move(params), resolve_type(program, unit, *p.fn_bound->element, p.span),
+                    false);
+                p.fn_bound_mutable = path == "FnMut";
+                p.fn_bound_once = path == "FnOnce";
+                continue;
+            }
+            if (path == "Linear") {
+                source.fail("E0102",
+                            "'Linear' is not a bound: write the prefix `<linear " + p.name +
+                                ">` (linear admission is a parameter prefix, D-C216)",
+                            p.span);
+            }
+            if (path == "Plain") {
+                if (p.plain_bound) {
+                    source.fail("E0101", "duplicate bound 'Plain'", p.span);
+                }
+                p.plain_bound = true;
+                plain_linear_in(source, p);
+                if (!p.type.traits) {
+                    p.type.traits = std::make_shared<TypeTraits>();
+                }
+                continue;
+            }
+            if ((path == "Share" || path == "Transfer" || path == "ReloadSafe") &&
+                !scope_item_in(unit, path)) {
+                bool& flag = path == "Share"      ? p.share_bound
+                             : path == "Transfer" ? p.transfer_bound
+                                                  : p.reload_safe_bound;
+                if (flag) {
+                    source.fail("E0101", "duplicate bound '" + path + "'", p.span);
+                }
+                flag = true;
+                continue;
+            }
+            if (path == "Copy") {
+                if (p.copy_bound) {
+                    source.fail("E0101", "duplicate bound 'Copy'", p.span);
+                }
+                p.copy_bound = true;
+                if (p.linear_bound) {
+                    source.fail("E0102",
+                                "type parameter '" + p.name +
+                                    "' cannot be both linear and Copy (linear types are "
+                                    "never copyable)",
+                                p.span);
+                }
+                if (p.copy_bound && !p.type.traits) {
+                    p.type.traits = std::make_shared<TypeTraits>();
+                }
+                continue;
+            }
+            Module* home = &unit.module;
+            std::string name = path;
+            if (auto dot = path.rfind('.'); dot != std::string::npos) {
+                std::tie(home, name) =
+                    exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
+            } else if (Module* imported = imported_interface(program, unit, name)) {
+                home = imported;
+            }
+            if (!home) {
+                source.fail("E0102", "unknown interface '" + display_name(path) + "'", p.span);
+            }
+            const Interface* interface = nullptr;
+            for (const auto& candidate : home->interfaces) {
+                if (candidate.name == name) {
+                    interface = &candidate;
+                }
+            }
+            if (!interface) {
+                source.fail("E0102",
+                            "unknown interface '" + display_name(path) + "' in the bounds of '" +
+                                p.name + "'",
+                            p.span);
+            }
+            if (interface->poisoned) {
+                throw Poisoned{};
+            }
+            if (home != &unit.module && !interface->public_symbol) {
+                source.fail("E0111",
+                            "interface '" + display_name(path) + "' is private to module " +
+                                home->name,
+                            p.span);
+            }
+            if (home->name == "std.meta" && interface->name == "Record") {
+                if (p.record_bound) {
+                    source.fail("E0101", "duplicate bound 'Record'", p.span);
+                }
+                p.record_bound = true;
+                continue;
+            }
+            std::vector<Type> arguments;
+            const size_t given = written_args ? written_args->size() : 0;
+            if (given > interface->generics.size()) {
+                source.fail("E0102",
+                            "interface " + display_name(path) + " takes " +
+                                std::to_string(interface->generics.size()) + " type argument(s), " +
+                                std::to_string(given) + " given",
+                            p.span);
+            }
+            for (size_t i = 0; i < given; ++i) {
+                const auto& argument = (*written_args)[i];
+                if (argument.value) {
+                    source.fail("E0102", "interface type arguments are types", argument.span);
+                }
+                auto resolved = resolve_type(program, unit, argument.type, argument.span);
+                if (type_mentions_parameter(resolved)) {
+                    source.fail("E0901",
+                                "a bound argument naming a type parameter is not implemented; "
+                                "write a concrete type",
+                                argument.span);
+                }
+                arguments.push_back(std::move(resolved));
+            }
+            for (size_t i = given; i < interface->generics.size(); ++i) {
+                if (!interface->generics[i].default_type) {
+                    source.fail("E0102",
+                                "bound " + display_name(path) + " needs its type argument(s): " +
+                                    "write `" + p.name + ": " + display_name(path) + "<..>`",
+                                p.span);
+                }
+            }
+            Unit* owner = nullptr;
+            for (auto& u : program.units) {
+                if (&u->module == home) {
+                    owner = u.get();
+                }
+            }
+            for (const auto& [_, earlier] : p.interfaces) {
+                if (earlier == interface) {
+                    source.fail("E0101", "duplicate bound '" + display_name(path) + "'", p.span);
+                }
+            }
+            p.interfaces.emplace_back(owner, interface);
+            p.interface_args.push_back(std::move(arguments));
+        }
+        p.projections.clear();
+        if (function_bounds && p.type.form == Type::Parameter) {
+            for (const auto& [owner, interface] : p.interfaces) {
+                for (const auto& a : interface->types) {
+                    const auto* bound =
+                        owner ? associated_type_bound_in(program, *owner, a) : nullptr;
+                    if (!bound) {
+                        continue;
+                    }
+                    GenericParam q;
+                    q.name = p.name + "." + a.name;
+                    q.span = p.span;
+                    q.type = projection_type(p.type, a.name, a.ref);
+                    q.interfaces = bound->interfaces;
+                    q.interface_args = bound->interface_args;
+                    p.projections.push_back(std::move(q));
+                }
+            }
+        }
+        if (p.ref || (p.fn_signature && !p.transfer_bound)) {
+            const bool copies = p.copy_bound || p.plain_bound;
+            if (!p.type.traits) {
+                p.type.traits = std::make_shared<TypeTraits>();
+            }
+            p.type.traits->copyable = copies;
+            p.type.traits->borrows = true;
+            p.type.traits->mutable_borrows = !copies;
+        }
+    }
+}
 class Checker {
     Source& s;
     Module& module;
@@ -6178,6 +6589,28 @@ class Checker {
     std::unordered_set<int> static_symbols;
     // Binding ids of `extern C let / var` (E0601 / E0602 checks on a place's root Name).
     std::unordered_set<int> foreign_symbols;
+    // UA.2: binding ids of active `const for` handles (`std::meta::Field`).
+    std::unordered_set<int> const_for_symbols;
+    bool allow_meta_receiver = false;
+
+  public:
+    struct ConstForReq {
+        const Function* fn = nullptr;
+        Type target;
+        GenericParam bound;
+        Span loop_span;
+        std::string site_module;
+    };
+    struct ConcreteGenericCall {
+        const Function* fn = nullptr;
+        std::vector<Type> args;
+        Unit* unit = nullptr;
+        Span call_span;
+    };
+
+  private:
+    std::vector<ConstForReq> fn_const_for_reqs;
+    std::vector<ConcreteGenericCall> concrete_generic_calls;
     // The `extern C let / var` binding id at the root of place `e`, or -1.
     int foreign_root(const Expr& e) const {
         const Expr* root = &e;
@@ -9692,6 +10125,9 @@ class Checker {
             if (p.reload_safe_bound && !marker_type(program, argument, MarkerKind::ReloadSafe)) {
                 unmet("ReloadSafe", "E0864");
             }
+            if (p.record_bound && !is_meta_record(program, argument)) {
+                unmet("meta::Record", "E0102");
+            }
             // H9.2 (spec 14): a dylib symbol is a C code pointer or a raw data pointer; any other
             // F would read the address as a value of the wrong shape. A parameter argument (a
             // generic body) is checked where its instance is made.
@@ -9793,6 +10229,9 @@ class Checker {
         }
         if (concrete) {
             e->link_name = instance_link_name(f.link_name, call->args);
+            if (!program.navigating && !f.builtin) {
+                concrete_generic_calls.push_back({&f, call->args, &unit, e->span});
+            }
         }
         e->instance_call = std::move(call);
         ++program.body_effects; // P2 b4
@@ -11078,7 +11517,8 @@ class Checker {
             if (st->kind == Stmt::Assign) {
                 place_root(st->place.get());
             }
-            if (st->kind == Stmt::Binding || st->kind == Stmt::For || st->kind == Stmt::IfLet) {
+            if (st->kind == Stmt::Binding || st->kind == Stmt::For || st->kind == Stmt::ConstFor ||
+                st->kind == Stmt::IfLet) {
                 rebound.push_back(st->name);
             }
             expr(expr, st->expr.get());
@@ -13878,6 +14318,66 @@ class Checker {
         e->type_args.reset();
         e->is_place = false;
     }
+    // UA.2: std::meta free builtins (`fields` rejected outside `const for`; `has_hidden` folded).
+    std::optional<std::string> meta_builtin_name(const std::string& text) const {
+        if (local_root(text)) {
+            return std::nullopt;
+        }
+        const auto selected = module_member(program, unit, text);
+        if (!selected) {
+            return std::nullopt;
+        }
+        const Unit* owner = unit_named(selected->first->name);
+        if (!owner || !owner->shipped_std || owner->module.name != "std.meta") {
+            return std::nullopt;
+        }
+        if (selected->second == "fields" || selected->second == "has_hidden") {
+            return selected->second;
+        }
+        return std::nullopt;
+    }
+    bool meta_builtin(E& e) {
+        const auto found = meta_builtin_name(e->text);
+        if (!found) {
+            return false;
+        }
+        if (*found == "fields") {
+            s.fail("E0805",
+                   "'meta::fields<T>()' can only appear as the iterable of a `const for` statement",
+                   e->span);
+        }
+        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
+            (*e->type_args)[0].value) {
+            s.fail("E0102", "meta::has_hidden<T>() takes one type argument and no arguments",
+                   e->span);
+        }
+        const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
+        if (!is_meta_record(program, t)) {
+            s.fail("E0102",
+                   "type " + display_type(t) +
+                       " does not implement meta::Record (expected a `struct` or `c struct`)",
+                   e->span);
+        }
+        if (!type_mentions_parameter(t)) {
+            const bool hidden = meta_has_hidden(program, t, module.name);
+            e->kind = Expr::Boolean;
+            e->text = hidden ? "true" : "false";
+            e->constant = Wide{hidden ? 1 : 0};
+            e->type = Type{"bool"};
+            e->args.clear();
+            e->type_args.reset();
+            e->is_place = false;
+            return true;
+        }
+        e->kind = Expr::PointerMethod;
+        e->text = "meta_has_hidden";
+        e->type = Type{"bool"};
+        e->cast_type = t;
+        e->args.clear();
+        e->type_args.reset();
+        e->is_place = false;
+        return true;
+    }
     // `memory::size_of<T>()` / `memory::align_of<T>()` (spec section 13 Static assertions and
     // layout queries): a usize constant when `T` is laid out here, else (a generic `T`) the
     // PointerMethod lowering answers per instance (cast_type = T). No unsafe needed.
@@ -14205,7 +14705,8 @@ class Checker {
             return std::nullopt;
         }
         const auto selected = module_member(program, unit, text);
-        if (!selected || !declares_builtin(*selected->first, selected->second)) {
+        if (!selected || selected->first->name == "std.meta" ||
+            !declares_builtin(*selected->first, selected->second)) {
             return std::nullopt;
         }
         return selected->second;
@@ -17136,6 +17637,12 @@ class Checker {
                 e = composite_use(*b.composite->expr, e->span);
                 break;
             }
+            if (const_for_symbols.contains(b.id) && !allow_meta_receiver) {
+                s.fail("E0805",
+                       "compile-time descriptor '" + e->text +
+                           "' cannot leave `const for` (call `meta::Field` methods directly on it)",
+                       e->span);
+            }
             e->type = b.type;
             e->symbol = b.id;
             e->constant = b.constant;
@@ -17292,7 +17799,8 @@ class Checker {
         case Expr::MethodCall: {
             // D671: a deferred const item's layout query folds like in a body.
             if (constant_initializer && e->kind == Expr::Call &&
-                layout_query_name(program, unit, *e) && memory_intrinsic(e)) {
+                ((layout_query_name(program, unit, *e) && memory_intrinsic(e)) ||
+                 (meta_builtin_name(e->text) == "has_hidden" && meta_builtin(e)))) {
                 break;
             }
             if (int_static(*e) && int_method(e)) {
@@ -17353,8 +17861,9 @@ class Checker {
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
             }
-            if (e->kind == Expr::Call && (memory_intrinsic(e, expected) || atomic_fence(e) ||
-                                          vendor_intrinsic(e) || fast_math_call(e))) {
+            if (e->kind == Expr::Call &&
+                (memory_intrinsic(e, expected) || atomic_fence(e) || vendor_intrinsic(e) ||
+                 fast_math_call(e) || meta_builtin(e))) {
                 break;
             }
             if (e->kind == Expr::Call && e->text == "static_assert" && !local_root(e->text)) {
@@ -17502,7 +18011,17 @@ class Checker {
                            : self.form == Type::Named && self.numeric() ? std::optional<Type>{self}
                                                                         : std::optional<Type>{});
             } else if (instance) {
-                expression(e->args[0]);
+                {
+                    struct MetaRecvGuard {
+                        bool& flag;
+                        bool prev;
+                        ~MetaRecvGuard() {
+                            flag = prev;
+                        }
+                    } guard{allow_meta_receiver, allow_meta_receiver};
+                    allow_meta_receiver = true;
+                    expression(e->args[0]);
+                }
                 // R9: a reference to an interface reference (`if let r = &mut self.hook` over
                 // `(&mut I)?`) calls through the inner one: read it in place, no move.
                 while (e->args[0]->type.reference() && e->args[0]->type.element &&
@@ -17537,7 +18056,27 @@ class Checker {
                 }
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
-            refuse_builtin_reference(*function, e->span);
+            const Unit* fn_unit = unit_owning(*function, &Module::functions);
+            const bool meta_field_builtin = function->builtin && fn_unit && fn_unit->shipped_std &&
+                                            fn_unit->module.name == "std.meta" &&
+                                            function->name.starts_with("Field.");
+            if (instance && !e->args.empty() && e->args[0]->kind == Expr::Name &&
+                const_for_symbols.contains(e->args[0]->symbol) && !meta_field_builtin) {
+                s.fail("E0805",
+                       "only `meta::Field` methods may be called on a `const for` loop handle",
+                       e->span);
+            }
+            if (meta_field_builtin) {
+                if (!instance || e->args.empty() || e->args[0]->kind != Expr::Name ||
+                    !const_for_symbols.contains(e->args[0]->symbol)) {
+                    s.fail("E0805",
+                           "`meta::Field` methods must be called directly on the `const for` loop "
+                           "handle",
+                           e->span);
+                }
+            } else {
+                refuse_builtin_reference(*function, e->span);
+            }
             index_call(*e, *function, instance);
             auto& f = *function;
             if (f.unsafe_function && unsafe_depth == 0) {
@@ -17603,6 +18142,20 @@ class Checker {
                 generic_operator = from_operator;
                 result_type = generic_call(e, f, expected, instance);
                 generic_operator = outer_operator;
+                if (meta_field_builtin && (f.name == "Field.annotation" || f.name == "Field.has") &&
+                    e->instance_call && e->instance_call->args.size() >= 3) {
+                    const Type& ann = e->instance_call->args[2];
+                    if (ann.form != Type::Parameter) {
+                        const auto found = program.structures->find(ann.name);
+                        if (found == program.structures->end() ||
+                            found->second->meta_annotation_targets == 0) {
+                            s.fail("E0801",
+                                   "type " + display_type(ann) +
+                                       " is not a `@meta::annotation` struct",
+                                   e->span);
+                        }
+                    }
+                }
                 // R8.3 (S1): the closure literal `thread::scope` runs is a scope body (a closure
                 // value from elsewhere is not: it may run under another scope). R8.7: the body is
                 // the last argument (`Pool.scope` has the pool first).
@@ -18776,6 +19329,156 @@ class Checker {
             return st.kind == Stmt::While && st.condition && st.condition->kind == Expr::Boolean &&
                    st.condition->text == "true" && !broke;
         }
+        case Stmt::ConstFor: {
+            if (!st.const_for) {
+                return false;
+            }
+            if (st.const_for->bounds.size() > 1) {
+                s.fail("E0805", "`const for` takes at most one field-type parameter `<F: Bounds>`",
+                       st.const_for->bounds[1].span);
+            }
+            if (!st.expr || st.expr->kind != Expr::Call || !st.expr->args.empty() ||
+                local_root(st.expr->text)) {
+                s.fail("E0805", "`const for` iterable must be `meta::fields<T>()`",
+                       st.expr ? st.expr->span : st.span);
+            }
+            const auto selected = module_member(program, unit, st.expr->text);
+            const Unit* meta_owner = selected ? unit_named(selected->first->name) : nullptr;
+            if (!meta_owner || !meta_owner->shipped_std || meta_owner->module.name != "std.meta" ||
+                selected->second != "fields") {
+                s.fail("E0805", "`const for` iterable must be `meta::fields<T>()`", st.expr->span);
+            }
+            if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
+                (*st.expr->type_args)[0].value) {
+                s.fail("E0102", "meta::fields<T>() takes one type argument", st.expr->span);
+            }
+            const Type target =
+                resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
+            if (!is_meta_record(program, target)) {
+                s.fail("E0102",
+                       "type " + display_type(target) +
+                           " does not implement meta::Record (expected a `struct` or `c struct`)",
+                       st.expr->span);
+            }
+            st.const_for->target_type = target;
+            st.expr->type = Type{"void"};
+            if (!st.const_for->bounds.empty()) {
+                for (auto& p : st.const_for->bounds) {
+                    p.type = Type{p.name};
+                    p.type.form = Type::Parameter;
+                }
+                resolve_bounds_in(program, unit, st.const_for->bounds, false);
+            }
+            GenericParam field_param;
+            if (!st.const_for->bounds.empty()) {
+                field_param = st.const_for->bounds[0];
+            } else {
+                field_param.name = "$field$" + std::to_string(fresh_id(st.span));
+                field_param.span = st.span;
+                field_param.ref = true;
+                field_param.linear = true;
+                field_param.linear_bound = true;
+                field_param.type = Type{field_param.name};
+                field_param.type.form = Type::Parameter;
+                auto traits = std::make_shared<TypeTraits>();
+                traits->copyable = false;
+                traits->borrows = true;
+                traits->mutable_borrows = true;
+                field_param.type.traits = std::move(traits);
+            }
+            st.const_for->param_name = field_param.name;
+            if (!st.const_for->bounds.empty()) {
+                if (!type_mentions_parameter(target)) {
+                    const auto found = program.structures->find(target.name);
+                    if (found != program.structures->end()) {
+                        for (const auto& field : found->second->fields) {
+                            if (!meta_field_visible(*found->second, field, module.name)) {
+                                continue;
+                            }
+                            if (const auto why = const_for_bound_miss(
+                                    program, st.const_for->bounds[0], field.type);
+                                !why.empty()) {
+                                s.fail("E0806",
+                                       "field '" + field.name + "' of " + display_type(target) +
+                                           " does not satisfy `const for` bound '" +
+                                           st.const_for->bounds[0].name + "': " + why,
+                                       st.span);
+                            }
+                        }
+                    }
+                } else if (current_function) {
+                    fn_const_for_reqs.push_back(
+                        {current_function, target, st.const_for->bounds[0], st.span, module.name});
+                }
+            }
+            const auto* field_template = [&]() -> const Structure* {
+                for (const auto& [sname, st_ptr] : *program.structures) {
+                    if (st_ptr->module_name == "std.meta" && st_ptr->name == "Field" &&
+                        !st_ptr->instance_of) {
+                        return st_ptr;
+                    }
+                }
+                return nullptr;
+            }();
+            if (!field_template) {
+                s.fail("E9000", "internal error: std::meta::Field not loaded", st.span);
+            }
+            std::vector<GenericParam> loop_params;
+            if (program.type_parameters) {
+                loop_params = *program.type_parameters;
+            }
+            loop_params.push_back(field_param);
+            struct ParamScope {
+                Program& program;
+                const std::vector<GenericParam>* prev;
+                ~ParamScope() {
+                    program.type_parameters = prev;
+                }
+            } param_scope{program, program.type_parameters};
+            program.type_parameters = &loop_params;
+            const Type field_type = make_instance(program, field_template, nullptr,
+                                                  {target, field_param.type}, &unit, st.span);
+            st.const_for->field_type = field_type;
+            if (!st.label.empty()) {
+                for (const auto& frame : loop_breaks) {
+                    if (frame.label == st.label) {
+                        s.fail("E0911",
+                               "label '" + st.label + "' shadows the label of an enclosing loop",
+                               st.span);
+                    }
+                }
+            }
+            scopes.emplace_back();
+            st.name = st.const_for->var_name;
+            st.type = field_type;
+            st.symbol = bind(st.name, st.type, false, st.const_for->var_span);
+            const_for_symbols.insert(st.symbol);
+            struct SymCleanup {
+                std::unordered_set<int>& set;
+                int sym;
+                ~SymCleanup() {
+                    set.erase(sym);
+                }
+            } sym_cleanup{const_for_symbols, st.symbol};
+            loop_breaks.push_back({false, false, st.label});
+            try {
+                statement(*st.body);
+            } catch (...) {
+                loop_breaks.pop_back();
+                scopes.pop_back();
+                throw;
+            }
+            const bool used = loop_breaks.back().label_used;
+            loop_breaks.pop_back();
+            if (!st.label.empty() && !used) {
+                s.fail("E0912",
+                       "label '" + st.label +
+                           "' is never used; remove it or name it in a 'break' / 'continue'",
+                       st.span);
+            }
+            scopes.pop_back();
+            return false;
+        }
         case Stmt::Break:
         case Stmt::Continue:
             if (loop_breaks.empty()) {
@@ -19577,7 +20280,7 @@ class Checker {
         return found && found->late;
     }
     bool holds_layout_query(const Expr& e) {
-        if (layout_query_name(program, unit, e) ||
+        if (layout_query_name(program, unit, e) || meta_builtin_name(e.text) == "has_hidden" ||
             (e.kind == Expr::Name &&
              (late_names.contains(e.text) || names_imported_late_constant(e)))) {
             return true;
@@ -19889,42 +20592,7 @@ class Checker {
     // leaves become bare folded literals (no symbol, no link name), so the copy refers to
     // nothing of the defining module and reads the same in any function or module.
     static E composite_use(const Expr& e, Span span) {
-        auto c = std::make_unique<Expr>();
-        c->span = span;
-        c->type = e.type;
-        c->constant = e.constant;
-        c->floating_constant = e.floating_constant;
-        if (e.constant || e.floating_constant) {
-            c->kind = e.kind == Expr::Boolean ? Expr::Boolean
-                      : e.floating_constant   ? Expr::Float
-                                              : Expr::Integer;
-            c->literal = e.literal == Expr::Literal::Char || e.literal == Expr::Literal::Byte
-                             ? e.literal
-                             : Expr::Literal::Number;
-            c->text = e.text;
-            return c;
-        }
-        c->kind = e.kind;
-        c->text = e.text;
-        // RF2.d.1 (F-034): a Variant's tag lives in `symbol` (lowering stores it as the tag);
-        // a copy without it wrote tag -1 for `f: E = E.a` defaults and `const C: E = E.a`.
-        if (e.kind == Expr::Variant) {
-            c->symbol = e.symbol;
-        }
-        c->cast_type = e.cast_type;
-        c->literal = e.literal;
-        c->count = e.count;
-        c->tree_depth = e.tree_depth;
-        c->rest_defaults = e.rest_defaults;
-        c->module_segments = e.module_segments;
-        c->type_args = e.type_args;
-        c->link_name = e.link_name;
-        c->field_names = e.field_names;
-        c->field_indices = e.field_indices;
-        for (const auto& arg : e.args) {
-            c->args.push_back(composite_use(*arg, span));
-        }
-        return c;
+        return clone_constant_expr(e, span);
     }
     // L-7 slice 4b: a const fn's result value of `type` as a checked composite constant tree
     // (ArrayLiteral / Initializer over folded leaves, the PF1.c form). A part the Machine
@@ -20186,6 +20854,12 @@ class Checker {
         }
         c.symbol = bind(c.name, c.type, false, c.span, c.expr->constant, c.expr->floating_constant);
         scopes.back()[c.name].link_name = c.link_name;
+    }
+    const std::vector<ConstForReq>& const_for_reqs() const {
+        return fn_const_for_reqs;
+    }
+    const std::vector<ConcreteGenericCall>& concrete_calls() const {
+        return concrete_generic_calls;
     }
     // Bodies, one recovery each (D201): a failed body restores the checker's block state and
     // the next function starts clean. Functions whose signature failed are skipped.
@@ -22190,10 +22864,12 @@ class Phases {
                     // `ArenaList.get` results carry the referent's loans at the carried
                     // position (D1031).
                     const bool sealed_carrier =
-                        unit->shipped_std && unit->module.name == "std.memory.arena" &&
-                        !f.parameters.empty() && f.parameters[0].name == "self" &&
-                        (f.name == "Arena.create" || f.name == "Arena.try_create" ||
-                         f.name == "ArenaList.get");
+                        (unit->shipped_std && unit->module.name == "std.memory.arena" &&
+                         !f.parameters.empty() && f.parameters[0].name == "self" &&
+                         (f.name == "Arena.create" || f.name == "Arena.try_create" ||
+                          f.name == "ArenaList.get")) ||
+                        (unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
+                         f.name.starts_with("Field."));
                     if (references_borrowing(f.result) && !sealed_carrier) {
                         unit->source->fail("E0902",
                                            "returning a reference to a ref struct is not "
@@ -22609,10 +23285,12 @@ class Phases {
                                 f.borrow_source = i;
                             }
                         }
-                        if (!f.borrow_source && static_text_result(f.result)) {
-                            // D776: no borrowed input -> only static text can be returned
-                            // (a local's view still fails the escape check): `fn help():
-                            // StringView`.
+                        if (!f.borrow_source &&
+                            (static_text_result(f.result) ||
+                             (unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
+                              f.name == "Field.annotation"))) {
+                            // D776: no borrowed input -> only static text or static meta
+                            // annotations can be returned.
                             return;
                         }
                         if (!f.borrow_source) {
@@ -22773,29 +23451,13 @@ class Phases {
     // (every binding must meet them, check_associated_bounds / associated_bound_miss). Null
     // when Name has no bound.
     const GenericParam* associated_type_bound(Unit& owner, const AssociatedType& a) {
-        if (a.bound.empty()) {
-            return nullptr;
-        }
-        if (!a.bound_resolved) {
-            a.bound_resolved = true; // first, so a failure below is reported once
-            const auto* scope = program.type_parameters;
-            program.type_parameters = nullptr; // the interface's module: no params of ours
-            struct Restore {
-                Program& program;
-                const std::vector<GenericParam>* scope;
-                ~Restore() {
-                    program.type_parameters = scope;
-                }
-            } restore{program, scope};
-            resolve_bounds(owner, a.bound, false);
-            if (a.bound.front().linear_bound || a.bound.front().reload_safe_bound) {
-                owner.source->fail("E0901",
-                                   "a linear / ReloadSafe bound on associated type '" + a.name +
-                                       "' is not supported",
-                                   a.span);
-            }
-        }
-        return &a.bound.front();
+        return associated_type_bound_in(program, owner, a);
+    }
+    static void plain_linear(Source& source, const GenericParam& p) {
+        plain_linear_in(source, p);
+    }
+    static bool scope_item(const Unit& unit, const std::string& name) {
+        return scope_item_in(unit, name);
     }
     // Whether `t` names type parameter `name` anywhere (instances via their args).
     bool names_parameter(const Type& t, const std::string& name) const {
@@ -22859,23 +23521,6 @@ class Phases {
             }
         }
     }
-    // Plain implies copyable (D677), which a Linear bound forbids (either order).
-    static void plain_linear(Source& source, const GenericParam& p) {
-        if (p.plain_bound && p.linear_bound) {
-            source.fail("E0102",
-                        "type parameter '" + p.name +
-                            "' cannot be both Plain and Linear (Plain types are copyable)",
-                        p.span);
-        }
-    }
-    // A module-scope item `name` the unit declares or imports (shadows a builtin bound name).
-    static bool scope_item(const Unit& unit, const std::string& name) {
-        const auto& m = unit.module;
-        const auto named = [&](const auto& item) { return item.name == name; };
-        return imported_symbol(unit, name) || std::ranges::any_of(m.interfaces, named) ||
-               std::ranges::any_of(m.structures, named) ||
-               std::ranges::any_of(m.enumerations, named);
-    }
     // R5c.1 slice 3 (D-R5c.11, D-C294): conditional conformance `Box<T: ops::Eq> impl ops::Eq;`
     // in Box's own module (the one statement form a local type keeps: a declaration head has no
     // place for conditions). It becomes a list item of Box (owner set, statement cleared) whose
@@ -22929,6 +23574,7 @@ class Phases {
             p.fn_bound_mutable = p.fn_bound_once = false;
             p.copy_bound = p.plain_bound = false;
             p.share_bound = p.transfer_bound = p.reload_safe_bound = false;
+            p.record_bound = false;
             p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
             p.type.traits = nullptr;
             if (p.default_type) {
@@ -23073,6 +23719,13 @@ class Phases {
                                 "interface '" + display_name(path) + "' is private to module " +
                                     home->name,
                                 p.span);
+                }
+                if (home->name == "std.meta" && interface->name == "Record") {
+                    if (p.record_bound) {
+                        source.fail("E0101", "duplicate bound 'Record'", p.span);
+                    }
+                    p.record_bound = true;
+                    continue;
                 }
                 // c7 slice 3: an omitted interface arg takes its default (`T: ops::Add` =
                 // `ops::Add<T>`). c7 slice 5 (D737): written args (`T: ops::Mul<f32>`) are
@@ -23625,6 +24278,12 @@ class Phases {
         }
         if (interface->poisoned) {
             throw Poisoned{};
+        }
+        if (home->name == "std.meta" && interface->name == "Record") {
+            source.fail("E0102",
+                        "'meta::Record' is inferred for struct and c struct types and cannot be "
+                        "implemented manually",
+                        span);
         }
         // D571: `impl I<A, B> for T` binds each interface parameter to a resolved type.
         std::map<std::string, Type> arguments;
@@ -24841,7 +25500,8 @@ class Phases {
         conditions.reserve(decl.statement_generics.size());
         for (const auto& p : decl.statement_generics) {
             if (p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
-                p.reload_safe_bound || p.fn_signature || (p.linear_bound && !p.linear)) {
+                p.reload_safe_bound || p.record_bound || p.fn_signature ||
+                (p.linear_bound && !p.linear)) {
                 unit.source->fail("E0901",
                                   "a conditional conformance bound is an interface; marker and "
                                   "closure bounds are not implemented here",
@@ -25856,6 +26516,63 @@ class Phases {
                         layout(shape->type, *unit.source, shape->span);
                     }
                 });
+            }
+        }
+        // UA.2: eager E0806 check for concrete generic calls reaching `const for <Bounds>`.
+        std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
+        for (size_t index : units_in_order()) {
+            if (!checkers[index]) {
+                continue;
+            }
+            for (const auto& req : checkers[index]->const_for_reqs()) {
+                reqs_by_fn[req.fn].push_back(req);
+            }
+        }
+        if (!reqs_by_fn.empty()) {
+            for (size_t index : units_in_order()) {
+                if (!checkers[index]) {
+                    continue;
+                }
+                for (const auto& call : checkers[index]->concrete_calls()) {
+                    const auto found_reqs = reqs_by_fn.find(call.fn);
+                    if (found_reqs == reqs_by_fn.end()) {
+                        continue;
+                    }
+                    std::vector<std::optional<Type>> bound;
+                    bound.reserve(call.args.size());
+                    for (const auto& a : call.args) {
+                        bound.push_back(a);
+                    }
+                    for (const auto& req : found_reqs->second) {
+                        const Type target =
+                            substitute_generic(program, *call.fn, req.target, bound);
+                        if (type_mentions_parameter(target)) {
+                            continue;
+                        }
+                        const auto found = program.structures->find(target.name);
+                        if (found == program.structures->end()) {
+                            continue;
+                        }
+                        recover(*call.unit->source, [&] {
+                            for (const auto& field : found->second->fields) {
+                                if (!meta_field_visible(*found->second, field, req.site_module)) {
+                                    continue;
+                                }
+                                if (const auto why =
+                                        const_for_bound_miss(program, req.bound, field.type);
+                                    !why.empty()) {
+                                    call.unit->source->fail(
+                                        "E0806",
+                                        "in call to '" + call.fn->name + "': field '" + field.name +
+                                            "' of " + display_type(target) +
+                                            " does not satisfy `const for` bound '" +
+                                            req.bound.name + "': " + why,
+                                        call.call_span);
+                                }
+                            }
+                        });
+                    }
+                }
             }
         }
     }

@@ -24,7 +24,7 @@ namespace {
 // field gets copied (or knowingly skipped) and the size updated.
 #if defined(_MSVC_STL_VERSION) && defined(_WIN64) && _ITERATOR_DEBUG_LEVEL == 2
 static_assert(sizeof(Expr) == 992, "Expr changed: copy the new field in Instantiator::clone");
-static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instantiator::clone");
+static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instantiator::clone");
 // H7.4 slice 2: inherited_target_features is checker-only (skipped). R9 s5: async_function /
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
@@ -84,6 +84,89 @@ template <class F> void walk_stmt(const Stmt& s, F& visit) {
             walk_stmt(**child, visit);
         }
     }
+}
+bool contains_const_for_tree(const Stmt& s) {
+    if (s.kind == Stmt::ConstFor) {
+        return true;
+    }
+    for (const auto& child : s.statements) {
+        if (child && contains_const_for_tree(*child)) {
+            return true;
+        }
+    }
+    for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
+        if (*child && contains_const_for_tree(**child)) {
+            return true;
+        }
+    }
+    if (s.expr) {
+        for (const auto& arm : s.expr->arms) {
+            if (arm->body && contains_const_for_tree(*arm->body)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+int max_symbol_in_stmt(const Stmt& s);
+int max_symbol_in_expr(const Expr& e) {
+    int m = e.kind == Expr::Variant ? -1 : e.symbol;
+    for (const auto& a : e.args) {
+        if (a) {
+            m = std::max(m, max_symbol_in_expr(*a));
+        }
+    }
+    for (const auto& arm : e.arms) {
+        for (int sym : arm->symbols) {
+            m = std::max(m, sym);
+        }
+        if (arm->guard) {
+            m = std::max(m, max_symbol_in_expr(*arm->guard));
+        }
+        if (arm->expr) {
+            m = std::max(m, max_symbol_in_expr(*arm->expr));
+        }
+        if (arm->body) {
+            m = std::max(m, max_symbol_in_stmt(*arm->body));
+        }
+    }
+    return m;
+}
+int max_symbol_in_stmt(const Stmt& s) {
+    int m = s.symbol;
+    for (const E* e : {&s.expr, &s.condition, &s.place}) {
+        if (*e) {
+            m = std::max(m, max_symbol_in_expr(**e));
+        }
+    }
+    for (const auto& child : s.statements) {
+        if (child) {
+            m = std::max(m, max_symbol_in_stmt(*child));
+        }
+    }
+    for (const S* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
+        if (*child) {
+            m = std::max(m, max_symbol_in_stmt(**child));
+        }
+    }
+    if (s.expr) {
+        for (const auto& arm : s.expr->arms) {
+            if (arm->body) {
+                m = std::max(m, max_symbol_in_stmt(*arm->body));
+            }
+        }
+    }
+    return m;
+}
+int max_symbol_in_fn(const Function& f) {
+    int m = -1;
+    for (const auto& p : f.parameters) {
+        m = std::max(m, p.symbol);
+    }
+    if (f.body) {
+        m = std::max(m, max_symbol_in_stmt(*f.body));
+    }
+    return m;
 }
 template <class F> void walk_expr(const Expr& e, F& visit) {
     visit(e);
@@ -233,6 +316,62 @@ class Instantiator {
     size_t unit_declaring(const Function* f) const {
         return unit_of.at(f);
     }
+    const Function* expand_concrete(const Function& g, size_t unit) {
+        generic = nullptr;
+        arguments = nullptr;
+        current = 0;
+        current_depth = 1;
+        current_unit = unit;
+        request_span = g.span;
+        request_unit = unit;
+        struct ConcreteGuard {
+            bool& flag;
+            bool prev;
+            ~ConcreteGuard() {
+                flag = prev;
+            }
+        } concrete_guard{expanding_concrete, expanding_concrete};
+        expanding_concrete = true;
+        auto f = std::make_unique<Function>();
+        f->name = g.name;
+        f->link_name = g.link_name;
+        f->inline_hint = g.inline_hint;
+        f->borrow_from = g.borrow_from;
+        f->borrow_source = g.borrow_source;
+        f->borrow_from_fields = g.borrow_from_fields;
+        f->borrow_from_more = g.borrow_from_more;
+        f->borrow_sources_more = g.borrow_sources_more;
+        f->borrow_field = g.borrow_field;
+        f->borrow_carried = g.borrow_carried;
+        f->span = g.span;
+        f->receiver = g.receiver;
+        f->unsafe_function = g.unsafe_function;
+        f->user_annotations = g.user_annotations;
+        f->target_features = g.target_features;
+        f->c_abi = g.c_abi;
+        f->abi = g.abi;
+        f->never_result = g.never_result;
+        f->fresh_loan = g.fresh_loan;
+        f->carried_view = g.carried_view;
+        f->linear_consumer = g.linear_consumer;
+        f->scope_body = g.scope_body;
+        f->test = g.test;
+        f->bench = g.bench;
+        f->result = g.result;
+        f->parameters = g.parameters;
+        f->replaces_parameters = g.replaces_parameters;
+        f->replacement_spans = g.replacement_spans;
+        f->replacement_calls = g.replacement_calls;
+        f->partial_moves = g.partial_moves;
+        next_symbol = max_symbol_in_fn(g) + 1;
+        active_partial_moves = &f->partial_moves;
+        f->body = clone(*g.body);
+        active_partial_moves = nullptr;
+        const Function* ptr = f.get();
+        result.expanded_functions.push_back(std::move(f));
+        result.expanded_units.push_back(unit);
+        return ptr;
+    }
 
   private:
     const Program& program;
@@ -249,26 +388,88 @@ class Instantiator {
     // The call site that asked for the instance being cloned (E0860 span).
     Span request_span{};
     size_t request_unit = 0;
+    bool expanding_concrete = false;
+    // UA.2: active `const for` expansion scopes and per-iteration symbol remapping.
+    struct MetaScope {
+        int var_symbol = -1;
+        std::string param_name;
+        Type target_type;
+        const Structure* structure = nullptr;
+        size_t field_index = 0;
+        Type field_type;
+        std::string site_module;
+        GenericParam bound_param;
+    };
+    std::vector<MetaScope> meta_scopes;
+    std::vector<std::unordered_map<int, int>> symbol_remaps;
+    int next_symbol = 0;
+    std::vector<std::pair<int, std::vector<size_t>>>* active_partial_moves = nullptr;
+    std::vector<std::string> instantiation_stack;
+
+    int remap_symbol(int sym) const {
+        if (sym < 0) {
+            return sym;
+        }
+        for (auto it = symbol_remaps.rbegin(); it != symbol_remaps.rend(); ++it) {
+            if (const auto found = it->find(sym); found != it->end()) {
+                return found->second;
+            }
+        }
+        return sym;
+    }
+    int declare_remapped_symbol(int sym) {
+        if (symbol_remaps.empty() || sym < 0) {
+            return sym;
+        }
+        const int fresh = next_symbol++;
+        symbol_remaps.back()[sym] = fresh;
+        if (active_partial_moves) {
+            const size_t n = active_partial_moves->size();
+            for (size_t i = 0; i < n; ++i) {
+                if ((*active_partial_moves)[i].first == sym) {
+                    active_partial_moves->emplace_back(fresh, (*active_partial_moves)[i].second);
+                }
+            }
+        }
+        return fresh;
+    }
 
     Type substitute(const Type& t) const {
         if (t.form == Type::Parameter) {
             // D475: a projection `T.Name` maps through T's argument's impl.
             const auto parts = projection_parts(t);
-            for (size_t i = 0; i < generic->generics.size(); ++i) {
-                if (parts && generic->generics[i].name == parts->first) {
+            for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+                if (parts && it->param_name == parts->first) {
                     Type projected =
-                        project_associated(program, generic->generics[i], (*arguments)[i], t);
-                    // R4-2 (D1014): a definition naming template params is checked here.
-                    if (const auto why =
-                            associated_bound_miss(program, generic->generics[i], (*arguments)[i],
-                                                  parts->second, projected);
+                        project_associated(program, it->bound_param, it->field_type, t);
+                    if (const auto why = associated_bound_miss(
+                            program, it->bound_param, it->field_type, parts->second, projected);
                         !why.empty()) {
                         fail(request_unit, "E0414", why, request_span);
                     }
                     return projected;
                 }
-                if (generic->generics[i].name == t.name) {
-                    return (*arguments)[i];
+                if (it->param_name == t.name) {
+                    return it->field_type;
+                }
+            }
+            if (generic && arguments) {
+                for (size_t i = 0; i < generic->generics.size(); ++i) {
+                    if (parts && generic->generics[i].name == parts->first) {
+                        Type projected =
+                            project_associated(program, generic->generics[i], (*arguments)[i], t);
+                        // R4-2 (D1014): a definition naming template params is checked here.
+                        if (const auto why =
+                                associated_bound_miss(program, generic->generics[i],
+                                                      (*arguments)[i], parts->second, projected);
+                            !why.empty()) {
+                            fail(request_unit, "E0414", why, request_span);
+                        }
+                        return projected;
+                    }
+                    if (generic->generics[i].name == t.name) {
+                        return (*arguments)[i];
+                    }
                 }
             }
             return t;
@@ -397,7 +598,17 @@ class Instantiator {
         f->replacement_spans = g.replacement_spans;
         f->replacement_calls = g.replacement_calls;
         f->partial_moves = g.partial_moves;
+        next_symbol = max_symbol_in_fn(g) + 1;
+        active_partial_moves = &f->partial_moves;
+        instantiation_stack.push_back(g.name);
+        struct StackPop {
+            std::vector<std::string>& stack;
+            ~StackPop() {
+                stack.pop_back();
+            }
+        } stack_pop{instantiation_stack};
         f->body = clone(*g.body);
+        active_partial_moves = nullptr;
         auto async_poll = g.async_function && g.async_op && g.async_poll
                               ? async_instance(*f, *g.async_op, *g.async_poll, call.args)
                               : nullptr;
@@ -453,9 +664,19 @@ class Instantiator {
 
   private:
     void note_callee(const std::string& link) {
+        if (expanding_concrete) {
+            return;
+        }
         if (const auto found = unit_of_link.find(link); found != unit_of_link.end()) {
             callee_units[current].insert(found->second);
         }
+    }
+    void queue_callee(const std::shared_ptr<const InstanceCall>& call, Span span) {
+        if (expanding_concrete) {
+            return;
+        }
+        pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
+        callee_units[current].insert(unit_of.at(call->generic));
     }
     // A bound method (`x.area()` on `x: &T`, D455) on the substituted receiver: the concrete
     // type's method of that name (inherent or impl, D118: one name per receiver type).
@@ -631,9 +852,7 @@ class Instantiator {
         if (c.dyn_slot_calls) {
             for (const auto& call : *c.dyn_slot_calls) {
                 if (call) {
-                    pending.emplace_back(current,
-                                         Request{call, c.span, current_unit, current_depth + 1});
-                    callee_units[current].insert(unit_of.at(call->generic));
+                    queue_callee(call, c.span);
                 }
             }
         }
@@ -751,7 +970,156 @@ class Instantiator {
     }
     // The `compare` call an ordering test (`is_lt` ..) of this clone wraps, if any.
     const Expr* ordering_compare = nullptr;
+    const MetaScope* find_meta_scope(int symbol) const {
+        for (auto it = meta_scopes.rbegin(); it != meta_scopes.rend(); ++it) {
+            if (it->var_symbol == symbol) {
+                return &*it;
+            }
+        }
+        return nullptr;
+    }
+    E rewrite_meta_field_call(const Expr& e, const std::string& method, const MetaScope& scope) {
+        const Field& fld = scope.structure->fields[scope.field_index];
+        auto make_bool = [&](bool val) {
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Boolean;
+            b->span = e.span;
+            b->text = val ? "true" : "false";
+            b->constant = Wide{val ? 1 : 0};
+            b->type = Type{"bool"};
+            return b;
+        };
+        auto make_usize = [&](uint64_t val) {
+            auto u = std::make_unique<Expr>();
+            u->kind = Expr::Integer;
+            u->literal = Expr::Literal::Number;
+            u->span = e.span;
+            u->text = std::to_string(val);
+            u->constant = Wide{val};
+            u->type = Type{"usize"};
+            return u;
+        };
+        auto make_borrow = [&](bool is_mut, const Type& ref_type) {
+            auto deref = std::make_unique<Expr>();
+            deref->kind = Expr::Dereference;
+            deref->span = e.span;
+            deref->type = scope.target_type;
+            deref->is_place = true;
+            deref->mutable_place = is_mut;
+            deref->args.push_back(clone(*e.args[1]));
+            auto mem = std::make_unique<Expr>();
+            mem->kind = Expr::Member;
+            mem->span = e.span;
+            mem->text = fld.name;
+            mem->type = scope.field_type;
+            mem->field_indices = {scope.field_index};
+            mem->is_place = true;
+            mem->mutable_place = is_mut;
+            mem->args.push_back(std::move(deref));
+            auto brw = std::make_unique<Expr>();
+            brw->kind = Expr::Borrow;
+            brw->span = e.span;
+            brw->text = is_mut ? "&mut" : "&";
+            brw->type = ref_type;
+            brw->mutable_place = is_mut;
+            brw->args.push_back(std::move(mem));
+            return brw;
+        };
+        if (method == "Field.name") {
+            auto s = std::make_unique<Expr>();
+            s->kind = Expr::Integer;
+            s->literal = Expr::Literal::Text;
+            s->span = e.span;
+            s->text = fld.name;
+            s->type = substitute(e.type);
+            return s;
+        }
+        if (method == "Field.index") {
+            return make_usize(scope.field_index);
+        }
+        if (method == "Field.offset") {
+            return make_usize(meta_field_offset(program, scope.target_type, scope.field_index));
+        }
+        if (method == "Field.has") {
+            const Type ann = substitute(e.instance_call->args[2]);
+            const bool found =
+                std::ranges::any_of(fld.user_annotations, [&](const UserAnnotation& ua) {
+                    return ua.resolved_struct == ann.name.str();
+                });
+            return make_bool(found);
+        }
+        if (method == "Field.annotation") {
+            const Type ann = substitute(e.instance_call->args[2]);
+            const Type opt_type = substitute(e.type);
+            for (const auto& ua : fld.user_annotations) {
+                if (ua.resolved_struct == ann.name.str() && ua.evaluated) {
+                    auto p = std::make_unique<Expr>();
+                    p->kind = Expr::Present;
+                    p->span = e.span;
+                    p->type = opt_type;
+                    p->args.push_back(clone_constant_expr(*ua.evaluated, e.span));
+                    return p;
+                }
+            }
+            auto n = std::make_unique<Expr>();
+            n->kind = Expr::Null;
+            n->span = e.span;
+            n->type = opt_type;
+            return n;
+        }
+        if (method == "Field.is") {
+            const Type want = substitute(e.instance_call->args[2]);
+            return make_bool(scope.field_type == want);
+        }
+        if (method == "Field.get" || method == "Field.get_mut") {
+            const bool is_mut = method == "Field.get_mut";
+            return make_borrow(is_mut, substitute(e.type));
+        }
+        const bool is_mut = method == "Field.get_mut_if";
+        const Type want = substitute(e.instance_call->args[2]);
+        const Type opt_type = substitute(e.type);
+        if (scope.field_type == want) {
+            auto p = std::make_unique<Expr>();
+            p->kind = Expr::Present;
+            p->span = e.span;
+            p->type = opt_type;
+            p->args.push_back(make_borrow(is_mut, *opt_type.element));
+            return p;
+        }
+        auto n = std::make_unique<Expr>();
+        n->kind = Expr::Null;
+        n->span = e.span;
+        n->type = opt_type;
+        return n;
+    }
     E clone(const Expr& e) {
+        if (e.kind == Expr::PointerMethod && e.text == "meta_has_hidden") {
+            const Type sub_t = substitute(e.cast_type);
+            const bool hidden =
+                meta_has_hidden(program, sub_t, program.units[current_unit]->module.name);
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Boolean;
+            b->span = e.span;
+            b->text = hidden ? "true" : "false";
+            b->constant = Wide{hidden ? 1 : 0};
+            b->type = Type{"bool"};
+            return b;
+        }
+        if (e.kind == Expr::Call && e.instance_call && e.instance_call->generic &&
+            e.instance_call->generic->builtin) {
+            const size_t fn_unit = unit_of.at(e.instance_call->generic);
+            if (program.units[fn_unit]->shipped_std &&
+                program.units[fn_unit]->module.name == "std.meta" &&
+                e.instance_call->generic->name.starts_with("Field.")) {
+                const MetaScope* scope =
+                    e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);
+                if (!scope) {
+                    fail(current_unit, "E0805",
+                         "`meta::Field` method has no enclosing `const for` iteration", e.span);
+                }
+                return rewrite_meta_field_call(e, e.instance_call->generic->name, *scope);
+            }
+        }
         static const std::map<std::string, std::string, std::less<>> ordering_tests = {
             {"is_lt", "<"}, {"is_le", "<="}, {"is_gt", ">"}, {"is_ge", ">="}};
         const auto test = (e.kind == Expr::Call || e.kind == Expr::MethodCall) &&
@@ -868,8 +1236,10 @@ class Instantiator {
         if (call_site) {
             call_site->instance_call = call;
         }
-        pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
-        callee_units[current].insert(unit_of.at(&closure));
+        if (!expanding_concrete) {
+            pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
+            callee_units[current].insert(unit_of.at(&closure));
+        }
         return link;
     }
     // d3 slice 6 (D754): a bounded `&F` -> `&Fn(A): R` Cast the checker left open, with F
@@ -971,7 +1341,9 @@ class Instantiator {
         c->range_index = e.range_index;
         c->constant = e.constant;
         c->floating_constant = e.floating_constant;
-        c->symbol = e.symbol;
+        c->symbol = e.kind == Expr::Temporary ? declare_remapped_symbol(e.symbol)
+                    : e.kind == Expr::Name    ? remap_symbol(e.symbol)
+                                              : e.symbol;
         c->parenthesized = e.parenthesized;
         c->literal = e.literal;
         c->tree_depth = e.tree_depth;
@@ -1047,8 +1419,7 @@ class Instantiator {
             }
             c->link_name = instance_link_name(call->generic->link_name, call->args);
             c->instance_call = call;
-            pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});
-            callee_units[current].insert(unit_of.at(call->generic));
+            queue_callee(call, e.span);
         } else if (e.link_name.starts_with("crux_bound$") && e.kind == Expr::Call &&
                    e.cast_type.form == Type::Parameter) {
             // R4-1 (D946): `T.name(..)` names its Self type (cast_type) instead of a receiver:
@@ -1061,9 +1432,7 @@ class Instantiator {
             if (auto call = template_method(probe, c->cast_type)) {
                 c->link_name = instance_link_name(call->generic->link_name, call->args);
                 c->instance_call = call;
-                pending.emplace_back(current,
-                                     Request{call, e.span, current_unit, current_depth + 1});
-                callee_units[current].insert(unit_of.at(call->generic));
+                queue_callee(call, e.span);
             } else {
                 c->link_name = concrete_method(probe, c->cast_type);
                 note_callee(c->link_name);
@@ -1075,8 +1444,7 @@ class Instantiator {
             // (generic over the template params), instantiated with the instance's args.
             c->link_name = instance_link_name(call->generic->link_name, call->args);
             c->instance_call = call;
-            pending.emplace_back(current, Request{call, e.span, current_unit, current_depth + 1});
-            callee_units[current].insert(unit_of.at(call->generic));
+            queue_callee(call, e.span);
         } else if (e.link_name.starts_with("crux_bound$") && !c->args.empty()) {
             c->link_name = concrete_method(e, c->args[0]->type);
             note_callee(c->link_name);
@@ -1120,7 +1488,9 @@ class Instantiator {
         c->bindings = arm.bindings;
         c->field_indices = arm.field_indices;
         c->field_paths = arm.field_paths;
-        c->symbols = arm.symbols;
+        for (int sym : arm.symbols) {
+            c->symbols.push_back(declare_remapped_symbol(sym));
+        }
         for (const auto& t : arm.types) {
             c->types.push_back(substitute(t));
         }
@@ -1167,6 +1537,70 @@ class Instantiator {
         return c;
     }
     S clone(const Stmt& s) {
+        if (s.kind == Stmt::ConstFor && s.const_for && s.body) {
+            const Type target = substitute(s.const_for->target_type);
+            if (!is_meta_record(program, target)) {
+                fail(request_unit, "E0102",
+                     "type " + display_type(target) +
+                         " does not implement meta::Record (expected a `struct` or `c struct`)",
+                     s.span);
+            }
+            const auto found = program.structures->find(target.name);
+            if (found == program.structures->end()) {
+                fail(request_unit, "E0102",
+                     "type " + display_type(target) + " is not a concrete struct", s.span);
+            }
+            const Structure* st = found->second;
+            const std::string& site_module = program.units[current_unit]->module.name;
+            auto out = std::make_unique<Stmt>();
+            out->kind = Stmt::ConstFor;
+            out->span = s.span;
+            out->name = s.name;
+            out->label = s.label;
+            out->type = Type{"void"};
+            out->symbol = s.symbol;
+            for (size_t i = 0; i < st->fields.size(); ++i) {
+                const Field& field = st->fields[i];
+                if (!meta_field_visible(*st, field, site_module)) {
+                    continue;
+                }
+                if (!s.const_for->bounds.empty()) {
+                    if (const auto why =
+                            const_for_bound_miss(program, s.const_for->bounds[0], field.type);
+                        !why.empty()) {
+                        std::string chain;
+                        for (const auto& step : instantiation_stack) {
+                            chain += (chain.empty() ? " (instantiation chain: " : " -> ") + step;
+                        }
+                        if (!chain.empty()) {
+                            chain += ')';
+                        }
+                        fail(request_unit, "E0806",
+                             "field '" + field.name + "' of " + display_type(target) +
+                                 " does not satisfy `const for` bound '" +
+                                 s.const_for->bounds[0].name + "': " + why + chain,
+                             request_span);
+                    }
+                }
+                MetaScope scope;
+                scope.var_symbol = s.symbol;
+                scope.param_name = s.const_for->param_name;
+                scope.target_type = target;
+                scope.structure = st;
+                scope.field_index = i;
+                scope.field_type = field.type;
+                scope.site_module = site_module;
+                if (!s.const_for->bounds.empty()) {
+                    scope.bound_param = s.const_for->bounds[0];
+                }
+                meta_scopes.push_back(std::move(scope));
+                symbol_remaps.emplace_back();
+                out->statements.push_back(clone(*s.body));
+                symbol_remaps.pop_back();
+                meta_scopes.pop_back();
+            }
+            return out;
+        }
         auto c = std::make_unique<Stmt>();
         c->kind = s.kind;
         c->span = s.span;
@@ -1187,12 +1621,15 @@ class Instantiator {
             pat->type = substitute(pat->type);
             c->destructure = std::move(pat);
         }
+        c->const_for = s.const_for;
         c->value_first = s.value_first;
         if (s.annotation) {
             c->annotation = substitute(*s.annotation);
         }
         c->type = substitute(s.type);
-        c->symbol = s.symbol;
+        c->symbol = (s.kind == Stmt::Binding || s.kind == Stmt::IfLet)
+                        ? declare_remapped_symbol(s.symbol)
+                        : s.symbol;
         c->expr = s.expr ? clone(*s.expr) : nullptr;
         c->condition = s.condition ? clone(*s.condition) : nullptr;
         c->place = s.place ? clone(*s.place) : nullptr;
@@ -1301,22 +1738,43 @@ void place_instances_in(const Program& program, Partition& result) {
     bool any = false;
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
-            if (!f.generics.empty()) {
+            if (!f.generics.empty() || (f.body && contains_const_for_tree(*f.body))) {
                 any = true;
                 // D116: an instance in another CGU may call this unit's private functions.
-                for (const auto& g : program.units[u]->module.functions) {
-                    if (g.generics.empty()) {
-                        result.exported.insert(&g);
+                if (!f.generics.empty()) {
+                    for (const auto& g : program.units[u]->module.functions) {
+                        if (g.generics.empty()) {
+                            result.exported.insert(&g);
+                        }
                     }
+                    break;
                 }
-                break;
             }
         }
     }
     if (!any) {
-        return; // no generic fn: nothing to walk (gen_project stays exactly as before)
+        return; // no generic fn or const for: nothing to walk (gen_project stays as before)
     }
     Instantiator instantiator(program, result);
+    // UA.2: expand any non-generic functions holding `const for` before rooting instances.
+    std::unordered_map<const Function*, const Function*> expanded_non_generic;
+    for (auto& cgu : result.cgus) {
+        for (auto& entry : cgu.fns) {
+            const Function* orig = entry.function;
+            if (!orig->generics.empty() || !orig->body || !contains_const_for_tree(*orig->body)) {
+                continue;
+            }
+            const Function*& exp = expanded_non_generic[orig];
+            if (!exp) {
+                exp = instantiator.expand_concrete(*orig, entry.unit);
+                if (result.exported.contains(orig)) {
+                    result.exported.insert(exp);
+                }
+                result.functions[exp->link_name] = exp;
+            }
+            entry.function = exp;
+        }
+    }
     // c5 slice 5: drop glue of a concrete instance of a generic struct with a destructor calls
     // that destructor's instance; every CGU gets it (program.structures is name-ordered, so
     // the order is deterministic; narrowing to CGUs whose drop glue reaches it = debt).
@@ -1492,6 +1950,7 @@ void place_instances_in(const Program& program, Partition& result) {
         }
         struct Visit {
             const decltype(residue)& residue;
+            Source& source;
             void operator()(const Expr& e) const {
                 residue(e.type, e.span);
                 if (e.kind == Expr::Cast) {
@@ -1499,17 +1958,57 @@ void place_instances_in(const Program& program, Partition& result) {
                 }
             }
             void operator()(const Stmt& st) const {
+                if (st.kind == Stmt::ConstFor && st.body) {
+                    source.fail("E9000",
+                                "internal compiler error: unexpanded `const for` survived "
+                                "instantiation",
+                                st.span);
+                }
                 residue(st.type, st.span);
                 if (st.annotation) {
                     residue(*st.annotation, st.span);
                 }
             }
-        } visit{residue};
+        } visit{residue, source};
         if (f.body) {
             walk_stmt(*f.body, visit);
         }
         // The program is const to partition; the borrow checker's writes on the instance are
         // the facts its generic already carries (same body, substituted types).
+        recheck_instance_borrows(const_cast<Program&>(program), unit, f);
+    }
+    for (size_t i = 0; i < result.expanded_functions.size(); ++i) {
+        auto& f = *result.expanded_functions[i];
+        const size_t unit = result.expanded_units[i];
+        auto& source = *program.units[unit]->source;
+        const auto residue = [&](const Type& t, Span span) {
+            if (mentions_parameter(t)) {
+                source.fail("E9000",
+                            "internal compiler error: expanded fn '" + f.link_name +
+                                "' keeps a type parameter in " + display_type(t) +
+                                " after substitution (D115 recheck); please report",
+                            span);
+            }
+        };
+        struct Visit {
+            const decltype(residue)& residue;
+            Source& source;
+            void operator()(const Expr& e) const {
+                residue(e.type, e.span);
+            }
+            void operator()(const Stmt& st) const {
+                if (st.kind == Stmt::ConstFor && st.body) {
+                    source.fail("E9000",
+                                "internal compiler error: unexpanded `const for` survived "
+                                "concrete expansion",
+                                st.span);
+                }
+                residue(st.type, st.span);
+            }
+        } visit{residue, source};
+        if (f.body) {
+            walk_stmt(*f.body, visit);
+        }
         recheck_instance_borrows(const_cast<Program&>(program), unit, f);
     }
 }

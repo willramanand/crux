@@ -39176,6 +39176,282 @@ fn main(): i32 {
         m3 = build_and_meta()
         self.assertNotEqual(mod_fp(m3, 'ann'), mod_fp(m2, 'ann'))
 
+    def test_ua2_const_for_and_meta(self):
+        # 1. Check-once body error inside generic `const for` without instantiation.
+        self.reject(
+            'module bad; import std::meta;\n'
+            'fn inspect<T: meta::Record>(v: &T) {\n'
+            '    const for (f in meta::fields<T>()) { let n: i32 = "nope"; }\n'
+            '}\n'
+            'fn main() {}\n',
+            'E0102', 'error')
+
+        # 2. E0805: meta::fields outside const for & handle escaping const for.
+        e0805_cases = [
+            'struct S { pub a: i32; } fn main() { meta::fields<S>(); }',
+            'struct S { pub a: i32; } fn take_i(x: i32) {} '
+            'fn main() { const for (f in meta::fields<S>()) { let g = f; } }',
+            'struct S { pub a: i32; } fn sink(x: meta::Field<S, i32>) {} '
+            'fn main() { const for (f in meta::fields<S>()) { sink(f); } }',
+            'fn main() { const for (f in [1, 2]) {} }',
+        ]
+        for snippet in e0805_cases:
+            data = self.reject(f'module bad; import std::meta;\n{snippet}\n', 'E0805', 'error')
+            self.assertEqual(data['diagnostics'][0]['code'], 'E0805', data)
+        self.reject(
+            'module bad; import std::meta;\n'
+            'struct S { pub a: i32; }\n'
+            'fn main() { const for (f in meta::fields<S>()) { f.unknown_method(); } }\n',
+            'E0100', 'error')
+
+        # 3. E0102: non-record for meta::Record and manual impl meta::Record.
+        e0102_cases = [
+            'enum E { A }\nfn f<T: meta::Record>() {}\nfn main() { f<E>(); }',
+            'fn f<T: meta::Record>() {}\nfn main() { f<i32>(); }',
+            'distinct Id: u32;\nfn f<T: meta::Record>() {}\nfn main() { f<Id>(); }',
+            'c union U { pub a: i32; pub b: f32; }\nfn f<T: meta::Record>() {}\nfn main() { f<U>(); }',
+            'struct S impl meta::Record { pub a: i32; }\nfn main() {}',
+        ]
+        for snippet in e0102_cases:
+            data = self.reject(f'module bad; import std::meta;\n{snippet}\n', 'E0102', 'error')
+            self.assertEqual(data['diagnostics'][0]['code'], 'E0102', data)
+
+        # 4. E0806: eager concrete const for, eager concrete generic call (cruxc check), and
+        # indirect generic chain with instantiation chain.
+        nc_decl = 'struct NC { pub x: i32; }\ndrop fn NC(self: &mut NC) {}\n'
+        self.reject(
+            'module bad; import std::meta;\n' + nc_decl +
+            'struct Boxed { pub a: i32; pub b: NC; }\n'
+            'fn main() {\n'
+            '    const for <F: Copy> (f in meta::fields<Boxed>()) {}\n'
+            '}\n',
+            'E0806', 'error')
+        self.reject(
+            'module bad; import std::meta;\n' + nc_decl +
+            'struct Boxed { pub s: NC; }\n'
+            'fn inspect<T: meta::Record>(v: &T) {\n'
+            '    const for <F: Copy> (f in meta::fields<T>()) {}\n'
+            '}\n'
+            'fn main() { let b = Boxed { s: NC { x: 1 } }; inspect(&b); }\n',
+            'E0806', 'error')
+
+        chain_src = self.module_fixture({'main.cx': (
+            'module main; import std::meta;\n' + nc_decl +
+            'struct Boxed { pub s: NC; }\n'
+            'fn leaf<T: meta::Record>(v: &T) {\n'
+            '    const for <F: Copy> (f in meta::fields<T>()) {}\n'
+            '}\n'
+            'fn mid<T: meta::Record>(v: &T) { leaf(v); }\n'
+            'fn outer<T: meta::Record>(v: &T) { mid(v); }\n'
+            'fn main() { let b = Boxed { s: NC { x: 1 } }; outer(&b); }\n'
+        )})
+        chain_r = self.invoke('build', chain_src, '-o', WORK / 'ua2-chain.exe', '--format', 'json')
+        self.assertNotEqual(chain_r.returncode, 0)
+        chain_data = self.envelope(chain_r)
+        self.assertTrue(any(d['code'] == 'E0806' and 'instantiation chain' in d['message']
+                            for d in chain_data['diagnostics']), chain_data)
+
+        # 5. Runtime execution at -O0 and -O2 across modules: all Field methods, has_hidden,
+        # break/continue/labels, nested const for, empty struct, concrete const for, mutating get.
+        ann_cx = (
+            'module ann;\n'
+            'import std::string::StringView;\n'
+            '@meta::annotation("field") pub struct Bits { pub bits: u8 = 0; }\n'
+            '@meta::annotation("field") pub ref struct Tag { pub label: StringView; pub scale: f64; }\n'
+            '@meta::annotation("field") pub struct Skip {}\n'
+        )
+        model_cx = (
+            'module model;\n'
+            'import ann;\n'
+            'pub struct Inner {\n'
+            '    pub a: i32;\n'
+            '    pub b: i32;\n'
+            '}\n'
+            'pub struct PairRec {\n'
+            '    pub left: Inner;\n'
+            '    pub right: Inner;\n'
+            '}\n'
+            'pub struct Player {\n'
+            '    @ann::Bits { bits: 5 } pub id: u32;\n'
+            '    @ann::Tag { label: "pos", scale: 2.5 } pub pos: Inner;\n'
+            '    @ann::Skip pub cached: u32;\n'
+            '    secret: i32;\n'
+            '}\n'
+            'pub struct Empty {}\n'
+            'pub c struct CRec { pub x: i32; pub y: u8; }\n'
+            'pub fn mk_player(id: u32, a: i32, b: i32, cached: u32, secret: i32): Player {\n'
+            '    return Player { id: id, pos: Inner { a: a, b: b }, cached: cached, secret: secret };\n'
+            '}\n'
+        )
+        main_cx = (
+            'module main;\n'
+            'import std::meta;\n'
+            'import std::memory;\n'
+            'import ann;\n'
+            'import model;\n'
+            '\n'
+            'static_assert(meta::has_hidden<model::Player>(), "Player");\n'
+            'static_assert(!meta::has_hidden<model::Inner>(), "Inner");\n'
+            'static_assert(!meta::has_hidden<model::Empty>(), "Empty");\n'
+            'static_assert(!meta::has_hidden<model::CRec>(), "CRec");\n'
+            '\n'
+            'fn inspect<ref T: meta::Record>(v: &T): i32 {\n'
+            '    var total: i32 = 0;\n'
+            '    var seen: usize = 0;\n'
+            '    const for (f in meta::fields<T>()) {\n'
+            '        seen += 1;\n'
+            '        if (f.has<ann::Skip>()) { continue; }\n'
+            '        if let b = f.annotation<ann::Bits>() {\n'
+            '            total += b.bits as i32;\n'
+            '        }\n'
+            '        if let tag = f.annotation<ann::Tag>() {\n'
+            '            if (tag.label.byte_len() == 3 && tag.label.byte(0) == 112 && tag.scale > 2.0) {\n'
+            '                total += 100;\n'
+            '            }\n'
+            '        }\n'
+            '        if (f.is<u32>() && f.name().byte_len() == 2 && f.name().byte(0) == 105 && f.index() == 0) {\n'
+            '            if let x = f.get_if<u32>(v) {\n'
+            '                total += (*x) as i32;\n'
+            '            }\n'
+            '        }\n'
+            '        if let p = f.get_if<model::Inner>(v) {\n'
+            '            total += p.a + p.b;\n'
+            '        }\n'
+            '    }\n'
+            '    if (meta::has_hidden<T>()) { total += 1000; }\n'
+            '    return total + (seen as i32) * 10;\n'
+            '}\n'
+            '\n'
+            'fn bump_mut<ref T: meta::Record>(v: &mut T) {\n'
+            '    const for (f in meta::fields<T>()) {\n'
+            '        if let r = f.get_mut_if<i32>(v) {\n'
+            '            *r += 7;\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+            '\n'
+            'fn sum_nested(w: &model::PairRec): i32 {\n'
+            '    var acc: i32 = 0;\n'
+            '    outer: const for <F: meta::Record> (f in meta::fields<model::PairRec>()) {\n'
+            '        let sub = f.get(w);\n'
+            '        const for (g in meta::fields<F>()) {\n'
+            '            if let val = g.get_if<i32>(sub) {\n'
+            '                acc += *val;\n'
+            '                if (*val == 20) { break outer; }\n'
+            '            }\n'
+            '        }\n'
+            '    }\n'
+            '    return acc;\n'
+            '}\n'
+            '\n'
+            'fn count_empty(e: &model::Empty): i32 {\n'
+            '    var c: i32 = 0;\n'
+            '    const for (f in meta::fields<model::Empty>()) { c += 1; }\n'
+            '    return c;\n'
+            '}\n'
+            '\n'
+            'fn main(): i32 {\n'
+            '    let pl = model::mk_player(9, 10, 20, 99, 777);\n'
+            '    // Player visible pub fields: 3 (id, pos, cached; secret hidden).\n'
+            '    // total = 5 (Bits) + 9 (id) + 100 (Tag) + 30 (pos.a+pos.b) + 1000 (has_hidden) + 30 (seen*10)\n'
+            '    let r1 = inspect(&pl);\n'
+            '    if (r1 != 1174) { return 1; }\n'
+            '\n'
+            '    var inn = model::Inner { a: 1, b: 2 };\n'
+            '    bump_mut(&mut inn);\n'
+            '    if (inn.a != 8 || inn.b != 9) { return 2; }\n'
+            '\n'
+            '    // Concrete const for in non-generic fn + offset check\n'
+            '    var off_sum: usize = 0;\n'
+            '    const for (f in meta::fields<model::CRec>()) {\n'
+            '        if (f.name().byte_len() == 1 && f.name().byte(0) == 121) {\n'
+            '            off_sum = f.offset();\n'
+            '        }\n'
+            '    }\n'
+            '    if (off_sum != memory::offset_of<model::CRec>(.y)) { return 3; }\n'
+            '\n'
+            '    let pair = model::PairRec { left: model::Inner { a: 5, b: 20 }, right: model::Inner { a: 100, b: 200 } };\n'
+            '    if (sum_nested(&pair) != 25) { return 4; }\n'
+            '\n'
+            '    let em = model::Empty {};\n'
+            '    if (count_empty(&em) != 0) { return 5; }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        src = self.module_fixture({'ann.cx': ann_cx, 'model.cx': model_cx, 'main.cx': main_cx})
+        for tag, opt_flag in (('O0', '--opt-level=0'), ('O2', '--opt-level=2')):
+            exe = WORK / f'ua2-run-{tag}.exe'
+            res = self.invoke('build', src, opt_flag, '-o', exe, '--format', 'json')
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            self.assertEqual(subprocess.run([str(exe)]).returncode, 0, tag)
+
+        # 6. --emit-llvm at -O0: constant-condition `if` / `if let` folds dead branches & unrolls loop.
+        ir_src = self.module_fixture({
+            'ann.cx': 'module ann;\n'
+                      '@meta::annotation("field") pub struct Skip {}\n'
+                      '@meta::annotation("field") pub struct Bits { pub bits: u8; }\n',
+            'main.cx': (
+                'module main;\n'
+                'import std::meta;\n'
+                'import ann;\n'
+                'struct S { @ann::Bits { bits: 3 } pub a: i32; }\n'
+                'fn live_bits_fn(): i32 { return 0; }\n'
+                'fn dead_skip_fn(): i32 { return 1; }\n'
+                'fn dead_else_fn(): i32 { return 2; }\n'
+                'fn dead_const_fn(): i32 { return 3; }\n'
+                'fn scan<T: meta::Record>(v: &T): i32 {\n'
+                '    var acc: i32 = 0;\n'
+                '    const for (f in meta::fields<T>()) {\n'
+                '        if (f.has<ann::Skip>()) { acc += dead_skip_fn(); continue; }\n'
+                '        if let b = f.annotation<ann::Bits>() {\n'
+                '            acc += b.bits as i32 + live_bits_fn();\n'
+                '        } else {\n'
+                '            acc += dead_else_fn();\n'
+                '        }\n'
+                '        if (false) { acc += dead_const_fn(); }\n'
+                '    }\n'
+                '    return acc;\n'
+                '}\n'
+                'fn main(): i32 { let s = S { a: 1 }; return scan(&s) - 3; }\n'
+            ),
+        })
+        ll_exe = WORK / 'ua2-ll.exe'
+        ir_res = self.invoke('build', ir_src, '--opt-level=0', '--emit-llvm', '-o', ll_exe,
+                             '--format', 'json')
+        self.assertEqual(ir_res.returncode, 0, self.envelope(ir_res))
+        self.assertEqual(subprocess.run([str(ll_exe)]).returncode, 0)
+        ll_text = ''
+        for path in (WORK / '.crux/compiler/cache').glob('*/metadata.json'):
+            d = json.loads(path.read_text())
+            if d['output'] == str(ll_exe):
+                ll_text = slot_ir(path.parent)
+                break
+        self.assertTrue(len(ll_text) > 0, 'missing emitted LLVM IR')
+        scan_ir = ''
+        for m in re.finditer(r'^define [^\n]*@crux_fn_main\$scan[^\n]*\(', ll_text, re.M):
+            body = ll_text[m.start():]
+            scan_ir += body[:body.index('\n}\n')]
+        self.assertTrue(len(scan_ir) > 0, 'missing monomorphized scan IR')
+        self.assertIn('live_bits_fn', scan_ir)
+        self.assertNotIn('dead_skip_fn', scan_ir)
+        self.assertNotIn('dead_else_fn', scan_ir)
+        self.assertNotIn('dead_const_fn', scan_ir)
+        self.assertNotRegex(scan_ir, r'\bbr label %L\d+.*\n\nL\d+:')
+        # Ensure straight-line emission: every label target appears only forward of its branch.
+        labels = [lm.group(1) for lm in re.finditer(r'^(L?\w+):', scan_ir, re.M)]
+        pos_map = {lbl: idx for idx, lbl in enumerate(labels)}
+        cur_block = None
+        for line in scan_ir.splitlines():
+            bm = re.match(r'^(\w+):', line)
+            if bm:
+                cur_block = bm.group(1)
+                continue
+            for jm in re.finditer(r'label %(\w+)', line):
+                tgt = jm.group(1)
+                if cur_block in pos_map and tgt in pos_map:
+                    self.assertGreater(pos_map[tgt], pos_map[cur_block], scan_ir)
+
+
 
 
 

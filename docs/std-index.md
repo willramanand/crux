@@ -64,6 +64,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
+- `std::meta` (15 items, `stdlib/std/meta.cx`)
 - `std::ops` (25 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -1653,6 +1654,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Counting.alloc` | fn | `pub fn Counting.alloc(self: &Self, layout: Layout): u8* fails AllocError` | `inner.alloc`; a success adds one live block of `layout.size()` bytes. |
 | `Counting.free` | fn | `pub unsafe fn Counting.free(self: &Self, block: u8*, layout: Layout)` | `inner.free`; removes one live block of `layout.size()` bytes. |
 | `Counting.realloc` | fn | `pub unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | `inner.realloc`; a success moves the block's bytes from `old.size()` to `new_size`. |
+
+## `std::meta`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Record` | interface | `pub interface Record` | Marker interface implemented by every `struct` and `c struct`. |
+| `Field` | struct | `pub struct Field<linear ref T, linear ref F>` | Compile-time descriptor for a single field of `T`, with field type `F`. |
+| `Variant` | struct | `pub struct Variant<ref E>` | Compile-time descriptor for a single variant of enum `E`. |
+| `fields` | fn | `pub fn fields<ref T: Record>()` | Returns the compile-time field sequence of record `T`. |
+| `has_hidden` | fn | `pub fn has_hidden<ref T: Record>(): bool` | Returns `true` if `T` has any non-`pub` fields hidden from external callers. |
+| `Field.name` | fn | `pub fn Field.name(self: Self): StringView` | Returns the field's declared identifier. |
+| `Field.index` | fn | `pub fn Field.index(self: Self): usize` | Returns the zero-based declaration index of the field within `T`. |
+| `Field.offset` | fn | `pub fn Field.offset(self: Self): usize` | Returns the byte offset of the field within `T`. |
+| `Field.annotation` | fn | `pub fn Field.annotation<ref A>(self: Self): A?` | Returns the attached user annotation value of type `A`, or `nil` if absent. |
+| `Field.has` | fn | `pub fn Field.has<ref A>(self: Self): bool` | Returns `true` if the field carries a user annotation of type `A`. |
+| `Field.is` | fn | `pub fn Field.is<ref X>(self: Self): bool` | Returns `true` if the field's type `F` is identical to `X`. |
+| `Field.get` | fn | `pub fn Field.get(self: Self, v: &T): &F from v` | Projects a shared reference to this field from `&T`. |
+| `Field.get_mut` | fn | `pub fn Field.get_mut(self: Self, v: &mut T): &mut F from v` | Projects a mutable reference to this field from `&mut T`. |
+| `Field.get_if` | fn | `pub fn Field.get_if<ref X>(self: Self, v: &T): &X? from v` | Projects a shared reference when `F` is `X`, or `nil` otherwise. |
+| `Field.get_mut_if` | fn | `pub fn Field.get_mut_if<ref X>(self: Self, v: &mut T): &mut X? from v` | Projects a mutable reference when `F` is `X`, or `nil` otherwise. |
 
 ## `std::ops`
 

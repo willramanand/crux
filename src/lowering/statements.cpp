@@ -302,6 +302,35 @@ void Backend::discard(const Expr& e) {
 // statement's pending temporaries (the checker rejects retaining a reference into one). Slots
 // taken by an enclosing statement (a match scrutinee, an `if` condition) stay taken while its
 // body runs.
+namespace {
+std::optional<bool> const_bool(const Expr& e) {
+    if (e.kind == Expr::Boolean) {
+        if (e.constant) {
+            return *e.constant != 0;
+        }
+        return e.text == "true";
+    }
+    if (e.constant && e.type.name == "bool") {
+        return *e.constant != 0;
+    }
+    if (e.kind == Expr::Unary && e.text == "!" && e.args.size() == 1 && e.args[0]) {
+        if (auto inner = const_bool(*e.args[0])) {
+            return !*inner;
+        }
+        return std::nullopt;
+    }
+    if (e.kind == Expr::Binary && (e.text == "&&" || e.text == "||") && e.args.size() == 2 &&
+        e.args[0] && e.args[1]) {
+        const auto a = const_bool(*e.args[0]);
+        const auto b = const_bool(*e.args[1]);
+        if (a && b) {
+            return e.text == "&&" ? (*a && *b) : (*a || *b);
+        }
+    }
+    return std::nullopt;
+}
+} // namespace
+
 void Backend::statement(const Stmt& st) {
     if (fn.ended()) {
         return;
@@ -524,6 +553,50 @@ void Backend::lower_statement(const Stmt& st) {
     }
     case Stmt::If:
     case Stmt::IfLet: {
+        // D-GX.91: constant-condition `if` / `if let` lowers only the taken arm at every opt level.
+        if (st.kind == Stmt::If && st.condition) {
+            if (const auto taken = const_bool(*st.condition)) {
+                if (*taken) {
+                    statement(*st.body);
+                } else if (st.otherwise) {
+                    statement(*st.otherwise);
+                }
+                break;
+            }
+        }
+        if (st.kind == Stmt::IfLet && st.condition && st.condition->kind == Expr::Null) {
+            if (st.otherwise) {
+                statement(*st.otherwise);
+            }
+            break;
+        }
+        if (st.kind == Stmt::IfLet && st.condition && st.condition->kind == Expr::Present &&
+            !st.condition->type.reference() && st.condition->args.size() == 1) {
+            statement_local(st.symbol, st.type);
+            if (memory(st.type)) {
+                into(*st.condition->args[0], place(st.symbol));
+            } else {
+                fn.store(expression(*st.condition->args[0]), place(st.symbol));
+            }
+            consume(*st.condition->args[0]);
+            flush_temporaries();
+            scopes.emplace_back();
+            if (debug()) {
+                debug_variable(st.name, st.span.start, st.type, locals.at(st.symbol).slot.ptr, 0);
+            }
+            if (st.type.needs_cleanup()) {
+                auto resource = local_resource(st.symbol, st.type);
+                fn.store(fn.boolean(true), resource.flag);
+                reset_moved(st.symbol);
+                scopes.back().push_back(std::move(resource));
+            }
+            statement(*st.body);
+            if (!fn.ended()) {
+                cleanup_from(scopes.size() - 1);
+            }
+            scopes.pop_back();
+            break;
+        }
         if (st.kind == Stmt::IfLet) {
             statement_local(st.symbol, st.type);
         }
@@ -593,7 +666,7 @@ void Backend::lower_statement(const Stmt& st) {
         flush_temporaries();
         fn.br(cond, body, exit);
         begin(body);
-        loops.push_back({exit, step});
+        loops.push_back({exit, step, nullptr, nullptr});
         loop_scopes.push_back(scopes.size());
         statement(*st.body);
         jump(step);
@@ -612,6 +685,41 @@ void Backend::lower_statement(const Stmt& st) {
         scopes.pop_back();
         break;
     }
+    case Stmt::ConstFor: {
+        bool exit_used = false;
+        const std::string exit = label();
+        for (size_t i = 0; i < st.statements.size(); ++i) {
+            const bool last = i + 1 == st.statements.size();
+            bool next_used = false;
+            const std::string next = last ? exit : label();
+            loops.push_back({exit, next, &exit_used, last ? &exit_used : &next_used});
+            loop_scopes.push_back(scopes.size());
+            statement(*st.statements[i]);
+            loops.pop_back();
+            loop_scopes.pop_back();
+            if (last) {
+                break;
+            }
+            if (fn.ended()) {
+                if (!next_used) {
+                    break;
+                }
+                begin(next);
+            } else if (next_used) {
+                jump(next);
+                begin(next);
+            }
+        }
+        if (exit_used) {
+            if (fn.ended()) {
+                begin(exit);
+            } else {
+                jump(exit);
+                begin(exit);
+            }
+        }
+        break;
+    }
     case Stmt::Break:
     case Stmt::Continue: {
         // L5: a labeled jump leaves every scope inside its target loop (checker-resolved depth).
@@ -619,7 +727,18 @@ void Backend::lower_statement(const Stmt& st) {
             st.loop_depth >= 0 ? static_cast<size_t>(st.loop_depth) : loops.size() - 1;
         flush_temporaries();
         cleanup_from(loop_scopes[target]);
-        jump(st.kind == Stmt::Break ? loops[target].first : loops[target].second);
+        auto& loop = loops[target];
+        if (st.kind == Stmt::Break) {
+            if (loop.exit_used) {
+                *loop.exit_used = true;
+            }
+            jump(loop.exit);
+        } else {
+            if (loop.next_used) {
+                *loop.next_used = true;
+            }
+            jump(loop.next);
+        }
         break;
     }
     }
