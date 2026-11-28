@@ -331,7 +331,8 @@ pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Erro
     return self.key_view(name.view());
 }
 
-fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Error> {
+/// Writes an object member key `name` from a `StringView` followed by `:` (no store-into borrow check).
+pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Error> {
     if (self.depth == 0) {
         return err(.misuse);
     }
@@ -459,7 +460,8 @@ pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<W.E
     return self.string_view(text.view());
 }
 
-fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error> {
+/// Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259.
+pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error> {
     try self.prepare_value();
     return self.write_quoted_bytes(view.bytes());
 }

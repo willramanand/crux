@@ -40905,6 +40905,271 @@ fn main(): i32 {
                 f'{fname}: {diags}',
             )
 
+    def test_json_typed_decode_encode(self):
+        # J.7: typed decode / encode via UA const for + @json::{Member,Skip,Default,DenyUnknown}
+        # + foreign (ArrayList<T>) & Option<T> D-C294 conditional conformances + security bounds.
+        wide_fields = "\n".join(f"    @json::Default pub f{i}: u8;" for i in range(72))
+        secret_mod = (
+            'module vault;\n'
+            'import std::json as json;\n'
+            'pub struct Sealed impl json::Decode {\n'
+            '    pub visible: i32;\n'
+            '    hidden: i32;\n'
+            '}\n'
+            'pub fn mk_sealed(): Sealed { return Sealed { visible: 1, hidden: 2 }; }\n'
+        )
+        main_src = (
+            'module main;\n'
+            'import vault;\n'
+            'import std::collection::ArrayList;\n'
+            'import std::json as json;\n'
+            'import std::memory::AllocError;\n'
+            'import std::string::String;\n'
+            'import std::string::StringView;\n'
+            '\n'
+            'struct Vec3 impl json::Decode, json::Encode {\n'
+            '    pub x: f32;\n'
+            '    pub y: f32;\n'
+            '    pub z: f32;\n'
+            '}\n'
+            'fn Vec3.decode_json(r: &mut json::Reader): Vec3 fails json::Error {\n'
+            '    let open = try r.next();\n'
+            '    if (open != .begin_array) { return err(r.error_at_token(.wrong_type)); }\n'
+            '    let x = try json::decode_value<f32>(r);\n'
+            '    let y = try json::decode_value<f32>(r);\n'
+            '    let z = try json::decode_value<f32>(r);\n'
+            '    let close = try r.next();\n'
+            '    if (close != .end_array) { return err(r.error_at_token(.wrong_type)); }\n'
+            '    return ok(Vec3 { x: x, y: y, z: z });\n'
+            '}\n'
+            'fn Vec3.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) fails json::WriteError<AllocError> {\n'
+            '    try w.begin_array();\n'
+            '    try self.x.encode_json(w);\n'
+            '    try self.y.encode_json(w);\n'
+            '    try self.z.encode_json(w);\n'
+            '    return w.end_array();\n'
+            '}\n'
+            '\n'
+            'enum Action impl json::Encode {\n'
+            '    @json::Member { name: "stop_now" }\n'
+            '    stop,\n'
+            '    @json::Member { name: "move_to" }\n'
+            '    move_pos { @json::Member { name: "dest" } pub target: Vec3, @json::Skip pub internal_id: i32 },\n'
+            '}\n'
+            'fn Action.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) fails json::WriteError<AllocError> {\n'
+            '    return json::encode_enum(self, w);\n'
+            '}\n'
+            '\n'
+            '@json::DenyUnknown\n'
+            'struct StrictEndpoint impl json::Decode, json::Encode {\n'
+            '    pub addr: String;\n'
+            '    pub port: u16;\n'
+            '}\n'
+            '\n'
+            'struct AllScalars impl json::Decode, json::Encode {\n'
+            '    pub b: bool;\n'
+            '    pub i8v: i8;\n'
+            '    pub i16v: i16;\n'
+            '    pub i32v: i32;\n'
+            '    pub i64v: i64;\n'
+            '    pub isv: isize;\n'
+            '    pub u8v: u8;\n'
+            '    pub u16v: u16;\n'
+            '    pub u32v: u32;\n'
+            '    pub u64v: u64;\n'
+            '    pub usv: usize;\n'
+            '    pub f32v: f32;\n'
+            '    pub f64v: f64;\n'
+            '}\n'
+            '\n'
+            'struct ServerConfig impl json::Decode, json::Encode {\n'
+            '    pub host: String;\n'
+            '    @json::Member { name: "max_players" }\n'
+            '    pub cap: u32;\n'
+            '    @json::Default\n'
+            '    pub retries: i32;\n'
+            '    @json::Skip\n'
+            '    pub cached_tag: i32;\n'
+            '    pub opt_present: String?;\n'
+            '    pub opt_null: i32?;\n'
+            '    pub opt_omitted: bool?;\n'
+            '    pub ports: ArrayList<u16>;\n'
+            '    pub origin: Vec3;\n'
+            '    pub strict: StrictEndpoint;\n'
+            '}\n'
+            '\n'
+            'struct WideRecord impl json::Decode, json::Encode {\n'
+            f'{wide_fields}\n'
+            '}\n'
+            '\n'
+            'fn check_all(): i32 fails json::Error {\n'
+            '    // 1. Rich ServerConfig round-trip with unknown nested objects, escaped key, Member, Default, Skip, Option, ArrayList, custom Vec3\n'
+            '    let input = "{\\"host\\":\\"eu\\\\n1\\",\\"extra\\":{\\"nested\\":[1,2,{\\"deep\\":true}]},\\"max_players\\":64,\\"opt_present\\":\\"ok\\",\\"opt_null\\":null,\\"ports\\":[80,443],\\"origin\\":[1.5,2.5,-3.0],\\"strict\\":{\\"addr\\":\\"10.0.0.1\\",\\"port\\":7777},\\"cached_tag\\":999}";\n'
+            '    var cfg = try json::decode<ServerConfig>(input);\n'
+            '    if (cfg.host != "eu\\n1" || cfg.cap != 64 || cfg.retries != 0 || cfg.cached_tag != 0) { return ok(1); }\n'
+            '    if let op = &cfg.opt_present { if (*op != "ok") { return ok(2); } } else { return ok(2); }\n'
+            '    if (cfg.opt_null != null || cfg.opt_omitted != null) { return ok(3); }\n'
+            '    if (cfg.ports.len() != 2 || cfg.ports[0] != 80 || cfg.ports[1] != 443) { return ok(4); }\n'
+            '    if (cfg.origin.x != 1.5 || cfg.origin.y != 2.5 || cfg.origin.z != -3.0) { return ok(5); }\n'
+            '    if (cfg.strict.addr != "10.0.0.1" || cfg.strict.port != 7777) { return ok(6); }\n'
+            '    cfg.cached_tag = 42;\n'
+            '    let re_json = json::encode(&cfg, json::Format.compact());\n'
+            '    let cfg2 = try json::decode<ServerConfig>(re_json.view());\n'
+            '    if (cfg2.host != "eu\\n1" || cfg2.cap != 64 || cfg2.cached_tag != 0) { return ok(7); }\n'
+            '    if (cfg2.ports.len() != 2 || cfg2.strict.port != 7777) { return ok(8); }\n'
+            '\n'
+            '    // 2. All numeric widths round-trip\n'
+            '    let scalars = AllScalars { b: true, i8v: -128, i16v: -32768, i32v: -100000, i64v: -9000000000, isv: -7, u8v: 255, u16v: 65535, u32v: 4000000000, u64v: 18446744073709551615, usv: 99, f32v: 1.25, f64v: -3.5 };\n'
+            '    let s_txt = json::encode(&scalars, json::Format.compact());\n'
+            '    let s_rt = try json::decode<AllScalars>(s_txt.view());\n'
+            '    if (!s_rt.b || s_rt.i8v != -128 || s_rt.u8v != 255 || s_rt.u64v != 18446744073709551615 || s_rt.i64v != -9000000000) { return ok(9); }\n'
+            '\n'
+            '    // 3. Enum encode_enum helper (unit + payload + @Member + @Skip)\n'
+            '    let a1 = Action.stop;\n'
+            '    if (json::encode(&a1, json::Format.compact()) != "\\"stop_now\\"") { return ok(10); }\n'
+            '    let a2 = Action.move_pos { target: Vec3 { x: 1.0, y: 2.0, z: 3.0 }, internal_id: 7 };\n'
+            '    if (json::encode(&a2, json::Format.compact()) != "{\\"move_to\\":{\\"dest\\":[1.0,2.0,3.0]}}") { return ok(11); }\n'
+            '\n'
+            '    // 4. JSONC comments & trailing commas via decode_with\n'
+            '    let jopts = json::Options.jsonc();\n'
+            '    let cfg_c = try json::decode_with<StrictEndpoint>("/* hdr */ { \\"addr\\": \\"h\\", \\"port\\": 80, }", &jopts);\n'
+            '    if (cfg_c.addr != "h" || cfg_c.port != 80) { return ok(12); }\n'
+            '\n'
+            '    // 5. Large struct (>64 fields) exercising multi-word FieldMask\n'
+            '    let wide = try json::decode<WideRecord>("{\\"f0\\":11,\\"f65\\":22,\\"f71\\":33}");\n'
+            '    if (wide.f0 != 11 || wide.f1 != 0 || wide.f65 != 22 || wide.f71 != 33) { return ok(13); }\n'
+            '\n'
+            '    // 6. Security & negative runtime error cases (including partial-init cleanup on owned fields)\n'
+            '    match json::decode<StrictEndpoint>("{\\"addr\\":\\"a\\",\\"port\\":1,\\"bogus\\":2}") {\n'
+            '        ok(_) => { return ok(14); },\n'
+            '        err(e) => { if (e.kind != .unknown_field) { return ok(15); } },\n'
+            '    }\n'
+            '    match json::decode<StrictEndpoint>("{\\"addr\\":\\"owned_heap_text\\"}") {\n'
+            '        ok(_) => { return ok(16); },\n'
+            '        err(e) => { if (e.kind != .missing_field) { return ok(17); } },\n'
+            '    }\n'
+            '    match json::decode<StrictEndpoint>("{\\"addr\\":\\"first\\",\\"addr\\":\\"second\\",\\"port\\":80}") {\n'
+            '        ok(_) => { return ok(18); },\n'
+            '        err(e) => { if (e.kind != .duplicate_key) { return ok(19); } },\n'
+            '    }\n'
+            '    var keep_last_opts = json::Options.new();\n'
+            '    keep_last_opts.duplicates = .keep_last;\n'
+            '    let kl = try json::decode_with<StrictEndpoint>("{\\"addr\\":\\"first\\",\\"addr\\":\\"second\\",\\"port\\":80}", &keep_last_opts);\n'
+            '    if (kl.addr != "second") { return ok(20); }\n'
+            '    var keep_first_opts = json::Options.new();\n'
+            '    keep_first_opts.duplicates = .keep_first;\n'
+            '    let kf = try json::decode_with<StrictEndpoint>("{\\"addr\\":\\"first\\",\\"addr\\":\\"second\\",\\"port\\":80}", &keep_first_opts);\n'
+            '    if (kf.addr != "first") { return ok(21); }\n'
+            '\n'
+            '    // Depth bound on unknown-field skipping\n'
+            '    var shallow = json::Options.new();\n'
+            '    shallow.max_depth = 3;\n'
+            '    match json::decode_with<StrictEndpoint>("{\\"addr\\":\\"x\\",\\"port\\":1}", &shallow) {\n'
+            '        ok(_) => {},\n'
+            '        err(_) => { return ok(22); },\n'
+            '    }\n'
+            '    let deep_unknown = "{\\"host\\":\\"h\\",\\"max_players\\":1,\\"opt_present\\":null,\\"opt_null\\":null,\\"ports\\":[],\\"origin\\":[0,0,0],\\"strict\\":{\\"addr\\":\\"a\\",\\"port\\":1},\\"unknown\\":[[[[1]]]]}";\n'
+            '    match json::decode_with<ServerConfig>(deep_unknown, &shallow) {\n'
+            '        ok(_) => { return ok(23); },\n'
+            '        err(e) => { if (e.kind != .too_deep) { return ok(24); } },\n'
+            '    }\n'
+            '\n'
+            '    // Integer / f32 overflow, wrong_type, trailing_content, hidden private fields\n'
+            '    match json::decode<u8>("256") { ok(_) => { return ok(25); }, err(e) => { if (e.kind != .number_out_of_range) { return ok(26); } } }\n'
+            '    match json::decode<i8>("-129") { ok(_) => { return ok(27); }, err(e) => { if (e.kind != .number_out_of_range) { return ok(28); } } }\n'
+            '    match json::decode<u16>("-1") { ok(_) => { return ok(29); }, err(e) => { if (e.kind != .number_out_of_range) { return ok(30); } } }\n'
+            '    match json::decode<f32>("1e100") { ok(_) => { return ok(31); }, err(e) => { if (e.kind != .number_out_of_range) { return ok(32); } } }\n'
+            '    match json::decode<StrictEndpoint>("{\\"addr\\":123,\\"port\\":1}") { ok(_) => { return ok(33); }, err(e) => { if (e.kind != .wrong_type) { return ok(34); } } }\n'
+            '    match json::decode<StrictEndpoint>("{\\"addr\\":\\"a\\",\\"port\\":1} extra") { ok(_) => { return ok(35); }, err(e) => { if (e.kind != .trailing_content) { return ok(36); } } }\n'
+            '    match json::decode<vault::Sealed>("{\\"visible\\":1}") { ok(_) => { return ok(37); }, err(e) => { if (e.kind != .wrong_type) { return ok(38); } } }\n'
+            '    return ok(0);\n'
+            '}\n'
+            '\n'
+            'fn main(): i32 {\n'
+            '    match check_all() {\n'
+            '        ok(rc) => { return rc; },\n'
+            '        err(_e) => { return 99; },\n'
+            '    }\n'
+            '}\n'
+        )
+        source = self.module_fixture({'vault.cx': secret_mod, 'main.cx': main_src})
+        for tag, opt_flag in (('o0', '--opt-level=0'), ('o2', '--opt-level=2')):
+            exe = WORK / f'j7_{tag}.exe'
+            cache = WORK / f'j7_cache_{tag}'
+            if cache.exists():
+                shutil.rmtree(cache)
+            res = self.invoke('build', source, opt_flag, '-o', exe, '--cache-root', cache,
+                              '--format', 'json')
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, encoding='utf-8',
+                                 errors='replace')
+            self.assertEqual(run.returncode, 0, f'j7 {tag} rc={run.returncode}\n{run.stdout}\n{run.stderr}')
+
+        # >256 fields (FieldMask.extra overflow path) verified at O0.
+        extra_fields = "\n".join(f"    @json::Default pub f{i}: u8;" for i in range(260))
+        extra_src = (
+            'module main;\n'
+            'import std::json as json;\n'
+            'struct ExtraWide impl json::Decode {\n'
+            f'{extra_fields}\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    match json::decode<ExtraWide>("{\\"f0\\":11,\\"f65\\":22,\\"f259\\":33}") {\n'
+            '        ok(w) => { if (w.f0 == 11 && w.f1 == 0 && w.f65 == 22 && w.f259 == 33) { return 0; } return 1; },\n'
+            '        err(_e) => { return 2; },\n'
+            '    }\n'
+            '}\n'
+        )
+        self.native(extra_src, exit_code=0)
+
+        # D-C294 lift + J.7 negative compile-time checks
+        bad_cases = [
+            (
+                'j7_bad_array_elem.cx',
+                'module main;\nimport std::collection::ArrayList;\nimport std::json as json;\n'
+                'struct PlainOnly { pub x: i32; }\n'
+                'struct Bad impl json::Decode { pub xs: ArrayList<PlainOnly>; }\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0806',
+                'xs',
+            ),
+            (
+                'j7_bad_opt_elem.cx',
+                'module main;\nimport std::json as json;\n'
+                'struct PlainOnly { pub x: i32; }\n'
+                'struct Bad impl json::Decode { pub opt: PlainOnly?; }\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0806',
+                'opt',
+            ),
+            (
+                'j7_bad_orphan_list.cx',
+                'module main;\nimport std::collection;\nimport std::ops;\n'
+                'collection::ArrayList<T: ops::Order> impl ops::Order;\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0415',
+                'must be in the module',
+            ),
+            (
+                'j7_bad_orphan_opt.cx',
+                'module main;\nimport std::ops;\n'
+                'Option<T: ops::Order> impl ops::Order;\n'
+                'fn main(): i32 { return 0; }\n',
+                'E0415',
+                'must be in the module',
+            ),
+        ]
+        for fname, code, want_code, want_sub in bad_cases:
+            p = WORK / fname
+            p.write_text(code, encoding='utf-8')
+            r = self.invoke('check', p, '--format', 'json')
+            self.assertNotEqual(r.returncode, 0, fname)
+            diags = json.loads(r.stdout).get('diagnostics', [])
+            self.assertTrue(
+                any(d.get('code') == want_code and want_sub in d.get('message', '') for d in diags),
+                f'{fname}: {diags}',
+            )
+
 
 
 

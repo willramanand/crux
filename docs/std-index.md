@@ -51,12 +51,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
-- `std::json` (23 items, `stdlib/std/json.cx`)
+- `std::json` (37 items, `stdlib/std/json.cx`)
 - `std::json::document` (26 items, `stdlib/std/json/document.cx`)
 - `std::json::error` (13 items, `stdlib/std/json/error.cx`)
 - `std::json::file` (3 items, `stdlib/std/json/file.cx`)
-- `std::json::reader` (20 items, `stdlib/std/json/reader.cx`)
-- `std::json::writer` (24 items, `stdlib/std/json/writer.cx`)
+- `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
+- `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
+- `std::json::writer` (26 items, `stdlib/std/json/writer.cx`)
 - `std::math` (43 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
@@ -941,7 +942,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Kind` | re-export | `pub import std::json::document::Kind` |  |
 | `Document` | re-export | `pub import std::json::document::Document` |  |
 | `Value` | re-export | `pub import std::json::document::Value` |  |
-| `Member` | re-export | `pub import std::json::document::Member` |  |
 | `Members` | re-export | `pub import std::json::document::Members` |  |
 | `Items` | re-export | `pub import std::json::document::Items` |  |
 | `parse` | re-export | `pub import std::json::document::parse` |  |
@@ -952,6 +952,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `value_to_string` | re-export | `pub import std::json::writer::value_to_string` |  |
 | `try_to_string` | re-export | `pub import std::json::writer::try_to_string` |  |
 | `to_string` | re-export | `pub import std::json::writer::to_string` |  |
+| `Member` | re-export | `pub import std::json::typed::Member` |  |
+| `Skip` | re-export | `pub import std::json::typed::Skip` |  |
+| `Default` | re-export | `pub import std::json::typed::Default` |  |
+| `DenyUnknown` | re-export | `pub import std::json::typed::DenyUnknown` |  |
+| `ByteSink` | re-export | `pub import std::json::typed::ByteSink` |  |
+| `Decode` | re-export | `pub import std::json::typed::Decode` |  |
+| `Encode` | re-export | `pub import std::json::typed::Encode` |  |
+| `encode_enum` | re-export | `pub import std::json::typed::encode_enum` |  |
+| `decode_value` | re-export | `pub import std::json::typed::decode_value` |  |
+| `decode` | re-export | `pub import std::json::typed::decode` |  |
+| `decode_with` | re-export | `pub import std::json::typed::decode_with` |  |
+| `decode_text` | re-export | `pub import std::json::typed::decode_text` |  |
+| `decode_bytes` | re-export | `pub import std::json::typed::decode_bytes` |  |
+| `try_encode` | re-export | `pub import std::json::typed::try_encode` |  |
+| `encode` | re-export | `pub import std::json::typed::encode` |  |
 
 ## `std::json::document`
 
@@ -1029,11 +1044,85 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Number.as_f64` | fn | `pub fn Number.as_f64(self: Self): f64 fails Error` | Parses the JSON number as IEEE 754 `f64` (`number_out_of_range` on overflow to Inf). |
 | `Reader` | ref struct | `pub ref struct Reader` | Zero-allocation pull parser over `Slice<u8>` (core layer, 1024-level inline stack). |
 | `Reader.new` | fn | `pub fn Reader.new(input: Slice<u8>, options: &Options): Self from input` | Creates a `Reader` borrowing `input` with `options`. |
+| `Reader.get_options` | fn | `pub fn Reader.get_options(self: &Self): &Options from self` | Returns the active `Options` configured on this `Reader`. |
+| `Reader.error_at_token` | fn | `pub fn Reader.error_at_token(self: &Self, kind: ErrorKind): Error` | Constructs a structured `Error` anchored at the start of the most recent token. |
 | `Reader.str` | fn | `pub fn Reader.str(self: &Self): Str from self` | Returns the string payload after `.key` or `.string`. |
 | `Reader.number` | fn | `pub fn Reader.number(self: &Self): Number from self` | Returns the number payload after `.number`. |
 | `Reader.boolean` | fn | `pub fn Reader.boolean(self: &Self): bool` | Returns the boolean payload after `.boolean`. |
+| `Reader.peek` | fn | `pub fn Reader.peek(self: &mut Self): Token fails Error` | Peeks at the next structural or scalar JSON `Token` without consuming it. |
 | `Reader.next` | fn | `pub fn Reader.next(self: &mut Self): Token fails Error` | Advances to and returns the next structural or scalar JSON `Token`. |
 | `Reader.skip` | fn | `pub fn Reader.skip(self: &mut Self) fails Error` | Skips the complete next JSON value (including nested arrays and objects). |
+
+## `std::json::typed`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Member` | ref struct | `pub ref struct Member` | Overrides the JSON member or variant wire name for a field or enum variant. |
+| `Skip` | struct | `pub struct Skip` | Omits a struct field from JSON encoding and populates it with `Default` during decoding. |
+| `Default` | struct | `pub struct Default` | Marks a missing non-optional field to be populated with its `Decode.default_json` value. |
+| `DenyUnknown` | struct | `pub struct DenyUnknown` | Rejects unknown JSON object keys on the annotated struct with `ErrorKind.unknown_field`. |
+| `ByteSink` | struct | `pub struct ByteSink impl fmt::Writer` | Reusable byte-buffer `fmt::Writer` sink for streaming typed JSON serialization. |
+| `ByteSink.new` | fn | `pub fn ByteSink.new(): Self` | Creates an empty `ByteSink`. |
+| `ByteSink.write` | fn | `pub fn ByteSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends serialized UTF-8 JSON bytes into the buffer. |
+| `Decode` | interface | `pub interface Decode` | Typed JSON decoder. |
+| `Encode` | interface | `pub interface Encode` | Typed JSON encoder. |
+| `bool.default_json` | fn | `pub fn bool.default_json(r: &Reader): bool fails Error` |  |
+| `bool.decode_json` | fn | `pub fn bool.decode_json(r: &mut Reader): bool fails Error` |  |
+| `bool.encode_json` | fn | `pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `i8.default_json` | fn | `pub fn i8.default_json(r: &Reader): i8 fails Error` |  |
+| `i8.decode_json` | fn | `pub fn i8.decode_json(r: &mut Reader): i8 fails Error` |  |
+| `i8.encode_json` | fn | `pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `i16.default_json` | fn | `pub fn i16.default_json(r: &Reader): i16 fails Error` |  |
+| `i16.decode_json` | fn | `pub fn i16.decode_json(r: &mut Reader): i16 fails Error` |  |
+| `i16.encode_json` | fn | `pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `i32.default_json` | fn | `pub fn i32.default_json(r: &Reader): i32 fails Error` |  |
+| `i32.decode_json` | fn | `pub fn i32.decode_json(r: &mut Reader): i32 fails Error` |  |
+| `i32.encode_json` | fn | `pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `i64.default_json` | fn | `pub fn i64.default_json(r: &Reader): i64 fails Error` |  |
+| `i64.decode_json` | fn | `pub fn i64.decode_json(r: &mut Reader): i64 fails Error` |  |
+| `i64.encode_json` | fn | `pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `isize.default_json` | fn | `pub fn isize.default_json(r: &Reader): isize fails Error` |  |
+| `isize.decode_json` | fn | `pub fn isize.decode_json(r: &mut Reader): isize fails Error` |  |
+| `isize.encode_json` | fn | `pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `u8.default_json` | fn | `pub fn u8.default_json(r: &Reader): u8 fails Error` |  |
+| `u8.decode_json` | fn | `pub fn u8.decode_json(r: &mut Reader): u8 fails Error` |  |
+| `u8.encode_json` | fn | `pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `u16.default_json` | fn | `pub fn u16.default_json(r: &Reader): u16 fails Error` |  |
+| `u16.decode_json` | fn | `pub fn u16.decode_json(r: &mut Reader): u16 fails Error` |  |
+| `u16.encode_json` | fn | `pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `u32.default_json` | fn | `pub fn u32.default_json(r: &Reader): u32 fails Error` |  |
+| `u32.decode_json` | fn | `pub fn u32.decode_json(r: &mut Reader): u32 fails Error` |  |
+| `u32.encode_json` | fn | `pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `u64.default_json` | fn | `pub fn u64.default_json(r: &Reader): u64 fails Error` |  |
+| `u64.decode_json` | fn | `pub fn u64.decode_json(r: &mut Reader): u64 fails Error` |  |
+| `u64.encode_json` | fn | `pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `usize.default_json` | fn | `pub fn usize.default_json(r: &Reader): usize fails Error` |  |
+| `usize.decode_json` | fn | `pub fn usize.decode_json(r: &mut Reader): usize fails Error` |  |
+| `usize.encode_json` | fn | `pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `f32.default_json` | fn | `pub fn f32.default_json(r: &Reader): f32 fails Error` |  |
+| `f32.decode_json` | fn | `pub fn f32.decode_json(r: &mut Reader): f32 fails Error` |  |
+| `f32.encode_json` | fn | `pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `f64.default_json` | fn | `pub fn f64.default_json(r: &Reader): f64 fails Error` |  |
+| `f64.decode_json` | fn | `pub fn f64.decode_json(r: &mut Reader): f64 fails Error` |  |
+| `f64.encode_json` | fn | `pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `std::string::String.default_json` | fn | `pub fn std::string::String.default_json(r: &Reader): String fails Error` |  |
+| `std::string::String.decode_json` | fn | `pub fn std::string::String.decode_json(r: &mut Reader): String fails Error` |  |
+| `std::string::String.encode_json` | fn | `pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error` |  |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error` |  |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `Option.is_optional_json` | fn | `pub fn Option<T: Decode>.is_optional_json(): bool` |  |
+| `Option.default_json` | fn | `pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error` |  |
+| `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` |  |
+| `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member` and... |
+| `decode_value` | fn | `pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error` | Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations). |
+| `decode_bytes` | fn | `pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error` | Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content. |
+| `decode_with` | fn | `pub fn decode_with<T: Decode>(text: StringView, options: &Options): T fails Error` | Decodes `T` from a `StringView` (or string literal) using custom `options`. |
+| `decode` | fn | `pub fn decode<T: Decode>(text: StringView): T fails Error` | Decodes `T` from a `StringView` (or string literal) using strict RFC 8259 `Options.new()`. |
+| `decode_text` | fn | `pub fn decode_text<T: Decode, ref S: Text>(text: S, options: &Options): T fails Error` | Decodes `T` from any `Text` input (requiring both `<T, S>` type arguments or via inference). |
+| `try_encode` | fn | `pub fn try_encode<T: Encode>(value: &T, format: Format): String fails WriteError<AllocError>` | Serializes `value` into an owned JSON `String` using `format`. |
+| `encode` | fn | `pub fn encode<T: Encode>(value: &T, format: Format): String` | Serializes `value` into an owned JSON `String` using `format`; panics on allocation or non-finite float error. |
 
 ## `std::json::writer`
 
@@ -1049,6 +1138,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Writer.begin_object` | fn | `pub fn Writer.begin_object(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON object (`{`). |
 | `Writer.end_object` | fn | `pub fn Writer.end_object(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON object (`}`). |
 | `Writer.key` | fn | `pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Error>` | Writes an object member key `name` followed by `:` (and space in pretty mode). |
+| `Writer.key_view` | fn | `pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Error>` | Writes an object member key `name` from a `StringView` followed by `:` (no store-into borrow check). |
 | `Writer.begin_array` | fn | `pub fn Writer.begin_array(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON array (`[`). |
 | `Writer.end_array` | fn | `pub fn Writer.end_array(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON array (`]`). |
 | `Writer.null_value` | fn | `pub fn Writer.null_value(self: &mut Self) fails WriteError<W.Error>` | Writes JSON `null`. |
@@ -1057,6 +1147,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Writer.uint` | fn | `pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<W.Error>` | Writes an unsigned `u64` JSON integer. |
 | `Writer.float` | fn | `pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<W.Error>` | Writes a finite `f64` JSON number; fails with `.non_finite` for NaN/Inf. |
 | `Writer.string` | fn | `pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<W.Error>` | Writes a JSON string, escaping control characters and delimiters per RFC 8259. |
+| `Writer.string_view` | fn | `pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error>` | Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259. |
 | `Writer.value` | fn | `pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error>` | Serializes a parsed DOM `Value` subtree into the writer. |
 | `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails WriteError<W.Error>` | Verifies the JSON root value is complete and all containers are closed. |
 | `ByteListSink.write` | fn | `pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` |  |

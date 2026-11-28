@@ -1,0 +1,742 @@
+/// Typed JSON `decode` / `encode` via compile-time `const for` and `@json::*` annotations (`docs/architecture/std-json.md`, J.7).
+///
+/// Layer: coll.
+module std::json::typed;
+
+import std::collection::ArrayList;
+import std::collection::array_list;
+import std::collection;
+import std::fmt;
+import std::json::error::Error;
+import std::json::error::ErrorKind;
+import std::json::error::Options;
+import std::json::reader::Reader;
+import std::json::reader::Str;
+import std::json::reader::Token;
+import std::json::writer::Format;
+import std::json::writer::WriteError;
+import std::json::writer::Writer;
+import std::memory::AllocError;
+import std::memory::core as memory;
+import std::meta;
+import std::ops;
+import std::string::String;
+import std::string::StringView;
+import std::string;
+import std::string::view::Text;
+
+/// Overrides the JSON member or variant wire name for a field or enum variant.
+@meta::annotation("field", "variant")
+pub ref struct Member {
+    pub name: StringView;
+}
+
+/// Omits a struct field from JSON encoding and populates it with `Default` during decoding.
+@meta::annotation("field")
+pub struct Skip {}
+
+/// Marks a missing non-optional field to be populated with its `Decode.default_json` value.
+@meta::annotation("field")
+pub struct Default {}
+
+/// Rejects unknown JSON object keys on the annotated struct with `ErrorKind.unknown_field`.
+@meta::annotation("struct")
+pub struct DenyUnknown {}
+
+type BytePtr = u8*;
+type FieldPtr<T> = T*;
+
+/// Reusable byte-buffer `fmt::Writer` sink for streaming typed JSON serialization.
+pub struct ByteSink impl fmt::Writer {
+    pub bytes: ArrayList<u8>;
+}
+
+type ByteSink.Error = AllocError;
+
+/// Creates an empty `ByteSink`.
+pub fn ByteSink.new(): Self {
+    return ByteSink { bytes: ArrayList<u8>.new() };
+}
+
+/// Appends serialized UTF-8 JSON bytes into the buffer.
+pub fn ByteSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError {
+    return collection::try_extend_from_slice(&mut self.bytes, bytes);
+}
+
+fn same_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+struct FieldMask {
+    inline_words: u64[4];
+    extra: ArrayList<u64>;
+    inline_only: bool;
+}
+
+fn FieldMask.new(field_count: usize, r: &Reader): Self fails Error {
+    if (field_count <= 256) {
+        return ok(FieldMask {
+            inline_words: [0; 4],
+            extra: ArrayList<u64>.new(),
+            inline_only: true,
+        });
+    }
+    let words = (field_count + 63) / 64;
+    var extra = ArrayList<u64>.new();
+    match extra.try_resize_zeroed(words) {
+        ok() => {
+            return ok(FieldMask {
+                inline_words: [0; 4],
+                extra: move extra,
+                inline_only: false,
+            });
+        },
+        err(_ae) => {
+            return err(r.error_at_token(.out_of_memory));
+        },
+    }
+}
+
+fn FieldMask.get(self: &Self, idx: usize): bool {
+    let word = idx / 64;
+    let bit = (idx % 64) as u64;
+    let mask = (1 as u64) << bit;
+    if (self.inline_only) {
+        return (self.inline_words[word] & mask) != 0;
+    }
+    return (self.extra[word] & mask) != 0;
+}
+
+fn FieldMask.set(self: &mut Self, idx: usize) {
+    let word = idx / 64;
+    let bit = (idx % 64) as u64;
+    let mask = (1 as u64) << bit;
+    if (self.inline_only) {
+        self.inline_words[word] = self.inline_words[word] | mask;
+        return;
+    }
+    self.extra[word] = self.extra[word] | mask;
+}
+
+fn decode_string_owned(s: Str, r: &Reader): String fails Error {
+    if let v = s.view() {
+        match String.try_from(v) {
+            ok(out) => { return ok(move out); },
+            err(_ae) => { return err(r.error_at_token(.out_of_memory)); },
+        }
+    }
+    var buf = ArrayList<u8>.new();
+    match buf.try_resize_zeroed(s.raw_len()) {
+        ok() => {},
+        err(_ae) => { return err(r.error_at_token(.out_of_memory)); },
+    }
+    var decoded_len: usize = 0;
+    {
+        let dec = try s.decode_to(buf.as_mut_slice());
+        decoded_len = dec.byte_len();
+    }
+    buf.truncate(decoded_len);
+    match String.from_utf8(move buf) {
+        ok(out) => { return ok(move out); },
+        err(_ue) => { return err(r.error_at_token(.invalid_utf8)); },
+    }
+}
+
+fn decode_signed_range(r: &mut Reader, min_v: i64, max_v: i64): i64 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    let val = try r.number().as_i64();
+    if (val < min_v || val > max_v) {
+        return err(r.error_at_token(.number_out_of_range));
+    }
+    return ok(val);
+}
+
+fn decode_unsigned_range(r: &mut Reader, max_v: u64): u64 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    let val = try r.number().as_u64();
+    if (val > max_v) {
+        return err(r.error_at_token(.number_out_of_range));
+    }
+    return ok(val);
+}
+
+/// Typed JSON decoder. Structs implementing `Decode` without custom methods derive a
+/// `const for` object decoder honoring `@json::{Member, Skip, Default, DenyUnknown}`.
+pub interface Decode {
+    fn is_optional_json(): bool {
+        return false;
+    }
+
+    fn default_json(r: &Reader): Self fails Error {
+        return err(r.error_at_token(.missing_field));
+    }
+
+    fn decode_json(r: &mut Reader): Self fails Error {
+        if (meta::has_hidden<Self>()) {
+            return err(r.error_at_token(.wrong_type));
+        }
+        let open_tok = try r.next();
+        if (open_tok != .begin_object) {
+            return err(r.error_at_token(.wrong_type));
+        }
+        var field_count: usize = 0;
+        const for (_f in meta::fields<Self>()) {
+            field_count += 1;
+        }
+        var seen = try FieldMask.new(field_count, &*r);
+        var slot = memory::Uninit<Self>.new();
+        var failed: Error? = null;
+
+        while (true) {
+            var tok = Token.end;
+            match r.next() {
+                ok(t) => { tok = t; },
+                err(e) => {
+                    failed = e;
+                    break;
+                },
+            }
+            if (tok == .end_object) {
+                break;
+            }
+            if (tok != .key) {
+                failed = r.error_at_token(.wrong_type);
+                break;
+            }
+            var target_idx: i64 = -1;
+            {
+                let ks = r.str();
+                var key_buf = ArrayList<u8>.new();
+                var key_sv = "";
+                var key_ok = true;
+                if let v = ks.view() {
+                    key_sv = v;
+                } else {
+                    match key_buf.try_resize_zeroed(ks.raw_len()) {
+                        ok() => {
+                            match ks.decode_to(key_buf.as_mut_slice()) {
+                                ok(dec) => { key_sv = dec; },
+                                err(e) => {
+                                    failed = e;
+                                    key_ok = false;
+                                },
+                            }
+                        },
+                        err(_ae) => {
+                            failed = r.error_at_token(.out_of_memory);
+                            key_ok = false;
+                        },
+                    }
+                }
+                if (key_ok) {
+                    const for <F: Decode>(f in meta::fields<Self>()) {
+                        if (target_idx < 0 && !f.has<Skip>()) {
+                            var wire_name = f.name();
+                            if let m = f.annotation<Member>() {
+                                wire_name = m.name;
+                            }
+                            if (same_sv(key_sv, wire_name)) {
+                                target_idx = f.index() as i64;
+                            }
+                        }
+                    }
+                }
+            }
+            if (failed != null) {
+                break;
+            }
+            if (target_idx < 0) {
+                if (meta::of<Self>().has<DenyUnknown>()) {
+                    failed = r.error_at_token(.unknown_field);
+                    break;
+                }
+                match r.skip() {
+                    ok() => {},
+                    err(e) => {
+                        failed = e;
+                        break;
+                    },
+                }
+                continue;
+            }
+            const for <F: Decode>(f in meta::fields<Self>()) {
+                if (!f.has<Skip>() && (f.index() as i64) == target_idx) {
+                    if (seen.get(f.index())) {
+                        let dup = r.get_options().duplicates;
+                        if (dup == .reject) {
+                            failed = r.error_at_token(.duplicate_key);
+                        } else if (dup == .keep_first) {
+                            match r.skip() {
+                                ok() => {},
+                                err(e) => { failed = e; },
+                            }
+                        } else {
+                            match F.decode_json(r) {
+                                ok(v) => {
+                                    unsafe {
+                                        let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                                        let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                                        let _old = fp.read();
+                                        fp.write(move v);
+                                    }
+                                },
+                                err(e) => { failed = e; },
+                            }
+                        }
+                    } else {
+                        match F.decode_json(r) {
+                            ok(v) => {
+                                unsafe {
+                                    let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                                    let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                                    fp.write(move v);
+                                }
+                                seen.set(f.index());
+                            },
+                            err(e) => { failed = e; },
+                        }
+                    }
+                }
+            }
+            if (failed != null) {
+                break;
+            }
+        }
+
+        if (failed == null) {
+            const for <F: Decode>(f in meta::fields<Self>()) {
+                if (failed == null && !seen.get(f.index())) {
+                    if (f.has<Skip>() || f.has<Default>() || F.is_optional_json()) {
+                        match F.default_json(&*r) {
+                            ok(v) => {
+                                unsafe {
+                                    let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                                    let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                                    fp.write(move v);
+                                }
+                                seen.set(f.index());
+                            },
+                            err(e) => { failed = e; },
+                        }
+                    } else {
+                        failed = r.error_at_token(.missing_field);
+                    }
+                }
+            }
+        }
+
+        if let e = failed {
+            const for <F: Decode>(f in meta::fields<Self>()) {
+                if (seen.get(f.index())) {
+                    unsafe {
+                        let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                        let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                        let _drop = fp.read();
+                    }
+                }
+            }
+            return err(e);
+        }
+
+        unsafe {
+            return ok(slot.assume_init());
+        }
+    }
+}
+
+/// Typed JSON encoder. Structs implementing `Encode` without custom methods derive a
+/// `const for` object serializer honoring `@json::{Member, Skip}`.
+pub interface Encode {
+    fn encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+        try w.begin_object();
+        const for <F: Encode>(f in meta::fields<Self>()) {
+            if (!f.has<Skip>()) {
+                var wire_name = f.name();
+                if let m = f.annotation<Member>() {
+                    wire_name = m.name;
+                }
+                try w.key_view(wire_name);
+                try (*f.get(self)).encode_json(w);
+            }
+        }
+        return w.end_object();
+    }
+}
+
+// ---- Primitive & Stdlib Conformances ----
+
+bool impl Decode, Encode;
+pub fn bool.default_json(r: &Reader): bool fails Error {
+    discard r;
+    return ok(false);
+}
+pub fn bool.decode_json(r: &mut Reader): bool fails Error {
+    let tok = try r.next();
+    if (tok != .boolean) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    return ok(r.boolean());
+}
+pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.boolean(*self);
+}
+
+i8 impl Decode, Encode;
+pub fn i8.default_json(r: &Reader): i8 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn i8.decode_json(r: &mut Reader): i8 fails Error {
+    let v = try decode_signed_range(r, -128, 127);
+    return ok(v as i8);
+}
+pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.int((*self) as i64);
+}
+
+i16 impl Decode, Encode;
+pub fn i16.default_json(r: &Reader): i16 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn i16.decode_json(r: &mut Reader): i16 fails Error {
+    let v = try decode_signed_range(r, -32768, 32767);
+    return ok(v as i16);
+}
+pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.int((*self) as i64);
+}
+
+i32 impl Decode, Encode;
+pub fn i32.default_json(r: &Reader): i32 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn i32.decode_json(r: &mut Reader): i32 fails Error {
+    let v = try decode_signed_range(r, -2147483648, 2147483647);
+    return ok(v as i32);
+}
+pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.int((*self) as i64);
+}
+
+i64 impl Decode, Encode;
+pub fn i64.default_json(r: &Reader): i64 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn i64.decode_json(r: &mut Reader): i64 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    return r.number().as_i64();
+}
+pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.int(*self);
+}
+
+isize impl Decode, Encode;
+pub fn isize.default_json(r: &Reader): isize fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn isize.decode_json(r: &mut Reader): isize fails Error {
+    let v = try i64.decode_json(r);
+    return ok(v as isize);
+}
+pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.int((*self) as i64);
+}
+
+u8 impl Decode, Encode;
+pub fn u8.default_json(r: &Reader): u8 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn u8.decode_json(r: &mut Reader): u8 fails Error {
+    let v = try decode_unsigned_range(r, 255);
+    return ok(v as u8);
+}
+pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.uint((*self) as u64);
+}
+
+u16 impl Decode, Encode;
+pub fn u16.default_json(r: &Reader): u16 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn u16.decode_json(r: &mut Reader): u16 fails Error {
+    let v = try decode_unsigned_range(r, 65535);
+    return ok(v as u16);
+}
+pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.uint((*self) as u64);
+}
+
+u32 impl Decode, Encode;
+pub fn u32.default_json(r: &Reader): u32 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn u32.decode_json(r: &mut Reader): u32 fails Error {
+    let v = try decode_unsigned_range(r, 4294967295);
+    return ok(v as u32);
+}
+pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.uint((*self) as u64);
+}
+
+u64 impl Decode, Encode;
+pub fn u64.default_json(r: &Reader): u64 fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn u64.decode_json(r: &mut Reader): u64 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    return r.number().as_u64();
+}
+pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.uint(*self);
+}
+
+usize impl Decode, Encode;
+pub fn usize.default_json(r: &Reader): usize fails Error {
+    discard r;
+    return ok(0);
+}
+pub fn usize.decode_json(r: &mut Reader): usize fails Error {
+    let v = try u64.decode_json(r);
+    return ok(v as usize);
+}
+pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.uint((*self) as u64);
+}
+
+f32 impl Decode, Encode;
+pub fn f32.default_json(r: &Reader): f32 fails Error {
+    discard r;
+    return ok(0.0);
+}
+pub fn f32.decode_json(r: &mut Reader): f32 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    let v = try r.number().as_f64();
+    if (v > 3.4028234663852886e+38 || v < -3.4028234663852886e+38) {
+        return err(r.error_at_token(.number_out_of_range));
+    }
+    let f = v as f32;
+    let bits = memory::bitcast<u32>(f);
+    if ((bits & 0x7F800000) == 0x7F800000) {
+        return err(r.error_at_token(.number_out_of_range));
+    }
+    return ok(f);
+}
+pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.float((*self) as f64);
+}
+
+f64 impl Decode, Encode;
+pub fn f64.default_json(r: &Reader): f64 fails Error {
+    discard r;
+    return ok(0.0);
+}
+pub fn f64.decode_json(r: &mut Reader): f64 fails Error {
+    let tok = try r.next();
+    if (tok != .number) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    return r.number().as_f64();
+}
+pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.float(*self);
+}
+
+std::string::String impl Decode, Encode;
+pub fn std::string::String.default_json(r: &Reader): String fails Error {
+    discard r;
+    return ok(String.new());
+}
+pub fn std::string::String.decode_json(r: &mut Reader): String fails Error {
+    let tok = try r.next();
+    if (tok != .string) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    return decode_string_owned(r.str(), &*r);
+}
+pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    return w.string_view(self.view());
+}
+
+array_list::ArrayList<T: Decode> impl Decode;
+pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error {
+    discard r;
+    return ok(ArrayList<T>.new());
+}
+pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
+    let open = try r.next();
+    if (open != .begin_array) {
+        return err(r.error_at_token(.wrong_type));
+    }
+    var out = ArrayList<T>.new();
+    while (true) {
+        let next_tok = try r.peek();
+        if (next_tok == .end_array) {
+            discard try r.next();
+            break;
+        }
+        let elem = try T.decode_json(r);
+        match out.try_push(move elem) {
+            ok() => {},
+            err(_ae) => { return err(r.error_at_token(.out_of_memory)); },
+        }
+    }
+    return ok(move out);
+}
+
+array_list::ArrayList<T: Encode> impl Encode;
+pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    try w.begin_array();
+    var i: usize = 0;
+    while (i < self.len()) {
+        try self[i].encode_json(w);
+        i += 1;
+    }
+    return w.end_array();
+}
+
+Option<T: Decode> impl Decode;
+pub fn Option<T: Decode>.is_optional_json(): bool {
+    return true;
+}
+pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error {
+    discard r;
+    return ok(null);
+}
+pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
+    let next_tok = try r.peek();
+    if (next_tok == .null_value) {
+        discard try r.next();
+        return ok(null);
+    }
+    let val = try T.decode_json(r);
+    return ok(move val);
+}
+
+Option<T: Encode> impl Encode;
+pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    if let inner = self {
+        return inner.encode_json(w);
+    }
+    return w.null_value();
+}
+
+/// Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`),
+/// and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member`
+/// and `@json::Skip`.
+pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+    const for (v in meta::variants<E>()) {
+        if (v.is(value)) {
+            var vname = v.name();
+            if let vm = v.annotation<Member>() {
+                vname = vm.name;
+            }
+            var has_fields = false;
+            const for <F: Encode>(f in v.fields()) {
+                if (!f.has<Skip>()) {
+                    has_fields = true;
+                }
+            }
+            if (!has_fields) {
+                return w.string_view(vname);
+            }
+            try w.begin_object();
+            try w.key_view(vname);
+            try w.begin_object();
+            const for <F: Encode>(f in v.fields()) {
+                if (!f.has<Skip>()) {
+                    var fname = f.name();
+                    if let fm = f.annotation<Member>() {
+                        fname = fm.name;
+                    }
+                    try w.key_view(fname);
+                    if let pf = f.get_in(value) {
+                        try (*pf).encode_json(w);
+                    }
+                }
+            }
+            try w.end_object();
+            return w.end_object();
+        }
+    }
+    return err(.misuse);
+}
+
+/// Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations).
+pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error {
+    return T.decode_json(r);
+}
+
+/// Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content.
+pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error {
+    var r = Reader.new(bytes, options);
+    let val = try T.decode_json(&mut r);
+    let tail = try r.next();
+    if (tail != .end) {
+        return err(r.error_at_token(.trailing_content));
+    }
+    return ok(move val);
+}
+
+/// Decodes `T` from a `StringView` (or string literal) using custom `options`.
+pub fn decode_with<T: Decode>(text: StringView, options: &Options): T fails Error {
+    return decode_bytes<T>(text.bytes(), options);
+}
+
+/// Decodes `T` from a `StringView` (or string literal) using strict RFC 8259 `Options.new()`.
+pub fn decode<T: Decode>(text: StringView): T fails Error {
+    let opts = Options.new();
+    return decode_bytes<T>(text.bytes(), &opts);
+}
+
+/// Decodes `T` from any `Text` input (requiring both `<T, S>` type arguments or via inference).
+pub fn decode_text<T: Decode, ref S: Text>(text: S, options: &Options): T fails Error {
+    return decode_bytes<T>(text.view().bytes(), options);
+}
+
+/// Serializes `value` into an owned JSON `String` using `format`.
+pub fn try_encode<T: Encode>(value: &T, format: Format): String fails WriteError<AllocError> {
+    var sink = ByteSink.new();
+    {
+        var w = Writer<ByteSink>.new(&mut sink, format);
+        try value.encode_json(&mut w);
+        try w.finish();
+    }
+    match String.from_utf8(move sink.bytes) {
+        ok(s) => { return ok(move s); },
+        err(_ue) => { return err(.misuse); },
+    }
+}
+
+/// Serializes `value` into an owned JSON `String` using `format`; panics on allocation or non-finite float error.
+pub fn encode<T: Encode>(value: &T, format: Format): String {
+    match try_encode(value, format) {
+        ok(s) => { return move s; },
+        err(_e) => {
+            assert(false, "json::encode failed");
+            return String.new();
+        },
+    }
+}

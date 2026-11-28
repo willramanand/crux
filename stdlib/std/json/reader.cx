@@ -382,6 +382,9 @@ pub ref struct Reader {
     depth: u32;
     max_depth: u32;
     checked_utf8: bool;
+    has_peek: bool;
+    peek_tok: Token;
+    last_token_pos: usize;
     last_start: usize;
     last_end: usize;
     last_escaped: bool;
@@ -404,6 +407,9 @@ pub fn Reader.new(input: Slice<u8>, options: &Options): Self from input {
         depth: 0,
         max_depth: eff_depth,
         checked_utf8: false,
+        has_peek: false,
+        peek_tok: Token.end,
+        last_token_pos: 0,
         last_start: 0,
         last_end: 0,
         last_escaped: false,
@@ -414,6 +420,16 @@ pub fn Reader.new(input: Slice<u8>, options: &Options): Self from input {
 
 fn Reader.fail(self: &Self, kind: ErrorKind, offset: usize): Error {
     return err_mod::fail_at(self.bytes, kind, offset);
+}
+
+/// Returns the active `Options` configured on this `Reader`.
+pub fn Reader.get_options(self: &Self): &Options from self {
+    return &self.options;
+}
+
+/// Constructs a structured `Error` anchored at the start of the most recent token.
+pub fn Reader.error_at_token(self: &Self, kind: ErrorKind): Error {
+    return self.fail(kind, self.last_token_pos);
 }
 
 /// Returns the string payload after `.key` or `.string`.
@@ -715,6 +731,7 @@ fn Reader.scan_number(self: &mut Self) fails Error {
 }
 
 fn Reader.scan_value(self: &mut Self): Token fails Error {
+    self.last_token_pos = self.pos;
     if (self.pos >= self.bytes.len()) {
         return err(self.fail(.unexpected_end, self.pos));
     }
@@ -774,8 +791,23 @@ fn Reader.scan_value(self: &mut Self): Token fails Error {
     return err(self.fail(.unexpected_byte, self.pos));
 }
 
+/// Peeks at the next structural or scalar JSON `Token` without consuming it.
+pub fn Reader.peek(self: &mut Self): Token fails Error {
+    if (self.has_peek) {
+        return ok(self.peek_tok);
+    }
+    let tok = try self.next();
+    self.peek_tok = tok;
+    self.has_peek = true;
+    return ok(tok);
+}
+
 /// Advances to and returns the next structural or scalar JSON `Token`.
 pub fn Reader.next(self: &mut Self): Token fails Error {
+    if (self.has_peek) {
+        self.has_peek = false;
+        return ok(self.peek_tok);
+    }
     if (!self.checked_utf8) {
         self.checked_utf8 = true;
         if (self.bytes.len() > self.options.max_input_bytes) {
@@ -797,6 +829,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
         },
         .after_root => {
             try self.skip_ws();
+            self.last_token_pos = self.pos;
             if (self.pos < self.bytes.len()) {
                 return err(self.fail(.trailing_content, self.pos));
             }
@@ -810,6 +843,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
         .arr_first => {
             try self.skip_ws();
             if (self.pos < self.bytes.len() && self.bytes[self.pos] == b']') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_array);
@@ -823,6 +857,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             }
             let b = self.bytes[self.pos];
             if (b == b']') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_array);
@@ -834,6 +869,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             try self.skip_ws();
             if (self.options.trailing_commas && self.pos < self.bytes.len() &&
                 self.bytes[self.pos] == b']') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_array);
@@ -846,6 +882,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
                 return err(self.fail(.unexpected_end, self.pos));
             }
             if (self.bytes[self.pos] == b'}') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_object);
@@ -853,6 +890,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             if (self.bytes[self.pos] != b'"') {
                 return err(self.fail(.unexpected_byte, self.pos));
             }
+            self.last_token_pos = self.pos;
             try self.scan_string();
             self.phase = .obj_colon;
             return ok(Token.key);
@@ -876,6 +914,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             }
             let b = self.bytes[self.pos];
             if (b == b'}') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_object);
@@ -887,6 +926,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             try self.skip_ws();
             if (self.options.trailing_commas && self.pos < self.bytes.len() &&
                 self.bytes[self.pos] == b'}') {
+                self.last_token_pos = self.pos;
                 self.pos += 1;
                 self.pop_container();
                 return ok(Token.end_object);
@@ -897,6 +937,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
             if (self.bytes[self.pos] != b'"') {
                 return err(self.fail(.unexpected_byte, self.pos));
             }
+            self.last_token_pos = self.pos;
             try self.scan_string();
             self.phase = .obj_colon;
             return ok(Token.key);

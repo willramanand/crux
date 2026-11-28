@@ -160,7 +160,10 @@ fn main(): i32 fails json::Error {
    to `WriteError<W.Error>` (`checker.cpp` `result_shape` workaround); `to_string(&doc, format)` is a free
    function in `writer.cx` re-exported via `std::json` (avoiding circular `document` <-> `writer` import).
 6. [ ] J.6 [O] Perf pass (SIMD scan via `Simd<u8, 16>`, `bench_json.py` vs yyjson) — Velocity Mode debt.
-7. [ ] J.7 [O] Typed decode / encode via UA `const for`. **Blocked on UA phase (waiting on L2 merge).**
+7. [x] J.7 [O] Typed decode / encode via UA `const for` (`stdlib/std/json/typed.cx`, `D-GX.94`..`D-GX.96`):
+   `Decode` and `Encode` interfaces with `const for` default bodies, `@json::{Member, Skip, Default, DenyUnknown}`,
+   primitive/`String`/`ArrayList<T>`/`Option<T>` conformances (with foreign + `Option` D-C294 lift), `encode_enum`,
+   arbitrary field count bitset, duplicate-key policy, `max_depth` skip bound, and `"json_typed"` capability.
 8. [ ] J.8 [O] Full fuzz/differential/audit/manual — Velocity Mode partial: `"json"` capability + `std-index`
    updated; libFuzzer `fuzz-replay-json`, `yyjson` diff, and `docs/manual/27-json.md` logged to Debt.
 
@@ -212,3 +215,6 @@ automated list above + user reads manual ch 27 and runs one Vortex config throug
   `<ref B: Bytes>` once the D937 gap closes.
 - D-GX.33 `main`-printed error shows only the kind text (`Describe` returns StringView); the position is in the fields.
   A real fix = F2 user `Format` -> friction-log row, no json-side hack.
+- D-GX.94 `@json::Default` uses `Decode.default_json(r)` (zero/empty default for primitives/`String`/`ArrayList`, `null` for `T?`), with `Decode.is_optional_json()` admitting omitted JSON keys for `Option<T>` automatically; facade `std::json` exports `@json::Member` (keeping `document::Member` in `std::json::document`).
+- D-GX.95 D-C294 lift allows conditional conformance statements (`collection::ArrayList<T: Decode> impl Decode;`, `Option<T: Decode> impl Decode;`) in the interface's module while keeping E0415 orphan enforcement outside it.
+- D-GX.96 `Reader.{peek, get_options, error_at_token}` on `Reader` (`core`), `Writer.{key_view, string_view}` non-generic `StringView` helpers avoiding `SA.12` `store_into`, `json::ByteSink` concrete `fmt::Writer` sink for `Encode.encode_json`, and `decode_value` / `decode_text` helpers.
