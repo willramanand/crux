@@ -1,0 +1,77 @@
+Print limit set to 70
+Functions sorted by metric: Exclusive Total CPU Time
+
+Excl. Total   Incl. Total    Name
+CPU           CPU
+ sec.      %   sec.      %
+0.602 100.00  0.602 100.00   <Total>
+0.131  21.69  0.152  25.17   <static>@0xaaafb (<libc.so.6>)
+0.091  15.07  0.091  15.07   <static>@0x188351 (<libc.so.6>)
+0.021   3.48  0.021   3.48   <static>@0xa8e04 (<libc.so.6>)
+0.018   2.98  0.132  21.85   malloc
+0.017   2.81  0.054   8.94   crux::lex_range(crux::Source&, unsigned long, unsigned long, std::vector<crux::Trivia, std::allocator<crux::Trivia> >*, std::unordered_map<unsigned long, crux::InterpolationScan, std::hash<unsigned long>, std::equal_to<unsigned long>, std::allocator<std::pair<unsigned long const, crux::InterpolationScan> > >*)
+0.016   2.65  0.016   2.65   crux::Type::~Type()
+0.016   2.65  0.016   2.65   crux::borrow_cfg::(anonymous namespace)::Builder::arm_sources(crux::Expr&, std::vector<std::pair<int, crux::Expr const*>, std::allocator<std::pair<int, crux::Expr const*> > >&)
+0.013   2.15  0.013   2.15   crux::Type::Type(crux::Type const&)
+0.012   1.99  0.163  26.99   crux::(anonymous namespace)::Checker::expression_value(std::unique_ptr<crux::Expr, std::default_delete<crux::Expr> >&, std::optional<crux::Type>)
+0.012   1.99  0.050   8.28   free
+0.011   1.82  0.012   1.99   crux::borrow_cfg::(anonymous namespace)::Builder::expression(crux::Expr&, bool)
+0.010   1.66  0.018   2.98   crux::(anonymous namespace)::Checker::validate_qualification(std::unique_ptr<crux::Expr, std::default_delete<crux::Expr> > const&)
+0.007   1.16  0.023   3.81   crux::Expr::~Expr()
+0.007   1.16  0.015   2.48   crux::TypeName::TypeName(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)
+0.006   0.99  0.013   2.15   crux::(anonymous namespace)::Checker::local_root(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&) const
+0.006   0.99  0.006   0.99   crux::(anonymous namespace)::Checker::std_interface(char const*, crux::(anonymous namespace)::Checker::ModuleUnits&, std::basic_string_view<char, std::char_traits<char> >) const
+0.006   0.99  0.019   3.15   crux::(anonymous namespace)::resolve_type(crux::Program&, crux::Unit&, crux::Type const&, crux::Span, std::function<bool (std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)> const*)
+0.006   0.99  0.041   6.79   crux::borrow_ssa::Liveness::Liveness(crux::borrow_cfg::Graph const&, void (*)(unsigned long))
+0.006   0.99  0.012   1.99   crux::reserved_word(std::basic_string_view<char, std::char_traits<char> >)
+0.005   0.83  0.008   1.32   crux::(anonymous namespace)::find_template(crux::Program&, crux::Unit&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, crux::Module**)
+0.005   0.83  0.005   0.83   crux::Type::operator=(crux::Type)
+0.004   0.66  0.004   0.66   <static>@0xa1220 (<libstdc++.so.6.0.33>)
+0.004   0.66  0.012   1.99   bool std::operator==<char, std::char_traits<char>, std::allocator<char> >(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, char const*)
+0.004   0.66  0.198  32.95   crux::(anonymous namespace)::Loader::follow(crux::Unit&, crux::Import const&, std::map<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::pair<crux::Span, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::less<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::allocator<std::pair<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const, std::pair<crux::Span, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > > >&, std::vector<crux::(anonymous namespace)::Loader::Frame, std::allocator<crux::(anonymous namespace)::Loader::Frame> >&)
+0.004   0.66  0.076  12.58   crux::Parser::expr(int, bool, bool)
+0.004   0.66  0.032   5.30   crux::Stmt::~Stmt()
+0.004   0.66  0.004   0.66   crux::borrow_ssa::Liveness::Liveness(crux::borrow_cfg::Graph const&, void (*)(unsigned long))::$_17::operator()(unsigned int) const
+0.004   0.66  0.135  22.35   operator new(unsigned long)
+0.003   0.50  0.021   3.48   crux::(anonymous namespace)::BorrowChecker::evaluate(crux::Expr const&, crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>&, bool)
+0.003   0.50  0.003   0.50   crux::(anonymous namespace)::Checker::flags_element(crux::Type const&) const
+0.003   0.50  0.003   0.50   crux::(anonymous namespace)::type_facts(crux::Program const&, crux::Type const&)
+0.003   0.50  0.003   0.50   crux::Type::bits() const
+0.003   0.50  0.003   0.50   crux::Type::contains_result_walk() const
+0.002   0.33  0.002   0.33   crux::(anonymous namespace)::BorrowChecker::BorrowChecker(crux::Source&, crux::Function&, crux::Program&, crux::(anonymous namespace)::Engine, unsigned long)
+0.002   0.33  0.057   9.44   crux::(anonymous namespace)::BorrowChecker::forward(crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>)
+0.002   0.33  0.007   1.16   crux::(anonymous namespace)::BorrowChecker::unknown(crux::Type const&) const
+0.002   0.33  0.005   0.83   crux::(anonymous namespace)::Checker::bind(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, crux::Type const&, bool, crux::Span, crux::WideConstant, std::optional<double>)
+0.002   0.33  0.003   0.50   crux::(anonymous namespace)::Checker::fast_math_arity(crux::Expr const&)
+0.002   0.33  0.003   0.50   crux::(anonymous namespace)::Checker::field(crux::Type const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, crux::Span)
+0.002   0.33  0.002   0.33   crux::(anonymous namespace)::Checker::has_method(crux::Type, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)
+0.002   0.33  0.048   7.95   crux::(anonymous namespace)::Checker::hint(std::unique_ptr<crux::Expr, std::default_delete<crux::Expr> > const&)
+0.002   0.33  0.006   0.99   crux::(anonymous namespace)::Checker::lookup(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, crux::Span)
+0.002   0.33  0.004   0.66   crux::(anonymous namespace)::Checker::memory_intrinsic_name(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)
+0.002   0.33  0.007   1.16   crux::(anonymous namespace)::Checker::operator_hint(std::basic_string_view<char, std::char_traits<char> >, std::optional<crux::Type>, std::optional<crux::Type>, std::unique_ptr<crux::Expr, std::default_delete<crux::Expr> > const*)
+0.002   0.33  0.002   0.33   crux::(anonymous namespace)::Checker::print_statement(crux::Stmt&)
+0.002   0.33  0.003   0.50   crux::(anonymous namespace)::Checker::simd_static[abi:cxx11](crux::Expr const&) const
+0.002   0.33  0.007   1.16   crux::(anonymous namespace)::Phases::check_conformances(crux::Unit&)
+0.002   0.33  0.012   1.99   crux::(anonymous namespace)::resolve_type_shape(crux::Program&, crux::Unit&, crux::Type const&, crux::Span, std::function<bool (std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)> const*)
+0.002   0.33  0.002   0.33   crux::Parser::Guard::Guard(crux::Parser&)
+0.002   0.33  0.124  20.53   crux::Parser::module()
+0.002   0.33  0.003   0.50   crux::Parser::take()
+0.002   0.33  0.035   5.79   crux::Parser::test_declaration(crux::Module const&, unsigned long, std::vector<crux::TargetPredicate, std::allocator<crux::TargetPredicate> >)
+0.002   0.33  0.003   0.50   crux::Parser::type_arguments_follow() const
+0.002   0.33  0.003   0.50   crux::Source::index_lines()
+0.002   0.33  0.005   0.83   crux::Type::contains_obligation() const
+0.002   0.33  0.002   0.33   crux::borrow_cfg::(anonymous namespace)::ForwardBuilder::temporaries(crux::Expr const&)
+0.002   0.33  0.002   0.33   readlink
+0.002   0.33  0.017   2.81   void std::vector<crux::Token, std::allocator<crux::Token> >::_M_realloc_insert<crux::Token>(__gnu_cxx::__normal_iterator<crux::Token*, std::vector<crux::Token, std::allocator<crux::Token> > >, crux::Token&&)
+0.001   0.17  0.001   0.17   <static>@0x1ae852 (<libstdc++.so.6.0.33>)
+0.001   0.17  0.001   0.17   blake3_compress_in_place_sse41
+0.001   0.17  0.001   0.17   blake3_hasher_finalize_seek
+0.001   0.17  0.021   3.48   crux::(anonymous namespace)::BorrowChecker::expression(crux::Expr const&, crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>&, bool)
+0.001   0.17  0.002   0.33   crux::(anonymous namespace)::BorrowChecker::place_paths(crux::Expr const&, crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>&, bool)
+0.001   0.17  0.002   0.33   crux::(anonymous namespace)::BorrowChecker::prune(crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>&, unsigned int)
+0.001   0.17  0.024   3.97   crux::(anonymous namespace)::BorrowChecker::simple(crux::Stmt const&, crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>&)
+0.001   0.17  0.001   0.17   crux::(anonymous namespace)::BorrowChecker::store_scan(crux::(anonymous namespace)::LoanSet const&, int, crux::Span)
+0.001   0.17  0.034   5.63   crux::(anonymous namespace)::BorrowChecker::transfer(crux::borrow_cfg::Forward const&, crux::borrow_cfg::ForwardBlock const&, crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits>, std::vector<std::optional<crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits> >, std::allocator<std::optional<crux::borrow_view::Dense<crux::(anonymous namespace)::StateTraits> > > >&)
+0.001   0.17  0.001   0.17   crux::(anonymous namespace)::BorrowChecker::verify_return(crux::(anonymous namespace)::Value const&, crux::Span)
+0.001   0.17  0.001   0.17   crux::(anonymous namespace)::Checker::capturing_closure(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, crux::Span)
+
