@@ -139,6 +139,8 @@ pub c struct CxfAst {
 }
 
 /// AST pair tags: one per C++ field the parser sets (ast.cx header has the encoding rules).
+// FRICTION(P3.2-6): keywords cannot be enum members, so `type` / `interface` / `distinct`
+// tags carry a trailing `_`.
 pub c enum CxfTag: u32 {
     none = 0,
     // BEGIN generated tags (scripts/gen_cxf_tags.py)

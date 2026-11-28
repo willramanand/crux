@@ -8,6 +8,7 @@ import abi::CxfTag;
 import std::collection::ArrayList;
 import syntax::ast;
 import syntax::ast::Ast;
+import syntax::grammar;
 import syntax::lex;
 import syntax::lex::Tokens;
 
@@ -42,13 +43,23 @@ pub fn P.new(host: CxfHost): P {
 /// Parses the file in `p.t` over `src` (C++ `parse`): `parsed` with the module at `p.a.root`.
 /// `locals` (lazy mode) = the function's parameter names (`local_ends` ends), for
 /// `parse_lazy_body`.
+///
+/// D-P3.31: a construct the port does not cover yet, or any source the C++ parser reports a
+/// diagnostic for, stops the parse as `unsupported` at `unsupported_at` (the host falls back to
+/// the C++ parser, so diagnostics stay the reference's).
 pub fn run(p: &mut P, src: Slice<u8>, lazy: bool, locals: Slice<u8>, local_ends: Slice<u32>, limits: Limits): u32 {
-    discard src;
-    discard lazy;
-    discard locals;
-    discard local_ends;
-    discard limits;
     p.a.reset();
     p.unsupported_at = 0;
+    let host = p.host;
+    let o = grammar::parse(src, &p.t, &mut p.a, host, limits.nesting, limits.expression, lazy, locals, local_ends);
+    if (o.root != 0) {
+        p.a.root = o.root;
+        return parsed;
+    }
+    p.a.reset();
+    if (o.refused) {
+        return refused;
+    }
+    p.unsupported_at = o.bail_at;
     return unsupported;
 }

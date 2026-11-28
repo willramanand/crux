@@ -1,0 +1,4669 @@
+// The Crux frontend's grammar (P3.2, docs/architecture/frontend-crux.md "Notes" P3.2): a port of
+// src/parser.cpp's `Parser` into the AST arena (syntax/ast.cx, the encoding rules there). First
+// cut (D-P3.31): no diagnostics or recovery here. Any error path, and every construct not ported
+// yet, ends the parse with `Stop`; parse.cx then answers `unsupported` and the host reparses the
+// file with C++, so diagnostics stay the C++ ones exactly (a counted fallback).
+module syntax::grammar;
+
+import abi::CxfHost;
+import abi::CxfTag;
+import std::collection::ArrayList;
+import std::slice;
+import std::string::StringView;
+import syntax::ast;
+import syntax::ast::Ast;
+import syntax::lex;
+import syntax::lex::Tokens;
+
+/// The parse gave up (an error or an unported construct at `G.bail_at`).
+pub enum Stop { stop }
+
+// C++ `Expr::Kind` numbers (the Expr node's `sub`).
+const e_integer: u8 = 0;
+const e_float: u8 = 1;
+const e_boolean: u8 = 2;
+const e_name: u8 = 3;
+const e_call: u8 = 4;
+const e_unary: u8 = 5;
+const e_binary: u8 = 6;
+const e_cast: u8 = 7;
+const e_initializer: u8 = 8;
+const e_member: u8 = 9;
+const e_null: u8 = 10;
+const e_borrow: u8 = 13;
+const e_dereference: u8 = 14;
+const e_move: u8 = 15;
+const e_method_call: u8 = 16;
+const e_new: u8 = 19;
+const e_variant: u8 = 20;
+const e_match: u8 = 21;
+const e_try: u8 = 22;
+const e_await: u8 = 23;
+const e_array_literal: u8 = 24;
+const e_array_repeat: u8 = 25;
+const e_index: u8 = 26;
+const e_raw_address: u8 = 29;
+
+// C++ `Expr::Literal` numbers.
+const lit_char: u32 = 1;
+const lit_byte: u32 = 2;
+const lit_text: u32 = 3;
+const lit_bytes: u32 = 4;
+const lit_c_text: u32 = 5;
+const lit_w_text: u32 = 6;
+
+// C++ `Stmt::Kind` numbers (the Stmt node's `sub`).
+const s_block: u8 = 0;
+const s_binding: u8 = 1;
+const s_expression: u8 = 2;
+const s_assign: u8 = 3;
+const s_if: u8 = 4;
+const s_if_let: u8 = 5;
+const s_while: u8 = 6;
+const s_for: u8 = 7;
+const s_return: u8 = 8;
+const s_break: u8 = 9;
+const s_continue: u8 = 10;
+const s_defer: u8 = 11;
+const s_match: u8 = 12;
+const s_discard: u8 = 13;
+
+// C++ `Type::Form` numbers.
+const f_optional: u32 = 1;
+const f_shared: u32 = 2;
+const f_mutable: u32 = 3;
+const f_owner: u32 = 4;
+const f_pointer: u32 = 8;
+const f_const_pointer: u32 = 9;
+
+/// One parse's state: C++ `Parser`'s members that the ported grammar reads.
+// FRICTION(P3.2-3): no two-phase borrows: `f(g, g.field)` / `f(g, h(g))` are E0202, so every
+// such argument is read into a local first (the pattern throughout this file).
+pub ref struct G {
+    src: Slice<u8>;
+    t: &Tokens;
+    // FRICTION(P3.2-2): a `&mut` field of a ref struct needs `(*g.a).method()` at every use.
+    a: &mut Ast;
+    host: CxfHost;
+    pub pos: usize;
+    /// C++ `type_remainder`: the rest of token `pos` from `rem_start` (a split `>>` / `*=`).
+    rem: bool;
+    rem_start: usize;
+    depth: usize;
+    nesting: usize;
+    expression: usize;
+    in_cast: bool;
+    const_ptr: bool;
+    pub bail_at: usize;
+    /// Token name id -> AST string id (0 = not interned yet).
+    names: ArrayList<u32>;
+    buf: ArrayList<u8>;
+    /// C++ `type_parameter_names` / `local_names` (AST string ids).
+    tparams: ArrayList<u32>;
+    locals: ArrayList<u32>;
+    /// C++ `verdicts` (0 = not scanned, 1 = type arguments, 2 = not) and its scan stack.
+    verdicts: ArrayList<u8>;
+    open: ArrayList<i64>;
+    /// Child ids collected before their parent is built (each user restores its length).
+    list: ArrayList<u32>;
+    hidden_loops: usize;
+    hidden_destructures: usize;
+    /// Inside a generator body (`yield` is a statement).
+    generator: bool;
+    /// C++ `owner_type_params` (scanned on first need): (owner, name) string id pairs.
+    owners_scanned: bool;
+    owner_names: ArrayList<u32>;
+    /// The current top-level item's `@target` conditions (k_predicate ids).
+    conds: ArrayList<u32>;
+    /// The current declaration's `pub(std)` span (`std_end` 0 = none).
+    std_start: usize;
+    std_end: usize;
+    /// A lazy body the full parse would change (C++ `parse_lazy_body` refusal).
+    pub refused: bool;
+    pub text_literals: bool;
+    pub c_text_literals: bool;
+    pub range_value_used: bool;
+    pub inclusive_range_used: bool;
+}
+
+/// One parse's result: `root` = the module (or lazy body) node, 0 when it stopped at `bail_at`.
+pub struct Outcome {
+    pub root: u32;
+    pub bail_at: u32;
+    pub refused: bool;
+}
+
+/// Parses the tokens `t` over `src` into `a` (C++ `parse`; `lazy` = `parse_lazy_body` with the
+/// parameter names `locals` / `local_ends`).
+pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: usize, expression: usize, lazy: bool, locals: Slice<u8>, local_ends: Slice<u32>): Outcome {
+    var names = ArrayList<u32>.new();
+    names.resize_zeroed(t.names.count() + 1);
+    // FRICTION(P3.2-4): a fn cannot return a ref struct built from several borrows, so G is
+    // built here (no `G.new`).
+    var g = G {
+        src: src,
+        t: t,
+        a: move a,
+        host: host,
+        pos: 0,
+        rem: false,
+        rem_start: 0,
+        depth: 0,
+        nesting: nesting,
+        expression: expression,
+        in_cast: false,
+        const_ptr: false,
+        bail_at: 0,
+        names: move names,
+        buf: ArrayList<u8>.new(),
+        tparams: ArrayList<u32>.new(),
+        locals: ArrayList<u32>.new(),
+        verdicts: ArrayList<u8>.new(),
+        open: ArrayList<i64>.new(),
+        list: ArrayList<u32>.new(),
+        hidden_loops: 0,
+        hidden_destructures: 0,
+        generator: false,
+        owners_scanned: false,
+        owner_names: ArrayList<u32>.new(),
+        conds: ArrayList<u32>.new(),
+        std_start: 0,
+        std_end: 0,
+        refused: false,
+        text_literals: false,
+        c_text_literals: false,
+        range_value_used: false,
+        inclusive_range_used: false,
+    };
+    var root: u32 = 0;
+    if (lazy) {
+        for (var i: usize = 0; i < local_ends.len(); i += 1) {
+            var from: usize = 0;
+            if (i > 0) {
+                from = local_ends[i - 1] as usize;
+            }
+            let name = (*g.a).string(locals[from..local_ends[i] as usize]);
+            g.locals.push(name);
+        }
+        root = match lazy_body(&mut g) {
+            ok(v) => v,
+            err(e) => 0,
+        };
+    } else {
+        root = match module_file(&mut g) {
+            ok(v) => v,
+            err(e) => 0,
+        };
+    }
+    return Outcome { root: root, bail_at: g.bail_at as u32, refused: g.refused };
+}
+
+// ---------------------------------------------------------------- tokens
+
+/// Gives up at the current token.
+fn bail(g: &mut G): Stop {
+    g.bail_at = g.pos;
+    return .stop;
+}
+
+fn count(g: &mut G): usize {
+    return g.t.kinds.len();
+}
+
+fn kind_at(g: &mut G, k: usize): u8 {
+    return g.t.kinds[k];
+}
+
+fn start_at(g: &mut G, k: usize): usize {
+    return g.t.starts[k] as usize;
+}
+
+fn end_at(g: &mut G, k: usize): usize {
+    return g.t.ends[k] as usize;
+}
+
+fn peek_kind(g: &mut G): u8 {
+    if (g.rem) {
+        return lex::symbol;
+    }
+    return g.t.kinds[g.pos];
+}
+
+fn peek_start(g: &mut G): usize {
+    if (g.rem) {
+        return g.rem_start;
+    }
+    return g.t.starts[g.pos] as usize;
+}
+
+fn peek_end(g: &mut G): usize {
+    return g.t.ends[g.pos] as usize;
+}
+
+/// The end of the last taken token (C++ `ts[pos - 1].span.end`).
+fn prev_end(g: &mut G): usize {
+    return g.t.ends[g.pos - 1] as usize;
+}
+
+fn prev_start(g: &mut G): usize {
+    return g.t.starts[g.pos - 1] as usize;
+}
+
+/// Token `k`'s text is `x` (End and skipped bodies never match).
+fn tok(g: &mut G, k: usize, x: StringView): bool {
+    if (k >= g.t.kinds.len()) {
+        return false;
+    }
+    let kind = g.t.kinds[k];
+    if (kind == lex::end || kind == lex::lazy_body) {
+        return false;
+    }
+    let s = g.t.starts[k] as usize;
+    let e = g.t.ends[k] as usize;
+    return slice::eq<u8>(g.src[s..e], x.bytes());
+}
+
+/// C++ `at`: the next token (or remainder) is `x`.
+fn at(g: &mut G, x: StringView): bool {
+    if (g.rem) {
+        let e = g.t.ends[g.pos] as usize;
+        return slice::eq<u8>(g.src[g.rem_start..e], x.bytes());
+    }
+    let k = g.pos;
+    return tok(g, k, x);
+}
+
+/// Token `k` is the next one and it is `x` (C++ `pos + 1 < ts.size() && ts[pos + 1].text == x`).
+fn next_is(g: &mut G, offset: usize, x: StringView): bool {
+    let k = g.pos + offset;
+    return tok(g, k, x);
+}
+
+/// The first byte of the next token's text (0 when empty).
+fn peek_byte(g: &mut G): u8 {
+    let s = peek_start(g);
+    if (s >= peek_end(g)) {
+        return 0;
+    }
+    return g.src[s];
+}
+
+fn peek_len(g: &mut G): usize {
+    return peek_end(g) - peek_start(g);
+}
+
+/// C++ `take`: consumes the next token (not End); its index.
+fn take(g: &mut G): usize {
+    let k = g.pos;
+    if (g.t.kinds[k] != lex::end) {
+        g.rem = false;
+        g.pos += 1;
+    }
+    return k;
+}
+
+fn eat(g: &mut G, x: StringView): bool {
+    if (at(g, x) == false) {
+        return false;
+    }
+    discard take(g);
+    return true;
+}
+
+fn need(g: &mut G, x: StringView): usize fails Stop {
+    if (at(g, x) == false) {
+        return err(bail(g));
+    }
+    return ok(take(g));
+}
+
+/// C++ `split_first`: the next token loses its first byte (the rest stays the next token).
+fn split_first(g: &mut G) {
+    g.rem_start = peek_start(g) + 1;
+    g.rem = true;
+}
+
+/// Token `k` is a reserved word (the keywords are name ids 1..=45 in both interners).
+fn reserved(g: &mut G, k: usize): bool {
+    let id = g.t.ids[k];
+    return g.t.kinds[k] == lex::word && id >= 1 && id <= 45;
+}
+
+/// C++ `statement_word`.
+fn statement_word(g: &mut G, k: usize): bool {
+    return k < g.t.kinds.len() && g.t.kinds[k] == lex::word && reserved(g, k) == false;
+}
+
+fn valid_identifier(g: &mut G, k: usize): bool {
+    return g.t.kinds[k] == lex::word && reserved(g, k) == false;
+}
+
+/// C++ `identifier`: the next token as a name (its index).
+fn identifier(g: &mut G): usize fails Stop {
+    let k = g.pos;
+    if (g.rem || valid_identifier(g, k) == false) {
+        return err(bail(g));
+    }
+    return ok(take(g));
+}
+
+fn member_name(g: &mut G): usize fails Stop {
+    if (g.rem == false && g.t.kinds[g.pos] == lex::word && at(g, "new")) {
+        return ok(take(g));
+    }
+    return identifier(g);
+}
+
+// ---------------------------------------------------------------- strings
+
+/// The AST string id of token `k`'s text.
+fn str_at(g: &mut G, k: usize): u32 {
+    if (g.t.kinds[k] == lex::word) {
+        let id = g.t.ids[k];
+        if (id <= 45) {
+            return id;
+        }
+        let known = g.names[id as usize];
+        if (known != 0) {
+            return known;
+        }
+        let s = g.t.starts[k] as usize;
+        let e = g.t.ends[k] as usize;
+        let fresh = (*g.a).string(g.src[s..e]);
+        g.names[id as usize] = fresh;
+        return fresh;
+    }
+    let s = g.t.starts[k] as usize;
+    let e = g.t.ends[k] as usize;
+    return (*g.a).string(g.src[s..e]);
+}
+
+fn intern(g: &mut G, x: StringView): u32 {
+    return (*g.a).string(x.bytes());
+}
+
+fn buf_clear(g: &mut G) {
+    g.buf.clear();
+}
+
+fn buf_byte(g: &mut G, c: u8) {
+    g.buf.push(c);
+}
+
+fn buf_text(g: &mut G, x: StringView) {
+    g.buf.extend_from_slice(x.bytes());
+}
+
+fn buf_tok(g: &mut G, k: usize) {
+    let s = g.t.starts[k] as usize;
+    let e = g.t.ends[k] as usize;
+    g.buf.extend_from_slice(g.src[s..e]);
+}
+
+fn buf_str(g: &mut G, id: u32) {
+    let bytes = (*g.a).string_bytes(id);
+    g.buf.extend_from_slice(bytes);
+}
+
+fn buf_number(g: &mut G, value: u64) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var v = value;
+    while (true) {
+        digits[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        g.buf.push(digits[n]);
+    }
+}
+
+fn buf_done(g: &mut G): u32 {
+    return (*g.a).string(g.buf.as_slice());
+}
+
+fn str_is(g: &mut G, id: u32, x: StringView): bool {
+    return slice::eq<u8>((*g.a).string_bytes(id), x.bytes());
+}
+
+/// String `id` is one of `names` (a type parameter / local list).
+fn listed(names: &ArrayList<u32>, id: u32): bool {
+    for (var i: usize = 0; i < names.len(); i += 1) {
+        if (names[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- nodes
+
+// FRICTION(P3.2-5): no `bool as u32`.
+fn b(x: bool): u32 {
+    if (x) {
+        return 1;
+    }
+    return 0;
+}
+
+fn leaf(g: &mut G, kind: u8, sub: u8, start: usize, end: usize, text: u32): u32 {
+    return (*g.a).leaf(kind, sub, start, end, text);
+}
+
+fn add(g: &mut G, id: u32, tag: CxfTag, value: u32) {
+    (*g.a).add(id, tag, value);
+}
+
+fn add_some(g: &mut G, id: u32, tag: CxfTag, value: u32) {
+    if (value != 0) {
+        (*g.a).add(id, tag, value);
+    }
+}
+
+fn set(g: &mut G, id: u32, tag: CxfTag, value: u32) {
+    (*g.a).set(id, tag, value);
+}
+
+fn get(g: &mut G, id: u32, tag: CxfTag): u32 {
+    return (*g.a).get(id, tag);
+}
+
+fn sub_of(g: &mut G, id: u32): u8 {
+    return (*g.a).subs[id as usize];
+}
+
+fn text_of(g: &mut G, id: u32): u32 {
+    return (*g.a).texts[id as usize];
+}
+
+fn start_of(g: &mut G, id: u32): usize {
+    return (*g.a).starts[id as usize] as usize;
+}
+
+fn end_of(g: &mut G, id: u32): usize {
+    return (*g.a).ends[id as usize] as usize;
+}
+
+fn set_end(g: &mut G, id: u32, end: usize) {
+    (*g.a).set_end(id, end);
+}
+
+fn set_start(g: &mut G, id: u32, start: usize) {
+    (*g.a).set_start(id, start);
+}
+
+/// Adds the ids `list[from..]` to `id` under `tag`, then drops them from `list`.
+fn add_list(g: &mut G, id: u32, tag: CxfTag, from: usize) {
+    for (var i = from; i < g.list.len(); i += 1) {
+        let child = g.list[i];
+        (*g.a).add(id, tag, child);
+    }
+    g.list.truncate(from);
+}
+
+/// A `k_list` node (a shared vector) of `list[from..]`.
+fn list_node(g: &mut G, from: usize): u32 {
+    let id = leaf(g, ast::k_list, 0, 0, 0, 0);
+    add_list(g, id, CxfTag.item, from);
+    return id;
+}
+
+/// C++ `Guard`: one nesting level (E0002 past the host limit).
+fn enter(g: &mut G): bool fails Stop {
+    g.depth += 1;
+    if (g.depth > g.nesting) {
+        return err(bail(g));
+    }
+    return ok(true);
+}
+
+fn leave(g: &mut G) {
+    g.depth -= 1;
+}
+
+// ---------------------------------------------------------------- types
+
+fn named_type(g: &mut G, name: u32): u32 {
+    return leaf(g, ast::k_type, ast::ty_named, 0, 0, name);
+}
+
+fn void_type(g: &mut G): u32 {
+    let name = intern(g, "void");
+    return named_type(g, name);
+}
+
+fn compose(g: &mut G, form: u32, element: u32): u32 {
+    let id = leaf(g, ast::k_type, ast::ty_compose, 0, 0, 0);
+    add(g, id, CxfTag.form, form);
+    add(g, id, CxfTag.element, element);
+    return id;
+}
+
+/// `Type::array(element, length, text)`; `unsized` = C++ `Type::unsized`.
+fn array_type(g: &mut G, element: u32, unsized: bool, text: u32): u32 {
+    let id = leaf(g, ast::k_type, ast::ty_array, 0, 0, 0);
+    add(g, id, CxfTag.element, element);
+    if (unsized) {
+        add(g, id, CxfTag.length, 0xffffffff);
+        add(g, id, CxfTag.length_hi, 0xffffffff);
+    } else {
+        add(g, id, CxfTag.length, 0);
+    }
+    add_some(g, id, CxfTag.length_text, text);
+    return id;
+}
+
+/// C++ `path`: `a::b::c` as `a.b.c` (string id); `qualifiers` counts the `::`.
+fn path(g: &mut G, qualifiers: &mut usize): u32 fails Stop {
+    let first = try identifier(g);
+    if (at(g, "::") == false) {
+        return ok(str_at(g, first));
+    }
+    buf_clear(g);
+    buf_tok(g, first);
+    while (eat(g, "::")) {
+        let part = try identifier(g);
+        buf_byte(g, b'.');
+        buf_tok(g, part);
+        *qualifiers += 1;
+    }
+    return ok(buf_done(g));
+}
+
+fn plain_path(g: &mut G): u32 fails Stop {
+    var qualifiers: usize = 0;
+    return path(g, &mut qualifiers);
+}
+
+fn type_head(g: &mut G): u32 fails Stop {
+    discard try enter(g);
+    if (eat(g, "&")) {
+        var form = f_shared;
+        if (eat(g, "mut")) {
+            form = f_mutable;
+        }
+        let inner = try type_head(g);
+        leave(g);
+        return ok(compose(g, form, inner));
+    }
+    if (eat(g, "own")) {
+        let inner = try type_head(g);
+        leave(g);
+        return ok(compose(g, f_owner, inner));
+    }
+    var pending_const = eat(g, "const");
+    var outer_const = false;
+    var result = try type_atom(g);
+    var levels: usize = 0;
+    while (at(g, "[") || ((at(g, "*") || at(g, "*=")) && g.in_cast == false)) {
+        discard try enter(g);
+        levels += 1;
+        if (at(g, "*=") || at(g, "*")) {
+            var form = f_pointer;
+            if (pending_const) {
+                form = f_const_pointer;
+            }
+            result = compose(g, form, result);
+            outer_const = pending_const;
+            pending_const = false;
+            if (at(g, "*=")) {
+                split_first(g);
+                break;
+            }
+            discard take(g);
+            continue;
+        }
+        outer_const = false;
+        discard take(g);
+        if (at(g, "]")) {
+            return err(bail(g));
+        }
+        let first = g.pos;
+        let length = try expr(g, 1, true, false);
+        buf_clear(g);
+        for (var i = first; i < g.pos; i += 1) {
+            if (i > first && tok(g, i, ")") == false && tok(g, i, "::") == false &&
+                tok(g, i - 1, "(") == false && tok(g, i - 1, "::") == false) {
+                buf_byte(g, b' ');
+            }
+            buf_tok(g, i);
+        }
+        let text = buf_done(g);
+        discard try need(g, "]");
+        result = array_type(g, result, false, text);
+        add(g, result, CxfTag.length_expr, length);
+    }
+    g.depth -= levels;
+    if (pending_const) {
+        return err(bail(g));
+    }
+    g.const_ptr = outer_const;
+    leave(g);
+    return ok(result);
+}
+
+fn close_angle(g: &mut G): bool fails Stop {
+    if (peek_len(g) > 1 && peek_byte(g) == b'>') {
+        split_first(g);
+    } else {
+        discard try need(g, ">");
+    }
+    return ok(true);
+}
+
+/// C++ `type_arguments`: `<..>` as a `k_list` of TypeArgument nodes.
+fn type_arguments(g: &mut G): u32 fails Stop {
+    discard try enter(g);
+    discard try need(g, "<");
+    if (at(g, ">")) {
+        return err(bail(g));
+    }
+    let from = g.list.len();
+    while (true) {
+        let start = peek_start(g);
+        var ty: u32 = 0;
+        var value: u32 = 0;
+        let k = peek_kind(g);
+        if (k == lex::number || k == lex::char_literal || at(g, "-")) {
+            value = try pattern_literal(g);
+        } else {
+            ty = try type_of(g);
+        }
+        let end = prev_end(g);
+        let arg = leaf(g, ast::k_type_argument, 0, start, end, 0);
+        add_some(g, arg, CxfTag.type_, ty);
+        add_some(g, arg, CxfTag.value, value);
+        g.list.push(arg);
+        if (eat(g, ",") == false || at(g, ">")) {
+            break;
+        }
+    }
+    discard try close_angle(g);
+    leave(g);
+    return ok(list_node(g, from));
+}
+
+/// C++ `generic_params`: appends GenericParam nodes to `list` (none without `<`).
+fn generic_params(g: &mut G): bool fails Stop {
+    if (at(g, "<") == false) {
+        return ok(false);
+    }
+    discard try enter(g);
+    discard take(g);
+    if (at(g, ">")) {
+        return err(bail(g));
+    }
+    let outer = g.tparams.len();
+    var params = ArrayList<u32>.new();
+    while (true) {
+        var linear = false;
+        var is_ref = false;
+        if (at(g, "linear") && g.rem == false && g.t.kinds[g.pos + 1] == lex::word) {
+            discard take(g);
+            linear = true;
+        }
+        if (at(g, "ref") && g.rem == false && g.t.kinds[g.pos + 1] == lex::word) {
+            discard take(g);
+            is_ref = true;
+        }
+        if ((linear || is_ref) && at(g, "const")) {
+            return err(bail(g));
+        }
+        var constant = false;
+        if (linear == false && is_ref == false) {
+            constant = eat(g, "const");
+        }
+        let name = try identifier(g);
+        let name_id = str_at(g, name);
+        let ps = start_at(g, name);
+        let pe = end_at(g, name);
+        let p = leaf(g, ast::k_generic, 0, ps, pe, name_id);
+        if (linear) {
+            add(g, p, CxfTag.linear, 1);
+        }
+        if (is_ref) {
+            add(g, p, CxfTag.ref, 1);
+        }
+        g.tparams.push(name_id);
+        if (constant) {
+            discard try need(g, ":");
+            let ty = try type_of(g);
+            add(g, p, CxfTag.const_type, ty);
+        } else if (eat(g, ":")) {
+            while (true) {
+                let bound = try plain_path(g);
+                add(g, p, CxfTag.bounds, bound);
+                if ((str_is(g, bound, "Fn") || str_is(g, bound, "FnMut") || str_is(g, bound, "FnOnce")) &&
+                    at(g, "(")) {
+                    discard take(g);
+                    let from = g.list.len();
+                    if (at(g, ")") == false) {
+                        while (true) {
+                            let input = try type_of(g);
+                            g.list.push(input);
+                            if (eat(g, ",") == false || at(g, ")")) {
+                                break;
+                            }
+                        }
+                    }
+                    discard try need(g, ")");
+                    var result: u32 = 0;
+                    if (eat(g, ":")) {
+                        result = try type_of(g);
+                    } else {
+                        result = void_type(g);
+                    }
+                    let fn_type = leaf(g, ast::k_type, ast::ty_fn_pointer, 0, 0, 0);
+                    add_list(g, fn_type, CxfTag.params, from);
+                    add(g, fn_type, CxfTag.element, result);
+                    add(g, fn_type, CxfTag.c_abi, 0);
+                    add(g, fn_type, CxfTag.variadic, 0);
+                    add(g, fn_type, CxfTag.abi, 0);
+                    add(g, p, CxfTag.fn_bound, fn_type);
+                    add(g, p, CxfTag.bound_args, 0);
+                    if (eat(g, "+") == false) {
+                        break;
+                    }
+                    continue;
+                }
+                var args: u32 = 0;
+                if (at(g, "<")) {
+                    args = try type_arguments(g);
+                }
+                add(g, p, CxfTag.bound_args, args);
+                if (eat(g, "+") == false) {
+                    break;
+                }
+            }
+        }
+        if (constant == false && eat(g, "=")) {
+            let ty = try type_of(g);
+            add(g, p, CxfTag.default_type, ty);
+        }
+        params.push(p);
+        if (eat(g, ",") == false || at(g, ">")) {
+            break;
+        }
+    }
+    g.tparams.truncate(outer);
+    discard try close_angle(g);
+    leave(g);
+    g.list.extend_from_slice(params.as_slice());
+    return ok(true);
+}
+
+/// C++ `type_arguments_follow`.
+fn type_arguments_follow(g: &mut G): bool {
+    if (g.rem || at(g, "<") == false) {
+        return false;
+    }
+    if (g.verdicts.len() == 0) {
+        let n = count(g);
+        g.verdicts.resize_zeroed(n);
+    }
+    if (g.verdicts[g.pos] == 0) {
+        let k = g.pos;
+        scan_type_arguments(g, k);
+    }
+    return g.verdicts[g.pos] == 1;
+}
+
+// The scan stack holds (at, height, parens) triples; `head` = the deque's front.
+fn fail_open(g: &mut G, head: usize) {
+    for (var i = head; i + 2 < g.open.len(); i += 3) {
+        let k = g.open[i] as usize;
+        g.verdicts[k] = 2;
+    }
+    g.open.clear();
+}
+
+fn word_is_abi(g: &mut G, k: usize): bool {
+    return tok(g, k, "C") || tok(g, k, "sysv64") || tok(g, k, "win64") || tok(g, k, "efiapi") ||
+        tok(g, k, "vectorcall");
+}
+
+fn token_byte(g: &mut G, k: usize): u8 {
+    let s = g.t.starts[k] as usize;
+    if (s >= g.t.ends[k] as usize) {
+        return 0;
+    }
+    return g.src[s];
+}
+
+/// A token that is a run of `>` only; its length (0 = not).
+fn closer_run(g: &mut G, k: usize): usize {
+    let s = g.t.starts[k] as usize;
+    let e = g.t.ends[k] as usize;
+    if (g.t.kinds[k] == lex::end || g.t.kinds[k] == lex::lazy_body || s >= e) {
+        return 0;
+    }
+    for (var i = s; i < e; i += 1) {
+        if (g.src[i] != b'>') {
+            return 0;
+        }
+    }
+    return e - s;
+}
+
+/// C++ `scan_type_arguments`: verdicts for every `<` from `from` to its group's end.
+fn scan_type_arguments(g: &mut G, from: usize) {
+    g.open.clear();
+    var head: usize = 0;
+    var height: i64 = 0;
+    var parens: i64 = 0;
+    let n = count(g);
+    for (var i = from; i < n; i += 1) {
+        let kind = g.t.kinds[i];
+        if (kind == lex::end) {
+            fail_open(g, head);
+        } else if (tok(g, i, "<")) {
+            g.open.push(i as i64);
+            g.open.push(height);
+            g.open.push(parens);
+            height += 1;
+        } else if (token_byte(g, i) == b'>' && kind != lex::lazy_body) {
+            let run = closer_run(g, i);
+            if (run == 0) {
+                fail_open(g, head);
+            } else {
+                while (head < g.open.len() && g.open[head + 2] < parens) {
+                    let k = g.open[head] as usize;
+                    g.verdicts[k] = 2;
+                    head += 3;
+                }
+                height -= run as i64;
+                while (g.open.len() > head && g.open[g.open.len() - 2] >= height) {
+                    let top = g.open.len() - 3;
+                    var closes = g.open[top + 1] == height;
+                    if (closes) {
+                        closes = tok(g, i + 1, "(") || tok(g, i + 1, ".") || tok(g, i + 1, "::") ||
+                            tok(g, i + 1, "{") || tok(g, i + 1, ";") || tok(g, i + 1, ",") ||
+                            tok(g, i + 1, ")") || tok(g, i + 1, "]");
+                    }
+                    let k = g.open[top] as usize;
+                    if (closes) {
+                        g.verdicts[k] = 1;
+                    } else {
+                        g.verdicts[k] = 2;
+                    }
+                    g.open.truncate(top);
+                }
+            }
+        } else if (tok(g, i, "(")) {
+            let b = i > from;
+            if (b && (tok(g, i - 1, "<") || tok(g, i - 1, ",") || tok(g, i - 1, "(") ||
+                tok(g, i - 1, "&") || tok(g, i - 1, "mut") || tok(g, i - 1, "own") ||
+                tok(g, i - 1, "fn"))) {
+                parens += 1;
+            } else {
+                fail_open(g, head);
+            }
+        } else if (tok(g, i, ")")) {
+            while (g.open.len() > head && g.open[g.open.len() - 1] >= parens) {
+                let top = g.open.len() - 3;
+                let k = g.open[top] as usize;
+                g.verdicts[k] = 2;
+                g.open.truncate(top);
+            }
+            parens -= 1;
+        } else if (tok(g, i, "-")) {
+            let b = i > from && (tok(g, i - 1, "<") || tok(g, i - 1, ","));
+            if (b == false || g.t.kinds[i + 1] != lex::number) {
+                fail_open(g, head);
+            }
+        } else if (tok(g, i, "*")) {
+            if ((tok(g, i + 1, ">") || tok(g, i + 1, ">>") || tok(g, i + 1, ",") ||
+                tok(g, i + 1, "*") || tok(g, i + 1, "?") || tok(g, i + 1, "[") ||
+                tok(g, i + 1, ")")) == false) {
+                fail_open(g, head);
+            }
+        } else if (kind == lex::word) {
+            let b = i > from;
+            let pointee = tok(g, i, "const") && b &&
+                (tok(g, i - 1, "<") || tok(g, i - 1, ",") || tok(g, i - 1, "("));
+            let type_start = b && (tok(g, i - 1, "<") || tok(g, i - 1, ",") || tok(g, i - 1, "(") ||
+                tok(g, i - 1, "&") || tok(g, i - 1, ":"));
+            let c_function = i >= 2 && b && word_is_abi(g, i - 1) && tok(g, i - 2, "extern");
+            let function_type = tok(g, i, "fn") && tok(g, i + 1, "(") && (type_start || c_function);
+            let extern_type = tok(g, i, "extern") && word_is_abi(g, i + 1) && type_start;
+            if (reserved(g, i) && tok(g, i, "mut") == false && tok(g, i, "own") == false &&
+                pointee == false && function_type == false && extern_type == false) {
+                fail_open(g, head);
+            }
+        } else if ((tok(g, i, ":") && i > from && tok(g, i - 1, ")") && parens >= 0) ||
+            (tok(g, i, "...") && parens > 0 && i > from && (tok(g, i - 1, ",") || tok(g, i - 1, "("))) ||
+            (tok(g, i, ".") && g.t.kinds[i + 1] == lex::word && i > from && dotted_owner(g, i - 1))) {
+            // a signature's result, a C variadic, an associated type: inside a group
+        } else if (kind != lex::number && kind != lex::char_literal && tok(g, i, "::") == false &&
+            tok(g, i, ",") == false && tok(g, i, "&") == false && tok(g, i, "?") == false &&
+            tok(g, i, "[") == false && tok(g, i, "]") == false) {
+            fail_open(g, head);
+        }
+        if (g.open.len() <= head) {
+            g.open.clear();
+            return;
+        }
+    }
+    fail_open(g, head);
+}
+
+/// Token `k` is `Self` or a type parameter name (an associated type's owner).
+fn dotted_owner(g: &mut G, k: usize): bool {
+    if (tok(g, k, "Self")) {
+        return true;
+    }
+    if (g.t.kinds[k] != lex::word) {
+        return false;
+    }
+    let id = str_at(g, k);
+    return listed(&g.tparams, id);
+}
+
+fn abi_word(g: &mut G, k: usize): u32 fails Stop {
+    if (tok(g, k, "C")) {
+        return ok(0);
+    }
+    if (tok(g, k, "sysv64")) {
+        return ok(1);
+    }
+    if (tok(g, k, "win64")) {
+        return ok(2);
+    }
+    if (tok(g, k, "efiapi")) {
+        return ok(3);
+    }
+    if (tok(g, k, "vectorcall")) {
+        return ok(4);
+    }
+    return err(bail(g));
+}
+
+/// Parses `(T, U, ..)` types into `list` (after the `(`, through the `)`).
+fn type_list(g: &mut G): bool fails Stop {
+    if (at(g, ")") == false) {
+        while (true) {
+            let ty = try type_of(g);
+            g.list.push(ty);
+            if (eat(g, ",") == false || at(g, ")")) {
+                break;
+            }
+        }
+    }
+    discard try need(g, ")");
+    return ok(true);
+}
+
+fn type_atom(g: &mut G): u32 fails Stop {
+    if (eat(g, "(")) {
+        let outer = g.in_cast;
+        g.in_cast = false;
+        let result = try type_of(g);
+        g.in_cast = outer;
+        discard try need(g, ")");
+        return ok(result);
+    }
+    var c_abi = false;
+    var abi: u32 = 0;
+    if (at(g, "extern")) {
+        discard take(g);
+        let word = take(g);
+        abi = try abi_word(g, word);
+        if (at(g, "fn") == false) {
+            return err(bail(g));
+        }
+        c_abi = true;
+    }
+    if (at(g, "fn")) {
+        discard take(g);
+        discard try need(g, "(");
+        let from = g.list.len();
+        var variadic = false;
+        if (at(g, ")") == false) {
+            while (true) {
+                if (at(g, "...")) {
+                    discard take(g);
+                    if (c_abi == false || abi != 0 || at(g, ")") == false) {
+                        return err(bail(g));
+                    }
+                    variadic = true;
+                    break;
+                }
+                let ty = try type_of(g);
+                g.list.push(ty);
+                if (eat(g, ",") == false || at(g, ")")) {
+                    break;
+                }
+            }
+        }
+        discard try need(g, ")");
+        var result: u32 = 0;
+        if (eat(g, ":")) {
+            result = try type_of(g);
+        } else if (at(g, "[") || at(g, "?") || at(g, "*")) {
+            return err(bail(g));
+        } else {
+            result = void_type(g);
+        }
+        let id = leaf(g, ast::k_type, ast::ty_fn_pointer, 0, 0, 0);
+        add_list(g, id, CxfTag.params, from);
+        add(g, id, CxfTag.element, result);
+        add(g, id, CxfTag.c_abi, b(c_abi));
+        add(g, id, CxfTag.variadic, b(variadic));
+        add(g, id, CxfTag.abi, abi);
+        return ok(id);
+    }
+    if ((at(g, "Fn") || at(g, "FnMut") || at(g, "FnOnce")) && g.rem == false && next_is(g, 1, "(")) {
+        let taken = take(g);
+        let kind = str_at(g, taken);
+        discard take(g);
+        let from = g.list.len();
+        discard try type_list(g);
+        var result: u32 = 0;
+        if (eat(g, ":")) {
+            result = try type_of(g);
+        } else {
+            result = void_type(g);
+        }
+        let id = leaf(g, ast::k_type, ast::ty_fn_interface, 0, 0, kind);
+        add_list(g, id, CxfTag.params, from);
+        add(g, id, CxfTag.element, result);
+        return ok(id);
+    }
+    var name = try plain_path(g);
+    if (at(g, ".") && (str_is(g, name, "Self") || listed(&g.tparams, name))) {
+        discard take(g);
+        let member = try identifier(g);
+        buf_clear(g);
+        buf_str(g, name);
+        buf_byte(g, b'.');
+        buf_tok(g, member);
+        name = buf_done(g);
+    }
+    if (at(g, ".")) {
+        return err(bail(g));
+    }
+    if (str_is(g, name, "Result")) {
+        discard try need(g, "<");
+        let value = try type_of(g);
+        discard try need(g, ",");
+        let error = try type_of(g);
+        discard try close_angle(g);
+        let id = leaf(g, ast::k_type, ast::ty_result, 0, 0, 0);
+        add(g, id, CxfTag.element, value);
+        add(g, id, CxfTag.error, error);
+        return ok(id);
+    }
+    let slice_shared = str_is(g, name, "Slice");
+    if (slice_shared || str_is(g, name, "SliceMut")) {
+        discard try need(g, "<");
+        let element = try type_of(g);
+        discard try close_angle(g);
+        let view = array_type(g, element, true, 0);
+        var form = f_mutable;
+        if (slice_shared) {
+            form = f_shared;
+        }
+        return ok(compose(g, form, view));
+    }
+    let result = named_type(g, name);
+    if (at(g, "<")) {
+        let args = try type_arguments(g);
+        add(g, result, CxfTag.args, args);
+    }
+    return ok(result);
+}
+
+/// C++ `type`.
+fn type_of(g: &mut G): u32 fails Stop {
+    discard try enter(g);
+    var result = try type_head(g);
+    if (g.const_ptr && at(g, "?")) {
+        return err(bail(g));
+    }
+    if (eat(g, "?")) {
+        result = compose(g, f_optional, result);
+    }
+    if (at(g, "?") || at(g, "??") || (at(g, "*") && g.in_cast == false) || at(g, "[") || at(g, "<")) {
+        return err(bail(g));
+    }
+    leave(g);
+    return ok(result);
+}
+
+// ---------------------------------------------------------------- expressions (part 2)
+
+// ---------------------------------------------------------------- literals
+
+fn hex_digit(c: u8): u32 {
+    if (c >= b'0' && c <= b'9') {
+        return (c - b'0') as u32;
+    }
+    if (c >= b'a' && c <= b'f') {
+        return (c - b'a') as u32 + 10;
+    }
+    if (c >= b'A' && c <= b'F') {
+        return (c - b'A') as u32 + 10;
+    }
+    return 16;
+}
+
+/// Appends scalar `v` as UTF-8 to `buf`; false for a surrogate or past U+10FFFF.
+fn buf_scalar(g: &mut G, v: u32): bool {
+    if (v < 0x80) {
+        g.buf.push(v as u8);
+    } else if (v < 0x800) {
+        g.buf.push((0xc0 | (v >> 6)) as u8);
+        g.buf.push((0x80 | (v & 0x3f)) as u8);
+    } else if (v < 0x10000) {
+        if (v >= 0xd800 && v <= 0xdfff) {
+            return false;
+        }
+        g.buf.push((0xe0 | (v >> 12)) as u8);
+        g.buf.push((0x80 | ((v >> 6) & 0x3f)) as u8);
+        g.buf.push((0x80 | (v & 0x3f)) as u8);
+    } else if (v <= 0x10ffff) {
+        g.buf.push((0xf0 | (v >> 18)) as u8);
+        g.buf.push((0x80 | ((v >> 12) & 0x3f)) as u8);
+        g.buf.push((0x80 | ((v >> 6) & 0x3f)) as u8);
+        g.buf.push((0x80 | (v & 0x3f)) as u8);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/// C++ `decode_text` of `src[s..e]` (a `"..."` / `"""..."""` literal) appended to `buf`.
+fn decode_text(g: &mut G, s: usize, e: usize): bool fails Stop {
+    if (e - s >= 3 && g.src[s] == b'"' && g.src[s + 1] == b'"' && g.src[s + 2] == b'"') {
+        return decode_raw(g, s, e);
+    }
+    if (e - s < 2 || g.src[s] != b'"' || g.src[e - 1] != b'"') {
+        return err(bail(g));
+    }
+    var i = s + 1;
+    while (i + 1 < e) {
+        let c = g.src[i];
+        if (c != b'\\') {
+            g.buf.push(c);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (i + 1 >= e) {
+            return err(bail(g));
+        }
+        let x = g.src[i];
+        if (x == b'n') {
+            g.buf.push(b'\n');
+        } else if (x == b'r') {
+            g.buf.push(b'\r');
+        } else if (x == b't') {
+            g.buf.push(b'\t');
+        } else if (x == b'0') {
+            g.buf.push(0);
+        } else if (x == b'\\' || x == b'"' || x == b'\'') {
+            g.buf.push(x);
+        } else if (x == b'u') {
+            i += 1;
+            if (i + 1 >= e || g.src[i] != b'{') {
+                return err(bail(g));
+            }
+            i += 1;
+            var point: u32 = 0;
+            var digits: usize = 0;
+            while (i + 1 < e && g.src[i] != b'}') {
+                let d = hex_digit(g.src[i]);
+                digits += 1;
+                if (d == 16 || digits > 6) {
+                    return err(bail(g));
+                }
+                point = point * 16 + d;
+                i += 1;
+            }
+            if (digits == 0 || i + 1 >= e || buf_scalar(g, point) == false) {
+                return err(bail(g));
+            }
+        } else {
+            return err(bail(g));
+        }
+        i += 1;
+    }
+    return ok(true);
+}
+
+fn blank_only(g: &mut G, s: usize, e: usize): bool {
+    for (var i = s; i < e; i += 1) {
+        if (g.src[i] != b' ' && g.src[i] != b'\t') {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn line_end(g: &mut G, from: usize, e: usize): usize {
+    var i = from;
+    while (i < e && g.src[i] != b'\r' && g.src[i] != b'\n') {
+        i += 1;
+    }
+    return i;
+}
+
+/// C++ `decode_raw` (no hole marks): the body of a `"""` literal, its common indent removed.
+fn decode_raw(g: &mut G, s: usize, e: usize): bool fails Stop {
+    var quotes: usize = 0;
+    while (s + quotes < e && g.src[s + quotes] == b'"') {
+        quotes += 1;
+    }
+    if (s + quotes == e || e - s < 2 * quotes) {
+        return err(bail(g));
+    }
+    let bs = s + quotes;
+    let be = e - quotes;
+    let first_break = line_end(g, bs, be);
+    if (first_break == be) {
+        if (bs == be) {
+            return err(bail(g));
+        }
+        g.buf.extend_from_slice(g.src[bs..be]);
+        return ok(true);
+    }
+    if (blank_only(g, bs, first_break) == false) {
+        return err(bail(g));
+    }
+    // Lines after the first break: (start, end) pairs; the last is the closing indent.
+    var lines = ArrayList<usize>.new();
+    var at = first_break;
+    while (at < be) {
+        if (g.src[at] == b'\r') {
+            if (at + 1 >= be || g.src[at + 1] != b'\n') {
+                return err(bail(g));
+            }
+            at += 2;
+        } else {
+            at += 1;
+        }
+        let end = line_end(g, at, be);
+        lines.push(at);
+        lines.push(end);
+        at = end;
+    }
+    let n = lines.len() / 2;
+    let is = lines[(n - 1) * 2];
+    let ie = lines[(n - 1) * 2 + 1];
+    if (blank_only(g, is, ie) == false || n < 2) {
+        return err(bail(g));
+    }
+    let indent = ie - is;
+    for (var k: usize = 0; k + 1 < n; k += 1) {
+        let ls = lines[k * 2];
+        let le = lines[k * 2 + 1];
+        if (le - ls >= indent && slice::eq<u8>(g.src[ls..ls + indent], g.src[is..ie])) {
+            g.buf.extend_from_slice(g.src[ls + indent..le]);
+        } else if (blank_only(g, ls, le) == false ||
+            slice::starts_with<u8>(g.src[is..ie], g.src[ls..le]) == false) {
+            return err(bail(g));
+        }
+        if (k + 2 < n) {
+            g.buf.push(b'\n');
+        }
+    }
+    return ok(true);
+}
+
+/// C++ `decode_byte_text` of `b"..."` at `src[s..e]`, appended to `buf`.
+fn decode_bytes(g: &mut G, s: usize, e: usize): bool fails Stop {
+    var i = s + 2;
+    while (i + 1 < e) {
+        let c = g.src[i];
+        if (c >= 0x80) {
+            return err(bail(g));
+        }
+        if (c != b'\\') {
+            g.buf.push(c);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let x = g.src[i];
+        if (x == b'n') {
+            g.buf.push(b'\n');
+        } else if (x == b'r') {
+            g.buf.push(b'\r');
+        } else if (x == b't') {
+            g.buf.push(b'\t');
+        } else if (x == b'0') {
+            g.buf.push(0);
+        } else if (x == b'\\' || x == b'"' || x == b'\'') {
+            g.buf.push(x);
+        } else if (x == b'x' && i + 3 < e + 1) {
+            let high = hex_digit(g.src[i + 1]);
+            let low = hex_digit(g.src[i + 2]);
+            if (high == 16 || low == 16) {
+                return err(bail(g));
+            }
+            g.buf.push((high * 16 + low) as u8);
+            i += 2;
+        } else {
+            return err(bail(g));
+        }
+        i += 1;
+    }
+    return ok(true);
+}
+
+/// C++ `scan_char_literal`: the value of the char / byte literal at `src[s..]`.
+fn char_value(g: &mut G, s: usize): u32 fails Stop {
+    var at = s + 1;
+    if (g.src[s] == b'b') {
+        at = s + 2;
+    }
+    let c = g.src[at];
+    if (c == b'\\') {
+        let x = g.src[at + 1];
+        if (x == b'n') {
+            return ok(10);
+        }
+        if (x == b'r') {
+            return ok(13);
+        }
+        if (x == b't') {
+            return ok(9);
+        }
+        if (x == b'0') {
+            return ok(0);
+        }
+        if (x == b'\\' || x == b'\'' || x == b'"') {
+            return ok(x as u32);
+        }
+        if (x == b'x') {
+            let high = hex_digit(g.src[at + 2]);
+            let low = hex_digit(g.src[at + 3]);
+            if (high == 16 || low == 16) {
+                return err(bail(g));
+            }
+            return ok(high * 16 + low);
+        }
+        if (x == b'u') {
+            var v: u32 = 0;
+            var i = at + 3;
+            while (g.src[i] != b'}') {
+                let d = hex_digit(g.src[i]);
+                if (d == 16) {
+                    return err(bail(g));
+                }
+                v = v * 16 + d;
+                i += 1;
+            }
+            return ok(v);
+        }
+        return err(bail(g));
+    }
+    if (c < 0x80) {
+        return ok(c as u32);
+    }
+    if (c < 0xe0) {
+        return ok(((c as u32) & 0x1f) << 6 | ((g.src[at + 1] as u32) & 0x3f));
+    }
+    if (c < 0xf0) {
+        return ok(((c as u32) & 0x0f) << 12 | ((g.src[at + 1] as u32) & 0x3f) << 6 |
+            ((g.src[at + 2] as u32) & 0x3f));
+    }
+    return ok(((c as u32) & 0x07) << 18 | ((g.src[at + 1] as u32) & 0x3f) << 12 |
+        ((g.src[at + 2] as u32) & 0x3f) << 6 | ((g.src[at + 3] as u32) & 0x3f));
+}
+
+/// The decimal text of `v` as a string id.
+fn number_text(g: &mut G, v: u64): u32 {
+    buf_clear(g);
+    buf_number(g, v);
+    return buf_done(g);
+}
+
+// ---------------------------------------------------------------- expressions
+
+fn expr_node(g: &mut G, sub: u8, start: usize, end: usize, text: u32): u32 {
+    return leaf(g, ast::k_expr, sub, start, end, text);
+}
+
+/// C++ `synthetic`.
+fn synthetic(g: &mut G, sub: u8, text: StringView, start: usize, end: usize): u32 {
+    let id = intern(g, text);
+    return expr_node(g, sub, start, end, id);
+}
+
+fn synthetic_id(g: &mut G, sub: u8, text: u32, start: usize, end: usize): u32 {
+    return expr_node(g, sub, start, end, text);
+}
+
+fn depth_of(g: &mut G, id: u32): usize {
+    let d = get(g, id, CxfTag.tree_depth);
+    if (d == 0) {
+        return 1;
+    }
+    return d as usize;
+}
+
+fn set_depth(g: &mut G, id: u32, d: usize) fails Stop {
+    if (d > g.expression) {
+        return err(bail(g));
+    }
+    if (d != 1 || (*g.a).has(id, CxfTag.tree_depth)) {
+        set(g, id, CxfTag.tree_depth, d as u32);
+    }
+    return ok();
+}
+
+/// C++ `tree_limit`.
+fn tree_limit(g: &mut G, id: u32) fails Stop {
+    var d: usize = 1;
+    if (sub_of(g, id) == e_call) {
+        let text = text_of(g, id);
+        let bytes = (*g.a).string_bytes(text);
+        for (var i: usize = 0; i < bytes.len(); i += 1) {
+            if (bytes[i] == b'.') {
+                d += 1;
+            }
+        }
+    }
+    let first = (*g.a).firsts[id as usize] as usize;
+    let n = (*g.a).lens[id as usize] as usize;
+    let args = CxfTag.args.raw();
+    let count_tag = CxfTag.count.raw();
+    let arms = CxfTag.arms.raw();
+    for (var i: usize = 0; i < n; i += 1) {
+        let tag = (*g.a).extra[first + i * 2];
+        let v = (*g.a).extra[first + i * 2 + 1];
+        var child: u32 = 0;
+        if (tag == args || tag == count_tag) {
+            child = v;
+        } else if (tag == arms) {
+            child = get(g, v, CxfTag.expr);
+        }
+        if (child != 0) {
+            let cd = depth_of(g, child) + 1;
+            if (cd > d) {
+                d = cd;
+            }
+        }
+    }
+    return set_depth(g, id, d);
+}
+
+fn add_flag(g: &mut G, id: u32, tag: CxfTag, on: bool) {
+    if (on) {
+        add(g, id, tag, 1);
+    }
+}
+
+fn precedence(g: &mut G): u32 {
+    if (at(g, "??")) {
+        return 1;
+    }
+    if (at(g, "||")) {
+        return 2;
+    }
+    if (at(g, "&&")) {
+        return 3;
+    }
+    if (at(g, "|")) {
+        return 4;
+    }
+    if (at(g, "^")) {
+        return 5;
+    }
+    if (at(g, "&")) {
+        return 6;
+    }
+    if (at(g, "==") || at(g, "!=")) {
+        return 7;
+    }
+    if (at(g, "<") || at(g, "<=") || at(g, ">") || at(g, ">=")) {
+        return 8;
+    }
+    if (at(g, "<<") || at(g, ">>")) {
+        return 9;
+    }
+    if (at(g, "+") || at(g, "-") || at(g, "+%") || at(g, "-%")) {
+        return 10;
+    }
+    if (at(g, "*") || at(g, "/") || at(g, "%") || at(g, "*%")) {
+        return 11;
+    }
+    return 0;
+}
+
+fn op_precedence(g: &mut G, id: u32): u32 {
+    let b = (*g.a).string_bytes(id);
+    if (b.len() == 2 && b[0] == b'=' && b[1] == b'=') {
+        return 7;
+    }
+    if (b.len() == 2 && b[0] == b'!' && b[1] == b'=') {
+        return 7;
+    }
+    if (b.len() >= 1 && (b[0] == b'<' || b[0] == b'>') && (b.len() == 1 || (b.len() == 2 && b[1] == b'='))) {
+        return 8;
+    }
+    return 0;
+}
+
+/// C++ `initializer` on node `e` (after its `{`).
+fn initializer(g: &mut G, e: u32) fails Stop {
+    (*g.a).set_sub(e, e_initializer);
+    let from = g.list.len();
+    if (at(g, "}") == false) {
+        while (true) {
+            if (at(g, "..")) {
+                discard take(g);
+                add(g, e, CxfTag.rest_defaults, 1);
+                break;
+            }
+            let name = try identifier(g);
+            let name_id = str_at(g, name);
+            add(g, e, CxfTag.field_names, name_id);
+            discard try need(g, ":");
+            let value = try expr(g, 1, true, false);
+            g.list.push(value);
+            if (eat(g, ",") == false || at(g, "}")) {
+                break;
+            }
+        }
+    }
+    add_list(g, e, CxfTag.args, from);
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    set_end(g, e, end);
+    try tree_limit(g, e);
+    return ok();
+}
+
+/// C++ `pattern_literal`.
+fn pattern_literal(g: &mut G): u32 fails Stop {
+    let start = peek_start(g);
+    let negative = eat(g, "-");
+    let t = take(g);
+    let kind = kind_at(g, t);
+    if (kind != lex::number && kind != lex::char_literal) {
+        return err(bail(g));
+    }
+    if (negative && kind == lex::char_literal) {
+        return err(bail(g));
+    }
+    let ts = start_at(g, t);
+    let te = end_at(g, t);
+    var value: u32 = 0;
+    if (kind == lex::char_literal) {
+        let v = try char_value(g, ts);
+        let text = number_text(g, v as u64);
+        value = expr_node(g, e_integer, ts, te, text);
+        if (g.src[ts] == b'b') {
+            add(g, value, CxfTag.literal, lit_byte);
+        } else {
+            add(g, value, CxfTag.literal, lit_char);
+        }
+    } else {
+        let text = str_at(g, t);
+        value = expr_node(g, e_integer, ts, te, text);
+    }
+    if (negative == false) {
+        return ok(value);
+    }
+    let minus = intern(g, "-");
+    let unary = expr_node(g, e_unary, start, te, minus);
+    add(g, unary, CxfTag.args, value);
+    return ok(unary);
+}
+
+/// C++ `match_pattern` into arm node `arm`; the arm's bindings are pushed to `locals`.
+fn match_pattern(g: &mut G, arm: u32) fails Stop {
+    if (eat(g, "_")) {
+        add(g, arm, CxfTag.wildcard, 1);
+    } else if (at(g, "ok") || at(g, "err")) {
+        add(g, arm, CxfTag.positional, 1);
+        let word = take(g);
+        buf_clear(g);
+        buf_byte(g, b'.');
+        buf_tok(g, word);
+        let variant = buf_done(g);
+        add(g, arm, CxfTag.variant, variant);
+        discard try need(g, "(");
+        if (at(g, ")") == false) {
+            let payload = intern(g, "payload");
+            add(g, arm, CxfTag.fields, payload);
+            let name = try identifier(g);
+            let name_id = str_at(g, name);
+            add(g, arm, CxfTag.bindings, name_id);
+            g.locals.push(name_id);
+        }
+        discard try need(g, ")");
+    } else if (at(g, ".") == false) {
+        while (true) {
+            let start = peek_start(g);
+            let low = try pattern_literal(g);
+            var high: u32 = 0;
+            var exclusive = false;
+            if (eat(g, "..")) {
+                exclusive = true;
+                high = try pattern_literal(g);
+            } else if (eat(g, "..=")) {
+                high = try pattern_literal(g);
+            }
+            let end = prev_end(g);
+            let p = leaf(g, ast::k_value_pattern, 0, start, end, 0);
+            add(g, p, CxfTag.low, low);
+            add_some(g, p, CxfTag.high, high);
+            add_flag(g, p, CxfTag.exclusive, exclusive);
+            add(g, arm, CxfTag.values, p);
+            if (eat(g, "|") == false) {
+                break;
+            }
+        }
+    } else {
+        discard try need(g, ".");
+        let name = try identifier(g);
+        buf_clear(g);
+        buf_byte(g, b'.');
+        buf_tok(g, name);
+        let variant = buf_done(g);
+        add(g, arm, CxfTag.variant, variant);
+        if (eat(g, "{")) {
+            if (at(g, "}") == false) {
+                while (true) {
+                    let field = try identifier(g);
+                    let field_id = str_at(g, field);
+                    add(g, arm, CxfTag.fields, field_id);
+                    var binding = field_id;
+                    if (eat(g, ":")) {
+                        let other = try identifier(g);
+                        binding = str_at(g, other);
+                    }
+                    add(g, arm, CxfTag.bindings, binding);
+                    g.locals.push(binding);
+                    if (eat(g, ",") == false || at(g, "}")) {
+                        break;
+                    }
+                }
+            }
+            discard try need(g, "}");
+        }
+    }
+    return ok();
+}
+
+/// C++ `at_condition` (a gated part): not ported yet.
+fn at_condition(g: &mut G): bool {
+    return at(g, "@") && next_is(g, 2, "::") &&
+        (next_is(g, 1, "target") || next_is(g, 1, "build"));
+}
+
+/// A `match` expression after its keyword (token `t`).
+fn match_expr(g: &mut G, start: usize): u32 fails Stop {
+    let scrutinee = try expr(g, 1, false, false);
+    discard try need(g, "{");
+    var arms_list = ArrayList<u32>.new();
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        let arm_start = peek_start(g);
+        if (at_condition(g)) {
+            return err(bail(g));
+        }
+        let arm = leaf(g, ast::k_arm, 0, arm_start, arm_start, 0);
+        let outer = g.locals.len();
+        try match_pattern(g, arm);
+        var guard: u32 = 0;
+        if (eat(g, "if")) {
+            guard = try expr(g, 1, false, false);
+        }
+        discard try need(g, "=>");
+        if (at(g, "{")) {
+            let body = try block(g);
+            discard eat(g, ",");
+            add(g, arm, CxfTag.body, body);
+        } else {
+            let value = try expr(g, 1, true, false);
+            discard try need(g, ",");
+            add(g, arm, CxfTag.expr, value);
+        }
+        add_some(g, arm, CxfTag.guard, guard);
+        g.locals.truncate(outer);
+        let end = prev_end(g);
+        set_end(g, arm, end);
+        arms_list.push(arm);
+    }
+    discard try need(g, "}");
+    let id = expr_node(g, e_match, start, start, 0);
+    add(g, id, CxfTag.args, scrutinee);
+    for (var i: usize = 0; i < arms_list.len(); i += 1) {
+        let arm = arms_list[i];
+        add(g, id, CxfTag.arms, arm);
+    }
+    return ok(id);
+}
+
+/// Parses call arguments after `(` through `)` into `list`; the `)` end.
+fn call_args(g: &mut G): usize fails Stop {
+    if (at(g, ")") == false) {
+        while (true) {
+            let arg = try expr(g, 1, true, false);
+            g.list.push(arg);
+            if (eat(g, ",") == false || at(g, ")")) {
+                break;
+            }
+        }
+    }
+    let close = try need(g, ")");
+    return ok(end_at(g, close));
+}
+
+/// C++ `raw_address_follows`.
+fn raw_address_follows(g: &mut G): bool {
+    if (g.rem || at(g, "raw") == false || g.pos + 1 >= count(g)) {
+        return false;
+    }
+    let k = g.pos + 1;
+    let kind = kind_at(g, k);
+    if (kind == lex::word) {
+        return reserved(g, k) == false || tok(g, k, "mut") || tok(g, k, "true") ||
+            tok(g, k, "false") || tok(g, k, "null") || tok(g, k, "move") || tok(g, k, "new") ||
+            tok(g, k, "match") || tok(g, k, "try") || tok(g, k, "await");
+    }
+    return kind == lex::number || kind == lex::char_literal || kind == lex::text ||
+        tok(g, k, "*") || tok(g, k, "(");
+}
+
+/// A prefix operator node over `expr(12, ..)`.
+fn prefix(g: &mut G, sub: u8, text: u32, start: usize, named_initializer: bool): u32 fails Stop {
+    let operand = try expr(g, 12, named_initializer, false);
+    let id = expr_node(g, sub, start, start, text);
+    add(g, id, CxfTag.args, operand);
+    return ok(id);
+}
+
+/// The primary expression at token `t` (already taken).
+fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
+    let start = start_at(g, t);
+    let kind = kind_at(g, t);
+    if (tok(g, t, "match")) {
+        return match_expr(g, start);
+    }
+    if (tok(g, t, "@")) {
+        // `@build::embed(..)` / a gated part: not ported yet.
+        return err(bail(g));
+    }
+    if (tok(g, t, "try")) {
+        return prefix(g, e_try, 0, start, named_initializer);
+    }
+    if (tok(g, t, "await")) {
+        return prefix(g, e_await, 0, start, named_initializer);
+    }
+    if (tok(g, t, ".")) {
+        let name = try identifier(g);
+        buf_clear(g);
+        buf_byte(g, b'.');
+        buf_tok(g, name);
+        let text = buf_done(g);
+        let id = expr_node(g, e_variant, start, start, text);
+        if (named_initializer && eat(g, "{")) {
+            try initializer(g, id);
+            (*g.a).set_sub(id, e_variant);
+        }
+        return ok(id);
+    }
+    if (tok(g, t, "new")) {
+        if (at(g, "fn")) {
+            // `new fn [..](..) { .. }` (a boxed closure): not ported yet.
+            return err(bail(g));
+        }
+        var segments: usize = 0;
+        let name = try path(g, &mut segments);
+        let value = expr_node(g, e_name, start, start, name);
+        if (segments != 0) {
+            add(g, value, CxfTag.module_segments, segments as u32);
+        }
+        if (at(g, "<")) {
+            let args = try type_arguments(g);
+            add(g, value, CxfTag.type_args, args);
+        }
+        discard try need(g, "{");
+        try initializer(g, value);
+        let id = expr_node(g, e_new, start, start, 0);
+        add(g, id, CxfTag.args, value);
+        return ok(id);
+    }
+    if (tok(g, t, "&") && raw_address_follows(g)) {
+        discard take(g);
+        var text: u32 = 0;
+        if (eat(g, "mut")) {
+            text = intern(g, "&raw mut");
+        } else {
+            text = intern(g, "&raw");
+        }
+        return prefix(g, e_raw_address, text, start, named_initializer);
+    }
+    if (tok(g, t, "&")) {
+        var text: u32 = 0;
+        if (eat(g, "mut")) {
+            text = intern(g, "&mut");
+        } else {
+            text = str_at(g, t);
+        }
+        return prefix(g, e_borrow, text, start, named_initializer);
+    }
+    if (tok(g, t, "*")) {
+        let text = str_at(g, t);
+        return prefix(g, e_dereference, text, start, named_initializer);
+    }
+    if (tok(g, t, "move")) {
+        let text = str_at(g, t);
+        return prefix(g, e_move, text, start, named_initializer);
+    }
+    if (tok(g, t, "-") || tok(g, t, "-%") || tok(g, t, "+") || tok(g, t, "!") || tok(g, t, "~")) {
+        let text = str_at(g, t);
+        return prefix(g, e_unary, text, start, named_initializer);
+    }
+    if (tok(g, t, "(")) {
+        let inner = try expr(g, 1, true, false);
+        discard try need(g, ")");
+        add(g, inner, CxfTag.parenthesized, 1);
+        return ok(inner);
+    }
+    if (tok(g, t, "[")) {
+        let id = expr_node(g, e_array_literal, start, start, 0);
+        if (at(g, "]") == false) {
+            let first = try expr(g, 1, true, false);
+            if (eat(g, ";")) {
+                let n = try expr(g, 1, true, false);
+                (*g.a).set_sub(id, e_array_repeat);
+                add(g, id, CxfTag.args, first);
+                add(g, id, CxfTag.count, n);
+            } else {
+                let from = g.list.len();
+                g.list.push(first);
+                while (eat(g, ",") && at(g, "]") == false) {
+                    let next = try expr(g, 1, true, false);
+                    g.list.push(next);
+                }
+                add_list(g, id, CxfTag.args, from);
+            }
+        }
+        discard try need(g, "]");
+        return ok(id);
+    }
+    let te = end_at(g, t);
+    if (kind == lex::text) {
+        let first = g.src[start];
+        if (first == b'$') {
+            // An interpolated text literal: not ported yet.
+            return err(bail(g));
+        }
+        buf_clear(g);
+        var literal = lit_text;
+        if (first == b'c' || first == b'w') {
+            try decode_text(g, start + 1, te);
+            for (var i: usize = 0; i < g.buf.len(); i += 1) {
+                if (g.buf[i] == 0) {
+                    return err(bail(g));
+                }
+            }
+            g.c_text_literals = true;
+            literal = lit_c_text;
+            if (first == b'w') {
+                literal = lit_w_text;
+            }
+        } else if (first == b'b') {
+            try decode_bytes(g, start, te);
+            literal = lit_bytes;
+        } else {
+            try decode_text(g, start, te);
+            g.text_literals = true;
+        }
+        let text = buf_done(g);
+        let id = expr_node(g, e_integer, start, te, text);
+        add(g, id, CxfTag.literal, literal);
+        return ok(id);
+    }
+    if (tok(g, t, "{")) {
+        let id = expr_node(g, e_name, start, start, 0);
+        try initializer(g, id);
+        return ok(id);
+    }
+    if (kind == lex::number) {
+        let text = str_at(g, t);
+        return ok(expr_node(g, e_integer, start, te, text));
+    }
+    if (kind == lex::char_literal) {
+        let v = try char_value(g, start);
+        let text = number_text(g, v as u64);
+        let id = expr_node(g, e_integer, start, te, text);
+        if (g.src[start] == b'b') {
+            add(g, id, CxfTag.literal, lit_byte);
+        } else {
+            add(g, id, CxfTag.literal, lit_char);
+        }
+        return ok(id);
+    }
+    if (kind == lex::float_number) {
+        let text = str_at(g, t);
+        return ok(expr_node(g, e_float, start, te, text));
+    }
+    if (tok(g, t, "true") || tok(g, t, "false")) {
+        let text = str_at(g, t);
+        return ok(expr_node(g, e_boolean, start, te, text));
+    }
+    if (tok(g, t, "null")) {
+        let text = str_at(g, t);
+        return ok(expr_node(g, e_null, start, te, text));
+    }
+    if (kind == lex::word && valid_identifier(g, t)) {
+        var segments: u32 = 0;
+        var text = str_at(g, t);
+        if (at(g, "::")) {
+            buf_clear(g);
+            buf_tok(g, t);
+            while (eat(g, "::")) {
+                let part = try identifier(g);
+                buf_byte(g, b'.');
+                buf_tok(g, part);
+                segments += 1;
+            }
+            text = buf_done(g);
+        }
+        let id = expr_node(g, e_name, start, te, text);
+        if (segments != 0) {
+            add(g, id, CxfTag.module_segments, segments);
+        }
+        if (type_arguments_follow(g)) {
+            let args = try type_arguments(g);
+            add(g, id, CxfTag.type_args, args);
+        }
+        return ok(id);
+    }
+    // `fn` closures, `spawn`, `|x|`, anything else: an error or not ported yet.
+    return err(bail(g));
+}
+
+/// C++ `expr`.
+fn expr(g: &mut G, lowest: u32, named_initializer: bool, statement_match: bool): u32 fails Stop {
+    discard try enter(g);
+    let t = take(g);
+    if (tok(g, t, "fn")) {
+        // A closure literal: not ported yet.
+        return err(bail(g));
+    }
+    if (tok(g, t, "@") && at(g, "build") == false) {
+        return err(bail(g));
+    }
+    let start = start_at(g, t);
+    var left = try primary(g, t, named_initializer);
+    let end = prev_end(g);
+    set_start(g, left, start);
+    set_end(g, left, end);
+    try tree_limit(g, left);
+    if (statement_match && sub_of(g, left) == e_match && arm_has_body(g, left)) {
+        leave(g);
+        return ok(left);
+    }
+    while (true) {
+        if (at(g, "::")) {
+            return err(bail(g));
+        }
+        let kind = sub_of(g, left);
+        if (named_initializer && at(g, "{") && kind == e_name && lowest <= 13) {
+            discard take(g);
+            try initializer(g, left);
+            continue;
+        }
+        if (at(g, "(") && lowest <= 13) {
+            if (kind == e_variant) {
+                return err(bail(g));
+            }
+            let parenthesized = get(g, left, CxfTag.parenthesized) != 0;
+            if ((kind != e_name && kind != e_member) || parenthesized) {
+                let callee = left;
+                let cs = start_of(g, callee);
+                let ce = end_of(g, callee);
+                discard take(g);
+                let from = g.list.len();
+                let close = try call_args(g);
+                left = expr_node(g, e_call, cs, ce, 0);
+                add(g, left, CxfTag.args, callee);
+                add_list(g, left, CxfTag.args, from);
+                set_end(g, left, close);
+                try tree_limit(g, left);
+                continue;
+            }
+            discard take(g);
+            if (kind == e_member) {
+                (*g.a).set_sub(left, e_method_call);
+            } else {
+                (*g.a).set_sub(left, e_call);
+            }
+            let from = g.list.len();
+            let close = try call_args(g);
+            add_list(g, left, CxfTag.args, from);
+            set_end(g, left, close);
+            try tree_limit(g, left);
+            continue;
+        }
+        if (at(g, "as") && lowest <= 12) {
+            discard take(g);
+            let outer = g.in_cast;
+            g.in_cast = true;
+            let ty = try type_of(g);
+            g.in_cast = outer;
+            let cs = start_of(g, left);
+            let ce = prev_end(g);
+            let cast = expr_node(g, e_cast, cs, ce, 0);
+            add(g, cast, CxfTag.cast_type, ty);
+            add(g, cast, CxfTag.args, left);
+            try tree_limit(g, cast);
+            left = cast;
+            continue;
+        }
+        if (at(g, ".") && kind == e_name) {
+            discard take(g);
+            if (get(g, left, CxfTag.type_args) != 0) {
+                set(g, left, CxfTag.type_args_on_type, 1);
+            }
+            let member = try member_name(g);
+            let text = text_of(g, left);
+            buf_clear(g);
+            buf_str(g, text);
+            buf_byte(g, b'.');
+            buf_tok(g, member);
+            let joined = buf_done(g);
+            (*g.a).set_text(left, joined);
+            let me = prev_end(g);
+            set_end(g, left, me);
+            let d = depth_of(g, left) + 1;
+            try set_depth(g, left, d);
+            if (get(g, left, CxfTag.type_args) == 0 && type_arguments_follow(g)) {
+                let args = try type_arguments(g);
+                add(g, left, CxfTag.type_args, args);
+                let ae = prev_end(g);
+                set_end(g, left, ae);
+            }
+            continue;
+        }
+        if (at(g, ".") && lowest <= 13) {
+            discard take(g);
+            let name = try member_name(g);
+            var args: u32 = 0;
+            if (type_arguments_follow(g)) {
+                args = try type_arguments(g);
+            }
+            let ms = start_of(g, left);
+            let me = prev_end(g);
+            let text = str_at(g, name);
+            let member = expr_node(g, e_member, ms, me, text);
+            add_some(g, member, CxfTag.type_args, args);
+            add(g, member, CxfTag.args, left);
+            try tree_limit(g, member);
+            left = member;
+            continue;
+        }
+        if (at(g, "[") && lowest <= 13) {
+            discard take(g);
+            var low: u32 = 0;
+            if (at(g, "..") || at(g, "..=")) {
+                let ps = peek_start(g);
+                let pe = peek_end(g);
+                low = synthetic(g, e_integer, "0", ps, pe);
+            } else {
+                low = try expr(g, 1, true, false);
+            }
+            var high: u32 = 0;
+            var ranged = false;
+            if (at(g, "..") || at(g, "..=")) {
+                ranged = true;
+                let inclusive = at(g, "..=");
+                let dots = take(g);
+                if (at(g, "]") == false) {
+                    high = try expr(g, 1, true, false);
+                    if (inclusive) {
+                        let hs = start_of(g, high);
+                        let he = end_of(g, high);
+                        let bump = synthetic(g, e_binary, "+", hs, he);
+                        add(g, bump, CxfTag.args, high);
+                        let ds = start_at(g, dots);
+                        let de = end_at(g, dots);
+                        let one = synthetic(g, e_integer, "1", ds, de);
+                        add(g, bump, CxfTag.args, one);
+                        high = bump;
+                    }
+                } else if (inclusive) {
+                    return err(bail(g));
+                }
+            }
+            let close = try need(g, "]");
+            let is = start_of(g, left);
+            let ie = end_at(g, close);
+            let index = expr_node(g, e_index, is, ie, 0);
+            add(g, index, CxfTag.args, left);
+            add(g, index, CxfTag.args, low);
+            add_some(g, index, CxfTag.args, high);
+            add_flag(g, index, CxfTag.range_index, ranged);
+            try tree_limit(g, index);
+            left = index;
+            continue;
+        }
+        let p = precedence(g);
+        if (p < lowest || p == 0) {
+            break;
+        }
+        let op = take(g);
+        var next = p + 1;
+        if (tok(g, op, "??")) {
+            next = p;
+        }
+        let right = try expr(g, next, named_initializer, false);
+        if ((p == 7 || p == 8) && get(g, left, CxfTag.parenthesized) == 0 && sub_of(g, left) == e_binary) {
+            let lt = text_of(g, left);
+            let lp = op_precedence(g, lt);
+            if (lp == 7 || lp == 8) {
+                return err(bail(g));
+            }
+        }
+        let bs = start_of(g, left);
+        let be = end_of(g, right);
+        let text = str_at(g, op);
+        let binary = expr_node(g, e_binary, bs, be, text);
+        add(g, binary, CxfTag.args, left);
+        add(g, binary, CxfTag.args, right);
+        try tree_limit(g, binary);
+        left = binary;
+    }
+    leave(g);
+    return ok(left);
+}
+
+/// Some arm of match `id` has a block body.
+fn arm_has_body(g: &mut G, id: u32): bool {
+    let first = (*g.a).firsts[id as usize] as usize;
+    let n = (*g.a).lens[id as usize] as usize;
+    let arms = CxfTag.arms.raw();
+    for (var i: usize = 0; i < n; i += 1) {
+        if ((*g.a).extra[first + i * 2] == arms) {
+            let arm = (*g.a).extra[first + i * 2 + 1];
+            if (get(g, arm, CxfTag.body) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// C++ `value_expr`: an expression or a `a..b` / `a..=b` range value.
+fn value_expr(g: &mut G): u32 fails Stop {
+    let first = try expr(g, 1, true, false);
+    if (at(g, "..") == false && at(g, "..=") == false) {
+        return ok(first);
+    }
+    let inclusive = at(g, "..=");
+    discard take(g);
+    if (inclusive) {
+        g.inclusive_range_used = true;
+    } else {
+        g.range_value_used = true;
+    }
+    let last = try expr(g, 1, true, false);
+    let rs = start_of(g, first);
+    let re = end_of(g, last);
+    var range: u32 = 0;
+    if (inclusive) {
+        range = synthetic(g, e_initializer, "$RangeInclusive", rs, re);
+    } else {
+        range = synthetic(g, e_initializer, "$Range", rs, re);
+    }
+    let start_name = intern(g, "start");
+    let end_name = intern(g, "end");
+    add(g, range, CxfTag.field_names, start_name);
+    add(g, range, CxfTag.field_names, end_name);
+    add(g, range, CxfTag.args, first);
+    add(g, range, CxfTag.args, last);
+    try tree_limit(g, range);
+    return ok(range);
+}
+
+// ---------------------------------------------------------------- statements
+
+fn stmt_node(g: &mut G, sub: u8, start: usize, end: usize, name: u32): u32 {
+    return leaf(g, ast::k_stmt, sub, start, end, name);
+}
+
+/// C++ `hidden_binding`.
+fn hidden_binding(g: &mut G, name: u32, mutable_binding: bool, value: u32, start: usize, end: usize): u32 {
+    let st = stmt_node(g, s_binding, start, end, name);
+    add_flag(g, st, CxfTag.mutable_binding, mutable_binding);
+    add_some(g, st, CxfTag.expr, value);
+    return st;
+}
+
+/// `prefix` + the decimal of `n` as a string id (`$i3`).
+fn hidden_name(g: &mut G, prefix: StringView, n: usize): u32 {
+    buf_clear(g);
+    buf_text(g, prefix);
+    buf_number(g, n as u64);
+    return buf_done(g);
+}
+
+/// C++ `block`.
+fn block(g: &mut G): u32 fails Stop {
+    discard try enter(g);
+    let open = try need(g, "{");
+    let start = start_at(g, open);
+    let outer = g.locals.len();
+    var parts = ArrayList<u32>.new();
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        let mark = g.list.len();
+        let st = try stmt(g);
+        parts.push(st);
+        // Destructured fields follow their head (C++ `spliced`).
+        for (var i = mark; i < g.list.len(); i += 1) {
+            let part = g.list[i];
+            parts.push(part);
+        }
+        g.list.truncate(mark);
+    }
+    if (g.locals.len() > outer) {
+        g.locals.truncate(outer);
+    }
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    let b = stmt_node(g, s_block, start, end, 0);
+    for (var i: usize = 0; i < parts.len(); i += 1) {
+        let part = parts[i];
+        add(g, b, CxfTag.statements, part);
+    }
+    leave(g);
+    return ok(b);
+}
+
+/// C++ `destructure_follows`.
+fn destructure_follows(g: &mut G): bool {
+    if ((at(g, "let") || at(g, "var")) == false || g.rem || g.pos + 2 >= count(g)) {
+        return false;
+    }
+    let k = g.pos + 1;
+    if (kind_at(g, k) != lex::word) {
+        return false;
+    }
+    return next_is(g, 2, "{") || next_is(g, 2, "::") || next_is(g, 2, "<");
+}
+
+/// C++ `destructure`: the head binding; the field bindings + end marker go to `list`.
+fn destructure(g: &mut G, semicolon: bool): u32 fails Stop {
+    let keyword = take(g);
+    let mutable_binding = tok(g, keyword, "var");
+    let ty = try type_of(g);
+    discard try need(g, "{");
+    let pattern = leaf(g, ast::k_destructure, 0, 0, 0, 0);
+    add(g, pattern, CxfTag.type_, ty);
+    var fields = ArrayList<u32>.new();
+    if (at(g, "}") == false) {
+        while (true) {
+            if (eat(g, "..")) {
+                add(g, pattern, CxfTag.rest, 1);
+                break;
+            }
+            let field = try identifier(g);
+            let field_id = str_at(g, field);
+            var name = field_id;
+            if (eat(g, ":")) {
+                let other = try identifier(g);
+                name = str_at(g, other);
+            }
+            fields.push(field_id);
+            fields.push(name);
+            fields.push(start_at(g, field) as u32);
+            fields.push(end_at(g, field) as u32);
+            if (eat(g, ",") == false || at(g, "}")) {
+                break;
+            }
+        }
+    }
+    discard try need(g, "}");
+    discard try need(g, "=");
+    let value = try value_expr(g);
+    if (semicolon == false) {
+        return err(bail(g));
+    }
+    discard try need(g, ";");
+    let start = start_at(g, keyword);
+    let end = prev_end(g);
+    g.hidden_destructures += 1;
+    let n = g.hidden_destructures;
+    let hidden = hidden_name(g, "$d", n);
+    let head = hidden_binding(g, hidden, false, value, start, end);
+    let fn_count = fields.len() / 4;
+    for (var i: usize = 0; i < fn_count; i += 1) {
+        let field_id = fields[i * 4];
+        add(g, pattern, CxfTag.fields, field_id);
+    }
+    for (var i: usize = 0; i < fn_count; i += 1) {
+        let name = fields[i * 4 + 1];
+        add(g, pattern, CxfTag.names, name);
+    }
+    for (var i: usize = 0; i < fn_count; i += 1) {
+        let fs = fields[i * 4 + 2];
+        let fe = fields[i * 4 + 3];
+        add(g, pattern, CxfTag.spans, fs);
+        add(g, pattern, CxfTag.spans_end, fe);
+    }
+    for (var i: usize = 0; i < fn_count; i += 1) {
+        let field_id = fields[i * 4];
+        let name = fields[i * 4 + 1];
+        let fs = fields[i * 4 + 2] as usize;
+        let fe = fields[i * 4 + 3] as usize;
+        let member = synthetic_id(g, e_member, field_id, fs, fe);
+        let base = synthetic_id(g, e_name, hidden, fs, fe);
+        add(g, member, CxfTag.args, base);
+        let moved = synthetic(g, e_move, "move", fs, fe);
+        add(g, moved, CxfTag.args, member);
+        let part = hidden_binding(g, name, mutable_binding, moved, fs, fe);
+        add(g, part, CxfTag.destructure_part, 1);
+        g.locals.push(name);
+        g.list.push(part);
+    }
+    let marker = stmt_node(g, s_discard, start, end, 0);
+    let named = synthetic_id(g, e_name, hidden, start, end);
+    add(g, marker, CxfTag.expr, named);
+    add(g, marker, CxfTag.destructure_part, 1);
+    add(g, marker, CxfTag.destructure_end, 1);
+    g.list.push(marker);
+    add(g, head, CxfTag.destructure, pattern);
+    return ok(head);
+}
+
+fn assignment_op(g: &mut G): bool {
+    return at(g, "=") || at(g, "+=") || at(g, "-=") || at(g, "*=") || at(g, "/=") || at(g, "%=") ||
+        at(g, "&=") || at(g, "|=") || at(g, "^=") || at(g, "<<=") || at(g, ">>=") || at(g, "+%=") ||
+        at(g, "-%=") || at(g, "*%=");
+}
+
+/// C++ `simple`.
+fn simple(g: &mut G, semicolon: bool): u32 fails Stop {
+    if (destructure_follows(g)) {
+        return destructure(g, semicolon);
+    }
+    let start = peek_start(g);
+    var st: u32 = 0;
+    if (at(g, "let") || at(g, "var")) {
+        let keyword = take(g);
+        let mutable_binding = tok(g, keyword, "var");
+        let name = try identifier(g);
+        let name_id = str_at(g, name);
+        g.locals.push(name_id);
+        var annotation: u32 = 0;
+        if (eat(g, ":")) {
+            annotation = try type_of(g);
+        }
+        discard try need(g, "=");
+        let value = try value_expr(g);
+        st = stmt_node(g, s_binding, start, start, name_id);
+        add_flag(g, st, CxfTag.mutable_binding, mutable_binding);
+        add_some(g, st, CxfTag.annotation, annotation);
+        add(g, st, CxfTag.expr, value);
+    } else {
+        let value = try expr(g, 1, true, false);
+        if (assignment_op(g)) {
+            let op = take(g);
+            let k = sub_of(g, value);
+            if (k != e_name && k != e_member && k != e_dereference && k != e_index) {
+                return err(bail(g));
+            }
+            let rhs = try value_expr(g);
+            let op_id = str_at(g, op);
+            st = stmt_node(g, s_assign, start, start, 0);
+            add(g, st, CxfTag.op, op_id);
+            add(g, st, CxfTag.place, value);
+            add(g, st, CxfTag.expr, rhs);
+        } else {
+            st = stmt_node(g, s_expression, start, start, 0);
+            add(g, st, CxfTag.expr, value);
+        }
+    }
+    if (semicolon) {
+        discard try need(g, ";");
+    }
+    let end = prev_end(g);
+    set_end(g, st, end);
+    return ok(st);
+}
+
+fn block_of(g: &mut G, inner: u32, start: usize, end: usize): u32 {
+    let b = stmt_node(g, s_block, start, end, 0);
+    add(g, b, CxfTag.statements, inner);
+    return b;
+}
+
+/// C++ `let_name_form`.
+fn let_name_form(g: &mut G): bool {
+    return peek_kind(g) == lex::word && at(g, "_") == false && at(g, "ok") == false &&
+        at(g, "err") == false && at(g, "true") == false && at(g, "false") == false &&
+        at(g, "null") == false && next_is(g, 1, "=");
+}
+
+/// C++ `if_let_pattern` for the statement at `start` (label `label`): a Match statement.
+fn if_let_pattern(g: &mut G, start: usize, label: u32): u32 fails Stop {
+    let arm_start = peek_start(g);
+    let arm = leaf(g, ast::k_arm, 0, arm_start, arm_start, 0);
+    let outer = g.locals.len();
+    try match_pattern(g, arm);
+    // The bindings stay listed through the body only.
+    let bound = g.locals.len();
+    discard try need(g, "=");
+    var held = ArrayList<u32>.new();
+    for (var i = outer; i < bound; i += 1) {
+        let name = g.locals[i];
+        held.push(name);
+    }
+    g.locals.truncate(outer);
+    let scrutinee = try expr(g, 1, false, false);
+    g.locals.extend_from_slice(held.as_slice());
+    let body = try block(g);
+    g.locals.truncate(outer);
+    add(g, arm, CxfTag.body, body);
+    let arm_end = prev_end(g);
+    set_end(g, arm, arm_end);
+    let rest_start = prev_end(g);
+    let rest = leaf(g, ast::k_arm, 0, rest_start, rest_start, 0);
+    add(g, rest, CxfTag.wildcard, 1);
+    if (eat(g, "else")) {
+        let es = prev_start(g);
+        set_start(g, rest, es);
+        var other: u32 = 0;
+        if (at(g, "if")) {
+            other = try stmt(g);
+        } else {
+            other = try block(g);
+        }
+        add(g, rest, CxfTag.body, other);
+    } else {
+        let empty = stmt_node(g, s_block, rest_start, rest_start, 0);
+        add(g, rest, CxfTag.body, empty);
+    }
+    let end = prev_end(g);
+    set_end(g, rest, end);
+    let m = expr_node(g, e_match, start, end, 0);
+    add(g, m, CxfTag.args, scrutinee);
+    add(g, m, CxfTag.arms, arm);
+    add(g, m, CxfTag.arms, rest);
+    let st = stmt_node(g, s_match, start, end, 0);
+    add_some(g, st, CxfTag.label, label);
+    add(g, st, CxfTag.if_let_pattern, 1);
+    add(g, st, CxfTag.expr, m);
+    return ok(st);
+}
+
+fn break_block(g: &mut G, start: usize, end: usize): u32 {
+    let brk = stmt_node(g, s_break, start, end, 0);
+    return block_of(g, brk, start, end);
+}
+
+/// C++ `while_let` (after `while`, at `let`).
+fn while_let(g: &mut G, start: usize, label: u32): u32 fails Stop {
+    let keyword = take(g);
+    let ks = start_at(g, keyword);
+    let ke = end_at(g, keyword);
+    let condition = synthetic(g, e_boolean, "true", ks, ke);
+    var inner: u32 = 0;
+    if (let_name_form(g)) {
+        let name = try identifier(g);
+        let name_id = str_at(g, name);
+        g.locals.push(name_id);
+        discard try need(g, "=");
+        let value = try expr(g, 1, false, false);
+        let body = try block(g);
+        let end = prev_end(g);
+        let stop = break_block(g, end, end);
+        inner = stmt_node(g, s_if_let, ks, end, name_id);
+        add(g, inner, CxfTag.condition, value);
+        add(g, inner, CxfTag.body, body);
+        add(g, inner, CxfTag.otherwise, stop);
+    } else {
+        inner = try if_let_pattern(g, ks, 0);
+        let m = get(g, inner, CxfTag.expr);
+        var arms = ArrayList<u32>.new();
+        (*g.a).values(m, CxfTag.arms, &mut arms);
+        let rest = arms[1];
+        let rs = start_of(g, rest);
+        let re = end_of(g, rest);
+        if (rs != re) {
+            return err(bail(g));
+        }
+        let stop = break_block(g, rs, re);
+        set(g, rest, CxfTag.body, stop);
+    }
+    if (at(g, "else")) {
+        return err(bail(g));
+    }
+    let is = start_of(g, inner);
+    let ie = end_of(g, inner);
+    let body = block_of(g, inner, is, ie);
+    let end = prev_end(g);
+    let loop = stmt_node(g, s_while, start, end, 0);
+    add_some(g, loop, CxfTag.label, label);
+    add(g, loop, CxfTag.condition, condition);
+    add(g, loop, CxfTag.body, body);
+    return ok(loop);
+}
+
+/// C++ `literal_bound`.
+fn literal_bound(g: &mut G, e: u32): bool {
+    let k = sub_of(g, e);
+    let text = text_of(g, e);
+    if (k == e_unary && str_is(g, text, "-")) {
+        let operand = get(g, e, CxfTag.args);
+        return literal_bound(g, operand);
+    }
+    return k == e_integer && get(g, e, CxfTag.literal) == 0;
+}
+
+/// C++ `range_for` (after `for (`, at the loop name).
+fn range_for(g: &mut G, start: usize, label: u32): u32 fails Stop {
+    let name = try identifier(g);
+    if (at(g, ",")) {
+        return err(bail(g));
+    }
+    discard try need(g, "in");
+    g.hidden_loops += 1;
+    let tag = g.hidden_loops;
+    var first = try expr(g, 1, true, false);
+    let range = at(g, "..") || at(g, "..=");
+    let inclusive = range && at(g, "..=");
+    var last: u32 = 0;
+    if (range) {
+        discard take(g);
+        last = try expr(g, 1, true, false);
+    }
+    let hs = start_of(g, first);
+    let he = peek_start(g);
+    discard try need(g, ")");
+    let name_id = str_at(g, name);
+    let ns = start_at(g, name);
+    let ne = end_at(g, name);
+    g.locals.push(name_id);
+    let user = try block(g);
+    discard g.locals.pop();
+    let index = hidden_name(g, "$i", tag);
+    let end_name = hidden_name(g, "$end", tag);
+    var statements = ArrayList<u32>.new();
+    var condition: u32 = 0;
+    var element_value: u32 = 0;
+    var for_in = false;
+    var exclusive = false;
+    if (range) {
+        let end_first = literal_bound(g, first);
+        let begin = hidden_binding(g, index, true, first, hs, he);
+        let stop = hidden_binding(g, end_name, false, last, hs, he);
+        if (end_first) {
+            statements.push(stop);
+            statements.push(begin);
+        } else {
+            statements.push(begin);
+            statements.push(stop);
+        }
+        var op = "<";
+        if (inclusive) {
+            op = "<=";
+        }
+        condition = synthetic(g, e_binary, op, hs, he);
+        let l = synthetic_id(g, e_name, index, hs, he);
+        let r = synthetic_id(g, e_name, end_name, hs, he);
+        add(g, condition, CxfTag.args, l);
+        add(g, condition, CxfTag.args, r);
+        element_value = synthetic_id(g, e_name, index, ns, ne);
+    } else {
+        let view = hidden_name(g, "$s", tag);
+        for_in = true;
+        let first_text = text_of(g, first);
+        exclusive = sub_of(g, first) == e_borrow && str_is(g, first_text, "&mut") &&
+            get(g, first, CxfTag.parenthesized) == 0;
+        if (exclusive) {
+            first = get(g, first, CxfTag.args);
+        }
+        let k = sub_of(g, first);
+        if (k == e_call || k == e_method_call || k == e_array_literal || k == e_array_repeat ||
+            k == e_try || k == e_match || k == e_initializer) {
+            let owner = hidden_name(g, "$a", tag);
+            let held = hidden_binding(g, owner, exclusive, first, hs, he);
+            statements.push(held);
+            first = synthetic_id(g, e_name, owner, hs, he);
+        }
+        let all = synthetic(g, e_index, "", hs, he);
+        add(g, all, CxfTag.range_index, 1);
+        add(g, all, CxfTag.args, first);
+        let zero = synthetic(g, e_integer, "0", hs, he);
+        add(g, all, CxfTag.args, zero);
+        var borrow = "&";
+        if (exclusive) {
+            borrow = "&mut";
+        }
+        let shared = synthetic(g, e_borrow, borrow, hs, he);
+        add(g, shared, CxfTag.args, all);
+        let view_binding = hidden_binding(g, view, false, shared, hs, he);
+        statements.push(view_binding);
+        let zero2 = synthetic(g, e_integer, "0", hs, he);
+        let begin = hidden_binding(g, index, true, zero2, hs, he);
+        let usize_name = intern(g, "usize");
+        let usize_type = named_type(g, usize_name);
+        add(g, begin, CxfTag.annotation, usize_type);
+        statements.push(begin);
+        condition = synthetic(g, e_binary, "<", hs, he);
+        let l = synthetic_id(g, e_name, index, hs, he);
+        buf_clear(g);
+        buf_str(g, view);
+        buf_text(g, ".len");
+        let len_name = buf_done(g);
+        let r = synthetic_id(g, e_call, len_name, hs, he);
+        add(g, condition, CxfTag.args, l);
+        add(g, condition, CxfTag.args, r);
+        let at_index = synthetic(g, e_index, "", ns, ne);
+        let vn = synthetic_id(g, e_name, view, ns, ne);
+        let vi = synthetic_id(g, e_name, index, ns, ne);
+        add(g, at_index, CxfTag.args, vn);
+        add(g, at_index, CxfTag.args, vi);
+        element_value = synthetic(g, e_borrow, borrow, ns, ne);
+        add(g, element_value, CxfTag.args, at_index);
+    }
+    let element = hidden_binding(g, name_id, false, element_value, ns, ne);
+    let step_place = synthetic_id(g, e_name, index, hs, he);
+    let one = synthetic(g, e_integer, "1", hs, he);
+    var increment = stmt_node(g, s_assign, hs, he, 0);
+    let plus = intern(g, "+=");
+    add(g, increment, CxfTag.op, plus);
+    add(g, increment, CxfTag.place, step_place);
+    add(g, increment, CxfTag.expr, one);
+    if (inclusive) {
+        let flag = hidden_name(g, "$g", tag);
+        let flag_name = synthetic_id(g, e_name, flag, hs, he);
+        let both = synthetic(g, e_binary, "&&", hs, he);
+        add(g, both, CxfTag.args, flag_name);
+        add(g, both, CxfTag.args, condition);
+        condition = both;
+        let below = synthetic(g, e_binary, "<", hs, he);
+        let bl = synthetic_id(g, e_name, index, hs, he);
+        let br = synthetic_id(g, e_name, end_name, hs, he);
+        add(g, below, CxfTag.args, bl);
+        add(g, below, CxfTag.args, br);
+        let stop = stmt_node(g, s_assign, hs, he, 0);
+        let assign = intern(g, "=");
+        add(g, stop, CxfTag.op, assign);
+        let sp = synthetic_id(g, e_name, flag, hs, he);
+        add(g, stop, CxfTag.place, sp);
+        let no = synthetic(g, e_boolean, "false", hs, he);
+        add(g, stop, CxfTag.expr, no);
+        let step = stmt_node(g, s_if, hs, he, 0);
+        add(g, step, CxfTag.condition, below);
+        let then = block_of(g, increment, hs, he);
+        add(g, step, CxfTag.body, then);
+        let otherwise = block_of(g, stop, hs, he);
+        add(g, step, CxfTag.otherwise, otherwise);
+        increment = step;
+        let yes = synthetic(g, e_boolean, "true", hs, he);
+        let binding = hidden_binding(g, flag, true, yes, hs, he);
+        statements.push(binding);
+    }
+    let us = start_of(g, user);
+    let ue = end_of(g, user);
+    let body = stmt_node(g, s_block, us, ue, 0);
+    add(g, body, CxfTag.statements, element);
+    add(g, body, CxfTag.statements, user);
+    let loop = stmt_node(g, s_for, start, ue, 0);
+    add_some(g, loop, CxfTag.label, label);
+    add(g, loop, CxfTag.condition, condition);
+    add(g, loop, CxfTag.increment, increment);
+    add(g, loop, CxfTag.body, body);
+    statements.push(loop);
+    let wrapper = stmt_node(g, s_block, start, ue, 0);
+    add_flag(g, wrapper, CxfTag.range_for, range);
+    add_flag(g, wrapper, CxfTag.for_in, for_in);
+    add_flag(g, wrapper, CxfTag.for_exclusive, exclusive);
+    for (var i: usize = 0; i < statements.len(); i += 1) {
+        let part = statements[i];
+        add(g, wrapper, CxfTag.statements, part);
+    }
+    return ok(wrapper);
+}
+
+/// C++ `stmt`.
+fn stmt(g: &mut G): u32 fails Stop {
+    discard try enter(g);
+    let result = try stmt_inner(g);
+    leave(g);
+    return ok(result);
+}
+
+fn stmt_inner(g: &mut G): u32 fails Stop {
+    if (at(g, "{")) {
+        return block(g);
+    }
+    if (at_condition(g)) {
+        return err(bail(g));
+    }
+    if (at(g, "unsafe") && g.rem == false && next_is(g, 1, "{")) {
+        let keyword = take(g);
+        let inner = try block(g);
+        add(g, inner, CxfTag.unsafe_block, 1);
+        let start = start_at(g, keyword);
+        set_start(g, inner, start);
+        return ok(inner);
+    }
+    let start = peek_start(g);
+    var label: u32 = 0;
+    let here = g.pos;
+    if (g.rem == false && valid_identifier(g, here) && next_is(g, 1, ":")) {
+        let word = take(g);
+        discard take(g);
+        if (at(g, "while") == false && at(g, "for") == false) {
+            return err(bail(g));
+        }
+        label = str_at(g, word);
+    }
+    var st: u32 = 0;
+    if (at(g, "match")) {
+        let value = try expr(g, 1, true, true);
+        if (sub_of(g, value) == e_match) {
+            st = stmt_node(g, s_match, start, start, 0);
+            discard eat(g, ";");
+        } else {
+            st = stmt_node(g, s_expression, start, start, 0);
+            discard try need(g, ";");
+        }
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.expr, value);
+    } else if (eat(g, "if")) {
+        var name: u32 = 0;
+        var condition: u32 = 0;
+        var kind = s_if;
+        if (eat(g, "let")) {
+            if (let_name_form(g) == false) {
+                return if_let_pattern(g, start, label);
+            }
+            kind = s_if_let;
+            let word = try identifier(g);
+            name = str_at(g, word);
+            g.locals.push(name);
+            discard try need(g, "=");
+            condition = try expr(g, 1, false, false);
+        } else {
+            discard try need(g, "(");
+            condition = try expr(g, 1, true, false);
+            discard try need(g, ")");
+        }
+        let body = try block(g);
+        var otherwise: u32 = 0;
+        if (eat(g, "else")) {
+            if (at(g, "if")) {
+                otherwise = try stmt(g);
+            } else {
+                otherwise = try block(g);
+            }
+        }
+        st = stmt_node(g, kind, start, start, name);
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.condition, condition);
+        add(g, st, CxfTag.body, body);
+        add_some(g, st, CxfTag.otherwise, otherwise);
+    } else if (eat(g, "while")) {
+        if (at(g, "let")) {
+            return while_let(g, start, label);
+        }
+        discard try need(g, "(");
+        let condition = try expr(g, 1, true, false);
+        discard try need(g, ")");
+        let body = try block(g);
+        st = stmt_node(g, s_while, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.condition, condition);
+        add(g, st, CxfTag.body, body);
+    } else if (eat(g, "for")) {
+        discard try need(g, "(");
+        if (peek_kind(g) == lex::word && (next_is(g, 1, "in") || next_is(g, 1, ","))) {
+            return range_for(g, start, label);
+        }
+        var init: u32 = 0;
+        var condition: u32 = 0;
+        var increment: u32 = 0;
+        if (at(g, ";") == false) {
+            init = try simple(g, false);
+        }
+        discard try need(g, ";");
+        if (at(g, ";") == false) {
+            condition = try expr(g, 1, true, false);
+        }
+        discard try need(g, ";");
+        if (at(g, ")") == false) {
+            increment = try simple(g, false);
+        }
+        discard try need(g, ")");
+        let body = try block(g);
+        st = stmt_node(g, s_for, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add_some(g, st, CxfTag.init, init);
+        add_some(g, st, CxfTag.condition, condition);
+        add_some(g, st, CxfTag.increment, increment);
+        add(g, st, CxfTag.body, body);
+    } else if (at(g, "discard") || at(g, "defer")) {
+        var kind = s_discard;
+        if (at(g, "defer")) {
+            kind = s_defer;
+        }
+        discard take(g);
+        let value = try expr(g, 1, true, false);
+        discard try need(g, ";");
+        st = stmt_node(g, kind, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.expr, value);
+    } else if (g.generator && at(g, "yield")) {
+        let word = take(g);
+        let ws = start_at(g, word);
+        let value = try value_expr(g);
+        let ve = end_of(g, value);
+        let e = expr_node(g, e_await, ws, ve, 0);
+        add(g, e, CxfTag.yield_value, 1);
+        add(g, e, CxfTag.args, value);
+        discard try need(g, ";");
+        st = stmt_node(g, s_expression, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.expr, e);
+    } else if (eat(g, "return")) {
+        var value: u32 = 0;
+        if (at(g, ";") == false) {
+            value = try value_expr(g);
+        }
+        discard try need(g, ";");
+        st = stmt_node(g, s_return, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add_some(g, st, CxfTag.expr, value);
+    } else if (at(g, "break") || at(g, "continue")) {
+        var kind = s_break;
+        if (at(g, "continue")) {
+            kind = s_continue;
+        }
+        discard take(g);
+        var target = label;
+        if (at(g, ";") == false) {
+            let word = try identifier(g);
+            target = str_at(g, word);
+        }
+        discard try need(g, ";");
+        st = stmt_node(g, kind, start, start, 0);
+        add_some(g, st, CxfTag.label, target);
+    } else {
+        if (at(g, "unsafe") || at(g, "tasks") || at(g, "match") || at(g, "discard") ||
+            at(g, "drop") || at(g, "const") || label != 0) {
+            return err(bail(g));
+        }
+        return simple(g, true);
+    }
+    let end = prev_end(g);
+    set_end(g, st, end);
+    return ok(st);
+}
+
+// ---------------------------------------------------------------- declarations
+
+/// C++ `BodyMark`: parser state a body parse may change.
+struct Mark {
+    pos: usize;
+    hidden_loops: usize;
+    hidden_destructures: usize;
+    flags: u32;
+}
+
+fn flag_bits(g: &mut G): u32 {
+    return b(g.range_value_used) | b(g.inclusive_range_used) << 1 | b(g.text_literals) << 2 |
+        b(g.c_text_literals) << 3;
+}
+
+fn body_mark(g: &mut G): Mark {
+    let bits = flag_bits(g);
+    return Mark { pos: g.pos, hidden_loops: g.hidden_loops, hidden_destructures: g.hidden_destructures, flags: bits };
+}
+
+/// C++ `body_unchanged` (closures / embeds / conditions / diagnostics cannot change here: any of
+/// them stops the parse).
+fn body_unchanged(g: &mut G, m: Mark): bool {
+    if (g.hidden_loops != m.hidden_loops || g.hidden_destructures != m.hidden_destructures ||
+        flag_bits(g) != m.flags) {
+        return false;
+    }
+    for (var k = m.pos; k < g.pos && k < count(g); k += 1) {
+        if (kind_at(g, k) == lex::word && (tok(g, k, "StringView") || tok(g, k, "CStr") ||
+            tok(g, k, "WStr") || tok(g, k, "struct") || tok(g, k, "enum"))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// One function's parsed head (C++ `Function` fields the parser sets), built into a node last.
+struct Head {
+    start: usize;
+    end: usize;
+    name: u32;
+    public_symbol: bool;
+    inline_hint: u32;
+    destructor_target: u32;
+    const_fn: bool;
+    unsafe_function: bool;
+    async_function: bool;
+    generator: bool;
+    c_abi: u32;
+    abi: u32;
+    c_variadic: bool;
+    receiver_path: u32;
+    qualifier: u32;
+    result: u32;
+    borrow_from: u32;
+    /// `list` ranges: generics, parameters, borrow_from_fields, borrow_from_more.
+    generics_from: usize;
+    generics_to: usize;
+    params_from: usize;
+    params_to: usize;
+    fields_from: usize;
+    fields_to: usize;
+    more_from: usize;
+    more_to: usize;
+}
+
+fn head_new(start: usize): Head {
+    return Head {
+        start: start, end: start, name: 0, public_symbol: false, inline_hint: 0, destructor_target: 0,
+        const_fn: false, unsafe_function: false, async_function: false, generator: false, c_abi: 0,
+        abi: 0, c_variadic: false, receiver_path: 0, qualifier: 0, result: 0, borrow_from: 0,
+        generics_from: 0, generics_to: 0, params_from: 0, params_to: 0, fields_from: 0,
+        fields_to: 0, more_from: 0, more_to: 0,
+    };
+}
+
+/// C++ `owner_params` (one token scan on first need): the type parameter names of the generic
+/// struct / enum `owner`, appended to `tparams`.
+fn owner_params(g: &mut G, owner: u32) {
+    if (g.owners_scanned == false) {
+        g.owners_scanned = true;
+        let n = count(g);
+        for (var i: usize = 0; i + 2 < n; i += 1) {
+            if ((tok(g, i, "struct") == false && tok(g, i, "enum") == false) ||
+                kind_at(g, i + 1) != lex::word || tok(g, i + 2, "<") == false) {
+                continue;
+            }
+            let key = str_at(g, i + 1);
+            var angle: i64 = 1;
+            var expect = true;
+            for (var j = i + 3; j < n && angle > 0; j += 1) {
+                if (tok(g, j, "{") || tok(g, j, ";")) {
+                    break;
+                }
+                if (tok(g, j, "<")) {
+                    angle += 1;
+                } else if (tok(g, j, ">")) {
+                    angle -= 1;
+                } else if (tok(g, j, ">>")) {
+                    angle -= 2;
+                } else if (angle == 1 && tok(g, j, ",")) {
+                    expect = true;
+                } else if (angle == 1 && expect && kind_at(g, j) == lex::word &&
+                    ((tok(g, j, "linear") || tok(g, j, "ref") || tok(g, j, "const")) && j + 1 < n &&
+                        kind_at(g, j + 1) == lex::word) == false) {
+                    let name = str_at(g, j);
+                    g.owner_names.push(key);
+                    g.owner_names.push(name);
+                    expect = false;
+                }
+            }
+        }
+    }
+    for (var i: usize = 0; i + 1 < g.owner_names.len(); i += 2) {
+        if (g.owner_names[i] == owner) {
+            let name = g.owner_names[i + 1];
+            g.tparams.push(name);
+        }
+    }
+}
+
+/// The text of string `id` before its first '.' as a string id (0 = no '.').
+fn owner_of(g: &mut G, id: u32): u32 {
+    let bytes = (*g.a).string_bytes(id);
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == b'.') {
+            buf_clear(g);
+            for (var k: usize = 0; k < i; k += 1) {
+                let c = (*g.a).string_bytes(id)[k];
+                g.buf.push(c);
+            }
+            return buf_done(g);
+        }
+    }
+    return 0;
+}
+
+fn has_dot(g: &mut G, id: u32): bool {
+    let bytes = (*g.a).string_bytes(id);
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        if (bytes[i] == b'.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// A `params name: T` parameter's type is `Slice<T>` (`&[T]` unsized).
+fn shared_slice(g: &mut G, ty: u32): bool {
+    if (sub_of(g, ty) != ast::ty_compose || get(g, ty, CxfTag.form) != f_shared) {
+        return false;
+    }
+    let view = get(g, ty, CxfTag.element);
+    return sub_of(g, view) == ast::ty_array && get(g, view, CxfTag.length_hi) == 0xffffffff;
+}
+
+/// C++ `signature` into `h` (generics + parameters land in `list`).
+fn signature(g: &mut G, h: &mut Head, closure: bool) fails Stop {
+    h.generics_from = g.list.len();
+    discard try generic_params(g);
+    h.generics_to = g.list.len();
+    g.tparams.clear();
+    for (var i = h.generics_from; i < h.generics_to; i += 1) {
+        let p = g.list[i];
+        let name = text_of(g, p);
+        g.tparams.push(name);
+    }
+    if (closure == false) {
+        var owner_name = h.name;
+        if (h.destructor_target != 0) {
+            owner_name = h.destructor_target;
+        }
+        let owner = owner_of(g, owner_name);
+        if (owner != 0) {
+            owner_params(g, owner);
+        }
+    }
+    discard try need(g, "(");
+    h.params_from = g.list.len();
+    var last_params = false;
+    if (at(g, ")") == false) {
+        while (true) {
+            if (at(g, "...")) {
+                if (h.c_abi != 1) {
+                    return err(bail(g));
+                }
+                discard take(g);
+                h.c_variadic = true;
+                if (at(g, ")") == false) {
+                    return err(bail(g));
+                }
+                break;
+            }
+            let here = g.pos;
+            let variadic = at(g, "params") && here + 1 < count(g) && g.rem == false &&
+                kind_at(g, here + 1) == lex::word && reserved(g, here + 1) == false;
+            if (last_params) {
+                return err(bail(g));
+            }
+            if (variadic) {
+                discard take(g);
+            }
+            let mutable_binding = eat(g, "var");
+            let name = try identifier(g);
+            discard try need(g, ":");
+            let ty = try type_of(g);
+            if (variadic && shared_slice(g, ty) == false) {
+                return err(bail(g));
+            }
+            let name_id = str_at(g, name);
+            let ns = start_at(g, name);
+            let ne = end_at(g, name);
+            let p = leaf(g, ast::k_parameter, 0, ns, ne, name_id);
+            add(g, p, CxfTag.type_, ty);
+            add_flag(g, p, CxfTag.mutable_binding, mutable_binding);
+            add_flag(g, p, CxfTag.params, variadic);
+            g.list.push(p);
+            last_params = variadic;
+            if (eat(g, ",") == false || at(g, ")")) {
+                break;
+            }
+        }
+    }
+    h.params_to = g.list.len();
+    discard try need(g, ")");
+    if (h.destructor_target != 0 && (at(g, ":") || at(g, "fails"))) {
+        return err(bail(g));
+    }
+    if (eat(g, ":")) {
+        h.result = try type_of(g);
+    }
+    if (eat(g, "fails")) {
+        var value = h.result;
+        if (value == 0) {
+            value = void_type(g);
+        }
+        let error = try type_of(g);
+        let id = leaf(g, ast::k_type, ast::ty_result, 0, 0, 0);
+        add(g, id, CxfTag.element, value);
+        add(g, id, CxfTag.error, error);
+        h.result = id;
+    }
+    h.fields_from = g.list.len();
+    h.fields_to = h.fields_from;
+    h.more_from = h.fields_from;
+    h.more_to = h.fields_from;
+    if (eat(g, "from")) {
+        if (h.destructor_target != 0) {
+            return err(bail(g));
+        }
+        let source = try identifier(g);
+        h.borrow_from = str_at(g, source);
+        while (eat(g, ".")) {
+            let field = try identifier(g);
+            let field_id = str_at(g, field);
+            g.list.push(field_id);
+        }
+        h.fields_to = g.list.len();
+        h.more_from = h.fields_to;
+        while (eat(g, ",")) {
+            let other = try identifier(g);
+            let other_id = str_at(g, other);
+            g.list.push(other_id);
+            if (h.fields_to != h.fields_from || at(g, ".")) {
+                return err(bail(g));
+            }
+        }
+        h.more_to = g.list.len();
+    }
+    return ok();
+}
+
+/// The Function node of head `h` with `body` (its `list` ranges are dropped from `list`).
+fn function_node(g: &mut G, h: &mut Head, body: u32): u32 {
+    let f = leaf(g, ast::k_function, 0, h.start, h.end, h.name);
+    add_some(g, f, CxfTag.inline_hint, h.inline_hint);
+    add_some(g, f, CxfTag.destructor_target, h.destructor_target);
+    add_some(g, f, CxfTag.borrow_from, h.borrow_from);
+    for (var i = h.fields_from; i < h.fields_to; i += 1) {
+        let v = g.list[i];
+        add(g, f, CxfTag.borrow_from_fields, v);
+    }
+    add_flag(g, f, CxfTag.c_variadic, h.c_variadic);
+    if (h.abi != 0) {
+        add(g, f, CxfTag.abi, h.abi);
+    }
+    for (var i = h.more_from; i < h.more_to; i += 1) {
+        let v = g.list[i];
+        add(g, f, CxfTag.borrow_from_more, v);
+    }
+    add_flag(g, f, CxfTag.public_symbol, h.public_symbol);
+    add_flag(g, f, CxfTag.unsafe_function, h.unsafe_function);
+    add_flag(g, f, CxfTag.const_fn, h.const_fn);
+    if (h.c_abi != 0) {
+        add(g, f, CxfTag.c_abi, h.c_abi);
+    }
+    add_flag(g, f, CxfTag.async_function, h.async_function);
+    add_flag(g, f, CxfTag.generator, h.generator);
+    for (var i = h.generics_from; i < h.generics_to; i += 1) {
+        let v = g.list[i];
+        add(g, f, CxfTag.generics, v);
+    }
+    add_some(g, f, CxfTag.receiver_path, h.receiver_path);
+    add_some(g, f, CxfTag.conformance_qualifier, h.qualifier);
+    add_some(g, f, CxfTag.result, h.result);
+    for (var i = h.params_from; i < h.params_to; i += 1) {
+        let v = g.list[i];
+        add(g, f, CxfTag.parameters, v);
+    }
+    add_some(g, f, CxfTag.body, body);
+    g.list.truncate(h.generics_from);
+    return f;
+}
+
+/// C++ `portable_signature` (parse-time fields only).
+fn portable(g: &mut G, h: &mut Head): bool {
+    return has_dot(g, h.name) == false && str_is(g, h.name, "main") == false &&
+        h.destructor_target == 0 && h.generics_to == h.generics_from && h.const_fn == false &&
+        h.async_function == false && h.generator == false && h.c_abi == 0;
+}
+
+fn empty_block(g: &mut G, start: usize, end: usize): u32 {
+    return stmt_node(g, s_block, start, end, 0);
+}
+
+/// C++ `expression_body` (after the signature, at `=>`).
+fn expression_body(g: &mut G, h: &mut Head): u32 fails Stop {
+    let arrow = try need(g, "=>");
+    if (at(g, "{")) {
+        return err(bail(g));
+    }
+    var plain_void = h.result == 0;
+    if (h.result != 0 && sub_of(g, h.result) == ast::ty_named && get(g, h.result, CxfTag.args) == 0) {
+        let name = text_of(g, h.result);
+        plain_void = str_is(g, name, "void") || str_is(g, name, "never");
+    }
+    let start = peek_start(g);
+    let value = try expr(g, 1, true, false);
+    let close = try need(g, ";");
+    let end = end_at(g, close);
+    var kind = s_return;
+    if (plain_void) {
+        kind = s_expression;
+    }
+    let st = stmt_node(g, kind, start, end, 0);
+    add(g, st, CxfTag.expr, value);
+    let a = start_at(g, arrow);
+    return ok(block_of(g, st, a, end));
+}
+
+/// Module-level node lists (C++ `Module` vectors), built into the module node last.
+struct Lists {
+    imports: ArrayList<u32>;
+    constants: ArrayList<u32>;
+    aliases: ArrayList<u32>;
+    structures: ArrayList<u32>;
+    enumerations: ArrayList<u32>;
+    globals: ArrayList<u32>;
+    interfaces: ArrayList<u32>;
+    functions: ArrayList<u32>;
+    conformances: ArrayList<u32>;
+    associated_definitions: ArrayList<u32>;
+    static_asserts: ArrayList<u32>;
+    /// `pub(std)` names: (name, start, end) triples in declaration order.
+    std_only: ArrayList<u32>;
+    tests: ArrayList<u32>;
+}
+
+/// C++ `conformance_list` after `impl` (the target is named type `target`).
+fn conformance_list(g: &mut G, m: &mut Lists, target: u32, ts: usize, te: usize, statement: bool, owner: usize, owner_enumeration: bool) fails Stop {
+    while (true) {
+        let start = peek_start(g);
+        let unsafe_marker = eat(g, "unsafe");
+        let is = peek_start(g);
+        let ty = try type_of(g);
+        let ie = prev_end(g);
+        let c = leaf(g, ast::k_conformance, 0, start, ie, 0);
+        add(g, c, CxfTag.interface_type, ty);
+        let target_copy = (*g.a).copy(target);
+        add(g, c, CxfTag.target, target_copy);
+        add(g, c, CxfTag.interface_span, is as u32);
+        add(g, c, CxfTag.interface_span_end, ie as u32);
+        add(g, c, CxfTag.target_span, ts as u32);
+        add(g, c, CxfTag.target_span_end, te as u32);
+        add_flag(g, c, CxfTag.unsafe_marker, unsafe_marker);
+        add_flag(g, c, CxfTag.statement, statement);
+        if (owner != no_owner) {
+            add(g, c, CxfTag.owner, owner as u32);
+        }
+        add_flag(g, c, CxfTag.owner_enumeration, owner_enumeration);
+        m.conformances.push(c);
+        if (eat(g, ",") == false) {
+            break;
+        }
+    }
+    return ok();
+}
+
+/// No `@` directive / gated part here (not ported yet).
+fn no_directive(g: &mut G) fails Stop {
+    if (at(g, "@")) {
+        return err(bail(g));
+    }
+    return ok();
+}
+
+/// C++ `visibility(&std_only)` (top level): `pub(std)` records its span in `std_start` /
+/// `std_end`.
+fn visibility(g: &mut G): bool fails Stop {
+    if (at(g, "public")) {
+        return err(bail(g));
+    }
+    let start = peek_start(g);
+    if (eat(g, "pub") == false) {
+        return ok(false);
+    }
+    if (at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")")) {
+        discard take(g);
+        discard take(g);
+        let close = take(g);
+        g.std_start = start;
+        g.std_end = end_at(g, close);
+    }
+    return ok(true);
+}
+
+fn field_visibility(g: &mut G): bool fails Stop {
+    if (at(g, "public")) {
+        return err(bail(g));
+    }
+    let visible = eat(g, "pub");
+    if (visible && at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")")) {
+        return err(bail(g));
+    }
+    return ok(visible);
+}
+
+/// The last '.'-separated part of string `id` as a string id.
+fn last_part(g: &mut G, id: u32): u32 {
+    let n = (*g.a).string_bytes(id).len();
+    var from: usize = 0;
+    for (var i: usize = 0; i < n; i += 1) {
+        if ((*g.a).string_bytes(id)[i] == b'.') {
+            from = i + 1;
+        }
+    }
+    if (from == 0) {
+        return id;
+    }
+    buf_clear(g);
+    for (var i = from; i < n; i += 1) {
+        let c = (*g.a).string_bytes(id)[i];
+        g.buf.push(c);
+    }
+    return buf_done(g);
+}
+
+/// `struct` fields (after `{`) into structure node `s` (+ default constants into `m`).
+fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool) fails Stop {
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        try no_directive(g);
+        let visible = try field_visibility(g);
+        let field = try identifier(g);
+        discard try need(g, ":");
+        let ty = try type_of(g);
+        var default_value: u32 = 0;
+        if (at(g, "=")) {
+            if (generic) {
+                return err(bail(g));
+            }
+            discard take(g);
+            default_value = try expr(g, 1, true, false);
+        }
+        let close = try need(g, ";");
+        let field_id = str_at(g, field);
+        let fs = start_at(g, field);
+        let fe = end_at(g, close);
+        let f = leaf(g, ast::k_field, 0, fs, fe, field_id);
+        add(g, f, CxfTag.type_, ty);
+        add_flag(g, f, CxfTag.public_symbol, visible);
+        if (default_value != 0) {
+            add(g, f, CxfTag.has_default, 1);
+            buf_clear(g);
+            buf_text(g, "$default$");
+            buf_str(g, name);
+            buf_byte(g, b'$');
+            buf_str(g, field_id);
+            let hidden = buf_done(g);
+            let ds = start_of(g, default_value);
+            let de = end_of(g, default_value);
+            let c = leaf(g, ast::k_constant, 0, ds, de, hidden);
+            let ty_copy = (*g.a).copy(ty);
+            add(g, c, CxfTag.type_, ty_copy);
+            add(g, c, CxfTag.expr, default_value);
+            m.constants.push(c);
+        }
+        add(g, s, CxfTag.fields, f);
+    }
+    return ok();
+}
+
+/// One top-level declaration (C++ `module()` loop body) at `start`.
+fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) fails Stop {
+    let start = peek_start(g);
+    try target_annotations(g);
+    let here = g.pos;
+    let public_import = at(g, "pub") && next_is(g, 1, "import");
+    if (public_import) {
+        discard take(g);
+    }
+    if (eat(g, "import")) {
+        if (*started) {
+            return err(bail(g));
+        }
+        let name = try plain_path(g);
+        if (at(g, ".")) {
+            return err(bail(g));
+        }
+        var alias = last_part(g, name);
+        if (eat(g, "as")) {
+            let word = try identifier(g);
+            alias = str_at(g, word);
+        }
+        let close = try need(g, ";");
+        let end = end_at(g, close);
+        let i = leaf(g, ast::k_import, 0, start, end, 0);
+        add(g, i, CxfTag.path, name);
+        add(g, i, CxfTag.alias, alias);
+        add_flag(g, i, CxfTag.public_symbol, public_import);
+        m.imports.push(i);
+        return ok();
+    }
+    *started = true;
+    if (at(g, "static_assert")) {
+        let assertion = try expr(g, 1, true, false);
+        if (sub_of(g, assertion) != e_call) {
+            return err(bail(g));
+        }
+        let close = try need(g, ";");
+        let end = end_at(g, close);
+        let a = leaf(g, ast::k_static_assert, 0, start, end, 0);
+        add(g, a, CxfTag.expr, assertion);
+        m.static_asserts.push(a);
+        return ok();
+    }
+    var quoted = false;
+    if (at(g, "test") && here + 1 < count(g) && kind_at(g, here + 1) == lex::text) {
+        let ls = start_at(g, here + 1);
+        quoted = g.src[ls] == b'"';
+    }
+    if (quoted) {
+        return test_declaration(g, m, start);
+    }
+    var h = head_new(start);
+    h.end = peek_end(g);
+    h.public_symbol = try visibility(g);
+    if (at(g, "inline") || at(g, "noinline")) {
+        let word = take(g);
+        h.inline_hint = str_at(g, word);
+        if (at(g, "fn") == false) {
+            return err(bail(g));
+        }
+    }
+    if (at(g, "const") && next_is(g, 1, "fn")) {
+        discard take(g);
+        h.const_fn = true;
+    } else if (eat(g, "const")) {
+        let word = try identifier(g);
+        var name = str_at(g, word);
+        if (at(g, ".")) {
+            discard take(g);
+            let member = try identifier(g);
+            buf_clear(g);
+            buf_str(g, name);
+            buf_byte(g, b'.');
+            buf_tok(g, member);
+            name = buf_done(g);
+        }
+        discard try need(g, ":");
+        let ty = try type_of(g);
+        discard try need(g, "=");
+        let value = try expr(g, 1, true, false);
+        let close = try need(g, ";");
+        let end = end_at(g, close);
+        let c = leaf(g, ast::k_constant, 0, start, end, name);
+        add(g, c, CxfTag.type_, ty);
+        add(g, c, CxfTag.expr, value);
+        add_flag(g, c, CxfTag.public_symbol, h.public_symbol);
+        m.constants.push(c);
+        return ok();
+    }
+    if (eat(g, "type")) {
+        let word = try identifier(g);
+        let after = g.pos;
+        if (at(g, "<") && owner_args_follow(g, after)) {
+            // Explicit owner args (`type H<T>.I.X`) are not ported yet.
+            return err(bail(g));
+        }
+        if (at(g, ".") || at(g, "::")) {
+            return associated_definition(g, m, start, word, h.public_symbol);
+        }
+        let name = str_at(g, word);
+        let from = g.list.len();
+        discard try generic_params(g);
+        if (at(g, ".")) {
+            return err(bail(g));
+        }
+        discard try need(g, "=");
+        let target = try type_of(g);
+        let close = try need(g, ";");
+        let end = end_at(g, close);
+        let a = leaf(g, ast::k_alias, 0, start, end, name);
+        add(g, a, CxfTag.target, target);
+        add_flag(g, a, CxfTag.public_symbol, h.public_symbol);
+        add_list(g, a, CxfTag.generics, from);
+        m.aliases.push(a);
+        return ok();
+    }
+    let linear_enum = at(g, "linear") && (next_is(g, 1, "enum") || (next_is(g, 1, "ref") && next_is(g, 2, "enum")));
+    if (linear_enum) {
+        discard take(g);
+    }
+    let ref_enum = at(g, "ref") && next_is(g, 1, "enum");
+    if (ref_enum) {
+        discard take(g);
+    }
+    if (eat(g, "enum")) {
+        return enumeration(g, m, module_name, &h, ref_enum, linear_enum);
+    }
+    if (eat(g, "distinct")) {
+        let word = try identifier(g);
+        let name = str_at(g, word);
+        try no_directive(g);
+        discard try need(g, ":");
+        let rs = peek_start(g);
+        let repr = try type_of(g);
+        let close = try need(g, ";");
+        let close_end1 = end_at(g, close);
+        let s = leaf(g, ast::k_structure, 0, start, close_end1, name);
+        add(g, s, CxfTag.module_name, module_name);
+        let repr_name = intern(g, "repr");
+        let ce = start_at(g, close);
+        let f = leaf(g, ast::k_field, 0, rs, ce, repr_name);
+        add(g, f, CxfTag.type_, repr);
+        add(g, s, CxfTag.fields, f);
+        add_flag(g, s, CxfTag.public_symbol, h.public_symbol);
+        add(g, s, CxfTag.distinct_, 1);
+        m.structures.push(s);
+        return ok();
+    }
+    let c_enum = at(g, "c") && next_is(g, 1, "enum");
+    let c_opaque = at(g, "c") && next_is(g, 1, "opaque");
+    if (c_enum || c_opaque) {
+        return c_record(g, m, module_name, &h, c_enum);
+    }
+    let reflect_struct = at(g, "reflect") && (next_is(g, 1, "struct") || (next_is(g, 1, "c") && next_is(g, 2, "struct")));
+    if (reflect_struct) {
+        discard take(g);
+    }
+    let c_struct = at(g, "c") && next_is(g, 1, "struct");
+    let c_union = at(g, "c") && next_is(g, 1, "union");
+    let linear_struct = at(g, "linear") && (next_is(g, 1, "struct") || (next_is(g, 1, "ref") && next_is(g, 2, "struct")));
+    if (linear_struct) {
+        discard take(g);
+    }
+    let ref_struct = at(g, "ref") && next_is(g, 1, "struct");
+    if (c_struct || c_union || ref_struct) {
+        discard take(g);
+    }
+    if (c_union) {
+        discard take(g);
+    }
+    if (c_union || eat(g, "struct")) {
+        let word = try identifier(g);
+        let name = str_at(g, word);
+        try no_directive(g);
+        let s = leaf(g, ast::k_structure, 0, start, start, name);
+        add(g, s, CxfTag.module_name, module_name);
+        let from = g.list.len();
+        discard try generic_params(g);
+        let generic = g.list.len() > from;
+        var generics = ArrayList<u32>.new();
+        for (var i = from; i < g.list.len(); i += 1) {
+            let p = g.list[i];
+            let pn = text_of(g, p);
+            generics.push(pn);
+        }
+        add_list(g, s, CxfTag.generics, from);
+        if (at(g, ":")) {
+            return err(bail(g));
+        }
+        if (eat(g, "impl")) {
+            let target = named_type(g, name);
+            let ws = start_at(g, word);
+            let we = end_at(g, word);
+            let owner = m.structures.len();
+            try conformance_list(g, m, target, ws, we, false, owner, false);
+        }
+        discard try need(g, "{");
+        g.tparams.clear();
+        g.tparams.extend_from_slice(generics.as_slice());
+        try struct_fields(g, m, s, name, generic);
+        g.tparams.clear();
+        let close = try need(g, "}");
+        let end = end_at(g, close);
+        set_end(g, s, end);
+        add_flag(g, s, CxfTag.public_symbol, h.public_symbol);
+        add_flag(g, s, CxfTag.c_layout, c_struct || c_union);
+        add_flag(g, s, CxfTag.reflect, reflect_struct);
+        add_flag(g, s, CxfTag.c_union, c_union);
+        add_flag(g, s, CxfTag.ref_struct, ref_struct);
+        add_flag(g, s, CxfTag.linear, linear_struct);
+        m.structures.push(s);
+        return ok();
+    }
+    let unsafe_interface = at(g, "unsafe") && next_is(g, 1, "interface");
+    if (unsafe_interface) {
+        discard take(g);
+    }
+    if (eat(g, "interface")) {
+        return interface_declaration(g, m, module_name, &h, unsafe_interface);
+    }
+    var c_storage = false;
+    let after = g.pos + 1;
+    if ((at(g, "extern") || at(g, "export")) && g.rem == false && after < count(g) &&
+        kind_at(g, after) == lex::word) {
+        let keyword = take(g);
+        let abi_token = take(g);
+        h.abi = try abi_word(g, abi_token);
+        let is_extern = tok(g, keyword, "extern");
+        c_storage = is_extern && (at(g, "let") || at(g, "var"));
+        if (c_storage && h.abi != 0) {
+            return err(bail(g));
+        }
+        if (c_storage == false && at(g, "fn") == false && (at(g, "unsafe") && next_is(g, 1, "fn")) == false) {
+            return err(bail(g));
+        }
+        h.c_abi = 2;
+        if (is_extern) {
+            h.c_abi = 1;
+        }
+        h.unsafe_function = is_extern;
+    }
+    if (at(g, "fn") == false) {
+        var per_thread = false;
+        if (at(g, "thread_local") && next_is(g, 1, "static") && c_storage == false) {
+            discard take(g);
+            per_thread = true;
+        }
+        if (at(g, "static") && c_storage == false) {
+            discard take(g);
+            let word = try identifier(g);
+            let name = str_at(g, word);
+            discard try need(g, ":");
+            let ty = try type_of(g);
+            discard try need(g, "=");
+            let value = try expr(g, 1, true, false);
+            let close = try need(g, ";");
+            let close_end2 = end_at(g, close);
+            let gl = leaf(g, ast::k_global, 0, start, close_end2, name);
+            add(g, gl, CxfTag.annotation, ty);
+            add(g, gl, CxfTag.initializer, value);
+            add_flag(g, gl, CxfTag.public_symbol, h.public_symbol);
+            add(g, gl, CxfTag.is_static, 1);
+            add_flag(g, gl, CxfTag.per_thread, per_thread);
+            m.globals.push(gl);
+            return ok();
+        }
+        if (per_thread) {
+            return err(bail(g));
+        }
+        if (at(g, "var") || at(g, "let")) {
+            let keyword = take(g);
+            let mutable_binding = tok(g, keyword, "var");
+            let word = try identifier(g);
+            let name = str_at(g, word);
+            var ty: u32 = 0;
+            if (eat(g, ":")) {
+                ty = try type_of(g);
+            }
+            var value: u32 = 0;
+            if (c_storage) {
+                if (ty == 0 || at(g, "=")) {
+                    return err(bail(g));
+                }
+            } else {
+                discard try need(g, "=");
+                value = try expr(g, 1, true, false);
+            }
+            let close = try need(g, ";");
+            let close_end3 = end_at(g, close);
+            let gl = leaf(g, ast::k_global, 0, start, close_end3, name);
+            add_some(g, gl, CxfTag.annotation, ty);
+            add_some(g, gl, CxfTag.initializer, value);
+            add_flag(g, gl, CxfTag.mutable_binding, mutable_binding);
+            add_flag(g, gl, CxfTag.public_symbol, h.public_symbol);
+            add_flag(g, gl, CxfTag.c_extern, c_storage);
+            m.globals.push(gl);
+            return ok();
+        }
+        if (eat(g, "drop")) {
+            if (h.public_symbol) {
+                return err(bail(g));
+            }
+            h.destructor_target = intern(g, "<pending>");
+        }
+    }
+    let head = g.pos;
+    if (statement_word(g, head) && h.destructor_target == 0 && h.inline_hint == 0) {
+        let j = path_end(g, head);
+        if (tok(g, j, "impl") || tok(g, j, "<")) {
+            if (h.public_symbol) {
+                return err(bail(g));
+            }
+            return conformance_statement(g, m);
+        }
+    }
+    var written_unsafe = false;
+    if (at(g, "unsafe") && next_is(g, 1, "fn")) {
+        discard take(g);
+        h.unsafe_function = true;
+        written_unsafe = true;
+    }
+    if (at(g, "async") && next_is(g, 1, "fn")) {
+        discard take(g);
+        h.async_function = true;
+    } else if (at(g, "gen") && next_is(g, 1, "fn")) {
+        discard take(g);
+        h.async_function = true;
+        h.generator = true;
+    }
+    // A conformance statement, `impl`, a `later` word or an error: not ported / C++ reports it.
+    discard try need(g, "fn");
+    return function_declaration(g, m, &mut h, written_unsafe);
+}
+
+fn function_declaration(g: &mut G, m: &mut Lists, h: &mut Head, written_unsafe: bool) fails Stop {
+    var qualifiers: usize = 0;
+    h.name = try path(g, &mut qualifiers);
+    if (at(g, "<")) {
+        // Owner args (`fn List<T>.m`) or the fn's own generics: owner args are not ported yet.
+        let k = g.pos;
+        if (owner_args_follow(g, k)) {
+            return err(bail(g));
+        }
+    }
+    if (at(g, ".")) {
+        var qualifier: u32 = 0;
+        let member = try receiver_tail(g, &mut qualifier);
+        if (qualifiers != 0 || qualifier != 0) {
+            h.receiver_path = named_type(g, h.name);
+            h.qualifier = qualifier;
+        }
+        buf_clear(g);
+        buf_str(g, h.name);
+        buf_byte(g, b'.');
+        buf_tok(g, member);
+        h.name = buf_done(g);
+    } else if (qualifiers != 0) {
+        return err(bail(g));
+    }
+    if (at(g, ".") || at(g, "::")) {
+        return err(bail(g));
+    }
+    if (h.destructor_target != 0) {
+        h.destructor_target = h.name;
+        buf_clear(g);
+        buf_text(g, "$drop.");
+        buf_str(g, h.name);
+        h.name = buf_done(g);
+    }
+    try signature(g, h, false);
+    g.locals.clear();
+    for (var i = h.params_from; i < h.params_to; i += 1) {
+        let p = g.list[i];
+        let pn = text_of(g, p);
+        g.locals.push(pn);
+    }
+    if (h.c_abi == 1 && (at(g, "{") || at(g, "=>"))) {
+        h.c_abi = 3;
+        h.unsafe_function = written_unsafe;
+    }
+    var body: u32 = 0;
+    var lazy_start: usize = 0;
+    var lazy_end: usize = 0;
+    var portable_body = false;
+    var expression_form = false;
+    if (h.c_abi == 1) {
+        if (at(g, "{") || at(g, "=>")) {
+            return err(bail(g));
+        }
+        let close = try need(g, ";");
+        let cs = start_at(g, close);
+        let ce = end_at(g, close);
+        body = empty_block(g, cs, ce);
+    } else {
+        g.generator = h.generator;
+        if (peek_kind(g) == lex::lazy_body && portable(g, h)) {
+            let skipped = take(g);
+            lazy_start = start_at(g, skipped);
+            lazy_end = end_at(g, skipped);
+            body = empty_block(g, lazy_start, lazy_end);
+            portable_body = true;
+        } else if (at(g, "=>")) {
+            body = try expression_body(g, h);
+            expression_form = true;
+        } else {
+            let mark = body_mark(g);
+            body = try block(g);
+            portable_body = portable(g, h) && body_unchanged(g, mark);
+        }
+        g.generator = false;
+    }
+    g.tparams.clear();
+    h.end = end_of(g, body);
+    let f = function_node(g, h, body);
+    if (lazy_end != 0) {
+        add(g, f, CxfTag.lazy_body, lazy_start as u32);
+        add(g, f, CxfTag.lazy_body_end, lazy_end as u32);
+    }
+    add_flag(g, f, CxfTag.body_portable, portable_body);
+    add_flag(g, f, CxfTag.expression_body, expression_form);
+    m.functions.push(f);
+    return ok();
+}
+
+/// C++ `skip_owner_args` would skip a `<..>` at `k` (it is followed by `.`).
+fn owner_args_follow(g: &mut G, k: usize): bool {
+    var nesting: i64 = 0;
+    let n = count(g);
+    for (var i = k; i < n && kind_at(g, i) != lex::end; i += 1) {
+        if (tok(g, i, "<")) {
+            nesting += 1;
+        } else if (tok(g, i, ">")) {
+            nesting -= 1;
+        } else if (tok(g, i, ">>")) {
+            nesting -= 2;
+        } else if (tok(g, i, ";") || tok(g, i, "{") || tok(g, i, "}") || tok(g, i, "(") || tok(g, i, "=")) {
+            return false;
+        }
+        if (nesting > 64 || nesting < 0) {
+            return false;
+        }
+        if (nesting == 0) {
+            return i + 1 < n && tok(g, i + 1, ".");
+        }
+    }
+    return false;
+}
+
+/// C++ `qualifier_follows` from token `k`.
+fn qualifier_follows(g: &mut G, k: usize): bool {
+    var angle: i64 = 0;
+    let n = count(g);
+    for (var i = k; i < n; i += 1) {
+        if (kind_at(g, i) == lex::end || tok(g, i, "(") || tok(g, i, ")") || tok(g, i, "{") ||
+            tok(g, i, "}") || tok(g, i, ";") || tok(g, i, "=")) {
+            return false;
+        }
+        if (tok(g, i, "<")) {
+            angle += 1;
+        } else if (token_byte(g, i) == b'>') {
+            let len = end_at(g, i) - start_at(g, i);
+            for (var c: usize = 0; c < len; c += 1) {
+                let at_c = start_at(g, i) + c;
+                if (g.src[at_c] != b'>') {
+                    return false;
+                }
+            }
+            angle -= len as i64;
+            if (angle < 0) {
+                return false;
+            }
+            if (angle == 0) {
+                return i + 1 < n && tok(g, i + 1, ".");
+            }
+        }
+    }
+    return false;
+}
+
+fn enumeration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, ref_enum: bool, linear: bool) fails Stop {
+    let word = try identifier(g);
+    let name = str_at(g, word);
+    let e = leaf(g, ast::k_enumeration, 0, h.start, h.start, name);
+    add(g, e, CxfTag.module_name, module_name);
+    add_flag(g, e, CxfTag.public_symbol, h.public_symbol);
+    let from = g.list.len();
+    discard try generic_params(g);
+    add_list(g, e, CxfTag.generics, from);
+    if (eat(g, "impl")) {
+        let target = named_type(g, name);
+        let ws = start_at(g, word);
+        let we = end_at(g, word);
+        let owner = m.enumerations.len();
+        try conformance_list(g, m, target, ws, we, false, owner, true);
+    }
+    discard try need(g, "{");
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        if (at_condition(g)) {
+            return err(bail(g));
+        }
+        let vw = try identifier(g);
+        let vname = str_at(g, vw);
+        let vs = start_at(g, vw);
+        let ve = end_at(g, vw);
+        let v = leaf(g, ast::k_variant, 0, vs, ve, vname);
+        if (at(g, "wraps")) {
+            let keyword = take(g);
+            let cause = try type_of(g);
+            let cause_name = intern(g, "cause");
+            let ks = start_at(g, keyword);
+            let ke = end_at(g, keyword);
+            let f = leaf(g, ast::k_field, 0, ks, ke, cause_name);
+            add(g, f, CxfTag.type_, cause);
+            add(g, f, CxfTag.public_symbol, 1);
+            add(g, v, CxfTag.fields, f);
+            add(g, v, CxfTag.wraps, 1);
+        } else if (eat(g, "{")) {
+            if (at(g, "}") == false) {
+                while (true) {
+                    let visible = try field_visibility(g);
+                    let field = try identifier(g);
+                    discard try need(g, ":");
+                    let ty = try type_of(g);
+                    let fname = str_at(g, field);
+                    let fs = start_at(g, field);
+                    let fe = end_at(g, field);
+                    let f = leaf(g, ast::k_field, 0, fs, fe, fname);
+                    add(g, f, CxfTag.type_, ty);
+                    add_flag(g, f, CxfTag.public_symbol, visible);
+                    add(g, v, CxfTag.fields, f);
+                    if (eat(g, ",") == false || at(g, "}")) {
+                        break;
+                    }
+                }
+            }
+            let close = try need(g, "}");
+            let end = end_at(g, close);
+            set_end(g, v, end);
+        }
+        add(g, e, CxfTag.variants, v);
+        if (eat(g, ",") == false) {
+            break;
+        }
+    }
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    set_end(g, e, end);
+    add_flag(g, e, CxfTag.ref_enum, ref_enum);
+    add_flag(g, e, CxfTag.linear, linear);
+    m.enumerations.push(e);
+    return ok();
+}
+
+/// `c enum E[: T] [impl I] { .. }` / `c opaque N;` (at `c`).
+fn c_record(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, c_enum: bool) fails Stop {
+    discard take(g);
+    discard take(g);
+    let word = try identifier(g);
+    let name = str_at(g, word);
+    try no_directive(g);
+    let s = leaf(g, ast::k_structure, 0, h.start, h.start, name);
+    add(g, s, CxfTag.module_name, module_name);
+    add_flag(g, s, CxfTag.public_symbol, h.public_symbol);
+    add_flag(g, s, CxfTag.distinct_, c_enum);
+    add_flag(g, s, CxfTag.c_enum, c_enum);
+    add_flag(g, s, CxfTag.c_opaque, c_enum == false);
+    if (c_enum == false) {
+        let close = try need(g, ";");
+        let end = end_at(g, close);
+        set_end(g, s, end);
+        m.structures.push(s);
+        return ok();
+    }
+    let rs = peek_start(g);
+    var repr: u32 = 0;
+    if (eat(g, ":")) {
+        repr = try type_of(g);
+    } else {
+        let c_int = intern(g, "c_int");
+        repr = named_type(g, c_int);
+    }
+    let repr_name = intern(g, "repr");
+    let re = prev_end(g);
+    let f = leaf(g, ast::k_field, 0, rs, re, repr_name);
+    add(g, f, CxfTag.type_, repr);
+    add(g, s, CxfTag.fields, f);
+    if (eat(g, "impl")) {
+        let target = named_type(g, name);
+        let ws = start_at(g, word);
+        let we = end_at(g, word);
+        let owner = m.structures.len();
+        try conformance_list(g, m, target, ws, we, false, owner, false);
+    }
+    discard try need(g, "{");
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        let member = try identifier(g);
+        discard try need(g, "=");
+        buf_clear(g);
+        if (eat(g, "-")) {
+            buf_byte(g, b'-');
+        }
+        let number = take(g);
+        if (kind_at(g, number) != lex::number) {
+            return err(bail(g));
+        }
+        buf_tok(g, number);
+        let value = buf_done(g);
+        let mname = str_at(g, member);
+        let ms = start_at(g, member);
+        let me = end_at(g, number);
+        let c = leaf(g, ast::k_c_enum_member, 0, ms, me, mname);
+        add(g, c, CxfTag.value, value);
+        add(g, s, CxfTag.c_enum_members, c);
+        if (eat(g, ",") == false) {
+            break;
+        }
+    }
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    set_end(g, s, end);
+    m.structures.push(s);
+    return ok();
+}
+
+/// C++ `associated_type(false)` (after `type`): an interface's `type Name[: B + ..];`.
+fn associated_type(g: &mut G, head: usize, is_ref: bool): u32 fails Stop {
+    let word = try identifier(g);
+    let name = str_at(g, word);
+    let ws = start_at(g, word);
+    let we = end_at(g, word);
+    let a = leaf(g, ast::k_associated_type, 0, ws, we, name);
+    if (eat(g, ":")) {
+        let bound = leaf(g, ast::k_generic, 0, ws, we, name);
+        while (true) {
+            var q: usize = 0;
+            let path_id = try path(g, &mut q);
+            add(g, bound, CxfTag.bounds, path_id);
+            var args: u32 = 0;
+            if (at(g, "<")) {
+                args = try type_arguments(g);
+            }
+            add(g, bound, CxfTag.bound_args, args);
+            if (eat(g, "+") == false) {
+                break;
+            }
+        }
+        add(g, a, CxfTag.bound, bound);
+    }
+    let close = try need(g, ";");
+    let end = end_at(g, close);
+    set_end(g, a, end);
+    add_flag(g, a, CxfTag.ref, is_ref);
+    add(g, a, CxfTag.head, head as u32);
+    return ok(a);
+}
+
+fn interface_declaration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, unsafe_interface: bool) fails Stop {
+    let word = try identifier(g);
+    let name = str_at(g, word);
+    let i = leaf(g, ast::k_interface, 0, h.start, h.start, name);
+    add(g, i, CxfTag.module_name, module_name);
+    add_flag(g, i, CxfTag.public_symbol, h.public_symbol);
+    let from = g.list.len();
+    discard try generic_params(g);
+    add_list(g, i, CxfTag.generics, from);
+    discard try need(g, "{");
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        if (at(g, "type")) {
+            let keyword = take(g);
+            let head = start_at(g, keyword);
+            let a = try associated_type(g, head, false);
+            add(g, i, CxfTag.types, a);
+            continue;
+        }
+        if (at(g, "const")) {
+            let keyword = take(g);
+            let head = start_at(g, keyword);
+            let cw = try identifier(g);
+            let cname = str_at(g, cw);
+            let cs = start_at(g, cw);
+            discard try need(g, ":");
+            let ty = try type_of(g);
+            if (at(g, "=")) {
+                return err(bail(g));
+            }
+            let close = try need(g, ";");
+            let close_end4 = end_at(g, close);
+            let c = leaf(g, ast::k_associated_const, 0, cs, close_end4, cname);
+            add(g, c, CxfTag.type_, ty);
+            add(g, c, CxfTag.head, head as u32);
+            add(g, i, CxfTag.constants, c);
+            continue;
+        }
+        if (at(g, "ref") && next_is(g, 1, "type")) {
+            let head = peek_start(g);
+            discard take(g);
+            discard take(g);
+            let a = try associated_type(g, head, true);
+            add(g, i, CxfTag.types, a);
+            continue;
+        }
+        let start = peek_start(g);
+        var r = head_new(start);
+        r.end = peek_end(g);
+        r.unsafe_function = eat(g, "unsafe");
+        discard try need(g, "fn");
+        let rw = try identifier(g);
+        r.name = str_at(g, rw);
+        try signature(g, &mut r, false);
+        if (r.params_to > r.params_from) {
+            let lastp = g.list[r.params_to - 1];
+            if (get(g, lastp, CxfTag.params) != 0) {
+                return err(bail(g));
+            }
+        }
+        g.tparams.clear();
+        let close = try need(g, ";");
+        r.end = end_at(g, close);
+        let f = function_node(g, &mut r, 0);
+        add(g, i, CxfTag.requirements, f);
+    }
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    set_end(g, i, end);
+    add_flag(g, i, CxfTag.unsafe_interface, unsafe_interface);
+    m.interfaces.push(i);
+    return ok();
+}
+
+/// C++ `test_declaration` (at `test`).
+fn test_declaration(g: &mut G, m: &mut Lists, start: usize) fails Stop {
+    discard take(g);
+    let literal = take(g);
+    buf_clear(g);
+    let ls = start_at(g, literal);
+    let le = end_at(g, literal);
+    discard try decode_text(g, ls, le);
+    if (g.buf.len() == 0) {
+        return err(bail(g));
+    }
+    for (var i: usize = 0; i < g.buf.len(); i += 1) {
+        if (g.buf[i] < 0x20 || g.buf[i] == 0x7f) {
+            return err(bail(g));
+        }
+    }
+    let test_name = buf_done(g);
+    var panics: u32 = 0;
+    if (eat(g, "panics")) {
+        let code = take(g);
+        let cs = start_at(g, code);
+        let ce = end_at(g, code);
+        if (kind_at(g, code) != lex::word || ce - cs != 5 || g.src[cs] != b'P') {
+            return err(bail(g));
+        }
+        for (var i = cs + 1; i < ce; i += 1) {
+            if (g.src[i] < b'0' || g.src[i] > b'9') {
+                return err(bail(g));
+            }
+        }
+        panics = str_at(g, code);
+    }
+    for (var i: usize = 0; i < m.tests.len(); i += 1) {
+        if (m.tests[i] == test_name) {
+            return err(bail(g));
+        }
+    }
+    let n = m.tests.len();
+    m.tests.push(test_name);
+    let name = hidden_name(g, "$test", n);
+    g.locals.clear();
+    let body = try block(g);
+    let end = end_of(g, body);
+    let f = leaf(g, ast::k_function, 0, start, end, name);
+    add(g, f, CxfTag.body, body);
+    add(g, f, CxfTag.test, 1);
+    add(g, f, CxfTag.test_name, test_name);
+    add_some(g, f, CxfTag.test_panics, panics);
+    m.functions.push(f);
+    return ok();
+}
+
+/// `conformance_list` owner for a conformance with none (a statement).
+const no_owner: usize = 0xffffffff;
+
+/// The `Lists` lengths before one declaration (its new items take its `@target` conditions).
+struct Sizes {
+    imports: usize;
+    constants: usize;
+    aliases: usize;
+    structures: usize;
+    enumerations: usize;
+    globals: usize;
+    interfaces: usize;
+    functions: usize;
+    conformances: usize;
+    associated_definitions: usize;
+    static_asserts: usize;
+}
+
+/// Gives each of `items[from..]` a copy of the current `@target` conditions.
+fn gate(g: &mut G, items: &ArrayList<u32>, from: usize) {
+    for (var i = from; i < items.len(); i += 1) {
+        let id = items[i];
+        for (var k: usize = 0; k < g.conds.len(); k += 1) {
+            let c = g.conds[k];
+            let copy = (*g.a).copy(c);
+            (*g.a).add(id, CxfTag.target_conditions, copy);
+        }
+    }
+}
+
+/// C++ `target_annotations` into `g.conds` (`@build::` conditions and built-in annotations
+/// are not ported yet: they stop the parse).
+fn target_annotations(g: &mut G) fails Stop {
+    g.conds.clear();
+    while (at(g, "@")) {
+        let start = take(g);
+        let space = try identifier(g);
+        if (tok(g, space, "target") == false) {
+            return err(bail(g));
+        }
+        discard try need(g, "::");
+        let c = try condition_term(g, start);
+        g.conds.push(c);
+    }
+    return ok();
+}
+
+/// C++ `condition_term` (`start` = the token the condition's span starts at).
+fn condition_term(g: &mut G, start: usize): u32 fails Stop {
+    discard try enter(g);
+    let name = try identifier(g);
+    if (tok(g, name, "build")) {
+        return err(bail(g));
+    }
+    var kind: u32 = 0;
+    if (tok(g, name, "any")) {
+        kind = 1;
+    } else if (tok(g, name, "all")) {
+        kind = 2;
+    } else if (tok(g, name, "not")) {
+        kind = 3;
+    }
+    if (kind == 0) {
+        let c = try condition_leaf(g, start, name);
+        leave(g);
+        return ok(c);
+    }
+    discard try need(g, "(");
+    if (at(g, ")")) {
+        return err(bail(g));
+    }
+    let from = g.list.len();
+    while (true) {
+        let here = g.pos;
+        let child = try condition_term(g, here);
+        g.list.push(child);
+        if (eat(g, ",") == false) {
+            break;
+        }
+    }
+    let close = try need(g, ")");
+    if (kind == 3 && g.list.len() - from != 1) {
+        return err(bail(g));
+    }
+    let s = start_at(g, start);
+    let e = end_at(g, close);
+    let predicate = str_at(g, name);
+    let node = leaf(g, ast::k_predicate, 0, s, e, 0);
+    add(g, node, CxfTag.predicate, predicate);
+    add(g, node, CxfTag.kind, kind);
+    add_list(g, node, CxfTag.children, from);
+    leave(g);
+    return ok(node);
+}
+
+/// C++ `condition_leaf` + `target_predicate_value` (the `feature` predicate is not ported yet).
+fn condition_leaf(g: &mut G, start: usize, name: usize): u32 fails Stop {
+    discard try need(g, "(");
+    if (peek_kind(g) != lex::text || peek_byte(g) != b'"') {
+        return err(bail(g));
+    }
+    let argument = take(g);
+    let ls = start_at(g, argument);
+    let le = end_at(g, argument);
+    buf_clear(g);
+    discard try decode_text(g, ls, le);
+    let value = buf_done(g);
+    let close = try need(g, ")");
+    if (predicate_value(g, name, value) == false) {
+        return err(bail(g));
+    }
+    let s = start_at(g, start);
+    let e = end_at(g, close);
+    let predicate = str_at(g, name);
+    let node = leaf(g, ast::k_predicate, 0, s, e, 0);
+    add(g, node, CxfTag.predicate, predicate);
+    add(g, node, CxfTag.value, value);
+    return ok(node);
+}
+
+/// The host's target predicate tables (src/target.cpp `condition_predicate` +
+/// `target_predicate_value`): true when predicate token `name` exists and takes string `value`.
+fn predicate_value(g: &mut G, name: usize, value: u32): bool {
+    let ns = start_at(g, name);
+    let ne = end_at(g, name);
+    let name_bytes = g.src[ns..ne];
+    let f = g.host.predicate;
+    let context = g.host.context;
+    var known: u32 = 0;
+    unsafe {
+        known = f(context, name_bytes.as_ptr(), name_bytes.len() as u64, name_bytes.as_ptr(), 0, 0);
+    }
+    if (known != 1) {
+        return false;
+    }
+    let value_bytes = (*g.a).string_bytes(value);
+    var valid: u32 = 0;
+    unsafe {
+        valid = f(context, name_bytes.as_ptr(), name_bytes.len() as u64, value_bytes.as_ptr(), value_bytes.len() as u64, 1);
+    }
+    return valid == 1;
+}
+
+/// C++ `path_end`: the token index after the path `Word {:: Word}` at word `k`.
+fn path_end(g: &mut G, k: usize): usize {
+    var j = k;
+    while (j + 2 < count(g) && tok(g, j + 1, "::") && statement_word(g, j + 2)) {
+        j += 2;
+    }
+    return j + 1;
+}
+
+/// C++ `receiver_tail` (at `.`): the member token; `qualifier` = the interface qualifier type
+/// (`.I<A>.m`, `.m::I.m`; 0 = none).
+fn receiver_tail(g: &mut G, qualifier: &mut u32): usize fails Stop {
+    discard try need(g, ".");
+    let first = try member_name(g);
+    var qualifier_path = str_at(g, first);
+    var module_qualified = false;
+    if (at(g, "::")) {
+        buf_clear(g);
+        buf_tok(g, first);
+        while (eat(g, "::")) {
+            let part = try identifier(g);
+            buf_byte(g, b'.');
+            buf_tok(g, part);
+        }
+        qualifier_path = buf_done(g);
+        module_qualified = true;
+    }
+    let here = g.pos;
+    if (module_qualified == false && at(g, ".") == false && (at(g, "<") && qualifier_follows(g, here)) == false) {
+        return ok(first);
+    }
+    let q = named_type(g, qualifier_path);
+    if (at(g, "<")) {
+        let args = try type_arguments(g);
+        add(g, q, CxfTag.args, args);
+    }
+    *qualifier = q;
+    discard try need(g, ".");
+    return member_name(g);
+}
+
+/// C++ `type T[::..].[I<..>.]Name = X;` after `type T` (`word`).
+fn associated_definition(g: &mut G, m: &mut Lists, start: usize, word: usize, visible: bool) fails Stop {
+    if (visible) {
+        return err(bail(g));
+    }
+    buf_clear(g);
+    buf_tok(g, word);
+    while (eat(g, "::")) {
+        let part = try identifier(g);
+        buf_byte(g, b'.');
+        buf_tok(g, part);
+    }
+    let owner = buf_done(g);
+    let here = g.pos;
+    if (at(g, "<") && owner_args_follow(g, here)) {
+        return err(bail(g));
+    }
+    let owner_type = named_type(g, owner);
+    var qualifier: u32 = 0;
+    let member = try receiver_tail(g, &mut qualifier);
+    discard try need(g, "=");
+    g.tparams.clear();
+    if (has_dot(g, owner) == false) {
+        owner_params(g, owner);
+    }
+    let ty = try type_of(g);
+    g.tparams.clear();
+    let close = try need(g, ";");
+    let end = end_at(g, close);
+    let name = str_at(g, member);
+    let a = leaf(g, ast::k_associated_definition, 0, start, end, name);
+    add(g, a, CxfTag.owner, owner_type);
+    add_some(g, a, CxfTag.interface_, qualifier);
+    add(g, a, CxfTag.type_, ty);
+    m.associated_definitions.push(a);
+    return ok();
+}
+
+/// C++ module-scope `T impl I<..>, ..;` (a bounded head `Name<T: B>` is not ported yet).
+fn conformance_statement(g: &mut G, m: &mut Lists) fails Stop {
+    let ts = peek_start(g);
+    let from = g.list.len();
+    var target: u32 = 0;
+    if (bounded_statement_head(g)) {
+        let word = take(g);
+        let name = str_at(g, word);
+        target = named_type(g, name);
+        discard try generic_params(g);
+    } else {
+        target = try type_of(g);
+        if (sub_of(g, target) != ast::ty_named) {
+            return err(bail(g));
+        }
+    }
+    let te = prev_end(g);
+    if (at(g, "impl") == false) {
+        return err(bail(g));
+    }
+    discard take(g);
+    let first = m.conformances.len();
+    try conformance_list(g, m, target, ts, te, true, no_owner, false);
+    for (var k = first; k < m.conformances.len(); k += 1) {
+        let c = m.conformances[k];
+        for (var i = from; i < g.list.len(); i += 1) {
+            let p = g.list[i];
+            let copy = (*g.a).copy(p);
+            (*g.a).add(c, CxfTag.statement_generics, copy);
+        }
+    }
+    g.list.truncate(from);
+    discard try need(g, ";");
+    return ok();
+}
+
+/// C++ `bounded_statement_head`: at `Name<.. P: B ..>` (a `:` right after a word in the group).
+fn bounded_statement_head(g: &mut G): bool {
+    let k = g.pos;
+    let n = count(g);
+    if (k + 1 >= n || tok(g, k + 1, "<") == false) {
+        return false;
+    }
+    var depth: i64 = 0;
+    var bounded = false;
+    for (var i = k + 1; i < n; i += 1) {
+        if (kind_at(g, i) == lex::end || tok(g, i, "{") || tok(g, i, "}") || tok(g, i, "=") || tok(g, i, ";")) {
+            return false;
+        }
+        if (tok(g, i, "<")) {
+            depth += 1;
+        } else if (token_byte(g, i) == b'>') {
+            let run = closer_run(g, i) as i64;
+            if (run == 0) {
+                return false;
+            }
+            depth -= run;
+            if (depth <= 0) {
+                return bounded;
+            }
+        } else if (i >= k + 3 && tok(g, i, ":") && statement_word(g, i - 1)) {
+            bounded = true;
+        }
+    }
+    return false;
+}
+
+/// Appends a (name, `pub(std)` start, end) triple per item of `items[from..]`.
+fn std_names(g: &mut G, out: &mut ArrayList<u32>, items: &ArrayList<u32>, from: usize) {
+    for (var i = from; i < items.len(); i += 1) {
+        let id = items[i];
+        let name = text_of(g, id);
+        out.push(name);
+        out.push(g.std_start as u32);
+        out.push(g.std_end as u32);
+    }
+}
+
+/// True when string `x` sorts before string `y` (byte order, C++ `std::string` `<`).
+fn str_less(g: &mut G, x: u32, y: u32): bool {
+    let a = (*g.a).string_bytes(x).len();
+    let b2 = (*g.a).string_bytes(y).len();
+    for (var i: usize = 0; i < a && i < b2; i += 1) {
+        let cx = (*g.a).string_bytes(x)[i];
+        let cy = (*g.a).string_bytes(y)[i];
+        if (cx != cy) {
+            return cx < cy;
+        }
+    }
+    return a < b2;
+}
+
+/// C++ `Module::std_only` (sorted by name, the first span per name) as k_std_only children.
+fn std_only_nodes(g: &mut G, root: u32, entries: &ArrayList<u32>) {
+    var order = ArrayList<usize>.new();
+    for (var i: usize = 0; i < entries.len(); i += 3) {
+        let name = entries[i];
+        var at_index = order.len();
+        var duplicate = false;
+        for (var k: usize = 0; k < order.len(); k += 1) {
+            let other = entries[order[k]];
+            if (other == name || str_is_same(g, other, name)) {
+                duplicate = true;
+                break;
+            }
+            if (str_less(g, name, other)) {
+                at_index = k;
+                break;
+            }
+        }
+        if (duplicate == false) {
+            order.insert(at_index, i);
+        }
+    }
+    for (var k: usize = 0; k < order.len(); k += 1) {
+        let i = order[k];
+        let name = entries[i];
+        let s = entries[i + 1] as usize;
+        let e = entries[i + 2] as usize;
+        let node = leaf(g, ast::k_std_only, 0, s, e, name);
+        (*g.a).add(root, CxfTag.std_only, node);
+    }
+}
+
+fn str_is_same(g: &mut G, x: u32, y: u32): bool {
+    return str_less(g, x, y) == false && str_less(g, y, x) == false;
+}
+
+fn add_all(g: &mut G, id: u32, tag: CxfTag, items: &ArrayList<u32>) {
+    for (var i: usize = 0; i < items.len(); i += 1) {
+        let v = items[i];
+        (*g.a).add(id, tag, v);
+    }
+}
+
+/// C++ `module()`.
+fn module_file(g: &mut G): u32 fails Stop {
+    try target_annotations(g);
+    var module_conds = ArrayList<u32>.new();
+    module_conds.extend_from_slice(g.conds.as_slice());
+    discard try need(g, "module");
+    let name = try plain_path(g);
+    if (at(g, ".")) {
+        return err(bail(g));
+    }
+    discard try need(g, ";");
+    var m = Lists {
+        imports: ArrayList<u32>.new(),
+        constants: ArrayList<u32>.new(),
+        aliases: ArrayList<u32>.new(),
+        structures: ArrayList<u32>.new(),
+        enumerations: ArrayList<u32>.new(),
+        globals: ArrayList<u32>.new(),
+        interfaces: ArrayList<u32>.new(),
+        functions: ArrayList<u32>.new(),
+        conformances: ArrayList<u32>.new(),
+        associated_definitions: ArrayList<u32>.new(),
+        static_asserts: ArrayList<u32>.new(),
+        std_only: ArrayList<u32>.new(),
+        tests: ArrayList<u32>.new(),
+    };
+    var started = false;
+    while (peek_kind(g) != lex::end) {
+        g.tparams.clear();
+        g.locals.clear();
+        let before = Sizes {
+            imports: m.imports.len(),
+            constants: m.constants.len(),
+            aliases: m.aliases.len(),
+            structures: m.structures.len(),
+            enumerations: m.enumerations.len(),
+            globals: m.globals.len(),
+            interfaces: m.interfaces.len(),
+            functions: m.functions.len(),
+            conformances: m.conformances.len(),
+            associated_definitions: m.associated_definitions.len(),
+            static_asserts: m.static_asserts.len(),
+        };
+        g.std_end = 0;
+        try declaration(g, &mut m, name, &mut started);
+        if (g.std_end != 0) {
+            std_names(g, &mut m.std_only, &m.functions, before.functions);
+            std_names(g, &mut m.std_only, &m.constants, before.constants);
+            std_names(g, &mut m.std_only, &m.aliases, before.aliases);
+            std_names(g, &mut m.std_only, &m.structures, before.structures);
+            std_names(g, &mut m.std_only, &m.enumerations, before.enumerations);
+            std_names(g, &mut m.std_only, &m.globals, before.globals);
+            std_names(g, &mut m.std_only, &m.interfaces, before.interfaces);
+        }
+        if (g.conds.len() != 0) {
+            gate(g, &m.imports, before.imports);
+            gate(g, &m.constants, before.constants);
+            gate(g, &m.aliases, before.aliases);
+            gate(g, &m.structures, before.structures);
+            gate(g, &m.enumerations, before.enumerations);
+            gate(g, &m.globals, before.globals);
+            gate(g, &m.interfaces, before.interfaces);
+            gate(g, &m.functions, before.functions);
+            gate(g, &m.conformances, before.conformances);
+            gate(g, &m.associated_definitions, before.associated_definitions);
+            gate(g, &m.static_asserts, before.static_asserts);
+        }
+    }
+    if (g.range_value_used) {
+        let path_id = intern(g, "std.ops.Range");
+        let alias = intern(g, "$Range");
+        let i = leaf(g, ast::k_import, 0, 0, 0, 0);
+        add(g, i, CxfTag.path, path_id);
+        add(g, i, CxfTag.alias, alias);
+        m.imports.push(i);
+    }
+    if (g.inclusive_range_used) {
+        let path_id = intern(g, "std.ops.RangeInclusive");
+        let alias = intern(g, "$RangeInclusive");
+        let i = leaf(g, ast::k_import, 0, 0, 0, 0);
+        add(g, i, CxfTag.path, path_id);
+        add(g, i, CxfTag.alias, alias);
+        m.imports.push(i);
+    }
+    let root = leaf(g, ast::k_module, 0, 0, 0, name);
+    add_all(g, root, CxfTag.imports, &m.imports);
+    add_all(g, root, CxfTag.constants, &m.constants);
+    add_all(g, root, CxfTag.aliases, &m.aliases);
+    add_all(g, root, CxfTag.structures, &m.structures);
+    add_all(g, root, CxfTag.enumerations, &m.enumerations);
+    add_all(g, root, CxfTag.globals, &m.globals);
+    add_all(g, root, CxfTag.interfaces, &m.interfaces);
+    add_all(g, root, CxfTag.functions, &m.functions);
+    add_all(g, root, CxfTag.conformances, &m.conformances);
+    add_all(g, root, CxfTag.associated_definitions, &m.associated_definitions);
+    add_all(g, root, CxfTag.static_asserts, &m.static_asserts);
+    add_all(g, root, CxfTag.target_conditions, &module_conds);
+    std_only_nodes(g, root, &m.std_only);
+    let text = g.text_literals;
+    let c_text = g.c_text_literals;
+    add_flag(g, root, CxfTag.text_literals, text);
+    add_flag(g, root, CxfTag.c_text_literals, c_text);
+    return ok(root);
+}
+
+/// C++ `lazy_body`: the tokens are one body `{..}` + End (`locals` = the parameters).
+fn lazy_body(g: &mut G): u32 fails Stop {
+    g.tparams.clear();
+    g.generator = false;
+    g.range_value_used = true;
+    g.inclusive_range_used = true;
+    g.text_literals = true;
+    g.c_text_literals = true;
+    let mark = body_mark(g);
+    let body = try block(g);
+    if (peek_kind(g) != lex::end || body_unchanged(g, mark) == false) {
+        g.refused = true;
+        return err(bail(g));
+    }
+    return ok(body);
+}

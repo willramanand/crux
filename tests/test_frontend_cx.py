@@ -15,6 +15,9 @@
   byte-identical across runs.
 - P3.2 importer: CRUX_INTERNAL_AST_ROUNDTRIP=1 (C++ parse -> arena -> Module) keeps the ast dump
   and diagnostics; selftest `ast` / `ast:<case>`: every Reader bound is E9000.
+- P3.2 parser: a program of every ported declaration form parses in Crux (fallback 0) to the C++
+  ast dump with the same diagnostics; selftest `parse`: every cxf_parse bound (`invalid`), lazy
+  locals + refusal, nesting / expression limits and syntax errors stop (`unsupported`).
 """
 import json
 import os
@@ -238,6 +241,96 @@ def ast_import(cruxc, work):
               and words in result.stderr, f"ast bound {case} is E9000", result)
 
 
+# Every declaration form grammar.cx ports (no closures / interpolation: those fall back).
+DECLS_PROGRAM = """module decls;
+
+import std::io;
+
+const LIMIT: i32 = 4;
+type Count = i32;
+
+enum Shade {
+    light,
+    dark,
+}
+
+struct Point {
+    x: i32 = 0;
+    y: i32 = 0;
+}
+
+distinct Meters: i32;
+
+interface Sized {
+    type Unit;
+    fn size(self: &Self): i32;
+}
+
+Point impl Sized;
+type Point.Unit = i32;
+
+fn Point.size(self: &Point): i32 {
+    return self.x + self.y;
+}
+
+static_assert(LIMIT == 4);
+
+@target::os("windows")
+extern C fn GetTickCount(): u32;
+
+pub(std) fn helper(): Count {
+    return LIMIT;
+}
+
+let BASE: i32 = 0;
+
+fn main(): i32 {
+    let p = Point { x: 1, y: 2 };
+    let shade = Shade.dark;
+    if (shade == Shade.light) {
+        return 1;
+    }
+    let total = p.size() + helper() + BASE;
+    return total - 7;
+}
+
+test "point size" {
+    let p = Point { x: 3, y: 4 };
+    assert(p.size() == 7);
+}
+"""
+
+
+def crux_parser(cruxc, work):
+    """P3.2 parser (compiler/src/syntax/grammar.cx): the Crux parse is the C++ parse."""
+    program = work / "decls.cx"
+    program.write_text(DECLS_PROGRAM, encoding="utf-8")
+    dumps = {}
+    results = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"parse-{side}.dump"
+        dump.unlink(missing_ok=True)
+        results[side] = run([cruxc, "check", program, f"--frontend={side}", "--format", "json",
+                             "--cache-root", work / ("cache-parse-" + side)], work,
+                            CRUX_INTERNAL_DUMP=f"ast:{dump}", CRUX_INTERNAL_PARSE_STATS="1")
+        dumps[side] = ast_blocks(dump)
+    cxx, crux = results["cxx"], results["crux"]
+    fallback = re.search(r"parse fallback (\d+) of (\d+)", crux.stderr)
+    check(fallback is not None and fallback.group(1) == "0" and int(fallback.group(2)) > 0,
+          "crux parser takes every declaration form (no fallback)", crux)
+    check(dumps["crux"] != [] and dumps["cxx"] == dumps["crux"],
+          "crux parser: same ast dump as the C++ parser")
+    # The global `let` is E0901 in the checker: diagnostics after a Crux parse match.
+    check(cxx.returncode == crux.returncode and cxx.stdout == crux.stdout and "E0901" in crux.stdout,
+          "crux parser: same exit + diagnostics", crux)
+
+    hello = work / "hello.cx"
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="parse")
+    check(result.returncode == 0 and "cxfront selftest parse: ok" in result.stderr,
+          "selftest parse (cxf_parse bounds, lazy refusal, depth limits)", result)
+
+
 def main():
     cruxc, crux, work =Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     shutil.rmtree(work, ignore_errors=True)
@@ -317,6 +410,7 @@ def main():
     lexer(cruxc, work)
     ast_dump(cruxc, work)
     ast_import(cruxc, work)
+    crux_parser(cruxc, work)
 
     for failure in failures:
         print("FAIL", failure)

@@ -12,6 +12,10 @@
 #include "stack.hpp"
 
 #include <array>
+#include <algorithm>
+#include <tuple>
+#include <memory>
+#include <chrono>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -713,6 +717,13 @@ std::optional<Module> take_file(Source& source, const std::vector<Token>& tokens
                                 CxfParseStatus status, const CxfAst& view) {
     if (status == CxfParseStatus_unsupported) {
         file_fallbacks.fetch_add(1, std::memory_order_relaxed);
+        // CRUX_INTERNAL_PARSE_STATS=2 also names each fallback's stop token (port coverage).
+        static const bool sites = environment_value("CRUX_INTERNAL_PARSE_STATS").value_or("") == "2";
+        if (sites && view.unsupported_at < tokens.size()) {
+            const auto& t = tokens[view.unsupported_at];
+            std::fprintf(stderr, "parse fallback at %s:%u `%s`\n", source.path.c_str(),
+                         static_cast<unsigned>(t.span.start), t.text.c_str());
+        }
         return std::nullopt;
     }
     if (status != CxfParseStatus_parsed && status != CxfParseStatus_stopped) {
@@ -1019,9 +1030,195 @@ bool ast_selftest(Source& source, const std::string& which) {
     return false;
 }
 
+// ---- CRUX_INTERNAL_FRONTEND_SELFTEST=parse: the cxf_parse boundary (frontend-crux.md
+// "Security review points"), one check per mitigation ----
+
+namespace {
+struct ParseCase {
+    Source source;
+    std::vector<Token> tokens;
+    std::unique_ptr<TokenColumns> columns;
+    explicit ParseCase(const std::string& text) {
+        source.path = "<parse selftest>";
+        source.text = text;
+        source.validate();
+        tokens = lex(source);
+        columns = std::make_unique<TokenColumns>(tokens);
+    }
+};
+CxfParseStatus parse_with(CxfSession* session, const CxfParseInput& in, CxfAst& out) {
+    return cxf_parse(session, &in, &out);
+}
+} // namespace
+
+bool parse_selftest() {
+    CxfSession* session = thread_session();
+    if (!session) {
+        return false;
+    }
+    ParseCase file("module m;\nfn f(a: i32): i32 {\n    return a;\n}\n");
+    CxfAst out{};
+    const auto good = file.columns->input(file.source, 0);
+    if (parse_with(session, good, out) != CxfParseStatus_parsed || out.root == 0 ||
+        out.kinds[out.root] != ast::k_module) {
+        return false;
+    }
+    const auto imported = ast::import_module(out, ast::limits_for(file.source));
+    if (imported.module.functions.size() != 1 || imported.module.functions[0].name != "f") {
+        return false;
+    }
+    // Each malformed input is `invalid` before any token is read past its column.
+    const auto invalid = [&](CxfParseInput in) {
+        return parse_with(session, in, out) == CxfParseStatus_invalid;
+    };
+    auto too_long = good;
+    too_long.len = uint64_t{1} << 32;
+    auto empty = good;
+    empty.count = 0;
+    auto mode = good;
+    mode.mode = 2;
+    auto no_kinds = good;
+    no_kinds.kinds = nullptr;
+    auto no_text = good;
+    no_text.text = nullptr;
+    std::vector<uint8_t> kinds = file.columns->kinds;
+    std::vector<uint32_t> starts = file.columns->starts, ends = file.columns->ends;
+    auto with = [&](auto edit) {
+        auto k = kinds;
+        auto s = starts;
+        auto e = ends;
+        edit(k, s, e);
+        return std::tuple{k, s, e};
+    };
+    const auto columns_invalid = [&](auto edit) {
+        auto [k, s, e] = with(edit);
+        auto in = good;
+        in.kinds = k.data();
+        in.starts = s.data();
+        in.ends = e.data();
+        return invalid(in);
+    };
+    const bool bounds =
+        cxf_parse(nullptr, &good, &out) == CxfParseStatus_invalid &&
+        cxf_parse(session, nullptr, &out) == CxfParseStatus_invalid &&
+        cxf_parse(session, &good, nullptr) == CxfParseStatus_invalid && invalid(too_long) &&
+        invalid(empty) && invalid(mode) && invalid(no_kinds) && invalid(no_text) &&
+        columns_invalid([](auto&, auto& s, auto& e) { s[1] = e[1] + 1; }) &&             // order
+        columns_invalid([&](auto&, auto&, auto& e) { e[1] = static_cast<uint32_t>(file.source.text.size()) + 1; }) &&
+        columns_invalid([](auto& k, auto&, auto&) { k[1] = 8; }) &&                      // kind
+        columns_invalid([](auto& k, auto&, auto&) { k.back() = 0; }) &&                  // no End
+        columns_invalid([](auto& k, auto&, auto&) { k[1] = 4; });                        // End early
+    if (!bounds) {
+        return false;
+    }
+    // Lazy mode: the locals table must be ordered; a body the full parse would change is refused.
+    ParseCase body("{ return a; }");
+    auto lazy = body.columns->input(body.source, 1);
+    const std::string names = "ab";
+    const std::vector<uint32_t> ordered{1, 2}, unordered{2, 1};
+    lazy.locals = reinterpret_cast<const uint8_t*>(names.data());
+    lazy.local_ends = ordered.data();
+    lazy.local_count = 2;
+    if (parse_with(session, lazy, out) != CxfParseStatus_parsed || out.root == 0 ||
+        out.kinds[out.root] != ast::k_stmt) {
+        return false;
+    }
+    lazy.local_ends = unordered.data();
+    if (parse_with(session, lazy, out) != CxfParseStatus_invalid) {
+        return false;
+    }
+    ParseCase changed("{ return StringView; }");
+    if (parse_with(session, changed.columns->input(changed.source, 1), out) !=
+        CxfParseStatus_refused) {
+        return false;
+    }
+    // Nesting / expression depth past the host's limits and any source error stop the parse
+    // (`unsupported`: the C++ parser reports it), never recurse past the limit.
+    ParseCase nested("module m;\nfn f() { { { { { } } } } }\n");
+    auto shallow = nested.columns->input(nested.source, 0);
+    shallow.nesting_limit = 3;
+    ParseCase chain("module m;\nfn f(): i32 { return 1 + 2 + 3 + 4 + 5 + 6; }\n");
+    auto short_chain = chain.columns->input(chain.source, 0);
+    short_chain.expression_limit = 2;
+    ParseCase broken("module m;\nfn f( {\n");
+    return parse_with(session, shallow, out) == CxfParseStatus_unsupported &&
+           parse_with(session, short_chain, out) == CxfParseStatus_unsupported &&
+           parse_with(session, broken.columns->input(broken.source, 0), out) ==
+               CxfParseStatus_unsupported &&
+           out.unsupported_at > 0;
+}
+
+// CRUX_INTERNAL_PARSE_BENCH = a file listing one source path per line: the C++ parser and the
+// Crux parser (cxf_parse, no import) over each file the Crux parser takes (best of 5 rounds,
+// one thread), throughput on stderr (the P3.2 perf row).
+bool parse_bench() {
+    const auto list = environment_value("CRUX_INTERNAL_PARSE_BENCH").value_or("");
+    const std::string paths = list.empty() ? std::string() : read_file(list);
+    std::vector<std::unique_ptr<ParseCase>> cases;
+    size_t at = 0, skipped = 0;
+    CxfSession* session = thread_session();
+    CxfAst out{};
+    while (at < paths.size()) {
+        size_t end = paths.find('\n', at);
+        end = end == std::string::npos ? paths.size() : end;
+        std::string path = paths.substr(at, end - at);
+        at = end + 1;
+        if (!path.empty() && path.back() == '\r') {
+            path.pop_back();
+        }
+        if (path.empty()) {
+            continue;
+        }
+        std::unique_ptr<ParseCase> c;
+        try {
+            c = std::make_unique<ParseCase>(read_file(path));
+        } catch (const Stop&) { // a lex error: not a parser input
+            ++skipped;
+            continue;
+        }
+        if (parse_with(session, c->columns->input(c->source, 0), out) == CxfParseStatus_parsed) {
+            cases.push_back(std::move(c));
+        } else {
+            ++skipped;
+        }
+    }
+    if (cases.empty()) {
+        return false;
+    }
+    using clock = std::chrono::steady_clock;
+    double cpp_best = 1e30, cx_best = 1e30;
+    size_t bytes = 0;
+    for (const auto& c : cases) {
+        bytes += c->source.text.size();
+    }
+    for (int round = 0; round < 5; ++round) {
+        double cpp_seconds = 0, cx_seconds = 0;
+        for (auto& c : cases) {
+            const auto t0 = clock::now();
+            try {
+                Source copy = c->source;
+                auto parsed = parse_unfinished(copy, c->tokens);
+            } catch (const Stop&) {
+            }
+            const auto t1 = clock::now();
+            parse_with(session, c->columns->input(c->source, 0), out);
+            const auto t2 = clock::now();
+            cpp_seconds += std::chrono::duration<double>(t1 - t0).count();
+            cx_seconds += std::chrono::duration<double>(t2 - t1).count();
+        }
+        cpp_best = std::min(cpp_best, cpp_seconds);
+        cx_best = std::min(cx_best, cx_seconds);
+    }
+    const double mb = static_cast<double>(bytes) / 1e6;
+    std::fprintf(stderr, "parse-bench files %zu (unsupported %zu) bytes %zu cpp %.1f MB/s crux %.1f MB/s\n",
+                 cases.size(), skipped, bytes, mb / cpp_best, mb / cx_best);
+    return true;
+}
+
 void install_parser() {
     set_parse_hook(&parse_file, &parse_lazy);
-    if (environment_value("CRUX_INTERNAL_PARSE_STATS").value_or("") == "1") {
+    if (const auto stats = environment_value("CRUX_INTERNAL_PARSE_STATS").value_or("");
+        stats == "1" || stats == "2") {
         static std::once_flag once;
         std::call_once(once, [] { std::atexit(print_stats); });
     }

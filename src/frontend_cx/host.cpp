@@ -331,6 +331,14 @@ void start(Source& source, const std::string& crash_report, bool json) {
         if (!lex_bench()) {
             internal_error(source, "lexer bench found token mismatches");
         }
+    } else if (mode == "parse") {
+        if (!parse_selftest()) {
+            internal_error(source, "parser boundary selftest failed");
+        }
+    } else if (mode == "parse-bench") {
+        if (!parse_bench()) {
+            internal_error(source, "parser bench had no file the Crux parser takes");
+        }
     } else if (mode == "ast" || mode.rfind("ast:", 0) == 0) {
         if (!ast_selftest(source, mode == "ast" ? std::string() : mode.substr(4))) {
             internal_error(source, "AST import selftest failed");
