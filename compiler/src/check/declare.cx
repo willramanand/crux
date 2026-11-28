@@ -6588,8 +6588,14 @@ fn c_integer(n: Slice<u8>): bool {
 }
 
 // c_compatible: fit_yes / fit_no, or fit_punt (a nominal this side did not record, an instance,
-// a distinct, an optional of a non-pointer niche).
+// a distinct whose repr was not checked yet, an optional of a non-pointer niche).
 fn c_compat(c: &mut C, t: u32): u8 {
+    return c_compat_in(c, t, 0);
+}
+
+// `open` = the distinct links followed so far: past the nominal count the chain is a cycle,
+// which c_compatible accepts (`open_distinct`; the recursive by-value E0102 reports it).
+fn c_compat_in(c: &mut C, t: u32, open: usize): u8 {
     let k = c.types.kind(t);
     if (k == table::k_ptr || k == table::k_cptr || c_fn(c, t) || null_niche(c, t)) {
         return fit_yes;
@@ -6602,7 +6608,7 @@ fn c_compat(c: &mut C, t: u32): u8 {
             return fit_no;
         }
         let inner = c.types.operand(t);
-        return c_compat(c, inner);
+        return c_compat_in(c, inner, open);
     }
     if (k == table::k_scalar) {
         let n = c.names.bytes_of(c.types.operand(t));
@@ -6616,13 +6622,31 @@ fn c_compat(c: &mut C, t: u32): u8 {
         if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
             return fit_no;
         }
+        if (i != 0) {
+            // An instance has args: a generic c struct one (`com::Object<V, T>`) is reached
+            // through pointers only, never by value in C; a native one has no C layout.
+            let template = c.g.i_nom[i - 1] as usize;
+            let tform = c.n_c[template];
+            if (tform != n_distinct && tform != n_c_enum) {
+                return fit_no;
+            }
+        }
         let n = nominal_of(c, t);
         if (i != 0 || n == 0 || c.n_poison[n - 1] == 2 || c.n_opaque[n - 1] == 1) {
             return fit_punt;
         }
         let form = c.n_c[n - 1];
         if (form == n_distinct) {
-            return fit_punt;
+            // H3.1c: a distinct has its representation's ABI (its checked `repr` field).
+            let at = n - 1;
+            if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index || c.s.nf_count[at] != 1) {
+                return fit_punt;
+            }
+            if (open >= c.n_name.len()) {
+                return fit_yes;
+            }
+            let repr = c.s.nf_type[c.s.nf_at[at] as usize];
+            return c_compat_in(c, repr, open + 1);
         }
         if (form != 0) {
             return fit_yes;
@@ -6653,8 +6677,8 @@ fn c_field(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool, 
     }
     if (!tuple && v.subs[written as usize] == ast::ty_named) {
         let w = view::name(v, written);
-        if (view::has(v, written, CxfTag.args) || !direct_name(c, v, v.root, w)) {
-            return punt(c, "fields-c-spelling");
+        if (!direct_name(c, v, v.root, w)) {
+            return punt(c, "fields-c-spelling"); // an alias, import or builtin spelling
         }
     }
     msg_start(c);
@@ -6680,16 +6704,71 @@ fn c_field(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool, 
     return fail(c, "E0609", start, end);
 }
 
+// A generic c struct takes no layout annotations (the struct's own) or bit-fields (a field's
+// `@layout::bits(W)` with a nonzero literal W, layout::has_bitfields): E0609.
+fn generic_c_layout(c: &mut C, v: &View, node: u32): u8 {
+    var refused = view::count(v, node, CxfTag.annotations) != 0;
+    let fields = view::count(v, node, CxfTag.fields);
+    for (var i: u32 = 0; i < fields && !refused; i += 1) {
+        let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
+        if (f == 0) {
+            return stop;
+        }
+        let count = view::count(v, f, CxfTag.annotations);
+        for (var j: u32 = 0; j < count; j += 1) {
+            let a = child(c, v, f, CxfTag.annotations, j, ast::k_annotation);
+            if (a == 0) {
+                return stop;
+            }
+            let space = view::text(v, string(c, v, a, CxfTag.space));
+            if (!slice::eq<u8>(space, "layout".bytes()) || !slice::eq<u8>(view::name(v, a), "bits".bytes())) {
+                continue;
+            }
+            if (view::has(v, a, CxfTag.constant)) {
+                return punt(c, "fields-annotation"); // fold_directive_constants is not ported
+            }
+            if (view::has(v, a, CxfTag.number)) {
+                let width = view::num(v, a, CxfTag.number, 0) as u64 | (view::num(v, a, CxfTag.number_hi, 0) as u64) << 32;
+                refused = width != 0;
+                break;
+            }
+        }
+    }
+    if (refused) {
+        msg_start(c);
+        msg_text(c, "a generic c struct takes no layout annotations or bit-fields");
+        return fail(c, "E0609", v.starts[node as usize], v.ends[node as usize]);
+    }
+    return ok;
+}
+
 fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     let node = c.n_node[k];
-    let form = c.n_c[k];
+    var form = c.n_c[k];
     if (form == n_distinct) {
-        return punt(c, "fields-c-layout");
+        // H3.1c: `distinct D: T` is a native record of one hidden field `repr: T` (no C
+        // layout of its own: c_compatible reads through it at its uses).
+        form = 0;
     }
     let c_union = form == n_c_union;
     let c_enum = form == n_c_enum;
-    if (form != 0 && view::count(v, node, CxfTag.generics) != 0) {
+    // H9.3d (D-C398): a generic `c struct` keeps C field order per instance; a bare type
+    // parameter field takes its argument's own layout. Unions and layout controls stay
+    // non-generic.
+    let generic_c = form != 0 && view::count(v, node, CxfTag.generics) != 0;
+    if (generic_c && c_enum) {
         return punt(c, "fields-c-generic");
+    }
+    if (generic_c && c_union) {
+        msg_start(c);
+        msg_text(c, "a c union cannot be generic");
+        return fail(c, "E0609", v.starts[node as usize], v.ends[node as usize]);
+    }
+    if (generic_c) {
+        let r = generic_c_layout(c, v, node);
+        if (r != ok) {
+            return r;
+        }
     }
     if (c_union && view::count(v, node, CxfTag.fields) == 0) {
         msg_start(c);
@@ -6795,7 +6874,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             if (c.types.kind(t) != table::k_scalar || !c_integer(c.names.bytes_of(c.types.operand(t)))) {
                 return punt(c, "fields-c-layout");
             }
-        } else if (form != 0) {
+        } else if (form != 0 && !(generic_c && c.types.kind(t) == table::k_param)) {
             let rc = c_field(c, v, f, name, t, c_union, start, end);
             if (rc != ok) {
                 return rc;

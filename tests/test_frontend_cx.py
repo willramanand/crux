@@ -2172,6 +2172,69 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b: distinct fields (`repr`) and their C layout through the repr chain, and generic c
+# structs (bare parameter fields, instances by value, the union / directive refusals).
+DISTINCT_FILES = {
+    "main.cx": """module main;
+
+distinct Handle: u32;
+distinct Wrapped: Handle;
+distinct Flag: bool;
+
+c struct Uses {
+    h: Handle;
+    w: Wrapped;
+}
+
+c struct BadFlag {
+    f: Flag;
+}
+
+c struct Object<V, T> {
+    lpVtbl: const V*;
+    refs: u32;
+    vtbl: V;
+    value: T;
+}
+
+c struct Holder {
+    o: Object<u32, u8>*;
+}
+
+c struct ByValue {
+    o: Object<u32, u8>;
+}
+
+struct Native<T> {
+    x: T;
+}
+
+c struct HoldNative {
+    n: Native<u32>;
+}
+
+c union Gen<T> {
+    a: T;
+}
+
+@layout::packed
+c struct Packed<T> {
+    a: T;
+}
+
+c struct Bits<T> {
+    @layout::bits(3)
+    x: u32;
+    y: T;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 # P3.4b: interface references `&I` / `&mut I` (local, imported, dotted; private and generic
 # refusals) and closure types `&Fn(..)` / `&mut FnMut(..)` / `own FnOnce(..)` (Interface
 # referents named `module.I` / `Fn(..)`), with their displays and refusals.
@@ -2489,6 +2552,14 @@ def crux_checker(cruxc, work):
         "tuple type '(i32, u8)' cannot be exposed in a C function pointer type; use a `c struct`",
         "C function pointer types over generic parameters are not implemented",
         "a function pointer returning a borrow is not implemented (R4d d3 closures)"])
+    types_parity(cruxc, work, "distinct-generic-c", DISTINCT_FILES, [
+        'fields struct "Handle" 0\n    field "repr" "u32"', 'field "repr" "main.Handle"',
+        'field "h" "main.Handle"', 'field "w" "main.Wrapped"', 'field "vtbl" "V"',
+        'field "value" "T"', 'field "o" "main.Object<u32, u8>*"',
+        "c struct field 'f' has type main::Flag, which has no C layout",
+        "c struct field 'o' has type main::Object<u32, u8>, which has no C layout",
+        "c struct field 'n' has type main::Native<u32>, which has no C layout",
+        "a c union cannot be generic", "a generic c struct takes no layout annotations or bit-fields"])
     types_parity(cruxc, work, "dyn-references", DYN_FILES, [
         'field "a" "&(main.Show)"', 'field "b" "&mut (main.Show)"', 'field "c" "&(util.Shape)"',
         'field "d" "&(util.Shape)"', 'field "e" "&(main.Show)?"', 'field "f" "&(Fn(i32):i32)"',
