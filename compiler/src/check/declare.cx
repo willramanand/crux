@@ -277,6 +277,7 @@ struct Generic {
     i_field_first: ArrayList<u32>;
     i_field_count: ArrayList<u32>;
     i_visit: ArrayList<u8>;
+    i_borrows: ArrayList<u8>;
     i_arg_pool: ArrayList<u32>;
     i_field_pool: ArrayList<u32>;
     /// Instance TypeId -> its instance index + 1 (0 = none).
@@ -337,6 +338,7 @@ fn Generic.new(): Generic {
         i_field_first: ArrayList<u32>.new(),
         i_field_count: ArrayList<u32>.new(),
         i_visit: ArrayList<u8>.new(),
+        i_borrows: ArrayList<u8>.new(),
         i_arg_pool: ArrayList<u32>.new(),
         i_field_pool: ArrayList<u32>.new(),
         ty_inst: ArrayList<u32>.new(),
@@ -380,6 +382,7 @@ fn Generic.reset(self: &mut Generic) {
     self.i_field_first.clear();
     self.i_field_count.clear();
     self.i_visit.clear();
+    self.i_borrows.clear();
     self.i_arg_pool.clear();
     self.i_field_pool.clear();
     self.ty_inst.clear();
@@ -4332,6 +4335,12 @@ fn resolve_shape(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     if (sub == ast::ty_compose) {
         return compose(c, v, t, start, end);
     }
+    if (sub == ast::ty_tuple) {
+        let base = c.g.args.len();
+        let r = tuple(c, v, t, start, end, base);
+        c.g.args.truncate(base);
+        return r;
+    }
     if (sub != ast::ty_named || view::num(v, t, CxfTag.form, 0) != 0) {
         return punt(c, "type-form");
     }
@@ -5149,6 +5158,90 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
 }
 
 const instance_depth_limit: u32 = 256;
+// i_nom of a tuple instance (no template).
+const tuple_nom: u32 = 0xffffffff;
+
+// checker.cpp make_tuple (L2.1, D633): the canonical structural tuple `(A, B, ...)`, its
+// elements resolved at the tuple's span; fields "0".. are the elements.
+fn tuple(c: &mut C, v: &View, t: u32, start: u32, end: u32, base: usize): u8 {
+    let count = view::count(v, t, CxfTag.params);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let e = child(c, v, t, CxfTag.params, i, ast::k_type);
+        if (e == 0) {
+            return stop;
+        }
+        let r = resolve(c, v, e, start, end);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        if (is_void(c, rt)) {
+            msg_start(c);
+            msg_text(c, "tuple elements must be value types");
+            return fail(c, "E0102", start, end);
+        }
+        c.g.args.push(rt);
+    }
+    c.tname.clear();
+    c.tname.push(b'(');
+    var depth: u32 = 0;
+    var parametric = false;
+    var borrows = false;
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        if (i != base) {
+            c.tname.extend_from_slice(", ".bytes());
+        }
+        let arg = c.g.args[i];
+        type_text(c, arg);
+        let d = instance_nesting(c, arg);
+        if (d > depth) {
+            depth = d;
+        }
+        parametric = parametric || mentions_param(c, arg);
+        borrows = borrows || contains_borrow(c, arg);
+    }
+    c.tname.push(b')');
+    let id = c.names.intern(c.tname.as_slice());
+    let tid = c.types.make(table::k_struct, id, 0);
+    if (instance_of(c, tid) != 0) {
+        c.rt = tid;
+        return ok;
+    }
+    c.g.name_bytes = saturating_add(c.g.name_bytes, c.tname.len() as u64);
+    if (c.g.name_bytes > c.type_name_budget) {
+        return punt(c, "instance-budget");
+    }
+    depth += 1;
+    if (depth > instance_depth_limit) {
+        return punt(c, "instance-depth");
+    }
+    let k = c.g.i_nom.len();
+    c.g.i_nom.push(tuple_nom);
+    c.g.i_state.push(0);
+    c.g.i_depth.push(depth);
+    c.g.i_params.push(bit(parametric));
+    c.g.i_arg_first.push(c.g.i_arg_pool.len() as u32);
+    c.g.i_field_first.push(c.g.i_field_pool.len() as u32);
+    var linear: u8 = 0;
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        let arg = c.g.args[i];
+        c.g.i_arg_pool.push(arg);
+        c.g.i_field_pool.push(arg);
+        if (!parametric) {
+            linear = linear_join(linear, linear_of(c, arg));
+        }
+    }
+    c.g.i_linear.push(linear);
+    c.g.i_field_count.push((c.g.args.len() - base) as u32);
+    c.g.i_visit.push(0);
+    c.g.i_borrows.push(bit(borrows));
+    while (c.g.ty_inst.len() <= tid as usize) {
+        c.g.ty_inst.push(0);
+    }
+    c.g.ty_inst[tid as usize] = (k + 1) as u32;
+    c.rt = tid;
+    return ok;
+}
 
 // make_instance: the instance named by its template and g.args[base..] (bounds of concrete
 // args wait for Phases::signatures' end in C++: nothing to report here).
@@ -5219,6 +5312,7 @@ fn make_instance(c: &mut C, n: usize, base: usize): u8 {
     c.g.i_field_first.push(0);
     c.g.i_field_count.push(0);
     c.g.i_visit.push(0);
+    c.g.i_borrows.push(0);
     while (c.g.ty_inst.len() <= tid as usize) {
         c.g.ty_inst.push(0);
     }
@@ -5264,11 +5358,18 @@ fn instance_linear(c: &mut C, i: usize): u8 {
         return 0;
     }
     c.g.i_visit[i] = 1;
-    let n = c.g.i_nom[i] as usize;
-    let first = c.g.n_tp_first[n] as usize;
-    let args = c.g.i_arg_first[i] as usize;
     var linear: u8 = 0;
-    for (var j: usize = 0; j < c.g.n_tp_count[n] as usize; j += 1) {
+    let nom = c.g.i_nom[i];
+    var n: usize = 0;
+    var count: usize = 0;
+    var first: usize = 0;
+    if (nom != tuple_nom) {
+        n = nom as usize;
+        count = c.g.n_tp_count[n] as usize;
+        first = c.g.n_tp_first[n] as usize;
+    }
+    let args = c.g.i_arg_first[i] as usize;
+    for (var j: usize = 0; j < count; j += 1) {
         if ((c.g.tp_flags[first + j] & tp_linear) != 0) {
             let arg = c.g.i_arg_pool[args + j];
             linear = linear_join(linear, linear_of(c, arg));
@@ -5640,7 +5741,11 @@ fn ref_struct(c: &mut C, t: u32): bool {
     if (k == table::k_struct || k == table::k_enum) {
         let i = instance_of(c, t);
         if (i != 0) {
-            return c.n_borrows[c.g.i_nom[i - 1] as usize] == 1;
+            let nom = c.g.i_nom[i - 1];
+            if (nom == tuple_nom) {
+                return c.g.i_borrows[i - 1] == 1;
+            }
+            return c.n_borrows[nom as usize] == 1;
         }
         let n = nominal_of(c, t);
         return n != 0 && c.n_borrows[n - 1] == 1;

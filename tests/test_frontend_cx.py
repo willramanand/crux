@@ -1066,6 +1066,19 @@ struct Holder<T> {
     u: util::Cell<T>;
     w: util::Wide;
     r: Raw*;
+    t: ((i32, bool), Pair<u8, T>)?;
+}
+
+ref struct TupleView {
+    r: (&i32, u8);
+}
+
+struct TupleBorrow {
+    r: (&i32, u8);
+}
+
+struct TupleVoid {
+    v: (i32, void);
 }
 
 struct Arity {
@@ -1198,7 +1211,9 @@ def crux_checker(cruxc, work):
         "takes a type, not a constant", "a type argument must be a value type",
         "generic type arguments are parsed but not checked yet",
         "generic type alias 'Twin' needs type arguments", "type 'util.Secret' is private",
-        "type alias 'util.Hidden' is private", "c opaque type 'Handle'"])
+        "type alias 'util.Hidden' is private", "c opaque type 'Handle'",
+        'field "t" "((i32, bool), main.Pair<u8, T>)?"', 'field "r" "(&(i32), u8)"',
+        "a ref struct can only be a field of another ref struct", "tuple elements must be value types"])
 
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
