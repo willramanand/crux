@@ -2119,7 +2119,7 @@ static int run_compiler(int argc, char** argv) {
                 write_file(*line_file, line);
             }
             ++timings.counters.processes_spawned;
-            status = timings.measure("link", [&] { return process(link_args); });
+            status = timings.measure("link", [&] { return process(link_args, 0, true); });
             if (status) {
                 source.fail(
                     "E9002",

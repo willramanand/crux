@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
+#include "process_tuning.hpp"
 #include "utf8.h"
 
 #include <algorithm>
@@ -853,7 +854,7 @@ std::string timeout_text(unsigned timeout_ms) {
                                                         : std::to_string(timeout_ms) + " ms";
 }
 } // namespace
-int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
+int process(const std::vector<std::string>& arguments, unsigned timeout_ms, bool tool) {
     // Direct argv invocation: source paths are never interpreted by a shell.
     std::vector<const char*> argv;
     argv.reserve(arguments.size() + 1);
@@ -889,7 +890,7 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
         argv.push_back(a.c_str());
     }
     argv.push_back(nullptr);
-    if (timeout_ms == 0) {
+    if (timeout_ms == 0 && !tool) {
         auto status = _spawnv(_P_WAIT, arguments[0].c_str(), argv.data());
         if (status == -1) {
             throw std::runtime_error("cannot launch " + arguments[0]);
@@ -903,7 +904,12 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     }
     // _spawnv(_P_NOWAIT) returns the process HANDLE as an intptr_t: the cast is the documented API.
     auto* const child = reinterpret_cast<void*>(handle); // NOLINT(performance-no-int-to-ptr)
-    const bool late = WaitForSingleObject(child, timeout_ms) != 0; // WAIT_OBJECT_0
+    if (tool) {
+        // P2 a6: Windows infers EcoQoS per process; a child of a high-QoS build is not exempt.
+        tune_child(child);
+    }
+    const bool late = WaitForSingleObject(child, timeout_ms == 0 ? 0xFFFFFFFFul : timeout_ms) !=
+                      0; // WAIT_OBJECT_0
     unsigned long code = 0;
     if (late) {
         TerminateProcess(child, 1);
@@ -917,6 +923,7 @@ int process(const std::vector<std::string>& arguments, unsigned timeout_ms) {
     }
     return static_cast<int>(code);
 #else
+    (void)tool; // EcoQoS is Windows-only
     auto pid = fork();
     if (pid < 0) {
         throw std::runtime_error("fork failed");

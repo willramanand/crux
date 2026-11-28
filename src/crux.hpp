@@ -277,7 +277,9 @@ class FileLock {
 };
 // `timeout_ms` 0 = wait forever; else a child still running at the deadline is killed and this
 // throws "<tool> timed out" (H1.6b, D524).
-int process(const std::vector<std::string>& arguments, unsigned timeout_ms = 0);
+// `tool` (P2 a6): a toolchain child the build waits on (lld): Windows opts it out of EcoQoS
+// like this process (tune_child); never set for the user's own program.
+int process(const std::vector<std::string>& arguments, unsigned timeout_ms = 0, bool tool = false);
 struct ProcessOutput {
     int exit_code;
     std::string out, err;
