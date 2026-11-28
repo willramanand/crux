@@ -7,7 +7,33 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 3,
+    current = 4,
+}
+
+/// `cxf_resolve` results (P3.3).
+pub c enum CxfResolveStatus: u32 {
+    /// `CxfResolved` holds the dump.
+    resolved = 0,
+    /// Bad arguments or facts past a bound (names/resolve.cx `read`): nothing resolved; the host
+    /// reports E9000.
+    invalid = 1,
+}
+
+/// One `cxf_resolve` call's input: the program facts (names/resolve.cx `run` has the word
+/// format), strings as byte ranges of `bytes`.
+pub c struct CxfResolveInput {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// One `cxf_resolve` result: the `crux-resolve-1` dump body and its diagnostic count. Valid until
+/// the session's next `cxf_resolve` or `cxf_close`.
+pub c struct CxfResolved {
+    pub dump: (const u8*)?;
+    pub dump_len: u64;
+    pub diag_count: u32;
 }
 
 /// `cxf_lex` results.

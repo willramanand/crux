@@ -1,6 +1,7 @@
 // Name interner for the Crux frontend (P3.1, docs/architecture/frontend-crux.md "Data layout").
-// One table per lexed file for now (the per-file local table of the parallel parse); P3.3 merges
-// the file tables into the program interner in serial unit order and remaps the id columns.
+// One table per lexed file (the per-file local table of the parallel parse); the resolver
+// (names/resolve.cx `read`, P3.3) merges each unit's table into the program interner in serial
+// unit order and remaps the local ids.
 module syntax::intern;
 
 import std::collection::ArrayList;
@@ -79,6 +80,37 @@ pub fn Interner.intern(self: &mut Interner, word: Slice<u8>): u32 {
         self.grow();
     }
     return id;
+}
+
+/// The id of `word`, or 0 when it was never interned (the table is unchanged).
+pub fn Interner.find(self: &Interner, word: Slice<u8>): u32 {
+    let h = hash(word);
+    let mask = self.slots.len() - 1;
+    var i = (h as usize) & mask;
+    while (true) {
+        let id = self.slots[i];
+        if (id == 0) {
+            return 0;
+        }
+        if (self.hashes[(id - 1) as usize] == h && self.same(id, word)) {
+            return id;
+        }
+        i = (i + 1) & mask;
+    }
+    return 0;
+}
+
+/// The bytes of name `id` (1-based; 0 = "").
+pub fn Interner.bytes_of(self: &Interner, id: u32): Slice<u8> {
+    if (id == 0 || id as usize > self.ends.len()) {
+        return self.bytes.as_slice()[0..0];
+    }
+    let k = (id - 1) as usize;
+    var start: usize = 0;
+    if (k > 0) {
+        start = self.ends[k - 1] as usize;
+    }
+    return self.bytes.as_slice()[start..self.ends[k] as usize];
 }
 
 fn Interner.same(self: &Interner, id: u32, word: Slice<u8>): bool {
