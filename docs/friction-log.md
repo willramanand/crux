@@ -705,3 +705,10 @@ Entry format:
 - Workaround: `pub` on each field.
 - Proposal: `c struct` fields default public (C layout = no encapsulation), or the E0111 hint names the rule.
 - Outcome:
+
+## 2026-11-28 P3.1 (compiler/ lexer) no empty `Slice<T>` value
+- Hurt: `cxf_lex` with a null skip pointer must pass an empty `Slice<u32>` to `lex::lex`; std has no
+  `Slice.empty()` and no `[]` slice literal.
+- Workaround: `let none: u32[1] = [0];` then `none[0..0]` (compiler/src/lib.cx cxf_lex).
+- Proposal: `Slice<T>.empty()` (or `[]` coercing to `Slice<T>`).
+- Outcome:

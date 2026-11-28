@@ -2676,3 +2676,17 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: G10 hit its 60 min timeout at 125 / 164 tests (123 passed, 2 failed) (host contended, another lane's WSL ctest); failures seen: link-size `fs: no write / atomic / remove / stream code` (TSan build keeps std::fs write fns) + conformance `test_borrow_work_ceiling` 33.2 s > 30 s (TSan timing); neither touches P3.0 code; rerun G10 in a quiet window | scripts/gates.ps1 G10.
 - gap: frontend_diff corpus lacks gen 10k / 100k / Vortex shapes (only --corpus run dirs) -> add from P3.1 when stages diff | scripts/frontend_diff.py.
 - skipped: G3 / G4 not run (fast mode exit G1 G8 G2 G7 G10) | scripts/gates.ps1.
+
+## P3.1 lexer in Crux (`p3-1`, velocity mode)
+- skipped: G2 / G3 / G4 under `CRUX_FRONTEND=crux` (P3.1 check list) not run; velocity exit = G1 G7 + touched tests | scripts/gates.ps1.
+- skipped: G8 / G10 / Linux not run (velocity mode) | scripts/gates.ps1.
+- skipped: fuzz stage `lex` (P3.1 item 6) not built; parity = corpus tokens mode + lex-bench (100k + stdlib / compiler / examples, 0 mismatches) | tests/fuzz/.
+- gap: 100k / Vortex shapes not in `frontend_diff.py` corpus; 100k parity via `CRUX_INTERNAL_LEX_BENCH` selftest only, Vortex shape not run | scripts/frontend_diff.py, src/frontend_cx/host.cpp lex_bench.
+- gap: trivia (fmt / LSP `lex(source, &trivia)`) and interpolation-hole lexes (`lex_interpolation_hole`, parser hole re-lex) stay C++ | src/parser.cpp lex_hooked.
+- gap: tokens mode runs `check` only -> no skipping / lazy lexes in the corpus diff; those paths covered by test_frontend_cx (hook runs, refusals) not by a cxx-vs-crux dump compare | scripts/frontend_diff.py.
+- gap: perf row single run, Release, 1 thread, Win CPU 9% at sample (not paired, no A/B); C++ side includes its per-token std::string build, Crux side = SoA columns only (the hook's rebuild not timed) | src/frontend_cx/host.cpp lex_bench.
+- gap: a Crux panic inside a hooked lex (after `cx.start`) has no CrashGuard envelope -> plain abort, not the D-P3.18 E9000 report | src/frontend_cx/tokens.cpp.
+- gap: interner = per-file table, FNV-1a + linear probe stopgap (merge / remap into one program interner = P3.3) | compiler/src/syntax/intern.cx.
+- gap: E0002 nesting tested only with a lowered stack (CRUX_INTERNAL_STACK_SIZE); no fixture at the default limit | tests/test_frontend_cx.py.
+- gap: unreachable-by-fixture messages (incomplete text / byte string escape, single-line empty raw, char / byte not UTF-8: validate() rejects first) have no parity fixture | tests/frontend_diff/lex/.
+- skipped: token dump has no versioned `crux-tokens-1` header (internal, both sides same exe) | src/parser.cpp dump_tokens.

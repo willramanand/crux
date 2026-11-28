@@ -188,10 +188,14 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   no-op input manifest adds `frontend=` only when not `cxx`, so existing cxx manifests stay valid.
 - D-P3.24 (P3.0) `frontend_diff.py diags` (check JSON + exit status) runs live from P3.0 as ctest `frontend-diff-full`
   (no label, ~40 s Debug); fast ctest `frontend-diff` = `version` mode. Stage modes are stubs naming their step.
+- D-P3.25 (P3.1) `cxf_lex` results live in the session (columns + per-file interner reused across calls): the
+  `CxfTokens` pointers stay valid until that session's next `cxf_lex` / `cxf_close`, no result handle. Hooks use one
+  session per thread (`thread_session`, thread_local, closed at thread exit) -> no per-lex alloc, no locks.
 
 ## Format-bump plan
 
-- `CXF_ABI_VERSION` 1; bump on any `abi.cx` change; startup handshake mismatch = E9000.
+- `CXF_ABI_VERSION` 2 (P3.1: `cxf_lex`, `CxfTokens`, `CxfLexStatus`); bump on any `abi.cx` change; startup
+  handshake mismatch = E9000.
 - Test dumps `crux-tokens-1`, `crux-ast-1`, `crux-types-1`, `crux-resolve-1` (text, versioned header; bump on change).
 - Cache formats unchanged: `crux-summary-3`, `crux-cgu-9`, `crux-iface-4`, `crux-deep-14`. Crux must emit the same
   bytes / surface text; a step that must change one bumps per fast-builds-p2.md rules.
@@ -319,3 +323,29 @@ baseline, 100k O0, 7 paired samples, `--clock cpu`).
 
 Wall ratios swing with contention (one-body baseline wall 2.8 s vs 0.59 s CPU); CPU ratios pass. `host.cpp`
 compiles in 5.0 s Debug (2.75 s Release), the largest new C++ cost.
+
+### P3.1
+
+Built (`p3-1`, velocity mode): `compiler/src/syntax/lex.cx` (port of C++ `lex_range` / `lex_skipping` + the
+`source.cpp` literal scans, forked from fmt-cx per D-P3.9; every lexer diagnostic byte-identical, `Msg` enum ->
+code / text / note) + `syntax/intern.cx` (per-file interner, keywords pre-interned as ids 1..45). SoA columns
+`kinds` (u8) / `starts` / `ends` / `ids` (u32), reused across calls, no per-token allocation. ABI 2: `cxf_lex(session,
+text, len, from, to, nesting_limit, skips, skip_count, out)` -> `CxfLexStatus` lexed / failed / refused / invalid,
+`CxfTokens` view (D-P3.25). Bounds first: `len >= 2^32 - 1`, `from > to`, `to > len`, `skip_count > len`, null
+pointers -> invalid before any read; a skip span outside `[from, to)` -> refused. Hybrid: `crux.hpp set_lex_hook`; `lex()` without trivia, `lex_skipping`,
+`parse_lazy_body` go through it; cruxc `--frontend=crux` installs `tokens.cpp lex_crux` after the handshake
+(moved before the entry lex), which rebuilds `std::vector<Token>` (lazy body = kind 7) or `Source::fail`s the same
+diagnostic. `CRUX_INTERNAL_DUMP=tokens:<path>` dumps each lex (header names the lexer). Tests:
+`frontend_diff.py --mode tokens` (ctest `frontend-diff-tokens`, 248 ids incl. 43 lex fixtures
+`tests/frontend_diff/lex/`, 0 diffs), selftest `lex` (one check per bound / refusal), test_frontend_cx (hook runs,
+lex-error parity, E0002 nesting, skipping + lazy via the hook).
+
+Perf row (Release, 1 thread, gen 100k crux tree 204 files / 3.61 MB / 941 558 tokens, best of 5, single run, Win
+CPU 9% at sample, not paired; selftest `lex-bench`, 0 mismatches):
+
+| Lexer | MB/s/thread |
+|---|---:|
+| C++ `lex()` (vector<Token>, string per token) | 60.6 |
+| Crux `cxf_lex` (SoA) | 290.9 (gate >= 250 met) |
+
+Debug tree, 301 files (100k + stdlib + compiler + examples, 1.07 M tokens): 0 mismatches (C++ 2.7, Crux 49 MB/s).
