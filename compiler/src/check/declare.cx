@@ -2958,6 +2958,20 @@ fn owner_bounds_fit(c: &mut C, v: &View, f: u32, adopted: Slice<u32>): bool {
     return true;
 }
 
+// owner_bounds_fit over local template `onode`'s parameters.
+fn respell_fits(c: &mut C, v: &View, f: u32, onode: u32): bool {
+    var adopted = ArrayList<u32>.new();
+    let count = view::count(v, onode, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+        if (g == 0) {
+            return false;
+        }
+        adopted.push(g);
+    }
+    return owner_bounds_fit(c, v, f, adopted.as_slice());
+}
+
 fn builtin_owner(c: &mut C, owner: Slice<u8>): Slice<u8> from c, owner {
     let first = c.u_builtin_first[c.unit as usize] as usize;
     let count = c.u_builtin_count[c.unit as usize] as usize;
@@ -3543,7 +3557,7 @@ fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
         if (g == 0) {
             return stop;
         }
-        let r = parameter_bounds(c, v, root, g, tp + i as usize);
+        let r = parameter_bounds(c, v, root, g, 0, tp + i as usize);
         if (r != ok) {
             return r;
         }
@@ -3554,7 +3568,9 @@ fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
 // Traits states of a parameter's type: none, else the copyable / borrows / mutable digits.
 const traits_none: u8 = 255;
 
-fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, tp: usize): u8 {
+// `w` (0 = none) = merge_owner_bounds' written re-spell of owner param `g` (`fn Owner<T: B>.m`):
+// its bounds follow g's, its `linear` replaces g's (D1071); name and span stay g's.
+fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize): u8 {
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
@@ -3562,7 +3578,10 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, tp: usize): u8 {
     var plain = false;
     var share = false;
     var transfer = false;
-    let linear = flag(v, g, CxfTag.linear);
+    var linear = flag(v, g, CxfTag.linear);
+    if (w != 0) {
+        linear = flag(v, w, CxfTag.linear);
+    }
     var traits = traits_none;
     c.bound_ifs.clear();
     c.bound_args.clear();
@@ -3574,9 +3593,19 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, tp: usize): u8 {
         msg_text(c, "' cannot have a default (defaults are for interface parameters)");
         return fail(c, "E0102", start, end);
     }
-    let bounds = view::count(v, g, CxfTag.bounds);
-    for (var b: u32 = 0; b < bounds; b += 1) {
-        let path = view::text(v, view::str_of(v, view::nth(v, g, CxfTag.bounds, b), &mut c.bad));
+    let g_bounds = view::count(v, g, CxfTag.bounds);
+    var bounds = g_bounds;
+    if (w != 0) {
+        bounds += view::count(v, w, CxfTag.bounds);
+    }
+    for (var bi: u32 = 0; bi < bounds; bi += 1) {
+        var bnode = g;
+        var b = bi;
+        if (bi >= g_bounds) {
+            bnode = w;
+            b = bi - g_bounds;
+        }
+        let path = view::text(v, view::str_of(v, view::nth(v, bnode, CxfTag.bounds, b), &mut c.bad));
         if (slice::eq<u8>(path, "Fn".bytes()) || slice::eq<u8>(path, "FnMut".bytes()) ||
             slice::eq<u8>(path, "FnOnce".bytes())) {
             msg_start(c);
@@ -3646,7 +3675,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, tp: usize): u8 {
             }
             continue;
         }
-        let r = interface_bound(c, v, root, g, b, path);
+        let r = interface_bound(c, v, root, g, bnode, b, path);
         if (r != ok) {
             return r;
         }
@@ -3744,7 +3773,7 @@ fn interface_unit(c: &mut C, i: usize): u32 {
 const no_unit: u32 = 0xffffffff;
 
 // One interface bound `path` (the `b`-th) of parameter `g`.
-fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u8>): u8 {
+fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, bnode: u32, b: u32, path: Slice<u8>): u8 {
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
@@ -3824,7 +3853,7 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, b: u32, path: Slice<u
     // Written interface args: their count, then each a type (resolve_type: P3.4a carry (b)).
     var given: u32 = 0;
     var list: u32 = 0;
-    let args = view::nth(v, g, CxfTag.bound_args, b);
+    let args = view::nth(v, bnode, CxfTag.bound_args, b);
     if (args != 0) {
         list = view::node_of(v, args, ast::k_list, &mut c.bad);
         if (list == 0) {
@@ -4638,7 +4667,10 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     if (onode == no_index) {
         return punt(c, "sig-owner-generics");
     }
-    if (view::count(v, node, CxfTag.owner_bounds) != 0) {
+    // merge_owner_bounds (R5c.1 / D1071): a fitting re-spell adds its bounds to the owner's
+    // params and sets their `linear`; a misfit was E0419 in declare.
+    let respelled = view::count(v, node, CxfTag.owner_bounds);
+    if (respelled != 0 && (onode == 0 || !respell_fits(c, v, node, onode))) {
         return punt(c, "sig-owner-bounds");
     }
     // The method owner (adopt_owner_generics' replace_self: `Self` in a non-generic local
@@ -4712,8 +4744,27 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     let generics = owners + view::count(v, node, CxfTag.generics);
     for (var i: u32 = 0; i < generics; i += 1) {
         var g: u32 = 0;
+        var w: u32 = 0;
         if (i < owners) {
             g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+            if (respelled != 0) {
+                w = child(c, v, node, CxfTag.owner_bounds, i, ast::k_generic);
+                if (w == 0) {
+                    return stop;
+                }
+                // The merged param's `linear` (scope + pool) and its added bounds.
+                let linear = flag(v, w, CxfTag.linear);
+                c.g.sc_linear[i as usize] = bit(linear);
+                let p = (tp + i) as usize;
+                var flags = c.g.tp_flags[p] & ~(tp_linear | tp_bounded);
+                if (linear) {
+                    flags |= tp_linear;
+                }
+                if (view::count(v, g, CxfTag.bounds) + view::count(v, w, CxfTag.bounds) != 0) {
+                    flags |= tp_bounded;
+                }
+                c.g.tp_flags[p] = flags;
+            }
         } else {
             g = child(c, v, node, CxfTag.generics, i - owners, ast::k_generic);
         }
@@ -4724,7 +4775,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             return punt(c, "sig-fn-bound");
         }
         let mark = c.b_out.len();
-        let r = parameter_bounds(c, v, v.root, g, (tp + i) as usize);
+        let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize);
         c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
         c.b_out.truncate(mark);
         if (r != ok) {

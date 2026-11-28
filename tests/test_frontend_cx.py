@@ -542,8 +542,7 @@ CHECK_FILES = {
 }
 
 # P3.4b signature tails these samples still carry (frontend-crux.md P3.4b carry).
-CARRY_SIG_TAILS = {"statements": ("sig-sealed",), "owner_bounds": ("sig-owner-bounds",),
-                   "qualified": ("sig-member",)}
+CARRY_SIG_TAILS = {"statements": ("sig-sealed",), "qualified": ("sig-member",)}
 
 # P3.4a carry samples: (main.cx, dump lines it must hold).
 CARRY_FILES = {
@@ -640,12 +639,38 @@ fn Pair<X: Show, B>.renamed(self: &Self): i32 {
     return 9;
 }
 
+struct Owned<T: Copy> {
+    x: T;
+}
+
+fn Owned<T: Copy>.dup(self: &Self): i32 {
+    return 10;
+}
+
+struct List<linear T> {
+    x: T;
+}
+
+fn List<T>.clear(self: &mut Self) {
+}
+
+fn List<T: Copy>.copy(self: &Self): i32 {
+    return 11;
+}
+
+fn List<linear T: Show>.show(self: &Self): i32 {
+    return 12;
+}
+
 fn main(): i32 {
     return 0;
 }
 """, ['fn "Box.get" "crux_fn_main$Box.get" 0 0 1 "T"',
       'fn "Pair.full" "crux_fn_main$Pair.full" 0 0 2 "A" "B"',
-      "`Local` takes no parameters here", "re-spells every parameter of Pair<A, B>"]),
+      "`Local` takes no parameters here", "re-spells every parameter of Pair<A, B>",
+      'sig "Box.get" 0', 'bound "T" 0 0 0 0 0 - "main.Show"', 'sig "Owned.dup" 1',
+      "duplicate bound 'Copy'", 'sig "List.clear" 0', 'bound "T" 0 0 0 0 0 -',
+      'bound "T" 1 0 0 0 0 100', 'bound "T" 0 0 0 0 1 - "main.Show"']),
     "markers": ("""module main;
 
 /// Raw handle, never shared mutably.
