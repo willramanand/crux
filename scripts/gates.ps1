@@ -4,6 +4,7 @@ Compact gate runner (dev tooling, never ships). One summary line per gate on std
   pwsh -NoProfile -File scripts/gates.ps1 [-Gates G1,G8,G2,G7] [-Worktree <path>] [-BuildDir <dir>]
                                            [-LogDir <dir>] [-SnapshotRef <dir>] [-TimeoutMin <n>]
                                            [-GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1,NAME=VALUE] [-Serial] [-MirrorOnly]
+                                           [-Jobs <n>] [-HeavySlots <n>] [-HeavyWaitMin <n>]
 
 Needs PowerShell 7+ (`pwsh`); Windows PowerShell 5 exits 2 with a message.
 -GateEnv: environment for the gate processes only (never this shell). `G<n>:NAME=VALUE` applies to that gate,
@@ -13,8 +14,8 @@ sink + count check: -Gates G5 -GateEnv G5:CRUX_INTERNAL_SINK_CHECK=1.
 
 Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks/pre-push):
   G1 build             scripts/build.ps1 -SkipTests (Win Debug configure + build)
-  G2 fast-ctest        ctest -C Fast -L fast -j 4 --no-tests=error
-  G3 full-ctest        ctest (everything but labels debugger-ext, perf-target; Win Debug tip)
+  G2 fast-ctest        ctest -C Fast -L fast -j <Jobs> --no-tests=error
+  G3 full-ctest        ctest -j <Jobs> (everything but labels debugger-ext, perf-target; Win Debug tip)
   G4 linux             wsl bash <mirror>/scripts/build-linux.sh (Linux Debug build + ctest)
   G5 ir-snapshot       ir_snapshot.py snapshot <BuildDir>\cruxc.exe <SnapshotRef's sibling "corpus"> + diff vs -SnapshotRef
   G6 lowering-escapes  scripts/check_lowering_escapes.py
@@ -34,6 +35,14 @@ G12, G3 and G4 (heavy suites) start together once the gates before them are done
 G10 runs alone after both finished (D132: TSan wall-time-bound tests). Lines still print in the fixed order with
 each gate's own seconds (D89). A failure under concurrency is a FAIL (no retry); for a load flake lower that gate's
 CRUX_TEST_JOBS (-GateEnv G4:CRUX_TEST_JOBS=4). -Serial runs all three one after another, as before.
+-Jobs (T2, gate-speed-t1.md `### T2`): ctest -j for G2 and G3; default $env:CRUX_GATE_JOBS, else a quarter of the
+logical CPUs (min 1). Tests that run their own workers declare them (CTest PROCESSORS: conformance-* and
+ir-sink-equivalence-* shards 2, borrow-diff / borrow-model / fmt-cx 4), so -j counts CPUs, not processes; ctest
+starts the longest tests first from its own Testing/Temporary/CTestCostData.txt. -Jobs 1 = the old serial G3.
+Heavy-gate slots (D-T2.5, scripts/heavy_gate_lock.ps1): G3 and full G8 (no -TidySince) each hold one machine-wide
+slot while they run (default 1 slot: lanes take turns; -HeavySlots / CRUX_HEAVY_GATE_SLOTS = 2 lets two overlap).
+A gate that waits prints one "heavy-gate: ... waiting" line; after -HeavyWaitMin (CRUX_HEAVY_GATE_WAIT_MIN, default
+90) it runs anyway and its line says CONTENDED. A killed holder frees its slot (the lock is an open file handle).
 <mirror> (G4, G10): before the first Linux gate the worktree is copied to WSL ext4 by scripts/wsl_mirror.py,
 ~/tmp/crux-gates/<worktree leaf>-<path hash>/src, kept between runs (incremental Linux builds; D90, D130). The file
 list (git ls-files -c -o --exclude-standard, uncommitted files included), the index modes (git ls-files -s: exec bit
@@ -51,7 +60,10 @@ param(
     [string[]]$GateEnv = @(),
     [string]$TidySince,
     [switch]$Serial,
-    [switch]$MirrorOnly
+    [switch]$MirrorOnly,
+    [int]$Jobs = 0,
+    [int]$HeavySlots = 0,
+    [double]$HeavyWaitMin = 0
 )
 $ErrorActionPreference = 'Stop'
 # G3 runs ~57 min serially on a loaded host (2026-11-25: 3366-3609 s), so the 60 min default killed passing runs.
@@ -100,6 +112,12 @@ if (!$LogDir) {
 $LogDir = [IO.Path]::GetFullPath($LogDir)
 [void](New-Item -ItemType Directory -Force -Path $LogDir)
 $scripts = Join-Path $Worktree 'scripts'
+# ctest -j for G2 / G3 (T2): -Jobs, else CRUX_GATE_JOBS, else a quarter of the logical CPUs.
+if ($Jobs -lt 1) { $Jobs = if ($env:CRUX_GATE_JOBS) { [int]$env:CRUX_GATE_JOBS } else { [Math]::Max(1, [int][Math]::Floor([Environment]::ProcessorCount / 4)) } }
+if ($Jobs -lt 1) { [Console]::Error.WriteLine("gates: CRUX_GATE_JOBS=$($env:CRUX_GATE_JOBS): want >= 1"); exit 2 }
+$ctestJobs = "$Jobs"
+# This script's own copy (not the worktree's): the lock must match across lanes on older branches too.
+. (Join-Path $PSScriptRoot 'heavy_gate_lock.ps1')
 
 function Get-LastLine([string]$Text) {
     $line = ($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
@@ -313,7 +331,13 @@ function Invoke-Mirror {
 $heavyGates = @('G12', 'G3', 'G4', 'G10')
 $concurrentGates = @('G12', 'G3', 'G4')
 function Start-HeavyGate([string]$Gate, [string]$log) {
-    if ($Gate -eq 'G3') { return @{ Gate = $Gate; Handle = (Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext|perf-target', '--output-on-failure') $log $Worktree) } }
+    if ($Gate -eq 'G3') {
+        $lock = Enter-HeavyGateLock -Gate 'G3' -Label $Worktree -Slots $HeavySlots -WaitMin $HeavyWaitMin
+        [IO.File]::AppendAllText($log, "heavy-gate slot: $(if ($lock.Contended) { 'none (CONTENDED)' } else { $lock.Slot }) after $([int]$lock.Waited)s; ctest -j $ctestJobs`n",[Text.UTF8Encoding]::new($false))
+        try { $handle = Start-Step (Get-ToolPath 'ctest') @('--test-dir', $BuildDir, '-LE', 'debugger-ext|perf-target', '-j', $ctestJobs, '--output-on-failure') $log $Worktree }
+        catch { Exit-HeavyGateLock $lock; throw }
+        return @{ Gate = $Gate; Handle = $handle; Lock = $lock }
+    }
     if ($Gate -eq 'G12') {
         $missing = Get-WslMissing
         if ($missing) {
@@ -335,9 +359,9 @@ function Start-HeavyGate([string]$Gate, [string]$log) {
 }
 function Complete-HeavyGate($Started) {
     if ($Started.Result) { return $Started.Result }
-    $step = Wait-Step $Started.Handle
+    try { $step = Wait-Step $Started.Handle } finally { Exit-HeavyGateLock $Started.Lock }
     $counts = if ($Started.Gate -eq 'G12') { Get-BuildCounts $step } else { Get-CtestCounts $step }
-    return @{ Ok = ($step.Rc -eq 0); Counts = $counts; Seconds = $step.Seconds }
+    return @{ Ok = ($step.Rc -eq 0); Counts = "$counts$(Get-HeavyGateNote $Started.Lock)"; Seconds = $step.Seconds }
 }
 $script:mirror = $null
 
@@ -354,16 +378,19 @@ function Invoke-Gate([string]$Gate, [string]$log) {
         'G8' {
             $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scripts 'check-cpp.ps1'), '-RequireCommitted', '-BuildDirectory', $BuildDir)
             if ($TidySince) { $arguments += @('-ChangedSince', $TidySince) }
-            $step = Invoke-Step (Get-ToolPath 'powershell') $arguments $log $Worktree
-            if ($step.Rc -eq 0) { return @{ Ok = $true; Counts = "$([regex]::Matches($step.Text, '(?m)^Checking ').Count) files" } }
+            # Full tidy = a heavy gate (D-T2.5); step mode (-TidySince) checks a few files and takes no slot.
+            $lock = if (!$TidySince) { Enter-HeavyGateLock -Gate 'G8' -Label $Worktree -Slots $HeavySlots -WaitMin $HeavyWaitMin } else { $null }
+            try { $step = Invoke-Step (Get-ToolPath 'powershell') $arguments $log $Worktree } finally { Exit-HeavyGateLock $lock }
+            $note = Get-HeavyGateNote $lock
+            if ($step.Rc -eq 0) { return @{ Ok = $true; Counts = "$([regex]::Matches($step.Text, '(?m)^Checking ').Count) files$note" } }
             $why = if ($step.TimedOut) { "timeout after $TimeoutMin min" } else { "rc=$($step.Rc) $(Get-LastLine $step.Text)" }
-            return @{ Ok = $false; Counts = $why }
+            return @{ Ok = $false; Counts = "$why$note" }
         }
         'G2' {
             # C batch 13: the fast tier must leave the tree clean (a harness once left `doc_check_findings/` there).
             $untracked = { @(git -C $Worktree ls-files --others --exclude-standard 2>$null) }
             $before = & $untracked
-            $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', 'fast', '-j', '4', '--no-tests=error', '--output-on-failure') $log $Worktree
+            $step = Invoke-Step (& $ctest) @('--test-dir', $BuildDir, '-C', 'Fast', '-L', 'fast', '-j', $ctestJobs, '--no-tests=error', '--output-on-failure') $log $Worktree
             $left = @(& $untracked | Where-Object { $before -notcontains $_ })
             $counts = Get-CtestCounts $step
             if ($left.Count) {
@@ -473,7 +500,8 @@ try {
         $isHeavy = $heavyGates -contains $gate
         if ($concurrentGates -contains $gate -and !$Serial -and !$started.Count) {
             # First of G3 / G4 reached: mirror once, then start both (if requested) together. G10 is not in the group.
-            $group = @($selected | Where-Object { $concurrentGates -contains $_ })
+            # G3 last: it may wait for a heavy-gate slot (D-T2.5), which must not hold back G12 / G4.
+            $group = @($selected | Where-Object { $concurrentGates -contains $_ -and $_ -ne 'G3' }) + @($selected | Where-Object { $_ -eq 'G3' })
             if ($group -contains 'G4') { $script:mirror = Invoke-Mirror }
             foreach ($member in $group) {
                 $memberLog = Initialize-GateLog $member

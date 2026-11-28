@@ -1256,6 +1256,10 @@ if(BUILD_TESTING)
     add_test(NAME gates-timeout-scale COMMAND "${CRUX_PWSH}" -NoProfile -File
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gates_timeout_scale.ps1" "${Python3_EXECUTABLE}")
     set_tests_properties(gates-timeout-scale PROPERTIES LABELS fast TIMEOUT 60)
+    # T2 (D-T2.5): heavy-gate slots serialize two holders, a bounded wait ends CONTENDED, a killed holder frees.
+    add_test(NAME heavy-gate-lock COMMAND "${CRUX_PWSH}" -NoProfile -File
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_heavy_gate_lock.ps1" "${CMAKE_CURRENT_BINARY_DIR}/test-heavy-gate-lock-work")
+    set_tests_properties(heavy-gate-lock PROPERTIES LABELS fast TIMEOUT 180)
   endif()
   # benchmark_runtime.py struct_step: the kernel loop must call step once per iteration (live
   # -O2 build + an inlined mutant that must fail).
