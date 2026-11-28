@@ -1,0 +1,883 @@
+/// Flat-tape JSON DOM (`Document`, `Value`, RFC 6901 `pointer`, duplicate policies) (`docs/architecture/std-json.md`, J.4).
+///
+/// Layer: coll.
+module std::json::document;
+
+import std::collection::ArrayList;
+import std::iter;
+import std::json::error as err_mod;
+import std::json::error::Duplicates;
+import std::json::error::Error;
+import std::json::error::ErrorKind;
+import std::json::error::Options;
+import std::json::reader as reader_mod;
+import std::json::reader::Reader;
+import std::json::reader::Token;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::memory::core as memory;
+import std::ops as ops;
+import std::slice;
+import std::string::StringView;
+import std::string::float;
+import std::string::view::Text;
+
+/// JSON value discriminator (`Value.kind()`).
+pub enum Kind impl ops::Eq {
+    missing,
+    null_value,
+    boolean,
+    number,
+    string,
+    array,
+    object,
+}
+
+fn Kind.code(self: &Self): u32 {
+    return match *self {
+        .missing => 0,
+        .null_value => 1,
+        .boolean => 2,
+        .number => 3,
+        .string => 4,
+        .array => 5,
+        .object => 6,
+    };
+}
+
+/// Equality on `Kind`.
+pub fn Kind.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+// 16-byte yyjson-style flat tape node.
+// tag layout:
+// - low 4 bits: node subkind
+//   0 = missing, 1 = null, 2 = bool, 3 = i64, 4 = u64, 5 = f64, 6 = big_num, 7 = string, 8 = array, 9 = object
+// - bit 4 (0x10): ESCAPED_STRING flag (temporary before phase 2 unescape)
+// - bits 32..63: member/element count for containers
+struct Node {
+    tag: u64;
+    payload: u64;
+}
+
+const NK_MISSING: u64 = 0;
+const NK_NULL: u64 = 1;
+const NK_BOOL: u64 = 2;
+const NK_I64: u64 = 3;
+const NK_U64: u64 = 4;
+const NK_F64: u64 = 5;
+const NK_BIGNUM: u64 = 6;
+const NK_STRING: u64 = 7;
+const NK_ARRAY: u64 = 8;
+const NK_OBJECT: u64 = 9;
+const TAG_ESCAPED: u64 = 0x10;
+const MISSING_INDEX: usize = 0; // Slot 0 is always a sentinel missing node.
+
+/// Owned flat-tape JSON document (two backing allocations: input bytes + flat node tape).
+pub struct Document {
+    input: ArrayList<u8>;
+    tape: ArrayList<Node>;
+    duplicates: Duplicates;
+}
+
+/// Borrowed cursor into a parsed `Document` (`Kind.missing` when lookup missed).
+pub ref struct Value {
+    doc: &Document;
+    index: usize;
+}
+
+/// One object member `{ key, value }` yielded by `Value.members()`.
+pub ref struct Member {
+    pub key: StringView;
+    pub value: Value;
+}
+
+/// Iterator over an object value's members in source order (`Value.members()`).
+pub ref struct Members impl iter::Iterator {
+    doc: &Document;
+    cursor: usize;
+    end_idx: usize;
+}
+
+type Members.Item = Member;
+
+/// Next object member, or `null` at the end.
+pub fn Members.next(self: &mut Self): Member? from self.doc {
+    if (self.cursor >= self.end_idx) {
+        return null;
+    }
+    let key_node = self.doc.tape[self.cursor];
+    let kstart = (key_node.payload & 0xFFFFFFFF) as usize;
+    let klen = (key_node.payload >> 32) as usize;
+    var key_view = "";
+    unsafe {
+        key_view = StringView.from_utf8_unchecked(self.doc.input.as_slice()[kstart..kstart + klen]);
+    }
+    let val_idx = self.cursor + 1;
+    let val_node = self.doc.tape[val_idx];
+    let vk = val_node.tag & 0xF;
+    if (vk == NK_ARRAY || vk == NK_OBJECT) {
+        self.cursor = val_node.payload as usize;
+    } else {
+        self.cursor = val_idx + 1;
+    }
+    return Member { key: key_view, value: Value { doc: self.doc, index: val_idx } };
+}
+
+/// Iterator over an array value's elements in source order (`Value.items()`).
+pub ref struct Items impl iter::Iterator {
+    doc: &Document;
+    cursor: usize;
+    end_idx: usize;
+}
+
+type Items.Item = Value;
+
+/// Next array element, or `null` at the end.
+pub fn Items.next(self: &mut Self): Value? from self.doc {
+    if (self.cursor >= self.end_idx) {
+        return null;
+    }
+    let cur = self.cursor;
+    let node = self.doc.tape[cur];
+    let nk = node.tag & 0xF;
+    if (nk == NK_ARRAY || nk == NK_OBJECT) {
+        self.cursor = node.payload as usize;
+    } else {
+        self.cursor = cur + 1;
+    }
+    return Value { doc: self.doc, index: cur };
+}
+
+struct ContainerFrame {
+    tape_idx: usize;
+    count: u64;
+}
+
+fn push_node(tape: &mut ArrayList<Node>, bytes: Slice<u8>, tag: u64, payload: u64) fails Error {
+    match tape.try_push(Node { tag: tag, payload: payload }) {
+        ok() => { return ok(); },
+        err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
+    }
+}
+
+fn check_dup_slice(a: Slice<u8>, b: Slice<u8>): i32 {
+    var min_len = a.len();
+    if (b.len() < min_len) {
+        min_len = b.len();
+    }
+    var i: usize = 0;
+    while (i < min_len) {
+        if (a[i] < b[i]) {
+            return -1;
+        }
+        if (a[i] > b[i]) {
+            return 1;
+        }
+        i += 1;
+    }
+    if (a.len() < b.len()) {
+        return -1;
+    }
+    if (a.len() > b.len()) {
+        return 1;
+    }
+    return 0;
+}
+
+fn key_slice_at(doc: &Document, node_idx: usize): Slice<u8> from doc {
+    let n = doc.tape[node_idx];
+    let start = (n.payload & 0xFFFFFFFF) as usize;
+    let len = (n.payload >> 32) as usize;
+    return doc.input.as_slice()[start..start + len];
+}
+
+// In-place heapsort over key node indices in `scratch` (O(N log N) worst-case, zero HashDoS).
+fn sort_key_indices(doc: &Document, scratch: SliceMut<usize>) {
+    let n = scratch.len();
+    if (n <= 1) {
+        return;
+    }
+    // Heapify bottom-up
+    var start = n / 2;
+    while (start > 0) {
+        start -= 1;
+        var root = start;
+        while (true) {
+            let left = 2 * root + 1;
+            if (left >= n) {
+                break;
+            }
+            var largest = root;
+            if (check_dup_slice(key_slice_at(doc, scratch[largest]),
+                                key_slice_at(doc, scratch[left])) < 0) {
+                largest = left;
+            }
+            let right = left + 1;
+            if (right < n &&
+                check_dup_slice(key_slice_at(doc, scratch[largest]),
+                                key_slice_at(doc, scratch[right])) < 0) {
+                largest = right;
+            }
+            if (largest == root) {
+                break;
+            }
+            let tmp = scratch[root];
+            scratch[root] = scratch[largest];
+            scratch[largest] = tmp;
+            root = largest;
+        }
+    }
+    var end = n;
+    while (end > 1) {
+        end -= 1;
+        let tmp = scratch[end];
+        scratch[end] = scratch[0];
+        scratch[0] = tmp;
+        var root: usize = 0;
+        while (true) {
+            let left = 2 * root + 1;
+            if (left >= end) {
+                break;
+            }
+            var largest = root;
+            if (check_dup_slice(key_slice_at(doc, scratch[largest]),
+                                key_slice_at(doc, scratch[left])) < 0) {
+                largest = left;
+            }
+            let right = left + 1;
+            if (right < end &&
+                check_dup_slice(key_slice_at(doc, scratch[largest]),
+                                key_slice_at(doc, scratch[right])) < 0) {
+                largest = right;
+            }
+            if (largest == root) {
+                break;
+            }
+            let swap_v = scratch[root];
+            scratch[root] = scratch[largest];
+            scratch[largest] = swap_v;
+            root = largest;
+        }
+    }
+}
+
+fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut ArrayList<usize>) fails Error {
+    let obj = doc.tape[obj_idx];
+    let count = (obj.tag >> 32) as usize;
+    if (count <= 1) {
+        return ok();
+    }
+    if (count <= 16) {
+        // Collect child key indices up to 16 directly on stack
+        var keys: usize[16] = [0; 16];
+        var cursor = obj_idx + 1;
+        var k: usize = 0;
+        while (k < count) {
+            keys[k] = cursor;
+            let val_node = doc.tape[cursor + 1];
+            let vk = val_node.tag & 0xF;
+            if (vk == NK_ARRAY || vk == NK_OBJECT) {
+                cursor = val_node.payload as usize;
+            } else {
+                cursor = cursor + 2;
+            }
+            k += 1;
+        }
+        var i: usize = 0;
+        while (i < count) {
+            var j = i + 1;
+            while (j < count) {
+                if (slice::eq<u8>(key_slice_at(doc, keys[i]), key_slice_at(doc, keys[j]))) {
+                    let off = (doc.tape[keys[j]].payload & 0xFFFFFFFF) as usize;
+                    return err(err_mod::fail_at(doc.input.as_slice(), .duplicate_key, off));
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        return ok();
+    }
+
+    scratch.clear();
+    var cursor = obj_idx + 1;
+    var k: usize = 0;
+    while (k < count) {
+        match scratch.try_push(cursor) {
+            ok() => {},
+            err(_ae) => { return err(err_mod::fail_at(doc.input.as_slice(), .out_of_memory, 0)); },
+        }
+        let val_node = doc.tape[cursor + 1];
+        let vk = val_node.tag & 0xF;
+        if (vk == NK_ARRAY || vk == NK_OBJECT) {
+            cursor = val_node.payload as usize;
+        } else {
+            cursor = cursor + 2;
+        }
+        k += 1;
+    }
+    sort_key_indices(doc, scratch.as_mut_slice());
+    var i: usize = 0;
+    while (i + 1 < count) {
+        let a = scratch.as_slice()[i];
+        let b = scratch.as_slice()[i + 1];
+        if (slice::eq<u8>(key_slice_at(doc, a), key_slice_at(doc, b))) {
+            let mut_off = (doc.tape[b].payload & 0xFFFFFFFF) as usize;
+            return err(err_mod::fail_at(doc.input.as_slice(), .duplicate_key, mut_off));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef): Document fails Error {
+    var input = move owned_input;
+    var tape = ArrayList<Node>.using(move alloc);
+    var frames = ArrayList<ContainerFrame>.new();
+
+    // Slot 0 = sentinel missing node, Slot 1 = root value.
+    try push_node(&mut tape, input.as_slice(), NK_MISSING, 0);
+
+    // Track base address of `input.as_slice()` so raw slice offsets are stored relative to 0.
+    // Reader scans `input.as_slice()`.
+    {
+        let input_slice = input.as_slice();
+        let base_addr = input_slice.as_ptr().addr();
+        var r = Reader.new(input_slice, options);
+
+        while (true) {
+            let tok = try r.next();
+            if (tok == .end) {
+                break;
+            }
+            if (tok == .begin_object || tok == .begin_array) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    // parent counts elements/members
+                    let parent_is_obj = (tape[frames[top].tape_idx].tag & 0xF) == NK_OBJECT;
+                    if (!parent_is_obj) {
+                        frames[top].count += 1;
+                    }
+                }
+                let idx = tape.len();
+                var kind = NK_ARRAY;
+                if (tok == .begin_object) {
+                    kind = NK_OBJECT;
+                }
+                try push_node(&mut tape, input_slice, kind, 0);
+                match frames.try_push(ContainerFrame { tape_idx: idx, count: 0 }) {
+                    ok() => {},
+                    err(_ae) => { return err(err_mod::fail_at(input_slice, .out_of_memory, 0)); },
+                }
+            } else if (tok == .end_object || tok == .end_array) {
+                let f = frames.pop();
+                if let frame = f {
+                    let next_idx = tape.len();
+                    tape[frame.tape_idx].tag = (tape[frame.tape_idx].tag & 0xF) | (frame.count << 32);
+                    tape[frame.tape_idx].payload = next_idx as u64;
+                }
+            } else if (tok == .key) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    frames[top].count += 1;
+                }
+                let s = r.str();
+                let s_bytes = s.raw().bytes();
+                let off = (s_bytes.as_ptr().addr() - base_addr) as u64;
+                let len = s_bytes.len() as u64;
+                var tag = NK_STRING;
+                if (s.view() == null) {
+                    tag = tag | TAG_ESCAPED;
+                }
+                try push_node(&mut tape, input_slice, tag, off | (len << 32));
+            } else if (tok == .string) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    if ((tape[frames[top].tape_idx].tag & 0xF) == NK_ARRAY) {
+                        frames[top].count += 1;
+                    }
+                }
+                let s = r.str();
+                let s_bytes = s.raw().bytes();
+                let off = (s_bytes.as_ptr().addr() - base_addr) as u64;
+                let len = s_bytes.len() as u64;
+                var tag = NK_STRING;
+                if (s.view() == null) {
+                    tag = tag | TAG_ESCAPED;
+                }
+                try push_node(&mut tape, input_slice, tag, off | (len << 32));
+            } else if (tok == .number) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    if ((tape[frames[top].tape_idx].tag & 0xF) == NK_ARRAY) {
+                        frames[top].count += 1;
+                    }
+                }
+                let n = r.number();
+                if (n.is_integer()) {
+                    match n.as_i64() {
+                        ok(iv) => {
+                            try push_node(&mut tape, input_slice, NK_I64, iv as u64);
+                        },
+                        err(_e1) => {
+                            match n.as_u64() {
+                                ok(uv) => {
+                                    try push_node(&mut tape, input_slice, NK_U64, uv);
+                                },
+                                err(_e2) => {
+                                    match float::parse_f64(n.raw()) {
+                                        ok(fv) => {
+                                            let bits = memory::bitcast<u64>(fv);
+                                            if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
+                                                let rbytes = n.raw().bytes();
+                                                let off = (rbytes.as_ptr().addr() - base_addr) as u64;
+                                                try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                                            } else {
+                                                try push_node(&mut tape, input_slice, NK_F64, bits);
+                                            }
+                                        },
+                                        err(_e3) => {
+                                            let rbytes = n.raw().bytes();
+                                            let off = (rbytes.as_ptr().addr() - base_addr) as u64;
+                                            try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                                        },
+                                    }
+                                },
+                            }
+                        },
+                    }
+                } else {
+                    match float::parse_f64(n.raw()) {
+                        ok(fv) => {
+                            let bits = memory::bitcast<u64>(fv);
+                            if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
+                                let rbytes = n.raw().bytes();
+                                let off = (rbytes.as_ptr().addr() - base_addr) as u64;
+                                try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                            } else {
+                                try push_node(&mut tape, input_slice, NK_F64, bits);
+                            }
+                        },
+                        err(_e3) => {
+                            let rbytes = n.raw().bytes();
+                            let off = (rbytes.as_ptr().addr() - base_addr) as u64;
+                            try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                        },
+                    }
+                }
+            } else if (tok == .boolean) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    if ((tape[frames[top].tape_idx].tag & 0xF) == NK_ARRAY) {
+                        frames[top].count += 1;
+                    }
+                }
+                var bv: u64 = 0;
+                if (r.boolean()) {
+                    bv = 1;
+                }
+                try push_node(&mut tape, input_slice, NK_BOOL, bv);
+            } else if (tok == .null_value) {
+                if (frames.len() > 0) {
+                    let top = frames.len() - 1;
+                    if ((tape[frames[top].tape_idx].tag & 0xF) == NK_ARRAY) {
+                        frames[top].count += 1;
+                    }
+                }
+                try push_node(&mut tape, input_slice, NK_NULL, 0);
+            }
+        }
+    }
+
+    // Phase 2: unescape strings in-place inside owned `input`.
+    let replace_surr = options.surrogates == .replace;
+    var i: usize = 1;
+    while (i < tape.len()) {
+        if ((tape[i].tag & TAG_ESCAPED) != 0) {
+            let start = (tape[i].payload & 0xFFFFFFFF) as usize;
+            let raw_len = (tape[i].payload >> 32) as usize;
+            let decoded_len =
+                try reader_mod::unescape_in_place(input.as_mut_slice()[start..start + raw_len],
+                                                  replace_surr);
+            tape[i].tag = tape[i].tag & (~TAG_ESCAPED);
+            tape[i].payload = (start as u64) | ((decoded_len as u64) << 32);
+        }
+        i += 1;
+    }
+
+    var doc = Document { input: move input, tape: move tape, duplicates: options.duplicates };
+
+    // Phase 3: duplicate-key validation (default `.reject`).
+    if (options.duplicates == .reject) {
+        var scratch = ArrayList<usize>.new();
+        var ti: usize = 1;
+        while (ti < doc.tape.len()) {
+            if ((doc.tape[ti].tag & 0xF) == NK_OBJECT) {
+                try validate_object_duplicates(&doc, ti, &mut scratch);
+            }
+            ti += 1;
+        }
+    }
+
+    return ok(move doc);
+}
+
+/// Parses UTF-8 JSON bytes into an owned `Document` using `Heap` allocator and `options`.
+pub fn parse_bytes(bytes: Slice<u8>, options: &Options): Document fails Error {
+    return Document.using(bytes, options, AllocRef.heap());
+}
+
+/// Parses any `Text` (`StringView`, `&String`) using strict RFC 8259 defaults (`Options.new()`).
+pub fn parse<ref T: Text>(text: T): Document fails Error {
+    return parse_text_view(text.view());
+}
+
+fn parse_text_view(view: StringView): Document fails Error {
+    let opts = Options.new();
+    return parse_bytes(view.bytes(), &opts);
+}
+
+/// Builds a `Document` taking ownership of `bytes` directly without copying the input buffer.
+pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error {
+    return build_document(move bytes, options, AllocRef.heap());
+}
+
+/// Builds a `Document` copying `bytes` into an input buffer backed by `allocator`.
+pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef): Document fails Error {
+    if (bytes.len() > options.max_input_bytes) {
+        return err(err_mod::fail_at(bytes, .input_too_large, options.max_input_bytes));
+    }
+    var buf = ArrayList<u8>.using(move allocator);
+    match buf.try_reserve(bytes.len()) {
+        ok() => {},
+        err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        match buf.try_push(bytes[i]) {
+            ok() => {},
+            err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
+        }
+        i += 1;
+    }
+    return build_document(move buf, options, AllocRef.heap());
+}
+
+/// Returns the root `Value` of this `Document`.
+pub fn Document.root(self: &Self): Value from self {
+    if (self.tape.len() <= 1) {
+        return Value { doc: self, index: MISSING_INDEX };
+    }
+    return Value { doc: self, index: 1 };
+}
+
+/// Returns the `Kind` of this `Value`.
+pub fn Value.kind(self: Self): Kind {
+    let nk = self.doc.tape[self.index].tag & 0xF;
+    if (nk == NK_NULL) {
+        return .null_value;
+    }
+    if (nk == NK_BOOL) {
+        return .boolean;
+    }
+    if (nk == NK_I64 || nk == NK_U64 || nk == NK_F64 || nk == NK_BIGNUM) {
+        return .number;
+    }
+    if (nk == NK_STRING) {
+        return .string;
+    }
+    if (nk == NK_ARRAY) {
+        return .array;
+    }
+    if (nk == NK_OBJECT) {
+        return .object;
+    }
+    return .missing;
+}
+
+/// Returns number of elements (array) or members (object), or `0` otherwise.
+pub fn Value.len(self: Self): usize {
+    let node = self.doc.tape[self.index];
+    let nk = node.tag & 0xF;
+    if (nk == NK_ARRAY || nk == NK_OBJECT) {
+        return (node.tag >> 32) as usize;
+    }
+    return 0;
+}
+
+/// Looks up `key` on an object `Value`; returns `.missing` when absent or not an object.
+pub fn Value.get<ref T: Text>(self: Self, key: T): Value {
+    return self.get_view(key.view());
+}
+
+fn Value.get_view(self: Self, key: StringView): Value {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_OBJECT) {
+        return Value { doc: self.doc, index: MISSING_INDEX };
+    }
+    let count = (node.tag >> 32) as usize;
+    let key_bytes = key.bytes();
+    var cursor = self.index + 1;
+    var found = MISSING_INDEX;
+    var k: usize = 0;
+    while (k < count) {
+        let kn = self.doc.tape[cursor];
+        let kstart = (kn.payload & 0xFFFFFFFF) as usize;
+        let klen = (kn.payload >> 32) as usize;
+        if (slice::eq<u8>(self.doc.input.as_slice()[kstart..kstart + klen], key_bytes)) {
+            found = cursor + 1;
+            if (self.doc.duplicates != .keep_last) {
+                return Value { doc: self.doc, index: found };
+            }
+        }
+        let val_node = self.doc.tape[cursor + 1];
+        let vk = val_node.tag & 0xF;
+        if (vk == NK_ARRAY || vk == NK_OBJECT) {
+            cursor = val_node.payload as usize;
+        } else {
+            cursor = cursor + 2;
+        }
+        k += 1;
+    }
+    return Value { doc: self.doc, index: found };
+}
+
+/// Indexes element `index` of an array `Value`; returns `.missing` if out of bounds or not an array.
+pub fn Value.at(self: Self, index: usize): Value {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_ARRAY) {
+        return Value { doc: self.doc, index: MISSING_INDEX };
+    }
+    let count = (node.tag >> 32) as usize;
+    if (index >= count) {
+        return Value { doc: self.doc, index: MISSING_INDEX };
+    }
+    var cursor = self.index + 1;
+    var k: usize = 0;
+    while (k < index) {
+        let cur = self.doc.tape[cursor];
+        let ck = cur.tag & 0xF;
+        if (ck == NK_ARRAY || ck == NK_OBJECT) {
+            cursor = cur.payload as usize;
+        } else {
+            cursor = cursor + 1;
+        }
+        k += 1;
+    }
+    return Value { doc: self.doc, index: cursor };
+}
+
+fn parse_pointer_index(token: Slice<u8>): usize? {
+    if (token.len() == 0) {
+        return null;
+    }
+    if (token.len() == 1 && token[0] == b'0') {
+        return 0 as usize;
+    }
+    if (token[0] < b'1' || token[0] > b'9') {
+        return null;
+    }
+    var acc: usize = 0;
+    var i: usize = 0;
+    while (i < token.len()) {
+        if (token[i] < b'0' || token[i] > b'9') {
+            return null;
+        }
+        let d = (token[i] - b'0') as usize;
+        if (acc > (~(0 as usize) - d) / 10) {
+            return null;
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+/// Evaluates an RFC 6901 JSON Pointer (`""` -> `self`, `"/a/0/b~1c"` -> member/index traversal).
+pub fn Value.pointer(self: Self, path: StringView): Value {
+    let bytes = path.bytes();
+    if (bytes.len() == 0) {
+        return self;
+    }
+    if (bytes[0] != b'/') {
+        return Value { doc: self.doc, index: MISSING_INDEX };
+    }
+    var cur_idx = self.index;
+    var pos: usize = 1;
+    var stack_buf: u8[256] = [0; 256];
+    while (true) {
+        var end = pos;
+        var has_tilde = false;
+        while (end < bytes.len() && bytes[end] != b'/') {
+            if (bytes[end] == b'~') {
+                has_tilde = true;
+            }
+            end += 1;
+        }
+        let raw_seg = bytes[pos..end];
+        let cur_nk = self.doc.tape[cur_idx].tag & 0xF;
+        if (!has_tilde) {
+            if (cur_nk == NK_OBJECT) {
+                unsafe {
+                    cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(raw_seg)).index;
+                }
+            } else if (cur_nk == NK_ARRAY) {
+                if let idx = parse_pointer_index(raw_seg) {
+                    cur_idx = (Value { doc: self.doc, index: cur_idx }).at(idx).index;
+                } else {
+                    return Value { doc: self.doc, index: MISSING_INDEX };
+                }
+            } else {
+                return Value { doc: self.doc, index: MISSING_INDEX };
+            }
+        } else {
+            // Decode ~1 -> '/', ~0 -> '~'
+            var heap_seg = ArrayList<u8>.new();
+            let use_heap = raw_seg.len() > 256;
+            if (use_heap) {
+                heap_seg.reserve(raw_seg.len());
+            }
+            var j: usize = 0;
+            var dlen: usize = 0;
+            while (j < raw_seg.len()) {
+                var ch = raw_seg[j];
+                if (ch == b'~') {
+                    if (j + 1 >= raw_seg.len()) {
+                        return Value { doc: self.doc, index: MISSING_INDEX };
+                    }
+                    let next = raw_seg[j + 1];
+                    if (next == b'0') {
+                        ch = b'~';
+                    } else if (next == b'1') {
+                        ch = b'/';
+                    } else {
+                        return Value { doc: self.doc, index: MISSING_INDEX };
+                    }
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+                if (use_heap) {
+                    heap_seg.push(ch);
+                } else {
+                    stack_buf[dlen] = ch;
+                    dlen += 1;
+                }
+            }
+            if (cur_nk == NK_OBJECT) {
+                unsafe {
+                    if (use_heap) {
+                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(heap_seg.as_slice())).index;
+                    } else {
+                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(stack_buf[0..dlen])).index;
+                    }
+                }
+            } else {
+                return Value { doc: self.doc, index: MISSING_INDEX };
+            }
+        }
+        if (cur_idx == MISSING_INDEX || end >= bytes.len()) {
+            return Value { doc: self.doc, index: cur_idx };
+        }
+        pos = end + 1;
+    }
+    return Value { doc: self.doc, index: cur_idx };
+}
+
+/// Returns boolean value if this `Value` is a boolean, else `null`.
+pub fn Value.as_bool(self: Self): bool? {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_BOOL) {
+        return null;
+    }
+    return node.payload != 0;
+}
+
+/// Returns exact signed `i64` if this `Value` is an integer in `[i64::MIN, i64::MAX]`, else `null`.
+pub fn Value.as_i64(self: Self): i64? {
+    let node = self.doc.tape[self.index];
+    let nk = node.tag & 0xF;
+    if (nk == NK_I64) {
+        return memory::bitcast<i64>(node.payload);
+    }
+    if (nk == NK_U64 && node.payload <= 9223372036854775807) {
+        return node.payload as i64;
+    }
+    return null;
+}
+
+/// Returns exact unsigned `u64` if this `Value` is a non-negative integer in `0..=u64::MAX`, else `null`.
+pub fn Value.as_u64(self: Self): u64? {
+    let node = self.doc.tape[self.index];
+    let nk = node.tag & 0xF;
+    if (nk == NK_U64) {
+        return node.payload;
+    }
+    if (nk == NK_I64) {
+        let iv = memory::bitcast<i64>(node.payload);
+        if (iv >= 0) {
+            return iv as u64;
+        }
+    }
+    return null;
+}
+
+/// Returns finite `f64` if this `Value` is a finite number, else `null`.
+pub fn Value.as_f64(self: Self): f64? {
+    let node = self.doc.tape[self.index];
+    let nk = node.tag & 0xF;
+    if (nk == NK_F64) {
+        return memory::bitcast<f64>(node.payload);
+    }
+    if (nk == NK_I64) {
+        return (memory::bitcast<i64>(node.payload)) as f64;
+    }
+    if (nk == NK_U64) {
+        return node.payload as f64;
+    }
+    return null;
+}
+
+/// Returns string view if this `Value` is a string, else `null`.
+pub fn Value.as_str(self: Self): StringView? {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_STRING) {
+        return null;
+    }
+    let start = (node.payload & 0xFFFFFFFF) as usize;
+    let len = (node.payload >> 32) as usize;
+    unsafe {
+        return StringView.from_utf8_unchecked(self.doc.input.as_slice()[start..start + len]);
+    }
+}
+
+/// Returns an iterator over an object's `(key, value)` members (empty if not an object).
+pub fn Value.members(self: Self): Members {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_OBJECT) {
+        return Members { doc: self.doc, cursor: 0, end_idx: 0 };
+    }
+    return Members { doc: self.doc, cursor: self.index + 1, end_idx: node.payload as usize };
+}
+
+/// Returns an iterator over an array's element `Value`s (empty if not an array).
+pub fn Value.items(self: Self): Items {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_ARRAY) {
+        return Items { doc: self.doc, cursor: 0, end_idx: 0 };
+    }
+    return Items { doc: self.doc, cursor: self.index + 1, end_idx: node.payload as usize };
+}
+
+pub(std) fn Value.bignum_raw(self: Self): StringView? {
+    let node = self.doc.tape[self.index];
+    if ((node.tag & 0xF) != NK_BIGNUM) {
+        return null;
+    }
+    let start = (node.payload & 0xFFFFFFFF) as usize;
+    let len = (node.payload >> 32) as usize;
+    unsafe {
+        return StringView.from_utf8_unchecked(self.doc.input.as_slice()[start..start + len]);
+    }
+}
