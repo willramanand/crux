@@ -8,6 +8,9 @@ module cxfront;
 import abi;
 import abi::CxfAbiVersion;
 import abi::CxfAst;
+import abi::CxfCheckInput;
+import abi::CxfCheckStatus;
+import abi::CxfChecked;
 import abi::CxfHost;
 import abi::CxfLexStatus;
 import abi::CxfParseInput;
@@ -17,6 +20,9 @@ import abi::CxfResolveInput;
 import abi::CxfResolveStatus;
 import abi::CxfTag;
 import abi::CxfTokens;
+import check::declare;
+import check::declare::C;
+import check::view::View;
 import std::collection::ArrayList;
 import std::memory;
 import names::resolve;
@@ -46,6 +52,8 @@ struct CxfSession {
     lexed_len: u64;
     /// The resolver's tables (`cxf_resolve`; CxfResolved points at `r.out`).
     r: R;
+    /// The checker's tables (`cxf_check`; CxfChecked points at `c.out`).
+    c: C;
 }
 
 /// The library's ABI revision, for the host's startup handshake.
@@ -87,6 +95,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
                 lexed_text: 0,
                 lexed_len: 0,
                 r: R.new(),
+                c: C.new(),
             });
             return session;
         }
@@ -438,6 +447,113 @@ export C fn cxf_resolve(
         }
     }
     return CxfResolveStatus.invalid;
+}
+
+/// Runs the checker's declare pass over one program (P3.4a shadow, D-P3.33;
+/// src/frontend_cx/check.cpp): the program facts (check/declare.cx `begin` format) + one AST arena
+/// per unit in index order -> the `crux-types-1` dump in `out` (valid until the session's next
+/// `cxf_check` or `cxf_close`). Bounds first: a null pointer, more than 2^32 - 1 words, bytes or
+/// units, facts past any bound, a unit count other than the facts', an exported unit with a null
+/// column or an arena that breaks the encoding (check/view.cx `valid`, a pair value past the
+/// arena) is `invalid`.
+export C fn cxf_check(
+    session: CxfSession*?,
+    input: (const CxfCheckInput*)?,
+    out: CxfChecked*?
+): CxfCheckStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                unsafe {
+                    let i = given.read();
+                    if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff &&
+                        i.unit_count < 0xffffffff) {
+                        if let w = i.words {
+                            if let b = i.bytes {
+                                if let u = i.units {
+                                    let words = Slice.from_raw_parts(w, i.word_count as usize);
+                                    let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                                    let units = Slice.from_raw_parts(u, i.unit_count as usize);
+                                    var status = declare::invalid;
+                                    if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
+                                        for (var k: usize = 0; k < units.len(); k += 1) {
+                                            check_unit(&mut (*p).c, units[k]);
+                                        }
+                                        status = declare::finish(&mut (*p).c);
+                                    }
+                                    table.write(CxfChecked {
+                                        dump: (*p).c.out.as_slice().as_ptr(),
+                                        dump_len: (*p).c.out.len() as u64,
+                                        unsupported: (*p).c.unsupported,
+                                        diag_count: (*p).c.diag_count,
+                                    });
+                                    if (status == declare::checked) {
+                                        return CxfCheckStatus.checked;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CxfCheckStatus.invalid;
+}
+
+// One unit's arena as a View (every column present), else `skip` (a unit the host could not
+// export passes no columns; an exported one without them makes the call invalid).
+fn check_unit(c: &mut C, a: CxfAst) {
+    let n = a.node_count as usize;
+    if let kinds = a.kinds {
+        if let subs = a.subs {
+            if let starts = a.starts {
+                if let ends = a.ends {
+                    if let texts = a.texts {
+                        if let firsts = a.firsts {
+                            if let lens = a.lens {
+                                if let extra = a.extra {
+                                    if let strings = a.strings {
+                                        if let string_ends = a.string_ends {
+                                            unsafe {
+                                                let ends_of = Slice.from_raw_parts(
+                                                    string_ends,
+                                                    a.string_count as usize
+                                                );
+                                                var bytes: usize = 0;
+                                                if (ends_of.len() > 0) {
+                                                    bytes = ends_of[ends_of.len() - 1] as usize;
+                                                }
+                                                let v = View {
+                                                    kinds: Slice.from_raw_parts(kinds, n),
+                                                    subs: Slice.from_raw_parts(subs, n),
+                                                    starts: Slice.from_raw_parts(starts, n),
+                                                    ends: Slice.from_raw_parts(ends, n),
+                                                    texts: Slice.from_raw_parts(texts, n),
+                                                    firsts: Slice.from_raw_parts(firsts, n),
+                                                    lens: Slice.from_raw_parts(lens, n),
+                                                    extra: Slice.from_raw_parts(
+                                                        extra,
+                                                        a.extra_len as usize
+                                                    ),
+                                                    strings: Slice.from_raw_parts(strings, bytes),
+                                                    string_ends: ends_of,
+                                                    root: a.root,
+                                                };
+                                                declare::unit(c, &v);
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    declare::skip(c);
 }
 
 /// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with

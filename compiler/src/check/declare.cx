@@ -1,0 +1,1542 @@
+// The Crux checker, part 1 (P3.4a c1 slice 1, docs/architecture/frontend-crux.md): a port of
+// src/checker.cpp Phases::prepare (the program budgets) and Phases::declare (per unit in index
+// order: the item namespace with parser placeholders (D227), struct / enum nominal types and
+// traits, `@runtime::lang_item` (D780), type and fn generic parameters, owner generics adopted
+// by `fn Owner.m`, interface members, the C symbol table (R6a.7) and the link names).
+//
+// D-P3.33: shadow mode. The host (src/frontend_cx/check.cpp) exports every unit's C++ Module as
+// an AST arena before the checker runs and passes the program facts; this pass writes the
+// `crux-types-1` dump that src/types_dump.cpp writes from the C++ Program after declare, so
+// frontend_diff.py diffs them. A unit using a construct this slice does not port (explicit owner
+// args, conformance statements, marker overrides, qualified or bounded members, associated
+// definitions for an interface, a unit the host could not export) is `unsupported`: a counted
+// skip whose section the harness takes from the C++ side. After the first one, later units with
+// C functions are unsupported too (the program-wide C symbol table is no longer the C++ one).
+module check::declare;
+
+import abi::CxfTag;
+import check::view;
+import check::view::View;
+import std::collection::ArrayList;
+import std::slice;
+import std::string::StringView;
+import syntax::ast;
+import syntax::intern::Interner;
+import types::table;
+import types::table::Table;
+
+/// `finish` results (CxfCheckStatus numbers).
+pub const checked: u32 = 0;
+pub const invalid: u32 = 1;
+
+/// The facts format this pass reads (word 0).
+pub const facts_format: u32 = 1;
+/// Units past this count are refused.
+pub const unit_limit: u32 = 0x0fffffff;
+
+// Body outcomes: C++ returns normally, throws Stop (a diagnostic) or throws Poisoned (none).
+const ok: u8 = 0;
+const stop: u8 = 1;
+const poison: u8 = 2;
+
+// Function::CAbi numbers.
+const abi_extern: u32 = 1;
+const abi_export: u32 = 2;
+const abi_local: u32 = 3;
+
+// SealedOwner (checker.cpp sealed_owner).
+const sealed_none: u8 = 0;
+const sealed_view: u8 = 1;
+const sealed_scalar: u8 = 2;
+
+/// The checker's tables, kept in the session between calls (capacity reuse).
+pub struct C {
+    /// Program names: module names, declaration names, C symbols, type parameter names.
+    names: Interner;
+    types: Table;
+    /// Facts: limits and budgets.
+    error_limit: u64;
+    type_name_budget: u64;
+    alias_result_budget: u64;
+    unit_count: u32;
+    next_unit: u32;
+    /// Per unit: exported (0 / 1), shipped std, diagnostics before the check, module import
+    /// aliases (`Unit::imports` keys) and builtin type imports (`Unit::builtin_types`).
+    u_exported: ArrayList<u8>;
+    u_std: ArrayList<u8>;
+    u_base: ArrayList<u32>;
+    u_alias_first: ArrayList<u32>;
+    u_alias_count: ArrayList<u32>;
+    aliases: ArrayList<u32>;
+    u_builtin_first: ArrayList<u32>;
+    u_builtin_count: ArrayList<u32>;
+    b_alias: ArrayList<u32>;
+    b_name: ArrayList<u32>;
+    /// Program-wide C symbols by name id: the declaring module's name id (0 = none) and the
+    /// importing unit + 1 for an `extern C fn` (0 = a definition).
+    sym_module: ArrayList<u32>;
+    sym_import: ArrayList<u32>;
+    /// The unit being declared: its index, module name id, item names (by name id: 0 = free,
+    /// 1 = taken, 2 = taken by a parser placeholder; `touched` resets them), diagnostics.
+    unit: u32;
+    module_name: u32;
+    seen: ArrayList<u8>;
+    touched: ArrayList<u32>;
+    errors: u64;
+    /// One record per struct, enum, constant, alias, interface and fn of the unit, in that
+    /// order: its node, flags, nominal type (0 = not set), owner generics and generic names.
+    d_node: ArrayList<u32>;
+    d_poison: ArrayList<u8>;
+    d_place: ArrayList<u8>;
+    d_type: ArrayList<u32>;
+    d_owner: ArrayList<u32>;
+    d_gfirst: ArrayList<u32>;
+    d_gcount: ArrayList<u32>;
+    g_names: ArrayList<u32>;
+    /// A generic list being checked (name id, span, const parameter).
+    gp_name: ArrayList<u32>;
+    gp_start: ArrayList<u32>;
+    gp_end: ArrayList<u32>;
+    gp_const: ArrayList<u8>;
+    gp_set: ArrayList<u32>;
+    msg: ArrayList<u8>;
+    diag_text: ArrayList<u8>;
+    /// Set by a pair value out of bounds: the call ends `invalid`.
+    bad: bool;
+    /// The error limit stopped the check (C++ E0002 escapes `check`).
+    escaped: bool;
+    tainted: bool;
+    pub unsupported: u32;
+    pub diag_count: u32;
+    pub out: ArrayList<u8>;
+}
+
+pub fn C.new(): C {
+    return C {
+        names: Interner.new(),
+        types: Table.new(),
+        error_limit: 0,
+        type_name_budget: 0,
+        alias_result_budget: 0,
+        unit_count: 0,
+        next_unit: 0,
+        u_exported: ArrayList<u8>.new(),
+        u_std: ArrayList<u8>.new(),
+        u_base: ArrayList<u32>.new(),
+        u_alias_first: ArrayList<u32>.new(),
+        u_alias_count: ArrayList<u32>.new(),
+        aliases: ArrayList<u32>.new(),
+        u_builtin_first: ArrayList<u32>.new(),
+        u_builtin_count: ArrayList<u32>.new(),
+        b_alias: ArrayList<u32>.new(),
+        b_name: ArrayList<u32>.new(),
+        sym_module: ArrayList<u32>.new(),
+        sym_import: ArrayList<u32>.new(),
+        unit: 0,
+        module_name: 0,
+        seen: ArrayList<u8>.new(),
+        touched: ArrayList<u32>.new(),
+        errors: 0,
+        d_node: ArrayList<u32>.new(),
+        d_poison: ArrayList<u8>.new(),
+        d_place: ArrayList<u8>.new(),
+        d_type: ArrayList<u32>.new(),
+        d_owner: ArrayList<u32>.new(),
+        d_gfirst: ArrayList<u32>.new(),
+        d_gcount: ArrayList<u32>.new(),
+        g_names: ArrayList<u32>.new(),
+        gp_name: ArrayList<u32>.new(),
+        gp_start: ArrayList<u32>.new(),
+        gp_end: ArrayList<u32>.new(),
+        gp_const: ArrayList<u8>.new(),
+        gp_set: ArrayList<u32>.new(),
+        msg: ArrayList<u8>.new(),
+        diag_text: ArrayList<u8>.new(),
+        bad: false,
+        escaped: false,
+        tainted: false,
+        unsupported: 0,
+        diag_count: 0,
+        out: ArrayList<u8>.new(),
+    };
+}
+
+fn C.reset(self: &mut C) {
+    self.names.reset();
+    self.types.reset();
+    self.error_limit = 0;
+    self.type_name_budget = 0;
+    self.alias_result_budget = 0;
+    self.unit_count = 0;
+    self.next_unit = 0;
+    self.u_exported.clear();
+    self.u_std.clear();
+    self.u_base.clear();
+    self.u_alias_first.clear();
+    self.u_alias_count.clear();
+    self.aliases.clear();
+    self.u_builtin_first.clear();
+    self.u_builtin_count.clear();
+    self.b_alias.clear();
+    self.b_name.clear();
+    self.sym_module.clear();
+    self.sym_import.clear();
+    self.seen.clear();
+    self.touched.clear();
+    self.bad = false;
+    self.escaped = false;
+    self.tainted = false;
+    self.unsupported = 0;
+    self.diag_count = 0;
+    self.out.clear();
+}
+
+/// Reads the program facts (format below) and starts the dump; `false` = the facts break a
+/// bound (nothing is checked then). `units` = the host's arena count, which must match.
+///
+/// Facts (u32 words; strings are byte ranges of `bytes`; u64 = lo, hi words):
+///   format (= facts_format), unit count U (1..=unit_limit), error limit (u64), the Program's
+///   type_name_budget and alias_result_budget before prepare (u64 each), source bytes (u64)
+///   U x: exported (0 / 1), shipped std (0 / 1), diagnostics before the check, module import
+///        alias count A, A x (start, end), builtin type count B, B x (alias start, alias end,
+///        internal name start, internal name end)
+pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
+    c.reset();
+    if (!read(c, w, bytes) || units != c.unit_count as u64) {
+        c.reset();
+        return false;
+    }
+    c.out.extend_from_slice("crux-types-1\nbudgets ".bytes());
+    number(&mut c.out, c.type_name_budget);
+    c.out.push(b' ');
+    number(&mut c.out, c.alias_result_budget);
+    c.out.extend_from_slice("\nunits ".bytes());
+    number(&mut c.out, c.unit_count as u64);
+    c.out.push(b'\n');
+    return true;
+}
+
+/// The result after every unit went through `unit`.
+pub fn finish(c: &mut C): u32 {
+    if (c.bad || c.next_unit != c.unit_count) {
+        c.reset();
+        return invalid;
+    }
+    if (c.escaped) {
+        c.out.extend_from_slice("escaped\n".bytes());
+    }
+    return checked;
+}
+
+fn wide(w: Slice<u32>, at: usize): u64 {
+    return (w[at] as u64) | ((w[at + 1] as u64) << 32);
+}
+
+fn read(c: &mut C, w: Slice<u32>, bytes: Slice<u8>): bool {
+    let n = w.len();
+    if (n < 10 || w[0] != facts_format || w[1] == 0 || w[1] > unit_limit) {
+        return false;
+    }
+    c.unit_count = w[1];
+    c.error_limit = wide(w, 2);
+    let type_prior = wide(w, 4);
+    let alias_prior = wide(w, 6);
+    let source_bytes = wide(w, 8);
+    // Phases::prepare (full check): the budgets follow the program's size, never shrink.
+    var spelled: u64 = 0xffffffffffffffff;
+    if (source_bytes <= spelled / 16) {
+        spelled = source_bytes * 16;
+    }
+    c.type_name_budget = type_prior;
+    if (spelled > type_prior) {
+        c.type_name_budget = spelled;
+    }
+    c.alias_result_budget = alias_prior;
+    if (source_bytes > alias_prior) {
+        c.alias_result_budget = source_bytes;
+    }
+    var at: usize = 10;
+    for (var u: u32 = 0; u < c.unit_count; u += 1) {
+        if (n - at < 4 || w[at] > 1 || w[at + 1] > 1) {
+            return false;
+        }
+        c.u_exported.push(w[at] as u8);
+        c.u_std.push(w[at + 1] as u8);
+        c.u_base.push(w[at + 2]);
+        let count = w[at + 3] as usize;
+        at += 4;
+        if (count > (n - at) / 2) {
+            return false;
+        }
+        c.u_alias_first.push(c.aliases.len() as u32);
+        c.u_alias_count.push(count as u32);
+        for (var k: usize = 0; k < count; k += 1) {
+            let alias = global(c, bytes, w[at], w[at + 1]);
+            if (alias == 0) {
+                return false;
+            }
+            c.aliases.push(alias);
+            at += 2;
+        }
+        if (n - at < 1) {
+            return false;
+        }
+        let builtins = w[at] as usize;
+        at += 1;
+        if (builtins > (n - at) / 4) {
+            return false;
+        }
+        c.u_builtin_first.push(c.b_alias.len() as u32);
+        c.u_builtin_count.push(builtins as u32);
+        for (var k: usize = 0; k < builtins; k += 1) {
+            let alias = global(c, bytes, w[at], w[at + 1]);
+            let name = global(c, bytes, w[at + 2], w[at + 3]);
+            if (alias == 0 || name == 0) {
+                return false;
+            }
+            c.b_alias.push(alias);
+            c.b_name.push(name);
+            at += 4;
+        }
+    }
+    return at == n;
+}
+
+// A string (start, end) of `bytes`, interned; 0 = out of bounds or empty.
+fn global(c: &mut C, bytes: Slice<u8>, start: u32, end: u32): u32 {
+    if (start >= end || end as usize > bytes.len()) {
+        return 0;
+    }
+    return c.names.intern(bytes[start as usize..end as usize]);
+}
+
+// --- one unit ---------------------------------------------------------------------------------
+
+/// Declares the next unit (index order) from its arena `v` (ignored when the facts say it was
+/// not exported). A view that breaks the arena format makes the call `invalid`.
+pub fn unit(c: &mut C, v: &View) {
+    let u = c.next_unit;
+    c.next_unit += 1;
+    if (u >= c.unit_count || c.bad) {
+        c.bad = true;
+        return;
+    }
+    if (c.escaped) {
+        return;
+    }
+    c.unit = u;
+    let exported = c.u_exported[u as usize] == 1;
+    if (exported && !view::valid(v)) {
+        c.bad = true;
+        return;
+    }
+    var root: u32 = 0;
+    if (exported) {
+        root = v.root;
+    }
+    c.out.extend_from_slice("unit ".bytes());
+    number(&mut c.out, u as u64);
+    c.out.push(b' ');
+    if (root != 0) {
+        quote(&mut c.out, view::name(v, root));
+    } else {
+        quote(&mut c.out, "".bytes());
+    }
+    var skipped = root == 0 && why(c, "unexported");
+    if (root != 0) {
+        skipped = unsupported_reason(c, v, root);
+    }
+    if (skipped) {
+        c.out.extend_from_slice(" unsupported ".bytes());
+        c.out.extend_from_slice(c.msg.as_slice());
+        c.out.push(b'\n');
+        c.unsupported += 1;
+        c.tainted = true;
+        return;
+    }
+    c.out.push(b'\n');
+    c.module_name = c.names.intern(view::name(v, root));
+    c.errors = c.u_base[u as usize] as u64;
+    c.diag_text.clear();
+    for (var k: usize = 0; k < c.touched.len(); k += 1) {
+        c.seen[c.touched[k] as usize] = 0;
+    }
+    c.touched.clear();
+    c.d_node.clear();
+    c.d_poison.clear();
+    c.d_place.clear();
+    c.d_type.clear();
+    c.d_owner.clear();
+    c.d_gfirst.clear();
+    c.d_gcount.clear();
+    c.g_names.clear();
+    declare_unit(c, v, root);
+    if (c.escaped) {
+        return;
+    }
+    write_unit(c, v, root);
+}
+
+/// The next unit has no arena: fine (unsupported) when the facts say the host could not export
+/// it, else the call is `invalid`.
+pub fn skip(c: &mut C) {
+    let u = c.next_unit;
+    c.next_unit += 1;
+    if (u >= c.unit_count || c.u_exported[u as usize] == 1) {
+        c.bad = true;
+        return;
+    }
+    if (c.escaped || c.bad) {
+        return;
+    }
+    c.out.extend_from_slice("unit ".bytes());
+    number(&mut c.out, u as u64);
+    c.out.extend_from_slice(" \"\" unsupported unexported\n".bytes());
+    c.unsupported += 1;
+    c.tainted = true;
+}
+
+// The constructs slice 1 does not port (see the header): the first one's name, "" = none.
+fn unsupported_reason(c: &mut C, v: &View, root: u32): bool {
+    if (view::count(v, root, CxfTag.explicit_owner_args) != 0) {
+        return why(c, "owner-args");
+    }
+    if (view::count(v, root, CxfTag.statement_records) != 0) {
+        return why(c, "statement");
+    }
+    let conformances = view::count(v, root, CxfTag.conformances);
+    for (var i: u32 = 0; i < conformances; i += 1) {
+        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+        if (d == 0) {
+            return why(c, "conformance");
+        }
+        let named = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
+        var path = "".bytes();
+        if (named != 0) {
+            path = view::name(v, named);
+        }
+        if (view::num(v, d, CxfTag.statement, 0) != 0 ||
+            view::count(v, d, CxfTag.statement_generics) != 0) {
+            return why(c, "conformance-statement");
+        }
+        if (slice::eq<u8>(path, "Share".bytes()) || slice::eq<u8>(path, "Transfer".bytes())) {
+            return why(c, "marker-override");
+        }
+    }
+    let defs = view::count(v, root, CxfTag.associated_definitions);
+    for (var i: u32 = 0; i < defs; i += 1) {
+        let d = child(c, v, root, CxfTag.associated_definitions, i, ast::k_associated_definition);
+        if (d == 0 || view::has(v, d, CxfTag.interface_)) {
+            return why(c, "associated-definition");
+        }
+    }
+    var c_functions = false;
+    let fns = view::count(v, root, CxfTag.functions);
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
+        if (f == 0 || view::has(v, f, CxfTag.conformance_statement)) {
+            return why(c, "statement-member");
+        }
+        if (view::has(v, f, CxfTag.conformance_qualifier)) {
+            return why(c, "qualified-member");
+        }
+        if (view::count(v, f, CxfTag.owner_bounds) != 0) {
+            return why(c, "owner-bounds");
+        }
+        if (view::num(v, f, CxfTag.owner_generics, 0) != 0 ||
+            view::has(v, f, CxfTag.owner_generics_hi)) {
+            return why(c, "owner-generics");
+        }
+        let abi = view::num(v, f, CxfTag.c_abi, 0);
+        c_functions = c_functions || abi == abi_extern || abi == abi_export;
+    }
+    // Structure / Enumeration `type` fields the dump prints must be plain names.
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        let s = child(c, v, root, CxfTag.structures, i, ast::k_structure);
+        if (s == 0 || !plain_type_field(c, v, s)) {
+            return why(c, "type-field");
+        }
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        let e = child(c, v, root, CxfTag.enumerations, i, ast::k_enumeration);
+        if (e == 0 || !plain_type_field(c, v, e)) {
+            return why(c, "type-field");
+        }
+    }
+    if (c.tainted && c_functions) {
+        return why(c, "c-symbols");
+    }
+    return false;
+}
+
+// `reason` in `msg`; true.
+fn why(c: &mut C, reason: StringView): bool {
+    msg_start(c);
+    msg_text(c, reason);
+    return true;
+}
+
+fn plain_type_field(c: &mut C, v: &View, node: u32): bool {
+    let t = child(c, v, node, CxfTag.type_, 0, ast::k_type);
+    return t == 0 || (v.subs[t as usize] == ast::ty_named && !view::has(v, t, CxfTag.args));
+}
+
+// The `index`-th `tag` child of `node`, which must be of `kind` (0 + `bad` otherwise).
+fn child(c: &mut C, v: &View, node: u32, tag: CxfTag, index: u32, kind: u8): u32 {
+    let value = view::nth(v, node, tag, index);
+    if (value == 0) {
+        return 0;
+    }
+    return view::node_of(v, value, kind, &mut c.bad);
+}
+
+// A string pair of `node` (0 = absent or "").
+fn string(c: &mut C, v: &View, node: u32, tag: CxfTag): u32 {
+    return view::str_of(v, view::num(v, node, tag, 0), &mut c.bad);
+}
+
+fn bit(b: bool): u8 {
+    if (b) {
+        return 1;
+    }
+    return 0;
+}
+
+fn flag(v: &View, node: u32, tag: CxfTag): bool {
+    return view::num(v, node, tag, 0) != 0;
+}
+
+fn declare_unit(c: &mut C, v: &View, root: u32) {
+    let imports = view::count(v, root, CxfTag.imports);
+    for (var i: u32 = 0; i < imports; i += 1) {
+        let node = child(c, v, root, CxfTag.imports, i, ast::k_import);
+        if (node == 0) {
+            return;
+        }
+        let alias = view::text(v, string(c, v, node, CxfTag.alias));
+        let r = declare_name(c, alias, v.starts[node as usize], v.ends[node as usize], false);
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        let node = child(c, v, root, CxfTag.structures, i, ast::k_structure);
+        enter(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            let r = nominal(c, v, node, true);
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        let node = child(c, v, root, CxfTag.enumerations, i, ast::k_enumeration);
+        enter(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            let r = nominal(c, v, node, false);
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    let globals = view::count(v, root, CxfTag.globals);
+    for (var i: u32 = 0; i < globals; i += 1) {
+        let node = child(c, v, root, CxfTag.globals, i, ast::k_global);
+        if (node == 0) {
+            return;
+        }
+        if (flag(v, node, CxfTag.c_extern) || flag(v, node, CxfTag.is_static)) {
+            let r = declare_name(c, view::name(v, node), v.starts[node as usize], v.ends[node as usize], false);
+            if (!recover(c, r)) {
+                return;
+            }
+        }
+    }
+    let constants = view::count(v, root, CxfTag.constants);
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let node = child(c, v, root, CxfTag.constants, i, ast::k_constant);
+        enter(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            let r = declare_node(c, v, node);
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    let aliases = view::count(v, root, CxfTag.aliases);
+    for (var i: u32 = 0; i < aliases; i += 1) {
+        let node = child(c, v, root, CxfTag.aliases, i, ast::k_alias);
+        enter(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            var r = declare_node(c, v, node);
+            if (r == ok) {
+                r = type_generics(c, v, node, false);
+            }
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    let interfaces = view::count(v, root, CxfTag.interfaces);
+    for (var i: u32 = 0; i < interfaces; i += 1) {
+        let node = child(c, v, root, CxfTag.interfaces, i, ast::k_interface);
+        enter(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            let r = interface_decl(c, v, node);
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    let fns = view::count(v, root, CxfTag.functions);
+    let first_fn = c.d_node.len();
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let node = child(c, v, root, CxfTag.functions, i, ast::k_function);
+        enter(c, v, node);
+        own_generics(c, v, node);
+        if (!c.escaped && c.d_poison[c.d_node.len() - 1] != 9) {
+            var r = ok;
+            if (view::has(v, node, CxfTag.receiver_path)) {
+                msg_start(c);
+                msg_text(c, "define functions inside their module; members use 'Type.member'");
+                r = fail(c, "E0003", v.starts[node as usize], v.ends[node as usize]);
+            } else {
+                r = declare_node(c, v, node);
+                if (r == ok) {
+                    adopt_owner_generics(c, v, root, node);
+                    r = fn_generics(c, v, node);
+                }
+            }
+            if (!settle(c, r)) {
+                return;
+            }
+        }
+    }
+    // Phases::declare's link-name loop: C symbols (R6a.7) under `each`.
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let k = first_fn + i as usize;
+        let node = c.d_node[k];
+        let abi = view::num(v, node, CxfTag.c_abi, 0);
+        if (abi == 0 || c.d_poison[k] != 0) {
+            continue;
+        }
+        var r = ok;
+        if (abi == abi_local) {
+            r = local_abi_fn(c, v, node);
+        } else {
+            r = c_symbol(c, v, node, k, abi);
+        }
+        if (r != ok) {
+            c.d_poison[k] = 1;
+        }
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+}
+
+// --- C++ enter / each / recover ----------------------------------------------------------------
+// `enter` records the declaration and marks it 9 (skip) when `each` would skip it (poisoned,
+// not a placeholder); `settle` applies the body's outcome. The C++ `each` / `enter` run a lambda;
+// here the caller runs the body between the two.
+
+fn enter(c: &mut C, v: &View, node: u32) {
+    c.d_node.push(node);
+    c.d_type.push(0);
+    c.d_owner.push(0);
+    c.d_gfirst.push(c.g_names.len() as u32);
+    c.d_gcount.push(0);
+    if (node == 0) {
+        c.d_poison.push(9);
+        c.d_place.push(0);
+        return;
+    }
+    let placeholder = flag(v, node, CxfTag.placeholder);
+    let poisoned = flag(v, node, CxfTag.poisoned);
+    c.d_place.push(bit(placeholder));
+    if (!placeholder && poisoned) {
+        c.d_poison.push(9);
+    } else {
+        c.d_poison.push(bit(poisoned));
+    }
+}
+
+// The last declaration's body ended with `r`: `each` poisons it, `enter` on a placeholder
+// clears the placeholder; false = the error limit stopped the check.
+fn settle(c: &mut C, r: u8): bool {
+    let k = c.d_node.len() - 1;
+    if (r != ok) {
+        if (c.d_place[k] == 1) {
+            c.d_place[k] = 0;
+        } else {
+            c.d_poison[k] = 1;
+        }
+    }
+    return recover(c, r);
+}
+
+// C++ `recover` after a body: a Stop past the error limit ends the check (E0002).
+fn recover(c: &mut C, r: u8): bool {
+    if (r == stop && c.error_limit != 0 && c.errors >= c.error_limit) {
+        c.escaped = true;
+        return false;
+    }
+    return true;
+}
+
+// The poisoned-skip mark `enter` set is the C++ `poisoned` flag for the dump.
+fn poisoned_of(c: &mut C, k: usize): u8 {
+    if (c.d_poison[k] == 9) {
+        return 1;
+    }
+    return c.d_poison[k];
+}
+
+// --- declarations -------------------------------------------------------------------------------
+
+// The unit's item namespace (checker.cpp declare's `declare` lambda).
+fn declare_name(c: &mut C, name: Slice<u8>, start: u32, end: u32, placeholder: bool): u8 {
+    if (!reserved(name)) {
+        let id = c.names.intern(name);
+        while (c.seen.len() <= id as usize) {
+            c.seen.push(0);
+        }
+        let state = c.seen[id as usize];
+        if (state == 0) {
+            c.touched.push(id);
+            if (placeholder) {
+                c.seen[id as usize] = 2;
+            } else {
+                c.seen[id as usize] = 1;
+            }
+            return ok;
+        }
+        // A clash with a placeholder is a cascade of its syntax error (D227).
+        if (placeholder) {
+            return poison;
+        }
+        if (state == 2) {
+            c.seen[id as usize] = 1;
+            return ok;
+        }
+    }
+    msg_start(c);
+    msg_text(c, "duplicate or reserved declaration name '");
+    c.msg.extend_from_slice(name);
+    msg_text(c, "'");
+    return fail(c, "E0101", start, end);
+}
+
+fn declare_node(c: &mut C, v: &View, node: u32): u8 {
+    return declare_name(c, view::name(v, node), v.starts[node as usize], v.ends[node as usize], flag(v, node, CxfTag.placeholder));
+}
+
+// A struct or enum: its name, nominal type `module.Name` + traits, lang items, generics.
+fn nominal(c: &mut C, v: &View, node: u32, structure: bool): u8 {
+    let r = declare_node(c, v, node);
+    if (r != ok) {
+        return r;
+    }
+    let k = c.d_node.len() - 1;
+    msg_start(c);
+    c.msg.extend_from_slice(c.names.bytes_of(c.module_name));
+    c.msg.push(b'.');
+    c.msg.extend_from_slice(view::name(v, node));
+    let type_name = c.names.intern(c.msg.as_slice());
+    if (structure) {
+        c.d_type[k] = c.types.make(table::k_struct, type_name, 0);
+        let count = view::count(v, node, CxfTag.annotations);
+        for (var i: u32 = 0; i < count; i += 1) {
+            let a = child(c, v, node, CxfTag.annotations, i, ast::k_annotation);
+            if (a == 0) {
+                return stop;
+            }
+            let lang = lang_item(c, v, node, a, type_name);
+            if (lang != ok) {
+                return lang;
+            }
+        }
+    } else {
+        c.d_type[k] = c.types.make(table::k_enum, type_name, 0);
+    }
+    return type_generics(c, v, node, true);
+}
+
+// D780: `@runtime::lang_item("X")` only in shipped std, on the `ref struct` the compiler names.
+fn lang_item(c: &mut C, v: &View, node: u32, a: u32, type_name: u32): u8 {
+    let space = view::text(v, string(c, v, a, CxfTag.space));
+    if (!slice::eq<u8>(space, "runtime".bytes()) || !slice::eq<u8>(view::name(v, a), "lang_item".bytes())) {
+        return ok;
+    }
+    if (c.u_std[c.unit as usize] == 0) {
+        msg_start(c);
+        msg_text(c, "@runtime::lang_item attaches to struct declarations in shipped std");
+        return fail(c, "E0801", v.starts[a as usize], v.ends[a as usize]);
+    }
+    let item = view::text(v, string(c, v, a, CxfTag.text));
+    var expected = "std.string.view.StringView".bytes();
+    var home = "std::string::view".bytes();
+    if (slice::eq<u8>(item, "CStr".bytes())) {
+        expected = "std.ffi.cstr.CStr".bytes();
+        home = "std::ffi::cstr".bytes();
+    } else if (slice::eq<u8>(item, "WStr".bytes())) {
+        expected = "std.ffi.cstr.WStr".bytes();
+        home = "std::ffi::cstr".bytes();
+    }
+    if (!slice::eq<u8>(c.names.bytes_of(type_name), expected) || !flag(v, node, CxfTag.ref_struct)) {
+        msg_start(c);
+        msg_text(c, "lang item '");
+        c.msg.extend_from_slice(item);
+        msg_text(c, "' is the `ref struct ");
+        c.msg.extend_from_slice(item);
+        msg_text(c, "` of ");
+        c.msg.extend_from_slice(home);
+        return fail(c, "E0801", v.starts[a as usize], v.ends[a as usize]);
+    }
+    return ok;
+}
+
+// checker.cpp declare_type_generics: struct / enum (`bounds`) and alias parameters.
+fn type_generics(c: &mut C, v: &View, node: u32, bounds: bool): u8 {
+    c.gp_set.clear();
+    let count = view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        if (g == 0) {
+            return stop;
+        }
+        let name = view::name(v, g);
+        let start = v.starts[g as usize];
+        let end = v.ends[g as usize];
+        let const_type = child(c, v, g, CxfTag.const_type, 0, ast::k_type);
+        if (view::has(v, g, CxfTag.const_type) && !bounds) {
+            msg_start(c);
+            msg_text(c, "const parameters on generic aliases are not checked yet");
+            return fail(c, "E0901", start, end);
+        }
+        if (view::has(v, g, CxfTag.const_type) && !integer_type(v, const_type)) {
+            msg_start(c);
+            msg_text(c, "const parameter '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "' needs an integer type (`const ");
+            c.msg.extend_from_slice(name);
+            msg_text(c, ": usize`)");
+            return fail(c, "E0102", start, end);
+        }
+        let id = c.names.intern(name);
+        let r = parameter_name(c, id, start, end, false);
+        if (r != ok) {
+            return r;
+        }
+        discard c.types.make(table::k_param, c.names.intern(name), 0);
+    }
+    return ok;
+}
+
+// A Named Type node without args whose name is an integer type (Type::integer).
+fn integer_type(v: &View, t: u32): bool {
+    if (t == 0) {
+        // The default Type (`void`) is not one.
+        return false;
+    }
+    if (v.subs[t as usize] != ast::ty_named || view::has(v, t, CxfTag.args) ||
+        view::num(v, t, CxfTag.form, 0) != 0) {
+        return false;
+    }
+    let n = view::name(v, t);
+    return bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !floating(n) &&
+        !slice::eq<u8>(n, "char".bytes());
+}
+
+// The shared parameter checks: a duplicate in `gp_set`, a module alias (fn params only), a
+// builtin type name. The duplicate message is the same for every list.
+fn parameter_name(c: &mut C, id: u32, start: u32, end: u32, fn_param: bool): u8 {
+    let name = c.names.bytes_of(id);
+    let builtin = bits(name) != 0 || slice::eq<u8>(name, "void".bytes()) || slice::eq<u8>(name, "Self".bytes());
+    for (var k: usize = 0; k < c.gp_set.len(); k += 1) {
+        if (c.gp_set[k] == id) {
+            msg_start(c);
+            msg_text(c, "duplicate type parameter '");
+            c.msg.extend_from_slice(c.names.bytes_of(id));
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+    }
+    c.gp_set.push(id);
+    if (fn_param) {
+        let first = c.u_alias_first[c.unit as usize] as usize;
+        let count = c.u_alias_count[c.unit as usize] as usize;
+        for (var k: usize = first; k < first + count; k += 1) {
+            if (c.aliases[k] == id) {
+                msg_start(c);
+                msg_text(c, "type parameter '");
+                c.msg.extend_from_slice(c.names.bytes_of(id));
+                msg_text(c, "' is named like the module alias '");
+                c.msg.extend_from_slice(c.names.bytes_of(id));
+                msg_text(c, "'; rename one");
+                return fail(c, "E0101", start, end);
+            }
+        }
+    }
+    if (builtin) {
+        msg_start(c);
+        msg_text(c, "type parameter '");
+        c.msg.extend_from_slice(c.names.bytes_of(id));
+        msg_text(c, "' shadows a builtin type");
+        return fail(c, "E0102", start, end);
+    }
+    return ok;
+}
+
+// c2 slice 4 (D571): interface parameters and members.
+fn interface_decl(c: &mut C, v: &View, node: u32): u8 {
+    let r = declare_node(c, v, node);
+    if (r != ok) {
+        return r;
+    }
+    c.gp_set.clear();
+    let count = view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        if (g == 0) {
+            return stop;
+        }
+        let name = view::name(v, g);
+        let start = v.starts[g as usize];
+        let end = v.ends[g as usize];
+        if (view::has(v, g, CxfTag.const_type) || view::count(v, g, CxfTag.bounds) != 0) {
+            msg_start(c);
+            msg_text(c, "const parameters and bounds on interface parameters are not checked yet");
+            return fail(c, "E0901", start, end);
+        }
+        let id = c.names.intern(name);
+        var clash = slice::eq<u8>(name, "Self".bytes());
+        for (var k: usize = 0; k < c.gp_set.len(); k += 1) {
+            clash = clash || c.gp_set[k] == id;
+        }
+        if (clash) {
+            msg_start(c);
+            msg_text(c, "duplicate type parameter '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+        c.gp_set.push(id);
+    }
+    c.gp_set.clear();
+    let requirements = view::count(v, node, CxfTag.requirements);
+    for (var i: u32 = 0; i < requirements; i += 1) {
+        let f = child(c, v, node, CxfTag.requirements, i, ast::k_function);
+        if (f == 0) {
+            return stop;
+        }
+        if (view::count(v, f, CxfTag.generics) != 0) {
+            let g = child(c, v, f, CxfTag.generics, 0, ast::k_generic);
+            msg_start(c);
+            msg_text(c, "generic declarations are parsed but not checked yet");
+            return fail(c, "E0901", v.starts[g as usize], v.ends[g as usize]);
+        }
+        let m = member(c, view::name(v, f), v.starts[f as usize], v.ends[f as usize]);
+        if (m != ok) {
+            return m;
+        }
+    }
+    let types = view::count(v, node, CxfTag.types);
+    for (var i: u32 = 0; i < types; i += 1) {
+        let a = child(c, v, node, CxfTag.types, i, ast::k_associated_type);
+        if (a == 0) {
+            return stop;
+        }
+        let m = member(c, view::name(v, a), v.starts[a as usize], v.ends[a as usize]);
+        if (m != ok) {
+            return m;
+        }
+    }
+    return ok;
+}
+
+fn member(c: &mut C, name: Slice<u8>, start: u32, end: u32): u8 {
+    let id = c.names.intern(name);
+    for (var k: usize = 0; k < c.gp_set.len(); k += 1) {
+        if (c.gp_set[k] == id) {
+            msg_start(c);
+            msg_text(c, "duplicate interface member '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+    }
+    c.gp_set.push(id);
+    return ok;
+}
+
+// --- fn generics --------------------------------------------------------------------------------
+
+// The last fn record's generic list = its own parameters (what the dump prints when the declare
+// body stops before adopt_owner_generics).
+fn own_generics(c: &mut C, v: &View, node: u32) {
+    let k = c.d_node.len() - 1;
+    if (node == 0) {
+        return;
+    }
+    let count = view::count(v, node, CxfTag.generics);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        c.g_names.push(c.names.intern(view::name(v, g)));
+    }
+    c.d_gcount[k] = count;
+}
+
+// checker.cpp adopt_owner_generics, slice 1: `fn Owner.m` / `drop fn Owner` on a generic local
+// struct / enum, or a sealed view / optional owner (`fn Slice.m` takes `T`), prepends the
+// owner's parameters (owner_generics = their count). Self rewriting is not observable here.
+fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32) {
+    let k = c.d_node.len() - 1;
+    let name = view::name(v, f);
+    var dot = name.len();
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            dot = i;
+            break;
+        }
+    }
+    let target = view::text(v, string(c, v, f, CxfTag.destructor_target));
+    if (dot == name.len() && target.len() == 0) {
+        return;
+    }
+    var owner = target;
+    if (target.len() == 0) {
+        owner = name[0..dot];
+    }
+    var params: u32 = 0;
+    var local_owner = false;
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        let s = child(c, v, root, CxfTag.structures, i, ast::k_structure);
+        if (slice::eq<u8>(view::name(v, s), owner)) {
+            local_owner = true;
+            if (view::count(v, s, CxfTag.generics) != 0) {
+                params = s;
+            }
+        }
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        let e = child(c, v, root, CxfTag.enumerations, i, ast::k_enumeration);
+        if (slice::eq<u8>(view::name(v, e), owner)) {
+            local_owner = true;
+            if (view::count(v, e, CxfTag.generics) != 0) {
+                params = e;
+            }
+        }
+    }
+    var sealed = sealed_none;
+    if (!local_owner && target.len() == 0) {
+        sealed = sealed_owner(builtin_owner(c, owner));
+    }
+    if (params == 0 && sealed != sealed_view) {
+        return;
+    }
+    // The owner's parameters first, then the fn's own (already in g_names).
+    let first = c.d_gfirst[k] as usize;
+    let own_count = c.d_gcount[k] as usize;
+    var adopted = ArrayList<u32>.new();
+    if (params != 0) {
+        let count = view::count(v, params, CxfTag.generics);
+        for (var i: u32 = 0; i < count; i += 1) {
+            let g = child(c, v, params, CxfTag.generics, i, ast::k_generic);
+            adopted.push(g);
+        }
+    } else {
+        adopted.push(0);
+    }
+    var names = ArrayList<u32>.new();
+    for (var i: usize = 0; i < adopted.len(); i += 1) {
+        if (adopted[i] == 0) {
+            names.push(c.names.intern("T".bytes()));
+        } else {
+            names.push(c.names.intern(view::name(v, adopted[i])));
+        }
+    }
+    for (var i: usize = 0; i < own_count; i += 1) {
+        names.push(c.g_names[first + i]);
+    }
+    c.g_names.truncate(first);
+    c.g_names.extend_from_slice(names.as_slice());
+    c.d_gcount[k] = names.len() as u32;
+    c.d_owner[k] = adopted.len() as u32;
+    // Owner parameters keep their span and const type (checked again by fn_generics).
+    c.gp_name.clear();
+    c.gp_start.clear();
+    c.gp_end.clear();
+    c.gp_const.clear();
+    for (var i: usize = 0; i < adopted.len(); i += 1) {
+        let g = adopted[i];
+        c.gp_name.push(names[i]);
+        if (g == 0) {
+            c.gp_start.push(0);
+            c.gp_end.push(0);
+            c.gp_const.push(0);
+        } else {
+            c.gp_start.push(v.starts[g as usize]);
+            c.gp_end.push(v.ends[g as usize]);
+            c.gp_const.push(bit(view::has(v, g, CxfTag.const_type)));
+        }
+    }
+}
+
+fn builtin_owner(c: &mut C, owner: Slice<u8>): Slice<u8> from c, owner {
+    let first = c.u_builtin_first[c.unit as usize] as usize;
+    let count = c.u_builtin_count[c.unit as usize] as usize;
+    for (var k: usize = first; k < first + count; k += 1) {
+        if (slice::eq<u8>(c.names.bytes_of(c.b_alias[k]), owner)) {
+            return c.names.bytes_of(c.b_name[k]);
+        }
+    }
+    return owner;
+}
+
+fn sealed_owner(owner: Slice<u8>): u8 {
+    if (slice::eq<u8>(owner, "Slice".bytes()) || slice::eq<u8>(owner, "SliceMut".bytes()) ||
+        slice::eq<u8>(owner, "Option".bytes())) {
+        return sealed_view;
+    }
+    let n = bits(owner);
+    let integer = n != 0 && !slice::eq<u8>(owner, "bool".bytes()) && !slice::eq<u8>(owner, "char".bytes());
+    if (integer || slice::eq<u8>(owner, "std.string.view.StringView".bytes())) {
+        return sealed_scalar;
+    }
+    return sealed_none;
+}
+
+// checker.cpp declare_generics over the last fn record's list (owner parameters first).
+fn fn_generics(c: &mut C, v: &View, f: u32): u8 {
+    let k = c.d_node.len() - 1;
+    let owner = c.d_owner[k] as usize;
+    let first = c.d_gfirst[k] as usize;
+    let total = c.d_gcount[k] as usize;
+    c.gp_set.clear();
+    for (var i: usize = 0; i < total; i += 1) {
+        var start: u32 = 0;
+        var end: u32 = 0;
+        var is_const = false;
+        if (i < owner) {
+            start = c.gp_start[i];
+            end = c.gp_end[i];
+            is_const = c.gp_const[i] == 1;
+        } else {
+            let g = child(c, v, f, CxfTag.generics, (i - owner) as u32, ast::k_generic);
+            if (g == 0) {
+                return stop;
+            }
+            start = v.starts[g as usize];
+            end = v.ends[g as usize];
+            is_const = view::has(v, g, CxfTag.const_type);
+        }
+        if (is_const) {
+            msg_start(c);
+            msg_text(c, "const generic parameters are not checked yet");
+            return fail(c, "E0901", start, end);
+        }
+        let id = c.g_names[first + i];
+        let r = parameter_name(c, id, start, end, true);
+        if (r != ok) {
+            return r;
+        }
+    }
+    return ok;
+}
+
+// --- C symbols ----------------------------------------------------------------------------------
+
+// H6.1: a body-form `extern <abi> fn` takes no `@link::*`.
+fn local_abi_fn(c: &mut C, v: &View, f: u32): u8 {
+    let count = view::count(v, f, CxfTag.annotations);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let a = child(c, v, f, CxfTag.annotations, i, ast::k_annotation);
+        if (a == 0) {
+            return stop;
+        }
+        if (slice::eq<u8>(view::text(v, string(c, v, a, CxfTag.space)), "link".bytes())) {
+            let abi = abi_name(view::num(v, f, CxfTag.abi, 0));
+            msg_start(c);
+            msg_text(c, "a body-form `extern ");
+            c.msg.extend_from_slice(abi);
+            msg_text(c, " fn` is local to Crux and has no C symbol; use `export ");
+            c.msg.extend_from_slice(abi);
+            msg_text(c, " fn` to name one");
+            return fail(c, "E0603", v.starts[a as usize], v.ends[a as usize]);
+        }
+    }
+    return ok;
+}
+
+fn abi_name(abi: u32): Slice<u8> {
+    if (abi == 1) {
+        return "sysv64".bytes();
+    }
+    if (abi == 2) {
+        return "win64".bytes();
+    }
+    if (abi == 3) {
+        return "efiapi".bytes();
+    }
+    if (abi == 4) {
+        return "vectorcall".bytes();
+    }
+    return "C".bytes();
+}
+
+// R6a.8: the `@link::name("sym")` text, else the fn's name.
+fn link_symbol(c: &mut C, v: &View, f: u32): Slice<u8> from v {
+    let count = view::count(v, f, CxfTag.annotations);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let a = child(c, v, f, CxfTag.annotations, i, ast::k_annotation);
+        if (a != 0 && slice::eq<u8>(view::text(v, string(c, v, a, CxfTag.space)), "link".bytes()) &&
+            slice::eq<u8>(view::name(v, a), "name".bytes()) && view::has(v, a, CxfTag.text)) {
+            return view::text(v, string(c, v, a, CxfTag.text));
+        }
+    }
+    return view::name(v, f);
+}
+
+// checker.cpp c_symbol + c_symbol_name.
+fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32): u8 {
+    let name = view::name(v, f);
+    let link = link_symbol(c, v, f);
+    var plain = view::text(v, string(c, v, f, CxfTag.destructor_target)).len() == 0;
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        plain = plain && name[i] != b'.' && name[i] != b'$';
+    }
+    var identifier = link.len() != 0 && !(link[0] >= b'0' && link[0] <= b'9');
+    for (var i: usize = 0; i < link.len(); i += 1) {
+        let x = link[i];
+        identifier = identifier && ((x >= b'a' && x <= b'z') || (x >= b'A' && x <= b'Z') ||
+            (x >= b'0' && x <= b'9') || x == b'_');
+    }
+    let start = v.starts[f as usize];
+    let end = v.ends[f as usize];
+    if (!identifier || !plain) {
+        msg_start(c);
+        msg_text(c, "a C function needs a plain ASCII C identifier as its name; '");
+        c.msg.extend_from_slice(link);
+        msg_text(c, "' is not one (no methods, `$`, `.` or non-ASCII)");
+        return fail(c, "E0603", start, end);
+    }
+    let reserved_prefix = link.len() >= 5 && slice::eq<u8>(link[0..5], "crux_".bytes());
+    let runtime_hook = c.u_std[c.unit as usize] == 1 && link.len() >= 8 &&
+        slice::eq<u8>(link[0..8], "crux_rt_".bytes());
+    if (slice::eq<u8>(link, "main".bytes()) || (reserved_prefix && !runtime_hook)) {
+        msg_start(c);
+        msg_text(c, "C symbol '");
+        c.msg.extend_from_slice(link);
+        msg_text(c, "' conflicts with the Crux runtime (`main`, `crux_*` reserved)");
+        return fail(c, "E0611", start, end);
+    }
+    let id = c.names.intern(link);
+    while (c.sym_module.len() <= id as usize) {
+        c.sym_module.push(0);
+        c.sym_import.push(0);
+    }
+    var import_unit: u32 = 0;
+    if (abi == abi_extern) {
+        import_unit = c.unit + 1;
+    }
+    let found = c.sym_module[id as usize];
+    if (found == 0) {
+        c.sym_module[id as usize] = c.module_name;
+        c.sym_import[id as usize] = import_unit;
+    } else {
+        // RF1.g (F-006): two `extern C fn` imports in different modules are one C function.
+        let other = c.sym_import[id as usize];
+        if (!(import_unit != 0 && other != 0 && other != import_unit)) {
+            msg_start(c);
+            msg_text(c, "duplicate C symbol '");
+            c.msg.extend_from_slice(link);
+            msg_text(c, "' (also declared in module ");
+            c.msg.extend_from_slice(c.names.bytes_of(found));
+            msg_text(c, ")");
+            return fail(c, "E0611", start, end);
+        }
+    }
+    if (c.d_gcount[k] != 0) {
+        msg_start(c);
+        msg_text(c, "a C function cannot be generic");
+        return fail(c, "E0609", start, end);
+    }
+    return ok;
+}
+
+// --- names --------------------------------------------------------------------------------------
+
+// Type::bits over a name.
+fn bits(n: Slice<u8>): u32 {
+    if (n.len() == 2) {
+        if (slice::eq<u8>(n, "i8".bytes()) || slice::eq<u8>(n, "u8".bytes())) {
+            return 8;
+        }
+        return 0;
+    }
+    if (n.len() == 3) {
+        if (slice::eq<u8>(n, "i16".bytes()) || slice::eq<u8>(n, "u16".bytes()) || slice::eq<u8>(n, "f16".bytes())) {
+            return 16;
+        }
+        if (slice::eq<u8>(n, "i32".bytes()) || slice::eq<u8>(n, "u32".bytes()) || slice::eq<u8>(n, "f32".bytes())) {
+            return 32;
+        }
+        if (slice::eq<u8>(n, "i64".bytes()) || slice::eq<u8>(n, "u64".bytes()) || slice::eq<u8>(n, "f64".bytes())) {
+            return 64;
+        }
+        return 0;
+    }
+    if (n.len() == 4) {
+        if (slice::eq<u8>(n, "i128".bytes()) || slice::eq<u8>(n, "u128".bytes())) {
+            return 128;
+        }
+        if (slice::eq<u8>(n, "char".bytes())) {
+            return 32;
+        }
+        if (slice::eq<u8>(n, "bf16".bytes())) {
+            return 16;
+        }
+        if (slice::eq<u8>(n, "bool".bytes())) {
+            return 1;
+        }
+        return 0;
+    }
+    if (n.len() == 5 && (slice::eq<u8>(n, "isize".bytes()) || slice::eq<u8>(n, "usize".bytes()))) {
+        return 64;
+    }
+    return 0;
+}
+
+fn floating(n: Slice<u8>): bool {
+    return slice::eq<u8>(n, "f32".bytes()) || slice::eq<u8>(n, "f64".bytes()) ||
+        slice::eq<u8>(n, "f16".bytes()) || slice::eq<u8>(n, "bf16".bytes());
+}
+
+fn reserved(n: Slice<u8>): bool {
+    return bits(n) != 0 || slice::eq<u8>(n, "void".bytes()) || slice::eq<u8>(n, "Result".bytes()) ||
+        slice::eq<u8>(n, "Slice".bytes()) || slice::eq<u8>(n, "SliceMut".bytes());
+}
+
+// --- diagnostics --------------------------------------------------------------------------------
+// Shadow mode: the C++ checker reports; each Crux diagnostic is a `diag` line of the unit.
+
+fn msg_start(c: &mut C) {
+    c.msg.clear();
+}
+
+fn msg_text(c: &mut C, text: StringView) {
+    c.msg.extend_from_slice(text.bytes());
+}
+
+// C++ Source::fail: records the diagnostic, then the body stops (the caller returns `stop`).
+fn fail(c: &mut C, code: StringView, start: u32, end: u32): u8 {
+    c.diag_count += 1;
+    c.errors += 1;
+    c.diag_text.extend_from_slice("  diag ".bytes());
+    c.diag_text.extend_from_slice(code.bytes());
+    c.diag_text.push(b' ');
+    span(&mut c.diag_text, start, end);
+    c.diag_text.push(b' ');
+    quote(&mut c.diag_text, c.msg.as_slice());
+    c.diag_text.push(b'\n');
+    return stop;
+}
+
+// --- dump ---------------------------------------------------------------------------------------
+// `crux-types-1` (src/types_dump.cpp writes the same from the C++ Program after declare):
+//   budgets <type_name_budget> <alias_result_budget>
+//   units <n>
+//   unit <i> <module name> [unsupported]
+//     struct <name> <type name> <borrows|-> <linear|-> <poisoned> <placeholder>
+//     enum <name> <type name> <borrows|-> <linear|-> <poisoned> <placeholder>
+//     const <name> <link name> <poisoned> <placeholder>
+//     alias <name> <poisoned> <placeholder>
+//     interface <name> <poisoned> <placeholder>
+//     global <name> <link name>
+//     fn <name> <link name> <poisoned> <placeholder> <owner generics> <generic names..>
+//     diag <code> <span> <message>            (the unit's declare diagnostics, in order)
+//   escaped                                     (the error limit ended the check)
+
+fn write_unit(c: &mut C, v: &View, root: u32) {
+    var k: usize = 0;
+    let structs = view::count(v, root, CxfTag.structures);
+    for (var i: u32 = 0; i < structs; i += 1) {
+        write_nominal(c, v, "  struct ", k, true);
+        k += 1;
+    }
+    let enums = view::count(v, root, CxfTag.enumerations);
+    for (var i: u32 = 0; i < enums; i += 1) {
+        write_nominal(c, v, "  enum ", k, false);
+        k += 1;
+    }
+    let constants = view::count(v, root, CxfTag.constants);
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let node = c.d_node[k];
+        c.out.extend_from_slice("  const ".bytes());
+        quote(&mut c.out, view::name(v, node));
+        c.out.push(b' ');
+        msg_start(c);
+        msg_text(c, "crux_const_");
+        link_tail(c, view::name(v, node));
+        quote(&mut c.out, c.msg.as_slice());
+        flags(c, k);
+        c.out.push(b'\n');
+        k += 1;
+    }
+    let aliases = view::count(v, root, CxfTag.aliases);
+    for (var i: u32 = 0; i < aliases; i += 1) {
+        c.out.extend_from_slice("  alias ".bytes());
+        quote(&mut c.out, view::name(v, c.d_node[k]));
+        flags(c, k);
+        c.out.push(b'\n');
+        k += 1;
+    }
+    let interfaces = view::count(v, root, CxfTag.interfaces);
+    for (var i: u32 = 0; i < interfaces; i += 1) {
+        c.out.extend_from_slice("  interface ".bytes());
+        quote(&mut c.out, view::name(v, c.d_node[k]));
+        flags(c, k);
+        c.out.push(b'\n');
+        k += 1;
+    }
+    let globals = view::count(v, root, CxfTag.globals);
+    for (var i: u32 = 0; i < globals; i += 1) {
+        let node = child(c, v, root, CxfTag.globals, i, ast::k_global);
+        c.out.extend_from_slice("  global ".bytes());
+        quote(&mut c.out, view::name(v, node));
+        c.out.push(b' ');
+        if (flag(v, node, CxfTag.is_static)) {
+            msg_start(c);
+            msg_text(c, "crux_static_");
+            link_tail(c, view::name(v, node));
+            quote(&mut c.out, c.msg.as_slice());
+        } else {
+            let link = string(c, v, node, CxfTag.link_name);
+            quote(&mut c.out, view::text(v, link));
+        }
+        c.out.push(b'\n');
+    }
+    let fns = view::count(v, root, CxfTag.functions);
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let node = c.d_node[k];
+        c.out.extend_from_slice("  fn ".bytes());
+        quote(&mut c.out, view::name(v, node));
+        c.out.push(b' ');
+        let abi = view::num(v, node, CxfTag.c_abi, 0);
+        if (abi == abi_extern || abi == abi_export) {
+            let link = link_symbol(c, v, node);
+            quote(&mut c.out, link);
+        } else {
+            msg_start(c);
+            msg_text(c, "crux_fn_");
+            link_tail(c, view::name(v, node));
+            quote(&mut c.out, c.msg.as_slice());
+        }
+        flags(c, k);
+        c.out.push(b' ');
+        number(&mut c.out, c.d_owner[k] as u64);
+        let first = c.d_gfirst[k] as usize;
+        for (var g: usize = 0; g < c.d_gcount[k] as usize; g += 1) {
+            c.out.push(b' ');
+            quote(&mut c.out, c.names.bytes_of(c.g_names[first + g]));
+        }
+        c.out.push(b'\n');
+        k += 1;
+    }
+    c.out.extend_from_slice(c.diag_text.as_slice());
+}
+
+// `<module>$<name>` after a link prefix in `msg`.
+fn link_tail(c: &mut C, name: Slice<u8>) {
+    c.msg.extend_from_slice(c.names.bytes_of(c.module_name));
+    c.msg.push(b'$');
+    c.msg.extend_from_slice(name);
+}
+
+fn flags(c: &mut C, k: usize) {
+    c.out.push(b' ');
+    let poisoned = poisoned_of(c, k);
+    number(&mut c.out, poisoned as u64);
+    c.out.push(b' ');
+    number(&mut c.out, c.d_place[k] as u64);
+}
+
+fn write_nominal(c: &mut C, v: &View, label: StringView, k: usize, structure: bool) {
+    let node = c.d_node[k];
+    c.out.extend_from_slice(label.bytes());
+    quote(&mut c.out, view::name(v, node));
+    c.out.push(b' ');
+    let t = c.d_type[k];
+    if (t != 0) {
+        quote(&mut c.out, c.names.bytes_of(c.types.operand(t)));
+        var borrows = flag(v, node, CxfTag.ref_enum);
+        if (structure) {
+            borrows = flag(v, node, CxfTag.ref_struct);
+        }
+        c.out.push(b' ');
+        number(&mut c.out, bit(borrows) as u64);
+        c.out.push(b' ');
+        number(&mut c.out, bit(flag(v, node, CxfTag.linear)) as u64);
+    } else {
+        // Not declared: the parser's Type (a plain name, `supported`), default `void`.
+        let written = child(c, v, node, CxfTag.type_, 0, ast::k_type);
+        if (written == 0) {
+            quote(&mut c.out, "void".bytes());
+        } else {
+            quote(&mut c.out, view::name(v, written));
+        }
+        c.out.extend_from_slice(" - -".bytes());
+    }
+    flags(c, k);
+    c.out.push(b'\n');
+}
+
+fn span(out: &mut ArrayList<u8>, start: u32, end: u32) {
+    number(out, start as u64);
+    out.push(b'.');
+    out.push(b'.');
+    number(out, end as u64);
+}
+
+fn number(out: &mut ArrayList<u8>, value: u64) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var v = value;
+    while (true) {
+        digits[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+// frontend_dump.cpp `quote`: printable ASCII except `"` `\` as is, every other byte \xNN.
+fn quote(out: &mut ArrayList<u8>, text: Slice<u8>) {
+    let hex = "0123456789abcdef".bytes();
+    out.push(b'"');
+    for (var k: usize = 0; k < text.len(); k += 1) {
+        let c = text[k];
+        if (c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\') {
+            out.push(c);
+        } else {
+            out.push(b'\\');
+            out.push(b'x');
+            out.push(hex[(c >> 4) as usize]);
+            out.push(hex[(c & 15) as usize]);
+        }
+    }
+    out.push(b'"');
+}

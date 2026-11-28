@@ -7,7 +7,39 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 4,
+    current = 5,
+}
+
+/// `cxf_check` results (P3.4a).
+pub c enum CxfCheckStatus: u32 {
+    /// `CxfChecked` holds the dump.
+    checked = 0,
+    /// Bad arguments, facts past a bound or an arena that breaks the format (check/view.cx
+    /// `valid`): nothing checked; the host reports E9000.
+    invalid = 1,
+}
+
+/// One `cxf_check` call's input (P3.4a, D-P3.33): every unit's AST arena (the C++ Module as
+/// `ast::export_module` writes it, before any checker pass) plus the program facts
+/// (check/declare.cx `run` has the word format), strings as byte ranges of `bytes`. A unit the
+/// host could not export has an all-zero CxfAst and its facts say so.
+pub c struct CxfCheckInput {
+    pub units: (const CxfAst*)?;
+    pub unit_count: u64;
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// One `cxf_check` result: the `crux-types-1` dump body, the units the port does not cover
+/// (counted skips) and the diagnostic count. Valid until the session's next `cxf_check` or
+/// `cxf_close`.
+pub c struct CxfChecked {
+    pub dump: (const u8*)?;
+    pub dump_len: u64;
+    pub unsupported: u32;
+    pub diag_count: u32;
 }
 
 /// `cxf_resolve` results (P3.3).

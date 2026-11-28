@@ -1,0 +1,106 @@
+// The Crux checker's type table (P3.4a c1, docs/architecture/frontend-crux.md "Data layout"):
+// hash-consed types, one u32 TypeId per distinct (kind, operand a, operand b), so type equality
+// is an id compare (the C++ checker interns Type names per thread for the same effect). Slice 1
+// holds the nominal types the declare pass makes (`module.Name` for a struct / enum) and type
+// parameters; composite kinds (references, arrays, results, fn types) join with signatures.
+module types::table;
+
+import std::collection::ArrayList;
+
+/// Type kinds. Operand a = a program name id (the checker's interner) for these three.
+pub const k_struct: u8 = 1;
+pub const k_enum: u8 = 2;
+pub const k_param: u8 = 3;
+
+/// TypeId k (1-based) = (kinds[k - 1], a[k - 1], b[k - 1]); 0 = no type. Open addressing over
+/// `slots` (0 = empty, else an id), kept at most half full.
+pub struct Table {
+    kinds: ArrayList<u8>;
+    a: ArrayList<u32>;
+    b: ArrayList<u32>;
+    slots: ArrayList<u32>;
+}
+
+pub fn Table.new(): Table {
+    return Table {
+        kinds: ArrayList<u8>.new(),
+        a: ArrayList<u32>.new(),
+        b: ArrayList<u32>.new(),
+        slots: ArrayList<u32>.new(),
+    };
+}
+
+/// Empties the table (capacity kept): one compilation's types per session call.
+pub fn Table.reset(self: &mut Table) {
+    self.kinds.clear();
+    self.a.clear();
+    self.b.clear();
+    self.slots.clear();
+    self.slots.resize_zeroed(256);
+}
+
+/// How many distinct types the table holds.
+pub fn Table.count(self: &Table): usize {
+    return self.kinds.len();
+}
+
+/// The id of (kind, a, b), made on first sight.
+pub fn Table.make(self: &mut Table, kind: u8, a: u32, b: u32): u32 {
+    let mask = self.slots.len() - 1;
+    var i = slot(kind, a, b) & mask;
+    while (true) {
+        let id = self.slots[i];
+        if (id == 0) {
+            break;
+        }
+        let k = (id - 1) as usize;
+        if (self.kinds[k] == kind && self.a[k] == a && self.b[k] == b) {
+            return id;
+        }
+        i = (i + 1) & mask;
+    }
+    self.kinds.push(kind);
+    self.a.push(a);
+    self.b.push(b);
+    let id = self.kinds.len() as u32;
+    self.slots[i] = id;
+    if (self.kinds.len() * 2 > self.slots.len()) {
+        self.grow();
+    }
+    return id;
+}
+
+/// Type `id`'s kind (0 for no type).
+pub fn Table.kind(self: &Table, id: u32): u8 {
+    if (id == 0 || id as usize > self.kinds.len()) {
+        return 0;
+    }
+    return self.kinds[(id - 1) as usize];
+}
+
+/// Type `id`'s first operand (0 for no type).
+pub fn Table.operand(self: &Table, id: u32): u32 {
+    if (id == 0 || id as usize > self.kinds.len()) {
+        return 0;
+    }
+    return self.a[(id - 1) as usize];
+}
+
+fn Table.grow(self: &mut Table) {
+    let size = self.slots.len() * 2;
+    self.slots.clear();
+    self.slots.resize_zeroed(size);
+    let mask = size - 1;
+    for (var k: usize = 0; k < self.kinds.len(); k += 1) {
+        var i = slot(self.kinds[k], self.a[k], self.b[k]) & mask;
+        while (self.slots[i] != 0) {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (k + 1) as u32;
+    }
+}
+
+fn slot(kind: u8, a: u32, b: u32): usize {
+    let key = ((kind as u64) << 56) ^ ((a as u64) << 24) ^ (b as u64);
+    return ((key *% 0x9e3779b97f4a7c15) >> 32) as usize;
+}
