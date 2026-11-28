@@ -581,6 +581,20 @@ void Backend::emit_entry_point() {
             hooks.ignore_sigpipe = hooks.ignore_sigpipe ||
                                    (posix && (name == "std.io" || name.starts_with("std.io.")));
             hooks.main_thread = hooks.main_thread || unit->module.name == "std.thread";
+            hooks.executable = hooks.executable || name == "std.crash" || name == "std.os.signal";
+        }
+    }
+    for (const auto& unit : program.units) {
+        for (const auto& f : unit->module.functions) {
+            if (f.panic_hook) {
+                hooks.panic_hook = f.link_name;
+                hooks.panic_hook_external = std::ranges::none_of(
+                    cgu.fns, [&](const auto& entry) { return entry.function == &f; });
+                break;
+            }
+        }
+        if (!hooks.panic_hook.empty()) {
+            break;
         }
     }
     for (const auto& f : program.units[0]->module.functions) {

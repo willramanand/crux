@@ -525,7 +525,7 @@ void Backend::run() {
             f.c_abi == Function::CAbi::Extern || f.builtin) {
             continue;
         }
-        if (lazy && f.c_abi != Function::CAbi::Export && !f.test && !f.bench) {
+        if (lazy && f.c_abi != Function::CAbi::Export && !f.test && !f.bench && !f.panic_hook) {
             lazy_pending.emplace(f.link_name, i);
             continue;
         }
@@ -717,9 +717,9 @@ bool cgu_visible(const Partition& partition, const Function& f, size_t buckets) 
     // exist). Never with cross_unit_inline (O2 keeps instance copies).
     const bool type_argument_callee =
         partition.instances_owned && (f.closure || f.async_body != nullptr);
-    return buckets > 1 || f.public_symbol || f.test || f.bench || type_argument_callee ||
-           !f.destructor_target.empty() || partition.exported.contains(&f) ||
-           (partition.cross_unit_inline && !copyable(f));
+    return buckets > 1 || f.public_symbol || f.test || f.bench || f.panic_hook ||
+           type_argument_callee || !f.destructor_target.empty() ||
+           partition.exported.contains(&f) || (partition.cross_unit_inline && !copyable(f));
 }
 std::optional<size_t> copied_from(const Partition& partition, const Function& f) {
     if (!partition.cross_unit_inline) {

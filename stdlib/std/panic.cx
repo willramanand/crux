@@ -1,0 +1,36 @@
+/// Hosted process-wide panic reporting helpers for `@runtime::panic` hooks (`docs/architecture/vortex-mid-gaps.md`, RO.5).
+///
+/// Layer: core.
+module std::panic;
+
+import std::memory::core as memory;
+import std::string::StringView;
+
+/// Panic payload passed by `&PanicInfo` to a `@runtime::panic` function.
+///
+/// Field layout matches `CruxPanicInfo` in `runtime/panic.c` (`StringView` = 16 bytes, `u64` = 8 bytes).
+pub ref struct PanicInfo {
+    pub message: StringView;
+    pub file: StringView;
+    pub thread: StringView;
+    pub line: u64;
+    pub column: u64;
+    pub thread_id: u64;
+}
+
+extern C fn crux_rt_panic_report(info: const void*);
+extern C fn crux_rt_panic_exit(): never;
+
+/// Prints the standard runtime panic line, thread label (if any), and stack trace to `stderr`.
+pub fn report(info: &PanicInfo) {
+    unsafe {
+        crux_rt_panic_report(memory::transmute<const void*>(info));
+    }
+}
+
+/// Terminates the process in the panicked state (status 3 / abort under libFuzzer).
+pub fn exit_panicked(): never {
+    unsafe {
+        crux_rt_panic_exit();
+    }
+}

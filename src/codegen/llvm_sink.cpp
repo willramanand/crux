@@ -835,6 +835,24 @@ void LlvmSink::entry_point(const lowering::Callee& main, const lowering::Attribu
     if (hooks.main_thread) {
         hook("crux_rt_record_main_thread", nullptr, 0); // std::thread (D-R8.10)
     }
+    if (hooks.executable) {
+        hook("crux_rt_mark_executable", nullptr, 0);
+    }
+    if (!hooks.panic_hook.empty()) {
+        LLVMTypeRef panic_params[] = {ptr};
+        auto* void_type = api.LLVMVoidTypeInContext(context);
+        auto* set_type = api.LLVMFunctionType(void_type, panic_params, 1, 0);
+        auto* set_target = api.LLVMGetNamedFunction(module, "crux_rt_set_panic_hook");
+        if (!set_target) {
+            set_target = api.LLVMAddFunction(module, "crux_rt_set_panic_hook", set_type);
+        }
+        auto* hook_target = api.LLVMGetNamedFunction(module, hooks.panic_hook.c_str());
+        if (!hook_target) {
+            hook_target = api.LLVMAddFunction(module, hooks.panic_hook.c_str(), set_type);
+        }
+        LLVMValueRef hook_arg = hook_target;
+        api.LLVMBuildCall2(builder, set_type, set_target, &hook_arg, 1, "");
+    }
     auto* callee = function(main);
     auto* signature = api.LLVMGlobalGetValueType(callee);
     const bool integer = main.result->kind == IrTypeNode::Int;

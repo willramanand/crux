@@ -1685,6 +1685,7 @@ struct Function {
     // `cruxc --test` (LoweringOptions::test). `test_panics` = the expected panic code (D640).
     bool test = false;
     bool bench = false;
+    bool panic_hook = false;
     std::string test_name, test_panics;
 };
 struct Constant {
@@ -2391,6 +2392,7 @@ struct Program {
     std::map<std::tuple<const Interface*, std::string, std::string>, const Module*>
         conformance_homes;
     bool executable_build = false;
+    bool library_build = false;
     // R6a.7 slice 3: the next resolve_type is the direct pointee of a raw pointer, where a
     // `c opaque` type is allowed (resolve_type consumes it).
     bool opaque_pointee = false;

@@ -21,7 +21,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 17> table = {{
+constexpr std::array<Entry, 18> table = {{
     {"target",
      "os",
      Declaration,
@@ -133,6 +133,8 @@ constexpr std::array<Entry, 17> table = {{
      "fn declarations",
      Function,
      {}},
+    // RO.5 (vortex-mid-gaps.md): hosted process-wide panic hook in executable builds.
+    {"runtime", "panic", Function, Argument::None, {}, "free function", Function, {}},
 }};
 
 std::string_view argument_name(Argument argument) {

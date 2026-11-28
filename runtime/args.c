@@ -284,4 +284,94 @@ int crux_rt_inotify_read(int fd, unsigned char* buf, size_t cap) {
     return -ENOSYS;
 #endif
 }
+
+// RO.5: POSIX self-pipe signal handler for std::os::signal::SignalListener.
+#include <signal.h>
+static int crux_sig_pipe[2] = {-1, -1};
+static struct sigaction crux_old_int;
+static struct sigaction crux_old_term;
+static struct sigaction crux_old_hup;
+static volatile sig_atomic_t crux_sig_installed = 0;
+
+static void crux_sig_handler(int signo) {
+    unsigned char code = 0;
+    if (signo == SIGINT) {
+        code = 1;
+    } else if (signo == SIGTERM) {
+        code = 2;
+    } else if (signo == SIGHUP) {
+        code = 3;
+    }
+    int fd = crux_sig_pipe[1];
+    if (code != 0 && fd >= 0) {
+        int saved = errno;
+        ssize_t ignored = write(fd, &code, 1);
+        (void)ignored;
+        errno = saved;
+    }
+}
+
+int crux_rt_signal_install(int* read_fd_out) {
+    if (pipe(crux_sig_pipe) != 0) {
+        return -errno;
+    }
+    for (int i = 0; i < 2; ++i) {
+        int fl = fcntl(crux_sig_pipe[i], F_GETFD);
+        if (fl >= 0) {
+            fcntl(crux_sig_pipe[i], F_SETFD, fl | FD_CLOEXEC);
+        }
+        int st = fcntl(crux_sig_pipe[i], F_GETFL);
+        if (st >= 0) {
+            fcntl(crux_sig_pipe[i], F_SETFL, st | O_NONBLOCK);
+        }
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = crux_sig_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGINT, &sa, &crux_old_int) != 0 ||
+        sigaction(SIGTERM, &sa, &crux_old_term) != 0 ||
+        sigaction(SIGHUP, &sa, &crux_old_hup) != 0) {
+        int err = errno;
+        close(crux_sig_pipe[0]);
+        close(crux_sig_pipe[1]);
+        crux_sig_pipe[0] = -1;
+        crux_sig_pipe[1] = -1;
+        return -err;
+    }
+    crux_sig_installed = 1;
+    *read_fd_out = crux_sig_pipe[0];
+    return 0;
+}
+
+int crux_rt_signal_read(int read_fd) {
+    unsigned char code = 0;
+    ssize_t n = 0;
+    do {
+        n = read(read_fd, &code, 1);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return 0;
+        }
+        return -errno;
+    }
+    return n == 1 ? (int)code : 0;
+}
+
+void crux_rt_signal_uninstall(void) {
+    if (crux_sig_installed) {
+        sigaction(SIGINT, &crux_old_int, NULL);
+        sigaction(SIGTERM, &crux_old_term, NULL);
+        sigaction(SIGHUP, &crux_old_hup, NULL);
+        crux_sig_installed = 0;
+    }
+    int w = crux_sig_pipe[1];
+    crux_sig_pipe[1] = -1;
+    crux_sig_pipe[0] = -1;
+    if (w >= 0) {
+        close(w);
+    }
+}
 #endif

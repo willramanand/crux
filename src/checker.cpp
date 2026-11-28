@@ -21926,6 +21926,40 @@ class Phases {
                     f.reflect_query = unit->shipped_std && unit->module.name == "std.reflect" &&
                                       f.generics.size() == 1 && !f.receiver &&
                                       (f.name == "info" || f.name == "fields");
+                    f.panic_hook = false;
+                    for (const auto& a : f.annotations) {
+                        if (a.space == "runtime" && a.name == "panic") {
+                            f.panic_hook = true;
+                        }
+                    }
+                    if (f.panic_hook) {
+                        if (program.library_build) {
+                            unit->source->fail("E0810",
+                                               "@runtime::panic is only allowed in executable "
+                                               "builds, not libraries",
+                                               f.span);
+                        }
+                        if (f.receiver || f.name.find('.') != std::string::npos ||
+                            !f.generics.empty() || f.c_abi != Function::CAbi::None || f.const_fn ||
+                            f.test || f.bench) {
+                            unit->source->fail(
+                                "E0810",
+                                "@runtime::panic must be a plain non-generic free function",
+                                f.span);
+                        }
+                        const bool param_ok =
+                            f.parameters.size() == 1 &&
+                            f.parameters[0].type.form == Type::SharedReference &&
+                            f.parameters[0].type.element &&
+                            f.parameters[0].type.element->form == Type::Named &&
+                            f.parameters[0].type.element->name == "std.panic.PanicInfo";
+                        if (!param_ok || !f.never_result) {
+                            unit->source->fail("E0810",
+                                               "@runtime::panic function must have signature "
+                                               "`fn(&std::panic::PanicInfo): never`",
+                                               f.span);
+                        }
+                    }
                     if (f.async_function && !f.result.contains_borrow() && f.borrow_from.empty()) {
                         // R9 step 5 (D1088): a call's operation carries the loans of every
                         // borrowed argument (async_operation makes it a ref struct).
@@ -22120,6 +22154,24 @@ class Phases {
         }
         check_associated_bounds();
         check_c_twins();
+        {
+            const Function* seen_panic_hook = nullptr;
+            for (size_t index : units_in_index_order()) {
+                auto& unit = *program.units[index];
+                for (const auto& f : unit.module.functions) {
+                    if (f.panic_hook) {
+                        if (seen_panic_hook) {
+                            unit.source->fail("E0810",
+                                              "only one @runtime::panic function is allowed per "
+                                              "program",
+                                              f.span);
+                        } else {
+                            seen_panic_hook = &f;
+                        }
+                    }
+                }
+            }
+        }
         // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
         // in index order, not dependency order).
         for (size_t index : units_in_index_order()) {

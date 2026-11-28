@@ -161,6 +161,18 @@ void TextSink::entry_point(const Callee& main, const Attributes& attributes,
         declarations << "declare void @crux_rt_record_main_thread()\n";
         code << "  call void @crux_rt_record_main_thread()\n";
     }
+    if (hooks.executable) {
+        declarations << "declare void @crux_rt_mark_executable()\n";
+        code << "  call void @crux_rt_mark_executable()\n";
+    }
+    if (!hooks.panic_hook.empty()) {
+        const std::string hook_sym = function_name(hooks.panic_hook);
+        declarations << "declare void @crux_rt_set_panic_hook(ptr)\n";
+        if (hooks.panic_hook_external) {
+            declarations << "declare void " << hook_sym << "(ptr)\n";
+        }
+        code << "  call void @crux_rt_set_panic_hook(ptr " << hook_sym << ")\n";
+    }
     if (returns_status) {
         code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
     } else if (main.result->kind == IrTypeNode::Int) {

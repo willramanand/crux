@@ -1351,6 +1351,7 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "layout report must not overwrite an input source", {0, 0});
         }
         active = "types";
+        program.library_build = library;
         timings.measure("resolve_and_typecheck", [&] {
             check(program, command != "check" && !test_build && !bench_build && !library);
         });

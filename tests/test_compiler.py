@@ -37309,6 +37309,136 @@ fn main(): i32 {
         run = self.native(panic_prog, exit_code=3, mode="debug")
         self.assertEqual(run.stderr.count("crux-trace build-id="), 1, run.stderr)
 
+    def test_ro5_panic_hook_and_signal(self):
+        # 1. @runtime::panic E0810 validation: wrong param/return, method/generic, duplicate, --lib.
+        bad_sig = (
+            "module main;\n"
+            "import std::panic::PanicInfo;\n"
+            "@runtime::panic\n"
+            "fn bad(info: &PanicInfo): void {}\n"
+            "fn main(): i32 { return 0; }\n"
+        )
+        self.reject(bad_sig, "E0810")
+
+        bad_param = (
+            "module main;\n"
+            "@runtime::panic\n"
+            "fn bad(x: i32): never { while (true) {} }\n"
+            "fn main(): i32 { return 0; }\n"
+        )
+        self.reject(bad_param, "E0810")
+
+        dup_hook = (
+            "module main;\n"
+            "import std::panic;\n"
+            "import std::panic::PanicInfo;\n"
+            "@runtime::panic\n"
+            "fn h1(info: &PanicInfo): never { panic::exit_panicked(); }\n"
+            "@runtime::panic\n"
+            "fn h2(info: &PanicInfo): never { panic::exit_panicked(); }\n"
+            "fn main(): i32 { return 0; }\n"
+        )
+        self.reject(dup_hook, "E0810")
+
+        lib_src = self.fixture(
+            "module mylib;\n"
+            "import std::panic;\n"
+            "import std::panic::PanicInfo;\n"
+            "@runtime::panic\n"
+            "fn lib_hook(info: &PanicInfo): never { panic::exit_panicked(); }\n"
+            "export C fn ping(): i32 { return 1; }\n"
+        )
+        lib_res = self.invoke("build", lib_src, "--lib", "static", "-o", lib_src.parent / "mylib.lib", "--format", "json")
+        lib_data = self.envelope(lib_res)
+        self.assertNotEqual(lib_res.returncode, 0)
+        self.assertIn("E0810", [d["code"] for d in lib_data["diagnostics"]], lib_data)
+
+        # 2. Hosted @runtime::panic receives PanicInfo, calls std::panic::report + exit_panicked.
+        hook_prog = (
+            "module main;\n"
+            "import std::io;\n"
+            "import std::panic;\n"
+            "import std::panic::PanicInfo;\n"
+            "@runtime::panic\n"
+            "fn my_panic(info: &PanicInfo): never {\n"
+            "    if (info.message.byte_len() > 0 && info.line > 0 && info.thread_id != 0) {\n"
+            "        discard io::println($\"HOSTED_HOOK_OK {info.message}\");\n"
+            "    }\n"
+            "    panic::report(info);\n"
+            "    panic::exit_panicked();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    assert(false, \"boom-ro5\");\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(hook_prog, exit_code=3, mode=mode)
+                self.assertIn("HOSTED_HOOK_OK", run.stdout + run.stderr)
+                self.assertIn("boom-ro5", run.stderr)
+                self.assertIn("crux-trace build-id=", run.stderr)
+
+        # 3. Recursive panic inside @runtime::panic terminates cleanly with code 3.
+        rec_prog = (
+            "module main;\n"
+            "import std::panic::PanicInfo;\n"
+            "@runtime::panic\n"
+            "fn rec_panic(_info: &PanicInfo): never {\n"
+            "    assert(false, \"nested-ro5\");\n"
+            "    while (true) {}\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    assert(false, \"outer-ro5\");\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        rec_run = self.native(rec_prog, exit_code=3, mode="debug")
+        self.assertIn("crux recursive panic:", rec_run.stderr)
+
+        # 4. SignalListener: exe succeeds, single active listener check, drop allows re-listen,
+        #    and SignalNext compiles in an async fn.
+        sig_prog = (
+            "module main;\n"
+            "import std::os;\n"
+            "import std::time::Duration;\n"
+            "async fn check_next_compiles(s: &mut os::SignalListener): i32 {\n"
+            "    let _op = (*s).next();\n"
+            "    discard move _op;\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    {\n"
+            "        var s1 = match os::SignalListener.listen() {\n"
+            "            ok(v) => move v,\n"
+            "            err(_) => { return 1; },\n"
+            "        };\n"
+            "        match os::SignalListener.listen() {\n"
+            "            ok(_) => { return 2; },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "        if (s1.try_next() != null) { return 3; }\n"
+            "        match s1.next_timeout(Duration.from_millis(2)) {\n"
+            "            ok(maybe) => {\n"
+            "                if (maybe != null) { return 4; }\n"
+            "            },\n"
+            "            err(_) => { return 5; },\n"
+            "        }\n"
+            "    }\n"
+            "    match os::SignalListener.listen() {\n"
+            "        ok(s2) => {\n"
+            "            var keep = move s2;\n"
+            "            if (keep.try_next() != null) { return 7; }\n"
+            "        },\n"
+            "        err(_) => { return 6; },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(sig_prog, exit_code=0, mode=mode)
+
 
 
 

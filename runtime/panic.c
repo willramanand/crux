@@ -294,6 +294,60 @@ static _Noreturn void crux_panic_park(void) {
 #endif
     }
 }
+typedef struct {
+    const char* ptr;
+    size_t len;
+} CruxStrView;
+
+typedef struct {
+    CruxStrView message;
+    CruxStrView file;
+    CruxStrView thread;
+    uint64_t line;
+    uint64_t column;
+    uint64_t thread_id;
+} CruxPanicInfo;
+
+typedef void (*CruxPanicHook)(const CruxPanicInfo*);
+static int crux_executable = 0;
+static CruxPanicHook crux_panic_hook = NULL;
+
+void crux_rt_mark_executable(void) {
+    crux_executable = 1;
+}
+
+int crux_rt_is_executable(void) {
+    return crux_executable;
+}
+
+void crux_rt_set_panic_hook(CruxPanicHook hook) {
+    crux_panic_hook = hook;
+}
+
+void crux_rt_panic_report(const CruxPanicInfo* info) {
+    if (!info) {
+        return;
+    }
+    crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
+    if (info->thread.len > 0 && info->thread.ptr) {
+        fprintf(stderr, "thread '%.*s' panicked at %.*s:%llu:%llu: %.*s\n", (int)info->thread.len,
+                info->thread.ptr, (int)info->file.len, info->file.ptr ? info->file.ptr : "",
+                (unsigned long long)info->line, (unsigned long long)info->column,
+                (int)info->message.len, info->message.ptr ? info->message.ptr : "");
+    } else {
+        fprintf(stderr, "%.*s:%llu:%llu: %.*s\n", (int)info->file.len,
+                info->file.ptr ? info->file.ptr : "", (unsigned long long)info->line,
+                (unsigned long long)info->column, (int)info->message.len,
+                info->message.ptr ? info->message.ptr : "");
+    }
+    crux_trace();
+    fflush(stderr);
+}
+
+_Noreturn void crux_rt_panic_exit(void) {
+    crux_panic_exit();
+}
+
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     // RO.4: Always serialize concurrent panics across threads (even C-spawned threads when
     // std::thread was never imported), so panic output never interleaves.
@@ -304,28 +358,36 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
         if (none != self) {
             crux_panic_park();
         }
+        fprintf(stderr, "crux recursive panic: %s at %s:%u:%u\n", category ? category : "",
+                file ? file : "", line, column);
+        crux_trace();
         fflush(stderr);
         crux_panic_exit();
     }
+    char name[64];
+    size_t name_len = 0;
     const CruxThreadLabel label = __atomic_load_n(&crux_thread_label, __ATOMIC_ACQUIRE);
     if (label) {
-        crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
         // The label hook writes into this fixed buffer and allocates nothing, so it cannot
         // panic again (a panic inside it would land in the owner branch above and abort).
-        char name[64];
-        size_t size = label(name, sizeof name);
-        if (size > sizeof name) {
-            size = sizeof name;
+        name_len = label(name, sizeof name);
+        if (name_len > sizeof name) {
+            name_len = sizeof name;
         }
-        fprintf(stderr, "thread '%.*s' panicked at %s:%u:%u: %s\n", (int)size, name, file, line,
-                column, category);
-    } else {
-        // R6a.4f (D852): what std::io buffered for stdout goes out before the panic line.
-        crux_rt_flush_stdout();
-        fprintf(stderr, "%s:%u:%u: %s\n", file, line, column, category);
     }
-    crux_trace();
-    fflush(stderr);
+    const CruxPanicInfo info = {
+        {category ? category : "", category ? strlen(category) : 0},
+        {file ? file : "", file ? strlen(file) : 0},
+        {name, name_len},
+        (uint64_t)line,
+        (uint64_t)column,
+        self,
+    };
+    if (crux_panic_hook) {
+        crux_panic_hook(&info);
+        crux_panic_exit();
+    }
+    crux_rt_panic_report(&info);
     crux_panic_exit();
 }
 // R5.1a (r5-alloc-collections.md): every block has a power-of-two alignment. Up to

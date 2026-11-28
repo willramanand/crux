@@ -1,0 +1,310 @@
+/// OS termination / console signal listener (`docs/architecture/vortex-mid-gaps.md`, RO.5).
+///
+/// Layer: os.
+module std::os::signal;
+
+import std::atomic::Atomic;
+import std::io;
+import std::os::wait::WaitHandle;
+import std::os::wait::WaitResult;
+import std::task;
+import std::time::Duration;
+import std::time::Instant;
+
+/// OS process/console signal delivered by `SignalListener`.
+pub enum Signal {
+    interrupt,
+    terminate,
+    hangup,
+}
+
+extern C fn crux_rt_is_executable(): c_int;
+
+@target::os("windows")
+extern C fn SetConsoleCtrlHandler(handler: extern C fn(u32): c_int, add: c_int): c_int;
+@target::os("windows")
+extern C fn CreateEventW(attrs: c_size, manual: c_int, initial: c_int, name: c_size): c_size;
+@target::os("windows")
+extern C fn SetEvent(h: c_size): c_int;
+@target::os("windows")
+extern C fn ResetEvent(h: c_size): c_int;
+@target::os("windows")
+extern C fn WaitForSingleObject(h: c_size, ms: u32): u32;
+@target::os("windows")
+extern C fn CloseHandle(h: c_size): c_int;
+@target::os("windows")
+extern C fn GetLastError(): u32;
+
+@target::family("posix")
+extern C fn crux_rt_signal_install(read_fd_out: i32*): c_int;
+@target::family("posix")
+extern C fn crux_rt_signal_read(read_fd: i32): c_int;
+@target::family("posix")
+extern C fn crux_rt_signal_uninstall();
+
+static LISTENER_ACTIVE: Atomic<u64> = Atomic<u64>.new(0);
+@target::os("windows")
+static WIN_EVENT: Atomic<u64> = Atomic<u64>.new(0);
+@target::os("windows")
+static WIN_CLOSE_ACK: Atomic<u64> = Atomic<u64>.new(0);
+@target::os("windows")
+static WIN_PENDING_MASK: Atomic<u64> = Atomic<u64>.new(0);
+
+@target::os("windows")
+extern C fn win32_ctrl_handler(ctrl_type: u32): c_int {
+    if (ctrl_type == 0 || ctrl_type == 1) {
+        let prev = WIN_PENDING_MASK.fetch_or(1 as u64);
+        if ((prev & (1 as u64)) != 0) {
+            return 0;
+        }
+        let ev = WIN_EVENT.load();
+        if (ev != 0) {
+            unsafe {
+                discard SetEvent(ev as c_size);
+            }
+        }
+        return 1;
+    }
+    if (ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6) {
+        discard WIN_PENDING_MASK.fetch_or(2 as u64);
+        let ev = WIN_EVENT.load();
+        if (ev != 0) {
+            unsafe {
+                discard SetEvent(ev as c_size);
+            }
+        }
+        let ack = WIN_CLOSE_ACK.load();
+        if (ack != 0) {
+            unsafe {
+                discard WaitForSingleObject(ack as c_size, 4500);
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/// Process-wide signal listener (executable-only, single active instance).
+pub struct SignalListener {
+    wait_obj: WaitHandle;
+    close_ack: usize;
+}
+
+/// Installs the process-wide signal listener. Fails if not running in an executable or if another
+/// `SignalListener` is already active.
+pub fn SignalListener.listen(): Self fails io::Error {
+    unsafe {
+        if (crux_rt_is_executable() == 0) {
+            return err(io::Error { kind: .other, code: 0 });
+        }
+    }
+    match LISTENER_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
+        ok(_) => {},
+        err(_) => {
+            return err(io::Error { kind: .already_exists, code: 0 });
+        },
+    }
+    @target::os("windows") {
+        var ev: usize = 0;
+        var ack: usize = 0;
+        unsafe {
+            ev = CreateEventW(0, 1, 0, 0) as usize;
+            if (ev == 0) {
+                let code = GetLastError() as i32;
+                LISTENER_ACTIVE.store(0 as u64);
+                return err(io::Error.from_os(code));
+            }
+            ack = CreateEventW(0, 1, 0, 0) as usize;
+            if (ack == 0) {
+                let code = GetLastError() as i32;
+                discard CloseHandle(ev as c_size);
+                LISTENER_ACTIVE.store(0 as u64);
+                return err(io::Error.from_os(code));
+            }
+            WIN_PENDING_MASK.store(0 as u64);
+            WIN_EVENT.store(ev as u64);
+            WIN_CLOSE_ACK.store(ack as u64);
+            if (SetConsoleCtrlHandler(win32_ctrl_handler, 1) == 0) {
+                let code = GetLastError() as i32;
+                WIN_EVENT.store(0 as u64);
+                WIN_CLOSE_ACK.store(0 as u64);
+                discard CloseHandle(ev as c_size);
+                discard CloseHandle(ack as c_size);
+                LISTENER_ACTIVE.store(0 as u64);
+                return err(io::Error.from_os(code));
+            }
+            return ok(SignalListener {
+                wait_obj: WaitHandle.from_raw(ev as c_size),
+                close_ack: ack,
+            });
+        }
+    }
+    @target::family("posix") {
+        var rfd: i32 = -1;
+        var rc: c_int = 0;
+        unsafe {
+            rc = crux_rt_signal_install(&raw mut rfd);
+        }
+        if (rc < 0) {
+            LISTENER_ACTIVE.store(0 as u64);
+            return err(io::Error.from_os(-(rc as i32)));
+        }
+        unsafe {
+            return ok(SignalListener {
+                wait_obj: WaitHandle.from_raw(rfd),
+                close_ack: 0,
+            });
+        }
+    }
+}
+
+/// Pops one queued signal without blocking, returning `null` if none is pending.
+pub fn SignalListener.try_next(self: &mut Self): Signal? {
+    @target::os("windows") {
+        var mask = WIN_PENDING_MASK.load();
+        while (mask != 0) {
+            var chosen: Signal = .interrupt;
+            var bit: u64 = 1;
+            if ((mask & (1 as u64)) != 0) {
+                chosen = .interrupt;
+                bit = 1;
+            } else if ((mask & (2 as u64)) != 0) {
+                chosen = .terminate;
+                bit = 2;
+            } else {
+                chosen = .hangup;
+                bit = 4;
+            }
+            let next_mask = mask & (~bit);
+            match WIN_PENDING_MASK.compare_exchange(mask, next_mask) {
+                ok(_) => {
+                    if (next_mask == 0) {
+                        unsafe {
+                            discard ResetEvent(self.wait_obj.as_raw() as c_size);
+                        }
+                        if (WIN_PENDING_MASK.load() != 0) {
+                            unsafe {
+                                discard SetEvent(self.wait_obj.as_raw() as c_size);
+                            }
+                        }
+                    }
+                    return chosen;
+                },
+                err(observed) => {
+                    mask = observed;
+                },
+            }
+        }
+        return null;
+    }
+    @target::family("posix") {
+        var code: c_int = 0;
+        unsafe {
+            code = crux_rt_signal_read(self.wait_obj.as_raw() as i32);
+        }
+        if (code == 1) { return Signal.interrupt; }
+        if (code == 2) { return Signal.terminate; }
+        if (code == 3) { return Signal.hangup; }
+        return null;
+    }
+}
+
+/// Waits up to `timeout` for the next signal (`null` on timeout).
+pub fn SignalListener.next_timeout(self: &mut Self, timeout: Duration): Signal? fails io::Error {
+    let start = Instant.now();
+    while (true) {
+        if let sig = self.try_next() {
+            return ok(sig);
+        }
+        let elapsed = start.elapsed();
+        if (elapsed >= timeout) {
+            return ok(null);
+        }
+        let wr = try self.wait_obj.wait(timeout.saturating_sub(elapsed));
+        if (!wr.is_signalled()) {
+            return ok(null);
+        }
+    }
+    return ok(null);
+}
+
+/// Blocks until the next signal arrives.
+pub fn SignalListener.wait(self: &mut Self): Signal fails io::Error {
+    while (true) {
+        if let sig = self.try_next() {
+            return ok(sig);
+        }
+        try self.wait_obj.wait_forever();
+    }
+}
+
+drop fn SignalListener(self: &mut SignalListener) {
+    @target::os("windows") {
+        WIN_EVENT.store(0 as u64);
+        WIN_PENDING_MASK.store(0 as u64);
+        unsafe {
+            discard SetConsoleCtrlHandler(win32_ctrl_handler, 0);
+        }
+        if (self.close_ack != 0) {
+            WIN_CLOSE_ACK.store(0 as u64);
+            unsafe {
+                discard SetEvent(self.close_ack as c_size);
+                discard CloseHandle(self.close_ack as c_size);
+            }
+            self.close_ack = 0;
+        }
+    }
+    @target::family("posix") {
+        unsafe {
+            crux_rt_signal_uninstall();
+        }
+    }
+    LISTENER_ACTIVE.store(0 as u64);
+}
+
+/// Outcome of async `SignalListener.next()`.
+pub enum SignalOutcome {
+    signal {
+        pub signal: Signal,
+    },
+    error {
+        pub error: io::Error,
+    },
+}
+
+/// Async wait operation returned by `SignalListener.next()`.
+pub ref struct SignalNext impl task::Operation {
+    listener: &mut SignalListener;
+    reg: task::Registration?;
+}
+
+type SignalNext.Output = SignalOutcome;
+
+/// Polls until a signal arrives or registers with the reactor.
+pub fn SignalNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<SignalOutcome> {
+    if let sig = (*self.listener).try_next() {
+        self.reg = null;
+        return task::Poll<SignalOutcome>.ready { value: .signal { signal: sig } };
+    }
+    self.reg = null;
+    match cx.register(&self.listener.wait_obj) {
+        ok(r) => {
+            if (r == null) {
+                if let sig = (*self.listener).try_next() {
+                    return task::Poll<SignalOutcome>.ready { value: .signal { signal: sig } };
+                }
+                return task::Poll<SignalOutcome>.pending;
+            }
+            self.reg = move r;
+            return task::Poll<SignalOutcome>.pending;
+        },
+        err(e) => {
+            return task::Poll<SignalOutcome>.ready { value: .error { error: e } };
+        },
+    }
+}
+
+/// Returns an async `task::Operation` resolving to the next signal.
+pub fn SignalListener.next(self: &mut Self): SignalNext from self {
+    return SignalNext { listener: move self, reg: null };
+}
