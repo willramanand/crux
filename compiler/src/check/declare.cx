@@ -379,11 +379,13 @@ struct Conf {
     u_claims: ArrayList<u8>;
     if_unsafe: ArrayList<u8>;
     if_consts: ArrayList<u32>;
-    /// Per interface its associated consts (first into ic_*): name id, the written type's id when
-    /// it is a builtin scalar (resolves the same in every unit), else 0.
+    /// Per interface its associated consts (first into ic_*): name id, the written type's name id
+    /// when it is a plain name (display_type(r.type) of the unresolved type), else 0.
     ic_first: ArrayList<u32>;
     ic_name: ArrayList<u32>;
     ic_scalar: ArrayList<u32>;
+    /// Each const's type resolved in the interface's unit by its sig pass (0 = not resolved).
+    ic_type: ArrayList<u32>;
     if_rq_first: ArrayList<u32>;
     if_rq_count: ArrayList<u32>;
     rq_all: ArrayList<u32>;
@@ -520,6 +522,7 @@ fn Conf.new(): Conf {
         ic_first: ArrayList<u32>.new(),
         ic_name: ArrayList<u32>.new(),
         ic_scalar: ArrayList<u32>.new(),
+        ic_type: ArrayList<u32>.new(),
         if_rq_first: ArrayList<u32>.new(),
         if_rq_count: ArrayList<u32>.new(),
         rq_all: ArrayList<u32>.new(),
@@ -630,6 +633,7 @@ fn Conf.reset(self: &mut Conf) {
     self.ic_first.clear();
     self.ic_name.clear();
     self.ic_scalar.clear();
+    self.ic_type.clear();
     self.if_rq_first.clear();
     self.if_rq_count.clear();
     self.rq_all.clear();
@@ -707,6 +711,9 @@ struct Sig {
     /// Per interface its associated types (`at_*` from `if_at_first`): name id, `ref type`.
     if_at_first: ArrayList<u32>;
     if_at_count: ArrayList<u32>;
+    /// Per interface reads_through_shared_self (D-B8): 0 no, 1 yes, 2 not computed (its sig
+    /// pass stopped).
+    if_rts: ArrayList<u8>;
     at_name: ArrayList<u32>;
     at_ref: ArrayList<u8>;
     /// R4-2 (D1013) `type Name: B;`: 0 = no bound, 1 = resolved (its interfaces at `at_bi_first`,
@@ -780,6 +787,7 @@ fn Sig.new(): Sig {
         req_if: 0,
         if_at_first: ArrayList<u32>.new(),
         if_at_count: ArrayList<u32>.new(),
+        if_rts: ArrayList<u8>.new(),
         at_name: ArrayList<u32>.new(),
         at_ref: ArrayList<u8>.new(),
         at_bnd: ArrayList<u8>.new(),
@@ -841,6 +849,7 @@ fn Sig.reset(self: &mut Sig) {
     self.req_if = 0;
     self.if_at_first.clear();
     self.if_at_count.clear();
+    self.if_rts.clear();
     self.at_name.clear();
     self.at_ref.clear();
     self.at_bnd.clear();
@@ -4185,6 +4194,7 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         c.s.if_reqs.push(bit(view::count(v, node, CxfTag.requirements) + types != 0));
         var typed = false;
         c.s.if_at_first.push(c.s.at_name.len() as u32);
+        c.s.if_rts.push(2);
         for (var a: u32 = 0; a < types; a += 1) {
             let t = child(c, v, node, CxfTag.types, a, ast::k_associated_type);
             typed = typed || t == 0 || view::count(v, t, CxfTag.bound) != 0;
@@ -4210,13 +4220,13 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
             if (r != 0) {
                 rn = c.names.intern(view::name(v, r));
                 let rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
-                if (rt != 0 && v.subs[rt as usize] == ast::ty_named && !view::has(v, rt, CxfTag.args) &&
-                    bits(type_name(v, rt)) != 0) {
+                if (rt != 0 && v.subs[rt as usize] == ast::ty_named && !view::has(v, rt, CxfTag.args)) {
                     rs = c.names.intern(type_name(v, rt));
                 }
             }
             c.cf.ic_name.push(rn);
             c.cf.ic_scalar.push(rs);
+            c.cf.ic_type.push(0);
         }
         c.cf.ig_first.push(c.cf.ig_name.len() as u32);
         for (var g: u32 = 0; g < generics; g += 1) {
@@ -5737,9 +5747,7 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
         if (marker_override(c, v, root, d)) {
             continue;
         }
-        if (view::count(v, d, CxfTag.target_conditions) != 0) {
-            return punt(c, "conform-conditional");
-        }
+        // A target-gated conformance here is active (select_target drops the inactive ones).
         if (!list_item(c, v, root, d) || c.cf.poisoned[i as usize] != 0) {
             continue;
         }
@@ -8131,7 +8139,7 @@ fn quiet_type(c: &mut C, v: &View, t: u32): u8 {
 // `written.N` (E0412 missing), claimed by one interface only (E0416), of type T (E0413). The
 // module lives in this unit alone (else punted); T is a plain named type (`Self` would be E0901 in
 // the interface's unit: punted). An interface of another unit reads its declare-time record
-// (ic_*): only a builtin scalar T resolves the same here, any other T punts.
+// (ic_*): T as its sig pass resolved it (ic_type; unresolved punts).
 fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice<u8>, start: u32, end: u32): u8 {
     let n = c.cf.if_consts[x];
     if (n == 0) {
@@ -8141,6 +8149,16 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
     let own_mod = c.u_module[c.unit as usize];
     for (var u: usize = 0; u < c.u_module.len(); u += 1) {
         if (u != c.unit as usize && c.u_module[u] == own_mod) {
+            return punt(c, "conform-consts");
+        }
+    }
+    if (foreign) {
+        let home = if_home(c, x);
+        let r = at_unit(c, home, job_consts, x);
+        if (c.punt) {
+            return stop;
+        }
+        if (r != ok) {
             return punt(c, "conform-consts");
         }
     }
@@ -8155,12 +8173,12 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
         if (foreign) {
             let at = c.cf.ic_first[x] as usize + i as usize;
             let rn = c.cf.ic_name[at];
-            scalar = c.cf.ic_scalar[at];
-            if (rn == 0 || scalar == 0) {
+            scalar = c.cf.ic_type[at];
+            if (rn == 0 || scalar == 0 || c.cf.ic_scalar[at] == 0) {
                 return punt(c, "conform-consts");
             }
             rname_text.extend_from_slice(c.names.bytes_of(rn));
-            rtype_text.extend_from_slice(c.names.bytes_of(scalar));
+            rtype_text.extend_from_slice(c.names.bytes_of(c.cf.ic_scalar[at]));
         } else {
             let r = child(c, v, inode, CxfTag.constants, i, ast::k_associated_const);
             if (r == 0) {
@@ -8232,7 +8250,7 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
             c.cf.cc_if.push(x as u32);
         }
         if (flag(v, k, CxfTag.placeholder)) {
-            return punt(c, "conform-consts");
+            continue; // given->poisoned (a declaration the parser could not read)
         }
         let kt = child(c, v, k, CxfTag.type_, 0, ast::k_type);
         if (kt == 0) {
@@ -8240,7 +8258,7 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
         }
         var want: u32 = 0;
         if (foreign) {
-            want = c.types.make(table::k_scalar, scalar, 0);
+            want = scalar;
         } else {
             let rw = quiet_type(c, v, rt);
             if (rw != ok) {
@@ -8530,6 +8548,9 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
     c.s.cur_if = (i + 1) as u32;
     clear_scope(c);
     let reqs = view::count(v, node, CxfTag.requirements);
+    // reads_through_shared_self: requirements, no associated types / consts, no generics.
+    var rts = reqs != 0 && view::count(v, node, CxfTag.types) == 0 &&
+        view::count(v, node, CxfTag.constants) == 0 && view::count(v, node, CxfTag.generics) == 0;
     for (var j: u32 = 0; j < reqs; j += 1) {
         let rn = child(c, v, node, CxfTag.requirements, j, ast::k_function);
         if (rn == 0) {
@@ -8537,6 +8558,9 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
         }
         if (view::count(v, rn, CxfTag.generics) != 0) {
             return punt(c, "sig-req-generic");
+        }
+        if (rts && !reads_shared_self(c, v, node, rn)) {
+            rts = false;
         }
         let rstart = v.starts[rn as usize];
         let rend = v.ends[rn as usize];
@@ -8650,7 +8674,59 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
         }
         c.s.at_bnd[a] = 1;
     }
+    c.s.if_rts[i] = bit(rts);
     return ok;
+}
+
+// job_consts (the interface's home unit) associated_const_type: each `const N: T;` of interface
+// `x` resolved there (a non-`Self` plain name) for a conformance of another unit; one that
+// does not resolve quietly stays 0 (it punts).
+fn interface_consts(c: &mut C, v: &View, x: usize): u8 {
+    let node = c.s.if_node[x];
+    let consts = view::count(v, node, CxfTag.constants);
+    for (var k: u32 = 0; k < consts; k += 1) {
+        let r = child(c, v, node, CxfTag.constants, k, ast::k_associated_const);
+        if (r == 0) {
+            return stop;
+        }
+        let rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
+        if (rt == 0 || v.subs[rt as usize] != ast::ty_named || view::has(v, rt, CxfTag.args) ||
+            slice::eq<u8>(type_name(v, rt), "Self".bytes())) {
+            continue;
+        }
+        let rw = quiet_type(c, v, rt);
+        if (rw == ok) {
+            c.cf.ic_type[c.cf.ic_first[x] as usize + k as usize] = c.rt;
+        }
+        c.punt = false;
+    }
+    return ok;
+}
+
+// One requirement of reads_through_shared_self: a `self: &..` receiver, `Self` nowhere in the
+// result or the other parameters (the written types; the interface has no parameters).
+fn reads_shared_self(c: &mut C, v: &View, iface: u32, rn: u32): bool {
+    let params = view::count(v, rn, CxfTag.parameters);
+    if (params == 0) {
+        return false;
+    }
+    for (var k: u32 = 0; k < params; k += 1) {
+        let p = child(c, v, rn, CxfTag.parameters, k, ast::k_parameter);
+        if (p == 0) {
+            return false;
+        }
+        let pt = child(c, v, p, CxfTag.type_, 0, ast::k_type);
+        if (k == 0) {
+            if (!slice::eq<u8>(view::name(v, p), "self".bytes()) || pt == 0 ||
+                v.subs[pt as usize] != ast::ty_compose || view::num(v, pt, CxfTag.form, 0) != form_shared) {
+                return false;
+            }
+        } else if (mentions_self(c, v, iface, pt)) {
+            return false;
+        }
+    }
+    let rt = child(c, v, rn, CxfTag.result, 0, ast::k_type);
+    return !mentions_self(c, v, iface, rt);
 }
 
 fn clear_scope(c: &mut C) {
@@ -10916,9 +10992,6 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         msg_text(c, "a c union needs at least one member (C)");
         return fail(c, "E0609", v.starts[node as usize], v.ends[node as usize]);
     }
-    if (view::count(v, node, CxfTag.target_conditions) != 0) {
-        return punt(c, "fields-target");
-    }
     let annotations = view::count(v, node, CxfTag.annotations);
     for (var i: u32 = 0; i < annotations; i += 1) {
         let a = child(c, v, node, CxfTag.annotations, i, ast::k_annotation);
@@ -11045,9 +11118,6 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
 
 fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     let node = c.n_node[k];
-    if (view::count(v, node, CxfTag.target_conditions) != 0) {
-        return punt(c, "fields-target");
-    }
     let tp = c.g.n_tp_first[k];
     if (!template_scope(c, v, node, tp, false)) {
         return stop;
@@ -12479,6 +12549,7 @@ const job_instance: u8 = 2;
 const job_field: u8 = 3;
 const job_requirements: u8 = 4;
 const job_default: u8 = 5;
+const job_consts: u8 = 6;
 
 fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
     let asts = c.g.asts;
@@ -12552,6 +12623,8 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
         r = conform_requirements(c, v, x);
     } else if (job == job_default) {
         r = interface_default(c, v, x);
+    } else if (job == job_consts) {
+        r = interface_consts(c, v, x);
     } else {
         r = build_instance(c, v, x);
     }
@@ -12562,9 +12635,6 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
 
 fn alias_target(c: &mut C, v: &View, a: usize): u8 {
     let node = c.g.al_node[a];
-    if (view::count(v, node, CxfTag.target_conditions) != 0) {
-        return punt(c, "alias-target");
-    }
     let t = child(c, v, node, CxfTag.target, 0, ast::k_type);
     if (t == 0) {
         return stop;
@@ -13657,9 +13727,18 @@ fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
         return true;
     }
     if (is_reference(c, t)) {
-        // reads_through_shared_self (D-B8) is not ported.
-        punt(c, "instance-ref-bound");
-        return false;
+        // D-B8: `&T` / `&mut T` meets a reads_through_shared_self bound when a named `T` does;
+        // no other reference has a conformance (a compound statement target is E0901).
+        if (x >= c.s.if_rts.len() || c.s.if_rts[x] == 2) {
+            punt(c, "instance-ref-bound");
+            return false;
+        }
+        let e = c.types.operand(t);
+        let k = c.types.kind(e);
+        if (c.s.if_rts[x] == 0 || (k != table::k_struct && k != table::k_enum && k != table::k_scalar)) {
+            return false;
+        }
+        return request_meets_if(c, e, x);
     }
     let key = conform_key(c, t);
     for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
@@ -13996,9 +14075,6 @@ fn build_instance(c: &mut C, v: &View, k: usize): u8 {
     let base = c.g.job_base;
     let n = c.g.i_nom[k] as usize;
     let node = c.n_node[n];
-    if (view::count(v, node, CxfTag.target_conditions) != 0) {
-        return punt(c, "instance-target");
-    }
     let first = c.g.n_tp_first[n] as usize;
     let count = c.g.n_tp_count[n] as usize;
     let outer = push_frame(c, first, count, base, true);

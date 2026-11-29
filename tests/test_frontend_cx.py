@@ -3652,6 +3652,130 @@ pub fn main(): i32 {
 """,
 }
 
+# P3.4b (D-P3.55): a target-gated conformance; the inactive declaration's list conformances go with it (select_target renumbers owners)
+TARGET_CONFORM_FILES = {
+    "main.cx": """module main;
+
+interface Named {
+    fn name(self: &Self): i32;
+}
+
+interface Sized2 {
+    fn size(self: &Self): i32;
+}
+
+@target::os("windows") struct P impl Named { x: i32; }
+@target::os("linux") struct P impl Sized2 { y: i64; }
+
+fn P.name(self: &P): i32 {
+    return 1;
+}
+
+@target::os("windows") i32 impl Named;
+
+fn i32.name(self: &i32): i32 {
+    return 2;
+}
+
+@target::os("windows") struct R impl Sized2 { x: i32; }
+
+fn main(): i32 {
+    let p = P { x: 1 };
+    return p.name();
+}""",
+}
+
+# P3.4b (D-P3.56): D-B8 reads_through_shared_self: &T meets a receiver-only bound when T does
+REF_BOUND_FILES = {
+    "main.cx": """module main;
+
+interface Named {
+    fn name(self: &Self, extra: i32): i32;
+}
+
+interface Built {
+    fn build(self: &Self): Self;
+}
+
+struct P impl Named, Built { x: i32; }
+
+fn P.name(self: &P, extra: i32): i32 {
+    return self.x + extra;
+}
+
+fn P.build(self: &P): P {
+    return P { x: self.x };
+}
+
+struct Q { x: i32; }
+
+struct Show<ref T: Named> { x: i32; }
+
+struct Make<ref T: Built> { x: i32; }
+
+fn ok_ref(s: &Show<&P>): i32 {
+    return 1;
+}
+
+fn bad_ref(s: &Show<&Q>): i32 {
+    return 2;
+}
+
+fn bad_built(s: &Make<&P>): i32 {
+    return 3;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
+# P3.4b (D-P3.57): a foreign interface's non-scalar associated const type resolves in its home unit
+FOREIGN_CONSTS_FILES = {
+    "geo.cx": """module geo;
+
+pub enum Unit { Meter, Foot }
+
+pub interface Labeled {
+    const LABEL: i64;
+    const UNIT: Unit;
+    fn id(self: &Self): i32;
+}""",
+    "main.cx": """module main;
+
+import geo;
+
+struct A impl geo::Labeled { x: i32; }
+
+const A.LABEL: i64 = 1;
+const A.UNIT: geo::Unit = geo::Unit.Meter;
+
+fn A.id(self: &A): i32 {
+    return 1;
+}
+
+struct B impl geo::Labeled { x: i32; }
+
+const B.LABEL: i64 = 2;
+const B.UNIT: i32 = 3;
+
+fn B.id(self: &B): i32 {
+    return 2;
+}
+
+struct C impl geo::Labeled { x: i32; }
+
+const C.LABEL: i64 = 3;
+
+fn C.id(self: &C): i32 {
+    return 3;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5407,6 +5531,15 @@ def crux_checker(cruxc, work):
         "diag E0413 377..443 \\\"'A.Into<bool>.into' is not a requirement",
         "diag E0413 447..508 \\\"'A.Into<i32>.into' is not a requirement",
         "'A.Into<u8>.into' is not a requirement of a conformance of A (qualifier names no listed conformance)"])
+    types_parity(cruxc, work, "target-conformances", TARGET_CONFORM_FILES, [
+        "conform list 1",
+        "E0412"])
+    types_parity(cruxc, work, "ref-bounds", REF_BOUND_FILES, [
+        "type &main::Q does not implement Named",
+        "type &main::P does not implement Built"])
+    types_parity(cruxc, work, "foreign-consts", FOREIGN_CONSTS_FILES, [
+        "requires geo::Unit",
+        "add `const C.UNIT: Unit = ..;`"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
