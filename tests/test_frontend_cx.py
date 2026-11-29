@@ -5597,13 +5597,13 @@ def crux_checker(cruxc, work):
         "is `main::Wrap<T>`, which does not implement Device",
         "associated type 'Item' of Far is `i64`, which does not implement Tag"])
     types_parity(cruxc, work, "assoc-self", ASSOC_SELF_FILES, [
-        "diag E0102 57..88 \\\"interface has no associated type 'Item'\\\"",
-        "diag E0102 157..158 \\\"interface has no associated type 'Item'\\\"",
+        "diag E0102 57..88 \"interface has no associated type 'Item'\"",
+        "diag E0102 157..158 \"interface has no associated type 'Item'\"",
         "'two' does not match the signature Pair requires (after Self = main::C)",
         "diag E0102 253..254"])
     types_parity(cruxc, work, "qualified-order", QUALIFIED_ORDER_FILES, [
-        "diag E0413 377..443 \\\"'A.Into<bool>.into' is not a requirement",
-        "diag E0413 447..508 \\\"'A.Into<i32>.into' is not a requirement",
+        "diag E0413 377..443 \"'A.Into<bool>.into' is not a requirement",
+        "diag E0413 447..508 \"'A.Into<i32>.into' is not a requirement",
         "'A.Into<u8>.into' is not a requirement of a conformance of A (qualifier names no listed conformance)"])
     types_parity(cruxc, work, "target-conformances", TARGET_CONFORM_FILES, [
         "conform list 1",
