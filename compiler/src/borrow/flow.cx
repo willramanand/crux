@@ -173,14 +173,14 @@ const absent: u32 = 0;
 const ready: u32 = 1;
 const moved: u32 = 2;
 const maybe_moved: u32 = 3;
-// State: `k_w` words per local: status, move site (2), refs (2), val_res (2), pend_res (2),
+// State: `k_w` words per local: status, move site (2), refs (1), val_res (1), pend_res (1),
 // tags (1), scope (1).
-const k_w: usize = 11;
+const k_w: usize = 8;
 const w_refs: usize = 3;
-const w_val_res: usize = 5;
-const w_pend_res: usize = 7;
-const w_tags: usize = 9;
-const w_scope: usize = 10;
+const w_val_res: usize = 4;
+const w_pend_res: usize = 5;
+const w_tags: usize = 6;
+const w_scope: usize = 7;
 
 // Loan roots: a local's storage, a parameter's referent (Root::parameter), the static-text root,
 // a module-level value (a place only: no loan roots there in the subset).
@@ -189,9 +189,10 @@ const root_param: u8 = 1;
 const root_text: u8 = 2;
 const root_global: u8 = 3;
 
-// A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low byte = the
+// A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low 31 bits = the
 // reference id.
-const held_certain: u32 = 0x100;
+const held_certain: u32 = 0x80000000;
+const held_id_mask: u32 = 0x7fffffff;
 // call_bits (borrow.cpp): 1 = a borrow_source, 256 = a `from p.field` / carried source; bits 9
 // and up its argument index.
 const cb_source: u32 = 1;
@@ -199,15 +200,15 @@ const cb_field: u32 = 256;
 
 // A body's state cap in words (entries + edge outs); past it the body is `unsupported size`.
 const state_words: usize = 1 << 24;
-const max_loans: usize = 64;
-const max_refs: usize = 64;
-const max_projs: usize = 64;
+const max_loans: usize = 65536;
+const max_refs: usize = 65536;
+const max_projs: usize = 65536;
 const no_ref: usize = 0xffffffff;
 const none: u32 = 0xffffffff;
 
 struct Val {
-    refs: u64;
-    results: u64;
+    refs: u32;
+    results: u32;
     tags: u32;
     absences: u32;
     terminal: bool;
@@ -235,7 +236,7 @@ pub struct F {
     c_line: u32;
     c_column: u32;
     // `active`'s certain permits: those of references held on every path (borrowing.cpp Live).
-    live_certain: u64;
+    live_certain: u32;
     // The `for` loop head bindings simple() met, in order (borrowing.cpp `for_heads`).
     heads: ArrayList<u32>;
     /// The `from` input name of E0204 "returned reference must borrow from input".
@@ -311,12 +312,12 @@ pub struct F {
     ln_end: ArrayList<u32>;
     ln_site: ArrayList<u32>;
     ln_has_carried: ArrayList<u8>;
-    ln_carried: ArrayList<u64>;
+    ln_carried: ArrayList<u32>;
     ln_ret_input: ArrayList<i64>;
     // References: loan, permits (a loan bitset: the loan's own bit and its ancestors'), the
     // projection `at` (`rf_pool` range). `at_tmp` = the projection `intern` reads.
     rf_loan: ArrayList<u32>;
-    rf_permits: ArrayList<u64>;
+    rf_permits: ArrayList<u32>;
     rf_first: ArrayList<u32>;
     rf_len: ArrayList<u32>;
     rf_pool: ArrayList<u32>;
@@ -335,12 +336,12 @@ pub struct F {
     pl_root: ArrayList<u32>;
     pl_first: ArrayList<u32>;
     pl_len: ArrayList<u32>;
-    pl_permits: ArrayList<u64>;
+    pl_permits: ArrayList<u32>;
     pl_mut: ArrayList<u8>;
     // Whether the place is certain (borrowing.cpp Access::certain: not one of several targets).
     pl_certain: ArrayList<u8>;
     pl_pool: ArrayList<u32>;
-    // Interned obligation projections (max 64, bitset in Val.results / state pend_res).
+    // Interned obligation projections (bitset in Val.results / state pend_res).
     rp_first: ArrayList<u32>;
     rp_len: ArrayList<u32>;
     rp_pool: ArrayList<u32>;
@@ -352,7 +353,13 @@ pub struct F {
     tm_first: ArrayList<u32>;
     tm_len: ArrayList<u32>;
     tm_proj: ArrayList<u32>;
-    tm_mask: ArrayList<u64>;
+    tm_mask: ArrayList<u32>;
+    // Interned multi-word bitsets (`bs_id = 0` is empty).
+    bs_first: ArrayList<u32>;
+    bs_len: ArrayList<u32>;
+    bs_pool: ArrayList<u64>;
+    bs_buckets: ArrayList<u32>;
+    bs_tmp: ArrayList<u64>;
     // `guard_frozen`: per MatchArm with guard, frozen loan places of `&mut` scrutinee.
     gf_arm: ArrayList<u32>;
     gf_kind: ArrayList<u8>;
@@ -445,10 +452,10 @@ pub fn F.new(): F {
         ln_end: ArrayList<u32>.new(),
         ln_site: ArrayList<u32>.new(),
         ln_has_carried: ArrayList<u8>.new(),
-        ln_carried: ArrayList<u64>.new(),
+        ln_carried: ArrayList<u32>.new(),
         ln_ret_input: ArrayList<i64>.new(),
         rf_loan: ArrayList<u32>.new(),
-        rf_permits: ArrayList<u64>.new(),
+        rf_permits: ArrayList<u32>.new(),
         rf_first: ArrayList<u32>.new(),
         rf_len: ArrayList<u32>.new(),
         rf_pool: ArrayList<u32>.new(),
@@ -462,7 +469,7 @@ pub fn F.new(): F {
         pl_root: ArrayList<u32>.new(),
         pl_first: ArrayList<u32>.new(),
         pl_len: ArrayList<u32>.new(),
-        pl_permits: ArrayList<u64>.new(),
+        pl_permits: ArrayList<u32>.new(),
         pl_mut: ArrayList<u8>.new(),
         pl_certain: ArrayList<u8>.new(),
         pl_pool: ArrayList<u32>.new(),
@@ -476,7 +483,12 @@ pub fn F.new(): F {
         tm_first: ArrayList<u32>.new(),
         tm_len: ArrayList<u32>.new(),
         tm_proj: ArrayList<u32>.new(),
-        tm_mask: ArrayList<u64>.new(),
+        tm_mask: ArrayList<u32>.new(),
+        bs_first: ArrayList<u32>.new(),
+        bs_len: ArrayList<u32>.new(),
+        bs_pool: ArrayList<u64>.new(),
+        bs_buckets: ArrayList<u32>.new(),
+        bs_tmp: ArrayList<u64>.new(),
         gf_arm: ArrayList<u32>.new(),
         gf_kind: ArrayList<u8>.new(),
         gf_root: ArrayList<u32>.new(),
@@ -734,6 +746,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.tm_mask.clear();
     f.tm_first.push(0);
     f.tm_len.push(0);
+    bs_reset(f);
     f.gf_arm.clear();
     f.gf_kind.clear();
     f.gf_root.clear();
@@ -767,7 +780,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
         if (failed(f)) {
             return;
         }
-        var refs: u64 = 0;
+        var refs: u32 = 0;
         if ((pb & (tb_ref_struct | tb_carried | 128)) != 0) {
             let n = params[i + 5] as usize;
             var j = i + 6;
@@ -791,7 +804,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
                 if (k == 0) {
                     outer_r = r;
                 }
-                refs |= bit(r as usize);
+                refs = bs_add(f, refs, r as usize);
                 j += 1 + len;
             }
             if ((pb & tb_carried) != 0 &&
@@ -803,7 +816,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
             if (r == none) {
                 return;
             }
-            refs = bit(r as usize);
+            refs = bs_bit(f, r as usize);
         }
         val.refs = refs;
         store_value(f, at, val, 0);
@@ -854,7 +867,8 @@ fn signature_loan(f: &mut F, at: usize, mutable: u8, loan_fields: Slice<u32>,
                        0);
     f.at_tmp.clear();
     f.at_tmp.extend_from_slice(at_fields);
-    return intern(f, id, bit(id as usize), 0, at_fields.len());
+    let permits = bs_bit(f, id as usize);
+    return intern(f, id, permits, 0, at_fields.len());
 }
 
 // borrowing.cpp `analyse` for a `&R` parameter (R4b b7, D745): per borrow path of the referent
@@ -892,7 +906,8 @@ fn carried_params(f: &mut F, at: usize, outer_mut: u8, outer: u32, params: Slice
                            path_mut & outer_mut, 0, 0, 0);
         f.at_tmp.clear();
         f.at_tmp.extend_from_slice(params[j + 1..j + 1 + len]);
-        let r = intern(f, id, bit(id as usize) | outer_permits, 0, len);
+        let permits = bs_add(f, outer_permits, id as usize);
+        let r = intern(f, id, permits, 0, len);
         if (r == none) {
             return false;
         }
@@ -1060,15 +1075,15 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
     return false;
 }
 
-// A call's ref-struct result paths (`fields` words, borrow.cpp `BorrowPaths::put`): at most 64
-// paths, each in bounds.
+// A call's ref-struct result paths (`fields` words, borrow.cpp `BorrowPaths::put`): each in
+// bounds.
 fn paths_ok(v: &View, e: u32): bool {
     let words = view::count(v, e, CxfTag.fields);
     if (words == 0) {
         return false;
     }
     let n = view::nth(v, e, CxfTag.fields, 0);
-    if (n == 0 || n > 64) {
+    if (n == 0 || n > words) {
         return false;
     }
     var i: u32 = 1;
@@ -1097,11 +1112,6 @@ fn supported_arm(f: &mut F, v: &View, arm: u32) {
         return;
     }
     if (arm == 0) {
-        f.reason = r_expr;
-        return;
-    }
-    if (!flag(v, arm, CxfTag.wildcard) && !flag(v, arm, CxfTag.is_struct_pattern) &&
-        view::num(v, arm, CxfTag.variant_index, 0) >= 64) {
         f.reason = r_expr;
         return;
     }
@@ -1219,8 +1229,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             return;
         }
     } else if (k == e_variant) {
-        if (symbol(v, e) >= 64 ||
-            view::count(v, e, CxfTag.field_indices) != view::count(v, e, CxfTag.args) ||
+        if (view::count(v, e, CxfTag.field_indices) != view::count(v, e, CxfTag.args) ||
             ((b & (tb_borrow | tb_obligation)) != 0 && symbol(v, e) < 0)) {
             f.reason = r_expr;
             return;
@@ -1316,24 +1325,20 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
 
 // --- obligations, tag maps, and Val helpers (borrowing.cpp) ---
 
-fn val_res_of(f: &mut F, at: usize): u64 {
-    return ((f.cur[k_w * at + w_val_res + 1] as u64) << 32) |
-           f.cur[k_w * at + w_val_res] as u64;
+fn val_res_of(f: &mut F, at: usize): u32 {
+    return f.cur[k_w * at + w_val_res];
 }
 
-fn set_val_res(f: &mut F, at: usize, res: u64) {
-    f.cur[k_w * at + w_val_res] = (res & 0xffffffff) as u32;
-    f.cur[k_w * at + w_val_res + 1] = (res >> 32) as u32;
+fn set_val_res(f: &mut F, at: usize, res: u32) {
+    f.cur[k_w * at + w_val_res] = res;
 }
 
-fn pend_of(f: &mut F, at: usize): u64 {
-    return ((f.cur[k_w * at + w_pend_res + 1] as u64) << 32) |
-           f.cur[k_w * at + w_pend_res] as u64;
+fn pend_of(f: &mut F, at: usize): u32 {
+    return f.cur[k_w * at + w_pend_res];
 }
 
-fn set_pend(f: &mut F, at: usize, pend: u64) {
-    f.cur[k_w * at + w_pend_res] = (pend & 0xffffffff) as u32;
-    f.cur[k_w * at + w_pend_res + 1] = (pend >> 32) as u32;
+fn set_pend(f: &mut F, at: usize, pend: u32) {
+    f.cur[k_w * at + w_pend_res] = pend;
 }
 
 fn tags_of(f: &mut F, at: usize): u32 {
@@ -1437,13 +1442,10 @@ fn may_tag(f: &mut F, tm: u32, prefix: Slice<u32>, tag: u32): bool {
     if (idx == no_ref) {
         return true;
     }
-    if (tag >= 64) {
-        return false;
-    }
-    return (f.tm_mask[idx] & bit(tag as usize)) != 0;
+    return bs_has(f, f.tm_mask[idx], tag as usize);
 }
 
-fn intern_tm(f: &mut F, projs: Slice<u32>, masks: Slice<u64>): u32 {
+fn intern_tm(f: &mut F, projs: Slice<u32>, masks: Slice<u32>): u32 {
     if (projs.len() == 0) {
         return 0;
     }
@@ -1472,8 +1474,8 @@ fn intern_tm(f: &mut F, projs: Slice<u32>, masks: Slice<u64>): u32 {
     return id;
 }
 
-fn insert_tm_sorted(f: &mut F, projs: &mut ArrayList<u32>, masks: &mut ArrayList<u64>, p: u32,
-                      m: u64) {
+fn insert_tm_sorted(f: &mut F, projs: &mut ArrayList<u32>, masks: &mut ArrayList<u32>, p: u32,
+                      m: u32) {
     for (var i: usize = 0; i < projs.len(); i += 1) {
         if (projs[i] == p) {
             masks[i] = m;
@@ -1494,10 +1496,10 @@ fn insert_tm_sorted(f: &mut F, projs: &mut ArrayList<u32>, masks: &mut ArrayList
     }
 }
 
-fn set_tags(f: &mut F, tm: u32, prefix: Slice<u32>, mask: u64): u32 {
+fn set_tags(f: &mut F, tm: u32, prefix: Slice<u32>, mask: u32): u32 {
     let p = intern_tp(f, prefix);
     var projs = ArrayList<u32>.new();
-    var masks = ArrayList<u64>.new();
+    var masks = ArrayList<u32>.new();
     let first = f.tm_first[tm as usize] as usize;
     let len = f.tm_len[tm as usize] as usize;
     for (var i: usize = 0; i < len; i += 1) {
@@ -1520,13 +1522,13 @@ fn unite_tags(f: &mut F, a: u32, b: u32): u32 {
     let fb = f.tm_first[b as usize] as usize;
     let lb = f.tm_len[b as usize] as usize;
     var projs = ArrayList<u32>.new();
-    var masks = ArrayList<u64>.new();
+    var masks = ArrayList<u32>.new();
     for (var ia: usize = 0; ia < la; ia += 1) {
         let p = f.tm_proj[fa + ia];
         for (var ib: usize = 0; ib < lb; ib += 1) {
             if (f.tm_proj[fb + ib] == p) {
                 projs.push(p);
-                masks.push(f.tm_mask[fa + ia] | f.tm_mask[fb + ib]);
+                masks.push(bs_or(f, f.tm_mask[fa + ia], f.tm_mask[fb + ib]));
                 break;
             }
         }
@@ -1541,7 +1543,7 @@ fn project_tags(f: &mut F, tm: u32, prefix: Slice<u32>): u32 {
     let first = f.tm_first[tm as usize] as usize;
     let len = f.tm_len[tm as usize] as usize;
     var projs = ArrayList<u32>.new();
-    var masks = ArrayList<u64>.new();
+    var masks = ArrayList<u32>.new();
     var buf = ArrayList<u32>.new();
     for (var i: usize = 0; i < len; i += 1) {
         let pid = f.tm_proj[first + i];
@@ -1559,7 +1561,7 @@ fn project_tags(f: &mut F, tm: u32, prefix: Slice<u32>): u32 {
 
 fn embed_tags(f: &mut F, base_tm: u32, prefix: Slice<u32>, payload_tm: u32): u32 {
     var projs = ArrayList<u32>.new();
-    var masks = ArrayList<u64>.new();
+    var masks = ArrayList<u32>.new();
     let bf = f.tm_first[base_tm as usize] as usize;
     let bl = f.tm_len[base_tm as usize] as usize;
     for (var i: usize = 0; i < bl; i += 1) {
@@ -1707,15 +1709,11 @@ fn result_position(f: &mut F, ob: u32, r: usize): bool {
     return at == 0 || (f.ob_flags[(at - 1) as usize] & 4) != 0;
 }
 
-fn any_result(f: &mut F, ob: u32, paths: u64): bool {
+fn any_result(f: &mut F, ob: u32, paths: u32): bool {
     if (paths == 0) {
         return false;
     }
-    let n = f.rp_first.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((paths & bit(r)) == 0) {
-            continue;
-        }
+    for (var r = bs_next_bit(f, paths, no_ref); r != no_ref; r = bs_next_bit(f, paths, r)) {
         if (result_position(f, ob, r)) {
             return true;
         }
@@ -1723,7 +1721,7 @@ fn any_result(f: &mut F, ob: u32, paths: u64): bool {
     return false;
 }
 
-fn summarize_into(f: &mut F, ob: u32, prefix_len: usize, out: &mut u64) {
+fn summarize_into(f: &mut F, ob: u32, prefix_len: usize, out: &mut u32) {
     if (ob == 0) {
         return;
     }
@@ -1733,11 +1731,11 @@ fn summarize_into(f: &mut F, ob: u32, prefix_len: usize, out: &mut u64) {
     let id = intern_rp(f, 0, prefix_len + 2);
     f.rp_tmp.truncate(prefix_len);
     if (id != none) {
-        *out |= bit(id as usize);
+        *out = bs_add(f, *out, id as usize);
     }
 }
 
-fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out: &mut u64) {
+fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out: &mut u32) {
     if (ob == 0 || failed(f)) {
         return;
     }
@@ -1748,7 +1746,7 @@ fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out
         if (id == none) {
             return;
         }
-        *out |= bit(id as usize);
+        *out = bs_add(f, *out, id as usize);
     }
     let cf = f.ob_child_first[idx] as usize;
     let cl = f.ob_child_len[idx] as usize;
@@ -1788,12 +1786,12 @@ fn result_paths_into(f: &mut F, ob: u32, prefix_len: usize, one_level: bool, out
     f.rp_tmp.truncate(prefix_len);
 }
 
-fn expand_toward(f: &mut F, paths: &mut u64, prefix: Slice<u32>, inclusive: bool) {
+fn expand_toward(f: &mut F, paths: &mut u32, prefix: Slice<u32>, inclusive: bool) {
     while (*paths != 0 && !failed(f)) {
         var found: usize = no_ref;
-        let n = f.rp_first.len();
-        for (var r: usize = 0; r < n; r += 1) {
-            if ((*paths & bit(r)) == 0 || !rp_is_summary(f, r)) {
+        for (var r = bs_next_bit(f, *paths, no_ref); r != no_ref;
+             r = bs_next_bit(f, *paths, r)) {
+            if (!rp_is_summary(f, r)) {
                 continue;
             }
             let len = f.rp_len[r] as usize;
@@ -1817,7 +1815,7 @@ fn expand_toward(f: &mut F, paths: &mut u64, prefix: Slice<u32>, inclusive: bool
         if (found == no_ref) {
             return;
         }
-        *paths &= ~bit(found);
+        *paths = bs_remove(f, *paths, found);
         let rf = f.rp_first[found] as usize;
         let base = f.rp_len[found] as usize - 2;
         let ob = f.rp_pool[rf + base + 1];
@@ -1830,16 +1828,12 @@ fn expand_toward(f: &mut F, paths: &mut u64, prefix: Slice<u32>, inclusive: bool
     }
 }
 
-fn project_results(f: &mut F, paths: u64, prefix: Slice<u32>): u64 {
+fn project_results(f: &mut F, paths: u32, prefix: Slice<u32>): u32 {
     if (paths == 0) {
         return 0;
     }
-    var out: u64 = 0;
-    let n = f.rp_first.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((paths & bit(r)) == 0) {
-            continue;
-        }
+    var out: u32 = 0;
+    for (var r = bs_next_bit(f, paths, no_ref); r != no_ref; r = bs_next_bit(f, paths, r)) {
         let rf = f.rp_first[r] as usize;
         let rl = f.rp_len[r] as usize;
         if (rp_is_summary(f, r)) {
@@ -1870,28 +1864,26 @@ fn project_results(f: &mut F, paths: u64, prefix: Slice<u32>): u64 {
             }
             let id = intern_rp(f, 0, rl - prefix.len());
             if (id != none) {
-                out |= bit(id as usize);
+                out = bs_add(f, out, id as usize);
             }
         }
     }
     return out;
 }
 
-fn replace_results(f: &mut F, paths: &mut u64, prefix: Slice<u32>, replacement: u64) {
+fn replace_results(f: &mut F, paths: &mut u32, prefix: Slice<u32>, replacement: u32) {
     expand_toward(f, paths, prefix, false);
     if (failed(f)) {
         return;
     }
-    let n = f.rp_first.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((*paths & bit(r)) != 0 && rp_starts_with(f, r, prefix)) {
-            *paths &= ~bit(r);
+    var cur = *paths;
+    for (var r = bs_next_bit(f, cur, no_ref); r != no_ref; r = bs_next_bit(f, cur, r)) {
+        if (rp_starts_with(f, r, prefix)) {
+            *paths = bs_remove(f, *paths, r);
         }
     }
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((replacement & bit(r)) == 0) {
-            continue;
-        }
+    for (var r = bs_next_bit(f, replacement, no_ref); r != no_ref;
+         r = bs_next_bit(f, replacement, r)) {
         f.rp_tmp.clear();
         f.rp_tmp.extend_from_slice(prefix);
         let rf = f.rp_first[r] as usize;
@@ -1902,17 +1894,16 @@ fn replace_results(f: &mut F, paths: &mut u64, prefix: Slice<u32>, replacement: 
         }
         let id = intern_rp(f, 0, prefix.len() + rl);
         if (id != none) {
-            *paths |= bit(id as usize);
+            *paths = bs_add(f, *paths, id as usize);
         }
     }
 }
 
-fn erase_empty_rp(f: &mut F, paths: u64): u64 {
+fn erase_empty_rp(f: &mut F, paths: u32): u32 {
     var out = paths;
-    let n = f.rp_first.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((out & bit(r)) != 0 && f.rp_len[r] == 0) {
-            out &= ~bit(r);
+    for (var r = bs_next_bit(f, paths, no_ref); r != no_ref; r = bs_next_bit(f, paths, r)) {
+        if (f.rp_len[r] == 0) {
+            out = bs_remove(f, out, r);
         }
     }
     return out;
@@ -1937,12 +1928,9 @@ fn filter_results(f: &mut F, v: &mut Val) {
             return;
         }
     }
-    var kept: u64 = 0;
-    let rn = f.rp_first.len();
-    for (var r: usize = 0; r < rn; r += 1) {
-        if ((v.results & bit(r)) == 0) {
-            continue;
-        }
+    var kept: u32 = 0;
+    for (var r = bs_next_bit(f, v.results, no_ref); r != no_ref;
+         r = bs_next_bit(f, v.results, r)) {
         let rf = f.rp_first[r] as usize;
         let rl = f.rp_len[r] as usize;
         var active = true;
@@ -1963,13 +1951,13 @@ fn filter_results(f: &mut F, v: &mut Val) {
             if (step == optional_payload) {
                 tag = 1;
             }
-            if (tag >= 64 || (f.tm_mask[tfirst + i] & bit(tag as usize)) == 0) {
+            if (!bs_has(f, f.tm_mask[tfirst + i], tag as usize)) {
                 active = false;
                 break;
             }
         }
         if (active) {
-            kept |= bit(r);
+            kept = bs_add(f, kept, r);
         }
     }
     v.results = kept;
@@ -1980,7 +1968,7 @@ fn unknown(f: &mut F, ob: u32, opt: u32): Val {
     if (opt != 0) {
         abs = (((1 as u64) << (opt as u64)) - 1) as u32;
     }
-    var res: u64 = 0;
+    var res: u32 = 0;
     if (ob != 0) {
         f.rp_tmp.clear();
         summarize_into(f, ob, 0, &mut res);
@@ -2006,14 +1994,15 @@ fn embed_val(f: &mut F, into: &mut Val, prefix: Slice<u32>, payload: Val) {
     }
     f.at_tmp.clear();
     f.at_tmp.extend_from_slice(prefix);
-    into.refs |= reroot(f, payload.refs, 0, prefix.len());
+    let rr = reroot(f, payload.refs, 0, prefix.len());
+    into.refs = bs_or(f, into.refs, rr);
     into.tags = embed_tags(f, into.tags, prefix, payload.tags);
 }
 
 fn unite_val(f: &mut F, a: Val, b: Val): Val {
     return Val {
-        refs: a.refs | b.refs,
-        results: a.results | b.results,
+        refs: bs_or(f, a.refs, b.refs),
+        results: bs_or(f, a.results, b.results),
         tags: unite_tags(f, a.tags, b.tags),
         absences: a.absences | b.absences,
         terminal: a.terminal || b.terminal,
@@ -2045,10 +2034,8 @@ fn store_value(f: &mut F, at: usize, val: Val, level: u32) {
 }
 
 fn store(f: &mut F, at: usize, val: Val, level: u32, v: &View, s: u32) {
-    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
-        if ((val.refs & bit(r)) == 0) {
-            continue;
-        }
+    for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
+         r = bs_next_bit(f, val.refs, r)) {
         let id = f.rf_loan[r] as usize;
         if (f.ln_kind[id] != root_local) {
             continue;
@@ -2410,7 +2397,8 @@ fn unite_slot(f: &mut F, dst_k: u8, dst_at: usize, a_k: u8, a_at: usize, b_k: u8
     for (var i = w_refs; i < w_tags; i += 1) {
         let av = slot_word(f, a_k, a_at + i);
         let bv = slot_word(f, b_k, b_at + i);
-        set_slot_word(f, dst_k, dst_at + i, av | bv);
+        let united = bs_or(f, av, bv);
+        set_slot_word(f, dst_k, dst_at + i, united);
     }
     let ta = slot_word(f, a_k, a_at + w_tags);
     let tb = slot_word(f, b_k, b_at + w_tags);
@@ -2764,8 +2752,8 @@ fn close_sym_list(f: &mut F, level: u32, syms: Slice<i64>) {
         return;
     }
     let live = active(f, none, none);
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((live & bit(id)) == 0 || f.ln_kind[id] != root_local) {
+    for (var id = bs_next_bit(f, live, no_ref); id != no_ref; id = bs_next_bit(f, live, id)) {
+        if (f.ln_kind[id] != root_local) {
             continue;
         }
         let root = f.root_level[f.ln_root[id] as usize];
@@ -2831,7 +2819,7 @@ fn expression(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
     return val;
 }
 
-fn retain_refs(f: &mut F, refs: u64, certain_ok: bool) {
+fn retain_refs(f: &mut F, refs: u32, certain_ok: bool) {
     var certain: u32 = 0;
     if (certain_ok) {
         certain = held_certain;
@@ -2925,11 +2913,8 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
         return available(f, f.bt_data[df + 1], val, prefix);
     }
     if (kind == 0 || kind == 1) {
-        let rn = f.rf_loan.len();
-        for (var r: usize = 0; r < rn; r += 1) {
-            if ((val.refs & bit(r)) == 0) {
-                continue;
-            }
+        for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
+             r = bs_next_bit(f, val.refs, r)) {
             if (f.rf_len[r] as usize != prefix.len()) {
                 continue;
             }
@@ -2948,22 +2933,22 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
         return false;
     }
     if (kind == 3) {
-        var mask: u64 = 0;
+        var mask: u32 = 0;
         if (may_tag(f, val.tags, prefix.as_slice(), 0)) {
-            mask |= 1;
+            mask = bs_add(f, mask, 0);
         }
         let allow_some = may_tag(f, val.tags, prefix.as_slice(), 1);
         let save = prefix.len();
         prefix.push(optional_payload);
         if (allow_some && available(f, f.bt_data[df + 1], val, prefix)) {
-            mask |= 2;
+            mask = bs_add(f, mask, 1);
         }
         prefix.truncate(save);
         val.tags = set_tags(f, val.tags, prefix.as_slice(), mask);
         return mask != 0;
     }
     if (kind == 4) {
-        var mask: u64 = 0;
+        var mask: u32 = 0;
         let save = prefix.len();
         for (var variant: u32 = 0; variant < 2; variant += 1) {
             let allow = may_tag(f, val.tags, prefix.as_slice(), variant);
@@ -2973,7 +2958,7 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
             prefix.push(variant);
             prefix.push(0);
             if (available(f, f.bt_data[df + 1 + variant as usize], val, prefix)) {
-                mask |= bit(variant as usize);
+                mask = bs_add(f, mask, variant as usize);
             }
             prefix.truncate(save);
         }
@@ -2982,11 +2967,7 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
     }
     if (kind == 5) {
         let vc = f.bt_data[df] as usize;
-        if (vc > 64) {
-            f.reason = r_type;
-            return false;
-        }
-        var mask: u64 = 0;
+        var mask: u32 = 0;
         var pos = df + 1;
         let save = prefix.len();
         for (var vi: usize = 0; vi < vc; vi += 1) {
@@ -3001,7 +2982,7 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
                     exists = ok && exists;
                 }
                 if (exists) {
-                    mask |= bit(vi);
+                    mask = bs_add(f, mask, vi);
                 }
             }
             pos += 1 + 2 * fc;
@@ -3050,7 +3031,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
             if (id == none) {
                 return empty_val();
             }
-            res.refs |= bit(id as usize);
+            res.refs = bs_add(f, res.refs, id as usize);
             return res;
         }
     }
@@ -3118,7 +3099,8 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
         }
         if (k == e_variant && symbol(v, e) >= 0) {
             var eb: u32[1] = [0];
-            res.tags = set_tags(f, res.tags, eb[0..0], bit(symbol(v, e) as usize));
+            let vmask = bs_bit(f, symbol(v, e) as usize);
+            res.tags = set_tags(f, res.tags, eb[0..0], vmask);
         }
         if (ob != 0 && (f.ob_flags[(ob - 1) as usize] & (4 | 8)) != 0) {
             f.rp_tmp.clear();
@@ -3126,7 +3108,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
             if (id == none) {
                 return empty_val();
             }
-            res.results |= bit(id as usize);
+            res.results = bs_add(f, res.results, id as usize);
         }
         return res;
     }
@@ -3197,7 +3179,8 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
     }
     if (k == e_null) {
         var eb: u32[1] = [0];
-        let tags = set_tags(f, 0, eb[0..0], 1);
+        let zmask = bs_bit(f, 0);
+        let tags = set_tags(f, 0, eb[0..0], zmask);
         return Val { refs: 0, results: 0, tags: tags, absences: 1, terminal: false };
     }
     if (k == e_present) {
@@ -3210,7 +3193,8 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
         var pp: u32[1] = [optional_payload];
         embed_val(f, &mut res, pp[0..1], payload);
         var eb: u32[1] = [0];
-        res.tags = set_tags(f, res.tags, eb[0..0], 2);
+        let pmask = bs_bit(f, 1);
+        res.tags = set_tags(f, res.tags, eb[0..0], pmask);
         refresh_presence(f, &mut res, opt);
         return res;
     }
@@ -3363,17 +3347,16 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
             if (failed(f)) {
                 return empty_val();
             }
-            let rn = f.rp_first.len();
-            for (var r: usize = 0; r < rn; r += 1) {
-                if ((res & bit(r)) != 0 && !rp_starts_with(f, r, prefix[0..1])) {
+            for (var r = bs_next_bit(f, res, no_ref); r != no_ref; r = bs_next_bit(f, res, r)) {
+                if (!rp_starts_with(f, r, prefix[0..1])) {
                     if (result_position(f, base_ob, r)) {
                         fail(f, 301, m_ob_select_result, v.starts[e as usize], v.ends[e as usize]);
                         return empty_val();
                     }
                 }
             }
-            for (var r: usize = 0; r < rn; r += 1) {
-                if ((res & bit(r)) != 0 && !rp_starts_with(f, r, prefix[0..1])) {
+            for (var r = bs_next_bit(f, res, no_ref); r != no_ref; r = bs_next_bit(f, res, r)) {
+                if (!rp_starts_with(f, r, prefix[0..1])) {
                     fail_linear_ob(f, base_ob, m_ob_select_linear, v.starts[e as usize],
                                    v.ends[e as usize]);
                     return empty_val();
@@ -3461,7 +3444,7 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
 // within them (that prefix stripped). A special field (a carried level, a returned / split
 // origin), a parameter with no carried references, a text / global root: the C++ nullopt
 // (E0902 at the read), punted `place`.
-fn carried_refs(f: &mut F, p: usize): u64 {
+fn carried_refs(f: &mut F, p: usize): u32 {
     let first = f.pl_first[p] as usize;
     let len = f.pl_len[p] as usize;
     for (var i: usize = 0; i < len; i += 1) {
@@ -3481,7 +3464,7 @@ fn carried_refs(f: &mut F, p: usize): u64 {
         return project(f, refs, len);
     }
     var found = false;
-    var out: u64 = 0;
+    var out: u32 = 0;
     if (f.pl_kind[p] == root_param) {
         let slot = f.pl_root[p] as usize;
         if (f.cr_has[slot] != 0) {
@@ -3518,7 +3501,7 @@ fn carried_refs(f: &mut F, p: usize): u64 {
             if (id == none) {
                 return 0;
             }
-            out |= bit(id as usize);
+            out = bs_add(f, out, id as usize);
         }
     }
     if (!found) {
@@ -3535,11 +3518,10 @@ fn special_field(w: u32): bool {
 
 // borrowing.cpp `projection`: the references of `refs` whose `at` starts with at_tmp[0..len],
 // that prefix stripped (interned anew).
-fn project(f: &mut F, refs: u64, len: usize): u64 {
-    var out: u64 = 0;
-    let n = f.rf_loan.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((refs & bit(r)) == 0 || (f.rf_len[r] as usize) < len) {
+fn project(f: &mut F, refs: u32, len: usize): u32 {
+    var out: u32 = 0;
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
+        if ((f.rf_len[r] as usize) < len) {
             continue;
         }
         let first = f.rf_first[r] as usize;
@@ -3565,20 +3547,16 @@ fn project(f: &mut F, refs: u64, len: usize): u64 {
         if (id == none) {
             return 0;
         }
-        out |= bit(id as usize);
+        out = bs_add(f, out, id as usize);
     }
     return out;
 }
 
 // borrowing.cpp `embed` (the references only): each reference of `refs` with at_tmp[first..
 // first + len] put before its `at` (interned anew).
-fn reroot(f: &mut F, refs: u64, first: usize, len: usize): u64 {
-    var out: u64 = 0;
-    let n = f.rf_loan.len();
-    for (var r: usize = 0; r < n; r += 1) {
-        if ((refs & bit(r)) == 0) {
-            continue;
-        }
+fn reroot(f: &mut F, refs: u32, first: usize, len: usize): u32 {
+    var out: u32 = 0;
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
         f.at_tmp.truncate(first + len);
         let b = f.rf_first[r] as usize;
         for (var i = b; i < b + f.rf_len[r] as usize; i += 1) {
@@ -3592,7 +3570,7 @@ fn reroot(f: &mut F, refs: u64, first: usize, len: usize): u64 {
         if (id == none) {
             return 0;
         }
-        out |= bit(id as usize);
+        out = bs_add(f, out, id as usize);
     }
     return out;
 }
@@ -3696,7 +3674,7 @@ fn subslice(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (failed(f)) {
             return empty_val();
         }
-        res.refs |= bit(id as usize);
+        res.refs = bs_add(f, res.refs, id as usize);
     }
     pop_places(f, lo, pool);
     return res;
@@ -3716,14 +3694,14 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (!f.reachable || failed(f)) {
             break;
         }
-        var carried: u64 = 0;
+        var carried: u32 = 0;
         if (carry) {
             carried = carried_refs(f, p);
             if (failed(f)) {
                 break;
             }
             for (var r = next_ref(f, carried, no_ref); r != no_ref; r = next_ref(f, carried, r)) {
-                f.pl_permits[p] |= f.rf_permits[r];
+                f.pl_permits[p] = bs_or(f, f.pl_permits[p], f.rf_permits[r]);
             }
             carried_access(f, carried, mutable, v, e);
             if (failed(f)) {
@@ -3735,9 +3713,9 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
             if (carry) {
                 let loan = f.rf_loan[id as usize] as usize;
                 f.ln_has_carried[loan] = 1;
-                f.ln_carried[loan] |= carried;
+                f.ln_carried[loan] = bs_or(f, f.ln_carried[loan], carried);
             }
-            res.refs |= bit(id as usize);
+            res.refs = bs_add(f, res.refs, id as usize);
         }
     }
     pop_places(f, lo, pool);
@@ -3746,14 +3724,14 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
 
 // HX1.2 (D1000): a use of a borrow-carrying value accesses each carried loan's place below
 // `carried_use_origin` (`write` for an exclusive loan when the use may write through it).
-fn carried_access(f: &mut F, carried: u64, write: bool, v: &View, site: u32) {
+fn carried_access(f: &mut F, carried: u32, write: bool, v: &View, site: u32) {
     if (carried == 0) {
         return;
     }
-    let certain = single(carried);
-    var own_permits: u64 = 0;
+    let certain = bs_single(f, carried);
+    var own_permits: u32 = 0;
     for (var r = next_ref(f, carried, no_ref); r != no_ref; r = next_ref(f, carried, r)) {
-        own_permits |= f.rf_permits[r];
+        own_permits = bs_or(f, own_permits, f.rf_permits[r]);
     }
     for (var r = next_ref(f, carried, no_ref); r != no_ref; r = next_ref(f, carried, r)) {
         let lp = loan_place(f, r, certain);
@@ -3804,8 +3782,7 @@ fn borrow_at_opt(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore
         }
         id = f.ln_kind.len() as u32;
     }
-    let self_bit = bit(id as usize);
-    if ((f.pl_permits[p] & self_bit) != 0) {
+    if (bs_has(f, f.pl_permits[p], id as usize)) {
         fail(f, 902, m_loop_carried, v.starts[site as usize], v.ends[site as usize]);
         return none;
     }
@@ -3815,7 +3792,7 @@ fn borrow_at_opt(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore
             return none;
         }
     }
-    let permits = f.pl_permits[p] | self_bit;
+    let permits = bs_add(f, f.pl_permits[p], id as usize);
     if (!fresh) {
         return intern(f, id, permits, 0, at_len);
     }
@@ -3849,7 +3826,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     var res_start = ArrayList<usize>.new();
     var res_own = ArrayList<usize>.new();
     var res_end = ArrayList<usize>.new();
-    var res_reborrow = ArrayList<u64>.new();
+    var res_reborrow = ArrayList<u32>.new();
     var res_arg = ArrayList<u32>.new();
     var res_pl_first = ArrayList<usize>.new();
     var res_pl_len = ArrayList<usize>.new();
@@ -3857,7 +3834,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     var rp_root_l = ArrayList<u32>.new();
     var rp_first_l = ArrayList<usize>.new();
     var rp_len_l = ArrayList<usize>.new();
-    var rp_permits_l = ArrayList<u64>.new();
+    var rp_permits_l = ArrayList<u32>.new();
     var rp_mut_l = ArrayList<u8>.new();
     var rp_cert_l = ArrayList<u8>.new();
     var rp_ignore_l = ArrayList<u32>.new();
@@ -3871,7 +3848,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         let start = f.held.len() as u32;
         var source = none;
         var arg_val = empty_val();
-        var refs: u64 = 0;
+        var refs: u32 = 0;
         let root = reborrow_root(v, arg);
         if (root != 0) {
             let value = expression(f, g, v, arg, true);
@@ -3929,15 +3906,15 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     return empty_val();
                 }
             }
-            var reborrow_refs: u64 = 0;
-            var reserve_refs: u64 = 0;
+            var reborrow_refs: u32 = 0;
+            var reserve_refs: u32 = 0;
             let rp_entry_first = rp_kind.len();
             let only = sure_val(f, value);
             for (var id = next_ref(f, value.refs, no_ref); id != no_ref;
                  id = next_ref(f, value.refs, id)) {
                 let rf = f.rf_first[id] as usize;
                 if (f.rf_len[id] > 0 && f.rf_pool[rf] == carried_loans) {
-                    reborrow_refs |= bit(id);
+                    reborrow_refs = bs_add(f, reborrow_refs, id);
                     continue;
                 }
                 let p = loan_place(f, id, only);
@@ -3953,7 +3930,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                     f.rep_pool.truncate(rep_pool_mark);
                     return empty_val();
                 }
-                reborrow_refs |= bit(out as usize);
+                reborrow_refs = bs_add(f, reborrow_refs, out as usize);
                 if (two_phase) {
                     let res_id = borrow_at_opt(f, v, arg, p, false, ignore, start, 0, false);
                     if (failed(f)) {
@@ -3966,7 +3943,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                         f.rep_pool.truncate(rep_pool_mark);
                         return empty_val();
                     }
-                    reserve_refs |= bit(res_id as usize);
+                    reserve_refs = bs_add(f, reserve_refs, res_id as usize);
                     rp_kind.push(f.pl_kind[p]);
                     rp_root_l.push(f.pl_root[p]);
                     rp_first_l.push(rp_pool_l.len());
@@ -3981,7 +3958,8 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 pop_places(f, p, pool_at);
             }
             if (two_phase && rp_kind.len() > rp_entry_first) {
-                retain_refs(f, reserve_refs, single(reserve_refs));
+                let single_res = bs_single(f, reserve_refs);
+                retain_refs(f, reserve_refs, single_res);
                 if (!is_deref) {
                     rp_kind.push(root_local);
                     rp_root_l.push(ignore);
@@ -4001,7 +3979,8 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 res_pl_first.push(rp_entry_first);
                 res_pl_len.push(rp_kind.len() - rp_entry_first);
             } else {
-                retain_refs(f, reborrow_refs, single(reborrow_refs));
+                let single_reb = bs_single(f, reborrow_refs);
+                retain_refs(f, reborrow_refs, single_reb);
             }
             refs = reborrow_refs;
             arg_val = unknown(f, ob_of(v, arg), opt_of(v, arg));
@@ -4118,7 +4097,8 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         }
         f.held.truncate(st);
         f.held.extend_from_slice(own_h.as_slice());
-        retain_refs(f, res_reborrow[ridx], single(res_reborrow[ridx]));
+        let single_rr = bs_single(f, res_reborrow[ridx]);
+        retain_refs(f, res_reborrow[ridx], single_rr);
         f.held.extend_from_slice(tail_h.as_slice());
     }
     var rep_buf = ArrayList<u32>.new();
@@ -4179,7 +4159,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         if (id == none) {
             return empty_val();
         }
-        res.refs |= bit(id as usize);
+        res.refs = bs_add(f, res.refs, id as usize);
     }
     return res;
 }
@@ -4209,10 +4189,10 @@ fn load_path(f: &mut F, v: &View, e: u32, cursor: &mut u32): bool {
 }
 
 // borrowing.cpp `field_references`: the loans carried by a `from p.field` call's source field.
-fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u64): u64 {
+fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u32): u32 {
     let through = (bits(v, arg) & tb_reference) != 0;
     let bf_len = view::count(v, e, CxfTag.borrow_field);
-    var out: u64 = 0;
+    var out: u32 = 0;
     if (!through) {
         for (var r = next_ref(f, input, no_ref); r != no_ref; r = next_ref(f, input, r)) {
             if (f.rf_len[r] < bf_len) {
@@ -4227,7 +4207,7 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u64): u64 {
                 }
             }
             if (ok) {
-                out |= bit(r);
+                out = bs_add(f, out, r);
             }
         }
         return out;
@@ -4239,7 +4219,8 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u64): u64 {
             for (var i: u32 = 0; i < bf_len; i += 1) {
                 f.at_tmp.push(view::nth(v, e, CxfTag.borrow_field, i));
             }
-            out |= project(f, f.ln_carried[loan], bf_len as usize);
+            let pr = project(f, f.ln_carried[loan], bf_len as usize);
+            out = bs_or(f, out, pr);
             if (failed(f)) {
                 return 0;
             }
@@ -4300,7 +4281,7 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u64): u64 {
             if (id == none) {
                 return 0;
             }
-            out |= bit(id as usize);
+            out = bs_add(f, out, id as usize);
         }
     }
     return out;
@@ -4312,11 +4293,11 @@ fn field_references(f: &mut F, v: &View, e: u32, arg: u32, input: u64): u64 {
 // that origin (a loop-carried result). No loan (result unavailable) punts `call`.
 fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32): Val {
     let from_field = (cb & cb_field) != 0;
-    var input_permits: u64 = 0;
+    var input_permits: u32 = 0;
     if (from_field) {
         for (var r = next_ref(f, input.refs, no_ref); r != no_ref;
              r = next_ref(f, input.refs, r)) {
-            input_permits |= f.rf_permits[r];
+            input_permits = bs_or(f, input_permits, f.rf_permits[r]);
         }
     }
     var refs_in = input.refs;
@@ -4328,7 +4309,7 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32): V
     }
     let split_call = from_field && (bits(v, input_arg) & tb_reference) != 0;
     // Access::certain here = one input reference (not certain_reference).
-    let certain = single(refs_in) && input.absences == 0;
+    let certain = bs_single(f, refs_in) && input.absences == 0;
     let bt = bt_of(v, e);
     var bt_pref = ArrayList<u32>.new();
     var p_first = ArrayList<u32>.new();
@@ -4366,7 +4347,7 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32): V
             }
             if (from_field) {
                 let saved_permits = f.pl_permits[p];
-                f.pl_permits[p] |= input_permits;
+                f.pl_permits[p] = bs_or(f, f.pl_permits[p], input_permits);
                 access(f, p, mutable, none, none, e, v.starts[e as usize], v.ends[e as usize]);
                 f.pl_permits[p] = saved_permits;
                 if (failed(f)) {
@@ -4389,7 +4370,7 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32): V
             } else if (f.ln_ret_input[out_loan] != in_loan as i64) {
                 f.ln_ret_input[out_loan] = -1;
             }
-            out.refs |= bit(o as usize);
+            out.refs = bs_add(f, out.refs, o as usize);
         }
         pop_places(f, p, pool_at);
     }
@@ -4559,7 +4540,7 @@ fn loan_place(f: &mut F, r: usize, certain: bool): usize {
     return p;
 }
 
-fn push_place(f: &mut F, kind: u8, root: u32, first: u32, len: u32, permits: u64,
+fn push_place(f: &mut F, kind: u8, root: u32, first: u32, len: u32, permits: u32,
               mutable: bool, certain: bool) {
     f.pl_kind.push(kind);
     f.pl_root.push(root);
@@ -4600,12 +4581,13 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
     if (f.ln_kind.len() == 0) {
         return;
     }
-    let live = active(f, ignore, limit) & ~f.pl_permits[p];
+    let act = active(f, ignore, limit);
+    let live = bs_diff(f, act, f.pl_permits[p]);
     if (live == 0) {
         return;
     }
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((live & bit(id)) == 0 || (!write && f.ln_mut[id] == 0)) {
+    for (var id = bs_next_bit(f, live, no_ref); id != no_ref; id = bs_next_bit(f, live, id)) {
+        if (!write && f.ln_mut[id] == 0) {
             continue;
         }
         if (!overlaps(f, p, id)) {
@@ -4621,7 +4603,7 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
         }
         fail(f, 202, m_conflict, start, end);
         f.c_loan = id as u32;
-        f.c_certain = (f.live_certain & bit(id)) != 0 && f.pl_certain[p] != 0;
+        f.c_certain = bs_has(f, f.live_certain, id) && f.pl_certain[p] != 0;
         return;
     }
 }
@@ -4629,9 +4611,9 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
 // borrowing.cpp `active`: every permit of a reference a holder (not `ignore`, not moved) or one
 // of the first `limit` held entries holds; `f.live_certain` = those of a Ready holder's only
 // reference and of the certain held entries.
-fn active(f: &mut F, ignore: u32, limit: u32): u64 {
-    var live: u64 = 0;
-    var certain: u64 = 0;
+fn active(f: &mut F, ignore: u32, limit: u32): u32 {
+    var live: u32 = 0;
+    var certain: u32 = 0;
     for (var h: usize = 0; h < f.holders.len(); h += 1) {
         let at = f.holders[h];
         let status = f.cur[k_w * at as usize];
@@ -4647,12 +4629,10 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
             let lv = local_val(f, at as usize);
             only = sure_val(f, lv);
         }
-        for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
-            if ((refs & bit(r)) != 0) {
-                live |= f.rf_permits[r];
-                if (only) {
-                    certain |= f.rf_permits[r];
-                }
+        for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
+            live = bs_or(f, live, f.rf_permits[r]);
+            if (only) {
+                certain = bs_or(f, certain, f.rf_permits[r]);
             }
         }
     }
@@ -4662,10 +4642,10 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
     }
     for (var i: usize = 0; i < n; i += 1) {
         let entry = f.held[i];
-        let permits = f.rf_permits[(entry & 0xff) as usize];
-        live |= permits;
+        let permits = f.rf_permits[(entry & held_id_mask) as usize];
+        live = bs_or(f, live, permits);
         if ((entry & held_certain) != 0) {
-            certain |= permits;
+            certain = bs_or(f, certain, permits);
         }
     }
     f.live_certain = certain;
@@ -4888,7 +4868,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
             if (failed(f)) {
                 return empty_val();
             }
-            res.refs |= bit(out as usize);
+            res.refs = bs_add(f, res.refs, out as usize);
         }
         return res;
     }
@@ -4930,7 +4910,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
             if (failed(f)) {
                 return empty_val();
             }
-            res.refs |= bit(out as usize);
+            res.refs = bs_add(f, res.refs, out as usize);
         }
     } else {
         let lo = f.pl_kind.len();
@@ -4942,7 +4922,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
             }
             let out = borrow(f, v, e, p, false, none, none);
             if (out != none) {
-                res.refs |= bit(out as usize);
+                res.refs = bs_add(f, res.refs, out as usize);
             }
         }
         pop_places(f, lo, pool);
@@ -5013,15 +4993,12 @@ fn returned_below(f: &mut F, loan: usize, held: usize): bool {
 }
 
 // borrowing.cpp `verify_split_return` (K16b / K16d, D124).
-fn verify_split_return(f: &mut F, refs: u64, v: &View, s: u32) {
+fn verify_split_return(f: &mut F, refs: u32, v: &View, s: u32) {
     let slot = find(f, f.ret_source);
     if (slot == 0xffffffff || f.cr_has[slot] == 0) {
         return;
     }
-    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
-        if ((refs & bit(r)) == 0) {
-            continue;
-        }
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
         let loan = f.rf_loan[r] as usize;
         for (var c: usize = 0; c < f.cr_slot.len(); c += 1) {
             if (f.cr_slot[c] != slot as u32 || f.cr_mut[c] == 0) {
@@ -5057,7 +5034,7 @@ fn verify_split_return(f: &mut F, refs: u64, v: &View, s: u32) {
 // borrowing.cpp `verify_return`: with no borrow source each returned loan must be static text;
 // else rooted at the source parameter (within its `from p.field` path when set), a further
 // `from` source or static text (E0204 at the return statement).
-fn verify_return(f: &mut F, refs: u64, v: &View, s: u32) {
+fn verify_return(f: &mut F, refs: u32, v: &View, s: u32) {
     if ((f.ret_flags & rf_unchecked) != 0 || refs == 0) {
         return;
     }
@@ -5069,10 +5046,7 @@ fn verify_return(f: &mut F, refs: u64, v: &View, s: u32) {
         }
         f.at_tmp.extend_from_slice(f.ret_fields.as_slice());
     }
-    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
-        if ((refs & bit(r)) == 0) {
-            continue;
-        }
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
         let id = f.rf_loan[r] as usize;
         if (f.ln_kind[id] == root_text) {
             continue;
@@ -5138,9 +5112,9 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         var payload = unknown(f, st_ob, st_opt);
         if (borrowed) {
             let mutable = (bits(v, st) & tb_noncopyable) != 0;
+            let only = bs_single(f, value.refs);
             for (var id = next_ref(f, value.refs, no_ref); id != no_ref;
                  id = next_ref(f, value.refs, id)) {
-                let only = single(value.refs);
                 let p = loan_place(f, id, only);
                 f.pl_pool.push(optional_payload);
                 f.pl_len[p] += 1;
@@ -5151,7 +5125,7 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
                     f.saved.truncate(base);
                     return;
                 }
-                payload.refs |= bit(out as usize);
+                payload.refs = bs_add(f, payload.refs, out as usize);
             }
         } else {
             var pp: u32[1] = [optional_payload];
@@ -5209,7 +5183,7 @@ fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): Val {
         if (failed(f)) {
             return empty_val();
         }
-        out_val.refs |= bit(out as usize);
+        out_val.refs = bs_add(f, out_val.refs, out as usize);
     }
     retain_val(f, out_val);
     return out_val;
@@ -5261,11 +5235,8 @@ fn freeze_guards(f: &mut F, v: &View, e: u32, scrutinee_v: Val) {
             continue;
         }
         clear_gf_arm(f, arm);
-        let rn = f.rf_loan.len();
-        for (var r: usize = 0; r < rn; r += 1) {
-            if ((scrutinee_v.refs & bit(r)) == 0) {
-                continue;
-            }
+        for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref;
+             r = bs_next_bit(f, scrutinee_v.refs, r)) {
             let loan = f.rf_loan[r] as usize;
             let lk = f.ln_kind[loan];
             let lr = f.ln_root[loan];
@@ -5308,7 +5279,7 @@ fn freeze_guards(f: &mut F, v: &View, e: u32, scrutinee_v: Val) {
 fn guard_expression(f: &mut F, g: &G, v: &View, arm: u32) {
     let guard = child(v, arm, CxfTag.guard);
     let mark = f.held.len();
-    var frozen: u64 = 0;
+    var frozen: u32 = 0;
     for (var i: usize = 0; i < f.gf_arm.len(); i += 1) {
         if (f.gf_arm[i] != arm) {
             continue;
@@ -5327,9 +5298,10 @@ fn guard_expression(f: &mut F, g: &G, v: &View, arm: u32) {
         if (failed(f)) {
             return;
         }
-        frozen |= bit(id as usize);
+        frozen = bs_add(f, frozen, id as usize);
     }
-    retain_refs(f, frozen, single(frozen));
+    let single_fr = bs_single(f, frozen);
+    retain_refs(f, frozen, single_fr);
     expression(f, g, v, guard, false);
     if (f.held.len() > mark) {
         f.held.truncate(mark);
@@ -5352,20 +5324,18 @@ fn match_arm_possible(f: &mut F, v: &View, e: u32, arm: u32, value: Val): bool {
     let mask = f.tm_mask[idx];
     if (!flag(v, arm, CxfTag.wildcard)) {
         let vi = view::num(v, arm, CxfTag.variant_index, 0);
-        return vi < 64 && (mask & bit(vi as usize)) != 0;
+        return bs_has(f, mask, vi as usize);
     }
-    var named: u64 = 0;
+    var named: u32 = 0;
     for (var i: u32 = 0; i < arms; i += 1) {
         let cand = view::nth(v, e, CxfTag.arms, i);
         if (cand != 0 && !flag(v, cand, CxfTag.wildcard) &&
             child(v, cand, CxfTag.guard) == 0 && !flag(v, cand, CxfTag.test)) {
             let vi = view::num(v, cand, CxfTag.variant_index, 0);
-            if (vi < 64) {
-                named |= bit(vi as usize);
-            }
+            named = bs_add(f, named, vi as usize);
         }
     }
-    return (mask & ~named) != 0;
+    return bs_diff(f, mask, named) != 0;
 }
 
 fn match_payload(f: &mut F, v: &View, e: u32, arm: u32, index: u32, scrutinee_v: Val): Val {
@@ -5399,7 +5369,7 @@ fn match_payload(f: &mut F, v: &View, e: u32, arm: u32, index: u32, scrutinee_v:
     }
     var res = unknown(f, sym_ob, sym_opt);
     let mut_out = (sym_b & tb_reference) != 0 && (sym_b & tb_noncopyable) != 0;
-    let only = single(scrutinee_v.refs);
+    let only = bs_single(f, scrutinee_v.refs);
     for (var r = next_ref(f, scrutinee_v.refs, no_ref); r != no_ref;
          r = next_ref(f, scrutinee_v.refs, r)) {
         let p = loan_place(f, r, only);
@@ -5414,18 +5384,15 @@ fn match_payload(f: &mut F, v: &View, e: u32, arm: u32, index: u32, scrutinee_v:
         if (failed(f)) {
             return empty_val();
         }
-        res.refs |= bit(id as usize);
+        res.refs = bs_add(f, res.refs, id as usize);
     }
     return res;
 }
 
 fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
-    let single_ref = single(scrutinee_v.refs);
-    let rn = f.rf_loan.len();
-    for (var r: usize = 0; r < rn; r += 1) {
-        if ((scrutinee_v.refs & bit(r)) == 0) {
-            continue;
-        }
+    let single_ref = bs_single(f, scrutinee_v.refs);
+    for (var r = bs_next_bit(f, scrutinee_v.refs, no_ref); r != no_ref;
+         r = bs_next_bit(f, scrutinee_v.refs, r)) {
         let loan = f.rf_loan[r] as usize;
         if (f.ln_kind[loan] != root_local) {
             continue;
@@ -5445,9 +5412,10 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
         if (failed(f)) {
             return;
         }
-        let pn = f.rp_first.len();
-        for (var rp: usize = 0; rp < pn; rp += 1) {
-            if ((pend & bit(rp)) == 0 || f.rp_len[rp] as usize != ll) {
+        var cur = pend;
+        for (var rp = bs_next_bit(f, cur, no_ref); rp != no_ref;
+             rp = bs_next_bit(f, cur, rp)) {
+            if (f.rp_len[rp] as usize != ll) {
                 continue;
             }
             let rf = f.rp_first[rp] as usize;
@@ -5459,7 +5427,7 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
                 }
             }
             if (eq) {
-                pend &= ~bit(rp);
+                pend = bs_remove(f, pend, rp);
             }
         }
         set_pend(f, slot, pend);
@@ -5468,16 +5436,10 @@ fn discharge(f: &mut F, scrutinee_v: Val, v: &View, span_node: u32) {
 
 fn borrowed_referent(f: &mut F, v: &View, arg0: u32, scrutinee_v: Val,
                      out_fields: &mut ArrayList<u32>): usize {
-    if ((bits(v, arg0) & tb_reference) == 0 || !single(scrutinee_v.refs)) {
+    if ((bits(v, arg0) & tb_reference) == 0 || !bs_single(f, scrutinee_v.refs)) {
         return no_ref;
     }
-    var r: usize = no_ref;
-    for (var i: usize = 0; i < f.rf_loan.len(); i += 1) {
-        if ((scrutinee_v.refs & bit(i)) != 0) {
-            r = i;
-            break;
-        }
-    }
+    let r = bs_next_bit(f, scrutinee_v.refs, no_ref);
     if (r == no_ref) {
         return no_ref;
     }
@@ -5506,7 +5468,7 @@ fn narrow(f: &mut F, v: &View, e: u32, arm: u32, slot: usize, path_fields: Slice
             return;
         }
     }
-    var named: u64 = 0;
+    var named: u32 = 0;
     let is_wc = flag(v, arm, CxfTag.wildcard);
     if (is_wc) {
         for (var i: u32 = 0; i < arms; i += 1) {
@@ -5514,9 +5476,7 @@ fn narrow(f: &mut F, v: &View, e: u32, arm: u32, slot: usize, path_fields: Slice
             if (cand != 0 && !flag(v, cand, CxfTag.wildcard) &&
                 child(v, cand, CxfTag.guard) == 0 && !flag(v, cand, CxfTag.test)) {
                 let vi = view::num(v, cand, CxfTag.variant_index, 0);
-                if (vi < 64) {
-                    named |= bit(vi as usize);
-                }
+                named = bs_add(f, named, vi as usize);
             }
         }
     }
@@ -5527,22 +5487,19 @@ fn narrow(f: &mut F, v: &View, e: u32, arm: u32, slot: usize, path_fields: Slice
     }
     let depth = path_fields.len();
     let arm_vi = view::num(v, arm, CxfTag.variant_index, 0);
-    let pn = f.rp_first.len();
-    for (var rp: usize = 0; rp < pn; rp += 1) {
-        if ((pend & bit(rp)) == 0) {
-            continue;
-        }
+    var cur = pend;
+    for (var rp = bs_next_bit(f, cur, no_ref); rp != no_ref; rp = bs_next_bit(f, cur, rp)) {
         let rl = f.rp_len[rp] as usize;
         if (rl <= depth || !rp_starts_with(f, rp, path_fields)) {
             continue;
         }
         let step = f.rp_pool[f.rp_first[rp] as usize + depth];
         if (is_wc) {
-            if (step < 64 && (named & bit(step as usize)) != 0) {
-                pend &= ~bit(rp);
+            if (bs_has(f, named, step as usize)) {
+                pend = bs_remove(f, pend, rp);
             }
         } else if (step != arm_vi) {
-            pend &= ~bit(rp);
+            pend = bs_remove(f, pend, rp);
         }
     }
     set_pend(f, slot, pend);
@@ -6218,29 +6175,312 @@ pub fn reason_text(out: &mut ArrayList<u8>, r: u32) {
     }
 }
 
+// --- interned multi-word bitsets ---
+
+fn bs_reset(f: &mut F) {
+    f.bs_first.clear();
+    f.bs_len.clear();
+    f.bs_pool.clear();
+    f.bs_buckets.clear();
+    f.bs_tmp.clear();
+    f.bs_first.push(0);
+    f.bs_len.push(0);
+    f.bs_buckets.resize_zeroed(256);
+}
+
+fn bs_hash(words: Slice<u64>): u64 {
+    var h: u64 = 14695981039346656037;
+    for (var i: usize = 0; i < words.len(); i += 1) {
+        let x = words[i];
+        h = (h ^ (x & 0xffffffff)) *% 1099511628211;
+        h = (h ^ (x >> 32)) *% 1099511628211;
+    }
+    h ^= h >> 33;
+    h *%= 0xff51afd7ed558ccd;
+    h ^= h >> 33;
+    return h;
+}
+
+fn bs_rehash(f: &mut F) {
+    let new_cap = f.bs_buckets.len() * 2;
+    f.bs_buckets.clear();
+    f.bs_buckets.resize_zeroed(new_cap);
+    let mask = new_cap - 1;
+    let count = f.bs_first.len();
+    for (var id: usize = 1; id < count; id += 1) {
+        let first = f.bs_first[id] as usize;
+        let len = f.bs_len[id] as usize;
+        var idx = (bs_hash(f.bs_pool.as_slice()[first..first + len]) as usize) & mask;
+        while (f.bs_buckets[idx] != 0) {
+            idx = (idx + 1) & mask;
+        }
+        f.bs_buckets[idx] = (id + 1) as u32;
+    }
+}
+
+fn bs_intern_tmp(f: &mut F): u32 {
+    var len = f.bs_tmp.len();
+    while (len > 0 && f.bs_tmp[len - 1] == 0) {
+        len -= 1;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    if (f.bs_first.len() * 2 >= f.bs_buckets.len()) {
+        bs_rehash(f);
+    }
+    let mask = f.bs_buckets.len() - 1;
+    let words = f.bs_tmp.as_slice()[0..len];
+    var idx = (bs_hash(words) as usize) & mask;
+    while (true) {
+        let slot = f.bs_buckets[idx];
+        if (slot == 0) {
+            let id = f.bs_first.len() as u32;
+            f.bs_first.push(f.bs_pool.len() as u32);
+            f.bs_len.push(len as u32);
+            f.bs_pool.extend_from_slice(words);
+            f.bs_buckets[idx] = id + 1;
+            return id;
+        }
+        let cand = (slot - 1) as usize;
+        if (f.bs_len[cand] as usize == len) {
+            let cf = f.bs_first[cand] as usize;
+            var same = true;
+            for (var k: usize = 0; k < len; k += 1) {
+                if (f.bs_pool[cf + k] != words[k]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return cand as u32;
+            }
+        }
+        idx = (idx + 1) & mask;
+    }
+    return 0;
+}
+
+fn bs_bit(f: &mut F, b: usize): u32 {
+    let w = b / 64;
+    f.bs_tmp.clear();
+    f.bs_tmp.resize_zeroed(w + 1);
+    f.bs_tmp[w] = (1 as u64) << ((b % 64) as u64);
+    return bs_intern_tmp(f);
+}
+
+fn bs_has(f: &mut F, s: u32, b: usize): bool {
+    if (s == 0) {
+        return false;
+    }
+    let w = b / 64;
+    let len = f.bs_len[s as usize] as usize;
+    if (w >= len) {
+        return false;
+    }
+    return ((f.bs_pool[f.bs_first[s as usize] as usize + w] >> ((b % 64) as u64)) & 1) != 0;
+}
+
+fn bs_single(f: &mut F, s: u32): bool {
+    if (s == 0) {
+        return false;
+    }
+    let first = f.bs_first[s as usize] as usize;
+    let len = f.bs_len[s as usize] as usize;
+    for (var i: usize = 0; i + 1 < len; i += 1) {
+        if (f.bs_pool[first + i] != 0) {
+            return false;
+        }
+    }
+    let last = f.bs_pool[first + len - 1];
+    return last != 0 && (last & (last - 1)) == 0;
+}
+
+fn low_bit_index(x: u64): usize {
+    var v = x;
+    var bit_idx: usize = 0;
+    if ((v & 0xffffffff) == 0) {
+        v = v >> 32;
+        bit_idx += 32;
+    }
+    if ((v & 0xffff) == 0) {
+        v = v >> 16;
+        bit_idx += 16;
+    }
+    if ((v & 0xff) == 0) {
+        v = v >> 8;
+        bit_idx += 8;
+    }
+    if ((v & 0xf) == 0) {
+        v = v >> 4;
+        bit_idx += 4;
+    }
+    if ((v & 0x3) == 0) {
+        v = v >> 2;
+        bit_idx += 2;
+    }
+    if ((v & 0x1) == 0) {
+        bit_idx += 1;
+    }
+    return bit_idx;
+}
+
+fn bs_next_bit(f: &mut F, s: u32, prev: usize): usize {
+    if (s == 0) {
+        return no_ref;
+    }
+    let first = f.bs_first[s as usize] as usize;
+    let len = f.bs_len[s as usize] as usize;
+    var start: usize = 0;
+    if (prev != no_ref) {
+        start = prev + 1;
+    }
+    var w = start / 64;
+    if (w >= len) {
+        return no_ref;
+    }
+    let rem = (start % 64) as u64;
+    var word = f.bs_pool[first + w] & (~((1 as u64) << rem) + 1);
+    while (true) {
+        if (word != 0) {
+            return w * 64 + low_bit_index(word);
+        }
+        w += 1;
+        if (w >= len) {
+            return no_ref;
+        }
+        word = f.bs_pool[first + w];
+    }
+    return no_ref;
+}
+
+fn bs_or(f: &mut F, a: u32, b: u32): u32 {
+    if (a == 0) {
+        return b;
+    }
+    if (b == 0 || a == b) {
+        return a;
+    }
+    let fa = f.bs_first[a as usize] as usize;
+    let la = f.bs_len[a as usize] as usize;
+    let fb = f.bs_first[b as usize] as usize;
+    let lb = f.bs_len[b as usize] as usize;
+    var n = la;
+    if (lb > n) {
+        n = lb;
+    }
+    f.bs_tmp.clear();
+    for (var i: usize = 0; i < n; i += 1) {
+        var wa: u64 = 0;
+        if (i < la) {
+            wa = f.bs_pool[fa + i];
+        }
+        var wb: u64 = 0;
+        if (i < lb) {
+            wb = f.bs_pool[fb + i];
+        }
+        f.bs_tmp.push(wa | wb);
+    }
+    return bs_intern_tmp(f);
+}
+
+fn bs_diff(f: &mut F, a: u32, b: u32): u32 {
+    if (a == 0 || a == b) {
+        return 0;
+    }
+    if (b == 0) {
+        return a;
+    }
+    let fa = f.bs_first[a as usize] as usize;
+    let la = f.bs_len[a as usize] as usize;
+    let fb = f.bs_first[b as usize] as usize;
+    let lb = f.bs_len[b as usize] as usize;
+    f.bs_tmp.clear();
+    for (var i: usize = 0; i < la; i += 1) {
+        var wb: u64 = 0;
+        if (i < lb) {
+            wb = f.bs_pool[fb + i];
+        }
+        f.bs_tmp.push(f.bs_pool[fa + i] & ~wb);
+    }
+    return bs_intern_tmp(f);
+}
+
+fn bs_add(f: &mut F, s: u32, b: usize): u32 {
+    if (bs_has(f, s, b)) {
+        return s;
+    }
+    let w = b / 64;
+    let first = f.bs_first[s as usize] as usize;
+    let len = f.bs_len[s as usize] as usize;
+    var n = len;
+    if (w + 1 > n) {
+        n = w + 1;
+    }
+    f.bs_tmp.clear();
+    for (var i: usize = 0; i < len; i += 1) {
+        f.bs_tmp.push(f.bs_pool[first + i]);
+    }
+    while (f.bs_tmp.len() < n) {
+        f.bs_tmp.push(0);
+    }
+    f.bs_tmp[w] |= (1 as u64) << ((b % 64) as u64);
+    return bs_intern_tmp(f);
+}
+
+fn bs_remove(f: &mut F, s: u32, b: usize): u32 {
+    if (!bs_has(f, s, b)) {
+        return s;
+    }
+    let first = f.bs_first[s as usize] as usize;
+    let len = f.bs_len[s as usize] as usize;
+    f.bs_tmp.clear();
+    for (var i: usize = 0; i < len; i += 1) {
+        f.bs_tmp.push(f.bs_pool[first + i]);
+    }
+    f.bs_tmp[b / 64] &= ~((1 as u64) << ((b % 64) as u64));
+    return bs_intern_tmp(f);
+}
+
+// IdSet < (std::set lexicographic): at the lowest differing id `x`, the set holding it is less
+// unless the other one ends there.
+fn bs_less(f: &mut F, a: u32, b: u32): bool {
+    if (a == b) {
+        return false;
+    }
+    let fa = f.bs_first[a as usize] as usize;
+    let la = f.bs_len[a as usize] as usize;
+    let fb = f.bs_first[b as usize] as usize;
+    let lb = f.bs_len[b as usize] as usize;
+    var n = la;
+    if (lb < n) {
+        n = lb;
+    }
+    for (var w: usize = 0; w < n; w += 1) {
+        let wa = f.bs_pool[fa + w];
+        let wb = f.bs_pool[fb + w];
+        if (wa == wb) {
+            continue;
+        }
+        let d = wa ^ wb;
+        let low = d & (~d + 1);
+        let above = ~(low | (low - 1));
+        if ((wa & low) != 0) {
+            return (wb & above) != 0 || lb > w + 1;
+        }
+        return (wa & above) == 0 && la <= w + 1;
+    }
+    return la < lb;
+}
+
 // --- small helpers ---
-
-fn bit(id: usize): u64 {
-    return (1 as u64) << (id as u64);
-}
-
-// One reference exactly (borrowing.cpp `certain_reference` on the subset's plain references).
-fn single(refs: u64): bool {
-    return refs != 0 && (refs & (refs - 1)) == 0;
-}
 
 // borrowing.cpp `certain_reference`.
 fn sure_val(f: &mut F, val: Val): bool {
-    if (!val.terminal || val.absences != 0 || !single(val.refs)) {
+    if (!val.terminal || val.absences != 0 || !bs_single(f, val.refs)) {
         return false;
     }
-    var r: usize = no_ref;
-    for (var i: usize = 0; i < f.rf_loan.len(); i += 1) {
-        if ((val.refs & bit(i)) != 0) {
-            r = i;
-            break;
-        }
-    }
+    let r = bs_next_bit(f, val.refs, no_ref);
     if (r == no_ref) {
         return false;
     }
@@ -6255,7 +6495,8 @@ fn sure_val(f: &mut F, val: Val): bool {
         if (step == optional_payload) {
             tag = 1;
         }
-        if (idx == no_ref || tag >= 64 || f.tm_mask[idx] != bit(tag as usize)) {
+        if (idx == no_ref || !bs_single(f, f.tm_mask[idx]) ||
+            !bs_has(f, f.tm_mask[idx], tag as usize)) {
             return false;
         }
         prefix.push(step);
@@ -6274,10 +6515,10 @@ fn sure_val(f: &mut F, val: Val): bool {
 
 // The reference of `refs` after `prev` (no_ref: the first) in the C++ RefSet order; no_ref at
 // the end.
-fn next_ref(f: &mut F, refs: u64, prev: usize): usize {
+fn next_ref(f: &mut F, refs: u32, prev: usize): usize {
     var best = no_ref;
-    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
-        if ((refs & bit(r)) == 0 || (prev != no_ref && !ref_less(f, prev, r))) {
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
+        if (prev != no_ref && !ref_less(f, prev, r)) {
             continue;
         }
         if (best == no_ref || ref_less(f, r, best)) {
@@ -6311,27 +6552,12 @@ fn ref_less(f: &mut F, a: usize, b: usize): bool {
     if (la != lb) {
         return la < lb;
     }
-    return permits_less(f.rf_permits[a], f.rf_permits[b]);
-}
-
-// IdSet < (std::set lexicographic): at the lowest differing id `x`, the set holding it is less
-// unless the other one ends there.
-fn permits_less(a: u64, b: u64): bool {
-    if (a == b) {
-        return false;
-    }
-    let d = a ^ b;
-    let low = d & (~d + 1);
-    let above = ~(low | (low - 1));
-    if ((a & low) != 0) {
-        return (b & above) != 0;
-    }
-    return (a & above) == 0;
+    return bs_less(f, f.rf_permits[a], f.rf_permits[b]);
 }
 
 // The reference (`loan`, `permits`, `at` = at_tmp[first..first + len]), interned; none (and
 // `unsupported size`) past max_refs.
-fn intern(f: &mut F, loan: u32, permits: u64, first: usize, len: usize): u32 {
+fn intern(f: &mut F, loan: u32, permits: u32, first: usize, len: usize): u32 {
     for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
         if (f.rf_loan[r] != loan || f.rf_permits[r] != permits || f.rf_len[r] as usize != len) {
             continue;
@@ -6371,13 +6597,12 @@ fn mut_bit(b: u32): u8 {
     return 0;
 }
 
-fn refs_of(f: &mut F, at: usize): u64 {
-    return ((f.cur[k_w * at + 4] as u64) << 32) | f.cur[k_w * at + 3] as u64;
+fn refs_of(f: &mut F, at: usize): u32 {
+    return f.cur[k_w * at + w_refs];
 }
 
-fn set_refs(f: &mut F, at: usize, refs: u64) {
-    f.cur[k_w * at + 3] = (refs & 0xffffffff) as u32;
-    f.cur[k_w * at + 4] = (refs >> 32) as u32;
+fn set_refs(f: &mut F, at: usize, refs: u32) {
+    f.cur[k_w * at + w_refs] = refs;
 }
 
 // The state slot of `sym`, or 0xffffffff.
