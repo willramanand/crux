@@ -121,8 +121,9 @@ fn main(): i32 {
 
 `if let name = optional { a } else { b }` is an expression too, binding the payload in the first
 arm. An arm may also run loops or `if` statements before its value, or leave with `break` /
-`continue`. Such an `if` (and every `if let name =` one) must be a whole `let` initializer, `return`
-value, assignment or `discard` for now; inside a larger expression, bind it with `let` first:
+`continue`. Such an `if` (and every `if let name =` one) runs before the rest of its statement, so
+inside a larger expression only constants and immutable locals may come before it (`f(n, if ..)`,
+`1 + if ..`); otherwise bind it with `let` first:
 
 ```crux run expect-exit=9
 module tour::if_flow;

@@ -7931,6 +7931,138 @@ class Checker {
         st->expr = std::move(match);
         return st;
     }
+    // D1125: what the statement evaluates before a hoisted `if` must not observe its arms or
+    // be observed by them: constants, reads of immutable locals (not through a `&mut` or a raw
+    // pointer), member paths of those, and borrows of a local path (an address only).
+    static bool inert_path(const Expr& e) {
+        if (e.kind == Expr::Name) {
+            return true;
+        }
+        return e.kind == Expr::Member && !e.args.empty() &&
+               e.args[0]->type.form != Type::MutableReference && !e.args[0]->type.pointer() &&
+               inert_path(*e.args[0]);
+    }
+    static bool inert_operand(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Integer:
+        case Expr::Float:
+        case Expr::Boolean:
+        case Expr::Null:
+            return true;
+        case Expr::Name:
+            return !e.is_place || !e.mutable_place;
+        case Expr::Member:
+            return inert_path(e) && inert_operand(*e.args[0]);
+        case Expr::Borrow:
+            return !e.args.empty() && inert_path(*e.args[0]);
+        default:
+            return static_cast<bool>(e.constant);
+        }
+    }
+    // D1125: a statement-form `if` (registered) inside a larger expression of the statement at
+    // `i` runs before the statement, into a fresh `$ifN` local read where it stood (`f(if ..)`,
+    // `1 + if ..`, `let (a, b) = (if .., 2)`), when everything evaluated before it is inert
+    // (inert_operand) and it runs on every path (not in a `match` arm or after `&&` / `||` /
+    // `??`). Returns the statement's new index; what stays registered is E0901.
+    template <class Registered>
+    size_t hoist_statement_forms(Stmt& block, size_t i, const Registered& registered) {
+        Stmt& st = *block.statements[i];
+        std::vector<S> hoisted;
+        bool blocked = false;
+        auto hoist = [&](E& slot, bool borrowed) {
+            const Type type = slot->type;
+            const Span span = slot->span;
+            const std::string name = "$if" + std::to_string(++if_form_locals);
+            auto local = std::make_unique<Stmt>();
+            local->kind = Stmt::Binding;
+            local->span = span;
+            local->name = name;
+            local->type = type;
+            local->annotation = type;
+            local->mutable_binding = true;
+            local->symbol = bind(name, type, true, span);
+            const ArmTarget target{ArmTarget::Assign, name, local->symbol, type};
+            auto form = if_statement(*slot, target);
+            E read = local_name(name, local->symbol, type, span);
+            if (!borrowed && (type.needs_cleanup() || !type.copyable())) {
+                auto moved = std::make_unique<Expr>();
+                moved->kind = Expr::Move;
+                moved->text = "move";
+                moved->type = type;
+                moved->span = span;
+                moved->args.push_back(std::move(read));
+                read = std::move(moved);
+            }
+            slot = std::move(read);
+            hoisted.push_back(std::move(local));
+            hoisted.push_back(std::move(form));
+        };
+        auto visit = [&](auto& self, E& e, bool borrowed) -> void {
+            if (!e || blocked) {
+                return;
+            }
+            if (registered(e.get())) {
+                if (borrowed && e->type.needs_cleanup()) {
+                    // `&if ..` of an owner: the local would drop at the block end, not with the
+                    // statement as a temporary does.
+                    blocked = true;
+                    return;
+                }
+                hoist(e, borrowed);
+                return;
+            }
+            if (e->kind == Expr::Match ||
+                (e->kind == Expr::Binary &&
+                 (e->text == "&&" || e->text == "||" || e->text == "??"))) {
+                if (!e->args.empty()) {
+                    self(self, e->args[0], false);
+                }
+                blocked = true;
+                return;
+            }
+            if (e->kind == Expr::Borrow && !e->args.empty() && inert_path(*e->args[0])) {
+                return;
+            }
+            const bool borrows = e->kind == Expr::Borrow;
+            const size_t n = e->args.size();
+            for (size_t step = 0; step < n; ++step) {
+                const size_t k = e->operands_first && n > 1 ? (step + 1) % n : step;
+                self(self, e->args[k], borrows);
+            }
+            if (!inert_operand(*e)) {
+                blocked = true;
+            }
+        };
+        switch (st.kind) {
+        case Stmt::Binding:
+        case Stmt::Expression:
+        case Stmt::Discard:
+        case Stmt::Return:
+            visit(visit, st.expr, false);
+            break;
+        case Stmt::Assign:
+            if (st.op == "=" && st.place && inert_path(*st.place)) {
+                visit(visit, st.expr, false);
+            }
+            break;
+        case Stmt::If:
+        case Stmt::IfLet:
+            visit(visit, st.condition, false);
+            break;
+        case Stmt::Match:
+            if (st.expr && st.expr->kind == Expr::Match && !st.expr->args.empty()) {
+                visit(visit, st.expr->args[0], false);
+            }
+            break;
+        default:
+            break;
+        }
+        const size_t count = hoisted.size();
+        block.statements.insert(block.statements.begin() + static_cast<std::ptrdiff_t>(i),
+                                std::make_move_iterator(hoisted.begin()),
+                                std::make_move_iterator(hoisted.end()));
+        return i + count;
+    }
     // D1121: the block statement at `i` holds a statement-form `if` (registered past `mark`)
     // as its whole value: `let x = if ..;` becomes `let x;` (no initializer: the lowering and
     // the borrow check take it as moved out) then the `if` statement assigning x; `return if
@@ -7995,11 +8127,14 @@ class Checker {
             }
         }
         if (statement_forms.size() > mark) {
+            i = hoist_statement_forms(block, i, registered);
+        }
+        if (statement_forms.size() > mark) {
             s.fail("E0901",
                    "an `if` expression with nested control flow, `break` / `continue` or `if "
-                   "let name = ..` in an arm is supported only as a whole `let` initializer, "
-                   "`return` value, `x = ..` assignment or `discard` for now; bind it with `let` "
-                   "first",
+                   "let name = ..` in an arm runs before its statement, so the statement may "
+                   "evaluate only constants and immutable locals before it, and not in a `match` "
+                   "arm or after `&&` / `||` / `??`; bind it with `let` first",
                    statement_forms.back()->span);
         }
         return i;

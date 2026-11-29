@@ -11270,19 +11270,64 @@ fn main(): i32 {
                 # owner: t (1), the temporaries (2); back: three temporaries.
                 self.assertEqual(run.stdout.splitlines(), ["drop"] * 6, run.stdout)
 
+    def test_if_expression_statement_form_inside(self):
+        # D1125 (hardening-debt `## if expression`): a statement-form `if` (nested control flow
+        # in an arm) inside a larger expression runs before its statement into a `$ifN` local:
+        # an operand after a constant, a call argument after an immutable local, a tuple
+        # destructure, a field assignment, an `if` statement condition, an owned argument (moved
+        # once) and an autoref receiver (dropped with its statement). Old code: E0901 for each.
+        source = (
+            "module main;\nimport std::io;\nstruct Noisy { id: i32; }\n"
+            "drop fn Noisy(self: &mut Noisy) { discard io::println(\"drop\"); }\n"
+            "struct P { a: i32; b: i32; }\n"
+            "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+            "fn id_of(n: Noisy): i32 { return n.id; }\n"
+            "fn Noisy.peek(self: &Noisy): i32 { return self.id; }\n"
+            "fn hoist(n: i32): i32 {\n    var acc = 0;\n"
+            "    let a = 1 + if n > 0 {\n        var i = 0;\n"
+            "        while (i < n) { acc = acc + i; i = i + 1; }\n        acc\n"
+            "    } else { -1 };\n"
+            "    let b = add(n, if n > 1 { if (n > 2) { acc = acc + 10; } acc } else { 0 });\n"
+            "    var p = P { a: 0, b: 0 };\n"
+            "    p.b = if n > 2 { var j = 7; if (j == 7) { j = 8; } j } else { 0 };\n"
+            "    if (if n > 0 { var r = 0; while (r < 2) { r = r + 1; } r } else { 0 } == 2) {\n"
+            "        p.a = 5;\n    }\n"
+            "    let e = id_of(if n > 0 {\n        let t = Noisy { id: 20 };\n"
+            "        if (n > 9) { return 0; }\n        move t\n"
+            "    } else { Noisy { id: 1 } });\n"
+            "    discard io::println(\"moved\");\n"
+            "    let f = add(1, (if n > 0 { var q = Noisy { id: 1 }; if (n > 1) { q.id = 2; } "
+            "move q } else { Noisy { id: 3 } }).peek());\n"
+            "    discard io::println(\"peeked\");\n"
+            "    return a + b + p.a + p.b + e + f;\n}\n"
+            "fn main(): i32 {\n"
+            "    if (hoist(3) != 4 + 16 + 5 + 8 + 20 + 3) { return 1; }\n"
+            "    return 42;\n}\n")
+        # The autoref receiver (a moved `$ifN` temporary) still drops with its statement.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(source, exit_code=42, mode=mode)
+                self.assertEqual(run.stdout.splitlines(), ["drop", "moved", "drop", "peeked"],
+                                 run.stdout)
+
     def test_if_expression_rejects(self):
         # D1107: the value rules of `if` expressions, and the moves / borrows through its arms.
         head = ("module main;\nstruct Item { n: i32; }\nfn take(it: own Item): i32 { return it.n; }\n"
-                "fn main(): i32 {\n")
+                "fn one(): i32 { return 1; }\nfn main(): i32 {\n")
         for body, code, text in (
                 ("let x = if true { 1 };", "E0003", "needs an `else` arm"),
                 ("let x = if true { 1 } else { false };", "E0102", ""),
                 ("let x = if 1 { 1 } else { 2 };", "E0102", "expected bool"),
                 ("let x = if true { 1 } else { let y = 2; };", "E0102", "must end in its value"),
                 ("let x = if true { 1; } else { 2 };", "E0102", "must end in its value"),
-                # D1121: the statement form serves a whole `let` / `return` / `x =` / `discard`.
-                ("var n = 0; let x = 1 + if true { if (n == 0) { n = 1; } n } else { 2 };",
-                 "E0901", "supported only as a whole `let` initializer"),
+                # D1121 / D1125: the statement form runs first, so only constants and immutable
+                # locals may be evaluated before it (`1 + if ..` is fine, `n + if ..` is not).
+                ("var n = 0; let x = n + if true { if (n == 0) { n = 1; } n } else { 2 };",
+                 "E0901", "evaluate only constants and immutable locals before it"),
+                ("var n = 0; let x = one() + if true { if (n == 0) { n = 1; } n } else { 2 };",
+                 "E0901", "bind it with `let` first"),
+                ("var n = 0; let b = true; let x = b && if true { if (n == 0) { n = 1; } n == 1 } "
+                 "else { false };", "E0901", "after `&&`"),
                 ("var n = 0; let x = if true { if (n == 0) { return 1; } else { return 2; } n } "
                  "else { 2 };", "E0102", "the value is never reached"),
                 # D1119: no arm gives a value.
