@@ -1513,7 +1513,6 @@ struct Function {
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
     Span span;
     bool public_symbol = false;
-    bool package_only = false; // D1106: declared `pub(pkg)` (public_symbol is set too)
     bool receiver = false;
     // DF.4a (D-DF2): a by-value `self` method of a `linear struct` in its defining module: its
     // success exits end `self` normally (destructor, then fields) instead of requiring a move.
@@ -1554,6 +1553,7 @@ struct Function {
     // (const_eval::refused_construct), so constant contexts may run it.
     bool const_fn = false;
     bool const_ready = false;
+    bool package_only = false; // D1106: declared `pub(pkg)` (public_symbol is set too)
     // H7.4 (spec 15 SIMD rule 7): `@codegen::target_feature(..)` names, as written (checked
     // E0802 by the checker); a call outside a context enabling them is E0851.
     std::vector<std::string> target_features = {};

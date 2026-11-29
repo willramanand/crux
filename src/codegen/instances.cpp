@@ -29,7 +29,7 @@ static_assert(sizeof(Stmt) == 712, "Stmt changed: copy the new field in Instanti
 // async_op / async_poll are set per instance by async_instance (async_body on its poll).
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
 // D1106: package_only is checker-only visibility (skipped, like public_symbol).
-static_assert(sizeof(Function) == 2032,
+static_assert(sizeof(Function) == 2024,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
