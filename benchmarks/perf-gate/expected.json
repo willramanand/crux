@@ -28,7 +28,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2083518,
+     "link_input_bytes": 2521978,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -59,8 +59,8 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1240254,
-     "link_input_bytes": 2083600,
+     "object_bytes_rehashed": 1654528,
+     "link_input_bytes": 2522098,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -75,15 +75,15 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1175287,
-     "link_input_bytes": 2083863,
+     "object_bytes_rehashed": 1567448,
+     "link_input_bytes": 2522434,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-28T05:13:53+00:00",
-   "reason": "RF2.d.6 fix(panic-gate) masked casts: counters copied from the Windows record (every earlier Linux record equals Windows; G4 re-checks on Linux)",
+   "recorded_utc": "2026-11-29T04:27:08+00:00",
+   "reason": "gaps integration (Gemini gaps branch: RO process/thread/dylib std, UA meta builtins, NC/J): honest Linux record. The prior linux-x86_64 entry was copied from the Windows record and was already stale on main b59fea9a (cold link_input_bytes +400316, object_bytes_rehashed +414274/+392161 one-body/public measured on a main Linux build); the gaps std/runtime growth adds ~+38 KB on top.",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
