@@ -848,6 +848,37 @@ Implementation notes (c3 part 4, `p3-2h`, 2026-11-29, PARTIAL): 34372 → 37178 
   (target unit = the symbol's unit, member `Type.m`, E0111 private), then generic owners. (3) 290 type args on
   types (`Pair<u8>.make()`, `ArrayList<u8>.new()`). (4) c4 body slices as above.
 
+Implementation notes (c3 part 5, `p3-2i`, 2026-11-29, PARTIAL): 37186 (of 75609, base corpus) → 40820 of 76815 bodies equal (main 85e74342 corpus), 0 diffs.
+- D-P3.163 instance bounds met by scope params (checker.cpp satisfies_bound for a Parameter arg): declare
+  scope_bounds_met: the arg's declared param (last same-name non-const param of the fn's pool range,
+  fn_tparams + new fn_tparam_count) keeps no plain / share / transfer marks; copy needs a copy / plain mark;
+  each interface bound needs a same-name param bounded by that interface (same written args when generic).
+  instance_plain / tparam_plain take the scope range (owner + method params) instead of the owner param.
+- D-P3.164 static calls on imported types (`AllocRef.heap()`): callee's dotted not-found path resolves the
+  root as a symbol import (declare symbol_target: unit + real name), finds `Real.m` there; E0111 private
+  across modules. Tparam roots, deeper paths, non-type symbols, internal / bodyless records punt.
+- D-P3.165 owner params of static calls: records whose sig adopted owner params (no owner_generics tag) index
+  as owner-generic (`Cell.new(null)`); written args on the type bind the owner params ("'X' takes N type
+  argument(s) on its type, got W"), args on the method bind its own (0 for an owner method).
+- D-P3.166 if expressions (D1107, a Match named `if`): check_if_expression: bool condition, each arm via
+  match_arm_body's if-arm rules (statements before the value, value_match_block_arm E0102 / E0901 text,
+  "`if` expression arms must have a common type"). void_call_value now also in match expression arms (a void
+  call checks without the arms' type, leaves on a `never` fn). `if let` expressions still punt (if-expr).
+- D-P3.167 try error wrapping: wrap_variant for this unit's error enum (a `wraps` variant over the operand's
+  error), else E0302; a two-step wrap (E0305) punts try-wrap-step. A match / if against an expected optional
+  skips the Present (C++ excludes Match), so arms check against the optional.
+- Shared declare.cx edits (lane A file): Sig fn_tp_n + fn_tparam_count, scope_bounds_met, symbol_target,
+  instance_plain / tparam_plain signatures.
+- Tests: test_frontend_cx `BODY_SCOPE_BOUND_*`, `BODY_STATIC_*`, `BODY_ON_TYPE_*`, `BODY_IF_EXPR_*`,
+  `BODY_TRY_WRAP_*` (each fails on its base binary).
+- Carry (exact): (1) index operator (index-base ~636: `self[i]` on ArrayList etc.): checker.cpp
+  index_operator rewrites Index → Dereference(MethodCall index) (+ index_mut on mutable use); the dump shows the
+  rewritten tree, so the port must emit it. (2) interpolation (expr-tag-141): concatenate_text folds constant
+  holes into one text literal (dump kind changes) + interpolation_handler lowering; no float holes on main yet.
+  (3) result-type (69, std.dylib.reload sig results unresolved). (4) `if let` expressions; return-wrap
+  (wrap_return). (5) big non-c4 punts: expr-tag-289, call-fn-tag-10 annotations, expr-kind-29 (RawAddress),
+  method-receiver-3, match-scrutinee, method-sealed.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
