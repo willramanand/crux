@@ -23218,7 +23218,9 @@ class Phases {
                           e.text[head.size()] == '.' &&
                           (e.kind == Expr::Call || e.kind == Expr::Name ||
                            e.kind == Expr::Initializer || e.kind == Expr::Variant);
-        if ((bare || path) && !e.type_args && with.args) {
+        // A non-generic owner (`fn Sq.m`, IS1 A2) rewrites with no args; only a composed
+        // stand-in (`T?` for Option, `&T[]` for a view) keeps the written `Self`.
+        if ((bare || path) && !e.type_args && (with.args || with.form == Type::Named)) {
             e.text = owner + e.text.substr(head.size());
             e.type_args = with.args;
             e.type_args_on_type = path;
