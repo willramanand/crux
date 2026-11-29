@@ -26,13 +26,14 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 5;
+const facts_format: u32 = 6;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
 /// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
 /// fn count and per fn its link name (start, end), parameter count and per parameter (symbol,
-/// borrow_bits); strings index `bytes`. `v`'s root has one
+/// borrow_bits), then (format 6) the return facts (flags, source symbol, input name (start,
+/// end), further-source count + symbols); strings index `bytes`. `v`'s root has one
 /// `body` pair per fn in the same order (0 = no body).
 pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
     b.out.clear();
@@ -62,6 +63,8 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
             // bodies_ok: the root holds only its fns' `body` pairs, in order.
             let body = v.extra[v.firsts[v.root as usize] as usize + 2 * fn_at as usize + 1];
             let params = w[at + 3..at + 3 + 2 * w[at + 2] as usize];
+            let r = at + 3 + 2 * w[at + 2] as usize;
+            let ret = w[r..r + 5 + w[r + 4] as usize];
             if (body != 0) {
                 if (!cfg::build(&mut b.g, v, body)) {
                     b.out.clear();
@@ -69,7 +72,8 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                     return false;
                 }
                 graphs(&mut b.out, &b.g);
-                flow::check(&mut b.f, &b.g, v, body, params);
+                flow::check(&mut b.f, &b.g, v, body, params, ret,
+                            bytes[w[r + 2] as usize..w[r + 3] as usize]);
                 verdict(&mut b.out, &b.f);
                 if (b.f.reason != flow::r_none) {
                     b.unsupported += 1;
@@ -78,7 +82,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 b.out.extend_from_slice("    work -\n".bytes());
             }
             fn_at += 1;
-            at += 3 + 2 * w[at + 2] as usize;
+            at = r + 5 + w[r + 4] as usize;
         }
     }
     return true;
@@ -111,6 +115,16 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
                 return 0xffffffff;
             }
             at += 2 * params;
+            // Format 6: flags, source, the input name (start, end), further sources + symbols.
+            if (at + 5 > w.len() || !range_ok(w[at + 2], w[at + 3], bytes)) {
+                return 0xffffffff;
+            }
+            let more = w[at + 4] as usize;
+            at += 5;
+            if (more > w.len() - at) {
+                return 0xffffffff;
+            }
+            at += more;
         }
         total += fns;
     }
@@ -140,7 +154,7 @@ fn verdict(out: &mut ArrayList<u8>, f: &F) {
     number(out, f.d_end as u64);
     out.push(b' ');
     var text = ArrayList<u8>.new();
-    flow::message_text(&mut text, f.diag);
+    flow::message_text(&mut text, f);
     quote(out, text.as_slice());
     out.push(b'\n');
     if (f.related) {

@@ -5,7 +5,9 @@
 // assign to a place / if / while / for / return of a borrow-free value / break / continue /
 // discard, expressions literals / names / plain calls (a `&mut` argument reborrowed) / unary /
 // binary / casts / initializers / variants / member and dereference places / `&` / `move` /
-// `len`. Each state slot holds a local's move status and site, its references (a loan bitset)
+// `len`. Slice 3 adds borrowed returns (verify_return; a `from p.field` source punts), `if let`,
+// `??`, `null` / `Present` / `?` tests, array literals / repeats, element places (`a[i]`, E0205 /
+// E0206), `&raw` and the plain pointer methods. Each state slot holds a local's move status and site, its references (a loan bitset)
 // and its scope; the loans (at most 64 per body) carry their permits, so a reference is its loan.
 // The held stack, the per-point prune (cfg::point / live_after) and the stores' / closes' E0204
 // follow the dense engine (D182: a sparse reject replays dense, so the first error is the dense
@@ -21,6 +23,7 @@ import borrow::cfg::G;
 import check::view;
 import check::view::View;
 import std::collection::ArrayList;
+import std::string::StringView;
 
 // Stmt kinds (crux.hpp Stmt::Kind).
 const s_block: u8 = 0;
@@ -28,6 +31,7 @@ const s_binding: u8 = 1;
 const s_expression: u8 = 2;
 const s_assign: u8 = 3;
 const s_if: u8 = 4;
+const s_if_let: u8 = 5;
 const s_while: u8 = 6;
 const s_for: u8 = 7;
 const s_return: u8 = 8;
@@ -45,11 +49,33 @@ const e_binary: u8 = 6;
 const e_cast: u8 = 7;
 const e_initializer: u8 = 8;
 const e_member: u8 = 9;
+const e_null: u8 = 10;
+const e_present: u8 = 11;
+const e_optional_test: u8 = 12;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_move: u8 = 15;
 const e_variant: u8 = 20;
+const e_array_literal: u8 = 24;
+const e_array_repeat: u8 = 25;
+const e_index: u8 = 26;
 const e_length: u8 = 27;
+const e_raw_address: u8 = 29;
+const e_pointer_method: u8 = 30;
+// A PointerMethod's `op` (borrow.cpp `pointer_method`): 1 = `as_ptr` / `as_mut_ptr`, 2 =
+// `meta_variant_is`, 3 = a view / anchor / split method (outside the subset).
+const pm_address: u32 = 1;
+const pm_variant_is: u32 = 2;
+const pm_view: u32 = 3;
+// The return facts' flags (borrow.cpp `return_facts`).
+const rf_unchecked: u32 = 1;
+const rf_source: u32 = 2;
+const rf_field: u32 = 4;
+// borrowing.cpp `optional_payload` (size_t -2): the payload projection of an optional.
+const optional_payload: u32 = 0xfffffffe;
+// A value's presence (borrowing.cpp Value `absences` / `present()`): may be null, may be present.
+const may_absent: u32 = 1;
+const may_present: u32 = 2;
 // `borrow_bits` (src/frontend_cx/borrow.cpp `type_bits`).
 const tb_borrow: u32 = 1;
 const tb_reference: u32 = 2;
@@ -59,6 +85,7 @@ const tb_out: u32 = 4 | 8 | 32 | 64;
 // Binary `op` (borrow.cpp BodyWriter): 1 = `&&`, 2 = `||`, 3 = `??`.
 const op_and: u32 = 1;
 const op_or: u32 = 2;
+const op_coalesce: u32 = 3;
 
 /// Unsupported reasons (`reason_text`).
 pub const r_none: u32 = 0;
@@ -88,6 +115,10 @@ pub const m_provenance: u32 = 10;
 pub const m_loop_carried: u32 = 11;
 pub const m_escape: u32 = 12;
 pub const m_outlive: u32 = 13;
+pub const m_return_static: u32 = 14;
+pub const m_return_input: u32 = 15;
+pub const m_index_copy: u32 = 16;
+pub const m_index_move: u32 = 17;
 
 // Local status words.
 const absent: u32 = 0;
@@ -123,6 +154,12 @@ pub struct F {
     pub related: bool;
     pub r_start: u32;
     pub r_end: u32;
+    /// The `from` input name of E0204 "returned reference must borrow from input".
+    pub from: ArrayList<u8>;
+    // The return facts: flags, the source parameter's symbol, the further sources' symbols.
+    ret_flags: u32;
+    ret_source: i64;
+    ret_more: ArrayList<i64>;
     // The body's locals (params + bindings), ascending; state slot = index.
     syms: ArrayList<i64>;
     w: usize;
@@ -178,6 +215,10 @@ pub fn F.new(): F {
         related: false,
         r_start: 0,
         r_end: 0,
+        from: ArrayList<u8>.new(),
+        ret_flags: 0,
+        ret_source: -1,
+        ret_more: ArrayList<i64>.new(),
         syms: ArrayList<i64>.new(),
         w: 0,
         cur: ArrayList<u32>.new(),
@@ -216,14 +257,27 @@ pub fn F.new(): F {
     };
 }
 
-/// Checks one built body (`g` = cfg::build of `body`); `params` = (symbol, borrow_bits) pairs.
-/// Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none = accepted).
-pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>) {
+/// Checks one built body (`g` = cfg::build of `body`); `params` = (symbol, borrow_bits) pairs,
+/// `ret` = the return facts (flags, source symbol, name range, count, further symbols), `from`
+/// = the input name. Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none = accepted).
+pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Slice<u32>,
+             from: Slice<u8>) {
     f.reason = r_none;
     f.diag = m_none;
     f.related = false;
     f.syms.clear();
     f.ref_syms.clear();
+    f.ret_flags = ret[0];
+    f.ret_source = -1;
+    if (ret[1] != none) {
+        f.ret_source = signed(ret[1]);
+    }
+    f.ret_more.clear();
+    for (var i: usize = 5; i < ret.len(); i += 1) {
+        f.ret_more.push(signed(ret[i]));
+    }
+    f.from.clear();
+    f.from.extend_from_slice(from);
     for (var i: usize = 0; i + 1 < params.len(); i += 2) {
         if (!type_ok(params[i + 1])) {
             f.reason = r_param;
@@ -329,8 +383,8 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
     }
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
-        k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
-        k != s_discard) {
+        k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break &&
+        k != s_continue && k != s_discard) {
         f.reason = r_stmt;
         return;
     }
@@ -352,10 +406,26 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
             f.ref_syms.push(symbol(v, s));
         }
     }
-    if (k == s_return) {
+    if (k == s_if_let) {
+        let cond = child(v, s, CxfTag.condition);
+        if (cond == 0 || symbol(v, s) < 0) {
+            f.reason = r_stmt;
+            return;
+        }
+        if (v.subs[cond as usize] == e_binary && view::num(v, cond, CxfTag.op, 0) == op_coalesce) {
+            // A `??` scrutinee's presence is its operands' (nested optionals): a later slice.
+            f.reason = r_stmt;
+            return;
+        }
+        f.syms.push(symbol(v, s));
+        if ((bits(v, s) & tb_borrow) != 0) {
+            f.ref_syms.push(symbol(v, s));
+        }
+    }
+    if (k == s_return && (f.ret_flags & rf_field) != 0) {
         let e = child(v, s, CxfTag.expr);
         if (e != 0 && (bits(v, e) & tb_borrow) != 0) {
-            // verify_return's borrow sources: a later slice.
+            // verify_return of a `from p.field` source (verify_split_return): a later slice.
             f.reason = r_return;
             return;
         }
@@ -407,6 +477,9 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
     if (k == e_name) {
         return global || !flag(v, e, CxfTag.link_name);
     }
+    if (k == e_index) {
+        return index_ok(v, e, global);
+    }
     if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0) {
         return false;
     }
@@ -419,6 +492,13 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
         return flag(v, e, CxfTag.is_place) && (bits(v, first_arg(v, e)) & tb_reference) != 0;
     }
     return false;
+}
+
+// An element place `a[i]` (borrowing.cpp `place_paths` Index): a place base and an index.
+fn index_ok(v: &View, e: u32, global: bool): bool {
+    return view::count(v, e, CxfTag.args) == 2 && flag(v, e, CxfTag.is_place) &&
+           view::nth(v, e, CxfTag.args, 1) != 0 && first_arg(v, e) != 0 &&
+           place_ok(v, first_arg(v, e), global);
 }
 
 fn supported_expr(f: &mut F, v: &View, e: u32) {
@@ -435,7 +515,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         f.reason = r_call;
         return;
     }
-    if (k == e_binary && view::num(v, e, CxfTag.op, 0) > op_or) {
+    if (k == e_binary && view::num(v, e, CxfTag.op, 0) > op_coalesce) {
         f.reason = r_expr;
         return;
     }
@@ -444,9 +524,27 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         f.reason = r_expr;
         return;
     }
-    if (k == e_member || k == e_dereference) {
+    if (k == e_member || k == e_dereference || k == e_index) {
         if (!place_ok(v, e, true) || (b & tb_borrow) != 0) {
             f.reason = r_place;
+            return;
+        }
+    } else if (k == e_raw_address) {
+        let operand = first_arg(v, e);
+        if (operand == 0 || view::count(v, e, CxfTag.args) != 1 || !place_ok(v, operand, true)) {
+            f.reason = r_place;
+            return;
+        }
+    } else if (k == e_pointer_method) {
+        let op = view::num(v, e, CxfTag.op, 0);
+        if (op == pm_view || view::count(v, e, CxfTag.args) == 0) {
+            // The views / anchors (`bytes_of`, `from_raw_parts*`, `meta_variant_field*`): B5.
+            f.reason = r_expr;
+            return;
+        }
+    } else if (k == e_present || k == e_optional_test || k == e_array_repeat) {
+        if (view::count(v, e, CxfTag.args) == 0) {
+            f.reason = r_expr;
             return;
         }
     } else if (k == e_borrow || k == e_length) {
@@ -468,14 +566,14 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             return;
         }
         let ok = v.subs[operand as usize];
-        if ((b & tb_noncopyable) != 0 && ok != e_name) {
-            // move_field / E0206 / E0902 partial moves: B5.
+        if ((b & tb_noncopyable) != 0 && ok != e_name && ok != e_index) {
+            // move_field / E0902 partial moves: B5 (an element move is E0206 below).
             f.reason = r_place;
             return;
         }
     } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call &&
                k != e_unary && k != e_binary && k != e_cast && k != e_initializer &&
-               k != e_variant) {
+               k != e_variant && k != e_null && k != e_array_literal) {
         f.reason = r_expr;
         return;
     }
@@ -730,7 +828,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
         } else if (kind == cfg::st_return) {
             let e = child(v, node, CxfTag.expr);
             if (e != 0) {
-                expression(f, g, v, e, false);
+                let refs = expression(f, g, v, e, false);
+                if (!failed(f)) {
+                    verify_return(f, refs, v, node);
+                }
             }
             return;
         } else if (kind == cfg::st_end) {
@@ -745,6 +846,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
     let branch = g.f_branch[at];
     let st = g.f_stmt[at];
     f.scope = g.f_level[at];
+    if (branch == cfg::br_if && v.subs[st as usize] == s_if_let) {
+        if_let(f, g, v, at, st);
+        return;
+    }
     if (branch == cfg::br_if || branch == cfg::br_loop) {
         let cond = child(v, st, CxfTag.condition);
         if (cond != 0) {
@@ -1017,9 +1122,39 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
         places_access(f, g, v, e, false);
         return 0;
     }
+    if (k == e_index) {
+        if (!inspect && noncopyable) {
+            fail(f, 205, m_index_copy, v.starts[e as usize], v.ends[e as usize]);
+            return 0;
+        }
+        places_access(f, g, v, e, false);
+        return 0;
+    }
     if (k == e_length) {
         places_access(f, g, v, first_arg(v, e), false);
         return 0;
+    }
+    if (k == e_null) {
+        return 0;
+    }
+    if (k == e_present || k == e_array_repeat) {
+        // The payload / the element (evaluated once): a borrow-free value here.
+        return expression(f, g, v, first_arg(v, e), false);
+    }
+    if (k == e_optional_test) {
+        expression(f, g, v, first_arg(v, e), true);
+        return 0;
+    }
+    if (k == e_raw_address) {
+        // places(): the move state only, no access, no loan (spec 15 Raw memory rule 2).
+        let lo = f.pl_kind.len();
+        let pool = f.pl_pool.len();
+        place_paths(f, g, v, first_arg(v, e), false);
+        pop_places(f, lo, pool);
+        return 0;
+    }
+    if (k == e_pointer_method) {
+        return pointer_method(f, g, v, e);
     }
     if (k == e_borrow) {
         return borrow_expr(f, g, v, e);
@@ -1029,6 +1164,11 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
         let refs = expression(f, g, v, operand, true);
         if (failed(f) || !noncopyable) {
             return refs;
+        }
+        if (v.subs[operand as usize] == e_index) {
+            // DF.1a (D-DF8): an element is borrowed or replaced, never moved out.
+            fail(f, 206, m_index_move, v.starts[e as usize], v.ends[e as usize]);
+            return 0;
         }
         if (flag(v, operand, CxfTag.link_name)) {
             fail(f, 205, m_static_move, v.starts[e as usize], v.ends[e as usize]);
@@ -1052,6 +1192,10 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
         let op = view::num(v, e, CxfTag.op, 0);
         if (op == op_and || op == op_or) {
             short_circuit(f, g, v, e, op);
+            return 0;
+        }
+        if (op == op_coalesce) {
+            coalesce(f, g, v, e);
             return 0;
         }
     }
@@ -1329,6 +1473,34 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
         }
         return;
     }
+    if (k == e_index) {
+        // The whole base (element accesses are conservative); a shared loan on each base path
+        // is held while the index runs, so the base stays unchanged meanwhile.
+        let lo = f.pl_kind.len();
+        place_paths(f, g, v, first_arg(v, e), false);
+        if (failed(f)) {
+            return;
+        }
+        let before = f.held.len();
+        for (var p = lo; p < f.pl_kind.len(); p += 1) {
+            let id = borrow(f, v, e, p, false, none, none);
+            if (failed(f)) {
+                return;
+            }
+            f.held.push(id);
+        }
+        expression(f, g, v, view::nth(v, e, CxfTag.args, 1), false);
+        if (failed(f)) {
+            return;
+        }
+        f.held.truncate(before);
+        if (!mutable) {
+            for (var p = lo; p < f.pl_kind.len(); p += 1) {
+                f.pl_mut[p] = 0;
+            }
+        }
+        return;
+    }
     // A dereference of a reference value: a place per loan of its references.
     let arg = first_arg(v, e);
     let refs = expression(f, g, v, arg, true);
@@ -1508,6 +1680,234 @@ fn short_circuit(f: &mut F, g: &G, v: &View, e: u32, op: u32) {
     f.saved.truncate(base);
 }
 
+// `a ?? b` (borrowing.cpp Binary): a left operand never absent skips `b`; else `b` runs on a
+// copy with the held stack back to its mark, and the state is `b`'s (a left never present) or
+// the union (the left state `mine`). The value is borrow-free in the subset.
+fn coalesce(f: &mut F, g: &G, v: &View, e: u32) {
+    let held = f.held.len();
+    let left = view::nth(v, e, CxfTag.args, 0);
+    expression(f, g, v, left, false);
+    if (failed(f)) {
+        return;
+    }
+    let presence = presence_of(v, left);
+    if ((presence & may_absent) == 0) {
+        return;
+    }
+    let base = f.saved.len();
+    f.saved.extend_from_slice(f.cur.as_slice());
+    f.held.truncate(held);
+    expression(f, g, v, view::nth(v, e, CxfTag.args, 1), false);
+    if (failed(f) || (presence & may_present) == 0) {
+        f.saved.truncate(base);
+        return;
+    }
+    unite_saved(f, base);
+    f.saved.truncate(base);
+}
+
+// f.cur = unite(saved state at `base` = mine, f.cur = theirs).
+fn unite_saved(f: &mut F, base: usize) {
+    let w = f.w;
+    for (var l: usize = 0; l < w / k_w; l += 1) {
+        let at = base + k_w * l;
+        let j = k_w * l;
+        let b = f.cur[j];
+        let b_start = f.cur[j + 1];
+        let b_end = f.cur[j + 2];
+        let b_lo = f.cur[j + 3];
+        let b_hi = f.cur[j + 4];
+        let b_scope = f.cur[j + 5];
+        unite_slot(&mut f.cur, j, f.saved[at], f.saved[at + 1], f.saved[at + 2], f.saved[at + 3],
+                   f.saved[at + 4], f.saved[at + 5], b, b_start, b_end, b_lo, b_hi, b_scope);
+    }
+}
+
+// The presence of an optional value (Value `absences` contains 0 / `present()`): `null` is
+// absent, a `Present` wrap present; any other value of the subset is unknown (a stored or
+// computed optional is `unknown(type)`: both).
+fn presence_of(v: &View, e: u32): u32 {
+    let k = v.subs[e as usize];
+    if (k == e_null) {
+        return may_absent;
+    }
+    if (k == e_present) {
+        return may_present;
+    }
+    return may_absent | may_present;
+}
+
+// The PointerMethod default (borrowing.cpp `evaluate`): `meta_variant_is` reads its target
+// (a `&mut` name inspected, as a reborrow); `as_ptr` / `as_mut_ptr` inspect their operands
+// (the address, not the elements); the rest read each operand. No references.
+fn pointer_method(f: &mut F, g: &G, v: &View, e: u32): u64 {
+    let op = view::num(v, e, CxfTag.op, 0);
+    if (op == pm_variant_is) {
+        let arg = first_arg(v, e);
+        let b = bits(v, arg);
+        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 &&
+                       (b & tb_noncopyable) != 0;
+        expression(f, g, v, arg, reborrow);
+        return 0;
+    }
+    let n = view::count(v, e, CxfTag.args);
+    for (var i: u32 = 0; i < n; i += 1) {
+        expression(f, g, v, view::nth(v, e, CxfTag.args, i), op == pm_address);
+        if (failed(f)) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// borrowing.cpp `verify_return` (no `from p.field` source: punted): with no borrow source each
+// returned loan must be static text; else rooted at the source parameter, a further `from`
+// source or static text (E0204 at the return statement).
+fn verify_return(f: &mut F, refs: u64, v: &View, s: u32) {
+    if ((f.ret_flags & rf_unchecked) != 0 || refs == 0) {
+        return;
+    }
+    let source = (f.ret_flags & rf_source) != 0;
+    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+        if ((refs & bit(id)) == 0 || f.ln_kind[id] == root_text) {
+            continue;
+        }
+        if (source && f.ln_kind[id] == root_param) {
+            let sym = f.syms[f.ln_root[id] as usize];
+            if (sym == f.ret_source) {
+                continue;
+            }
+            var more = false;
+            for (var i: usize = 0; i < f.ret_more.len(); i += 1) {
+                if (f.ret_more[i] == sym) {
+                    more = true;
+                }
+            }
+            if (more) {
+                continue;
+            }
+        }
+        var m = m_return_static;
+        if (source) {
+            m = m_return_input;
+        }
+        fail(f, 204, m, v.starts[s as usize], v.ends[s as usize]);
+        return;
+    }
+}
+
+// `if let x = c` (borrowing.cpp `branch_if`): a borrowed scrutinee (`&opt`, a reference) binds
+// a loan on each referent's payload, both edges possible; else the then-edge (the payload
+// stored, borrow-free) needs a value that may be present, the else-edge one that may be null.
+// The payload is stored at the body's scope and pruned at Before(body).
+fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
+    let cond = child(v, st, CxfTag.condition);
+    let cb = bits(v, cond);
+    let borrowed = (cb & tb_reference) != 0;
+    var value: u64 = 0;
+    if (borrowed && v.subs[cond as usize] == e_name && (cb & tb_noncopyable) != 0) {
+        value = scrutinee(f, g, v, cond);
+    } else {
+        value = expression(f, g, v, cond, false);
+    }
+    if (failed(f)) {
+        return;
+    }
+    f.held.clear();
+    var presence = may_absent | may_present;
+    if (!borrowed) {
+        presence = presence_of(v, cond);
+    }
+    let slot = find(f, symbol(v, st));
+    if (slot == 0xffffffff) {
+        f.reason = r_local;
+        return;
+    }
+    let w = f.w;
+    let base = f.saved.len();
+    f.saved.extend_from_slice(f.cur.as_slice());
+    let first = g.e_first[at] as usize;
+    let last = g.e_first[at + 1] as usize;
+    if ((presence & may_present) != 0) {
+        var refs: u64 = 0;
+        if (borrowed) {
+            let mutable = (bits(v, st) & tb_noncopyable) != 0;
+            for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+                if ((value & bit(id)) == 0) {
+                    continue;
+                }
+                let p = loan_place(f, id);
+                f.pl_pool.push(optional_payload);
+                f.pl_len[p] += 1;
+                let out = borrow(f, v, cond, p, mutable, none, none);
+                let pool_at = f.pl_first[p] as usize;
+                pop_places(f, p, pool_at);
+                if (failed(f)) {
+                    f.saved.truncate(base);
+                    return;
+                }
+                refs |= bit(out as usize);
+            }
+        }
+        let level = f.scope + 1;
+        store(f, slot, refs, level, v, st);
+        if (failed(f)) {
+            f.saved.truncate(base);
+            return;
+        }
+        prune(f, g, cfg::point(g, child(v, st, CxfTag.body), false));
+        let edge = g.e_order[first] as usize;
+        for (var i: usize = 0; i < w; i += 1) {
+            f.outs[edge * w + i] = f.cur[i];
+        }
+        f.has_out[edge] = 1;
+    }
+    if ((presence & may_absent) != 0) {
+        for (var i: usize = 0; i < w; i += 1) {
+            f.cur[i] = f.saved[base + i];
+        }
+        for (var e = first + 1; e < last; e += 1) {
+            let edge = g.e_order[e] as usize;
+            for (var i: usize = 0; i < w; i += 1) {
+                f.outs[edge * w + i] = f.cur[i];
+            }
+            f.has_out[edge] = 1;
+        }
+    }
+    f.saved.truncate(base);
+}
+
+// borrowing.cpp `scrutinee_value` of a `&mut` name: each loan reborrowed mutably (the name and
+// the later temporaries ignored), the result held.
+fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): u64 {
+    let start = f.held.len() as u32;
+    let parent = expression(f, g, v, arg, true);
+    if (failed(f)) {
+        return 0;
+    }
+    let at = find(f, symbol(v, arg));
+    if (at == 0xffffffff) {
+        f.reason = r_local;
+        return 0;
+    }
+    var refs: u64 = 0;
+    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+        if ((parent & bit(id)) == 0) {
+            continue;
+        }
+        let p = loan_place(f, id);
+        let out = borrow(f, v, arg, p, true, at as u32, start);
+        let pool_at = f.pl_first[p] as usize;
+        pop_places(f, p, pool_at);
+        if (failed(f)) {
+            return 0;
+        }
+        refs |= bit(out as usize);
+    }
+    retain(f, refs);
+    return refs;
+}
+
 fn failed(f: &mut F): bool {
     return f.diag != m_none || f.reason != r_none;
 }
@@ -1533,9 +1933,27 @@ fn fail_moved(f: &mut F, at: usize, v: &View, e: u32) {
     }
 }
 
-/// Writes the diagnostic message of `m`.
-pub fn message_text(out: &mut ArrayList<u8>, m: u32) {
-    if (m == m_moved) {
+const element_hint: StringView =
+    "borrow it (`&a[i]`) or take it with `memory::replace(&mut a[i], v)`";
+
+/// Writes the diagnostic message of `f.diag`.
+pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
+    let m = f.diag;
+    if (m == m_return_static) {
+        out.extend_from_slice("a returned borrow with no borrowed input may only hold ".bytes());
+        out.extend_from_slice("static text; add a borrowed input".bytes());
+    } else if (m == m_return_input) {
+        out.extend_from_slice("returned reference must borrow from input '".bytes());
+        out.extend_from_slice(f.from.as_slice());
+        out.push(b'\'');
+    } else if (m == m_index_copy) {
+        out.extend_from_slice("a noncopyable array or view element cannot be copied out; ".bytes());
+        out.extend_from_slice(element_hint.bytes());
+    } else if (m == m_index_move) {
+        out.extend_from_slice("cannot move out of an array or view element; ".bytes());
+        out.extend_from_slice(element_hint.bytes());
+        out.extend_from_slice(" (`slice::swap(view, i, j)` exchanges two elements)".bytes());
+    } else if (m == m_moved) {
         out.extend_from_slice("place was moved".bytes());
     } else if (m == m_explicit_move) {
         out.extend_from_slice("an existing noncopyable value requires explicit move".bytes());

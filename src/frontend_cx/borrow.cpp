@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 5;
+constexpr uint32_t facts_format = 6;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -77,6 +77,23 @@ class BodyWriter {
                (e.store_into ? 4U : 0U) | (e.store_result ? 8U : 0U) | (e.fresh_loan ? 16U : 0U) |
                (e.carried_view ? 32U : 0U) | (e.scoped_spawn ? 64U : 0U) |
                (e.result_constructor ? 128U : 0U);
+    }
+    // B4 slice 3 (format 6): a PointerMethod's evaluate case (borrowing.cpp `evaluate`
+    // default): 0 = each operand read, 1 = `as_ptr` / `as_mut_ptr` (operands inspected), 2 =
+    // `meta_variant_is` (the target only), 3 = a view / anchor / split method (its own loans).
+    static uint32_t pointer_method(std::string_view text) {
+        if (text == "as_ptr" || text == "as_mut_ptr") {
+            return 1;
+        }
+        if (text == "meta_variant_is") {
+            return 2;
+        }
+        if (text == "bytes_of" || text == "bytes_of_mut" || text == "meta_variant_field" ||
+            text == "meta_variant_field_mut" || text == "from_raw_parts" ||
+            text == "from_raw_parts_mut" || text == "from_raw_parts_split") {
+            return 3;
+        }
+        return 0;
     }
 
   private:
@@ -199,6 +216,11 @@ class BodyWriter {
                 put(pairs, CxfTag_op, op);
             }
         }
+        if (e.kind == Expr::PointerMethod) {
+            if (const uint32_t op = pointer_method(e.text)) {
+                put(pairs, CxfTag_op, op);
+            }
+        }
         if (const uint32_t bits = call_bits(e)) {
             put(pairs, CxfTag_borrow_source, bits);
         }
@@ -237,10 +259,54 @@ class BodyWriter {
     }
 };
 
+// B4 slice 3 (format 6): what borrowing.cpp `verify_return` reads of the fn. Words: flags (1 =
+// fresh_loan or carried_view: no return check, 2 = a borrow_source, 4 = a `from p.field` source,
+// 8 = further `from a, b` sources), the source parameter's symbol (UINT32_MAX = none), the
+// message's input name (`p`, `p.f`, `a', 'b`), the further sources' count and their symbols.
+void return_facts(const Function* fn, Facts& facts) {
+    if (!fn) {
+        facts.words.push_back(0);
+        facts.words.push_back(UINT32_MAX);
+        facts.text("");
+        facts.words.push_back(0);
+        return;
+    }
+    const bool source = fn->borrow_source && *fn->borrow_source < fn->parameters.size();
+    const auto* more = fn->borrow_sources_more.get();
+    facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
+                          (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U));
+    std::string name;
+    if (source) {
+        const auto& parameter = fn->parameters[*fn->borrow_source];
+        facts.words.push_back(static_cast<uint32_t>(parameter.symbol));
+        name = parameter.name;
+        if (!fn->borrow_field.empty()) {
+            for (const auto& part : fn->borrow_from_fields) {
+                name += '.' + part;
+            }
+        }
+    } else {
+        facts.words.push_back(UINT32_MAX);
+    }
+    std::vector<uint32_t> symbols;
+    if (more) {
+        for (const size_t i : *more) {
+            if (i < fn->parameters.size()) {
+                name += "', '";
+                name += fn->parameters[i].name;
+                symbols.push_back(static_cast<uint32_t>(fn->parameters[i].symbol));
+            }
+        }
+    }
+    facts.text(name);
+    facts.words.push_back(narrow(symbols.size()));
+    facts.words.insert(facts.words.end(), symbols.begin(), symbols.end());
+}
+
 // Words (compiler/src/borrow/dump.cx `run`): format, unit count, then per unit its module name,
 // fn count and per fn its link name, then (B4) its parameter count and per parameter (symbol,
-// borrow_bits); strings as (start, end) byte ranges. The body arena has one root `body` pair per
-// fn in the same order.
+// borrow_bits), then (format 6) its `return_facts`; strings as (start, end) byte ranges. The
+// body arena has one root `body` pair per fn in the same order.
 bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns, Facts& facts) {
     facts.words = {facts_format, narrow(program.units.size())};
     // Per unit its fns in check order (borrow_dump.cpp y_unit); body pairs in the same order.
@@ -260,6 +326,7 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
                     facts.words.push_back(BodyWriter::type_bits(parameter.type));
                 }
             }
+            return_facts(fn, facts);
             bodies.push_back(fn);
         }
     }
@@ -349,8 +416,10 @@ bool borrow_selftest() {
         facts.words.push_back(2);
         facts.text("f");
         facts.words.push_back(0);
+        return_facts(nullptr, facts);
         facts.text("g");
         facts.words.push_back(0);
+        return_facts(nullptr, facts);
         hand_node(facts.body, ast::k_module, 0, root_pairs);
         hand_node(facts.body, ast::k_stmt, block, {CxfTag_statements, 3});
         hand_node(facts.body, ast::k_stmt, sub3, pairs3);
@@ -383,8 +452,8 @@ bool borrow_selftest() {
         return false;
     }
     // One tampered copy per bound: format, unit count past the words, fn count past the words,
-    // a string past the bytes, a reversed range, a parameter count past the words (B4), trailing
-    // words.
+    // a string past the bytes, a reversed range, a parameter count past the words (B4), a return
+    // name past the bytes and a further-source count past the words (format 6), trailing words.
     auto tampered = [&](size_t word, uint32_t value) {
         Facts copy = sample;
         copy.words[word] = value;
@@ -396,7 +465,8 @@ bool borrow_selftest() {
     empty.words = {facts_format};
     const bool refused =
         tampered(0, 1) && tampered(1, 2) && tampered(4, 3) && tampered(4, 0x7fffffff) &&
-        tampered(6, 99) && tampered(5, 3) && tampered(7, 5) && tampered(7, 0x7fffffff) &&
+        tampered(6, 99) && tampered(5, 3) && tampered(7, 7) && tampered(7, 0x7fffffff) &&
+        tampered(10, 99) && tampered(12, 9) && tampered(12, 0x7fffffff) &&
         borrow_words(session, trailing, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, empty, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, sample, &out, true) == CxfBorrowStatus_invalid &&
