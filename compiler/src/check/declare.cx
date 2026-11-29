@@ -523,6 +523,12 @@ struct Conf {
     cl_args: ArrayList<u32>;
     /// conform_interface's resolved interface arguments (instance_arguments) and the modules of their nominals (coherence, claims).
     ca_type: ArrayList<u32>;
+    /// Checked conformance methods across all units: interface, target key, method name, fn record.
+    cm_if: ArrayList<u32>;
+    cm_key: ArrayList<u32>;
+    cm_method: ArrayList<u32>;
+    cm_fn: ArrayList<u32>;
+    cm_status: u8;
     ca_mods: ArrayList<u32>;
     /// Each `declared` entry's interface arguments (first + count into `dc_args`).
     dc_arg_first: ArrayList<u32>;
@@ -677,6 +683,11 @@ fn Conf.new(): Conf {
         as_count: ArrayList<u32>.new(),
         as_name: ArrayList<u32>.new(),
         as_type: ArrayList<u32>.new(),
+        cm_if: ArrayList<u32>.new(),
+        cm_key: ArrayList<u32>.new(),
+        cm_method: ArrayList<u32>.new(),
+        cm_fn: ArrayList<u32>.new(),
+        cm_status: 0,
     };
 }
 
@@ -715,6 +726,11 @@ fn Conf.reset(self: &mut Conf) {
     self.as_name.clear();
     self.as_type.clear();
     self.res = 0;
+    self.cm_if.clear();
+    self.cm_key.clear();
+    self.cm_method.clear();
+    self.cm_fn.clear();
+    self.cm_status = 0;
 }
 
 /// P3.4b s4 state: per unit (record_bare / record_unit) its fns (first + count into `fn_*`);
@@ -7807,6 +7823,10 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
             msg_text(c, " for a public type, so it must be 'pub'");
             return fail(c, "E0417", fstart, fend);
         }
+        c.cf.cm_if.push(x as u32);
+        c.cf.cm_key.push(skey);
+        c.cf.cm_method.push(method);
+        c.cf.cm_fn.push((ffirst + k) as u32);
     }
     let qfirst = c.cf.if_rq_first[x] as usize;
     for (var q = qfirst; q < qfirst + c.cf.if_rq_count[x] as usize; q += 1) {
@@ -8081,6 +8101,10 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             msg_text(c, " for a public type, so it must be 'pub'");
             return fail(c, "E0417", fstart, fend);
         }
+        c.cf.cm_if.push(x as u32);
+        c.cf.cm_key.push(key);
+        c.cf.cm_method.push(rname);
+        c.cf.cm_fn.push((ffirst + k) as u32);
     }
     return ok;
 }
@@ -10858,6 +10882,46 @@ pub fn member_public(c: &mut C, t: u32): bool {
     return c.n_public[n - 1] == 1;
 }
 
+fn enum_nominal_of(c: &mut C, t: u32): usize {
+    if (c.types.kind(t) != table::k_enum) {
+        return 0;
+    }
+    let i = instance_of(c, t);
+    if (i == 0) {
+        return nominal_of(c, t);
+    }
+    if (c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+        return 0;
+    }
+    return c.g.i_nom[i - 1] as usize + 1;
+}
+
+pub fn enum_method_ok(c: &mut C, t: u32): bool {
+    let n = enum_nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len()) {
+        return false;
+    }
+    let k = n - 1;
+    if (c.n_kind[k] != 1 || c.n_poison[k] != 0 || c.n_c[k] != 0) {
+        return false;
+    }
+    return instance_of(c, t) != 0 || c.n_generic[k] == 0;
+}
+
+pub fn enum_module(c: &mut C, t: u32): u32 {
+    let n = enum_nominal_of(c, t);
+    let u = c.g.n_unit[n - 1] as usize;
+    if (u >= c.u_module.len()) {
+        return 0;
+    }
+    return c.u_module[u];
+}
+
+pub fn enum_public(c: &mut C, t: u32): bool {
+    let n = enum_nominal_of(c, t);
+    return c.n_public[n - 1] == 1;
+}
+
 /// TypeId `t` names a plain enum of unit `u` (not generic, poisoned or a c enum): its
 /// declaration node in unit `u`'s view, else 0.
 pub fn plain_enum(c: &mut C, t: u32, u: u32): u32 {
@@ -11173,6 +11237,138 @@ pub fn dyn_check(c: &mut C, concrete: u32, dyn_target: u32, scope: u32, scope_n:
         return 2;
     }
     return 1;
+}
+
+fn find_std_ops_if(c: &mut C, if_name: Slice<u8>): usize {
+    let ops_mod = c.names.find("std.ops".bytes());
+    let if_id = c.names.find(if_name);
+    if (ops_mod == 0 || if_id == 0) {
+        return no_index as usize;
+    }
+    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
+        let home = if_home(c, x);
+        if (home != no_unit && c.u_module[home as usize] == ops_mod && c.if_name[x] == if_id) {
+            return x;
+        }
+    }
+    return no_index as usize;
+}
+
+/// Resolves `std::ops::<if_name>.<method>` for user struct/enum `left_tid`. Sets `cm_status`:
+/// 0 = built-in (StringView), 1 = ok (returns fn record), 2 = punt, 3 = E0102 missing impl,
+/// 4 = distinct struct/enum. `right_kind`: 0=none, 1=float_lit, 2=int_lit, 3=right_tid.
+pub fn ops_method(c: &mut C, left_tid: u32, if_name: Slice<u8>, method: Slice<u8>,
+                  right_tid: u32, right_kind: u8): u32 {
+    c.cf.cm_status = 0;
+    let lk = c.types.kind(left_tid);
+    if (lk != table::k_struct && lk != table::k_enum) {
+        c.cf.cm_status = 2;
+        return no_index;
+    }
+    let sv_id = c.names.find("std.string.view.StringView".bytes());
+    if (sv_id != 0 && lk == table::k_struct && c.types.operand(left_tid) == sv_id) {
+        c.cf.cm_status = 0;
+        return no_index;
+    }
+    let n = nominal_of(c, left_tid);
+    if (n != 0 && c.n_c[n - 1] == n_distinct) {
+        c.cf.cm_status = 4;
+        return no_index;
+    }
+    let ix = find_std_ops_if(c, if_name);
+    if (ix == no_index as usize) {
+        c.cf.cm_status = 2;
+        return no_index;
+    }
+    if (slice::eq<u8>(if_name, "Order".bytes())) {
+        let eq_x = find_std_ops_if(c, "Eq".bytes());
+        if (eq_x == no_index as usize || !request_meets_if(c, left_tid, eq_x) || c.punt) {
+            c.punt = false;
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+    }
+    let mid = c.names.find(method);
+    let key = conform_key(c, left_tid);
+    var cands = ArrayList<u32>.new();
+    if (mid != 0) {
+        for (var i: usize = 0; i < c.cf.cm_if.len(); i += 1) {
+            if (c.cf.cm_if[i] as usize == ix && c.cf.cm_key[i] == key &&
+                c.cf.cm_method[i] == mid) {
+                cands.push(c.cf.cm_fn[i]);
+            }
+        }
+    }
+    if (cands.len() == 0) {
+        if (c.s.im_unknown) {
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+        if (request_meets_if(c, left_tid, ix)) {
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+        if (c.punt) {
+            c.punt = false;
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+        c.cf.cm_status = 3;
+        return no_index;
+    }
+    if (cond_index(c, ix as u32, key) != no_index as usize) {
+        let met = request_meets_if(c, left_tid, ix);
+        if (c.punt || !met) {
+            c.punt = false;
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+    }
+    var chosen = no_index;
+    if (cands.len() == 1) {
+        chosen = cands[0];
+    } else {
+        for (var j: usize = 0; j < cands.len(); j += 1) {
+            let r = cands[j];
+            if (sig_params(c, r) < 2) {
+                continue;
+            }
+            var want = sig_param(c, r, 1);
+            let wk = c.types.kind(want);
+            if (wk == table::k_shared || wk == table::k_mut) {
+                want = c.types.operand(want);
+            }
+            var fits = false;
+            if (right_kind == 3) {
+                fits = want == right_tid;
+            } else if (right_kind == 1 && c.types.kind(want) == table::k_scalar) {
+                let sn = c.names.bytes_of(c.types.operand(want));
+                fits = slice::eq<u8>(sn, "f32".bytes()) || slice::eq<u8>(sn, "f64".bytes());
+            } else if (right_kind == 2 && c.types.kind(want) == table::k_scalar) {
+                let sn = c.names.bytes_of(c.types.operand(want));
+                fits = bits(sn) != 0 && !slice::eq<u8>(sn, "f32".bytes()) &&
+                       !slice::eq<u8>(sn, "f64".bytes()) && !slice::eq<u8>(sn, "char".bytes()) &&
+                       !slice::eq<u8>(sn, "bool".bytes());
+            }
+            if (fits) {
+                if (chosen != no_index) {
+                    c.cf.cm_status = 2;
+                    return no_index;
+                }
+                chosen = r;
+            }
+        }
+        if (chosen == no_index) {
+            c.cf.cm_status = 2;
+            return no_index;
+        }
+    }
+    c.cf.cm_status = 1;
+    return chosen;
+}
+
+pub fn ops_status(c: &mut C): u8 {
+    return c.cf.cm_status;
 }
 
 // Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum

@@ -82,6 +82,7 @@ const move_text: u32 = 0xfffffffa;
 const local_name_text: u32 = 0xfffffff9;
 const if_name_text: u32 = 0xfffffff8;
 const ok_variant_text: u32 = 0xfffffff7;
+const op_text_id: u32 = 0xfffffff6;
 // Synthetic statement id tag (bit 31 set, lower bits index ss_*).
 const ss_bit: u32 = 0x80000000;
 // ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
@@ -1693,6 +1694,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == ok_variant_text) {
         return ".ok".bytes();
     }
+    if (len == op_text_id) {
+        return ops_method_text(op);
+    }
     if (len == local_name_text) {
         return view::text(v, op);
     }
@@ -1728,11 +1732,17 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
-    if (k == e_binary || k == e_call) {
+    if (k == e_binary) {
         return 2;
     }
-    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary || k == e_move ||
-        k == e_try) {
+    if (k == e_call) {
+        if (b.sy_a1[(id - b.n) as usize] != 0) {
+            return 2;
+        }
+        return 1;
+    }
+    if (k == e_unary || k == e_member || k == e_dereference || k == e_borrow || k == e_temporary ||
+        k == e_move || k == e_try) {
         return 1;
     }
     if (k == e_variant) {
@@ -1859,9 +1869,6 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     } else if (k == e_binary || k == e_index) {
         args = 2;
-        if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
-            return punt(b, "null-default".bytes());
-        }
         if (k == e_index && view::num(v, e, CxfTag.range_index, 0) != 0) {
             args = view::count(v, e, CxfTag.args);
             if (args != 2 && args != 3) {
@@ -5882,12 +5889,17 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     if (rk == table::k_array && slice::eq<u8>(method, "len".bytes())) {
         return builtin_len; // checker.cpp array_method: a Length node
     }
-    if (rk != table::k_struct) {
+    if (rk != table::k_struct && rk != table::k_enum) {
         punt_tag(b, "method-receiver-".bytes(), rk as u32);
         return no_record;
     }
     let id = b.ty_id[(t - t_ref) as usize];
-    if (declare::member_fields(cx, id) == 0) {
+    if (rk == table::k_struct) {
+        if (declare::member_fields(cx, id) == 0) {
+            punt(b, "method-base".bytes());
+            return no_record;
+        }
+    } else if (!declare::enum_method_ok(cx, id)) {
         punt(b, "method-base".bytes());
         return no_record;
     }
@@ -5916,9 +5928,17 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
             short = i + 1;
         }
     }
-    let home = declare::member_module(cx, id);
+    var home: u32 = 0;
+    var is_pub = false;
+    if (rk == table::k_struct) {
+        home = declare::member_module(cx, id);
+        is_pub = declare::member_public(cx, id);
+    } else {
+        home = declare::enum_module(cx, id);
+        is_pub = declare::enum_public(cx, id);
+    }
     let here = declare::unit_module(cx, b.unit_index);
-    if (home != here && !declare::member_public(cx, id)) {
+    if (home != here && !is_pub) {
         say(b, "containing type is private to module ".bytes());
         say(b, declare::name_text(cx, home));
         fail_node(b, cx, v, "E0111".bytes(), e);
@@ -9420,10 +9440,441 @@ fn hint_code(b: &mut B, cx: &mut C, t: u32): u32 {
     return code;
 }
 
+fn ops_if_name(code: u32): Slice<u8> {
+    if (code == 1) { return "Add".bytes(); }
+    if (code == 2) { return "Sub".bytes(); }
+    if (code == 3) { return "Mul".bytes(); }
+    if (code == 4) { return "Div".bytes(); }
+    if (code == 5) { return "Rem".bytes(); }
+    if (code == 6) { return "BitAnd".bytes(); }
+    if (code == 7) { return "BitOr".bytes(); }
+    if (code == 8) { return "BitXor".bytes(); }
+    if (code == 9) { return "Shl".bytes(); }
+    if (code == 10) { return "Shr".bytes(); }
+    if (code == 11) { return "Eq".bytes(); }
+    if (code == 12) { return "Order".bytes(); }
+    if (code == 13) { return "Neg".bytes(); }
+    if (code == 14) { return "BitNot".bytes(); }
+    return "".bytes();
+}
+
+fn ops_method_text(code: u32): Slice<u8> {
+    if (code == 0) { return "!".bytes(); }
+    if (code == 1) { return "add".bytes(); }
+    if (code == 2) { return "sub".bytes(); }
+    if (code == 3) { return "mul".bytes(); }
+    if (code == 4) { return "div".bytes(); }
+    if (code == 5) { return "rem".bytes(); }
+    if (code == 6) { return "bitand".bytes(); }
+    if (code == 7) { return "bitor".bytes(); }
+    if (code == 8) { return "bitxor".bytes(); }
+    if (code == 9) { return "shl".bytes(); }
+    if (code == 10) { return "shr".bytes(); }
+    if (code == 11) { return "eq".bytes(); }
+    if (code == 12) { return "compare".bytes(); }
+    if (code == 13) { return "neg".bytes(); }
+    if (code == 14) { return "bitnot".bytes(); }
+    if (code == 15) { return "is_lt".bytes(); }
+    if (code == 16) { return "is_le".bytes(); }
+    if (code == 17) { return "is_gt".bytes(); }
+    if (code == 18) { return "is_ge".bytes(); }
+    return "".bytes();
+}
+
+fn ops_lookup_spec(op: Slice<u8>, is_unary: bool): u32 {
+    if (is_unary) {
+        if (is_op(op, "-")) { return 13; }
+        if (is_op(op, "~")) { return 14; }
+        return 0;
+    }
+    if (is_op(op, "+")) { return 1; }
+    if (is_op(op, "-")) { return 2; }
+    if (is_op(op, "*")) { return 3; }
+    if (is_op(op, "/")) { return 4; }
+    if (is_op(op, "%")) { return 5; }
+    if (is_op(op, "&")) { return 6; }
+    if (is_op(op, "|")) { return 7; }
+    if (is_op(op, "^")) { return 8; }
+    if (is_op(op, "<<")) { return 9; }
+    if (is_op(op, ">>")) { return 10; }
+    if (is_op(op, "==") || is_op(op, "!=")) { return 11; }
+    if (is_op(op, "<") || is_op(op, "<=") || is_op(op, ">") || is_op(op, ">=")) { return 12; }
+    return 0;
+}
+
+fn strip_op_refs(b: &mut B, cx: &mut C, t: u32): u32 {
+    var cur = t;
+    var rk = ref_kind(b, cur);
+    while (rk == table::k_shared || rk == table::k_mut) {
+        let elem = declare::type_operand(cx, b.ty_id[(cur - t_ref) as usize]);
+        cur = code_of(b, cx, elem);
+        if (cur == t_none) {
+            return t_none;
+        }
+        rk = ref_kind(b, cur);
+    }
+    return cur;
+}
+
+fn operator_right_kind(b: &mut B, cx: &mut C, v: &View, rhs_node: u32, rhs_hint: u32,
+                       right_tid: &mut u32): u8 {
+    *right_tid = 0;
+    if (rhs_node == 0) {
+        return 0;
+    }
+    if (rhs_hint != t_none) {
+        let rh = strip_op_refs(b, cx, rhs_hint);
+        if (rh != t_none) {
+            let tid = type_id(b, cx, rh);
+            if (tid != 0) {
+                *right_tid = tid;
+                return 3;
+            }
+        }
+    }
+    if (floating_literal(b, cx, v, rhs_node)) {
+        return 1;
+    }
+    if (kind(b, cx, v, rhs_node) == e_integer && literal(v, rhs_node) == lit_number) {
+        return 2;
+    }
+    return 0;
+}
+
+// checker.cpp operator_hint: result hint of a user-type std::ops operator (no diagnostics/punts).
+fn operator_hint(b: &mut B, cx: &mut C, v: &View, e: u32, op: Slice<u8>, left_in: u32,
+                 right_in: u32, rhs_node: u32, is_unary: bool): u32 {
+    let code = ops_lookup_spec(op, is_unary);
+    if (code == 0 || code == 11 || code == 12) {
+        return t_none;
+    }
+    if (left_in == t_none) {
+        return t_none;
+    }
+    let left = strip_op_refs(b, cx, left_in);
+    let lk = ref_kind(b, left);
+    if (lk != table::k_struct && lk != table::k_enum) {
+        return t_none;
+    }
+    let left_id = b.ty_id[(left - t_ref) as usize];
+    var right_tid: u32 = 0;
+    var right_kind: u8 = 0;
+    if (!is_unary) {
+        right_kind = operator_right_kind(b, cx, v, rhs_node, right_in, &mut right_tid);
+    }
+    let if_name = ops_if_name(code);
+    let method = ops_method_text(code);
+    let rec = declare::ops_method(cx, left_id, if_name, method, right_tid, right_kind);
+    if (declare::ops_status(cx) != 1 || rec == no_record) {
+        return t_none;
+    }
+    var inst: u32 = 0;
+    if (declare::instance_template(cx, left_id) != 0) {
+        inst = left_id;
+    }
+    let pat = self_pattern(cx, rec, inst);
+    if (inst != 0 && pat == 0) {
+        return t_none;
+    }
+    let rid = declare::sig_result(cx, rec);
+    return sig_code(b, cx, rid, inst, pat);
+}
+
+fn check_op_arg(b: &mut B, cx: &mut C, v: &View, call: u32, a1: u32, p1_type: u32) {
+    let pk = ref_kind(b, p1_type);
+    if (pk == table::k_shared || pk == table::k_mut) {
+        let given = hint(b, cx, v, a1);
+        if (b.stop) {
+            return;
+        }
+        let gk = ref_kind(b, given);
+        if (gk == table::k_shared || gk == table::k_mut) {
+            expression(b, cx, v, a1, t_none);
+        } else {
+            let elem_id = declare::type_operand(cx, b.ty_id[(p1_type - t_ref) as usize]);
+            let want_elem = code_of(b, cx, elem_id);
+            if (want_elem == t_none) {
+                punt(b, "call-type".bytes());
+                return;
+            }
+            expression(b, cx, v, a1, want_elem);
+        }
+        if (b.stop) {
+            return;
+        }
+        b.n_over[call as usize] = a1;
+        receiver(b, cx, v, call, p1_type);
+        if (b.stop) {
+            return;
+        }
+        b.sy_a1[(call - b.n) as usize] = b.n_over[call as usize];
+        return;
+    }
+    expression(b, cx, v, a1, p1_type);
+}
+
+fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unary: bool): bool {
+    let a0 = arg(b, cx, v, e, 0);
+    var left = hint(b, cx, v, a0);
+    if (b.stop) {
+        return true;
+    }
+    if (left == t_none && !is_unary) {
+        if (floating_literal(b, cx, v, a0)) {
+            left = t_f64;
+        } else if (kind(b, cx, v, a0) == e_integer && literal(v, a0) == lit_number) {
+            left = t_i32;
+        }
+    }
+    if (left == t_none) {
+        return false;
+    }
+    left = strip_op_refs(b, cx, left);
+    if (left == t_none) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    let lk = ref_kind(b, left);
+    if (lk == table::k_param) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    let op = text(b, cx, v, e);
+    let comparison = is_op(op, "==") || is_op(op, "!=") || is_op(op, "<") ||
+                     is_op(op, "<=") || is_op(op, ">") || is_op(op, ">=");
+    if (!is_unary && !comparison && (left <= t_bool || left == t_char)) {
+        let a1 = arg(b, cx, v, e, 1);
+        let rh0 = hint(b, cx, v, a1);
+        if (b.stop) {
+            return true;
+        }
+        if (rh0 != t_none) {
+            let rh = strip_op_refs(b, cx, rh0);
+            let rk = ref_kind(b, rh);
+            if (rk == table::k_struct || rk == table::k_enum) {
+                let rt_id = b.ty_id[(rh - t_ref) as usize];
+                discard declare::ops_method(cx, rt_id, "Add".bytes(), "add".bytes(), 0, 0);
+                let st = declare::ops_status(cx);
+                if (st != 0 && st != 4) {
+                    punt(b, "operand-type".bytes());
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (lk != table::k_struct && lk != table::k_enum) {
+        return false;
+    }
+    let left_id = b.ty_id[(left - t_ref) as usize];
+    let code = ops_lookup_spec(op, is_unary);
+    if (code == 0) {
+        discard declare::ops_method(cx, left_id, "Eq".bytes(), "eq".bytes(), 0, 0);
+        let st0 = declare::ops_status(cx);
+        if (st0 == 0) {
+            return false;
+        }
+        if (st0 == 4) {
+            punt(b, "operand-type".bytes());
+            return true;
+        }
+        say(b, "operator '".bytes());
+        say(b, op);
+        say(b, "' cannot be overloaded (spec 11 Operators); ".bytes());
+        say_type(b, cx, left);
+        say(b, " has no built-in '".bytes());
+        say(b, op);
+        say(b, "'".bytes());
+        if (!b.stop) {
+            fail_node(b, cx, v, "E0102".bytes(), e);
+        }
+        return true;
+    }
+    var a1: u32 = 0;
+    var right_tid: u32 = 0;
+    var right_kind: u8 = 0;
+    if (!is_unary) {
+        a1 = arg(b, cx, v, e, 1);
+        let rh = hint(b, cx, v, a1);
+        if (b.stop) {
+            return true;
+        }
+        right_kind = operator_right_kind(b, cx, v, a1, rh, &mut right_tid);
+    }
+    let if_name = ops_if_name(code);
+    let method = ops_method_text(code);
+    let rec = declare::ops_method(cx, left_id, if_name, method, right_tid, right_kind);
+    let st = declare::ops_status(cx);
+    if (st == 0) {
+        return false;
+    }
+    if (st == 2 || st == 4) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    if (st == 3) {
+        say(b, "operator '".bytes());
+        say(b, op);
+        say(b, "' needs ".bytes());
+        say_type(b, cx, left);
+        say(b, " to implement ops::".bytes());
+        say(b, if_name);
+        say(b, " (spec 11 Operators)".bytes());
+        if (!b.stop) {
+            fail_node(b, cx, v, "E0102".bytes(), e);
+        }
+        return true;
+    }
+    if (rec == no_record || (rec as usize) >= b.rf_flags.len() ||
+        (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    if (generic_record(b, rec) || owner_generic_record(b, rec)) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    if (kind(b, cx, v, a0) == e_place_value) {
+        let mv = type_needs_move(b, cx, v, left);
+        if (mv == 2 || (mv != 0 && !declare::nominal_linear(cx, left_id) &&
+                        type_needs_cleanup(b, cx, v, left) != 0)) {
+            punt(b, "operand-type".bytes());
+            return true;
+        }
+        if (mv != 0) {
+            say(b, "compound assignment '".bytes());
+            say(b, op);
+            say(b, "=' needs a copyable ".bytes());
+            say_type(b, cx, left);
+            say(b, " (spec 11 Operators); write `a = a ".bytes());
+            say(b, op);
+            say(b, " b`".bytes());
+            if (!b.stop) {
+                fail_node(b, cx, v, "E0102".bytes(), e);
+            }
+            return true;
+        }
+    }
+    let flags = b.rf_flags[rec as usize];
+    if ((flags & rf_unsafe) != 0 && b.unsafe_depth == 0) {
+        say(b, "call to unsafe function '".bytes());
+        say(b, method);
+        say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
+        fail_node(b, cx, v, "E0830".bytes(), e);
+        return true;
+    }
+    var inst: u32 = 0;
+    if (declare::instance_template(cx, left_id) != 0) {
+        if (!declare::instance_plain(cx, left_id, b.g_linear, b.unit_index, b.g_tp, b.g_tp_n)) {
+            punt(b, "operand-type".bytes());
+            return true;
+        }
+        inst = left_id;
+    }
+    let pat = self_pattern(cx, rec, inst);
+    if (inst != 0 && pat == 0) {
+        punt(b, "operand-type".bytes());
+        return true;
+    }
+    var want_n: u32 = 2;
+    if (is_unary) {
+        want_n = 1;
+    }
+    let n = declare::sig_params(cx, rec);
+    if (n != want_n) {
+        say(b, "wrong argument count for '".bytes());
+        say(b, method);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return true;
+    }
+    let s = start(b, cx, v, e);
+    let x = end(b, cx, v, e);
+    let call = synth(b, e_call, code, s, x, a0, a1, 0, op_text_id);
+    touch(b, call);
+    let p0_id = declare::sig_param(cx, rec, 0);
+    let p0_type = sig_code(b, cx, p0_id, inst, pat);
+    if (p0_type == t_none) {
+        punt(b, "call-type".bytes());
+        return true;
+    }
+    if (kind(b, cx, v, a0) != e_place_value) {
+        place_expression(b, cx, v, a0);
+    }
+    if (b.stop) {
+        return true;
+    }
+    b.n_over[call as usize] = a0;
+    receiver(b, cx, v, call, p0_type);
+    if (b.stop) {
+        return true;
+    }
+    b.sy_a0[(call - b.n) as usize] = b.n_over[call as usize];
+    b.n_over[call as usize] = 0;
+    if (!is_unary) {
+        let p1_id = declare::sig_param(cx, rec, 1);
+        let p1_type = sig_code(b, cx, p1_id, inst, pat);
+        if (p1_type == t_none) {
+            punt(b, "call-type".bytes());
+            return true;
+        }
+        check_op_arg(b, cx, v, call, a1, p1_type);
+        if (b.stop) {
+            return true;
+        }
+    }
+    let rid = declare::sig_result(cx, rec);
+    let rt = sig_code(b, cx, rid, inst, pat);
+    if (rt == t_none) {
+        punt(b, "call-type".bytes());
+        return true;
+    }
+    set_type(b, call, rt);
+    b.n_call[call as usize] = rec + 1;
+    if (is_op(op, "!=")) {
+        let neg = synth(b, e_unary, 0, s, x, call, 0, 0, op_text_id);
+        touch(b, neg);
+        set_type(b, neg, t_bool);
+        b.n_over[e as usize] = neg;
+        set_type(b, e, t_bool);
+        return true;
+    }
+    if (code == 12) {
+        var is_code: u32 = 15;
+        if (is_op(op, "<=")) {
+            is_code = 16;
+        } else if (is_op(op, ">")) {
+            is_code = 17;
+        } else if (is_op(op, ">=")) {
+            is_code = 18;
+        }
+        let is_call = synth(b, e_call, is_code, s, x, call, 0, 0, op_text_id);
+        touch(b, is_call);
+        b.n_over[is_call as usize] = call;
+        let mname = ops_method_text(is_code);
+        let is_rec = method_of(b, cx, v, is_call, rt, mname);
+        method_rest(b, cx, v, is_call, is_rec, mname, expected);
+        if (!b.stop) {
+            b.sy_a0[(is_call - b.n) as usize] = b.n_over[is_call as usize];
+            b.n_over[is_call as usize] = 0;
+            b.n_over[e as usize] = is_call;
+            let is_t = ty(b, is_call);
+            set_type(b, e, is_t);
+        }
+        return true;
+    }
+    b.n_over[e as usize] = call;
+    set_type(b, e, rt);
+    return true;
+}
+
 fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = view::name(v, e);
-    let a = arg(b, cx, v, e, 0);
     let not = slice::eq<u8>(op, "!".bytes());
+    if (!not && operator_call(b, cx, v, e, expected, true)) {
+        return;
+    }
+    let a = arg(b, cx, v, e, 0);
     var target = t_bool;
     if (!not) {
         if (numeric(expected)) {
@@ -9643,6 +10094,57 @@ fn optional_test(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32) {
     set_type(b, e, t_bool);
 }
 
+fn null_default(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32, expected: u32) {
+    var fallback_checked = false;
+    if (kind(b, cx, v, x) == e_null) {
+        var payload = expected;
+        if (payload == t_none) {
+            expression(b, cx, v, y, t_none);
+            if (b.stop) {
+                return;
+            }
+            fallback_checked = true;
+            payload = ty(b, y);
+        }
+        if (payload == t_void) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "null-default requires a payload value".bytes());
+            return;
+        }
+        let payload_id = type_id(b, cx, payload);
+        if (payload_id == 0) {
+            punt(b, "null-default-type".bytes());
+            return;
+        }
+        let opt_id = declare::make_type(cx, table::k_optional, payload_id, 0);
+        let opt = code_of(b, cx, opt_id);
+        if (opt == t_none) {
+            punt(b, "null-default-type".bytes());
+            return;
+        }
+        expression(b, cx, v, x, opt);
+    } else {
+        expression(b, cx, v, x, t_none);
+    }
+    if (b.stop) {
+        return;
+    }
+    let xt = ty(b, x);
+    if (ref_kind(b, xt) != table::k_optional) {
+        fail_at(b, cx, v, "E0102".bytes(), x, "null-default left operand must be optional".bytes());
+        return;
+    }
+    let inner_id = declare::type_operand(cx, b.ty_id[(xt - t_ref) as usize]);
+    let inner = code_of(b, cx, inner_id);
+    if (inner == t_none) {
+        punt(b, "null-default-type".bytes());
+        return;
+    }
+    set_type(b, e, inner);
+    if (!fallback_checked) {
+        expression(b, cx, v, y, inner);
+    }
+}
+
 fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = text(b, cx, v, e);
     let logical = is_op(op, "&&") || is_op(op, "||");
@@ -9655,9 +10157,16 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         concatenate(b, cx, v, e, true);
         return;
     }
+    if (is_op(op, "??")) {
+        null_default(b, cx, v, e, x, y, expected);
+        return;
+    }
     if ((is_op(op, "==") || is_op(op, "!=")) &&
         (kind(b, cx, v, x) == e_null || kind(b, cx, v, y) == e_null)) {
         optional_test(b, cx, v, e, x, y);
+        return;
+    }
+    if (operator_call(b, cx, v, e, expected, false)) {
         return;
     }
     var ha = hint(b, cx, v, x);
@@ -10229,10 +10738,25 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             return t_bool;
         }
         let a0 = arg(b, cx, v, e, 0);
-        return hint(b, cx, v, a0);
+        let a = hint(b, cx, v, a0);
+        let out = operator_hint(b, cx, v, e, view::name(v, e), a, t_none, 0, true);
+        if (out != t_none) {
+            return out;
+        }
+        return a;
     }
     if (k == e_binary) {
         let op = text(b, cx, v, e);
+        if (is_op(op, "??")) {
+            let a0 = arg(b, cx, v, e, 0);
+            let a = hint(b, cx, v, a0);
+            if (ref_kind(b, a) == table::k_optional) {
+                let inner = declare::type_operand(cx, b.ty_id[(a - t_ref) as usize]);
+                return code_of(b, cx, inner);
+            }
+            let a1 = arg(b, cx, v, e, 1);
+            return hint(b, cx, v, a1);
+        }
         if (is_op(op, "==") || is_op(op, "!=") || is_op(op, "<") || is_op(op, "<=") ||
             is_op(op, ">") || is_op(op, ">=") || is_op(op, "&&") || is_op(op, "||")) {
             return t_bool;
@@ -10241,6 +10765,10 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         let a1 = arg(b, cx, v, e, 1);
         let a = hint(b, cx, v, a0);
         let c = hint(b, cx, v, a1);
+        let out = operator_hint(b, cx, v, e, op, a, c, a1, false);
+        if (out != t_none) {
+            return out;
+        }
         if (a != t_none && c != t_none && (widens(a, c) || widens(c, a))) {
             if (widens(a, c)) {
                 return c;
@@ -10497,7 +11025,8 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
         d += 1;
     }
     let k = kind(b, cx, v, e);
-    if ((k == e_name || k == e_match) && live(b, e) && b.n_over[e as usize] != 0) {
+    if ((k == e_name || k == e_match || k == e_unary || k == e_binary) && live(b, e) &&
+        b.n_over[e as usize] != 0) {
         let top = b.n_over[e as usize];
         dump_expr(b, cx, v, top, d);
         return;
