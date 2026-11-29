@@ -38996,6 +38996,50 @@ fn main(): i32 {
                 self.assertNotIn("SSL_new", syms)
                 self.assertNotIn("library_init_constructor", syms)
 
+    def test_nc4_aead_key_survives_moves(self):
+        # NC review NC4: AES-GCM-SIV keeps its schedule relative to the context address, so a
+        # Key moved into differently aligned homes must still seal the RFC 8452 vector.
+        program = """module main;
+import std::crypto::aead;
+import std::crypto::error::Error;
+import std::slice;
+struct Pad8 { a: u64; k: aead::Key; }
+struct Pad16 { a: u64; b: u64; k: aead::Key; }
+fn seal_ok(k: &aead::Key): bool {
+    let nonce: u8[12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let want: u8[16] = [0xdc, 0x20, 0xe2, 0xd8, 0x3f, 0x25, 0x70, 0x5b, 0xb4, 0x9e, 0x43, 0x9e,
+                        0xca, 0x56, 0xde, 0x25];
+    let empty: u8[1] = [0];
+    var out: u8[16] = [0; 16];
+    match k.seal(&nonce[..], &empty[0..0], &empty[0..0], &mut out[..]) {
+        ok(n) => { return n == 16 && slice::eq<u8>(&out[..], &want[..]); },
+        err(_) => { return false; },
+    }
+}
+fn make(): aead::Key fails Error {
+    let kb: u8[16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    return aead::Key.new(.aes_128_gcm_siv, &kb[..]);
+}
+fn run(): i32 fails Error {
+    let p8 = new Pad8 { a: 1, k: try make() };
+    if (!seal_ok(&p8.k)) { return ok(1); }
+    let p16 = new Pad16 { a: 1, b: 2, k: try make() };
+    if (!seal_ok(&p16.k)) { return ok(2); }
+    var arr: Pad8[1] = [Pad8 { a: 5, k: try make() }];
+    if (!seal_ok(&arr[0].k)) { return ok(3); }
+    return ok(0);
+}
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
     def test_nc4_crypto_aead_kdf_password(self):
         # NC.4 (vortex-net-crypto.md): aead + Sealer, kdf (pbkdf2, scrypt, argon2 d/i/id),
         # password (PHC hash/verify, caps before alloc via Counting, 10^6 PHC fuzz), secret rules.

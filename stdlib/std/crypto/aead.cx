@@ -90,20 +90,26 @@ fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     unsafe { return &raw bytes[0]; }
 }
 
+/// Heap home of one `EVP_AEAD_CTX`: AWS-LC's AES-GCM-SIV keeps its key schedule at an offset
+/// chosen from the context's address at init, so the context must never move after init.
+struct AeadCtx {
+    ctx: sys::EVP_AEAD_CTX;
+}
+
 /// Configured AEAD key schedule backed by AWS-LC `EVP_AEAD_CTX`.
 ///
-/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses its inline key schedule
-/// state on drop. Moving a `Key` may leave prior stack/register copies behind.
+/// Omits `ops::Eq`, prints redacted via `fmt::Describe`, and cleanses its key schedule state on
+/// drop. The schedule lives at a stable heap address, so a `Key` may be moved freely.
 pub struct Key impl fmt::Describe {
-    ctx: sys::EVP_AEAD_CTX;
+    ctx: own AeadCtx;
     alg: Algorithm;
 }
 
 drop fn Key(self: &mut Key) {
     unsafe {
-        sys::EVP_AEAD_CTX_cleanup(&raw mut self.ctx);
+        sys::EVP_AEAD_CTX_cleanup(&raw mut self.ctx.ctx);
         sys::OPENSSL_cleanse(
-            (&raw mut self.ctx).cast<void>(),
+            (&raw mut self.ctx.ctx).cast<void>(),
             memory::size_of<sys::EVP_AEAD_CTX>() as c_size
         );
     }
@@ -121,13 +127,14 @@ pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error {
     if (bytes.len() != algorithm.key_len()) {
         return err(Error.invalid_length);
     }
-    var ctx = memory::c_zeroed<sys::EVP_AEAD_CTX>();
+    // NC review NC4: init in place at the context's final (heap) address.
+    var boxed = new AeadCtx { ctx: memory::c_zeroed<sys::EVP_AEAD_CTX>() };
     var ok_init: c_int = 0;
     unsafe {
         sys::CRYPTO_library_init();
-        sys::EVP_AEAD_CTX_zero(&raw mut ctx);
+        sys::EVP_AEAD_CTX_zero(&raw mut boxed.ctx);
         ok_init = sys::EVP_AEAD_CTX_init(
-            &raw mut ctx,
+            &raw mut boxed.ctx,
             evp_aead(algorithm),
             slice_u8_ptr(bytes),
             bytes.len() as c_size,
@@ -138,13 +145,13 @@ pub fn Key.new(algorithm: Algorithm, bytes: Slice<u8>): Self fails Error {
     if (ok_init != 1) {
         unsafe {
             sys::OPENSSL_cleanse(
-                (&raw mut ctx).cast<void>(),
+                (&raw mut boxed.ctx).cast<void>(),
                 memory::size_of<sys::EVP_AEAD_CTX>() as c_size
             );
         }
         return err(Error.unsupported);
     }
-    return ok(Key { ctx: move ctx, alg: algorithm });
+    return ok(Key { ctx: move boxed, alg: algorithm });
 }
 
 /// Returns the algorithm configured for this key.
@@ -172,7 +179,7 @@ pub fn Key.seal(
     var ok_seal: c_int = 0;
     unsafe {
         ok_seal = sys::EVP_AEAD_CTX_seal(
-            &raw self.ctx,
+            &raw self.ctx.ctx,
             &raw mut out[0],
             &raw mut out_len,
             out.len() as c_size,
@@ -222,7 +229,7 @@ pub fn Key.open(
             out_ptr = &raw mut out[0];
         }
         ok_open = sys::EVP_AEAD_CTX_open(
-            &raw self.ctx,
+            &raw self.ctx.ctx,
             out_ptr,
             &raw mut out_len,
             out.len() as c_size,
