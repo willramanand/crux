@@ -116,7 +116,10 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      activated (its exclusive loan checked against all live loans, the later arguments' included):
      `f(g, g.n)` ok, `f(g, bump(g))` / `f(g, &g.n)` E0202 (Rust's two-phase rule). Autoref receivers
      (`v.push(v.len())`), `*r` reborrows, `operands_first` / defer / store-plan / scoped-spawn calls keep
-     D129. borrowing.cpp Expr::Call `Reserved`.
+     D129. borrowing.cpp Expr::Call `Reserved`. The reference's own path (`f`, `c.p`) is also accessed
+     exclusively, at the reborrow and at activation: a loan of the reference or of the ref struct
+     holding it (`keep(f, getn2(&f))`, `keepc(c.p, &c)`, `keepr(&c, c.p)`) reads through the `&mut`:
+     E0202 (review 1; the earlier-argument form was an older hole).
 
 ## Check-once guarantee (D115 + D126)
 - Claim: body accepted with param capabilities C, args satisfy C at every call -> each instance is accepted with the

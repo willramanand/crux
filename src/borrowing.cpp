@@ -6114,6 +6114,26 @@ class BorrowChecker {
                                            !e.operands_first && !capture && !e.store_into &&
                                            !e.scoped_spawn && arg->kind != Expr::Dereference;
                     const size_t own_end = state.held().size();
+                    // Review 1 (D1123): the reborrowed reference's own path (`f`, `c.p`) is
+                    // accessed exclusively too: a loan of the reference or of the ref struct
+                    // holding it (`&c`, `getn(&c)`) reads through it, so it conflicts with the
+                    // `&mut` both before the reborrow and, for a reservation, at activation.
+                    std::optional<Access> holder;
+                    if (arg->kind != Expr::Dereference) {
+                        std::vector<const Expr*> chain;
+                        for (const Expr* at = arg.get(); at->kind == Expr::Member;
+                             at = at->args[0].get()) {
+                            chain.push_back(at);
+                        }
+                        Path path{local_root(reborrow_root->symbol), {}};
+                        for (auto at = chain.rbegin(); at != chain.rend() && !(*at)->union_member;
+                             ++at) {
+                            path.fields.push_back((*at)->field_indices[0]);
+                        }
+                        holder = Access{std::move(path), {}, true, true};
+                        holder->held_limit = argument_start;
+                        access(*holder, true, state, arg->span, arg.get());
+                    }
                     std::vector<Access> places;
                     Value reservation;
                     Value reborrow;
@@ -6139,6 +6159,9 @@ class BorrowChecker {
                     }
                     if (two_phase && !places.empty()) {
                         retain(state, reservation);
+                        if (holder) {
+                            places.push_back(std::move(*holder));
+                        }
                         reserved.push_back({argument_start, own_end, state.held().size(), reborrow,
                                             std::move(places), arg->span, arg.get()});
                     } else {
@@ -6276,7 +6299,7 @@ class BorrowChecker {
                 std::vector<Held> tail(held.begin() + static_cast<ptrdiff_t>(at->end), held.end());
                 state.truncate_held(at->start);
                 state.append_held(tail.begin(), tail.end());
-                for (auto& place : at->places) {
+                for (auto& place : at->places) { // the referents, then the holder path
                     place.held_limit.reset();
                     access(place, true, state, at->span, at->site);
                 }

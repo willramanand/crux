@@ -8849,7 +8849,13 @@ fn main():i32{
                 "fn next(f: &mut Format, last: usize): usize { f.n += 1; return last; }\n"
                 "fn bump(f: &mut Format): usize { f.n += 1; return 1; }\n"
                 "fn keep(f: &mut Format, r: &u32): u32 { f.n += 1; return *r; }\n"
-                "fn both(a: &mut Format, b: &mut Format) {}\n")
+                "fn both(a: &mut Format, b: &mut Format) {}\n"
+                "fn getn2(f: &&mut Format): &u32 { return &f.n; }\n"
+                "fn getn(c: &C): &u32 { return &c.p.n; }\n"
+                "fn getp(c: &C): &Format { return &*c.p; }\n"
+                "fn mixed(f: &mut Format, g: &Format): u32 { f.n += 41; return g.n; }\n"
+                "fn keepc(f: &mut Format, c: &C): u32 { f.n += 41; return c.p.n; }\n"
+                "fn keepr(c: &C, f: &mut Format): u32 { f.n += 41; return c.p.n; }\n")
         source = head + (
             "fn walk(f: &mut Format): usize {\n"
             "    var k = next(f, f.items.closing as usize);\n"
@@ -8877,6 +8883,18 @@ fn main():i32{
             "same place twice": "fn g(f: &mut Format) { both(f, f); }",
             "field write in a later argument":
                 "fn g(c: C): usize { return next(c.p, bump(c.p)); }",
+            # Review 1: a later argument's shared loan of the reference itself (or of the ref
+            # struct holding it) conflicts with the activated `&mut` (it reads through it).
+            "loan of the reference in a later argument":
+                "fn g(f: &mut Format): u32 { return keep(f, getn2(&f)); }",
+            "loan of the holder in a later argument":
+                "fn g(c: C): u32 { return keep(c.p, getn(&c)); }",
+            "holder field loan in a later argument":
+                "fn g(c: C): u32 { return mixed(c.p, getp(&c)); }",
+            "holder passed in a later argument": "fn g(c: C): u32 { return keepc(c.p, &c); }",
+            # One phase, an old hole: the holder is borrowed before the reborrow.
+            "holder passed in an earlier argument":
+                "fn g(c: C): u32 { return keepr(&c, c.p); }",
         }
         for name, body in cases.items():
             for env in (None, dense, crosscheck):
