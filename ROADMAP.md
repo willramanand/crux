@@ -2271,6 +2271,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] if expression (user 2026-11-28, Vortex friction) (`if-expr`, D1107-D1111): `let x = if c { a } else { b };`,
       else-if chains, arm values without `;`, never arms; both parsers, fmt + fmt-cx, tree-sitter, spec section 7,
       manual ch 1 (docs/architecture/if-expression.md; carries hardening-debt.md `## if expression`)
+  - [x] if-expr carry (`async-generic`, D1118-D1122): `await` in `if` arms, both-arms-leave message,
+        `if let name =` expressions, nested control flow / `break` before an arm value (checker statement
+        form), one-line short `if`s (fmt + fmt-cx); F-046 residual = regression test only (done in R9 s5)
 - [x] float formatting + bit casts (user 2026-11-28, Vortex friction) (`float-fmt`, D1112-D1117, = R5.9b + R5.9c `F`):
       `{x}` shortest round trip (f32 own digits), `{x:F3}` exact half-even fixed, NaN / Infinity, Buffer
       `write_f64` / `write_f32` / `_fixed`; std::math `cast_unsigned` / `cast_signed` / `to_bits` / `T.from_bits`

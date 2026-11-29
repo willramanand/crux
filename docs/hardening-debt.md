@@ -2717,12 +2717,11 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - [x] link | (done gaps-fu: runtime/os_random.c lazy builtins member carries bcrypt; ArrayList-only links 19 inputs, no bcrypt; link-size section 8) VG5: bcrypt linked through the hash_map path instead of a declared std dependency | stdlib/std/collection/hash_map.cx, src/codegen/link.cpp | gaps review VG5
 - [ ] formatter | fmt-cx-fuzz mutant tests/fuzz/regressions/is1-owner-args.cx#9: the C++ formatter drops `<T>` in `type H<T>.G<i32>.Out = T;` (invalid code, E0419), fmt-cx refuses; same on main, exposed by the new seed set | src/formatter.cpp | gaps integration
 - [ ] editors | TextMate grammar leaves byte-char escapes like `b'\xC3'` unscoped (editor-grammars fails once node_modules exists; skipped otherwise; same on main) | editors/vscode/syntaxes | gaps integration
-- skipped: red shown by building the test's first sample on the 342d9584 binary (E0901 "generic `async fn`"), not by re-running the committed test on old code | tests/test_compiler.py test_async_generic_fn.## if expression (`if-expr`, velocity mode)
-- gap: `if let name = optional` as an expression is E0901 (the then arm would need the unwrap binding the statement form makes) | src/parser.cpp if_expression.
-- gap: nested control flow (`if (..) {}`, loops, `break`) before an `if` arm value is E0901 (D1068's straight-line rule; lowering / borrow walk arm statements flat) | src/checker.cpp value_match_block_arm.
-- gap: `await` inside an `if` expression arm is refused by the async lift (as in match arms) | src/async_transform.cpp.
-- gap: both arms leaving (`if c { return 1; } else { return 2; }` as a value) reports "void cannot be used as a value type", not an `if`-specific message | src/checker.cpp check_if_expression.
-- gap: formatter always breaks `if` arms (match-body layout); short `if c { a } else { b }` never stays on one line | src/formatter.cpp, tools/fmt-cx/layout.cx.
+- skipped: red shown by building the test's first sample on the 342d9584 binary (E0901 "generic `async fn`"), not by re-running the committed test on old code | tests/test_compiler.py test_async_generic_fn.
+## if expression (`if-expr` carry, `async-generic`, velocity mode)
+- gap: the statement form (D1120 `if let name =`, D1121 nested control flow / `break` in an arm) serves only a whole `let` initializer, `return` value, `x = ..` assignment or `discard`; inside a larger expression (`1 + if ..`, a call argument) it is E0901 "bind it with `let` first" | src/checker.cpp if_statement_form.
+- gap: `await` in an `if let PATTERN =` / `match` expression arm stays refused (D1118 lifts only `if` arms; the statement form would serve them too) | src/async_transform.cpp lift.
+- gap: the self-hosted checker (compiler/src/check) does not mirror D1119-D1121 (the grammar mirrors D1120's parse) | compiler/src/check.
 ## float holes + scalar bit casts (`float-fmt`, velocity mode)
 - gap: `E` / `e` / `G` float specifiers are E0901 (R5.9c) | src/checker.cpp hole_format.
 - perf: every `F` hole runs the exact BigInt path (~2.7 KB zeroed stack: 1280 B BigInt + 1392 B text) even for `{x:F2}` of a small value; add a u64 / u128 fast path when m * 5^n fits, A/B vs C `snprintf` | stdlib/std/string/float.cx format_f64_fixed.
