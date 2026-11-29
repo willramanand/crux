@@ -20868,6 +20868,57 @@ fn main(): i32 { let op = total(); return 0; }'''
                 self.assertEqual(codes[:1], ["E0901"], built)
                 self.assertIn(needle, built["diagnostics"][0]["message"])
 
+    def test_async_generic_backend_shapes(self):
+        # Rhift F-046 residual (crux-friction.md): the backend shape behind it, beside
+        # test_async_generic_fn: a generic operation holding `&B.Fence` (an associated type)
+        # awaited in a generic async fn, bound static calls (`B.value`) and generic-struct
+        # methods across awaits, a loop of nested generic async calls, and an async method of
+        # a generic struct awaited twice from a generic async fn (B inferred).
+        head = (
+            "module main;\nimport std::task;\n"
+            "interface Backend { type Fence; fn value(f: &Self.Fence): u64; }\n"
+            "struct Vk impl Backend {}\nstruct VkFence { v: u64; }\ntype Vk.Fence = VkFence;\n"
+            "fn Vk.value(f: &VkFence): u64 { return f.v; }\n"
+            "pub ref struct FenceWait<B: Backend> impl task::Operation { fence: &B.Fence; "
+            "spins: u32; }\n"
+            "type FenceWait.Output = u64;\n"
+            "pub fn FenceWait.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u64> {\n"
+            "    self.spins = self.spins + 1;\n"
+            "    if (self.spins < 3) { cx.waker().wake(); return task::Poll<u64>.pending; }\n"
+            "    return task::Poll<u64>.ready { value: B.value(self.fence) };\n}\n"
+            "struct Dev<B: Backend> { fence: B.Fence; base: u64; }\n")
+        nested = (head +
+                  "fn Dev.bump(self: &mut Self, k: u64) { self.base = self.base + k; }\n"
+                  "fn Dev.total(self: &Self): u64 { return self.base; }\n"
+                  "async fn wait_fence<B: Backend>(dev: &mut Dev<B>): u64 {\n"
+                  "    dev.bump(1);\n"
+                  "    let a = await FenceWait<B> { fence: &dev.fence, spins: 0 };\n"
+                  "    dev.bump(a);\n"
+                  "    let b = await FenceWait<B> { fence: &dev.fence, spins: 0 };\n"
+                  "    return dev.total() + b;\n}\n"
+                  "async fn frame<B: Backend>(dev: &mut Dev<B>, n: u32): u64 {\n"
+                  "    var sum: u64 = 0;\n    var i: u32 = 0;\n"
+                  "    while (i < n) { sum = sum + await wait_fence<B>(dev); i = i + 1; }\n"
+                  "    return sum;\n}\n"
+                  "fn main(): i32 {\n"
+                  "    var dev = Dev<Vk> { fence: VkFence { v: 5 }, base: 0 };\n"
+                  "    return task::block_on(frame<Vk>(&mut dev, 2)) as i32;\n}\n")  # 11 + 17
+        method = (head +
+                  "async fn Dev.wait(self: &mut Self): u64 {\n"
+                  "    let a = await FenceWait<B> { fence: &self.fence, spins: 0 };\n"
+                  "    self.base = self.base + a;\n"
+                  "    return self.base + B.value(&self.fence);\n}\n"
+                  "async fn twice<B: Backend>(dev: &mut Dev<B>): u64 {\n"
+                  "    let x = await dev.wait();\n    let y = await dev.wait();\n"
+                  "    return x + y;\n}\n"
+                  "fn main(): i32 {\n"
+                  "    var dev = Dev<Vk> { fence: VkFence { v: 5 }, base: 0 };\n"
+                  "    return task::block_on(twice(&mut dev)) as i32;\n}\n")  # 10 + 15
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(nested, 28, mode=mode)
+                self.native(method, 25, mode=mode)
+
     def test_async_state_machine(self):
         # R9 steps 4 + 6 (docs/architecture/async.md 2.1, D1057-D1061): an async fn's body runs
         # as `<f>$op.poll` over a frame; locals survive suspension (a leaf pending first), `try
