@@ -2855,6 +2855,10 @@ fn raw(p: i32*): i32 {
     return *p;
 }
 
+fn ufcs(p: Point): i32 {
+    return Point.keep(&p, 1);
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -2964,16 +2968,18 @@ def body_parity(cruxc, work):
     check(main != "" and main == dict(dump_units(sig["cxx"])).get("main"),
           "bodies-sig: crux unit == cxx unit")
     # `place` (E0106 `a + 1 = 2`) is a parse error, so both sides skip its body.
-    check(" unsupported" not in main and main.count("\n  body ") == 25 and
+    check(" unsupported" not in main and main.count("\n  body ") == 26 and
           main.count(" failed\n") == 12 and 'body "place" skipped' in main and
           'body "ends"\n' in main and 'body "fields"\n' in main and
-          'body "borrows"\n' in main and 'body "guarded"\n' in main,
-          "bodies-sig: 25 bodies, 12 failed, place skipped, none unsupported")
+          'body "borrows"\n' in main and 'body "guarded"\n' in main and
+          'body "ufcs"\n' in main,
+          "bodies-sig: 26 bodies, 12 failed, place skipped, none unsupported")
     missing = [w for w in BODY_SIG_WANT if w not in main]
     check(not missing, f"bodies-sig: sample covers {missing or BODY_SIG_WANT}")
     for line in ('s 1 "t" "&(main.Point)"', 's 1 "r" "u8*"', 'body "Point.keep"',
                  'e 4 "twice" ', 'e 4 "quit" ', 'e 9 "x" ', 'e 14 "" ', 'e 3 "q" ',
-                 'e 13 "&mut" ', 'e 14 "*" ', 's 1 "r" "&(main.Point)"'):
+                 'e 13 "&mut" ', 'e 14 "*" ', 's 1 "r" "&(main.Point)"',
+                 'e 4 "Point.keep" '):
         check(line in main, f"bodies-sig: tree holds {line!r}")
 
 

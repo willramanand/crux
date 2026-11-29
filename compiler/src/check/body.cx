@@ -1813,8 +1813,12 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return no_record;
     }
     for (var k: usize = 0; k < name.len(); k += 1) {
-        if (name[k] == b'.' || name[k] == b':' || name[k] == b'$') {
+        if (name[k] == b':' || name[k] == b'$') {
             punt(b, "call-path".bytes());
+            return no_record;
+        }
+        if (name[k] == b'.' && lookup_text(b, v, name[..k]) != no_local) {
+            punt(b, "call-path-local".bytes());
             return no_record;
         }
     }
@@ -1829,7 +1833,11 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     let id = declare::find_name(cx, name) as usize;
     if (id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0 ||
         b.fn_by_name[id] == no_record) {
-        punt(b, "call-target".bytes());
+        if (dotted(name)) {
+            punt(b, "call-path-target".bytes());
+        } else {
+            punt(b, "call-target".bytes());
+        }
         return no_record;
     }
     let rec = b.fn_by_name[id] - 1;
