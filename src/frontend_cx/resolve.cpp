@@ -673,7 +673,7 @@ bool resolve_selftest() {
         {18, 99},         // a local id past the table
         {11, 0},          // a package index without a plan
         {36, 7},          // a declaration kind
-        {38, 2},          // a flag past 1
+        {38, 3},          // a visibility past 2 (pub(pkg), D1106)
         {39, 10},         // an inverted span (10..9)
         {35, 0x7fffffff}, // a count past the words left
     };
