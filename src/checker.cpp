@@ -6628,6 +6628,7 @@ class Checker {
         }
     }
     int next_id = 0;
+    int if_form_locals = 0; // D1121: `$ifN` locals of `return if ..;` statement forms
     // Local symbol ids are per module (one Checker per unit) and stored as int: checked, so a
     // module can never wrap them (a module of at most source_size_limit() bytes stays far below).
     int fresh_id(Span span) {
@@ -6674,6 +6675,7 @@ class Checker {
     std::vector<const GenericParam*> const_for_params;
     bool allow_meta_receiver = false;
     bool user_annotations_checked = false;
+    bool if_statement_form_needed = false; // D1121 (value_match_block_arm)
 
   public:
     struct ConstForReq {
@@ -7831,7 +7833,6 @@ class Checker {
     // D1121: the `if` expressions checked so far that take their statement form, innermost
     // first; the block holding the statement rewrites them (if_statement_form).
     std::vector<Expr*> statement_forms;
-    int if_form_locals = 0;
     static E local_name(const std::string& name, int symbol, const Type& type, Span span) {
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Name;
@@ -8308,8 +8309,8 @@ class Checker {
     // D1121: an `if` expression arm may hold any statements: nested control flow, `break` /
     // `continue`, or `return` after it. Such an `if` takes its statement form once checked
     // (if_statement_form), so lowering and the borrow check see an `if` statement assigning
-    // the value; `if_statement_form_needed` tells check_if_expression to register it.
-    bool if_statement_form_needed = false;
+    // the value; `if_statement_form_needed` (member, beside allow_meta_receiver) tells
+    // check_if_expression to register it.
     void value_match_block_arm(MatchArm& arm, bool if_arm) {
         const Stmt& body = *arm.body;
         bool straight = body.kind == Stmt::Block;
