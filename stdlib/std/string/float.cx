@@ -1,5 +1,6 @@
 /// IEEE 754 `f64` / `f32` decimal parser (Clinger + Eisel-Lemire + exact BigInt fallback) and
-/// Ryu shortest round-trip `f64` formatter (`docs/architecture/std-json.md`, J.1).
+/// Ryu shortest round-trip `f64` / `f32` formatter (`docs/architecture/std-json.md`, J.1), and exact
+/// fixed notation (`format_f64_fixed`, the `{v:F3}` hole; string-format.md `## R5.9b`).
 ///
 /// Layer: core.
 module std::string::float;
@@ -786,10 +787,24 @@ fn write_uint_rev(out: SliceMut<u8>, start: usize, len: i32, val_in: u64) {
 /// Caller ensures `value` is finite and `out.len() >= 32`. Returns bytes written.
 pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
     let bits = memory::bitcast<u64>(value);
-    let neg = (bits >> 63) != 0;
-    let ieee_exp = ((bits >> 52) & 0x7FF) as u32;
-    let ieee_mant = bits & 0x000FFFFFFFFFFFFF;
+    return format_shortest((bits >> 63) != 0, bits & 0x000FFFFFFFFFFFFF,
+        ((bits >> 52) & 0x7FF) as u32, 52, 1023, out);
+}
 
+/// Formats finite `value` like `format_f64`, with the fewest digits that parse back to the same
+/// `f32` (`parse_f32`): `0.1f32` -> `"0.1"`, not the `f64` digits of its exact value. Caller
+/// ensures `value` is finite and `out.len() >= 32`. Returns bytes written.
+pub fn format_f32(value: f32, out: SliceMut<u8>): usize {
+    let bits = memory::bitcast<u32>(value) as u64;
+    return format_shortest((bits >> 31) != 0, bits & 0x7FFFFF, ((bits >> 23) & 0xFF) as u32, 23,
+        127, out);
+}
+
+// Ryu (d2s) over a binary float of `mbits` mantissa bits and exponent `bias`: the f64 tables hold
+// enough precision for any mantissa up to 53 bits, and the trailing-zero checks are exact for
+// any `q`, so `f32` runs the same steps (D1114).
+fn format_shortest(neg: bool, ieee_mant: u64, ieee_exp: u32, mbits: i32, bias: i32,
+    out: SliceMut<u8>): usize {
     var pos: usize = 0;
     if (neg) {
         out[pos] = b'-';
@@ -806,11 +821,11 @@ pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
     var e2: i32 = 0;
     var m2: u64 = 0;
     if (ieee_exp == 0) {
-        e2 = 1 - 1023 - 52 - 2;
+        e2 = 1 - bias - mbits - 2;
         m2 = ieee_mant;
     } else {
-        e2 = (ieee_exp as i32) - 1023 - 52 - 2;
-        m2 = (1 << 52) | ieee_mant;
+        e2 = (ieee_exp as i32) - bias - mbits - 2;
+        m2 = ((1 as u64) << (mbits as u64)) | ieee_mant;
     }
 
     let even = (m2 & 1) == 0;
@@ -1031,4 +1046,177 @@ pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
     let e_len = decimal_length_u64(sci_e as u64);
     write_uint_rev(out, pos, e_len, sci_e as u64);
     return pos + (e_len as usize);
+}
+
+// ============================================================================
+// Fixed notation (`F` holes, D1115): exact, rounded half to even
+// ============================================================================
+
+/// Fraction digits past which every finite `f64` (and `f32`) has only zeros: the smallest
+/// subnormal, 2^-1074, has 1074 decimal fraction digits.
+pub const FIXED_EXACT_DIGITS: usize = 1074;
+
+/// The most bytes `format_f64_fixed` / `format_f32_fixed` write for `digits` fraction digits:
+/// sign, 309 integer digits, point, the fraction.
+pub fn fixed_len_bound(digits: usize): usize {
+    return 311 + digits;
+}
+
+// self = round_half_even(self / 2^s).
+fn BigInt.shr_round_even(self: &mut Self, s: u32) {
+    if (self.len == 0 || s == 0) {
+        return;
+    }
+    // The bit just below the cut (half) and whether anything under it is set (sticky).
+    let half_at = s - 1;
+    let half_word = (half_at / 64) as usize;
+    var half = false;
+    var sticky = false;
+    if (half_word < self.len) {
+        half = ((self.limbs[half_word] >> ((half_at % 64) as u64)) & 1) != 0;
+        let below = (self.limbs[half_word] << (63 - (half_at % 64) as u64)) << 1;
+        sticky = below != 0;
+        var i: usize = 0;
+        while (i < half_word && !sticky) {
+            sticky = self.limbs[i] != 0;
+            i += 1;
+        }
+    }
+    let word = (s / 64) as usize;
+    let bit = (s % 64) as u64;
+    if (word >= self.len) {
+        self.len = 0;
+    } else {
+        var i: usize = 0;
+        while (i + word < self.len) {
+            var v = self.limbs[i + word] >> bit;
+            if (bit != 0 && i + word + 1 < self.len) {
+                v = v | (self.limbs[i + word + 1] << (64 - bit));
+            }
+            self.limbs[i] = v;
+            i += 1;
+        }
+        self.len -= word;
+        self.normalize();
+    }
+    let odd = self.len > 0 && (self.limbs[0] & 1) != 0;
+    if (half && (sticky || odd)) {
+        self.mul_add_small(1, 1);
+    }
+}
+
+// self = self / d, returning self % d (d < 2^32), on 32-bit halves so no 128-bit division.
+fn BigInt.div_small(self: &mut Self, d: u64): u64 {
+    var rem: u64 = 0;
+    var i = self.len;
+    while (i > 0) {
+        i -= 1;
+        let limb = self.limbs[i];
+        let a = (rem << 32) | (limb >> 32);
+        let qa = a / d;
+        rem = a % d;
+        let b = (rem << 32) | (limb & 0xFFFFFFFF);
+        let qb = b / d;
+        rem = b % d;
+        self.limbs[i] = (qa << 32) | qb;
+    }
+    self.normalize();
+    return rem;
+}
+
+// The decimal digits of self (consumed), least significant first; none for 0.
+fn BigInt.decimal_rev(self: &mut Self, out: SliceMut<u8>): usize {
+    var count: usize = 0;
+    while (self.len > 0) {
+        var group = self.div_small(1000000000);
+        var k = 0;
+        while (k < 9) {
+            out[count] = b'0' + ((group % 10) as u8);
+            group /= 10;
+            count += 1;
+            k += 1;
+        }
+    }
+    while (count > 0 && out[count - 1] == b'0') {
+        count -= 1;
+    }
+    return count;
+}
+
+/// Formats finite `value` in fixed notation with exactly `digits` fraction digits (no point
+/// when `digits` is 0), rounded half to even on the exact binary value like C
+/// `printf("%.*f")`, Rust `{:.N}` and Python `format(x, ".Nf")`: `2.5` at 0 digits -> `"2"`,
+/// `0.125` at 2 -> `"0.12"`, `0.1` at 20 -> `"0.10000000000000000555"`. A negative value keeps
+/// its `-` when it rounds to zero (`-0.001` at 2 -> `"-0.00"`, `-0.0` -> `"-0.00"`). Caller
+/// ensures `value` is finite and `out.len() >= fixed_len_bound(digits)`. Returns bytes written.
+pub fn format_f64_fixed(value: f64, digits: usize, out: SliceMut<u8>): usize {
+    let bits = memory::bitcast<u64>(value);
+    let ieee_exp = ((bits >> 52) & 0x7FF) as i32;
+    var pos: usize = 0;
+    if ((bits >> 63) != 0) {
+        out[0] = b'-';
+        pos = 1;
+    }
+    // |value| = m2 * 2^e2 exactly.
+    var m2 = bits & 0x000FFFFFFFFFFFFF;
+    var e2: i32 = -1074;
+    if (ieee_exp != 0) {
+        m2 = m2 | ((1 as u64) << 52);
+        e2 = ieee_exp - 1075;
+    }
+    // Past FIXED_EXACT_DIGITS every digit is 0: compute the exact ones, pad the rest.
+    var exact = digits;
+    if (exact > FIXED_EXACT_DIGITS) {
+        exact = FIXED_EXACT_DIGITS;
+    }
+    // n = round(|value| * 10^exact) = round(m2 * 5^exact * 2^(e2 + exact)).
+    var n = BigInt.from_u64(m2);
+    n.mul_pow5(exact as i32);
+    let shift = e2 + (exact as i32);
+    if (shift >= 0) {
+        n.shl(shift as u32);
+    } else {
+        n.shr_round_even((0 - shift) as u32);
+    }
+    // At most 309 integer + 1074 fraction digits, plus one partial group of 9.
+    var text: u8[1392] = [0; 1392];
+    let count = n.decimal_rev(&mut text[..]);
+    if (count <= exact) {
+        out[pos] = b'0';
+        pos += 1;
+    } else {
+        var i = count;
+        while (i > exact) {
+            i -= 1;
+            out[pos] = text[i];
+            pos += 1;
+        }
+    }
+    if (digits == 0) {
+        return pos;
+    }
+    out[pos] = b'.';
+    pos += 1;
+    var i = exact;
+    while (i > 0) {
+        i -= 1;
+        if (i < count) {
+            out[pos] = text[i];
+        } else {
+            out[pos] = b'0';
+        }
+        pos += 1;
+    }
+    var zeros = digits - exact;
+    while (zeros > 0) {
+        out[pos] = b'0';
+        pos += 1;
+        zeros -= 1;
+    }
+    return pos;
+}
+
+/// `format_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`).
+pub fn format_f32_fixed(value: f32, digits: usize, out: SliceMut<u8>): usize {
+    return format_f64_fixed(value as f64, digits, out);
 }

@@ -1,7 +1,8 @@
 /// Mathematical constants (Rust `std::f64::consts` parity). Each is the `f64` nearest the exact
 /// value; `math::PI as f32` is the `f32` nearest it too (one rounding, checked for every
 /// constant). The functions are methods on `f32` / `f64`: `x.sin()`, `x.powf(y)`, `x.sin_cos()`
-/// (H7.7; correctly rounded, the same bits on every target).
+/// (H7.7; correctly rounded, the same bits on every target). Bit reinterprets: `x.cast_unsigned()`,
+/// `x.cast_signed()`, `x.to_bits()`, `f32.from_bits(b)` (D1112).
 module std::math;
 
 import std::memory::core as memory;
@@ -263,4 +264,89 @@ pub fn i64.from_be_bytes(bytes: u8[8]): i64 {
 /// The big-endian bytes of `self` (Rust `i64::to_be_bytes`).
 pub fn i64.to_be_bytes(self: Self): u8[8] {
     return memory::bitcast<u64>(self).to_be_bytes();
+}
+
+// Same-width bit reinterprets (D1112; Rust `cast_unsigned` / `cast_signed` / `to_bits` /
+// `from_bits`): a signed integer's two's-complement bits as the unsigned type of its width and
+// back, and an IEEE 754 float's bits. They never fail or round (one no-op `bitcast` each); `as`
+// stays the checked value conversion (P0004 when the value does not fit).
+
+/// The two's-complement bits of `self` as a `u8` (Rust `i8::cast_unsigned`): `-1` -> `u8` max.
+pub fn i8.cast_unsigned(self: Self): u8 {
+    return memory::bitcast<u8>(self);
+}
+
+/// The bits of `self` read as a two's-complement `i8` (Rust `u8::cast_signed`).
+pub fn u8.cast_signed(self: Self): i8 {
+    return memory::bitcast<i8>(self);
+}
+
+/// The two's-complement bits of `self` as a `u16` (Rust `i16::cast_unsigned`): `-1` -> `u16` max.
+pub fn i16.cast_unsigned(self: Self): u16 {
+    return memory::bitcast<u16>(self);
+}
+
+/// The bits of `self` read as a two's-complement `i16` (Rust `u16::cast_signed`).
+pub fn u16.cast_signed(self: Self): i16 {
+    return memory::bitcast<i16>(self);
+}
+
+/// The two's-complement bits of `self` as a `u32` (Rust `i32::cast_unsigned`): `-1` -> `u32` max.
+pub fn i32.cast_unsigned(self: Self): u32 {
+    return memory::bitcast<u32>(self);
+}
+
+/// The bits of `self` read as a two's-complement `i32` (Rust `u32::cast_signed`).
+pub fn u32.cast_signed(self: Self): i32 {
+    return memory::bitcast<i32>(self);
+}
+
+/// The two's-complement bits of `self` as a `u64` (Rust `i64::cast_unsigned`): `-1` -> `u64` max.
+pub fn i64.cast_unsigned(self: Self): u64 {
+    return memory::bitcast<u64>(self);
+}
+
+/// The bits of `self` read as a two's-complement `i64` (Rust `u64::cast_signed`).
+pub fn u64.cast_signed(self: Self): i64 {
+    return memory::bitcast<i64>(self);
+}
+
+/// The two's-complement bits of `self` as a `u128` (Rust `i128::cast_unsigned`): `-1` -> `u128` max.
+pub fn i128.cast_unsigned(self: Self): u128 {
+    return memory::bitcast<u128>(self);
+}
+
+/// The bits of `self` read as a two's-complement `i128` (Rust `u128::cast_signed`).
+pub fn u128.cast_signed(self: Self): i128 {
+    return memory::bitcast<i128>(self);
+}
+
+/// The two's-complement bits of `self` as a `usize` (Rust `isize::cast_unsigned`): `-1` -> `usize` max.
+pub fn isize.cast_unsigned(self: Self): usize {
+    return memory::bitcast<usize>(self);
+}
+
+/// The bits of `self` read as a two's-complement `isize` (Rust `usize::cast_signed`).
+pub fn usize.cast_signed(self: Self): isize {
+    return memory::bitcast<isize>(self);
+}
+
+/// The IEEE 754 bits of `self` (Rust `f32::to_bits`); a NaN keeps its sign and payload.
+pub fn f32.to_bits(self: Self): u32 {
+    return memory::bitcast<u32>(self);
+}
+
+/// The `f32` with IEEE 754 bits `bits` (Rust `f32::from_bits`); every pattern is a valid `f32`.
+pub fn f32.from_bits(bits: u32): f32 {
+    return memory::bitcast<f32>(bits);
+}
+
+/// The IEEE 754 bits of `self` (Rust `f64::to_bits`); a NaN keeps its sign and payload.
+pub fn f64.to_bits(self: Self): u64 {
+    return memory::bitcast<u64>(self);
+}
+
+/// The `f64` with IEEE 754 bits `bits` (Rust `f64::from_bits`); every pattern is a valid `f64`.
+pub fn f64.from_bits(bits: u64): f64 {
+    return memory::bitcast<f64>(bits);
 }

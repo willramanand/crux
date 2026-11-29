@@ -458,6 +458,36 @@ pub fn Printer.fmt_signed(
     return self.fmt_unsigned(((1 as u64) << bits) - magnitude, align, spec, digits);
 }
 
+/// A float hole (`spec` as in `std::fmt::Buffer.fmt_float`).
+pub fn Printer.fmt_float(
+    self: &mut Self,
+    value: f64,
+    bits: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    var zeros: u64 = 0;
+    var text: u8[1392] = [0; 1392];
+    var n = fmt::special_text(value, &mut text[..]);
+    if (n == 0 && spec == 0x46) {
+        let (count, rest) = fmt::fixed_text(value, digits, &mut text[..]);
+        n = count;
+        zeros = rest;
+    } else if (n == 0) {
+        n = fmt::shortest_text(value, bits, &mut text[..]);
+    }
+    let width = (n as u64) + zeros;
+    self.pad(lead(align, width));
+    self.append(text[0..n]);
+    while (zeros > 0) {
+        self.put(0x30);
+        zeros -= 1;
+    }
+    self.pad(trail(align, width));
+    return true;
+}
+
 fn Printer.number(
     self: &mut Self,
     magnitude: u64,

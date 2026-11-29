@@ -5,12 +5,15 @@
 /// one append per literal segment and per hole, left to right, then `fmt_finish` (D608: every
 /// hole always runs, even after the buffer is full). A write that does not fit leaves the buffer
 /// as it was before the call and fails `FormatOverflow` (D842). Holes format invariantly (D602):
-/// integers `D` (default) / `X` / `x` / `B` with optional minimum digits, `bool` as `true` /
+/// integers `D` (default) / `X` / `x` / `B` with optional minimum digits, floats shortest round
+/// trip (default) / `F[n]` fixed (D1115, `F` = `F2`), `bool` as `true` /
 /// `false`, `char` as the scalar, `StringView` / `String` as is; `,n` pads with spaces to `n`
 /// scalars (right-aligned, `-n` left-aligned), never truncating (D605).
 module std::fmt;
 
+import std::memory::core as memory;
 import std::string::StringView;
+import std::string::float;
 import std::string::utf8;
 import std::slice;
 
@@ -101,6 +104,10 @@ pub fn Buffer.fmt_begin(self: &mut Self): bool {
 /// Ends one `try_write` after its `steps` (one per segment / hole, all already run): on
 /// overflow the buffer goes back to where the call started.
 pub fn Buffer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails FormatOverflow {
+    return self.settle();
+}
+
+fn Buffer.settle(self: &mut Self) fails FormatOverflow {
     if (self.full) {
         self.used = self.start;
         self.full = false;
@@ -293,4 +300,124 @@ pub fn Buffer.fmt_signed(
         return self.fmt_unsigned((18446744073709551615 - magnitude) + 1, align, spec, digits);
     }
     return self.fmt_unsigned(((1 as u64) << bits) - magnitude, align, spec, digits);
+}
+
+/// A float hole (D1115): `spec` 0 = the shortest text that parses back to the same value (`f32`
+/// digits when `bits` is 32), `F` = fixed with `digits` fraction digits; see `float_text`.
+pub fn Buffer.fmt_float(
+    self: &mut Self,
+    value: f64,
+    bits: u64,
+    align: i64,
+    spec: u8,
+    digits: u64
+): bool {
+    if (spec == 0x46 && !non_finite(value)) {
+        var text: u8[1392] = [0; 1392];
+        let (n, zeros) = fixed_text(value, digits, &mut text[..]);
+        self.padded(text[0..n], zeros, align);
+        return true;
+    }
+    var text: u8[32] = [0; 32];
+    let n = shortest_text(value, bits, &mut text[..]);
+    self.padded(text[0..n], 0, align);
+    return true;
+}
+
+// `text` then `zeros` ASCII zeros, aligned as one value.
+fn Buffer.padded(self: &mut Self, text: Slice<u8>, zeros: u64, align: i64) {
+    let width = (text.len() as u64) + zeros;
+    self.pad(lead(align, width));
+    self.append(text);
+    var left = zeros;
+    while (left > 0 && !self.full) {
+        self.put(0x30);
+        left -= 1;
+    }
+    self.pad(trail(align, width));
+}
+
+/// Appends `value` as its shortest round-trip text (the `{v}` hole): `0.1` -> `"0.1"`,
+/// `42.0` -> `"42.0"`, `1e21` -> `"1e21"`, `-0.0` -> `"-0.0"`, `NaN`, `Infinity`,
+/// `-Infinity`. Whole or nothing, like `write`.
+pub fn Buffer.write_f64(self: &mut Self, value: f64) fails FormatOverflow {
+    discard self.fmt_begin();
+    discard self.fmt_float(value, 64, 0, 0, 0);
+    return self.settle();
+}
+
+/// `write_f64` with the fewest digits that parse back to the same `f32`: `0.1f32` -> `"0.1"`.
+pub fn Buffer.write_f32(self: &mut Self, value: f32) fails FormatOverflow {
+    discard self.fmt_begin();
+    discard self.fmt_float(value as f64, 32, 0, 0, 0);
+    return self.settle();
+}
+
+/// Appends `value` with exactly `digits` fraction digits (the `{v:F3}` hole), rounded half to
+/// even on the exact binary value (C `%.3f`, Rust `{:.3}`): `2.675` at 2 -> `"2.67"` (its
+/// exact value is 2.67499..), `0.125` at 2 -> `"0.12"`, `-0.001` at 2 -> `"-0.00"`. Whole or
+/// nothing, like `write`.
+pub fn Buffer.write_f64_fixed(self: &mut Self, value: f64, digits: u32) fails FormatOverflow {
+    discard self.fmt_begin();
+    discard self.fmt_float(value, 64, 0, 0x46, digits as u64);
+    return self.settle();
+}
+
+/// `write_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`).
+pub fn Buffer.write_f32_fixed(self: &mut Self, value: f32, digits: u32) fails FormatOverflow {
+    discard self.fmt_begin();
+    discard self.fmt_float(value as f64, 32, 0, 0x46, digits as u64);
+    return self.settle();
+}
+
+// ---- Float hole text, shared with io::Printer (D1115). ----
+
+fn copy_text(out: SliceMut<u8>, text: StringView): usize {
+    slice::copy_from(out[0..text.byte_len()], text.bytes());
+    return text.byte_len();
+}
+
+/// The text of a non-finite float hole (`NaN`, `Infinity`, `-Infinity`; .NET invariant, D1117)
+/// into `out` (at least 9 bytes); 0 for a finite value. Handler helper (`$".."` holes).
+pub fn special_text(value: f64, out: SliceMut<u8>): usize {
+    if (!non_finite(value)) {
+        return 0;
+    }
+    let bits = memory::bitcast<u64>(value);
+    if ((bits & 0x000FFFFFFFFFFFFF) != 0) {
+        return copy_text(out, "NaN");
+    }
+    if ((bits >> 63) != 0) {
+        return copy_text(out, "-Infinity");
+    }
+    return copy_text(out, "Infinity");
+}
+
+fn non_finite(value: f64): bool {
+    return (memory::bitcast<u64>(value) & 0x7FF0000000000000) == 0x7FF0000000000000;
+}
+
+/// The shortest round-trip text of a float hole into `out` (at least 32 bytes): `f32` digits
+/// when `bits` is 32. Handler helper (`$".."` holes).
+pub fn shortest_text(value: f64, bits: u64, out: SliceMut<u8>): usize {
+    let special = special_text(value, out);
+    if (special != 0) {
+        return special;
+    }
+    if (bits == 32) {
+        return float::format_f32(value as f32, out);
+    }
+    return float::format_f64(value, out);
+}
+
+/// The fixed text of a finite float hole with `digits` fraction digits into `out` (at least
+/// `float::fixed_len_bound(float::FIXED_EXACT_DIGITS)` bytes), and how many zeros follow it:
+/// digits past `FIXED_EXACT_DIGITS` are all 0 and never touch `out`. Handler helper.
+pub fn fixed_text(value: f64, digits: u64, out: SliceMut<u8>): (usize, u64) {
+    var exact = digits;
+    if (exact > (float::FIXED_EXACT_DIGITS as u64)) {
+        exact = float::FIXED_EXACT_DIGITS as u64;
+    }
+    let n = float::format_f64_fixed(value, exact as usize, out);
+    return (n, digits - exact);
 }
