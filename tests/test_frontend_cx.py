@@ -2524,7 +2524,7 @@ fn main(): i32 {
 
 # P3.4b s7 carry: the conformance checks this side does not port yet tail the unit after its
 # signatures (frontend_diff counts them); each port drops its reason here.
-S7_TAILS = ("conform-statement", "conform-qualified")
+S7_TAILS = ("conform-conditional", "conform-qualified")
 
 # P3.4b s7 (check_conformances' list loops): resolve_interface errors, unsafe marker, E0418,
 # then each requirement's `fn T.m`: missing, mismatched (borrow source too), shared names, pub.
@@ -2610,6 +2610,107 @@ fn Safe.area(self: &Self): i32 {
 
 fn main(): i32 {
     return 0;
+}
+""",
+}
+
+
+# P3.4b s7b (check_statements): `T impl I;` over primitives and foreign types: owners_of
+# methods, E0418 twice, alias / module-path E0111, E0415 coherence, E0413 extra / mismatch,
+# E0412 missing, E0422 unsafe marker, E0417 pub.
+STATEMENT_FILES = {
+    "main.cx": """module main;
+
+import util;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+unsafe interface Raw {
+    fn raw(self: &Self): i32;
+}
+
+type Num = u32;
+
+type FarAlias = util::Far;
+
+u32 impl Show;
+
+fn u32.show(self: &Self): i32 {
+    return 1;
+}
+
+u32 impl Show;
+
+Num impl Show;
+
+util::Far impl util::Tag;
+
+FarAlias impl Show;
+
+util::Pt impl Show;
+
+pub fn util::Pt.show(self: &util::Pt): i32 {
+    return 2;
+}
+
+pub fn util::Pt.extra(self: &util::Pt): i32 {
+    return 3;
+}
+
+util::Bad impl Show;
+
+pub fn util::Bad.show(self: &util::Bad): u8 {
+    return 0;
+}
+
+util::Empty impl Show;
+
+util::Danger impl Raw;
+
+fn util::Danger.raw(self: &util::Danger): i32 {
+    return 5;
+}
+
+util::Hid impl Show;
+
+fn util::Hid.show(self: &util::Hid): i32 {
+    return 6;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Far {
+    x: i32;
+}
+
+pub struct Pt {
+    x: i32;
+}
+
+pub struct Bad {
+    x: i32;
+}
+
+pub struct Empty {
+    x: i32;
+}
+
+pub struct Danger {
+    x: i32;
+}
+
+pub struct Hid {
+    x: i32;
+}
+
+pub interface Tag {
+    fn tag(self: &Self): i32;
 }
 """,
 }
@@ -3336,6 +3437,16 @@ def crux_checker(cruxc, work):
         "unknown interface 'Missing'",
         "interface Raw is an unsafe interface",
         "'unsafe' marks only a conformance to an unsafe interface"])
+    types_parity(cruxc, work, "statement-conformances", STATEMENT_FILES, [
+        "conform statement 0", "conform statement 1",
+        "interface Show is already implemented for u32",
+        "name the primitive 'u32'", "name the type by its module path",
+        "conformance util::Far impl util.Tag must be in the module defining one of its parts",
+        "'extra' is not a requirement of Show",
+        "'show' does not match the signature Show requires (after Self = util::Bad)",
+        "util::Empty impl Show is missing method 'show'",
+        "interface Raw is an unsafe interface",
+        "'show' implements public interface Show for a public type, so it must be 'pub'"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
