@@ -190,6 +190,8 @@ pub struct B {
     m_covered: ArrayList<u8>;
     /// method_of's last resolved receiver: the generic instance TypeId, 0 = a plain struct.
     m_inst: u32;
+    /// The body's fn declares a `linear` generic parameter (instance_plain cannot see it).
+    g_linear: bool;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -261,6 +263,7 @@ pub fn B.new(): B {
         rf_prev: ArrayList<u32>.new(),
         m_covered: ArrayList<u8>.new(),
         m_inst: 0,
+        g_linear: false,
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -541,6 +544,36 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     let pairs = v.lens[f as usize] as usize;
     b.p_types.clear();
     b.never = false;
+    b.g_linear = false;
+    let generics = view::count(v, f, CxfTag.generics);
+    for (var i: u32 = 0; i < generics; i += 1) {
+        let g = view::nth(v, f, CxfTag.generics, i);
+        if (view::num(v, g, CxfTag.linear, 0) != 0) {
+            b.g_linear = true;
+        }
+    }
+    // A method's owner parameters (`Pair.m` sees `Pair<linear T>`'s T).
+    let fname = view::name(v, f);
+    var dot: usize = 0;
+    for (var k: usize = 0; k < fname.len(); k += 1) {
+        if (fname[k] == b'.') {
+            dot = k;
+        }
+    }
+    if (dot != 0) {
+        b.d_scratch.clear();
+        b.d_scratch.extend_from_slice(view::name(v, v.root));
+        b.d_scratch.push(b'.');
+        b.d_scratch.extend_from_slice(fname[..dot]);
+        let nid = declare::find_name(cx, b.d_scratch.as_slice());
+        if (nid != 0) {
+            let st = declare::make_type(cx, table::k_struct, nid, 0);
+            let en = declare::make_type(cx, table::k_enum, nid, 0);
+            if (declare::template_linear(cx, st) || declare::template_linear(cx, en)) {
+                b.g_linear = true;
+            }
+        }
+    }
     var rec = no_record;
     if ((f as usize) < b.fn_rec.len() && b.fn_rec[f as usize] != 0) {
         rec = b.fn_rec[f as usize] - 1;
@@ -3154,6 +3187,10 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
             // An instance's methods are its template's owner-generic ones (D476, D-P3.125).
             if (declare::instance_template(cx, id) == 0) {
                 punt(b, "method-instance".bytes());
+                return no_record;
+            }
+            if (!declare::instance_plain(cx, id, b.g_linear)) {
+                punt(b, "method-instance-bound".bytes());
                 return no_record;
             }
             inst = id;
