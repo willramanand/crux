@@ -32,7 +32,9 @@ def main(argv: list[str]) -> int:
     modules = sorted("::".join(p.relative_to(STD_ROOT).with_suffix("").parts)
                      for p in (STD_ROOT / "std").rglob("*.cx"))
     entry = work / "main.cx"
-    entry.write_text("module doc_entry;\n" + "".join(f"import {m};\n" for m in modules)
+    # Aliased: several std modules share a last segment (`error`, `os`), which would collide.
+    entry.write_text("module doc_entry;\n"
+                     + "".join(f"import {m} as {m.replace('::', '_')};\n" for m in modules)
                      + "fn main() {}\n", encoding="utf-8")
     result = subprocess.run([cruxc, "doc", str(entry), "--format", "json", "--out", str(full),
                              "--std-root", str(STD_ROOT / "std")],
