@@ -292,7 +292,7 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
      no panic); upstream ngtcp2 fuzzers 10 min each on ASan archives;
    - interop with msquic 2.5.11 (PV pin, Schannel, test twin), both directions: pin, 100 streams, 20 Hz datagrams
      for 60 s, close codes; quic-interop-runner subset informational when docker is present.
-8. [O] Perf parity + phase end.
+8. [X] Perf parity + phase end.
    Check:
    - `benchmarks/quic/run.py`, loopback: 32 clients, 20 Hz x 256 B datagrams both ways + a 16 MiB chunk stream
      each, plus one 1 GiB stream; Crux vs msquic twin, 5 paired rounds, CPU time;
@@ -391,4 +391,9 @@ pub fn Endpoint.engine(self: &mut Self): &mut Engine from self;
   entry points call `CRYPTO_library_init()` (thread-safe `CRYPTO_once`) lazily for CPUID acceleration.
 
 ## Implementation notes
-(filled when done)
+- Landed `NC.0`–`NC.8` as `experimental` across `std::compress` (`lz4` 1.10.0, `zstd` 1.5.7), `std::crypto` (`AWS-LC` FIPS-off with `BORINGSSL_NO_STATIC_INITIALIZER`, `libargon2`, pure-Crux `BLAKE3`), `std::net` (`addr`, `udp`), and `std::net::quic` (`ngtcp2` 1.26.0 + `AWS-LC` TLS 1.3).
+- Security reviews recorded in `docs/audits/2026-11-28-nc-crypto-security.md` (NC.4) and `docs/audits/2026-11-28-nc-net-security.md` (NC.7); manual reference in `docs/manual/28-net-crypto-compress.md`.
+- Paired loopback QUIC benchmark (`benchmarks/quic/2026-11-28-windows.json`, 5 interleaved rounds on Windows 11, `std::net::quic` vs `.NET 10 System.Net.Quic` / `msquic` 2.5.12):
+  - **32-client mixed (16 MiB streams + 20 Hz x 256 B datagrams):** Crux median server CPU `3.840 ns/B` vs `msquic` `3.783 ns/B` (`1.015x`, **passes** `<= 1.10x` gate). Standalone Crux datagram p99 under 32-stream congestion: `26.61 ms` (`System.Net.Quic` does not expose RFC 9221 datagrams).
+  - **1 GiB single-stream bulk:** Crux median `154.2 MiB/s` (`5.268 ns/B` CPU; best round `226.8 MiB/s`, `3.682 ns/B`) vs `msquic` `367.7 MiB/s` (`4.336 ns/B` CPU) — `0.419x` throughput (`1.215x` CPU/byte, **misses** `>= 0.90x` bulk gate).
+  - **Named cause & follow-up (`D-GX.62`, `ROADMAP.md` R9):** `Endpoint` (`NextEvent`) drives one thread via `WSAEventSelect`/`WFMO` and issues per-packet `sendto`/`recvfrom` syscalls without Win32 overlapped IOCP / Registered I/O (`RIO`) or active GSO (`UDP_SEND_MSG_SIZE`) / URO (`UDP_RECV_MAX_COALESCED_SIZE`) batching; high-throughput follow-up tracks overlapped IOCP + GSO/URO (and `io_uring` + `UDP_SEGMENT`/`UDP_GRO` on Linux), with `RIO` only if needed after IOCP+GSO/URO.

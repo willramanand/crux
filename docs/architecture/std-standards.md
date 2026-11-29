@@ -21,16 +21,16 @@ perf matters: UTF-8/unicode, JSON, base64/hex, CSV, URI, non-crypto hashes (SipH
 
 | Area | Proposed library (license) | Notes |
 |---|---|---|
-| TLS 1.2/1.3 + crypto primitives | AWS-LC (Apache-2.0 / ISC) | BoringSSL lineage, stable API, FIPS-validated, symbol-prefix build. Alt: mbedTLS (small), OpenSSL 3 |
-| HTTP client | libcurl (curl, MIT-style) | AWS-LC as TLS backend; HTTP/1.1, 2, 3 |
-| HTTP server | llhttp (MIT) + nghttp2 (MIT); HTTP/3 ngtcp2 + nghttp3 (MIT) | parsers/framing from C; connection + routing layer in Crux |
-| Compression | zlib-ng (zlib), zstd (BSD) | |
-| Cert trust | OS store (Windows CryptoAPI, Linux CA bundle paths) | no bundled root list by default |
+| TLS 1.2/1.3 + crypto primitives | AWS-LC (Apache-2.0 / ISC) | BoringSSL lineage, FIPS-off prefixed static build; landed (experimental) in `std::crypto` + `std::net::quic` |
+| HTTP client | libcurl (curl, MIT-style) | AWS-LC as TLS backend; HTTP/1.1, 2, 3 (planned) |
+| HTTP server | llhttp (MIT) + nghttp2 (MIT); HTTP/3 ngtcp2 + nghttp3 (MIT) | parsers/framing from C; `ngtcp2` landed (experimental) in `std::net::quic`, HTTP/2/3 planned |
+| Compression | zstd (BSD-3-Clause), lz4 (BSD-2-Clause); zlib-ng (zlib) planned | `lz4` + `zstd` landed (experimental) in `std::compress`; `zlib-ng` follow-up |
+| Cert trust | OS store (Windows CryptoAPI, Linux CA bundle paths) | SHA-256 pinning landed in `std::net::quic::Trust`; OS store follow-up |
 | Regex | PCRE2 (BSD, pure C) w/ match/depth limits, or own linear-time engine | RE2 = C++ -> avoided (C++ runtime) |
 | DNS (async) | c-ares (MIT) | system resolver fallback |
 | XML (if in std) | expat (MIT) | libxml2 avoided (CVE history); entity expansion off |
 | Locale collation/formatting, bidi | ICU4C (Unicode license), optional add-on, never a core std dep (C++ inside) | own: normalization, segmentation, case |
-| Password hashing | Argon2 via vendored libargon2 (CC0-1.0 / Apache-2.0); AWS-LC has no Argon2 | |
+| Password hashing | Argon2 via vendored libargon2 (CC0-1.0 / Apache-2.0); AWS-LC has no Argon2 | landed (experimental) in `std::crypto::kdf` + `std::crypto::password` |
 | Randomness | OS CSPRNG (BCryptGenRandom, getrandom) thin wrapper | no own CSPRNG |
 
 Wrapper rules:
@@ -103,13 +103,15 @@ Wrapper rules:
 | formatting / float text (R5) | IEEE 754-2019, shortest round-trip | Ryu/Grisu vectors, round-trip fuzz |
 | base64/hex (R7) | RFC 4648 | RFC 4648 §10 vectors |
 | JSON (R7) | RFC 8259 (+ I-JSON RFC 7493 option) | JSONTestSuite |
-| compression (R7) | RFC 1950 zlib, 1951 DEFLATE, 1952 gzip | zlib test corpus, differential vs zlib |
-| hashing (R7) | FIPS 180-4 SHA-2, FIPS 202 SHA-3, RFC 7693 BLAKE2; SipHash for maps | NIST CAVP vectors, Wycheproof |
+| compression (R7 / NC, experimental) | RFC 8878 zstd, LZ4 block & frame; RFC 1950/1951/1952 planned | RFC / zstd golden corpus, lz4 frame vectors, differential + fuzz |
+| hashing (R7 / NC, experimental) | FIPS 180-4 SHA-2, FIPS 202 SHA-3, RFC 7693 BLAKE2, BLAKE3; SipHash for maps | NIST CAVP vectors, Wycheproof, official BLAKE3 vectors |
+| AEAD / KDF / password / signatures (NC, experimental) | FIPS 197 + SP 800-38D AES-GCM, RFC 8439 ChaCha20-Poly1305, RFC 5869 HKDF, RFC 9106 Argon2, RFC 8032 Ed25519, RFC 7748 X25519 | Wycheproof AEAD/HKDF/EdDSA/X25519, RFC 9106 vectors, PHC parser fuzz |
 | checksums (R7) | CRC-32 (ISO-HDLC / RFC 1952) | reference vectors |
 | UUID (R7) | RFC 9562 | RFC appendix vectors |
 | time (R6) | RFC 3339, ISO 8601 profile; TZif RFC 9636 | RFC examples, IANA tzdb |
 | paths/files (R6) | POSIX.1-2024, Win32 path rules | platform conformance tests |
 | URI (R7/R8) | RFC 3986, RFC 3987 IRI | RFC examples, WHATWG differential (informational) |
-| networking (R8) | RFC 9293 TCP, RFC 768 UDP, RFC 4291/5952 IPv6 text | RFC examples |
+| networking (R8 / NC, experimental) | RFC 768 UDP, RFC 4291/5952 IPv6 text, RFC 3168 ECN; RFC 9293 TCP planned | address/ECN unit + UDP loopback GSO/GRO tests |
+| QUIC (NC, experimental) | RFC 9000 QUIC v1, RFC 9001 QUIC-TLS (TLS 1.3), RFC 9221 unreliable datagrams | packet/lossy fuzz (`10^6`/`10^5`), Retry/Reset/rebind tests, `msquic` 2.5.12 bidirectional interop |
 | HTTP (later) | RFC 9110, 9112, 9113, 9114 | h2spec, differential |
 | TLS (later, likely bind) | RFC 8446 | tlsfuzzer, Wycheproof |

@@ -40969,7 +40969,7 @@ fn check_stateless_reset_migration_and_stale(): i32 fails quic::Error {
     m_pay.resize_zeroed(m_len);
     var i: usize = 0;
     while (i < m_len) { m_pay[i] = ((i *% 17 + 3) & 0xFF) as u8; i += 1; }
-    discard try mc.write(mcid, msid, m_pay.as_slice(), true);
+    discard try mc.write(mcid, msid, &m_pay.as_slice()[0..131072], false);
 
     var m_got = ArrayList<u8>.new();
     var m_buf = ArrayList<u8>.new();
@@ -40984,6 +40984,7 @@ fn check_stateless_reset_migration_and_stale(): i32 fails quic::Error {
         if (!rebind_done && m_got.len() >= 32768) {
             cur_addr = new_addr;
             rebind_done = true;
+            discard try mc.write(mcid, msid, &m_pay.as_slice()[131072..m_len], true);
         }
         discard pump_pair(&mut mc, &mut ms, cur_addr, srv_addr, now);
         while (true) {
@@ -41006,7 +41007,7 @@ fn check_stateless_reset_migration_and_stale(): i32 fails quic::Error {
         if (m_got.len() == m_len && try mc.stream_finished(mcid, msid)) { break; }
         ticks += 1;
     }
-    if (!rebind_done || m_got.len() != m_len) { return ok(52); }
+    if (!rebind_done || !srv_fin || m_got.len() != m_len) { return ok(52); }
     i = 0;
     while (i < m_len) {
         if (m_got[i] != m_pay[i]) { return ok(53); }

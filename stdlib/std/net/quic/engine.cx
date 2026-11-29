@@ -4,6 +4,7 @@
 /// Layer: os.
 module std::net::quic::engine;
 
+import std::collection;
 import std::collection::ArrayList;
 import std::collection::Map;
 import std::crypto;
@@ -524,11 +525,8 @@ extern C fn cb_recv_stream_data(
                     return ngtcp2::NGTCP2_ERR_CALLBACK_FAILURE;
                 }
                 if let p = data {
-                    var i: usize = 0;
-                    while (i < n) {
-                        strm.recv_buf.push(*p.add(i));
-                        i += 1;
-                    }
+                    let s = Slice.from_raw_parts(&p, p, n);
+                    discard collection::try_extend_from_slice(&mut strm.recv_buf, s);
                 }
             }
             let is_fin = (flags & 1) != 0;
@@ -1648,6 +1646,7 @@ fn slot_write_one_stream(
     var vecs: ngtcp2::ngtcp2_vec[16] = [memory::c_zeroed<ngtcp2::ngtcp2_vec>(); 16];
     var vec_chunks: usize[16] = [0; 16];
     var vcnt: usize = 0;
+    var total_vec_bytes: usize = 0;
     var ci: usize = 0;
     var includes_last_chunk = true;
     while (ci < strm.send_chunks.len()) {
@@ -1658,14 +1657,16 @@ fn slot_write_one_stream(
                 break;
             }
             let d = ch.data.as_slice();
+            let rem_len = ch.data.len() - ch.sent;
             unsafe {
                 vecs[vcnt] = ngtcp2::ngtcp2_vec {
                     base: (&raw d[ch.sent]).cast_mut(),
-                    len: (ch.data.len() - ch.sent) as c_size,
+                    len: rem_len as c_size,
                 };
             }
             vec_chunks[vcnt] = ci;
             vcnt += 1;
+            total_vec_bytes += rem_len;
         }
         ci += 1;
     }
@@ -1715,7 +1716,7 @@ fn slot_write_one_stream(
             vi += 1;
         }
     }
-    if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0) {
+    if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) {
         strm.fin_sent = true;
     }
     if (nwrite == (ngtcp2::NGTCP2_ERR_STREAM_DATA_BLOCKED as ngtcp2::ngtcp2_ssize)
@@ -1739,11 +1740,7 @@ fn fill_transmit_from_buf(
     out.ecn = udp::Ecn.from_u8(ecn_u8);
     out.segment_size = 0;
     out.payload.clear();
-    var i: usize = 0;
-    while (i < buf.len()) {
-        out.payload.push(buf[i]);
-        i += 1;
-    }
+    discard collection::try_extend_from_slice(&mut out.payload, buf);
 }
 
 fn try_poll_slot_transmit(
@@ -2040,20 +2037,11 @@ pub fn Engine.write(
             if (can_append_last) {
                 let nchunks = strm.send_chunks.len();
                 let last = &mut **strm.send_chunks.index_mut(nchunks - 1);
-                var i: usize = 0;
-                while (i < accept) {
-                    last.data.push(bytes[i]);
-                    i += 1;
-                }
+                discard collection::try_extend_from_slice(&mut last.data, bytes);
                 if (fin) { last.is_fin = true; }
             } else {
                 var data = ArrayList<u8>.new();
-                data.reserve(accept);
-                var i: usize = 0;
-                while (i < accept) {
-                    data.push(bytes[i]);
-                    i += 1;
-                }
+                discard collection::try_extend_from_slice(&mut data, bytes);
                 strm.send_chunks.push(new SendChunk {
                     start_off: strm.send_total,
                     data: move data,
@@ -2099,24 +2087,20 @@ pub fn Engine.read(
         if (avail < want) {
             want = avail;
         }
-        var i: usize = 0;
-        while (i < want) {
-            out[i] = strm.recv_buf[strm.recv_head + i];
-            i += 1;
+        if (want > 0) {
+            let src_slice = &strm.recv_buf.as_slice()[strm.recv_head .. strm.recv_head + want];
+            unsafe {
+                memory::copy_nonoverlapping(&raw src_slice[0], &raw mut out[0], want);
+            }
         }
         strm.recv_head += want;
         if (strm.recv_head >= strm.recv_buf.len()) {
             strm.recv_buf.clear();
             strm.recv_head = 0;
         } else if (strm.recv_head >= 4096) {
-            let rem = strm.recv_buf.len() - strm.recv_head;
+            let tail = &strm.recv_buf.as_slice()[strm.recv_head .. strm.recv_buf.len()];
             var compacted = ArrayList<u8>.new();
-            compacted.reserve(rem);
-            var k: usize = 0;
-            while (k < rem) {
-                compacted.push(strm.recv_buf[strm.recv_head + k]);
-                k += 1;
-            }
+            discard collection::try_extend_from_slice(&mut compacted, tail);
             strm.recv_buf = move compacted;
             strm.recv_head = 0;
         }

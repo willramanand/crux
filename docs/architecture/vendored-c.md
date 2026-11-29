@@ -38,14 +38,16 @@ checkable pins per library (version, source hash, license); (4) no C++ runtime o
 
 | Lib | License | Rename | Notes |
 |---|---|---|---|
-| AWS-LC (libcrypto + libssl) | Apache-2.0 AND ISC (+ OpenSSL/SSLeay text in LICENSE) | native `BORINGSSL_PREFIX` | C; tests C++ (CI only, never shipped); Windows asm via NASM in CI (D-C9) |
-| libcurl | curl (MIT-style) | own two-pass | OpenSSL backend against prefixed AWS-LC headers; HTTP/2 via nghttp2 |
-| nghttp2 | MIT | own | lib only, no apps / C++ asio |
-| c-ares | MIT | own | DNS for curl + std net |
-| llhttp | MIT | own | generated C, small: may be committed (D-C3) |
-| zlib-ng | Zlib | own (`ZLIB_COMPAT` off, `zng_` API) | still prefixed: hosts may link zlib-ng too |
-| zstd | BSD-3-Clause (dual GPLv2, BSD chosen) | own; asm via objcopy or `ZSTD_DISABLE_ASM` | lib only |
-| ngtcp2 / nghttp3 | MIT | own | HTTP/3, later |
+| AWS-LC (libcrypto + libssl) | Apache-2.0 AND ISC (+ OpenSSL/SSLeay text in LICENSE) | native `BORINGSSL_PREFIX` | Landed (experimental): FIPS-off, `BORINGSSL_NO_STATIC_INITIALIZER`; Windows/Linux prebuilt + `--check-symbols` |
+| libcurl | curl (MIT-style) | own two-pass | Planned: OpenSSL backend against prefixed AWS-LC headers; HTTP/2 via nghttp2 |
+| nghttp2 | MIT | own | Planned: lib only, no apps / C++ asio |
+| c-ares | MIT | own | Planned: DNS for curl + std net |
+| llhttp | MIT | own | Planned: generated C, small: may be committed (D-C3) |
+| zlib-ng | Zlib | own (`ZLIB_COMPAT` off, `zng_` API) | Planned: still prefixed: hosts may link zlib-ng too |
+| lz4 | BSD-2-Clause | own (`crux_lz4_*`) | Landed (experimental, 1.10.0) in `std::compress::lz4` |
+| zstd | BSD-3-Clause (dual GPLv2, BSD chosen) | own; asm via objcopy or `ZSTD_DISABLE_ASM` | Landed (experimental, 1.5.7) in `std::compress::zstd`, `extract_paths` (`LICENSE`, `lib`) |
+| libargon2 | CC0-1.0 OR Apache-2.0 | own (`crux_argon2_*`) | Landed (experimental, 20190702) in `std::crypto::kdf` / `password` |
+| ngtcp2 | MIT | own (`crux_ngtcp2_*`) | Landed (experimental, 1.26.0) in `std::net::quic` over AWS-LC; `nghttp3` planned for HTTP/3 |
 
 Choice per library still confirmed in its std module design doc (std-standards: A/B size, build time).
 

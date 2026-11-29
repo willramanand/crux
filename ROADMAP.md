@@ -2140,7 +2140,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 
 ## R7 Applications
 
-- [ ] JSON (`std::json` J.1/J.2/J.4/J.5 + `std::string::float` landed in `docs/architecture/std-json.md`; J.7 typed decode waits on UA; J.3/J.6/J.8 hardening deferred), hashing, compression; Vortex asset packer with independent archive verification
+- [ ] JSON (`std::json` J.1/J.2/J.4/J.5 + `std::string::float` landed in `docs/architecture/std-json.md`; J.7 typed decode landed in UA; J.3/J.6/J.8 hardening deferred); compression (`std::compress::{lz4,zstd}`) + hashing & crypto (`std::crypto::{sha2,sha3,blake2,blake3,hmac,hkdf,aead,ed25519,x25519,kdf,password}`) landed as `experimental` (`docs/architecture/vortex-net-crypto.md` NC.1–NC.4); `zlib-ng` + Vortex asset packer remain open
 - [ ] More collections, native integration
 
 ## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18) — design: `docs/architecture/concurrency.md`
@@ -2219,8 +2219,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
   - [x] async.md step 9 (`r9-9`, D1091): Rhift FenceWait / PresentWait + Ptah timers as worked examples
         (`examples/async/frame_loop.cx`, async.md `## Worked examples (step 9)`); adoption guide
         `docs/adoption/rhift-veyl-2026-11.md`
-- [ ] Then networking: sockets, DNS (c-ares), TLS (AWS-LC, OS cert store glue = own design step), HTTP client
-      (libcurl) + server (llhttp/nghttp2), per std-standards wrapper rules
+- [ ] Then networking: `std::net::{addr,udp}` (non-blocking UDP, ECN, DF/PMTU, USO/URO) + `std::net::quic` (`Engine` + `Endpoint` over `ngtcp2` 1.26.0 + `AWS-LC`, `experimental`, `docs/architecture/vortex-net-crypto.md` NC.5–NC.8) landed; TCP sockets, DNS (c-ares), OS CA cert store, HTTP client (libcurl) + server (llhttp/nghttp2), and QUIC bulk overlapped IOCP/RIO + `io_uring` GSO/GRO datapath (`0.419x` vs `msquic` bulk follow-up) remain open
 - [x] Rhift need R9-2 (`r9-1` step 1-2: std::task + OsReactor, D1080-D1082): awaitable leaf futures without executor dependency (leaf-operation interface + waker + native-handle reactor hook) (rhift-design.md §7)
 - [x] Rhift need R9-3 (`r9-1` step 2: Registration drop deregisters; async-fn states = step 6): safe cancel on drop of a pending leaf operation (synchronous destructor, no async drop) (rhift-design.md §7)
 - [ ] Rhift module ergonomics (proposal 2026-11-28, after 75-file split): (1) grouped imports `import a::{X, Y}`,

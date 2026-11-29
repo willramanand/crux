@@ -1,0 +1,618 @@
+module quic_bench;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::env;
+import std::fmt::Buffer;
+import std::io;
+import std::net::addr as net;
+import std::net::quic;
+import std::process;
+import std::slice;
+import std::string::StringView;
+import std::task::reactor::OsReactor;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn parse_u64_bytes(b: Slice<u8>): u64? {
+    if (b.len() == 0) { return null; }
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let c = b[i];
+        if (c < 48 || c > 57) { return null; }
+        v = v * 10 + ((c - 48) as u64);
+        i += 1;
+    }
+    return v;
+}
+
+fn hex_val(c: u8): u8? {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    return null;
+}
+
+fn parse_hex32(b: Slice<u8>): u8[32]? {
+    if (b.len() != 64) { return null; }
+    var out: u8[32] = [0; 32];
+    var i: usize = 0;
+    while (i < 32) {
+        if let hi = hex_val(b[i * 2]) {
+            if let lo = hex_val(b[i * 2 + 1]) {
+                out[i] = (hi << 4) | lo;
+            } else { return null; }
+        } else { return null; }
+        i += 1;
+    }
+    return out;
+}
+
+fn format_hex32(h: u8[32], out: &mut u8[64]) {
+    let digits = "0123456789abcdef".bytes();
+    var i: usize = 0;
+    while (i < 32) {
+        (*out)[i * 2] = digits[((h[i] >> 4) & 0xF) as usize];
+        (*out)[i * 2 + 1] = digits[(h[i] & 0xF) as usize];
+        i += 1;
+    }
+}
+
+fn print_ready(port: u16, pin: u8[32]) {
+    var hex_buf: u8[64] = [0; 64];
+    format_hex32(pin, &mut hex_buf);
+    var hex_view = "";
+    unsafe { hex_view = StringView.from_utf8_unchecked(&hex_buf[..]); }
+    var line: u8[256] = [0; 256];
+    var fbuf = Buffer.over(&mut line);
+    discard fbuf.try_write($"READY {port} {hex_view}\n");
+    var stdout = io::stdout();
+    discard io::write_all(&mut stdout, fbuf.as_bytes());
+    discard stdout.flush();
+}
+
+fn print_srv_result(bytes: u64, wall_ns: u64, cpu_ns: u64) {
+    var line: u8[256] = [0; 256];
+    var fbuf = Buffer.over(&mut line);
+    discard fbuf.try_write($"RESULT bytes={bytes} wall_ns={wall_ns} cpu_ns={cpu_ns}\n");
+    var stdout = io::stdout();
+    discard io::write_all(&mut stdout, fbuf.as_bytes());
+    discard stdout.flush();
+}
+
+fn print_cli_result(bytes: u64, wall_ns: u64, p99_us: u64, dgrams: u64) {
+    var line: u8[256] = [0; 256];
+    var fbuf = Buffer.over(&mut line);
+    discard fbuf.try_write($"CLIENT bytes={bytes} wall_ns={wall_ns} p99_us={p99_us} dgrams={dgrams}\n");
+    var stdout = io::stdout();
+    discard io::write_all(&mut stdout, fbuf.as_bytes());
+    discard stdout.flush();
+}
+
+fn sort_u64(arr: &mut ArrayList<u64>) {
+    var i: usize = 1;
+    while (i < arr.len()) {
+        let key = (*arr)[i];
+        var j = i;
+        while (j > 0 && (*arr)[j - 1] > key) {
+            (*arr)[j] = (*arr)[j - 1];
+            j -= 1;
+        }
+        (*arr)[j] = key;
+        i += 1;
+    }
+}
+
+fn run_bulk_server(expected_mib: u64): i32 fails quic::Error {
+    let names: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpns: StringView[1] = ["qbench-bulk"];
+    var scfg = try quic::ServerConfig.new(move id, &alpns[..]);
+    scfg.limits.max_idle_timeout = Duration.from_secs(30);
+    scfg.limits.initial_max_data = 16777216;
+    scfg.limits.initial_max_stream_data_bidi = 4194304;
+    scfg.limits.max_recv_buf_per_stream = 4194304;
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let addr = try srv.local_addr();
+    print_ready(addr.port, pin);
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => { return err(quic::Error.from_io(e)); },
+    };
+    var rbuf = ArrayList<u8>.new();
+    rbuf.resize_zeroed(65536);
+
+    var started = false;
+    var t_wall = Instant.now();
+    var t_cpu = Duration.from_secs(0);
+    var total_bytes: u64 = 0;
+    let ack_interval: u64 = 8388608; // 8 MiB pipeline ACK
+    var next_ack_at: u64 = ack_interval;
+    var ack_byte: u8[1] = [1];
+    var done_sent = false;
+    var done = false;
+    let expect_total = expected_mib * 1048576;
+
+    while (!done) {
+        let out = match rx.block_on(srv.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .incoming { conn: _, remote: _ } => {
+                if (!started) {
+                    started = true;
+                    t_wall = Instant.now();
+                    t_cpu = process::cpu_time();
+                }
+            },
+            .readable { conn, stream } => {
+                while (true) {
+                    let nr = try srv.engine().read(conn, stream, rbuf.as_mut_slice());
+                    if (nr == 0) { break; }
+                    total_bytes += nr as u64;
+                }
+                if (!done_sent) {
+                    while (total_bytes >= next_ack_at) {
+                        discard try srv.engine().write(conn, stream, &ack_byte[..], false);
+                        next_ack_at += ack_interval;
+                    }
+                    if (try srv.engine().stream_finished(conn, stream)) {
+                        var ok_msg = "DONE".bytes();
+                        discard try srv.engine().write(conn, stream, ok_msg, true);
+                        done_sent = true;
+                    }
+                }
+            },
+            .closed { conn: _, reason: _ } => {
+                done = true;
+            },
+            _ => {},
+        }
+    }
+    let wall_ns = t_wall.elapsed().as_nanos() ?? 0;
+    let end_cpu = process::cpu_time();
+    var cpu_ns: u64 = 0;
+    let ec = end_cpu.as_nanos() ?? 0;
+    let sc = t_cpu.as_nanos() ?? 0;
+    if (ec > sc) { cpu_ns = ec - sc; }
+    if (total_bytes < expect_total) { return ok(12); }
+    print_srv_result(total_bytes, wall_ns, cpu_ns);
+    return ok(0);
+}
+
+fn run_bulk_client(port: u16, pin: u8[32], total_mib: u64): i32 fails quic::Error {
+    let alpns: StringView[1] = ["qbench-bulk"];
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpns[..]);
+    ccfg.limits.max_idle_timeout = Duration.from_secs(30);
+    ccfg.limits.initial_max_data = 16777216;
+    ccfg.limits.initial_max_stream_data_bidi = 4194304;
+    var cli = try quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => { return err(quic::Error.from_io(e)); },
+    };
+    let cid = try cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1");
+    var connected = false;
+    while (!connected) {
+        let out = match rx.block_on(cli.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .connected { conn: _ } => { connected = true; },
+            .closed { conn: _, reason: _ } => { return ok(20); },
+            _ => {},
+        }
+    }
+
+    let t_start = Instant.now();
+    let sid = try cli.engine().open_bidi_stream(cid);
+    let chunk_size: usize = 8388608; // 8 MiB
+    var payload = ArrayList<u8>.new();
+    payload.resize_zeroed(chunk_size);
+    var p_i: usize = 0;
+    while (p_i < chunk_size) {
+        payload[p_i] = ((p_i *% 13 + 7) & 0xFF) as u8;
+        p_i += 1;
+    }
+
+    let total_chunks = total_mib / 8;
+    var sent_chunks: u64 = 0;
+    var acks_seen: u64 = 0;
+    var inflight_chunks: u64 = 0;
+    var fin_sent = false;
+    var got_done = false;
+    var ack_buf: u8[128] = [0; 128];
+
+    // Pipeline depth 1 chunk (8 MiB) ahead, keeping memory tiny while saturating socket.
+    while (!got_done) {
+        while (inflight_chunks < 2 && sent_chunks < total_chunks) {
+            let is_last = (sent_chunks + 1) == total_chunks;
+            discard try cli.engine().write(cid, sid, payload.as_slice(), is_last);
+            sent_chunks += 1;
+            inflight_chunks += 1;
+            if (is_last) { fin_sent = true; }
+        }
+        let out = match rx.block_on(cli.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .readable { conn, stream } => {
+                var drained_acks: u64 = 0;
+                while (true) {
+                    let nr = try cli.engine().read(conn, stream, &mut ack_buf[..]);
+                    if (nr == 0) { break; }
+                    drained_acks += nr as u64;
+                }
+                if (try cli.engine().stream_finished(conn, stream)) {
+                    got_done = true;
+                } else {
+                    acks_seen += drained_acks;
+                    if (drained_acks <= inflight_chunks) {
+                        inflight_chunks -= drained_acks;
+                    } else {
+                        inflight_chunks = 0;
+                    }
+                }
+            },
+            .closed { conn: _, reason: _ } => { return ok(21); },
+            _ => {},
+        }
+    }
+    if (!fin_sent) { return ok(22); }
+    let wall_ns = t_start.elapsed().as_nanos() ?? 0;
+    try cli.engine().close(Instant.now(), cid, 0);
+    try cli.pump(Duration.from_millis(10));
+    print_cli_result(total_mib * 1048576, wall_ns, 0, 0);
+    return ok(0);
+}
+
+fn run_mixed_server(clients: usize, chunk_mib: u64): i32 fails quic::Error {
+    let names: StringView[2] = ["127.0.0.1", "localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpns: StringView[1] = ["qbench-mix"];
+    var scfg = try quic::ServerConfig.new(move id, &alpns[..]);
+    scfg.limits.max_connections = 256;
+    scfg.limits.max_idle_timeout = Duration.from_secs(30);
+    scfg.limits.initial_max_data = 8388608;
+    scfg.limits.initial_max_stream_data_bidi = 2097152;
+    scfg.limits.max_recv_buf_per_stream = 2097152;
+    scfg.limits.max_datagram_frame_size = 512;
+    var srv = try quic::Endpoint.server(net::SocketAddr.v4(127, 0, 0, 1, 0), move scfg);
+    let addr = try srv.local_addr();
+    print_ready(addr.port, pin);
+
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(e) => { return err(quic::Error.from_io(e)); },
+    };
+    var rbuf = ArrayList<u8>.new();
+    rbuf.resize_zeroed(65536);
+    var dbuf: u8[512] = [0; 512];
+    var ack_b: u8[1] = [1];
+
+    var started = false;
+    var t_wall = Instant.now();
+    var t_cpu = Duration.from_secs(0);
+    var total_bytes: u64 = 0;
+    var closed_count: usize = 0;
+    var per_conn_bytes: Map<quic::ConnId, u64> = Map<quic::ConnId, u64>.new();
+    var per_conn_next_ack: Map<quic::ConnId, u64> = Map<quic::ConnId, u64>.new();
+    var per_conn_done: Map<quic::ConnId, bool> = Map<quic::ConnId, bool>.new();
+    let ack_step: u64 = 1048576;
+
+    while (closed_count < clients) {
+        let out = match rx.block_on(srv.next()) {
+            ok(v) => move v,
+            err(e) => { return err(quic::Error.from_io(e)); },
+        };
+        let ev = match out {
+            .event { event } => move event,
+            .error { error } => { return err(error); },
+        };
+        match ev {
+            .incoming { conn, remote: _ } => {
+                if (!started) {
+                    started = true;
+                    t_wall = Instant.now();
+                    t_cpu = process::cpu_time();
+                }
+                discard per_conn_bytes.insert(conn, 0);
+                discard per_conn_next_ack.insert(conn, ack_step);
+                discard per_conn_done.insert(conn, false);
+            },
+            .readable { conn, stream } => {
+                var c_total: u64 = 0;
+                if let pt = per_conn_bytes.get(&conn) { c_total = *pt; }
+                var c_next: u64 = ack_step;
+                if let pn = per_conn_next_ack.get(&conn) { c_next = *pn; }
+                var already_done = false;
+                if let pd = per_conn_done.get(&conn) { already_done = *pd; }
+                while (true) {
+                    let nr = try srv.engine().read(conn, stream, rbuf.as_mut_slice());
+                    if (nr == 0) { break; }
+                    total_bytes += nr as u64;
+                    c_total += nr as u64;
+                }
+                if (!already_done) {
+                    while (c_total >= c_next) {
+                        discard try srv.engine().write(conn, stream, &ack_b[..], false);
+                        c_next += ack_step;
+                    }
+                    discard per_conn_bytes.insert(conn, c_total);
+                    discard per_conn_next_ack.insert(conn, c_next);
+                    if (try srv.engine().stream_finished(conn, stream)) {
+                        let done_b = "DONE".bytes();
+                        discard try srv.engine().write(conn, stream, done_b, true);
+                        discard per_conn_done.insert(conn, true);
+                    }
+                } else {
+                    discard per_conn_bytes.insert(conn, c_total);
+                }
+            },
+            .datagram { conn } => {
+                while (true) {
+                    if let dn = try srv.engine().recv_datagram(conn, &mut dbuf[..]) {
+                        total_bytes += (dn as u64) * 2;
+                        discard srv.engine().send_datagram(conn, &dbuf[0..dn]);
+                    } else { break; }
+                }
+            },
+            .closed { conn: _, reason: _ } => {
+                closed_count += 1;
+            },
+            _ => {},
+        }
+    }
+    let wall_ns = t_wall.elapsed().as_nanos() ?? 0;
+    let end_cpu = process::cpu_time();
+    var cpu_ns: u64 = 0;
+    let ec = end_cpu.as_nanos() ?? 0;
+    let sc = t_cpu.as_nanos() ?? 0;
+    if (ec > sc) { cpu_ns = ec - sc; }
+    let min_expected = (clients as u64) * chunk_mib * 1048576;
+    if (total_bytes < min_expected) { return ok(13); }
+    print_srv_result(total_bytes, wall_ns, cpu_ns);
+    return ok(0);
+}
+
+fn mixed_client_worker(port: u16, pin: u8[32], chunk_mib: u64, with_dgrams: bool): (u64, ArrayList<u64>) {
+    var lats = ArrayList<u64>.new();
+    let alpns: StringView[1] = ["qbench-mix"];
+    var ccfg = match quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpns[..]) {
+        ok(c) => move c,
+        err(_) => { return (0, move lats); },
+    };
+    ccfg.limits.max_idle_timeout = Duration.from_secs(30);
+    ccfg.limits.initial_max_data = 8388608;
+    ccfg.limits.initial_max_stream_data_bidi = 2097152;
+    if (with_dgrams) {
+        ccfg.limits.max_datagram_frame_size = 512;
+    }
+    var cli = match quic::Endpoint.client(net::SocketAddr.v4(127, 0, 0, 1, 0), move ccfg) {
+        ok(c) => move c,
+        err(_) => { return (0, move lats); },
+    };
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, port);
+    let cid = match cli.engine().connect(Instant.now(), srv_addr, "127.0.0.1") {
+        ok(c) => c,
+        err(_) => { return (0, move lats); },
+    };
+    var rx = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => { return (0, move lats); },
+    };
+    var connected = false;
+    while (!connected) {
+        let ev_o = match rx.block_on(cli.next()) {
+            ok(o) => move o,
+            err(_) => { return (0, move lats); },
+        };
+        let ev = match ev_o { .event { event } => move event, .error { error: _ } => { return (0, move lats); }, };
+        match ev {
+            .connected { conn: _ } => { connected = true; },
+            .closed { conn: _, reason: _ } => { return (0, move lats); },
+            _ => {},
+        }
+    }
+
+    let sid = match cli.engine().open_bidi_stream(cid) {
+        ok(s) => s,
+        err(_) => { return (0, move lats); },
+    };
+    let csize: usize = 1048576;
+    var payload = ArrayList<u8>.new();
+    payload.resize_zeroed(csize);
+    var total_chunks = chunk_mib;
+    var sent_chunks: u64 = 0;
+    var inflight: u64 = 0;
+    var got_done = false;
+    var ack_buf: u8[64] = [0; 64];
+    var dbuf: u8[512] = [0; 512];
+    var dmsg: u8[256] = [0x2A; 256];
+    let epoch = Instant.now();
+    var last_dg = epoch;
+    var dg_sent: u64 = 0;
+
+    while (!got_done) {
+        while (inflight < 2 && sent_chunks < total_chunks) {
+            let is_last = (sent_chunks + 1) == total_chunks;
+            discard cli.engine().write(cid, sid, payload.as_slice(), is_last);
+            sent_chunks += 1;
+            inflight += 1;
+        }
+        if (with_dgrams) {
+            let now = Instant.now();
+            let dt = now.duration_since(last_dg).as_nanos() ?? 0;
+            if (dg_sent == 0 || dt >= 50000000) {
+                let ts_ns = now.duration_since(epoch).as_nanos() ?? 0;
+                var bi: usize = 0;
+                while (bi < 8) {
+                    dmsg[bi] = ((ts_ns >> (bi * 8)) & 0xFF) as u8;
+                    bi += 1;
+                }
+                discard cli.engine().send_datagram(cid, &dmsg[..]);
+                last_dg = now;
+                dg_sent += 1;
+            }
+        }
+        var stop = false;
+        var got_ev: quic::Event? = null;
+        match rx.block_on(cli.next()) {
+            ok(o) => {
+                match o {
+                    .event { event } => { got_ev = move event; },
+                    .error { error: _ } => { stop = true; },
+                }
+            },
+            err(_) => { stop = true; },
+        }
+        if (stop) { break; }
+        if let ev = got_ev {
+            match ev {
+                .readable { conn, stream } => {
+                    var drained: u64 = 0;
+                    while (true) {
+                        match cli.engine().read(conn, stream, &mut ack_buf[..]) {
+                            ok(nr) => {
+                                if (nr == 0) { break; }
+                                drained += nr as u64;
+                            },
+                            err(_) => { break; },
+                        }
+                    }
+                    match cli.engine().stream_finished(conn, stream) {
+                        ok(f) => { if (f) { got_done = true; } },
+                        err(_) => {},
+                    }
+                    if (drained <= inflight) { inflight -= drained; } else { inflight = 0; }
+                },
+                .datagram { conn } => {
+                    while (true) {
+                        match cli.engine().recv_datagram(conn, &mut dbuf[..]) {
+                            ok(opt_n) => {
+                                if let dn = opt_n {
+                                    if (dn >= 8) {
+                                        var sent_ns: u64 = 0;
+                                        var bi: usize = 0;
+                                        while (bi < 8) {
+                                            sent_ns = sent_ns | ((dbuf[bi] as u64) << (bi * 8));
+                                            bi += 1;
+                                        }
+                                        let now_ns = Instant.now().duration_since(epoch).as_nanos() ?? sent_ns;
+                                        if (now_ns >= sent_ns) {
+                                            lats.push((now_ns - sent_ns) / 1000);
+                                        }
+                                    }
+                                } else { break; }
+                            },
+                            err(_) => { break; },
+                        }
+                    }
+                },
+                .closed { conn: _, reason: _ } => { stop = true; },
+                _ => {},
+            }
+            if (stop) { break; }
+        }
+    }
+    discard cli.engine().close(Instant.now(), cid, 0);
+    discard cli.pump(Duration.from_millis(10));
+    return (dg_sent, move lats);
+}
+
+fn run_mixed_client(port: u16, pin: u8[32], clients: usize, chunk_mib: u64, with_dgrams: bool): i32 {
+    let t_start = Instant.now();
+    var handles: ArrayList<thread::JoinHandle<(u64, ArrayList<u64>)>> = ArrayList.new();
+    var i: usize = 0;
+    while (i < clients) {
+        let p_copy = pin;
+        let h = thread::start(fn[move port, move p_copy, move chunk_mib, move with_dgrams](): (u64, ArrayList<u64>) {
+            return mixed_client_worker(port, p_copy, chunk_mib, with_dgrams);
+        });
+        handles.push(move h);
+        i += 1;
+    }
+    var all_lats = ArrayList<u64>.new();
+    var total_dgrams: u64 = 0;
+    while (handles.len() > 0) {
+        if let h = handles.pop() {
+            let (dg, lats) = (move h).join();
+            total_dgrams += dg;
+            var k: usize = 0;
+            while (k < lats.len()) {
+                all_lats.push(lats[k]);
+                k += 1;
+            }
+        }
+    }
+    let wall_ns = t_start.elapsed().as_nanos() ?? 0;
+    var p99_us: u64 = 0;
+    if (all_lats.len() > 0) {
+        sort_u64(&mut all_lats);
+        let idx = (all_lats.len() * 99) / 100;
+        p99_us = all_lats[idx];
+    }
+    print_cli_result((clients as u64) * chunk_mib * 1048576, wall_ns, p99_us, total_dgrams);
+    return 0;
+}
+
+fn main(): i32 {
+    let args = env::args();
+    if (args.len() < 2) { return 2; }
+    let mode = args[1].as_bytes();
+    if (slice::eq<u8>(mode, "bulk-server".bytes())) {
+        var mib: u64 = 1024;
+        if (args.len() >= 3) {
+            mib = parse_u64_bytes(args[2].as_bytes()) ?? 1024;
+        }
+        return match run_bulk_server(mib) { ok(c) => c, err(_) => 91, };
+    }
+    if (slice::eq<u8>(mode, "bulk-client".bytes())) {
+        if (args.len() < 5) { return 3; }
+        let port = (parse_u64_bytes(args[2].as_bytes()) ?? 0) as u16;
+        if let pin = parse_hex32(args[3].as_bytes()) {
+            let mib = parse_u64_bytes(args[4].as_bytes()) ?? 1024;
+            return match run_bulk_client(port, pin, mib) { ok(c) => c, err(_) => 92, };
+        }
+        return 4;
+    }
+    if (slice::eq<u8>(mode, "mixed-server".bytes())) {
+        let clients = (parse_u64_bytes(args[2].as_bytes()) ?? 32) as usize;
+        let cmib = parse_u64_bytes(args[3].as_bytes()) ?? 16;
+        return match run_mixed_server(clients, cmib) { ok(c) => c, err(_) => 93, };
+    }
+    if (slice::eq<u8>(mode, "mixed-client".bytes())) {
+        if (args.len() < 7) { return 5; }
+        let port = (parse_u64_bytes(args[2].as_bytes()) ?? 0) as u16;
+        if let pin = parse_hex32(args[3].as_bytes()) {
+            let clients = (parse_u64_bytes(args[4].as_bytes()) ?? 32) as usize;
+            let cmib = parse_u64_bytes(args[5].as_bytes()) ?? 16;
+            let dg_flag = (parse_u64_bytes(args[6].as_bytes()) ?? 1) != 0;
+            return run_mixed_client(port, pin, clients, cmib, dg_flag);
+        }
+        return 6;
+    }
+    return 7;
+}
