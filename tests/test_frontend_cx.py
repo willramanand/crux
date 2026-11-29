@@ -3210,6 +3210,31 @@ pub fn main(): i32 {
 """,
 }
 
+INSTANCE_ARG_FILES = {
+    "main.cx": """module main;
+
+pub interface Into<T> {
+    fn into(self: &Self): T;
+}
+
+pub struct G<T> {
+    v: T;
+}
+
+pub struct H impl Into<G<i32>> {
+    x: i32;
+}
+
+pub fn H.into(self: &Self): G<i64> {
+    return G<i64>{v: 0};
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 QUALIFIED_LIST_FILES = {
     "main.cx": """module main;
 
@@ -4042,6 +4067,8 @@ def crux_checker(cruxc, work):
         "conform list 0", "conform list 1",
         "a conditional conformance bound is an interface; marker and closure bounds are not implemented here",
         "a bounded member cannot implement Show.show for every instance; make the conformance conditional: `Pair<T: Same> impl Show;`"])
+    types_parity(cruxc, work, "instance-interface-argument", INSTANCE_ARG_FILES, [
+        "conform list 1", "'into' does not match the signature Into requires (after Self = main::H)"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

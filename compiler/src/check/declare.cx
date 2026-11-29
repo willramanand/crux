@@ -5769,9 +5769,14 @@ fn resolve_interface(c: &mut C, v: &View, root: u32, it: u32, istart: u32, iend:
         var amod = no_index;
         let kind = c.types.kind(rt);
         if (kind == table::k_struct || kind == table::k_enum) {
-            let n = nominal_of(c, rt);
+            var n = nominal_of(c, rt);
             if (n == 0) {
-                return punt(c, "conform-args-instance");
+                // An instance (`Vec<u8>`): its template's module.
+                let inst = instance_of(c, rt);
+                if (inst == 0 || c.g.i_nom[inst - 1] == tuple_nom) {
+                    return punt(c, "conform-args-instance");
+                }
+                n = c.g.i_nom[inst - 1] as usize + 1;
             }
             amod = c.u_module[c.g.n_unit[n - 1] as usize];
         }
