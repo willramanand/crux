@@ -6720,19 +6720,45 @@ fn receiver_target(c: &mut C, v: &View, f: u32): u8 {
 
 // conformance_target of owner spelling `t` (a qualified member's receiver, a qualified
 // associated definition's owner) at `start..end` into `c.rt`.
+// As checker.cpp conformance_target: a name find_template does not find as a generic struct /
+// enum resolves as written; another module's template is E0901, a template with args E0102.
 fn owner_target(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
-    let id = c.names.intern(type_name(v, t));
-    let unit = c.unit;
-    var n = registered(c, unit, id, 0);
-    if (n == 0) {
-        n = registered(c, unit, id, 1);
+    let name = type_name(v, t);
+    var target = c.unit;
+    var member = c.names.intern(name);
+    let selected = module_member(c, name);
+    if (c.punt) {
+        return stop;
     }
-    if (n == 0 || c.n_generic[n - 1] > 1) {
-        return punt(c, "conform-qualified-target");
+    var template = selected || last_dot(name, name.len()) == name.len();
+    if (selected) {
+        target = c.m_unit;
+        member = c.m_member;
     }
-    if (c.n_generic[n - 1] == 1) {
+    var n: usize = 0;
+    if (template) {
+        let tu = target as usize;
+        if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
+            return punt(c, "type-foreign");
+        }
+        n = registered(c, target, member, 0);
+        if (n == 0 || c.n_generic[n - 1] == 0) {
+            n = registered(c, target, member, 1);
+        }
+        template = n != 0 && c.n_generic[n - 1] == 1;
+    }
+    if (template) {
+        if (target != c.unit) {
+            msg_start(c);
+            msg_text(c, "impls for a generic type of another module are not implemented");
+            return fail(c, "E0901", start, end);
+        }
         if (view::has(v, t, CxfTag.args)) {
-            return punt(c, "conform-qualified-target");
+            msg_start(c);
+            msg_text(c, "a conformance for a generic type names the template bare (");
+            c.msg.extend_from_slice(name);
+            msg_text(c, " impl I); its type parameters are implicit, one conformance for every instance");
+            return fail(c, "E0102", start, end);
         }
         return self_instance(c, n - 1);
     }
@@ -6895,21 +6921,12 @@ fn conform_unused(c: &mut C, v: &View): u8 {
                 if (if_home(c, px) != if_home(c, qx)) {
                     return punt(c, "conform-qualified-order");
                 }
-                if (px == qx) {
-                    let pa = c.cf.qf_arg_first[p] as usize;
-                    let qa = c.cf.qf_arg_first[q] as usize;
-                    let count = c.cf.qf_arg_count[q] as usize;
-                    var same = count == c.cf.qf_arg_count[p] as usize;
-                    for (var a: usize = 0; same && a < count; a += 1) {
-                        same = c.cf.qf_args[pa + a] == c.cf.qf_args[qa + a];
-                    }
-                    if (!same) {
-                        return punt(c, "conform-qualified-order");
-                    }
-                }
             }
             if (at == order.len() && qualified_before(c, q, p)) {
                 at = o;
+            }
+            if (c.punt) {
+                return stop;
             }
         }
         order.insert(at, q as u32);
@@ -6946,11 +6963,37 @@ fn qualified_before(c: &mut C, q: usize, p: usize): bool {
     if (c.cf.qf_if[q] != c.cf.qf_if[p]) {
         return c.cf.qf_if[q] < c.cf.qf_if[p];
     }
+    // The arguments' display text, each followed by `,`.
+    a.clear();
+    b.clear();
+    if (!qualified_args_text(c, q, &mut a) || !qualified_args_text(c, p, &mut b)) {
+        punt(c, "qualified-display");
+        return false;
+    }
+    if (!slice::eq<u8>(a.as_slice(), b.as_slice())) {
+        return bytes_before(a.as_slice(), b.as_slice());
+    }
     a.clear();
     a.extend_from_slice(c.names.bytes_of(c.cf.qf_method[q]));
     b.clear();
     b.extend_from_slice(c.names.bytes_of(c.cf.qf_method[p]));
     return bytes_before(a.as_slice(), b.as_slice());
+}
+
+// Qualified member `q`'s arguments as the map key spells them (display_type + `,` each).
+fn qualified_args_text(c: &mut C, q: usize, out: &mut ArrayList<u8>): bool {
+    let first = c.cf.qf_arg_first[q] as usize;
+    for (var k = first; k < first + c.cf.qf_arg_count[q] as usize; k += 1) {
+        let saved = c.msg.len();
+        let t = c.cf.qf_args[k];
+        if (!display_type(c, t)) {
+            return false;
+        }
+        out.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        out.push(b',');
+        c.msg.truncate(saved);
+    }
+    return true;
 }
 
 // checker.cpp check_statements over the unit's statement records (`conform statement` lines).

@@ -3590,6 +3590,68 @@ pub fn main(): i32 {
 """,
 }
 
+# P3.4b L3: unused qualified members of one owner + interface sort by their arguments' display text (the C++ map key), then the method.
+QUALIFIED_ORDER_FILES = {
+    "lib.cx": """module lib;
+
+pub struct Far<T> {
+    x: T;
+}
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+""",
+    "main.cx": """module main;
+
+import lib;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+pub interface Into<T> {
+    fn into(self: &Self): T;
+}
+
+pub struct A impl Show {
+    x: i32;
+}
+
+pub fn A.show(self: &Self): i32 {
+    return 0;
+}
+
+pub fn A.Into<u8>.into(self: &Self): u8 {
+    return 0;
+}
+
+pub fn A.Into<i64>.into(self: &Self): i64 {
+    return 0;
+}
+
+pub fn A.Into<bool>.into(self: &Self): bool {
+    return true;
+}
+
+pub fn A.Into<i32>.into(self: &Self): i32 {
+    return 0;
+}
+
+pub struct H<T> impl Show {
+    x: T;
+}
+
+pub fn H.Show.show(self: &Self): i32 {
+    return 0;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5341,6 +5403,10 @@ def crux_checker(cruxc, work):
         "diag E0102 157..158 \\\"interface has no associated type 'Item'\\\"",
         "'two' does not match the signature Pair requires (after Self = main::C)",
         "diag E0102 253..254"])
+    types_parity(cruxc, work, "qualified-order", QUALIFIED_ORDER_FILES, [
+        "diag E0413 377..443 \\\"'A.Into<bool>.into' is not a requirement",
+        "diag E0413 447..508 \\\"'A.Into<i32>.into' is not a requirement",
+        "'A.Into<u8>.into' is not a requirement of a conformance of A (qualifier names no listed conformance)"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
