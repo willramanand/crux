@@ -230,6 +230,8 @@ pub struct B {
     /// shows a type (`typed`, D-P3.205) punts.
     spelled: bool;
     typed: bool;
+    /// The last check_if had every arm leave (C++ registers an enclosing `if` statement form).
+    if_left: bool;
     reason: ArrayList<u8>;
     d_code: ArrayList<u8>;
     d_start: u32;
@@ -317,6 +319,7 @@ pub fn B.new(): B {
         punted: false,
         spelled: false,
         typed: false,
+        if_left: false,
         reason: ArrayList<u8>.new(),
         d_code: ArrayList<u8>.new(),
         d_start: 0,
@@ -3114,9 +3117,15 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
             }
         }
         if (!b.stop && value != 0) {
-            // A leaving body already failed E0901, so only a `never` call leaves here.
+            // A leaving body already failed E0102, so only a `never` call leaves here.
+            b.if_left = false;
             terminates = arm_value(b, cx, v, value, common, false);
             arm_type = ty(b, value);
+            if (!b.stop && b.if_left && kind(b, cx, v, value) == e_match) {
+                // C++ check_if_expression `nested`: an arm's `if` value whose arms all leave
+                // makes this `if` take its statement form (D1121), not ported yet.
+                punt(b, "if-form".bytes());
+            }
         }
         pop_frame(b);
         if (b.stop) {
@@ -3142,6 +3151,13 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
         }
         all_return = all_return && terminates;
     }
+    if (all_return && !common_set) {
+        // checker.cpp if_arms_done (D1119): no arm gives a value and none is expected.
+        say(b, "every arm of this `if` expression leaves (`return` / `break` / a panic), so it has no value; write it as an `if (..) { .. } else { .. }` statement".bytes());
+        fail(b, "E0102".bytes(), v.starts[e as usize], v.ends[e as usize]);
+        return false;
+    }
+    b.if_left = all_return;
     if (common_set) {
         set_type(b, e, common);
     } else {
@@ -3150,8 +3166,9 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
     return all_return;
 }
 
-// checker.cpp value_match_block_arm for an `if` arm: statements before the arm's value are
-// straight-line and do not leave; a value-less arm leaves with straight-line statements.
+// checker.cpp value_match_block_arm for an `if` arm: statements before the arm's value do
+// not leave; a value-less arm leaves. Arms the C++ side gives the `if` statement form (D1121:
+// nested control flow, `break` / `continue`) punt `if-form` (port carry).
 fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, terminates: bool) {
     var straight = v.subs[body as usize] == s_block;
     var loop_exit = false;
@@ -3176,9 +3193,12 @@ fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, termi
     let s = v.starts[arm as usize];
     let x = v.ends[arm as usize];
     if (has_value) {
-        if (!straight || terminates) {
-            say(b, "an `if` expression arm supports only straight-line statements (`let`, assignments, calls, `discard`) before its value for now (`return` / `break` / nested control flow: use an `if` statement)".bytes());
-            fail(b, "E0901".bytes(), s, x);
+        if (terminates || loop_exit) {
+            say(b, "this `if` expression arm always leaves (`return` / `break` / a panic) before its value, so the value is never reached; remove the value or the leaving statement".bytes());
+            fail(b, "E0102".bytes(), s, x);
+        } else if (!straight) {
+            // D1121: nested control flow before the value takes the `if` statement form.
+            punt(b, "if-form".bytes());
         }
         return;
     }
@@ -3186,12 +3206,12 @@ fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, termi
         return;
     }
     if (!terminates && !loop_exit) {
-        say(b, "an `if` expression arm must end in its value (an expression without `;`: `{ a }`) or leave with `return` or a panic".bytes());
+        say(b, "an `if` expression arm must end in its value (an expression without `;`: `{ a }`) or leave with `return`, `break` or a panic".bytes());
         fail(b, "E0102".bytes(), s, x);
         return;
     }
-    say(b, "an `if` expression arm supports only straight-line statements ending in `return` or a panic for now (`break` / `continue` / nested control flow: use an `if` statement)".bytes());
-    fail(b, "E0901".bytes(), s, x);
+    // D1121: `break` / `continue` or nested control flow, then leaving: the statement form.
+    punt(b, "if-form".bytes());
 }
 
 // TypeId `t` holds no result and no linear value (contains_result / contains_linear false):

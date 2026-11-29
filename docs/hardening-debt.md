@@ -2721,7 +2721,7 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 ## if expression (`if-expr` carry, `async-generic`, velocity mode)
 - gap: the statement form (D1120 `if let name =`, D1121 nested control flow / `break` in an arm) serves only a whole `let` initializer, `return` value, `x = ..` assignment or `discard`; inside a larger expression (`1 + if ..`, a call argument) it is E0901 "bind it with `let` first" | src/checker.cpp if_statement_form.
 - gap: `await` in an `if let PATTERN =` / `match` expression arm stays refused (D1118 lifts only `if` arms; the statement form would serve them too) | src/async_transform.cpp lift.
-- gap: the self-hosted checker (compiler/src/check) does not mirror D1119-D1121 (the grammar mirrors D1120's parse) | compiler/src/check.
+- gap: the self-hosted checker (compiler/src/check/body.cx check_if) mirrors D1119 and the D1121 messages but punts `if-form` (frontend-diff counted skip) where C++ takes the `if` statement form (nested control flow / `break` in an arm, a leaving `else if`); `if let name =` (D1120) and await in arms (D1118) not mirrored (the grammar mirrors D1120's parse) | compiler/src/check.
 ## float holes + scalar bit casts (`float-fmt`, velocity mode)
 - gap: `E` / `e` / `G` float specifiers are E0901 (R5.9c) | src/checker.cpp hole_format.
 - perf: every `F` hole runs the exact BigInt path (~2.7 KB zeroed stack: 1280 B BigInt + 1392 B text) even for `{x:F2}` of a small value; add a u64 / u128 fast path when m * 5^n fits, A/B vs C `snprintf` | stdlib/std/string/float.cx format_f64_fixed.

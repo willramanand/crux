@@ -6546,6 +6546,21 @@ fn nested(c: bool): i32 {
     return m;
 }
 
+fn chained(c: bool, d: bool): i32 {
+    let f = if c { 1 } else if d { return 2; } else { return 3; };
+    return f;
+}
+
+fn early(c: bool): i32 {
+    let g = if c { return 1; 2 } else { 3 };
+    return g;
+}
+
+fn gone(c: bool): i32 {
+    discard if c { return 1; } else { return 2; };
+    return 0;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -7552,10 +7567,14 @@ BODY_SPELLED_BODIES = 5
 BODY_SPELLED_FAILED = 2
 BODY_SPELLED_LINES = []
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
-                     "supports only straight-line statements ending in `return`",
-                     "supports only straight-line statements (`let`"]
-BODY_IF_EXPR_BODIES = 9
+                     "or leave with `return`, `break` or a panic",
+                     "this `if` expression arm always leaves",
+                     "every arm of this `if` expression leaves"]
+BODY_IF_EXPR_BODIES = 12
 BODY_IF_EXPR_FAILED = 4
+# D1121: arms the C++ checker gives the `if` statement form (break / nested control flow /
+# a leaving `else if`) punt on the Crux side until the port carries the form.
+BODY_IF_EXPR_PUNTS = [("loopy", "if-form"), ("nested", "if-form"), ("chained", "if-form")]
 BODY_IF_EXPR_LINES = ['e 21 "if" 52..73 "i32"', 'e 21 "if" 121..167 "u8"',
                       'e 21 "if" 228..301 "i32"', 'e 21 "if" 363..392 "i32"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
@@ -7757,7 +7776,7 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-on-type", BODY_ON_TYPE_FILES, BODY_ON_TYPE_BODIES,
                  BODY_ON_TYPE_FAILED, BODY_ON_TYPE_WANT, BODY_ON_TYPE_LINES)
     body_project(cruxc, work, "bodies-if-expr", BODY_IF_EXPR_FILES, BODY_IF_EXPR_BODIES,
-                 BODY_IF_EXPR_FAILED, BODY_IF_EXPR_WANT, BODY_IF_EXPR_LINES)
+                 BODY_IF_EXPR_FAILED, BODY_IF_EXPR_WANT, BODY_IF_EXPR_LINES, BODY_IF_EXPR_PUNTS)
     body_project(cruxc, work, "bodies-try-wrap", BODY_TRY_WRAP_FILES, BODY_TRY_WRAP_BODIES,
                  BODY_TRY_WRAP_FAILED, BODY_TRY_WRAP_WANT, BODY_TRY_WRAP_LINES)
     body_project(cruxc, work, "bodies-index-op", BODY_INDEX_OP_FILES, BODY_INDEX_OP_BODIES,
@@ -7791,21 +7810,39 @@ def body_parity(cruxc, work):
                  BODY_SPELLED_WANT, BODY_SPELLED_LINES)
 
 
-def body_project(cruxc, work, name, files, bodies, failed, want, lines):
+def body_project(cruxc, work, name, files, bodies, failed, want, lines, punts=()):
     """Project `name` checks the same under both frontends, every body in reach (none
-    unsupported), `bodies` bodies of which `failed` fail, and the main unit holds every `want`
-    message and every dump line in `lines`."""
+    unsupported but the `punts` (body, reason) pairs, frontend_diff's counted skips),
+    `bodies` bodies of which `failed` fail, and the main unit holds every `want` message and
+    every dump line in `lines`."""
     result = types_parity(cruxc, work, name, files, [])
     main = dict(dump_units(result["crux"])).get("main", "")
-    check(main != "" and main == dict(dump_units(result["cxx"])).get("main"),
-          f"{name}: crux unit == cxx unit")
-    check(" unsupported" not in main and main.count("\n  body ") == bodies and
+    cxx_main = splice_punts(main, dict(dump_units(result["cxx"])).get("main", ""), punts)
+    check(main != "" and main == cxx_main, f"{name}: crux unit == cxx unit")
+    check(main.count(" unsupported") == len(punts) and main.count("\n  body ") == bodies and
           main.count(" failed\n") == failed,
-          f"{name}: {bodies} bodies, {failed} failed, none unsupported")
+          f"{name}: {bodies} bodies, {failed} failed, unsupported only {list(punts)}")
     missing = [w for w in want if w not in main]
     check(not missing, f"{name}: sample covers {missing or want}")
     for line in lines:
         check(line in main, f"{name}: tree holds {line!r}")
+
+
+def splice_punts(crux_main, cxx_main, punts):
+    """`cxx_main` with the section of each `punts` (body, reason) the Crux unit punts as
+    `body "<name>" unsupported <reason>` replaced by that Crux section."""
+    pattern = r"(?m)^(?=  body \")"
+    crux = {part.split('"', 2)[1]: part for part in re.split(pattern, crux_main)
+            if part.startswith("  body ")}
+    out = []
+    for part in re.split(pattern, cxx_main):
+        body = part.split('"', 2)[1] if part.startswith("  body ") else None
+        mine = crux.get(body, "")
+        if any(body == b and mine.startswith(f'  body "{b}" unsupported {r}\n')
+               for b, r in punts):
+            part = mine
+        out.append(part)
+    return "".join(out)
 
 
 def dump_units(text):

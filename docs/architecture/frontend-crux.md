@@ -865,6 +865,9 @@ Implementation notes (c3 part 5, `p3-2i`, 2026-11-29, PARTIAL): 37186 (of 75609,
   match_arm_body's if-arm rules (statements before the value, value_match_block_arm E0102 / E0901 text,
   "`if` expression arms must have a common type"). void_call_value now also in match expression arms (a void
   call checks without the arms' type, leaves on a `never` fn). `if let` expressions still punt (if-expr).
+  Lane C `async-generic` (D1119, D1121): D1119 "every arm .. leaves" + the new arm E0102 texts mirrored;
+  arms C++ gives the `if` statement form (nested control flow / `break` before or as the arm's exit, a
+  leaving `else if` value) punt `if-form` until the port carries that rewrite (debt `## if expression`).
 - D-P3.167 try error wrapping: wrap_variant for this unit's error enum (a `wraps` variant over the operand's
   error), else E0302; a two-step wrap (E0305) punts try-wrap-step. A match / if against an expected optional
   skips the Present (C++ excludes Match), so arms check against the optional.
