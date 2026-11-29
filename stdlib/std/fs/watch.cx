@@ -288,7 +288,7 @@ fn watcher_new_view(root: PathView, options: WatchOptions): Watcher fails io::Er
         }
         w.dir_handle = infd;
         let root_copy = Path.from_os(os_copy(w.root.as_bytes()));
-        match posix_add_tree(&mut w, root_copy) {
+        match posix_add_tree(&mut w, move root_copy) {
             ok() => {},
             err(e) => { return err(e); },
         }
@@ -316,10 +316,13 @@ fn posix_add_tree(w: &mut Watcher, dir: Path) fails io::Error {
         if (match sys::read_dir(dir.as_bytes(), &mut names, &mut kinds) { ok() => true, err(_) => false, }) {
             for (var i: usize = 0; i < names.len(); i += 1) {
                 var sub = dir.view().join(PathView.from_bytes(names[i].as_bytes()));
-                if let st = sys::stat_path(sub.as_bytes(), false) {
-                    if (st.kind == sys::KIND_DIR) {
-                        try posix_add_tree(w, move sub);
-                    }
+                var is_dir = false;
+                match sys::stat_path(sub.as_bytes(), false) {
+                    ok(st) => { is_dir = st.kind == sys::KIND_DIR; },
+                    err(_) => {},
+                }
+                if (is_dir) {
+                    try posix_add_tree(w, move sub);
                 }
             }
         }
