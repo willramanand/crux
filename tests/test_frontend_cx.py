@@ -3850,6 +3850,128 @@ fn main(): i32 {
 }""",
 }
 
+# P3.4b (D-P3.140): `ReloadSafe` is a marker bound (a parameter arg meets it by declaring it)
+RELOAD_SAFE_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct Slot<T: ReloadSafe> { x: i32; }
+
+struct Twice<T: ReloadSafe + ReloadSafe> { x: i32; }
+
+struct Box<T> { x: i32; }
+
+Box<T: ReloadSafe> impl Show;
+
+fn Box.show(self: &Self): i32 {
+    return 1;
+}
+
+fn keep<U: ReloadSafe>(s: &Slot<U>): i32 {
+    return 1;
+}
+
+fn loose<U>(s: &Slot<U>): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
+# P3.4b (D-P3.141): a C fn pointer part by value: c struct / c union (c_record), a distinct /
+# c enum over an integer of at most 64 bits (c_distinct_value), a native record is E0609
+C_FN_RECORD_FILES = {
+    "main.cx": """module main;
+
+c struct Point {
+    x: i32;
+    y: f32;
+}
+
+c union Word {
+    whole: u32;
+    bytes: u8[4];
+}
+
+c enum Mode: i32 {
+    A = 0,
+}
+
+distinct Handle: u64;
+
+distinct Ratio: f64;
+
+struct Native {
+    a: i32;
+}
+
+enum Pick {
+    One,
+}
+
+type OnPoint = extern C fn(Point): Word;
+
+type OnMode = extern C fn(Mode, Handle): Mode;
+
+type Later = extern C fn(Tail): i32;
+
+struct CallA {
+    a: extern C fn(Native);
+}
+
+struct CallB {
+    b: extern C fn(): Pick;
+}
+
+struct CallC {
+    c: extern C fn(Ratio);
+}
+
+distinct Tail: c_int;
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
+# P3.4b (D-P3.142): an export C signature naming a later unit's c struct of written scalars
+LATER_RECORD_FILES = {
+    "main.cx": """module main;
+import lib;
+
+struct Native {
+    a: i32;
+}
+
+export C fn make(): lib::Rec {
+    return lib::Rec { a: 1, b: 2 };
+}
+
+export C fn take(r: lib::Rec): u32 {
+    return r.a;
+}
+
+export C fn bad(n: Native): u32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+    "lib.cx": """module lib;
+
+pub c struct Rec {
+    pub a: u32;
+    pub b: u64;
+}
+""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -6654,6 +6776,16 @@ def crux_checker(cruxc, work):
         "type main::B does not implement Conv"])
     types_parity(cruxc, work, "conditional-requests", CONDITIONAL_REQUEST_FILES, [
         "type main::Box<main::No> does not implement Show"])
+    types_parity(cruxc, work, "reload-safe", RELOAD_SAFE_FILES, [
+        "duplicate bound 'ReloadSafe'",
+        "a conditional conformance bound is an interface; marker and closure bounds are not implemented here",
+        "type U does not implement ReloadSafe, required by the bound of 'T' in Slot: `U` has no `U: ReloadSafe` bound"])
+    types_parity(cruxc, work, "c-fn-records", C_FN_RECORD_FILES, [
+        "native type 'main::Native' cannot be exposed in a C function pointer type",
+        "native type 'main::Pick' cannot be exposed in a C function pointer type",
+        "native type 'main::Ratio' cannot be exposed in a C function pointer type"])
+    types_parity(cruxc, work, "later-records", LATER_RECORD_FILES, [
+        "native type 'main::Native' cannot be exposed in a C signature"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

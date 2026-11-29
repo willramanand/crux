@@ -1008,6 +1008,7 @@ const tpm_copy: u8 = 1;
 const tpm_plain: u8 = 2;
 const tpm_share: u8 = 4;
 const tpm_transfer: u8 = 8;
+const tpm_reload: u8 = 16;
 
 const al_unresolved: u8 = 0;
 const al_active: u8 = 1;
@@ -4624,6 +4625,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
     var plain = false;
     var share = false;
     var transfer = false;
+    var reload = false;
     var linear = flag(v, g, CxfTag.linear);
     if (w != 0) {
         linear = flag(v, w, CxfTag.linear);
@@ -4756,6 +4758,14 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
             }
             continue;
         }
+        // RO.7: `ReloadSafe` is a marker bound like Share / Transfer (resolve_bounds_in).
+        if (slice::eq<u8>(path, "ReloadSafe".bytes()) && !scope_item(c, v, root, path)) {
+            if (reload) {
+                return duplicate_bound(c, path, start, end);
+            }
+            reload = true;
+            continue;
+        }
         if (slice::eq<u8>(path, "Copy".bytes())) {
             if (copy) {
                 return duplicate_bound(c, path, start, end);
@@ -4792,6 +4802,9 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
         return ok;
     }
     keep_bounds(c, tp, copy, plain, share, transfer);
+    if (reload) {
+        c.g.tp_marks[tp] |= tpm_reload;
+    }
     c.b_out.extend_from_slice("    bound ".bytes());
     quote(&mut c.b_out, name);
     let marks: bool[5] = [copy, plain, share, transfer, linear];
@@ -5122,12 +5135,41 @@ fn c_form(v: &View, node: u32): u8 {
 const repr_unknown: u8 = 0;
 const repr_c_value: u8 = 1;
 const repr_native: u8 = 2;
+const repr_c_record: u8 = 3;
+
+// A c struct / c union whose every field is written as a fixed-width scalar but f16 / bf16
+// (no alias can shadow a scalar name): what an earlier unit's C signature lays out before this
+// unit's fields are checked: nonzero size, holds no 16-bit float or Simd (repr_c_record).
+fn written_record(c: &mut C, v: &View, node: u32): u8 {
+    let fields = view::count(v, node, CxfTag.fields);
+    if (fields == 0) {
+        return repr_unknown;
+    }
+    for (var i: u32 = 0; i < fields; i += 1) {
+        let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
+        if (f == 0 || flag(v, f, CxfTag.inactive) || view::count(v, f, CxfTag.target_conditions) != 0) {
+            return repr_unknown;
+        }
+        let t = child(c, v, f, CxfTag.type_, 0, ast::k_type);
+        if (t == 0 || !named_form(v, t) || v.subs[t as usize] != ast::ty_named || view::has(v, t, CxfTag.args)) {
+            return repr_unknown;
+        }
+        let name = view::name(v, t);
+        if (bits(name) == 0 || slice::eq<u8>(name, "f16".bytes()) || slice::eq<u8>(name, "bf16".bytes())) {
+            return repr_unknown;
+        }
+    }
+    return repr_c_record;
+}
 
 // c_distinct_value over a distinct / c enum's written `repr` (its first field): a C scalar
 // name but `c_bool`, or an integer of at most 64 bits, crosses C as it; another scalar does
 // not; any other spelling (an alias, a record) is repr_unknown.
 fn written_repr(c: &mut C, v: &View, node: u32): u8 {
     let form = c_form(v, node);
+    if (form == n_c_struct || form == n_c_union) {
+        return written_record(c, v, node);
+    }
     if (form != n_distinct && form != n_c_enum) {
         return repr_unknown;
     }
@@ -6007,7 +6049,7 @@ fn conform_conditions(c: &mut C, v: &View, root: u32, d: u32): u8 {
         for (var b: u32 = 0; b < bounds; b += 1) {
             let path = view::text(v, view::str_of(v, view::nth(v, g, CxfTag.bounds, b), &mut c.bad));
             marker = marker || slice::eq<u8>(path, "Copy".bytes()) || slice::eq<u8>(path, "Plain".bytes()) ||
-                (marker_name(path) && !scope_item(c, v, root, path));
+                ((marker_name(path) || slice::eq<u8>(path, "ReloadSafe".bytes())) && !scope_item(c, v, root, path));
         }
         if (marker) {
             return sig_span_fail(c, "E0901", "a conditional conformance bound is an interface; marker and closure bounds are not implemented here", v.starts[g as usize], v.ends[g as usize]);
@@ -10532,27 +10574,22 @@ fn c_record_part(c: &mut C, t: u32, start: u32, end: u32): u8 {
     let at = n - 1;
     let form = c.n_c[at];
     if (c.types.kind(t) == table::k_struct && (form == n_distinct || form == n_c_enum)) {
-        if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) {
-            // A later unit's distinct: C++ reads its repr as written (fields not checked yet).
-            let written = c.g.n_repr[at];
-            if (written == repr_unknown) {
-                return punt(c, "sig-c-record");
-            }
-            if (written == repr_c_value) {
-                return ok;
-            }
-        } else if (c.s.nf_count[at] != 1) {
+        let value = c_distinct_value(c, at);
+        if (value == 2) {
             return punt(c, "sig-c-record");
-        } else {
-            let repr = c.s.nf_type[c.s.nf_at[at] as usize];
-            if (c.types.kind(repr) == table::k_scalar) {
-                let rn = c.names.bytes_of(c.types.operand(repr));
-                if (c_integer(rn) && bits(rn) <= 64) {
-                    return ok;
-                }
-            }
+        }
+        if (value == 1) {
+            return ok;
         }
     } else if (c.types.kind(t) == table::k_struct && (form == n_c_struct || form == n_c_union)) {
+        if ((at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) && c.g.n_repr[at] == repr_c_record) {
+            // A later unit's record of written scalars (written_record): laid out nonzero,
+            // holding nothing c_record_holds names.
+            if ((c.c_target & (c_aarch64 | c_x86_64)) == 0) {
+                return punt(c, "sig-c-target");
+            }
+            return ok;
+        }
         let zero = c_size_zero(c, t, 0);
         if (zero == size_unknown) {
             return punt(c, "sig-c-record");
@@ -10582,6 +10619,30 @@ fn c_record_part(c: &mut C, t: u32, start: u32, end: u32): u8 {
     }
     msg_text(c, "' cannot be exposed in a C signature; use C scalars (`c_int`, ..), fixed-width numbers or raw pointers");
     return fail(c, "E0609", start, end);
+}
+
+// checker.cpp c_distinct_value for distinct / c enum nominal `at`: 1 = its repr is an integer
+// of at most 64 bits (crosses C as it), 0 = not, 2 = unknown here.
+fn c_distinct_value(c: &mut C, at: usize): u8 {
+    if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index) {
+        // A later unit's distinct: C++ reads its repr as written (fields not checked yet).
+        let written = c.g.n_repr[at];
+        if (written == repr_unknown) {
+            return 2;
+        }
+        return bit(written == repr_c_value);
+    }
+    if (c.s.nf_count[at] != 1) {
+        return 2;
+    }
+    let repr = c.s.nf_type[c.s.nf_at[at] as usize];
+    if (c.types.kind(repr) == table::k_scalar) {
+        let rn = c.names.bytes_of(c.types.operand(repr));
+        if (c_integer(rn) && bits(rn) <= 64) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 fn c_record_fail(c: &mut C, t: u32, form: u8, tail: StringView, start: u32, end: u32): u8 {
@@ -12238,7 +12299,25 @@ fn fn_c_part(c: &mut C, v: &View, t: u32, written: u32, result: bool, start: u32
             msg_text(c, "' cannot be exposed in a C function pointer type; use a `c struct`");
             return fail(c, "E0609", start, end);
         }
-        return punt(c, "type-fn-c-record");
+        // c_record (a c struct / c union by value) or c_distinct_value; a native record falls
+        // through to E0609.
+        let n = nominal_of(c, t);
+        if (i != 0 || n == 0 || c.n_poison[n - 1] == 2 || c.n_opaque[n - 1] == 1) {
+            return punt(c, "type-fn-c-record");
+        }
+        let form = c.n_c[n - 1];
+        if (k == table::k_struct && (form == n_c_struct || form == n_c_union)) {
+            return ok;
+        }
+        if (k == table::k_struct && (form == n_distinct || form == n_c_enum)) {
+            let value = c_distinct_value(c, n - 1);
+            if (value == 2) {
+                return punt(c, "type-fn-c-record");
+            }
+            if (value == 1) {
+                return ok;
+            }
+        }
     }
     msg_start(c);
     msg_text(c, "native type '");
@@ -13525,6 +13604,9 @@ fn instance_bounds(c: &mut C, first: usize, count: usize, base: usize, template:
         if ((marks & tpm_transfer) != 0 && (held & tpm_transfer) == 0) {
             return unmet_bound(c, id, "Transfer".bytes(), p, template, "E0863", start, end);
         }
+        if ((marks & tpm_reload) != 0 && (held & tpm_reload) == 0) {
+            return unmet_bound(c, id, "ReloadSafe".bytes(), p, template, "E0864", start, end);
+        }
         let ifs = c.g.tp_if_first[p] as usize;
         for (var j = ifs; j < ifs + c.g.tp_if_count[p] as usize; j += 1) {
             if (!param_meets(c, id, j)) {
@@ -13962,7 +14044,7 @@ fn request_check(c: &mut C, k: usize): u8 {
         if ((marks & tpm_plain) != 0) {
             return punt(c, "instance-plain");
         }
-        if ((marks & (tpm_share | tpm_transfer)) != 0) {
+        if ((marks & (tpm_share | tpm_transfer | tpm_reload)) != 0) {
             return punt(c, "instance-marker");
         }
         let ifs = c.g.tp_if_first[p] as usize;
