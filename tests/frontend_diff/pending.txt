@@ -13,3 +13,4 @@ types examples/hot_reload/host.cx RO.7 ReloadSafe bound
 types stdlib/std/dylib/reload.cx RO.7 ReloadSafe bound
 types stdlib/std/json.cx foreign / Option conditional conformances
 types stdlib/std/json/typed.cx foreign / Option conditional conformances
+types tests/fuzz/json/main.cx foreign / Option conditional conformances
