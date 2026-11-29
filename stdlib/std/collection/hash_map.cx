@@ -32,7 +32,6 @@ import std::iter;
 import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
-import std::memory::Allocator;
 import std::memory::AllocRef;
 import std::ops;
 import std::slice;

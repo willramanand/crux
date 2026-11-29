@@ -11,7 +11,6 @@
 /// conform `StringView` / `Slice<u8>`), so feed them with `write_str` / `write`.
 module std::hash;
 
-import std::string::StringView;
 import std::string::view::Text;
 
 /// A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal

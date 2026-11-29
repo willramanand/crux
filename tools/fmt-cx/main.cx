@@ -4,7 +4,6 @@
 // upward. Exit 0 success, 1 needs formatting (`--check`), 2 error. Every input is formatted before
 // any file is written; a file is replaced (fs::write_atomic) only when its bytes change.
 module fmt_cx;
-import lex;
 import layout;
 import writer;
 import std::collection;

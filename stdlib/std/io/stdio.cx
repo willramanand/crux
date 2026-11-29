@@ -4,7 +4,6 @@ module std::io::stdio;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
-import std::collection;
 import std::fmt;
 import std::memory::InteriorMut;
 import std::slice;

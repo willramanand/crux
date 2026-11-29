@@ -4,12 +4,8 @@
 module syntax::parse;
 
 import abi::CxfHost;
-import abi::CxfTag;
-import std::collection::ArrayList;
-import syntax::ast;
 import syntax::ast::Ast;
 import syntax::grammar;
-import syntax::lex;
 import syntax::lex::Tokens;
 
 /// `run` results (CxfParseStatus numbers).

@@ -2,22 +2,10 @@
 /// users import it through the facade: `import std::io::BufWriter;`.
 module std::io::buffered;
 
-import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection;
-import std::fmt;
-import std::memory::InteriorMut;
 import std::slice;
-import std::string::String;
-import std::string::StringView;
 import std::string::view::Text;
-import std::string::utf16::Utf8ToUtf16;
-import std::string::utf8;
-@target::os("windows")
-import std::sys::windows as sys;
-@target::family("posix")
-import std::sys::posix as sys;
-import std::sys::rt;
 import std::io::error::ErrorKind;
 import std::io::error::Error;
 import std::io::stream::Write;

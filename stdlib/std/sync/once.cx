@@ -7,10 +7,8 @@ import std::sys::windows as sys;
 @target::family("posix")
 import std::sys::posix as sys;
 import std::atomic::Atomic;
-import std::memory;
 import std::memory::InteriorMut;
 import std::memory::Uninit;
-import std::time::Duration;
 import std::sync::mutex::key;
 
 // Once states.

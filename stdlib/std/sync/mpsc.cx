@@ -2,15 +2,7 @@
 /// users import it through the facade: `import std::sync::Sender;`.
 module std::sync::mpsc;
 
-@target::os("windows")
-import std::sys::windows as sys;
-@target::family("posix")
-import std::sys::posix as sys;
-import std::atomic::Atomic;
 import std::memory;
-import std::memory::InteriorMut;
-import std::memory::Uninit;
-import std::time::Duration;
 import std::sync::mutex::Mutex;
 import std::sync::mutex::Condvar;
 import std::sync::arc::AtomicShared;

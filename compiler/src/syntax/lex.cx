@@ -10,7 +10,6 @@ module syntax::lex;
 import std::collection::ArrayList;
 import std::slice;
 import std::string::StringView;
-import syntax::intern;
 import syntax::intern::Interner;
 
 /// Token kinds: the C++ `Token::Kind` numbers, plus `lazy_body` for a skipped `{..}` body (C++
