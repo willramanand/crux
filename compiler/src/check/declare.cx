@@ -2924,6 +2924,11 @@ fn listed(ids: Slice<u32>, id: u32): bool {
 // checker.cpp conditional_conformance: a local struct / enum named like the head with the
 // head's parameter names, in order (no const parameter).
 fn conditional_conformance(c: &mut C, v: &View, root: u32, d: u32): bool {
+    return conditional_owner(c, v, root, d) != 0;
+}
+
+// conditional_conformance's owner: 0 none, else `(enum << 32) | (index + 1)`.
+fn conditional_owner(c: &mut C, v: &View, root: u32, d: u32): u64 {
     let target = type_name(v, child(c, v, d, CxfTag.target, 0, ast::k_type));
     let heads = view::count(v, d, CxfTag.statement_generics);
     for (var pass: u8 = 0; pass < 2; pass += 1) {
@@ -2947,11 +2952,29 @@ fn conditional_conformance(c: &mut C, v: &View, root: u32, d: u32): bool {
                     !view::has(v, g, CxfTag.const_type);
             }
             if (same) {
-                return true;
+                return ((pass as u64) << 32) | (i as u64 + 1);
             }
         }
     }
-    return false;
+    return 0;
+}
+
+// Whether list item `d`'s owner is an enum (a conditional one's: the template it names).
+fn entry_enum(c: &mut C, v: &View, root: u32, d: u32): bool {
+    if (view::has(v, d, CxfTag.owner) || view::count(v, d, CxfTag.statement_generics) == 0) {
+        return flag(v, d, CxfTag.owner_enumeration);
+    }
+    return (conditional_owner(c, v, root, d) >> 32) != 0;
+}
+
+// Whether conformance `d` is a list item: not a statement, or a conditional one (the list
+// form of its generic local owner; a marker override stays a statement).
+fn list_item(c: &mut C, v: &View, root: u32, d: u32): bool {
+    if (!flag(v, d, CxfTag.statement)) {
+        return true;
+    }
+    return view::count(v, d, CxfTag.statement_generics) != 0 && !marker_override(c, v, root, d) &&
+        conditional_owner(c, v, root, d) != 0;
 }
 
 // desugar_statements' checks of one statement `T impl I;` (D575 / D702 / D725).
@@ -4322,6 +4345,10 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
             traits = 3;
         }
     }
+    // A conditional head's (conform_conditions): checked only, nothing kept or dumped.
+    if (tp == no_index as usize) {
+        return ok;
+    }
     keep_bounds(c, tp, copy, plain, share, transfer);
     c.b_out.extend_from_slice("    bound ".bytes());
     quote(&mut c.b_out, name);
@@ -5165,7 +5192,7 @@ fn conform_run(c: &mut C, v: &View, u: u32) {
     let n = view::count(v, root, CxfTag.conformances);
     for (var i: u32 = 0; i < n; i += 1) {
         let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
-        if (d == 0 || flag(v, d, CxfTag.statement)) {
+        if (d == 0 || !list_item(c, v, root, d)) {
             continue;
         }
         if (c.cf.poisoned[i as usize] != 0) {
@@ -5251,10 +5278,10 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
         if (marker_override(c, v, root, d)) {
             continue;
         }
-        if (view::count(v, d, CxfTag.statement_generics) != 0 || view::count(v, d, CxfTag.target_conditions) != 0) {
+        if (view::count(v, d, CxfTag.target_conditions) != 0) {
             return punt(c, "conform-conditional");
         }
-        if (flag(v, d, CxfTag.statement) || c.cf.poisoned[i as usize] != 0) {
+        if (!list_item(c, v, root, d) || c.cf.poisoned[i as usize] != 0) {
             continue;
         }
         let r = conform_entry(c, v, u, root, d, i);
@@ -5322,12 +5349,19 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
 fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     let dstart = v.starts[d as usize];
     let dend = v.ends[d as usize];
-    if (!view::has(v, d, CxfTag.owner)) {
-        return punt(c, "conform-owner");
+    let is_enum = entry_enum(c, v, root, d);
+    var index: u32 = 0;
+    if (view::has(v, d, CxfTag.owner)) {
+        index = view::num(v, d, CxfTag.owner, 0);
+    } else {
+        let code = conditional_owner(c, v, root, d);
+        if (code == 0) {
+            return punt(c, "conform-owner");
+        }
+        index = (code & 0xffffffff) as u32 - 1;
     }
-    let index = view::num(v, d, CxfTag.owner, 0);
     var owner: u32 = 0;
-    if (flag(v, d, CxfTag.owner_enumeration)) {
+    if (is_enum) {
         owner = child(c, v, root, CxfTag.enumerations, index, ast::k_enumeration);
     } else {
         owner = child(c, v, root, CxfTag.structures, index, ast::k_structure);
@@ -5344,7 +5378,7 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     var scope: usize = 0;
     if (generic) {
         var kind: u8 = 0;
-        if (flag(v, d, CxfTag.owner_enumeration)) {
+        if (is_enum) {
             kind = 1;
         }
         let unit = c.unit;
@@ -5392,6 +5426,10 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
         return rc;
     }
     conform_declare(c, x, target);
+    let rcond = conform_conditions(c, v, root, d);
+    if (rcond != ok) {
+        return rcond;
+    }
     c.cf.e_decl.push(i);
     c.cf.e_if.push(x as u32);
     c.cf.e_type.push(target);
@@ -5424,6 +5462,145 @@ fn conform_declared(c: &mut C, x: usize, target: u32): bool {
         }
     }
     return false;
+}
+
+// register_conditions: a conditional head's bounds resolve (resolve_bounds, nothing kept:
+// instances are checked later), then a marker bound is E0901.
+fn conform_conditions(c: &mut C, v: &View, root: u32, d: u32): u8 {
+    let heads = view::count(v, d, CxfTag.statement_generics);
+    for (var j: u32 = 0; j < heads; j += 1) {
+        let g = child(c, v, d, CxfTag.statement_generics, j, ast::k_generic);
+        if (g == 0) {
+            return punt(c, "conform-node");
+        }
+        let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false);
+        if (r != ok) {
+            return r;
+        }
+    }
+    for (var j: u32 = 0; j < heads; j += 1) {
+        let g = child(c, v, d, CxfTag.statement_generics, j, ast::k_generic);
+        var marker = false;
+        let bounds = view::count(v, g, CxfTag.bounds);
+        for (var b: u32 = 0; b < bounds; b += 1) {
+            let path = view::text(v, view::str_of(v, view::nth(v, g, CxfTag.bounds, b), &mut c.bad));
+            marker = marker || slice::eq<u8>(path, "Copy".bytes()) || slice::eq<u8>(path, "Plain".bytes()) ||
+                (marker_name(path) && !scope_item(c, v, root, path));
+        }
+        if (marker) {
+            return sig_span_fail(c, "E0901", "a conditional conformance bound is an interface; marker and closure bounds are not implemented here", v.starts[g as usize], v.ends[g as usize]);
+        }
+    }
+    return ok;
+}
+
+// Generic param `g`'s interface bounds (parameter_bounds, nothing kept) into `out`; a
+// diagnostic it would report is the signature pass's, so it punts.
+fn quiet_bounds(c: &mut C, v: &View, g: u32, out: &mut ArrayList<u32>): u8 {
+    let errors = c.errors;
+    let count = c.diag_count;
+    let len = c.diag_text.len();
+    let root = v.root;
+    let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false);
+    if (c.punt) {
+        return stop;
+    }
+    if (r != ok || c.diag_count != count) {
+        c.errors = errors;
+        c.diag_count = count;
+        c.diag_text.truncate(len);
+        return punt(c, "conform-bounded");
+    }
+    out.clear();
+    for (var k: usize = 0; k < c.bound_ifs.len(); k += 1) {
+        let x = c.bound_ifs[k];
+        out.push(x);
+    }
+    return ok;
+}
+
+// bounded_requirement_fails: a bounded member `fn Owner<T: B>.m` meets a requirement of
+// interface `path` only for a conditional conformance `d` whose head names each added
+// interface bound of its param (a marker / closure bound never); else E0419.
+fn conform_bounded(c: &mut C, v: &View, d: u32, f: u32, path: u32): u8 {
+    let owned = view::count(v, f, CxfTag.owner_bounds);
+    let heads = view::count(v, d, CxfTag.statement_generics);
+    var added = ArrayList<u32>.new();
+    var condition = ArrayList<u32>.new();
+    for (var i: u32 = 0; i < owned; i += 1) {
+        let w = child(c, v, f, CxfTag.owner_bounds, i, ast::k_generic);
+        if (w == 0) {
+            return punt(c, "conform-node");
+        }
+        let bounds = view::count(v, w, CxfTag.bounds);
+        if (bounds == 0) {
+            continue;
+        }
+        var covered = true;
+        for (var b: u32 = 0; b < bounds; b += 1) {
+            let text = view::text(v, view::str_of(v, view::nth(v, w, CxfTag.bounds, b), &mut c.bad));
+            covered = covered && !slice::eq<u8>(text, "Copy".bytes()) && !slice::eq<u8>(text, "Linear".bytes()) &&
+                !slice::eq<u8>(text, "Plain".bytes()) && !marker_name(text) && !slice::eq<u8>(text, "Fn".bytes()) &&
+                !slice::eq<u8>(text, "FnMut".bytes()) && !slice::eq<u8>(text, "FnOnce".bytes());
+        }
+        if (covered) {
+            let ra = quiet_bounds(c, v, w, &mut added);
+            if (ra != ok) {
+                return ra;
+            }
+            condition.clear();
+            if (i < heads) {
+                let h = child(c, v, d, CxfTag.statement_generics, i, ast::k_generic);
+                if (h == 0) {
+                    return punt(c, "conform-node");
+                }
+                let rh = quiet_bounds(c, v, h, &mut condition);
+                if (rh != ok) {
+                    return rh;
+                }
+            }
+            for (var a: usize = 0; covered && a < added.len(); a += 1) {
+                covered = listed(condition.as_slice(), added[a]);
+            }
+        }
+        if (covered) {
+            continue;
+        }
+        let name = view::name(v, f);
+        let dot = last_dot(name, name.len());
+        if (dot == name.len() || last_dot(name, dot) != name.len()) {
+            return punt(c, "conform-bounded");
+        }
+        msg_start(c);
+        msg_text(c, "a bounded member cannot implement ");
+        c.msg.extend_from_slice(c.names.bytes_of(path));
+        c.msg.push(b'.');
+        c.msg.extend_from_slice(name[dot + 1..name.len()]);
+        msg_text(c, " for every instance; make the conformance conditional: `");
+        c.msg.extend_from_slice(name[0..dot]);
+        c.msg.push(b'<');
+        for (var k: u32 = 0; k < owned; k += 1) {
+            let wk = child(c, v, f, CxfTag.owner_bounds, k, ast::k_generic);
+            if (k != 0) {
+                msg_text(c, ", ");
+            }
+            c.msg.extend_from_slice(view::name(v, wk));
+            let kb = view::count(v, wk, CxfTag.bounds);
+            for (var b: u32 = 0; b < kb; b += 1) {
+                if (b == 0) {
+                    msg_text(c, ": ");
+                } else {
+                    msg_text(c, " + ");
+                }
+                c.msg.extend_from_slice(view::text(v, view::str_of(v, view::nth(v, wk, CxfTag.bounds, b), &mut c.bad)));
+            }
+        }
+        msg_text(c, "> impl ");
+        c.msg.extend_from_slice(c.names.bytes_of(path));
+        msg_text(c, ";`");
+        return fail(c, "E0419", v.starts[f as usize], v.ends[f as usize]);
+    }
+    return ok;
 }
 
 fn conform_declare(c: &mut C, x: usize, target: u32) {
@@ -5470,7 +5647,9 @@ fn entry_target(c: &mut C, v: &View, d: u32, generic: bool): u8 {
         return punt(c, "conform-node");
     }
     if (generic) {
-        return generic_target(c, v, t, flag(v, d, CxfTag.owner_enumeration));
+        let root = v.root;
+        let is_enum = entry_enum(c, v, root, d);
+        return generic_target(c, v, t, is_enum);
     }
     clear_scope(c);
     c.depth = 0;
@@ -6917,9 +7096,6 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
         let f = c.s.fn_node[ffirst + k];
         let fstart = v.starts[f as usize];
         let fend = v.ends[f as usize];
-        if (view::count(v, f, CxfTag.owner_bounds) != 0) {
-            return punt(c, "conform-bounded");
-        }
         let fres = c.cf.fs_res[k];
         if (ops && c.types.kind(fres) == table::k_result) {
             msg_start(c);
@@ -6927,6 +7103,13 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             c.msg.extend_from_slice(c.names.bytes_of(rname));
             msg_text(c, "' cannot declare `fails` (spec 11 Operators: operator methods may trap like built-in arithmetic, not fail)");
             return fail(c, "E0413", fstart, fend);
+        }
+        if (view::count(v, f, CxfTag.owner_bounds) != 0) {
+            let epath = c.cf.e_path[e];
+            let rb = conform_bounded(c, v, d, f, epath);
+            if (rb != ok) {
+                return rb;
+            }
         }
         if (c.cf.rq_missing[j] != 0) {
             return punt(c, "conform-assoc-self");

@@ -2524,7 +2524,7 @@ fn main(): i32 {
 
 # P3.4b s7 carry: the conformance checks this side does not port yet tail the unit after its
 # signatures (frontend_diff counts them); each port drops its reason here.
-S7_TAILS = ("conform-conditional",)
+S7_TAILS = ()
 
 # P3.4b s7 (check_conformances' list loops): resolve_interface errors, unsafe marker, E0418,
 # then each requirement's `fn T.m`: missing, mismatched (borrow source too), shared names, pub.
@@ -3157,6 +3157,51 @@ pub fn V.index(self: &Self, i: usize): &i32 from self {
 
 pub fn V.index_mut(self: &mut Self, i: usize): &mut i64 from self {
     return &mut self.x;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+CONDITIONAL_FILES = {
+    "main.cx": """module main;
+
+pub interface Same {
+    fn same(self: &Self, other: &Self): bool;
+}
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+pub struct Box<T> {
+    v: T;
+}
+
+Box<T: Same> impl Same;
+
+pub fn Box<T: Same>.same(self: &Self, other: &Self): bool {
+    return self.v.same(&other.v);
+}
+
+pub struct Pair<T> impl Show {
+    a: T;
+}
+
+pub fn Pair<T: Same>.show(self: &Self): i32 {
+    return 0;
+}
+
+pub struct Cell<T> {
+    v: T;
+}
+
+Cell<T: Copy> impl Show;
+
+pub fn Cell.show(self: &Self): i32 {
+    return 0;
 }
 
 pub fn main(): i32 {
@@ -3993,6 +4038,10 @@ def crux_checker(cruxc, work):
         "associated type 'Item' is declared by several conformances of C; qualify: type C.I<A>.Item",
         "'get' does not match the signature Source requires (after Self = main::A)",
         "main::C impl Source is missing method 'get'; define `fn C.get`"])
+    types_parity(cruxc, work, "conditional-conformances", CONDITIONAL_FILES, [
+        "conform list 0", "conform list 1",
+        "a conditional conformance bound is an interface; marker and closure bounds are not implemented here",
+        "a bounded member cannot implement Show.show for every instance; make the conformance conditional: `Pair<T: Same> impl Show;`"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
