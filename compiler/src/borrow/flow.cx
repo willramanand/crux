@@ -60,9 +60,11 @@ const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_move: u8 = 15;
 const e_temporary: u8 = 17;
+const e_new: u8 = 19;
 const e_variant: u8 = 20;
 const e_match: u8 = 21;
 const e_try: u8 = 22;
+const e_await: u8 = 23;
 const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
@@ -296,6 +298,7 @@ pub struct F {
     local_opt: ArrayList<u32>;
     local_temp_root: ArrayList<u8>;
     local_temp_res: ArrayList<u8>;
+    local_destructured: ArrayList<u8>;
     w: usize;
     cur: ArrayList<u32>;
     saved: ArrayList<u32>;
@@ -457,6 +460,7 @@ pub fn F.new(): F {
         local_opt: ArrayList<u32>.new(),
         local_temp_root: ArrayList<u8>.new(),
         local_temp_res: ArrayList<u8>.new(),
+        local_destructured: ArrayList<u8>.new(),
         w: 0,
         cur: ArrayList<u32>.new(),
         saved: ArrayList<u32>.new(),
@@ -716,6 +720,8 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.local_temp_root.resize_zeroed(locals);
     f.local_temp_res.clear();
     f.local_temp_res.resize_zeroed(locals);
+    f.local_destructured.clear();
+    f.local_destructured.resize_zeroed(locals);
     for (var i: usize = 0; i < f.sym_raw.len(); i += 1) {
         let slot = find(f, f.sym_raw[i]);
         if (slot != 0xffffffff) {
@@ -1100,18 +1106,17 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
         f.reason = r_stmt;
         return;
     }
-    // Bit 8 marks a `for` head binding (borrow.cpp), not a destructure.
-    if ((view::num(v, s, CxfTag.destructure, 0) & 7) != 0) {
-        f.reason = r_stmt;
-        return;
+    let dest = view::num(v, s, CxfTag.destructure, 0);
+    if ((dest & 2) != 0) {
+        let de = child(v, s, CxfTag.expr);
+        if (k != s_discard || de == 0 || v.subs[de as usize] != e_name || symbol(v, de) < 0) {
+            f.reason = r_stmt;
+            return;
+        }
     }
     let b = bits(v, s);
     let ob = ob_of(v, s);
     if (k == s_binding) {
-        if (child(v, s, CxfTag.expr) == 0) {
-            f.reason = r_stmt;
-            return;
-        }
         record_sym(f, symbol(v, s), b, bt_of(v, s), ob, opt_of(v, s));
     }
     if (k == s_if_let) {
@@ -1353,7 +1358,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             f.reason = r_expr;
             return;
         }
-    } else if (k == e_try) {
+    } else if (k == e_try || k == e_await) {
         if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0) {
             f.reason = r_expr;
             return;
@@ -1418,7 +1423,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         }
     } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call &&
                k != e_unary && k != e_binary && k != e_cast && k != e_initializer &&
-               k != e_null && k != e_array_literal) {
+               k != e_null && k != e_array_literal && k != e_new) {
         f.reason = r_expr;
         return;
     }
@@ -2673,22 +2678,48 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
 fn simple(f: &mut F, g: &G, v: &View, s: u32) {
     let k = v.subs[s as usize];
     if (k == s_binding) {
-        if ((view::num(v, s, CxfTag.destructure, 0) & 8) != 0) {
+        let dest = view::num(v, s, CxfTag.destructure, 0);
+        if ((dest & 8) != 0) {
             f.heads.push(s);
-        }
-        let val = expression(f, g, v, child(v, s, CxfTag.expr), false);
-        if (!f.reachable || failed(f)) {
-            return;
         }
         let at = find(f, symbol(v, s));
         if (at == 0xffffffff) {
             f.reason = r_local;
             return;
         }
+        if ((dest & 1) != 0) {
+            f.local_destructured[at] = 1;
+        }
+        let expr = child(v, s, CxfTag.expr);
         let level = f.scope;
-        store(f, at, val, level, v, s);
+        if (expr == 0) {
+            store(f, at, empty_val(), level, v, s);
+            if (f.reachable && !failed(f)) {
+                f.cur[k_w * at] = moved;
+                f.cur[k_w * at + 1] = v.starts[s as usize];
+                f.cur[k_w * at + 2] = v.ends[s as usize];
+            }
+        } else {
+            let val = expression(f, g, v, expr, false);
+            if (!f.reachable || failed(f)) {
+                return;
+            }
+            store(f, at, val, level, v, s);
+        }
     } else if (k == s_assign) {
         assign(f, g, v, s);
+    } else if (k == s_discard && (view::num(v, s, CxfTag.destructure, 0) & 2) != 0) {
+        let de = child(v, s, CxfTag.expr);
+        let at = find(f, symbol(v, de));
+        if (at == 0xffffffff) {
+            f.reason = r_local;
+            return;
+        }
+        set_pend(f, at, 0);
+        f.cur[k_w * at] = moved;
+        f.cur[k_w * at + 1] = v.starts[s as usize];
+        f.cur[k_w * at + 2] = v.ends[s as usize];
+        set_refs(f, at, 0);
     } else if (k == s_expression || k == s_discard) {
         expression(f, g, v, child(v, s, CxfTag.expr), false);
     } else {
@@ -3369,6 +3400,11 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
             res.results = bs_add(f, res.results, id as usize);
         }
         return res;
+    }
+    if (k == e_await) {
+        let arg0 = first_arg(v, e);
+        expression(f, g, v, arg0, flag(v, arg0, CxfTag.is_place));
+        return unknown(f, ob, opt);
     }
     if (k == e_try) {
         let arg0 = first_arg(v, e);
