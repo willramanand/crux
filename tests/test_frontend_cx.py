@@ -3747,6 +3747,75 @@ fn method_arg(p: Point): i32 {
     return p.get(true);
 }
 
+struct Conf {
+    w: u8 = 3;
+    on: bool = true;
+    n: i64;
+}
+
+struct Line {
+    a: Point;
+    b: Point;
+}
+
+fn make_point(x: i32): Point {
+    return Point { x: x, y: 2 };
+}
+
+fn defaults(): Conf {
+    return Conf { n: 1 };
+}
+
+fn rest(): Conf {
+    return Conf { n: 1, .. };
+}
+
+fn lines(): i32 {
+    let l = Line { a: Point { x: 1, y: 2 }, b: make_point(3) };
+    return l.a.x + l.b.y;
+}
+
+fn unnamed(): Point {
+    return { x: 1, y: 2 };
+}
+
+fn take(p: Point): i32 {
+    return p.x;
+}
+
+fn literal_arg(): i32 {
+    return take(Point { y: 5, x: 4 });
+}
+
+fn unknown_field(): Point {
+    return Point { x: 1, z: 2 };
+}
+
+fn duplicate_field(): Point {
+    return Point { x: 1, x: 2 };
+}
+
+fn missing_field(): Point {
+    return Point { x: 1 };
+}
+
+fn missing_rest(): Conf {
+    return Conf { w: 1, .. };
+}
+
+fn field_type(): Point {
+    return Point { x: 1, y: 2 as i64 };
+}
+
+fn no_expected(): i32 {
+    let p = { x: 1, y: 2 };
+    return 0;
+}
+
+fn scalar_expected(): i32 {
+    return { x: 1 };
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -3760,10 +3829,18 @@ BODY_CALL_WANT = [
     "a factory/static method requires a type-qualified call",
     "call to unsafe function 'risky' requires an `unsafe { }` block",
     "len() takes no arguments", "expected i32, found bool",
+    # D-P3.81: struct literals + field defaults.
+    "unknown field 'z' on main.Point", "duplicate initializer field 'x'",
+    "missing required initializer field 'y'",
+    "missing required initializer field 'n' (`..` fills only fields with a default)",
+    "expected i32, found i64; use an explicit checked 'as' conversion",
+    "unnamed initializer requires an expected nominal struct type",
+    "initializer requires a nominal struct type",
 ]
-BODY_CALL_BODIES = 18
+BODY_CALL_BODIES = 32
 BODY_CALL_LINES = [
     'e 4 "get" ', 'e 13 "&" ', 'e 13 "&mut" ', 'e 27 "len" ', 'e 4 "val" ',
+    'e 8 "Point" ', 'e 8 "" ', 'e 3 "$default$Conf$w" ', 'e 3 "$default$Conf$on" ',
 ]
 
 

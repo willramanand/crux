@@ -47,6 +47,7 @@ const e_call: u8 = 4;
 const e_unary: u8 = 5;
 const e_binary: u8 = 6;
 const e_cast: u8 = 7;
+const e_initializer: u8 = 8;
 const e_member: u8 = 9;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
@@ -167,6 +168,8 @@ pub struct B {
     d_msg: ArrayList<u8>;
     /// Scratch text (a method's qualified name).
     d_scratch: ArrayList<u8>;
+    /// Initializer fields given so far (a stack: nested literals push past their parent's).
+    i_seen: ArrayList<u8>;
     /// Literal / fold results.
     value: i64;
     pub checked: u32;
@@ -226,6 +229,7 @@ pub fn B.new(): B {
         d_end: 0,
         d_msg: ArrayList<u8>.new(),
         d_scratch: ArrayList<u8>.new(),
+        i_seen: ArrayList<u8>.new(),
         value: 0,
         checked: 0,
         unsupported: 0,
@@ -854,7 +858,7 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         if (receiver_of(b, v, id) != 0) {
             return n + 1;
         }
-        return n;
+        return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
     if (k == e_binary) {
@@ -872,6 +876,14 @@ fn receiver_of(b: &mut B, v: &View, id: u32): u32 {
         return 0;
     }
     return b.n_over[id as usize];
+}
+
+// A real Initializer's filled defaults (synthetic Names n_over[e].., n_call[e] of them, D-P3.81).
+fn defaults_of(b: &mut B, v: &View, id: u32): u32 {
+    if (id >= b.n || !live(b, id) || v.subs[id as usize] != e_initializer) {
+        return 0;
+    }
+    return b.n_call[id as usize];
 }
 
 // A synthetic node (id n + index): compound-assign Binary / PlaceValue, path Name / Member /
@@ -897,6 +909,10 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
                 return r;
             }
             return view::nth(v, id, CxfTag.args, i - 1);
+        }
+        let given = view::count(v, id, CxfTag.args);
+        if (i >= given && defaults_of(b, v, id) != 0) {
+            return b.n_over[id as usize] + (i - given);
         }
         return view::nth(v, id, CxfTag.args, i);
     }
@@ -932,7 +948,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference) {
         args = 1;
-    } else if (k == e_call) {
+    } else if (k == e_call || k == e_initializer) {
         args = view::count(v, e, CxfTag.args);
     } else if (k == e_binary) {
         args = 2;
@@ -957,12 +973,17 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             if (k != e_cast || scalar(v, value) == t_none) {
                 return punt(b, "cast-type".bytes());
             }
+        } else if (tag == CxfTag.field_names.raw() || tag == CxfTag.rest_defaults.raw()) {
+            if (k != e_initializer || value as usize > v.string_ends.len()) {
+                return punt(b, "init-shape".bytes());
+            }
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
                    tag != CxfTag.tree_depth.raw() && tag != CxfTag.tree_depth_hi.raw()) {
             return punt_tag(b, "expr-tag-".bytes(), tag);
         }
     }
-    if (seen != args || (k == e_cast && !view::has(v, e, CxfTag.cast_type))) {
+    if (seen != args || (k == e_cast && !view::has(v, e, CxfTag.cast_type)) ||
+        (k == e_initializer && view::count(v, e, CxfTag.field_names) != args)) {
         return punt(b, "expr-shape".bytes());
     }
     return true;
@@ -1647,6 +1668,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         cast(b, cx, v, e);
     } else if (k == e_call) {
         call(b, cx, v, e);
+    } else if (k == e_initializer) {
+        init_literal(b, cx, v, e, expected);
     } else if (k == e_borrow) {
         borrow(b, cx, v, e);
     } else if (k == e_dereference) {
@@ -2262,6 +2285,209 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
     let borrow = synth(b, e_borrow, e, s, x, node, 0, 0, len);
     set_type(b, borrow, want);
     b.n_over[e as usize] = borrow;
+}
+
+// checker.cpp Expr::Initializer (D-P3.81): a literal of a plain struct of this unit (named, or
+// the expected type when unnamed). Each given field checks to its type; each missing one with a
+// default becomes a synthetic Name of the hidden `$default$S$f` constant at the literal's span
+// (field_default), else E0103.
+fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    let name = view::name(v, e);
+    let xk = ref_kind(b, expected);
+    if (slice::eq<u8>(name, "$tuple".bytes()) || xk == table::k_enum ||
+        xk == table::k_optional || xk == table::k_result) {
+        // Tuple literals, variant_named (a variant of the expected type).
+        punt(b, "init-form".bytes());
+        return;
+    }
+    var t = expected;
+    if (name.len() == 0 && expected == t_none) {
+        say(b, "unnamed initializer requires an expected nominal struct type".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    if (name.len() != 0) {
+        for (var i: usize = 0; i < name.len(); i += 1) {
+            if (name[i] == b'.' || name[i] == b'<') {
+                punt(b, "init-path".bytes());
+                return;
+            }
+        }
+        b.d_scratch.clear();
+        b.d_scratch.extend_from_slice(view::name(v, v.root));
+        b.d_scratch.push(b'.');
+        b.d_scratch.extend_from_slice(name);
+        let nid = declare::find_name(cx, b.d_scratch.as_slice());
+        if (nid == 0) {
+            punt(b, "init-type".bytes());
+            return;
+        }
+        let tid = declare::make_type(cx, table::k_struct, nid, 0);
+        t = code_of(b, cx, tid);
+    }
+    let tk = ref_kind(b, t);
+    if (tk != table::k_struct) {
+        say(b, "initializer requires a nominal struct type".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let id = b.ty_id[(t - t_ref) as usize];
+    let first = declare::plain_fields(cx, id, b.unit_index);
+    if (first == 0) {
+        punt(b, "init-base".bytes());
+        return;
+    }
+    set_type(b, e, t);
+    let count = declare::plain_count(cx, id);
+    let base = b.i_seen.len();
+    for (var j: u32 = 0; j < count; j += 1) {
+        b.i_seen.push(0);
+    }
+    let given = view::count(v, e, CxfTag.args);
+    for (var i: u32 = 0; i < given && !b.stop; i += 1) {
+        let a = view::nth(v, e, CxfTag.args, i);
+        let field = view::text(v, view::nth(v, e, CxfTag.field_names, i));
+        let want = declare::find_name(cx, field);
+        var j: u32 = count;
+        for (var f: u32 = 0; f < count && want != 0; f += 1) {
+            if (declare::plain_field_name(cx, first - 1 + f) == want) {
+                j = f;
+                break;
+            }
+        }
+        if (j == count) {
+            say(b, "unknown field '".bytes());
+            say(b, field);
+            say(b, "' on ".bytes());
+            say_ref(b, t);
+            fail_node(b, cx, v, "E0100".bytes(), a);
+            break;
+        }
+        if (b.i_seen[base + j as usize] != 0) {
+            say(b, "duplicate initializer field '".bytes());
+            say(b, field);
+            say(b, "'".bytes());
+            fail_node(b, cx, v, "E0101".bytes(), a);
+            break;
+        }
+        b.i_seen[base + j as usize] = 1;
+        let fid = declare::plain_field_type(cx, first - 1 + j);
+        let ft = code_of(b, cx, fid);
+        if (ft == t_none) {
+            punt(b, "init-field-type".bytes());
+            break;
+        }
+        expression(b, cx, v, a, ft);
+    }
+    var filled: u32 = 0;
+    var top: u32 = 0;
+    for (var j: u32 = 0; j < count && !b.stop; j += 1) {
+        if (b.i_seen[base + j as usize] != 0) {
+            continue;
+        }
+        let fnid = declare::plain_field_name(cx, first - 1 + j);
+        let fname = declare::name_text(cx, fnid);
+        let c = default_constant(b, v, t, fname);
+        if (c == 0) {
+            say(b, "missing required initializer field '".bytes());
+            say(b, fname);
+            say(b, "'".bytes());
+            if (view::has(v, e, CxfTag.rest_defaults)) {
+                say(b, " (`..` fills only fields with a default)".bytes());
+            }
+            fail_node(b, cx, v, "E0103".bytes(), e);
+            break;
+        }
+        let fid = declare::plain_field_type(cx, first - 1 + j);
+        let ft = code_of(b, cx, fid);
+        if (!default_ok(b, v, c, ft)) {
+            // A view / composite / non-literal default (and whether it is poisoned).
+            punt(b, "init-default".bytes());
+            break;
+        }
+        let len = view::name(v, c).len() as u32;
+        let d = synth(b, e_name, c, v.starts[e as usize], v.ends[e as usize], 0, 0, 0, len);
+        set_type(b, d, ft);
+        if (filled == 0) {
+            top = d;
+        }
+        filled += 1;
+    }
+    b.i_seen.truncate(base);
+    if (!b.stop) {
+        b.n_over[e as usize] = top;
+        b.n_call[e as usize] = filled;
+    }
+}
+
+// Struct type `t`'s field default constant node (`$default$<short name>$<field>`), else 0.
+fn default_constant(b: &mut B, v: &View, t: u32, field: Slice<u8>): u32 {
+    let k = (t - t_ref) as usize;
+    let from = b.ty_start[k] as usize;
+    let to = b.ty_end[k] as usize;
+    var short = from;
+    for (var i = from; i < to; i += 1) {
+        if (b.ty_text[i] == b'.') {
+            short = i + 1;
+        }
+    }
+    b.d_scratch.clear();
+    b.d_scratch.extend_from_slice("$default$".bytes());
+    for (var i = short; i < to; i += 1) {
+        let c = b.ty_text[i];
+        b.d_scratch.push(c);
+    }
+    b.d_scratch.push(b'$');
+    b.d_scratch.extend_from_slice(field);
+    let n = view::count(v, v.root, CxfTag.constants);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let c = view::nth(v, v.root, CxfTag.constants, i);
+        if (c != 0 && (c as usize) < v.kinds.len() &&
+            slice::eq<u8>(view::name(v, c), b.d_scratch.as_slice())) {
+            return c;
+        }
+    }
+    return 0;
+}
+
+// A default constant the c3 port reads: a `bool` literal or a decimal integer literal in its
+// field's range (so the constants phase cannot have poisoned it).
+fn default_ok(b: &mut B, v: &View, c: u32, ft: u32): bool {
+    let x = view::num(v, c, CxfTag.expr, 0);
+    if (x == 0 || x as usize >= v.kinds.len() || v.kinds[x as usize] != ast::k_expr) {
+        return false;
+    }
+    let k = v.subs[x as usize];
+    if (ft == t_bool) {
+        return k == e_boolean;
+    }
+    if (!integer_type(ft) || k != e_integer || literal(v, x) != lit_number) {
+        return false;
+    }
+    let digits = view::name(v, x);
+    if (digits.len() == 0 || digits.len() > 18) {
+        return false;
+    }
+    var value: i64 = 0;
+    for (var i: usize = 0; i < digits.len(); i += 1) {
+        let d = digits[i];
+        if (d < b'0' || d > b'9') {
+            return false;
+        }
+        value = value * 10 + (d - b'0') as i64;
+    }
+    return in_range(ft, value);
+}
+
+// Non-scalar type `t`'s C++ name into the message.
+fn say_ref(b: &mut B, t: u32) {
+    let k = (t - t_ref) as usize;
+    let from = b.ty_start[k] as usize;
+    let to = b.ty_end[k] as usize;
+    for (var i = from; i < to && !b.stop; i += 1) {
+        let c = b.ty_text[i];
+        b.d_msg.push(c);
+    }
 }
 
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
