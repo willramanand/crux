@@ -4770,7 +4770,7 @@ class LspTests(unittest.TestCase):
         self.change(client,main,3,again)
         self.assertEqual([d['code'] for d in client.diagnostics(main,3)['diagnostics']],['W0707'])
         # A type error stops checking: no doc warnings beside it.
-        broken=fixed.replace('fn main() {}','fn main() {\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
+        broken=fixed.replace('fn main() { util::u(); }','fn main() {\n    util::u();\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
         self.change(client,main,4,broken)
         self.assertEqual([d['code'] for d in client.diagnostics(main,4)['diagnostics']],['E0102'])
         self.assertEqual(client.stop(),0)
