@@ -2815,6 +2815,46 @@ fn frozen(p: &Point) {
     p.x = 1;
 }
 
+fn borrows(p: Point, q: &mut Pair): i64 {
+    let r = &p;
+    let a = *r;
+    let m = &mut q.a;
+    *m = a;
+    let b = &mut q.n;
+    *b += 1;
+    return *b;
+}
+
+fn exclusive(n: i32) {
+    let r = &mut n;
+}
+
+fn not_ref(n: i32): i32 {
+    return *n;
+}
+
+fn thru(p: & &mut i32) {
+    **p = 1;
+}
+
+unsafe fn danger(): i32 {
+    return 1;
+}
+
+fn call_danger(): i32 {
+    return danger();
+}
+
+fn guarded(): i32 {
+    unsafe {
+        return danger();
+    }
+}
+
+fn raw(p: i32*): i32 {
+    return *p;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -2846,6 +2886,10 @@ BODY_SIG_WANT = [
     # D-P3.76: field paths on locals.
     "unknown field 'z' on main.Point", "type 'i32' has no fields",
     "cannot assign through an immutable place",
+    # D-P3.77: borrows, dereferences, unsafe calls.
+    "an exclusive borrow requires a mutable place", "dereferencing requires a safe reference",
+    "call to unsafe function 'danger' requires an `unsafe { }` block",
+    "dereferencing a raw pointer requires an `unsafe { }` block",
 ]
 
 
@@ -2920,14 +2964,16 @@ def body_parity(cruxc, work):
     check(main != "" and main == dict(dump_units(sig["cxx"])).get("main"),
           "bodies-sig: crux unit == cxx unit")
     # `place` (E0106 `a + 1 = 2`) is a parse error, so both sides skip its body.
-    check(" unsupported" not in main and main.count("\n  body ") == 17 and
-          main.count(" failed\n") == 7 and 'body "place" skipped' in main and
-          'body "ends"\n' in main and 'body "fields"\n' in main,
-          "bodies-sig: 17 bodies, 7 failed, place skipped, none unsupported")
+    check(" unsupported" not in main and main.count("\n  body ") == 25 and
+          main.count(" failed\n") == 12 and 'body "place" skipped' in main and
+          'body "ends"\n' in main and 'body "fields"\n' in main and
+          'body "borrows"\n' in main and 'body "guarded"\n' in main,
+          "bodies-sig: 25 bodies, 12 failed, place skipped, none unsupported")
     missing = [w for w in BODY_SIG_WANT if w not in main]
     check(not missing, f"bodies-sig: sample covers {missing or BODY_SIG_WANT}")
     for line in ('s 1 "t" "&(main.Point)"', 's 1 "r" "u8*"', 'body "Point.keep"',
-                 'e 4 "twice" ', 'e 4 "quit" ', 'e 9 "x" ', 'e 14 "" ', 'e 3 "q" '):
+                 'e 4 "twice" ', 'e 4 "quit" ', 'e 9 "x" ', 'e 14 "" ', 'e 3 "q" ',
+                 'e 13 "&mut" ', 'e 14 "*" ', 's 1 "r" "&(main.Point)"'):
         check(line in main, f"bodies-sig: tree holds {line!r}")
 
 

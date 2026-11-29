@@ -48,6 +48,7 @@ const e_unary: u8 = 5;
 const e_binary: u8 = 6;
 const e_cast: u8 = 7;
 const e_member: u8 = 9;
+const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_place_value: u8 = 18;
 // sy_len of a synthetic node whose text is its op string.
@@ -103,8 +104,10 @@ pub struct B {
     n_ann: ArrayList<u32>;
     /// A compound Assign's synthetic Binary (0 = none).
     n_over: ArrayList<u32>;
-    /// A Name's mutable place.
+    /// A place's mutability; n_thru = checker.cpp through_shared (the nearest Dereference under
+    /// a path / Dereference place reads a shared reference).
     n_mut: ArrayList<u8>;
+    n_thru: ArrayList<u8>;
     /// Synthetic nodes (index id - n): kind, op string id (Binary text = op minus `=`), span,
     /// args.
     sy_kind: ArrayList<u8>;
@@ -128,6 +131,8 @@ pub struct B {
     lp_broke: ArrayList<u8>;
     lp_used: ArrayList<u8>;
     result: u32;
+    /// Enclosing `unsafe { }` blocks (an unsafe fn's body starts at 0, D556).
+    unsafe_depth: u32;
     /// The fn returns `never` (E0815).
     never: bool;
     /// The fn's parameter types (from its recorded signature, else its scalar nodes).
@@ -172,6 +177,7 @@ pub fn B.new(): B {
         n_ann: ArrayList<u32>.new(),
         n_over: ArrayList<u32>.new(),
         n_mut: ArrayList<u8>.new(),
+        n_thru: ArrayList<u8>.new(),
         sy_kind: ArrayList<u8>.new(),
         sy_op: ArrayList<u32>.new(),
         sy_start: ArrayList<u32>.new(),
@@ -189,6 +195,7 @@ pub fn B.new(): B {
         lp_broke: ArrayList<u8>.new(),
         lp_used: ArrayList<u8>.new(),
         result: t_void,
+        unsafe_depth: 0,
         never: false,
         p_types: ArrayList<u32>.new(),
         ty_id: ArrayList<u32>.new(),
@@ -336,6 +343,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
         return;
     }
     b.frames.push(0);
+    b.unsafe_depth = 0;
     let params = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
     let want = CxfTag.parameters.raw();
@@ -692,6 +700,7 @@ fn touch(b: &mut B, id: u32) {
         b.n_ann.push(t_none);
         b.n_over.push(0);
         b.n_mut.push(0);
+        b.n_thru.push(0);
     }
     let k = id as usize;
     if (b.n_mark[k] != b.serial) {
@@ -703,6 +712,7 @@ fn touch(b: &mut B, id: u32) {
         b.n_ann[k] = t_none;
         b.n_over[k] = 0;
         b.n_mut[k] = 0;
+        b.n_thru[k] = 0;
     }
 }
 
@@ -864,7 +874,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
                 return punt(b, "name-path".bytes());
             }
         }
-    } else if (k == e_unary || k == e_cast) {
+    } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference) {
         args = 1;
     } else if (k == e_call) {
         args = view::count(v, e, CxfTag.args);
@@ -1158,8 +1168,105 @@ fn path(b: &mut B, cx: &mut C, v: &View, e: u32, build: bool): u32 {
         set_type(b, e, t);
         b.n_mut[e as usize] = mutable;
         b.n_over[e as usize] = node;
+        if (shared) {
+            b.n_thru[e as usize] = 1;
+        }
     }
     return t;
+}
+
+// A type code's TypeId.
+fn type_id(b: &mut B, cx: &mut C, t: u32): u32 {
+    if (t >= t_ref) {
+        return b.ty_id[(t - t_ref) as usize];
+    }
+    return declare::scalar_type(cx, type_name(t));
+}
+
+fn place_kind(k: u8): bool {
+    return k == e_name || k == e_dereference;
+}
+
+// checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; owners and arrays (view forms)
+// punt.
+fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, t_none);
+    if (b.stop) {
+        return;
+    }
+    let at = ty(b, a);
+    let ak = ref_kind(b, at);
+    if (ak == table::k_owner || ak == table::k_array) {
+        punt(b, "borrow-operand".bytes());
+        return;
+    }
+    if (!place_kind(kind(b, cx, v, a))) {
+        fail_at(b, cx, v, "E0106".bytes(), e, "a borrow requires an addressable place".bytes());
+        return;
+    }
+    let exclusive = slice::eq<u8>(view::name(v, e), "&mut".bytes());
+    if (exclusive && b.n_mut[a as usize] == 0) {
+        fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive borrow requires a mutable place".bytes());
+        return;
+    }
+    var form = table::k_shared;
+    if (exclusive) {
+        form = table::k_mut;
+    }
+    let element = type_id(b, cx, at);
+    let id = declare::make_type(cx, form, element, 0);
+    let t = code_of(b, cx, id);
+    if (t == t_none) {
+        punt(b, "borrow-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
+}
+
+// checker.cpp Dereference (D-P3.77): `*r` of a safe reference (a place, mutable through
+// `&mut` unless a shared deref sits below); a raw pointer outside `unsafe` is E0830.
+fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, t_none);
+    if (b.stop) {
+        return;
+    }
+    let at = ty(b, a);
+    let ak = ref_kind(b, at);
+    if (ak == table::k_ptr || ak == table::k_cptr) {
+        if (b.unsafe_depth == 0) {
+            fail_at(b, cx, v, "E0830".bytes(), e, "dereferencing a raw pointer requires an `unsafe { }` block (the pointer must be valid, aligned and point to a live value)".bytes());
+            return;
+        }
+        punt(b, "deref-pointer".bytes());
+        return;
+    }
+    if (ak == table::k_owner) {
+        punt(b, "deref-owner".bytes());
+        return;
+    }
+    if (ak != table::k_shared && ak != table::k_mut) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "dereferencing requires a safe reference".bytes());
+        return;
+    }
+    let element = declare::type_operand(cx, b.ty_id[(at - t_ref) as usize]);
+    if (declare::type_kind(cx, element) == table::k_dyn) {
+        punt(b, "deref-interface".bytes());
+        return;
+    }
+    let t = code_of(b, cx, element);
+    if (t == t_none) {
+        punt(b, "deref-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
+    if (ak == table::k_mut && b.n_thru[a as usize] == 0) {
+        b.n_mut[e as usize] = 1;
+    }
+    if (ak == table::k_shared) {
+        b.n_thru[e as usize] = 1;
+    }
 }
 
 fn push_frame(b: &mut B) {
@@ -1184,6 +1291,10 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if (k == s_block) {
         if (own_scope) {
             push_frame(b);
+        }
+        let unsafe_block = view::num(v, s, CxfTag.unsafe_block, 0) != 0;
+        if (unsafe_block) {
+            b.unsafe_depth += 1;
         }
         var returned = false;
         let first = v.firsts[s as usize] as usize;
@@ -1222,6 +1333,9 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
                 }
             }
             index += 1;
+        }
+        if (unsafe_block) {
+            b.unsafe_depth -= 1;
         }
         if (own_scope) {
             pop_frame(b);
@@ -1307,7 +1421,7 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     if (b.stop) {
         return false;
     }
-    if (kind(b, cx, v, place) != e_name) {
+    if (!place_kind(kind(b, cx, v, place))) {
         fail_at(b, cx, v, "E0106".bytes(), place, "assignment requires an addressable place".bytes());
         return false;
     }
@@ -1466,6 +1580,10 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         cast(b, cx, v, e);
     } else if (k == e_call) {
         call(b, cx, v, e);
+    } else if (k == e_borrow) {
+        borrow(b, cx, v, e);
+    } else if (k == e_dereference) {
+        dereference(b, cx, v, e);
     } else if (k == e_unary) {
         unary(b, cx, v, e, expected);
     } else if (k == e_binary) {
@@ -1686,7 +1804,7 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
 
 // checker.cpp Call -> find_function (D-P3.75): a plain `f(..)` naming one fn of this unit with
 // a recorded signature and none of the callee forms the C++ path special-cases (generic,
-// unsafe, variadic, `params`, builtin, async, closure, annotated, target features); its record,
+// variadic, `params`, builtin, async, closure, annotated, target features); its record,
 // else punts and gives no_record. Paths, methods, locals (fn pointers) and imports punt.
 fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     let name = view::name(v, e);
@@ -1743,7 +1861,7 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
                    tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
-                   tag == CxfTag.target_features.raw() || tag == CxfTag.unsafe_function.raw() ||
+                   tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
                    tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw())) {
@@ -1757,6 +1875,14 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let rec = callee(b, cx, v, e);
     if (rec == no_record) {
+        return;
+    }
+    let f = declare::fn_node(cx, rec);
+    if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
+        say(b, "call to unsafe function '".bytes());
+        say(b, view::name(v, e));
+        say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
+        fail_node(b, cx, v, "E0830".bytes(), e);
         return;
     }
     let n = declare::sig_params(cx, rec);
@@ -2226,6 +2352,37 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         let t = code_of(b, cx, rid);
         if (t == t_none) {
             punt(b, "call-type".bytes());
+        }
+        return t;
+    }
+    if (k == e_borrow || k == e_dereference) {
+        let a0 = arg(b, cx, v, e, 0);
+        let inner = hint(b, cx, v, a0);
+        if (inner == t_none) {
+            return t_none;
+        }
+        let ik = ref_kind(b, inner);
+        if (k == e_dereference) {
+            if (ik != table::k_shared && ik != table::k_mut && ik != table::k_ptr &&
+                ik != table::k_cptr && ik != table::k_owner) {
+                return t_none;
+            }
+            let element = declare::type_operand(cx, b.ty_id[(inner - t_ref) as usize]);
+            let t = code_of(b, cx, element);
+            if (t == t_none) {
+                punt(b, "deref-type".bytes());
+            }
+            return t;
+        }
+        var form = table::k_shared;
+        if (slice::eq<u8>(view::name(v, e), "&mut".bytes())) {
+            form = table::k_mut;
+        }
+        let element = type_id(b, cx, inner);
+        let id = declare::make_type(cx, form, element, 0);
+        let t = code_of(b, cx, id);
+        if (t == t_none) {
+            punt(b, "borrow-type".bytes());
         }
         return t;
     }
