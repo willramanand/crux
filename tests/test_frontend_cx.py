@@ -5773,6 +5773,61 @@ BODY_GENERIC_FN_LINES = ['e 4 "id" 508..513 "T"', 'e 4 "pick" 598..608 "i64"',
                          'e 4 "wrap" 654..661 "bool?"', 'e 4 "make" 699..705 "i32?"',
                          'e 4 "id" 742..751 "u8"', 's 1 "r" "&(u8)"', 'e 4 "unbox" 836..844 "u8"',
                          'e 4 "dup" 887..893 "u16"', 'e 4 "make" 981..987 "i32?"']
+# c3 part 5 (D-P3.163): bounded instance methods in generic bodies (satisfies_bound over the
+# caller's scope parameters).
+BODY_SCOPE_BOUND_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct Cell<T: Copy> {
+    v: T;
+}
+
+fn Cell.get(self: &Cell<T>): T {
+    return self.v;
+}
+
+struct Named<T: Show> {
+    v: T;
+}
+
+fn Named.peek(self: &Named<T>): i32 {
+    return 1;
+}
+
+fn take<T: Copy>(c: &Cell<T>): T {
+    return c.get();
+}
+
+fn plain_take<T: Plain>(c: &Cell<T>): T {
+    return c.get();
+}
+
+fn look<T: Show>(n: &Named<T>): i32 {
+    return n.peek();
+}
+
+fn Cell.again(self: &Cell<T>): T {
+    return self.get();
+}
+
+fn bad(): i32 {
+    return true;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_SCOPE_BOUND_WANT = ["expected i32, found bool"]
+BODY_SCOPE_BOUND_BODIES = 8
+BODY_SCOPE_BOUND_FAILED = 1
+BODY_SCOPE_BOUND_LINES = ['e 4 "get" 317..324 "T"', 'e 4 "get" 386..393 "T"',
+                          'e 4 "peek" 451..459 "i32"', 'e 4 "get" 514..524 "T"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5964,6 +6019,9 @@ def body_parity(cruxc, work):
                  BODY_MEMBER_EXPR_LINES)
     body_project(cruxc, work, "bodies-constant", BODY_CONSTANT_FILES, BODY_CONSTANT_BODIES,
                  BODY_CONSTANT_FAILED, BODY_CONSTANT_WANT, BODY_CONSTANT_LINES)
+    body_project(cruxc, work, "bodies-scope-bound", BODY_SCOPE_BOUND_FILES,
+                 BODY_SCOPE_BOUND_BODIES, BODY_SCOPE_BOUND_FAILED, BODY_SCOPE_BOUND_WANT,
+                 BODY_SCOPE_BOUND_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

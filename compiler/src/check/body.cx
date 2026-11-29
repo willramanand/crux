@@ -196,8 +196,9 @@ pub struct B {
     m_inst: u32;
     /// The body's fn declares a `linear` generic parameter (instance_plain cannot see it).
     g_linear: bool;
-    /// A method body's owner type (`Pair` of `Pair.m`), 0 = none.
-    g_owner: u32;
+    /// The body's fn's pool type parameters (owner + own; declare fn_tparams), g_tp_n = count.
+    g_tp: u32;
+    g_tp_n: u32;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -272,7 +273,8 @@ pub fn B.new(): B {
         m_covered: ArrayList<u8>.new(),
         m_inst: 0,
         g_linear: false,
-        g_owner: 0,
+        g_tp: 0,
+        g_tp_n: 0,
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -564,7 +566,8 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     b.p_types.clear();
     b.never = false;
     b.g_linear = false;
-    b.g_owner = 0;
+    b.g_tp = 0;
+    b.g_tp_n = 0;
     let generics = view::count(v, f, CxfTag.generics);
     for (var i: u32 = 0; i < generics; i += 1) {
         let g = view::nth(v, f, CxfTag.generics, i);
@@ -592,11 +595,6 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
             if (declare::template_linear(cx, st) || declare::template_linear(cx, en)) {
                 b.g_linear = true;
             }
-            if (declare::nominal_index(cx, st) != 0) {
-                b.g_owner = st;
-            } else if (declare::nominal_index(cx, en) != 0) {
-                b.g_owner = en;
-            }
         }
     }
     var rec = no_record;
@@ -607,6 +605,8 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
         }
     }
     if (rec != no_record) {
+        b.g_tp = declare::fn_tparams(cx, rec);
+        b.g_tp_n = declare::fn_tparam_count(cx, rec);
         let n = declare::sig_params(cx, rec);
         for (var i: u32 = 0; i < n; i += 1) {
             let id = declare::sig_param(cx, rec, i);
@@ -3452,7 +3452,7 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
                 punt(b, "method-instance".bytes());
                 return no_record;
             }
-            if (!declare::instance_plain(cx, id, b.g_linear, b.unit_index, b.g_owner)) {
+            if (!declare::instance_plain(cx, id, b.g_linear, b.unit_index, b.g_tp, b.g_tp_n)) {
                 punt(b, "method-instance-bound".bytes());
                 return no_record;
             }
@@ -4715,7 +4715,8 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
             fail_node(b, cx, v, "E0102".bytes(), e);
             return;
         }
-        if (!declare::tparam_plain(cx, tp + i, argument, b.g_linear, b.unit_index, false)) {
+        if (!declare::tparam_plain(cx, tp + i, argument, b.g_linear, b.unit_index, b.g_tp,
+                                   b.g_tp_n)) {
             punt(b, "generic-bound".bytes()); // E0414 / E0102 / E0204 / E0607 .. not ported
             return;
         }

@@ -677,6 +677,8 @@ struct Sig {
     fn_poison: ArrayList<u8>;
     fn_owner: ArrayList<u32>;
     fn_tp: ArrayList<u32>;
+    /// fn_tp's parameter count (owner + own; 0 = none).
+    fn_tp_n: ArrayList<u32>;
     if_node: ArrayList<u32>;
     if_reqs: ArrayList<u8>;
     if_typed: ArrayList<u8>;
@@ -784,6 +786,7 @@ fn Sig.new(): Sig {
         fn_poison: ArrayList<u8>.new(),
         fn_owner: ArrayList<u32>.new(),
         fn_tp: ArrayList<u32>.new(),
+        fn_tp_n: ArrayList<u32>.new(),
         if_node: ArrayList<u32>.new(),
         if_reqs: ArrayList<u8>.new(),
         if_typed: ArrayList<u8>.new(),
@@ -854,6 +857,7 @@ fn Sig.reset(self: &mut Sig) {
     self.fn_poison.clear();
     self.fn_owner.clear();
     self.fn_tp.clear();
+    self.fn_tp_n.clear();
     self.if_node.clear();
     self.if_reqs.clear();
     self.if_typed.clear();
@@ -4345,6 +4349,11 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
             record_params(c, v, node);
         }
         c.s.fn_tp.push(tp);
+        var tp_n: u32 = 0;
+        if (tp != no_index) {
+            tp_n = c.g.tp_name.len() as u32 - tp;
+        }
+        c.s.fn_tp_n.push(tp_n);
     }
     c.s.u_fn_count[u] = c.s.fn_node.len() as u32 - c.s.u_fn_first[u];
     if (c.s.u_fn_count[u] as usize != fns) {
@@ -10011,7 +10020,8 @@ pub fn instance_arg(c: &mut C, t: u32, j: u32): u32 {
 /// (checker.cpp generic_call's per-parameter loop has nothing to report): no bounds or const
 /// parameters; each arg the template's own parameter, or parameter-free, not a closure view,
 /// not opaque, borrowing only for a `ref` parameter and linear only for a `linear` one.
-pub fn instance_plain(c: &mut C, t: u32, linear_body: bool, unit: u32, owner: u32): bool {
+/// `scope` / `scope_n` = the caller's pool type parameters (fn_tparams / fn_tparam_count).
+pub fn instance_plain(c: &mut C, t: u32, linear_body: bool, unit: u32, scope: u32, scope_n: u32): bool {
     let n = instance_template(c, t) as usize;
     if (n == 0) {
         return false;
@@ -10020,22 +10030,29 @@ pub fn instance_plain(c: &mut C, t: u32, linear_body: bool, unit: u32, owner: u3
     let count = c.g.n_tp_count[n - 1] as usize;
     for (var j: usize = 0; j < count; j += 1) {
         let arg = instance_arg(c, t, j as u32);
-        // In a method of the template itself (`owner`) its own parameter's bounds are its own.
-        let mine = c.types.kind(arg) == table::k_param && nominal_of(c, owner) == n &&
-                  c.types.operand(arg) == c.g.tp_name[first + j];
-        if (!tparam_plain(c, (first + j) as u32, arg, linear_body, unit, mine)) {
+        if (!tparam_plain(c, (first + j) as u32, arg, linear_body, unit, scope, scope_n)) {
             return false;
         }
     }
     return true;
 }
 
+/// Fn record `k`'s pool type parameter count (owner + own), 0 = none.
+pub fn fn_tparam_count(c: &mut C, k: u32): u32 {
+    if (k as usize >= c.s.fn_tp_n.len()) {
+        return 0;
+    }
+    return c.s.fn_tp_n[k as usize];
+}
+
 /// Pool type parameter `p` bound to `arg` has nothing to report (checker.cpp generic_call's
 /// per-parameter loop): not const; bounded only by a concrete arg meeting them (unit `u`'s
-/// view) or `mine` (the caller's same parameter); a parameter arg borrowing only for `ref`,
+/// view) or a parameter arg whose declaration in the caller's scope (`scope`, `scope_n`
+/// pool parameters) meets them (scope_bounds_met); a parameter arg borrowing only for `ref`,
 /// linear (`linear_body`) only for `linear`; else parameter-free, not a closure view, not
 /// opaque, borrowing only for `ref` and linear only for `linear`.
-pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, mine: bool): bool {
+pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, scope: u32,
+                    scope_n: u32): bool {
     let at = p as usize;
     let flags = c.g.tp_flags[at];
     let bounded = (flags & tp_bounded) != 0 || c.g.tp_marks[at] != 0 || c.g.tp_if_count[at] != 0;
@@ -10043,7 +10060,7 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, m
         return false;
     }
     let k = c.types.kind(arg);
-    if (bounded && k == table::k_param && !mine) {
+    if (bounded && k == table::k_param && !scope_bounds_met(c, at, arg, scope, scope_n)) {
         return false;
     }
     if (bounded && k != table::k_param && !bounds_met(c, at, arg, unit)) {
@@ -10127,6 +10144,59 @@ fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32): bool {
     c.module_name = was_module;
     c.punt = was_punt;
     return met;
+}
+
+// tparam_plain: parameter TypeId `arg` meets template parameter `p`'s bounds by its own
+// declaration among the scope's `n` pool parameters from `scope` (generic_call's per-parameter
+// loop + satisfies_bound over each_named_parameter): Copy by a Copy / Plain declaration, each
+// interface by a declared bound on the same interface with the same written args. Plain /
+// Share / Transfer, bounds the pool does not keep, output-is-Self and projections: false.
+fn scope_bounds_met(c: &mut C, p: usize, arg: u32, scope: u32, n: u32): bool {
+    let marks = c.g.tp_marks[p];
+    let ifs = c.g.tp_if_first[p] as usize;
+    let count = c.g.tp_if_count[p] as usize;
+    if ((marks & (tpm_plain | tpm_share | tpm_transfer)) != 0 || (marks == 0 && count == 0)) {
+        return false;
+    }
+    if (scope == no_index || n == 0) {
+        return false;
+    }
+    let name = c.types.operand(arg);
+    var declared = no_index;
+    for (var i: u32 = scope; i < scope + n; i += 1) {
+        if (c.g.tp_name[i as usize] == name && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+            declared = i;
+        }
+    }
+    if (declared == no_index) {
+        return false;
+    }
+    let dm = c.g.tp_marks[declared as usize];
+    if ((marks & tpm_copy) != 0 && (dm & (tpm_copy | tpm_plain)) == 0) {
+        return false;
+    }
+    for (var j = ifs; j < ifs + count; j += 1) {
+        let x = c.g.bi_if[j] as usize;
+        if (output_is_self(c, x)) {
+            return false;
+        }
+        var met = false;
+        for (var i: u32 = scope; i < scope + n && !met; i += 1) {
+            let q = i as usize;
+            if (c.g.tp_name[q] != name) {
+                continue;
+            }
+            let qf = c.g.tp_if_first[q] as usize;
+            for (var y = qf; y < qf + c.g.tp_if_count[q] as usize && !met; y += 1) {
+                met = c.g.bi_if[y] == c.g.bi_if[j] &&
+                      (c.if_generics[x] == 0 || same_bound_args(c, y, j));
+            }
+        }
+        if (!met) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// TypeId `t`'s nominal index + 1 (a plain or template struct / enum), else 0.
