@@ -7068,6 +7068,56 @@ BODY_RESULT_MATCH_LINES = [
     'e 21 "" 819..951 "void"',
     'e 3 "r" 1955..1958 "Result<std.string.String,main.Fault>"',
 ]
+BODY_ALIAS_INSTANCE_FILES = {
+    "main.cx": """module main;
+
+type Count = u32;
+type BytePtr = u8*;
+
+struct KeyValue<K, V> {
+    key: K;
+    value: V;
+}
+
+enum Slot<T> {
+    empty,
+    full { item: T },
+}
+
+fn uses(p: BytePtr, c: Count, kv: KeyValue<u32, u64>, s: Slot<u8>): Count {
+    return c;
+}
+
+fn local(x: u32): u32 {
+    let c: Count = x;
+    let kv: KeyValue<u32, u64> = KeyValue<u32, u64> { key: x, value: 2 };
+    return c + kv.key;
+}
+
+fn slot(s: Slot<u8>): i32 {
+    let t: Slot<u8> = s;
+    return 0;
+}
+
+fn bad(x: u32): i32 {
+    let kv: KeyValue<u32, u64> = KeyValue<u32, u64> { key: x, value: 3 };
+    let c: u32 = kv.key;
+    return true;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_ALIAS_INSTANCE_WANT = ['expected i32, found bool']
+BODY_ALIAS_INSTANCE_BODIES = 5
+BODY_ALIAS_INSTANCE_FAILED = 1
+BODY_ALIAS_INSTANCE_LINES = [
+    's 1 "c" "u32"',
+    's 1 "kv" "main.KeyValue<u32, u64>"',
+    's 1 "t" "main.Slot<u8>"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7291,6 +7341,8 @@ def body_parity(cruxc, work):
                  BODY_C_SCALAR_FAILED, BODY_C_SCALAR_WANT, BODY_C_SCALAR_LINES)
     body_project(cruxc, work, "bodies-result-match", BODY_RESULT_MATCH_FILES, BODY_RESULT_MATCH_BODIES,
                  BODY_RESULT_MATCH_FAILED, BODY_RESULT_MATCH_WANT, BODY_RESULT_MATCH_LINES)
+    body_project(cruxc, work, "bodies-alias-instance", BODY_ALIAS_INSTANCE_FILES, BODY_ALIAS_INSTANCE_BODIES,
+                 BODY_ALIAS_INSTANCE_FAILED, BODY_ALIAS_INSTANCE_WANT, BODY_ALIAS_INSTANCE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

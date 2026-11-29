@@ -10532,10 +10532,11 @@ pub fn bound_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
     return made_instance(c, t, n, args);
 }
 
-/// The already made instance of generic struct template TypeId `t` over `args` (lane B body
-/// shadow, D-P3.172: `Cell<T> { .. }`), else 0.
+/// The already made instance of generic struct / enum template TypeId `t` over `args` (lane B
+/// body shadow, D-P3.172: `Cell<T> { .. }`), else 0.
 pub fn template_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
-    if (c.types.kind(t) != table::k_struct || instance_of(c, t) != 0) {
+    let kind = c.types.kind(t);
+    if ((kind != table::k_struct && kind != table::k_enum) || instance_of(c, t) != 0) {
         return 0;
     }
     let n = nominal_of(c, t);
@@ -13308,6 +13309,21 @@ fn find_alias(c: &mut C, u: u32, member: u32): usize {
         }
     }
     return 0;
+}
+
+/// Non-generic alias `name` of unit `u` already resolved (use_alias with nothing left to
+/// report): its TypeId, else 0 (lane B body shadow, D-P3.176).
+pub fn unit_alias(c: &mut C, u: u32, name: Slice<u8>): u32 {
+    let id = c.names.find(name);
+    if (id == 0 || u as usize >= c.u_al_first.len()) {
+        return 0;
+    }
+    let a = find_alias(c, u, id);
+    if (a == 0 || a - 1 >= c.g.al_state.len() || c.g.al_state[a - 1] != al_resolved ||
+        c.g.al_tp_count[a - 1] != 0) {
+        return 0;
+    }
+    return c.g.al_type[a - 1];
 }
 
 // resolve_type's alias path (a use without type arguments).

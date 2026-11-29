@@ -854,6 +854,9 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     let sub = v.subs[t as usize];
     if (sub == ast::ty_named) {
         let s = scalar(v, t);
+        if (s == t_none && view::has(v, t, CxfTag.args)) {
+            return instance_local(b, cx, v, t, depth);
+        }
         if (s != t_none || v.lens[t as usize] != 0) {
             return s;
         }
@@ -871,6 +874,12 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
         let param = param_type(b, cx, name);
         if (param != t_none) {
             return param;
+        }
+        let alias = declare::unit_alias(cx, b.unit_index, name);
+        if (alias != 0) {
+            // resolve's alias path (D-P3.176); diagnostics would show its spelling.
+            b.spelled = true;
+            return code_of(b, cx, alias);
         }
         b.d_scratch.clear();
         b.d_scratch.extend_from_slice(view::name(v, v.root));
@@ -926,6 +935,65 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     let eid = type_id(b, cx, inner);
     let id = declare::make_type(cx, kind, eid, length);
     return code_of(b, cx, id);
+}
+
+// A written `Name<A, ..>` type of this unit's generic struct / enum (D-P3.176): its already made
+// instance over the local_type args, else t_none.
+fn instance_local(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32): u32 {
+    let lens = v.lens[t as usize] as usize;
+    let first = v.firsts[t as usize] as usize;
+    for (var i: usize = 0; i < lens; i += 1) {
+        let tag = v.extra[first + 2 * i];
+        if (tag != CxfTag.args.raw() && tag != CxfTag.tree_depth.raw() &&
+            tag != CxfTag.tree_depth_hi.raw()) {
+            return t_none;
+        }
+    }
+    let name = view::name(v, t);
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.' || name[i] == b':' || name[i] == b'<') {
+            return t_none;
+        }
+    }
+    let list = view::num(v, t, CxfTag.args, 0);
+    if (list == 0 || list as usize >= v.kinds.len() || v.kinds[list as usize] != ast::k_list) {
+        return t_none;
+    }
+    b.d_scratch.clear();
+    b.d_scratch.extend_from_slice(view::name(v, v.root));
+    b.d_scratch.push(b'.');
+    b.d_scratch.extend_from_slice(name);
+    let nid = declare::find_name(cx, b.d_scratch.as_slice());
+    if (nid == 0) {
+        return t_none;
+    }
+    var tid = declare::make_type(cx, table::k_struct, nid, 0);
+    if (declare::nominal_index(cx, tid) == 0) {
+        tid = declare::make_type(cx, table::k_enum, nid, 0);
+    }
+    let n = view::count(v, list, CxfTag.item);
+    let base = b.i_args.len();
+    for (var i: u32 = 0; i < n; i += 1) {
+        let a = view::nth(v, list, CxfTag.item, i);
+        if (a == 0 || a as usize >= v.kinds.len() || v.kinds[a as usize] != ast::k_type_argument ||
+            view::has(v, a, CxfTag.value)) {
+            b.i_args.truncate(base);
+            return t_none;
+        }
+        let at = local_type(b, cx, v, view::num(v, a, CxfTag.type_, 0), depth + 1, false);
+        if (at == t_none || at == t_void) {
+            b.i_args.truncate(base);
+            return t_none;
+        }
+        let aid = type_id(b, cx, at);
+        b.i_args.push(aid);
+    }
+    let inst = declare::template_instance(cx, tid, b.i_args.as_slice()[base..]);
+    b.i_args.truncate(base);
+    if (inst == 0) {
+        return t_none;
+    }
+    return code_of(b, cx, inst);
 }
 
 // resolve's target C scalar rule (R6a.1): `c_int` is its fixed-width scalar (D-P3.173), else
