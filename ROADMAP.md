@@ -1154,7 +1154,7 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         optionals / null / move / if let, ok / err / try, enum variants, text literals (D-P3.79-89, D-P3.120);
         9520 / 31836 bodies equal, 0 diffs
   - [x] P3.4a carry (c) c3 part 3: module calls, other-unit / instance members + methods, enum match, range
-        index, instance method calls + bound guard (D-P3.121-126); 13278 bodies equal, 0 diffs
+        index, instance method calls + bound guard (D-P3.121-126); 34372 of 75544 bodies equal (main d31c4ada), 0 diffs
   - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, c3 rest (generic_call: free
         generic fns, type args 289 / 290, bound loop) + c4 body slices (frontend-crux.md `### P3.4a` c3 part 3
         notes, Carry)

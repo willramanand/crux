@@ -785,7 +785,7 @@ Implementation notes (c3 part 2, `p3-2f`, 2026-11-28, PARTIAL): 5278 → 9683 of
   patterns (stmt 12 / expr 21). (4) range index. (5) generics (113 / 287 / 288). Then c4.
 
 Implementation notes (c3 part 3, `p3-2g`, 2026-11-29, PARTIAL): 9520 → 13278 of 31945 bodies equal, 0 diffs (main
-  088f2f90 corpus).
+  088f2f90 corpus); 34372 of 75544 on the main d31c4ada corpus after the nested-match coverage fix.
 - D-P3.121 module calls `m::f(..)`: declare module-member accessors resolve the prefix (exact_unit / re-exports);
   a per-unit index pass records callable facts for every fn record (`rf_*`), so calls reach other units. C++
   order: local root E0003, unknown path E0110, unknown fn E0100, private E0111, unsafe E0830, arity E0102;
