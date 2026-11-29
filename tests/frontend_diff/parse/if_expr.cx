@@ -1,0 +1,32 @@
+// D1107: `if` expressions (Expr::Match text "if" / "if let"): else-if chains, blocky arms with
+// statements before the value, leaving arms, nested ifs, a match tail, a destructure in an arm.
+module main;
+enum Shape { circle { r: i32 }, dot, }
+struct P { a: i32; b: i32; }
+fn add(a: i32, b: i32): i32 { return a + b; }
+fn sign(n: i32): i32 {
+    return if n < 0 { -1 } else if n == 0 { 0 } else { 1 };
+}
+fn area(s: Shape): i32 {
+    let a = if let .circle { r } = s { r * r * 3 } else { 0 };
+    return a;
+}
+fn pick(c: bool, n: i32): i32 {
+    let x = if c {
+        let t = n * 2;
+        let (u, v) = (t, 1);
+        u + v
+    } else {
+        return 0;
+    };
+    let y = if c { x } else { n } + 1;
+    let z = add(if (c) { 1 } else { 2 }, if n > 0 { match n { 1 => 10, _ => 20, } } else { 0 });
+    let w = if c { if n > 1 { 1 } else { 2 } } else { 3 };
+    let p = P { a: if c { 4 } else { 5 }, b: if c { add(1, 2) } else { 6 } };
+    var k = 0;
+    let q = if c { k = 3; k * 2 } else { k };
+    return x + y + z + w + p.a + p.b + q;
+}
+fn main(): i32 {
+    return pick(true, 2) + sign(-3) + area(.dot) - 45;
+}

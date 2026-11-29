@@ -141,6 +141,10 @@ pub ref struct G {
     pub c_text_literals: bool;
     pub range_value_used: bool;
     pub inclusive_range_used: bool;
+    /// D1107 C++ `tail_allowed` / `tail_found`: directly inside an `if` expression arm, an
+    /// expression statement without `;` before the `}` is the arm's value.
+    tail_allowed: bool;
+    tail_found: bool;
 }
 
 /// One parse's result: `root` = the module (or lazy body) node, 0 when it stopped at `bail_at`.
@@ -200,6 +204,8 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         c_text_literals: false,
         range_value_used: false,
         inclusive_range_used: false,
+        tail_allowed: false,
+        tail_found: false,
     };
     var root: u32 = 0;
     if (lazy) {
@@ -1754,6 +1760,8 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         c_text_literals: false,
         range_value_used: false,
         inclusive_range_used: false,
+        tail_allowed: false,
+        tail_found: false,
     };
     let value = match expr(&mut h, 1, true, false) {
         ok(v) => v,
@@ -2299,6 +2307,136 @@ fn match_expr(g: &mut G, start: usize): u32 fails Stop {
     return ok(id);
 }
 
+/// D1107 C++ `if_arm`: `{ statements.. value }` into `arm`: the last statement, an expression
+/// without `;`, is the arm's expr; the statements before it stay its body Block (absent for a
+/// bare `{ value }`); no value keeps the body only. `if` not followed by `(` / `let` starts a
+/// nested `if` expression.
+fn if_arm(g: &mut G, arm: u32): u32 fails Stop {
+    discard try enter(g);
+    let open = try need(g, "{");
+    let start = start_at(g, open);
+    let outer = g.locals.len();
+    let outer_tail = g.tail_allowed;
+    var parts = ArrayList<u32>.new();
+    var tail = false;
+    while (at(g, "}") == false && peek_kind(g) != lex::end) {
+        let mark = g.list.len();
+        g.tail_allowed = true;
+        g.tail_found = false;
+        let nested = at(g, "if") && next_is(g, 1, "(") == false && next_is(g, 1, "let") == false;
+        var st: u32 = 0;
+        if (nested) {
+            st = try simple(g, true);
+        } else {
+            st = try stmt(g);
+        }
+        g.tail_allowed = false;
+        parts.push(st);
+        for (var i = mark; i < g.list.len(); i += 1) {
+            let part = g.list[i];
+            parts.push(part);
+        }
+        g.list.truncate(mark);
+        if (g.tail_found) {
+            tail = true;
+            break;
+        }
+    }
+    g.tail_allowed = outer_tail;
+    g.tail_found = false;
+    if (g.locals.len() > outer) {
+        g.locals.truncate(outer);
+    }
+    let close = try need(g, "}");
+    let end = end_at(g, close);
+    set_end(g, arm, end);
+    var value: u32 = 0;
+    if (tail) {
+        let kept = parts.len() - 1;
+        let last = parts[kept];
+        parts.truncate(kept);
+        value = get(g, last, CxfTag.expr);
+    }
+    if (tail == false || parts.len() != 0) {
+        let b = stmt_node(g, s_block, start, end, 0);
+        for (var i: usize = 0; i < parts.len(); i += 1) {
+            let part = parts[i];
+            add(g, b, CxfTag.statements, part);
+        }
+        add(g, arm, CxfTag.body, b);
+    }
+    add_some(g, arm, CxfTag.expr, value);
+    leave(g);
+    return ok(arm);
+}
+
+/// D1107 C++ `if_expression` (`if` at `start` taken): a Match with text "if" (args = the bool
+/// condition) or "if let" (args = the scrutinee, the then arm holds the pattern); arms = then +
+/// a wildcard else. `else if` nests another one as the else arm's expr. The C++ parser reports
+/// a missing `else` (E0003) and `if let name = optional` (E0901).
+fn if_expression(g: &mut G, start: usize): u32 fails Stop {
+    discard try enter(g);
+    buf_clear(g);
+    buf_text(g, "if");
+    var text = buf_done(g);
+    let outer = g.locals.len();
+    var then: u32 = 0;
+    var scrutinee: u32 = 0;
+    if (eat(g, "let")) {
+        if (let_name_form(g)) {
+            return err(bail(g));
+        }
+        buf_clear(g);
+        buf_text(g, "if let");
+        text = buf_done(g);
+        let arm_start = peek_start(g);
+        then = leaf(g, ast::k_arm, 0, arm_start, arm_start, 0);
+        try match_pattern(g, then);
+        // The bindings stay listed through the then arm only.
+        let bound = g.locals.len();
+        discard try need(g, "=");
+        var held = ArrayList<u32>.new();
+        for (var i = outer; i < bound; i += 1) {
+            let name = g.locals[i];
+            held.push(name);
+        }
+        g.locals.truncate(outer);
+        scrutinee = try expr(g, 1, false, false);
+        g.locals.extend_from_slice(held.as_slice());
+    } else {
+        scrutinee = try expr(g, 1, false, false);
+        let arm_start = peek_start(g);
+        then = leaf(g, ast::k_arm, 0, arm_start, arm_start, 0);
+    }
+    discard try if_arm(g, then);
+    g.locals.truncate(outer);
+    if (at(g, "else") == false) {
+        return err(bail(g));
+    }
+    let else_word = take(g);
+    let else_start = start_at(g, else_word);
+    let otherwise = leaf(g, ast::k_arm, 0, else_start, else_start, 0);
+    add(g, otherwise, CxfTag.wildcard, 1);
+    if (at(g, "if")) {
+        let word = take(g);
+        let word_start = start_at(g, word);
+        let nested = try if_expression(g, word_start);
+        try tree_limit(g, nested);
+        add(g, otherwise, CxfTag.expr, nested);
+        let nested_end = end_of(g, nested);
+        set_end(g, otherwise, nested_end);
+    } else {
+        discard try if_arm(g, otherwise);
+    }
+    let end = prev_end(g);
+    let id = expr_node(g, e_match, start, end, text);
+    add(g, id, CxfTag.args, scrutinee);
+    add(g, id, CxfTag.arms, then);
+    add(g, id, CxfTag.arms, otherwise);
+    leave(g);
+    return ok(id);
+}
+
 /// Parses call arguments after `(` through `)` into `list`; the `)` end.
 fn call_args(g: &mut G): usize fails Stop {
     if (at(g, ")") == false) {
@@ -2396,6 +2534,9 @@ fn primary(g: &mut G, t: usize, named_initializer: bool): u32 fails Stop {
     let kind = kind_at(g, t);
     if (tok(g, t, "match")) {
         return match_expr(g, start);
+    }
+    if (tok(g, t, "if")) {
+        return if_expression(g, start);
     }
     if (tok(g, t, "@")) {
         return embedding(g, start);
@@ -3100,6 +3241,8 @@ fn block(g: &mut G): u32 fails Stop {
     let open = try need(g, "{");
     let start = start_at(g, open);
     let outer = g.locals.len();
+    let outer_tail = g.tail_allowed;
+    g.tail_allowed = false;
     var parts = ArrayList<u32>.new();
     while (at(g, "}") == false && peek_kind(g) != lex::end) {
         let mark = g.list.len();
@@ -3112,6 +3255,7 @@ fn block(g: &mut G): u32 fails Stop {
         }
         g.list.truncate(mark);
     }
+    g.tail_allowed = outer_tail;
     if (g.locals.len() > outer) {
         g.locals.truncate(outer);
     }
@@ -3494,6 +3638,10 @@ fn simple(g: &mut G, semicolon: bool): u32 fails Stop {
         } else {
             st = stmt_node(g, s_expression, start, start, 0);
             add(g, st, CxfTag.expr, value);
+            if (semicolon && g.tail_allowed && at(g, "}")) {
+                g.tail_found = true; // D1107: an `if` expression arm's value
+                return ok(st);
+            }
         }
     }
     if (semicolon) {
@@ -3999,7 +4147,10 @@ fn stmt_inner(g: &mut G): u32 fails Stop {
     var st: u32 = 0;
     if (at(g, "match")) {
         let value = try expr(g, 1, true, true);
-        if (sub_of(g, value) == e_match) {
+        if (g.tail_allowed && at(g, "}")) {
+            st = stmt_node(g, s_expression, start, start, 0); // D1107: an `if` arm's value
+            g.tail_found = true;
+        } else if (sub_of(g, value) == e_match) {
             st = stmt_node(g, s_match, start, start, 0);
             discard eat(g, ";");
         } else {
