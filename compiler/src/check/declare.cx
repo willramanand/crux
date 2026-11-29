@@ -267,6 +267,15 @@ pub struct C {
     f_failed: ArrayList<u8>;
     /// register_marker_overrides: (target name id << 1 | share) already opted in.
     marker_seen: ArrayList<u64>;
+    /// Program-wide marker opt-ins that registered (unsafe_share / _transfer / _reload_safe):
+    /// the owner's unit, target name id, kind (0 Share, 1 Transfer, 2 ReloadSafe).
+    mo_unit: ArrayList<u32>;
+    mo_name: ArrayList<u32>;
+    mo_kind: ArrayList<u8>;
+    /// Nominals (index) whose destructor passed its signature rules (structure.destructor).
+    dt_nom: ArrayList<u32>;
+    /// marker_rule's coinductive open set: (nominal index << 2 | kind).
+    mk_open: ArrayList<u64>;
     /// A construct met while declaring that this slice does not port: the unit's section is
     /// rewound and written `unsupported` (`punt_reason`).
     punt: bool;
@@ -1316,6 +1325,11 @@ pub fn C.new(): C {
         f_member: ArrayList<u8>.new(),
         f_failed: ArrayList<u8>.new(),
         marker_seen: ArrayList<u64>.new(),
+        mo_unit: ArrayList<u32>.new(),
+        mo_name: ArrayList<u32>.new(),
+        mo_kind: ArrayList<u8>.new(),
+        dt_nom: ArrayList<u32>.new(),
+        mk_open: ArrayList<u64>.new(),
         punt: false,
         punt_reason: ArrayList<u8>.new(),
         declared: false,
@@ -1408,6 +1422,11 @@ fn C.reset(self: &mut C) {
     self.n_opaque.clear();
     self.n_c.clear();
     self.n_borrows.clear();
+    self.mo_unit.clear();
+    self.mo_name.clear();
+    self.mo_kind.clear();
+    self.dt_nom.clear();
+    self.mk_open.clear();
     self.n_node.clear();
     self.u_n_first.clear();
     self.u_n_count.clear();
@@ -2949,8 +2968,14 @@ fn marker(c: &mut C, v: &View, root: u32, d: u32): u8 {
         return fail(c, code, v.starts[d as usize], v.ends[d as usize]);
     }
     if (statement) {
-        return marker_needs(c, v, root, d, owner);
+        let r = marker_needs(c, v, root, d, owner);
+        if (r != ok) {
+            return r;
+        }
     }
+    c.mo_unit.push(c.unit);
+    c.mo_name.push(c.names.intern(target));
+    c.mo_kind.push(kind as u8);
     return ok;
 }
 
@@ -10486,6 +10511,7 @@ fn sig_destructor(c: &mut C, v: &View, node: u32, target: Slice<u8>, fstart: u32
             return sig_span_fail(c, "E0609", "a c struct has no custom destructor (C frees it as plain bytes)", fstart, fend);
         }
     }
+    c.dt_nom.push(k as u32);
     return ok;
 }
 
@@ -14318,6 +14344,8 @@ fn plain_leaf(c: &mut C, t: u32): u8 {
             return 0;
         }
         return 2;
+    } else if (k == table::k_struct || k == table::k_enum) {
+        return plain_nominal(c, t);
     } else {
         return 2;
     }
@@ -14326,6 +14354,201 @@ fn plain_leaf(c: &mut C, t: u32): u8 {
     }
     c.f_tmp.extend_from_slice(tail.bytes());
     return 0;
+}
+
+// The checked nominal record of a concrete non-instance struct / enum `t` (index), else
+// no_index: an instance (its fields need substitution), an unrecorded, poisoned or opaque one.
+fn plain_record(c: &mut C, t: u32): u32 {
+    if (instance_of(c, t) != 0) {
+        return no_index;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_poison.len() || c.n_poison[n - 1] != 0 || c.n_opaque[n - 1] != 0 ||
+        c.n_generic[n - 1] != 0) {
+        return no_index;
+    }
+    return (n - 1) as u32;
+}
+
+// plain_rule's named part for a struct / enum `t` (D-P3.147): an enum is never Plain; a
+// struct fails on a destructor, a c union, a non-Plain field (its reason), then padding
+// (natural C layout: every field's offset aligned, the size rounded to the largest
+// alignment). Codes as plain_leaf; instances, annotated / bitfield / distinct records and
+// 128-bit or SIMD fields punt (2).
+fn plain_nominal(c: &mut C, t: u32): u8 {
+    let n = plain_record(c, t);
+    if (n == no_index) {
+        return 2;
+    }
+    let k = n as usize;
+    let form = c.n_c[k];
+    if (c.types.kind(t) == table::k_enum) {
+        if (form != 0) {
+            return 2;
+        }
+        if (!shown_type(c, t)) {
+            return 3;
+        }
+        c.f_tmp.extend_from_slice(" is not a struct of Plain fields (enums, views and interfaces have invalid bit patterns)".bytes());
+        return 0;
+    }
+    if (form != 0 && form != n_c_struct && form != n_c_union) {
+        return 2;
+    }
+    if (listed(c.dt_nom.as_slice(), n)) {
+        if (!shown_type(c, t)) {
+            return 3;
+        }
+        c.f_tmp.extend_from_slice(" has a destructor".bytes());
+        return 0;
+    }
+    if (form == n_c_union) {
+        if (!shown_type(c, t)) {
+            return 3;
+        }
+        c.f_tmp.extend_from_slice(" is a c union (members overlap)".bytes());
+        return 0;
+    }
+    if (k >= c.s.nf_at.len() || c.s.nf_at[k] == no_index || c.s.nf_plain[k] != 1) {
+        return 2;
+    }
+    if (c.depth > 64) {
+        return 2;
+    }
+    let first = c.s.nf_at[k] as usize;
+    let count = c.s.nf_count[k] as usize;
+    for (var j = first; j < first + count; j += 1) {
+        let ft = c.s.nf_type[j];
+        let at = c.f_tmp.len();
+        c.depth += 1;
+        let r = plain_leaf(c, ft);
+        c.depth -= 1;
+        if (r == 1) {
+            continue;
+        }
+        if (r != 0) {
+            return r;
+        }
+        // "field `name: T`" + (": <inner>" | " is not Plain").
+        var inner = ArrayList<u8>.new();
+        inner.extend_from_slice(c.f_tmp.as_slice()[at..c.f_tmp.len()]);
+        c.f_tmp.truncate(at);
+        c.f_tmp.extend_from_slice("field `".bytes());
+        c.f_tmp.extend_from_slice(c.names.bytes_of(c.s.nf_name[j]));
+        c.f_tmp.extend_from_slice(": ".bytes());
+        let saved = c.msg.len();
+        if (!display_type(c, ft)) {
+            return 3;
+        }
+        c.f_tmp.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        c.msg.truncate(saved);
+        c.f_tmp.push(b'`');
+        if (inner.len() == 0) {
+            c.f_tmp.extend_from_slice(" is not Plain".bytes());
+        } else {
+            c.f_tmp.extend_from_slice(": ".bytes());
+            c.f_tmp.extend_from_slice(inner.as_slice());
+        }
+        return 0;
+    }
+    // Every field is Plain: lay them out in order; the first gap is the reported one.
+    var end: u64 = 0;
+    var align: u64 = 1;
+    for (var j = first; j < first + count; j += 1) {
+        let ft = c.s.nf_type[j];
+        var fs: u64 = 0;
+        var fa: u64 = 1;
+        if (!plain_size(c, ft, &mut fs, &mut fa, 0)) {
+            return 2;
+        }
+        let offset = (end + fa - 1) / fa * fa;
+        if (offset > end && fs != 0) {
+            c.f_tmp.extend_from_slice("padding at offset ".bytes());
+            number(&mut c.f_tmp, end);
+            c.f_tmp.extend_from_slice(" (".bytes());
+            number(&mut c.f_tmp, offset - end);
+            c.f_tmp.extend_from_slice(" bytes before field `".bytes());
+            c.f_tmp.extend_from_slice(c.names.bytes_of(c.s.nf_name[j]));
+            c.f_tmp.extend_from_slice("`)".bytes());
+            return 0;
+        }
+        if (fa > align) {
+            align = fa;
+        }
+        end = offset + fs;
+    }
+    let size = (end + align - 1) / align * align;
+    if (size == end) {
+        return 1;
+    }
+    c.f_tmp.extend_from_slice("padding at offset ".bytes());
+    number(&mut c.f_tmp, end);
+    c.f_tmp.extend_from_slice(" (".bytes());
+    number(&mut c.f_tmp, size - end);
+    c.f_tmp.extend_from_slice(" trailing bytes)".bytes());
+    return 0;
+}
+
+// The natural C size and alignment of a Plain part (laid_out's alloc_size); false = a part this
+// side does not lay out (128-bit / C scalars, SIMD, an unrecorded or annotated record).
+fn plain_size(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): bool {
+    if (depth > 64) {
+        return false;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_scalar) {
+        let b = bits(c.names.bytes_of(c.types.operand(t)));
+        if (b < 8 || b > 64) {
+            return false;
+        }
+        *size = (b / 8) as u64;
+        *align = (b / 8) as u64;
+        return true;
+    }
+    if (k == table::k_array) {
+        let length = c.types.second(t);
+        if (length == table::unsized) {
+            return false;
+        }
+        let e = c.types.operand(t);
+        if (!plain_size(c, e, size, align, depth + 1)) {
+            return false;
+        }
+        *size = *size * (length as u64);
+        return true;
+    }
+    if (k != table::k_struct) {
+        return false;
+    }
+    let n = plain_record(c, t);
+    if (n == no_index) {
+        return false;
+    }
+    let at = n as usize;
+    if (c.n_c[at] != 0 && c.n_c[at] != n_c_struct) {
+        return false;
+    }
+    if (at >= c.s.nf_at.len() || c.s.nf_at[at] == no_index || c.s.nf_plain[at] != 1) {
+        return false;
+    }
+    let first = c.s.nf_at[at] as usize;
+    var end: u64 = 0;
+    var most: u64 = 1;
+    for (var j = first; j < first + c.s.nf_count[at] as usize; j += 1) {
+        let ft = c.s.nf_type[j];
+        var fs: u64 = 0;
+        var fa: u64 = 1;
+        if (!plain_size(c, ft, &mut fs, &mut fa, depth + 1)) {
+            return false;
+        }
+        end = (end + fa - 1) / fa * fa + fs;
+        if (fa > most) {
+            most = fa;
+        }
+    }
+    *size = (end + most - 1) / most * most;
+    *align = most;
+    return true;
 }
 
 fn marker_kind_name(m: u8): Slice<u8> {
@@ -14394,6 +14617,8 @@ fn marker_leaf(c: &mut C, t: u32, m: u8): u8 {
         }
         let x = c.types.second(t);
         return marker_part(c, x, m, "its error ");
+    } else if (k == table::k_struct || k == table::k_enum) {
+        return marker_nominal(c, t, m);
     } else {
         return 2;
     }
@@ -14411,6 +14636,89 @@ fn marker_part(c: &mut C, t: u32, m: u8, prefix: StringView): u8 {
     if (r == 1) {
         c.f_tmp.truncate(at);
     }
+    return r;
+}
+
+// marker_rule's named part for a non-instance struct / enum `t` (D-P3.147): ReloadSafe fails
+// on a borrowing type; a registered opt-in (mo_*) holds; an open (recursive) one holds
+// coinductively; else every struct field must hold ("`T.f: F` -> <inner>"). Instances
+// (InteriorMut roots, opt-in needs over args), C-layout records and enum payloads punt (2).
+fn marker_nominal(c: &mut C, t: u32, m: u8): u8 {
+    let n = plain_record(c, t);
+    if (n == no_index) {
+        return 2;
+    }
+    let k = n as usize;
+    if (m == 2 && c.n_borrows[k] == 1) {
+        if (!shown_type(c, t)) {
+            return 3;
+        }
+        c.f_tmp.extend_from_slice(" carries borrows or closure state".bytes());
+        return 0;
+    }
+    if (k >= c.g.n_unit.len()) {
+        return 2;
+    }
+    let home = c.u_module[c.g.n_unit[k] as usize];
+    for (var j: usize = 0; j < c.mo_kind.len(); j += 1) {
+        if (c.mo_kind[j] == m && c.mo_name[j] == c.n_name[k] &&
+            c.u_module[c.mo_unit[j] as usize] == home) {
+            return 1;
+        }
+    }
+    let key = ((n as u64) << 2) | (m as u64);
+    for (var j: usize = 0; j < c.mk_open.len(); j += 1) {
+        if (c.mk_open[j] == key) {
+            return 1;
+        }
+    }
+    if (c.types.kind(t) != table::k_struct || c.n_c[k] != 0) {
+        return 2;
+    }
+    if (k >= c.s.nf_at.len() || c.s.nf_at[k] == no_index || c.depth > 64) {
+        return 2;
+    }
+    let first = c.s.nf_at[k] as usize;
+    let count = c.s.nf_count[k] as usize;
+    c.mk_open.push(key);
+    var r: u8 = 1;
+    for (var j = first; j < first + count; j += 1) {
+        let ft = c.s.nf_type[j];
+        let at = c.f_tmp.len();
+        c.depth += 1;
+        r = marker_leaf(c, ft, m);
+        c.depth -= 1;
+        if (r == 1) {
+            continue;
+        }
+        if (r != 0) {
+            break;
+        }
+        var inner = ArrayList<u8>.new();
+        inner.extend_from_slice(c.f_tmp.as_slice()[at..c.f_tmp.len()]);
+        c.f_tmp.truncate(at);
+        c.f_tmp.push(b'`');
+        let saved = c.msg.len();
+        if (!display_type(c, t)) {
+            r = 3;
+            break;
+        }
+        c.f_tmp.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        c.msg.truncate(saved);
+        c.f_tmp.push(b'.');
+        c.f_tmp.extend_from_slice(c.names.bytes_of(c.s.nf_name[j]));
+        c.f_tmp.extend_from_slice(": ".bytes());
+        if (!display_type(c, ft)) {
+            r = 3;
+            break;
+        }
+        c.f_tmp.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        c.msg.truncate(saved);
+        c.f_tmp.extend_from_slice("` -> ".bytes());
+        c.f_tmp.extend_from_slice(inner.as_slice());
+        break;
+    }
+    c.mk_open.pop();
     return r;
 }
 

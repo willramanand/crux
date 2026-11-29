@@ -3975,6 +3975,115 @@ fn main(): i32 {
 }""",
 }
 
+# D-P3.147: Plain / marker bounds over named structs and enums (fields, padding, destructor, union, opt-in, borrows).
+PLAIN_NOMINAL_FILES = {
+    "main.cx": """module main;
+
+struct P<T: Plain> { x: i32; }
+
+struct S<T: Share> { x: i32; }
+
+struct X<T: Transfer> { x: i32; }
+
+struct R<T: ReloadSafe> { x: i32; }
+
+struct A { x: u32; y: u32; }
+
+struct B { a: u8; b: u32; }
+
+struct Tr { a: u32; b: u8; }
+
+struct Bf { a: bool; }
+
+struct D { x: u32; }
+
+drop fn D(self: &mut D) {
+}
+
+enum E {
+    a,
+    b,
+}
+
+c union U {
+    a: u32;
+    b: f32;
+}
+
+struct Nn { a: A; b: B; }
+
+struct Ar { a: u16[3]; b: u16; }
+
+struct Q { p: u8*; }
+
+/// Owned exclusively; the pointer is never aliased.
+struct Q2 impl unsafe Share { p: u8*; }
+
+struct Qn { q: Q; }
+
+ref struct Rf { s: &i32; }
+
+struct Hold { n: u32; f: f64; }
+
+fn p1(a: &P<A>, b: &P<Ar>, c: &P<Hold>): i32 {
+    return 0;
+}
+
+fn p2(a: &P<B>): i32 {
+    return 0;
+}
+
+fn p3(a: &P<Tr>): i32 {
+    return 0;
+}
+
+fn p4(a: &P<Bf>): i32 {
+    return 0;
+}
+
+fn p5(a: &P<D>): i32 {
+    return 0;
+}
+
+fn p6(a: &P<E>): i32 {
+    return 0;
+}
+
+fn p7(a: &P<U>): i32 {
+    return 0;
+}
+
+fn p8(a: &P<Nn>): i32 {
+    return 0;
+}
+
+fn s1(a: &S<A>, b: &S<Q2>, c: &X<Hold>): i32 {
+    return 0;
+}
+
+fn s2(a: &S<Q>): i32 {
+    return 0;
+}
+
+fn s3(a: &X<Qn>): i32 {
+    return 0;
+}
+
+fn r1(a: &R<A>): i32 {
+    return 0;
+}
+
+struct R2<ref T: ReloadSafe> { x: i32; }
+
+fn r2(a: &R2<Rf>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 MARKER_ARG_FILES = {
     "main.cx": """module main;
 
@@ -6986,6 +7095,18 @@ def crux_checker(cruxc, work):
         "type u8* does not implement Share, required by the bound of 'T' in S: `u8*` is a raw",
         "in X: its error `i8*` is a raw pointer",
         "type u16* does not implement ReloadSafe, required by the bound of 'T' in R: `u16*` is a raw",
+    ])
+    types_parity(cruxc, work, "plain-nominal", PLAIN_NOMINAL_FILES, [
+        "in P: padding at offset 4 (4 bytes before field `f`)",
+        "type main::Tr does not implement Plain, required by the bound of 'T' in P: padding at offset 5 (3 trailing bytes)",
+        "in P: field `a: bool`: `bool` has only 2 valid bit patterns",
+        "in P: `main::D` has a destructor",
+        "in P: `main::E` is not a struct of Plain fields",
+        "in P: `main::U` is a c union (members overlap)",
+        "in P: field `b: main::B`: padding at offset 1 (3 bytes before field `b`)",
+        "in S: `main::Q.p: u8*` -> `u8*` is a raw pointer",
+        "in X: `main::Qn.q: main::Q` -> `main::Q.p: u8*` -> `u8*` is a raw pointer",
+        "in R2: `main::Rf` carries borrows or closure state",
     ])
     types_parity(cruxc, work, "reload-safe", RELOAD_SAFE_FILES, [
         "duplicate bound 'ReloadSafe'",
