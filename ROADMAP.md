@@ -1231,8 +1231,8 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
           loan / `for` head / iterator notes); `from p.field` returns -> B5 carry (D-P3.225-233)
   - [ ] P3.5 B5: moves / init + returned borrows, the skip buckets (census per slice)
     - [x] B5 slice 1 (`p3-5b6`): plain `from` calls, subslice views + `for` heads, raw views
-          (`bytes_of` / `from_raw_parts*` / split), interface casts (D-P3.225-233); 31279 of
-          64838 fns checked identical, 0 new diffs
+          (`bytes_of` / `from_raw_parts*` / split), interface casts (D-P3.225-233); 32321 of
+          66722 fns checked identical (rebased tip), 0 new diffs
     - [ ] B5 slice 2: obligations (Result / linear: Try, Variant / Call results, E0301), Match
           (tags + arm patterns), ref-struct + carried-referent values (per-reference `at`
           projections: `param` / `loans` buckets), `from p.field` returns, meta_variant_field

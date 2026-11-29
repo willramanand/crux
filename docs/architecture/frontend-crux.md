@@ -1564,8 +1564,9 @@ reason detail, reverted): param 14311 = carried referent (`&T`, T holds a borrow
 struct 6615 + other 7; loans 8984 = obligation Variant 3426, ref-struct Initializer 2094,
 obligation Call 1329, the rest ref-struct / obligation bindings and nodes; expr 6378 = pointer
 views 2401 (ported here but meta_variant_field / chain roots), Try 2495, Match expr 1365, borrow
-casts 95 (ported), New 21. Corpus: 364 compared, 64838 fns, 31279 checked identical (27647 before), skips param
-14312, loans 9185, expr 5470, stmt 2833, place 1647, call 104, size 8; 0 new diffs. Fixtures
+casts 95 (ported), New 21. Corpus (rebased on main f29ea8d67): 364 compared, 66722 fns, 32321 checked identical (27647
+of 64825 before), skips param 14990, loans 9267, expr 5476, stmt 2909, place 1647, call 104,
+size 8; 0 new diffs in every mode. Fixtures
 `borrow_slice4_parity`, `borrow_calls_parity`, `borrow_views_parity`, `borrow_raw_views_parity`,
 `borrow_casts_parity`; each fails on base (the fns punt). Next = B5 slice 2: per-reference `at`
 projections (ref structs, carried referents), then obligations (Try / Result / linear, E0301)
