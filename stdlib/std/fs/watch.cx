@@ -11,7 +11,6 @@ import std::os::WaitHandle;
 import std::path::Path;
 import std::path::PathLike;
 import std::path::PathView;
-import std::slice;
 @target::family("posix")
 import std::sys::posix as sys;
 @target::os("windows")
@@ -66,6 +65,8 @@ pub struct Watcher {
     poll_interval: Duration;
     last_poll: Instant;
     snapshot: ArrayList<PollEntry>;
+    // `snapshot` indices in byte-wise path order (`sorted_order`).
+    snap_order: ArrayList<usize>;
     // Native OS state
     dir_handle: usize;
     wait_obj: WaitHandle?;
@@ -130,17 +131,79 @@ fn os_copy(bytes: Slice<u8>): OsString {
     return OsString.from_bytes(move v);
 }
 
-fn path_eq(a: &Path, b: &Path): bool {
-    return slice::eq<u8>(a.as_bytes(), b.as_bytes());
-}
-
-fn find_poll_entry(list: &ArrayList<PollEntry>, p: &Path): usize? {
-    for (var i: usize = 0; i < list.len(); i += 1) {
-        if (path_eq(&list[i].path, p)) {
-            return i;
+// Byte-wise order of two paths: negative, 0 or positive.
+fn bytes_cmp(a: Slice<u8>, b: Slice<u8>): i32 {
+    var n = a.len();
+    if (b.len() < n) {
+        n = b.len();
+    }
+    for (var i: usize = 0; i < n; i += 1) {
+        if (a[i] != b[i]) {
+            if (a[i] < b[i]) {
+                return -1;
+            }
+            return 1;
         }
     }
-    return null;
+    if (a.len() < b.len()) {
+        return -1;
+    }
+    if (a.len() > b.len()) {
+        return 1;
+    }
+    return 0;
+}
+
+// The indices of `list` in byte-wise path order (bottom-up merge sort, O(N log N) compares), so
+// one polling tick diffs two snapshots with a linear merge instead of a search per entry (RO
+// review 13: 10k files used to cost ~1e8 path compares per tick).
+fn sorted_order(list: &ArrayList<PollEntry>): ArrayList<usize> {
+    let n = list.len();
+    var order = ArrayList<usize>.new();
+    for (var i: usize = 0; i < n; i += 1) {
+        order.push(i);
+    }
+    var width: usize = 1;
+    while (width < n) {
+        var next = ArrayList<usize>.new();
+        var lo: usize = 0;
+        while (lo < n) {
+            var mid = n;
+            if (n - lo > width) {
+                mid = lo + width;
+            }
+            var hi = n;
+            if (n - mid > width) {
+                hi = mid + width;
+            }
+            var i = lo;
+            var j = mid;
+            while (i < mid && j < hi) {
+                if (bytes_cmp(list[order[j]].path.as_bytes(), list[order[i]].path.as_bytes()) < 0) {
+                    next.push(order[j]);
+                    j += 1;
+                } else {
+                    next.push(order[i]);
+                    i += 1;
+                }
+            }
+            while (i < mid) {
+                next.push(order[i]);
+                i += 1;
+            }
+            while (j < hi) {
+                next.push(order[j]);
+                j += 1;
+            }
+            lo = hi;
+        }
+        order = move next;
+        if (width > n / 2) {
+            break;
+        }
+        width *= 2;
+    }
+    return move order;
 }
 
 /// Opens a native filesystem watcher rooted at `root`.
@@ -183,6 +246,7 @@ fn watcher_new_view(root: PathView, options: WatchOptions): Watcher fails io::Er
         poll_interval: Duration.from_millis(0),
         last_poll: Instant.now(),
         snapshot: ArrayList<PollEntry>.new(),
+        snap_order: ArrayList<usize>.new(),
         dir_handle: 0,
         wait_obj: null,
         raw_buf: move raw_buf,
@@ -293,6 +357,7 @@ fn watcher_polling_view(root: PathView, interval: Duration): Watcher fails io::E
     let root_path = Path.from_os(os_copy(root.as_bytes()));
     var snap = ArrayList<PollEntry>.new();
     try collect_snapshot(&root_path, true, &mut snap);
+    let order = sorted_order(&snap);
     return ok(Watcher {
         root: move root_path,
         opts: WatchOptions.new(),
@@ -302,6 +367,7 @@ fn watcher_polling_view(root: PathView, interval: Duration): Watcher fails io::E
         poll_interval: interval,
         last_poll: Instant.now(),
         snapshot: move snap,
+        snap_order: move order,
         dir_handle: 0,
         wait_obj: null,
         raw_buf: ArrayList<u8>.new(),
@@ -328,37 +394,57 @@ drop fn Watcher(self: &mut Watcher) {
 fn Watcher.poll_scan_once(self: &mut Self) fails io::Error {
     var next_snap = ArrayList<PollEntry>.new();
     try collect_snapshot(&self.root, self.opts.recursive, &mut next_snap);
+    let next_order = sorted_order(&next_snap);
 
-    for (var i: usize = 0; i < next_snap.len(); i += 1) {
-        let cur = &next_snap[i];
-        if let old_i = find_poll_entry(&self.snapshot, &cur.path) {
-            let old = &self.snapshot[old_i];
+    // One merge walk over both path-ordered snapshots: created / modified in path order, then
+    // removed (as before, after every created / modified event of the tick).
+    var removed_paths = ArrayList<Path>.new();
+    var oi: usize = 0;
+    var ni: usize = 0;
+    while (oi < self.snap_order.len() || ni < next_order.len()) {
+        var step: i32 = 0;
+        if (oi >= self.snap_order.len()) {
+            step = 1;
+        } else if (ni >= next_order.len()) {
+            step = -1;
+        } else {
+            step = bytes_cmp(
+                self.snapshot[self.snap_order[oi]].path.as_bytes(),
+                next_snap[next_order[ni]].path.as_bytes()
+            );
+        }
+        if (step < 0) {
+            let old = &self.snapshot[self.snap_order[oi]];
+            removed_paths.push(Path.from_os(os_copy(old.path.as_bytes())));
+            oi += 1;
+        } else if (step > 0) {
+            let cur = &next_snap[next_order[ni]];
+            self.push_event(WatchEvent {
+                kind: .created,
+                path: Path.from_os(os_copy(cur.path.as_bytes())),
+            });
+            ni += 1;
+        } else {
+            let old = &self.snapshot[self.snap_order[oi]];
+            let cur = &next_snap[next_order[ni]];
             if (!cur.is_dir && (old.sec != cur.sec || old.nsec != cur.nsec || old.size != cur.size)) {
                 self.push_event(WatchEvent {
                     kind: .modified,
                     path: Path.from_os(os_copy(cur.path.as_bytes())),
                 });
             }
-        } else {
-            self.push_event(WatchEvent {
-                kind: .created,
-                path: Path.from_os(os_copy(cur.path.as_bytes())),
-            });
+            oi += 1;
+            ni += 1;
         }
     }
-    var removed_paths = ArrayList<Path>.new();
-    for (var i: usize = 0; i < self.snapshot.len(); i += 1) {
-        let old = &self.snapshot[i];
-        if (find_poll_entry(&next_snap, &old.path) == null) {
-            removed_paths.push(Path.from_os(os_copy(old.path.as_bytes())));
-        }
-    }
-    while (removed_paths.len() > 0) {
-        if let rp = removed_paths.pop() {
-            self.push_event(WatchEvent { kind: .removed, path: move rp });
-        }
+    for (var i: usize = 0; i < removed_paths.len(); i += 1) {
+        self.push_event(WatchEvent {
+            kind: .removed,
+            path: Path.from_os(os_copy(removed_paths[i].as_bytes())),
+        });
     }
     self.snapshot = move next_snap;
+    self.snap_order = move next_order;
     self.last_poll = Instant.now();
     return ok();
 }

@@ -37990,6 +37990,60 @@ fn main(): i32 {
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def test_ro13_poll_watch_10k_tick_bounded(self):
+        # RO review 13: a polling tick diffs the snapshots with one sorted merge, not a linear
+        # search per entry (10k files used to cost ~1e8 path compares, ~40 s per debug tick).
+        # The diff still reports exactly one created / modified / removed for one change each.
+        work_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))
+        try:
+            tree = work_dir / "tree"
+            for i in range(10000):
+                sub = tree / ("d%02d" % (i % 20))
+                sub.mkdir(parents=True, exist_ok=True)
+                (sub / ("file_%05d.txt" % i)).write_bytes(b"x")
+            esc = lambda p: str(p).replace("\\", "\\\\")
+            program = (
+                "module main;\n"
+                "import std::fs;\n"
+                "import std::fs::watch::Watcher;\n"
+                "import std::fs::watch::WatchKind;\n"
+                "import std::io;\n"
+                "import std::time::Duration;\n"
+                "import std::time::Instant;\n"
+                "fn run(): i32 fails io::Error {\n"
+                f"    var pw = try Watcher.polling(\"{esc(tree)}\", Duration.from_millis(1));\n"
+                "    let start = Instant.now();\n"
+                "    if let ev = try pw.next(Duration.from_millis(0)) { discard move ev; return ok(2); }\n"
+                "    if (start.elapsed().as_millis() > 10000) { return ok(3); }\n"
+                f"    try fs::write_file(\"{esc(tree / 'd03' / 'new.txt')}\", \"n\".bytes());\n"
+                f"    try fs::write_file(\"{esc(tree / 'd07' / 'file_00007.txt')}\", \"longer\".bytes());\n"
+                f"    try fs::remove_file(\"{esc(tree / 'd11' / 'file_00011.txt')}\");\n"
+                "    var created: u32 = 0;\n"
+                "    var modified: u32 = 0;\n"
+                "    var removed: u32 = 0;\n"
+                "    var other: u32 = 0;\n"
+                "    while (true) {\n"
+                "        if let ev = try pw.next(Duration.from_millis(0)) {\n"
+                "            match &ev.kind {\n"
+                "                .created => { created += 1; },\n"
+                "                .modified => { modified += 1; },\n"
+                "                .removed => { removed += 1; },\n"
+                "                .renamed { from: _ } => { other += 1; },\n"
+                "                .overflow => { other += 1; },\n"
+                "            }\n"
+                "        } else { break; }\n"
+                "    }\n"
+                "    if (created != 1 || modified != 1 || removed != 1 || other != 0) { return ok(4); }\n"
+                "    return ok(0);\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    return match run() { ok(c) => c, err(_e) => 97, };\n"
+                "}\n"
+            )
+            self.native(program, exit_code=0, mode="debug", run_timeout=60)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     def test_ro12_guest_stdout_flushed_before_host(self):
         # RO review 12: a `--lib reloadable` guest bound to its host (bind_host_runtime) keeps its own
         # std::io buffer. Its bytes reach the pipe at exit and before a guest panic message,
