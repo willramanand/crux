@@ -1584,3 +1584,26 @@ fields' references at the field path (Member reads project, Initializers embed, 
 result path); `&R` parameters add borrowing.cpp `carried_parameters` (one carried loan per inner
 borrow path, a child of the outer loan) read through `(*r).f`. Facts format 8 carries the
 per-parameter borrow paths and the paths of borrowed non-reference results.
+
+B5 slice 2 part 1 notes (`p3-5b7`, PARTIAL): refactor first (`intern` / `next_ref` /
+`sure` / `single`, permits off the loan table; corpus identical, same skips), then ref-struct
+values (D-P3.235): facts format 8 (borrow_bits 128 = borrow paths not plain struct fields: an
+optional / Result / ref enum / `ref T` step, of the type or of a carried referent; a param with
+bits 4 / 64 is followed by two path lists, A = its own `borrow_paths`, B = its referent's,
+0xffffffff = carried_nested; per path (len << 1 | mut) + the projection; Member / Initializer /
+Variant nodes carry `field_indices`; a Call of a plain ref-struct type carries its paths as
+`fields` words). flow.cx: a ref-struct param gets one signature loan per path, rooted at the
+path, its reference at it; a borrowed Member read on a local member chain = access + project the
+local's value at the fields (non-place base: evaluate, project at field 0), E0205 / E0902 for a
+noncopyable read; an Initializer embeds each arg at its field (`reroot`); a ref-struct call
+result borrows each input reference once per result path (`borrow_at`, a mut path from a shared
+loan skipped, an uncovered path = `call` punt as `available` fails); static text one shared
+borrow per non-mut path. Corpus: 36063 of 66749 fns checked identical (was 32326 on the
+refactor tip), 0 new diffs; skips call 260, expr 6811, loans 9192, param 9757, place 1686, size
+16, stmt 2964 (param was 14990: ref structs gone, carried referents (bit 64) the rest; call /
+expr / size grew as fns get past the param gate). Fixture `borrow_ref_structs_parity` (params,
+field reads, initializers, call results, E0202 x3, E0204) fails on base. Carry (B5 slice 2
+part 2): `&R` carried params (`carried_parameters` / `carried_nested`, `deref_carried`,
+`borrowed_carried`: borrowing.cpp 2245-2268, 2553-2640), bit 128 types, obligations (Try /
+Result / linear, E0301), Match (tags + arm patterns), `from p.field` returns,
+meta_variant_field; then B6-B7.

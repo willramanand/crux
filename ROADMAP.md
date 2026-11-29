@@ -1236,6 +1236,9 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
     - [ ] B5 slice 2: obligations (Result / linear: Try, Variant / Call results, E0301), Match
           (tags + arm patterns), ref-struct + carried-referent values (per-reference `at`
           projections: `param` / `loans` buckets), `from p.field` returns, meta_variant_field
+      - [x] part 1 (`p3-5b7`): reference table (D-P3.234), ref-struct values + facts format 8
+            (D-P3.235); 36063 of 66749 fns checked identical, 0 new diffs
+      - [ ] part 2: `&R` carried params, obligations, Match, `from p.field`, meta_variant_field
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
       re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)
