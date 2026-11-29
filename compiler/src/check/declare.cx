@@ -9977,6 +9977,65 @@ pub fn payload_type(c: &mut C, t: u32, j: u32): u32 {
     return c.s.ne_type[at];
 }
 
+/// TypeId `t` a made generic struct / enum instance (not a tuple, poisoned or foreign): its
+/// template nominal index + 1, else 0.
+pub fn instance_template(c: &mut C, t: u32): u32 {
+    let i = instance_of(c, t);
+    if (i == 0 || c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+        return 0;
+    }
+    return c.g.i_nom[i - 1] + 1;
+}
+
+/// TypeId `t` is a generic instance (struct, enum or tuple).
+pub fn type_instance(c: &mut C, t: u32): bool {
+    return instance_of(c, t) != 0;
+}
+
+/// instance_template TypeId `t`: its arg count (the template's parameter count), else 0.
+pub fn instance_arity(c: &mut C, t: u32): u32 {
+    let n = instance_template(c, t) as usize;
+    if (n == 0) {
+        return 0;
+    }
+    return c.g.n_tp_count[n - 1];
+}
+
+/// instance_template TypeId `t`: its arg `j` (0-based, below instance_arity).
+pub fn instance_arg(c: &mut C, t: u32, j: u32): u32 {
+    let i = instance_of(c, t);
+    return c.g.i_arg_pool[c.g.i_arg_first[i - 1] as usize + j as usize];
+}
+
+/// The already made instance of instance_template TypeId `t`'s template over `args`
+/// (make_instance's name, no new instance), else 0.
+pub fn bound_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
+    let n = instance_template(c, t) as usize;
+    if (n == 0) {
+        return 0;
+    }
+    c.tname.clear();
+    c.tname.extend_from_slice(c.names.bytes_of(c.types.operand(c.n_type[n - 1])));
+    c.tname.push(b'<');
+    for (var i: usize = 0; i < args.len(); i += 1) {
+        if (i != 0) {
+            c.tname.extend_from_slice(", ".bytes());
+        }
+        type_text(c, args[i]);
+    }
+    c.tname.push(b'>');
+    let id = c.names.find(c.tname.as_slice());
+    if (id == 0) {
+        return 0;
+    }
+    let kind = c.types.kind(t);
+    let tid = c.types.make(kind, id, 0);
+    if (instance_template(c, tid) != n as u32) {
+        return 0;
+    }
+    return tid;
+}
+
 /// Field index `i` (member_fields - 1 + j): field_public | field_package.
 pub fn member_field_flags(c: &mut C, i: u32): u8 {
     return c.s.nf_pub[i as usize];
