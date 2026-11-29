@@ -274,8 +274,8 @@ bool borrow_selftest() {
     // Block, 3 the Return; `stmt_at` / `pairs_at` index node 3's sub and first pair.
     const auto block = static_cast<uint8_t>(Stmt::Block);
     const auto ret = static_cast<uint8_t>(Stmt::Return);
-    const auto make = [&](uint8_t sub3, std::vector<uint32_t> pairs3,
-                          std::vector<uint32_t> root_pairs) {
+    const auto make = [&](uint8_t sub3, const std::vector<uint32_t>& pairs3,
+                          const std::vector<uint32_t>& root_pairs) {
         Facts facts;
         facts.words = {facts_format, 1};
         facts.text("m");
