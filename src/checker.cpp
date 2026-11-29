@@ -24500,10 +24500,13 @@ class Phases {
             auto& unit = program.units[index];
             check_statements(*unit);
             check_conformances(*unit);
+            check_unclaimed_consts(*unit);
             if (types_dump) {
                 end_conformances_unit(program, *types_dump, index);
             }
-            check_unclaimed_consts(*unit);
+        }
+        if (types_dump) {
+            begin_late_dump(program, *types_dump);
         }
         check_associated_bounds();
         check_c_twins();

@@ -39,7 +39,10 @@
 //     conform statement <poisoned>          (each statement record, P3.4b s7)
 //     conform list <poisoned>               (each list conformance)
 //     assoc <poisoned>                      (each module-scope `type T.Name = X;`)
-//     diag <code> <span> <message>      (check_statements + check_conformances diagnostics)
+//     diag <code> <span> <message>      (check_statements + check_conformances +
+//                                         check_unclaimed_consts diagnostics)
+//     diag <code> <span> <message>      (check_associated_bounds, check_c_twins, HX1.4
+//                                         import binds: P3.4b s8 L1)
 //     requests <n>        (P3.4b: the unit's deferred concrete instance / alias bound checks,
 //                          only when n > 0)
 //     diag <code> <span> <message>      (check_instance_bounds diagnostics)
@@ -481,9 +484,24 @@ void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit)
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
 }
 
+void begin_late_dump(const Program& program, TypesDump& dump) {
+    if (!dump.active || dump.crux) {
+        return;
+    }
+    dump.late_starts.clear();
+    for (const auto& unit : program.units) {
+        dump.late_starts.push_back(unit->source->diagnostics.size());
+    }
+}
+
 void begin_instances_dump(const Program& program, TypesDump& dump) {
     if (!dump.active || dump.crux) {
         return;
+    }
+    // P3.4b s8 L1: check_associated_bounds / check_c_twins / HX1.4 import binds, per unit.
+    for (size_t i = 0;
+         i < program.units.size() && i < dump.sections.size() && i < dump.late_starts.size(); ++i) {
+        diagnostics_since(dump.sections[i], *program.units[i], dump.late_starts, i);
     }
     dump.request_counts.assign(program.units.size(), 0);
     dump.field_starts.clear();

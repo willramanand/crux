@@ -3279,6 +3279,50 @@ pub fn main(): i32 {
 """,
 }
 
+# P3.4b s8 L1 (D-P3.46): the checks after the signatures unit loop: check_unclaimed_consts
+# (E0413, joins the conform diags) and check_c_twins (E0611 on a twin import whose signature
+# differs; raw / nullable pointers are one C word, so `free_it` twins match).
+LATE_FILES = {
+    "main.cx": """module main;
+import lib;
+import other;
+
+pub interface Sized {
+    const N: u32;
+}
+
+pub struct A impl Sized {
+    x: u32;
+}
+
+const A.N: u32 = 1;
+const A.M: u32 = 2;
+
+pub struct B {
+    x: u32;
+}
+
+const B.K: u32 = 3;
+
+extern C fn twin(a: i32): i32;
+extern C fn free_it(p: u8*);
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "lib.cx": """module lib;
+
+extern C fn twin(a: i64): i32;
+extern C fn free_it(p: void*?);
+""",
+    "other.cx": """module other;
+
+extern C fn twin(a: i32): i32;
+extern C fn free_it(p: u8*, n: usize);
+""",
+}
+
 QUALIFIED_LIST_FILES = {
     "main.cx": """module main;
 
@@ -4893,6 +4937,11 @@ def crux_checker(cruxc, work):
         "type i32 does not implement Show, required by the bound of 'T' in Shown\"",
         "required by the bound of 'T' in Twin: `own i32` is an owner (it moves)",
         "add `struct Bare impl main::Show` and `fn Bare.show(..)`"])
+    types_parity(cruxc, work, "late-checks", LATE_FILES, [
+        "conform list 0",
+        "'M' is not an associated constant of an interface this module's conformances of 'A' declare",
+        "'K' is not an associated constant of an interface this module's conformances of 'B' declare",
+        "diag E0611 ", "C symbol 'free_it' is declared with a different signature in module main"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

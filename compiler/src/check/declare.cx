@@ -199,6 +199,28 @@ pub struct C {
     /// importing unit + 1 for an `extern C fn` (0 = a definition).
     sym_module: ArrayList<u32>;
     sym_import: ArrayList<u32>;
+    /// P3.4b s8 L1: an import's fn ordinal in its unit, convention (CxfTag.abi) and C variadic
+    /// flag, for check_c_twins.
+    sym_fn: ArrayList<u32>;
+    sym_abi: ArrayList<u32>;
+    sym_var: ArrayList<u8>;
+    /// The `extern C fn` c_symbol passes to c_symbol_name (ordinal, convention, variadic).
+    sym_cur_fn: u32;
+    sym_cur_abi: u32;
+    sym_cur_var: u8;
+    /// check_c_twins' list (c_symbol_name order): the twin import's unit, fn ordinal, span,
+    /// convention, variadic flag and C symbol slot (the first import's columns above).
+    tw_unit: ArrayList<u32>;
+    tw_fn: ArrayList<u32>;
+    tw_start: ArrayList<u32>;
+    tw_end: ArrayList<u32>;
+    tw_abi: ArrayList<u32>;
+    tw_var: ArrayList<u8>;
+    tw_slot: ArrayList<u32>;
+    /// Per unit (no_index = not declared here) its constants' first declare poison flag in
+    /// `k_pois` (check_unclaimed_consts skips poisoned ones).
+    u_k_first: ArrayList<u32>;
+    k_pois: ArrayList<u8>;
     /// The unit being declared: its index, module name id, item names (by name id: 0 = free,
     /// 1 = taken, 2 = taken by a parser placeholder; `touched` resets them), diagnostics.
     unit: u32;
@@ -1102,6 +1124,21 @@ pub fn C.new(): C {
         x_name: ArrayList<u32>.new(),
         sym_module: ArrayList<u32>.new(),
         sym_import: ArrayList<u32>.new(),
+        sym_fn: ArrayList<u32>.new(),
+        sym_abi: ArrayList<u32>.new(),
+        sym_var: ArrayList<u8>.new(),
+        sym_cur_fn: 0,
+        sym_cur_abi: 0,
+        sym_cur_var: 0,
+        tw_unit: ArrayList<u32>.new(),
+        tw_fn: ArrayList<u32>.new(),
+        tw_start: ArrayList<u32>.new(),
+        tw_end: ArrayList<u32>.new(),
+        tw_abi: ArrayList<u32>.new(),
+        tw_var: ArrayList<u8>.new(),
+        tw_slot: ArrayList<u32>.new(),
+        u_k_first: ArrayList<u32>.new(),
+        k_pois: ArrayList<u8>.new(),
         unit: 0,
         module_name: 0,
         seen: ArrayList<u8>.new(),
@@ -1235,6 +1272,18 @@ fn C.reset(self: &mut C) {
     self.x_name.clear();
     self.sym_module.clear();
     self.sym_import.clear();
+    self.sym_fn.clear();
+    self.sym_abi.clear();
+    self.sym_var.clear();
+    self.tw_unit.clear();
+    self.tw_fn.clear();
+    self.tw_start.clear();
+    self.tw_end.clear();
+    self.tw_abi.clear();
+    self.tw_var.clear();
+    self.tw_slot.clear();
+    self.u_k_first.clear();
+    self.k_pois.clear();
     self.seen.clear();
     self.touched.clear();
     self.bad = false;
@@ -1868,7 +1917,7 @@ fn declare_unit(c: &mut C, v: &View, root: u32) {
         if (abi == abi_local) {
             r = local_abi_fn(c, v, node);
         } else {
-            r = c_symbol(c, v, node, k, abi);
+            r = c_symbol(c, v, node, k, abi, i);
         }
         if (r != ok) {
             c.d_poison[k] = 1;
@@ -3644,7 +3693,7 @@ fn link_symbol(c: &mut C, v: &View, f: u32): Slice<u8> from v {
 }
 
 // checker.cpp c_symbol + c_symbol_name.
-fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32): u8 {
+fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32, ordinal: u32): u8 {
     let name = view::name(v, f);
     let link = link_symbol(c, v, f);
     var plain = view::text(v, string(c, v, f, CxfTag.destructor_target)).len() == 0;
@@ -3655,6 +3704,9 @@ fn c_symbol(c: &mut C, v: &View, f: u32, k: usize, abi: u32): u8 {
     if (abi == abi_extern) {
         import_unit = c.unit + 1;
     }
+    c.sym_cur_fn = ordinal;
+    c.sym_cur_abi = view::num(v, f, CxfTag.abi, 0);
+    c.sym_cur_var = bit(flag(v, f, CxfTag.c_variadic));
     let r = c_symbol_name(c, link, plain, "function", import_unit, v.starts[f as usize], v.ends[f as usize]);
     if (r != ok) {
         return r;
@@ -3695,6 +3747,9 @@ fn c_symbol_slot(c: &mut C, link: Slice<u8>): u32 {
     while (c.sym_module.len() <= id as usize) {
         c.sym_module.push(0);
         c.sym_import.push(0);
+        c.sym_fn.push(0);
+        c.sym_abi.push(0);
+        c.sym_var.push(0);
     }
     return id;
 }
@@ -3723,10 +3778,22 @@ fn c_symbol_name(c: &mut C, link: Slice<u8>, plain: bool, what: StringView, impo
     if (found == 0) {
         c.sym_module[id as usize] = c.module_name;
         c.sym_import[id as usize] = import_unit;
+        c.sym_fn[id as usize] = c.sym_cur_fn;
+        c.sym_abi[id as usize] = c.sym_cur_abi;
+        c.sym_var[id as usize] = c.sym_cur_var;
     } else {
-        // RF1.g (F-006): two `extern C fn` imports in different modules are one C function.
+        // RF1.g (F-006): two `extern C fn` imports in different modules are one C function
+        // when their resolved signatures match (check_c_twins, after every unit's signatures).
         let other = c.sym_import[id as usize];
-        if (!(import_unit != 0 && other != 0 && other != import_unit)) {
+        if (import_unit != 0 && other != 0 && other != import_unit) {
+            c.tw_unit.push(c.unit);
+            c.tw_fn.push(c.sym_cur_fn);
+            c.tw_start.push(start);
+            c.tw_end.push(end);
+            c.tw_abi.push(c.sym_cur_abi);
+            c.tw_var.push(c.sym_cur_var);
+            c.tw_slot.push(id);
+        } else {
             msg_start(c);
             msg_text(c, "duplicate C symbol '");
             c.msg.extend_from_slice(link);
@@ -5282,6 +5349,14 @@ fn conform_run(c: &mut C, v: &View, u: u32) {
     if (!recover(c, r)) {
         return;
     }
+    unclaimed_consts(c, v, u);
+    if (c.punt) {
+        sig_tail(c, diags_before);
+        return;
+    }
+    if (c.escaped) {
+        return;
+    }
     while (c.cf.u_claims.len() <= u as usize) {
         c.cf.u_claims.push(0);
     }
@@ -5319,6 +5394,64 @@ fn conform_run(c: &mut C, v: &View, u: u32) {
     c.u_errors[u as usize] = c.errors;
 }
 
+// checker.cpp check_unclaimed_consts (P3.4b s8 L1): a `const X.NAME` no conformance of the
+// module claimed (cc_const) is E0413, under `each`: a declare-poisoned one is skipped, and the
+// Phases::constants poison is known only for the s6 literal subset (else punt).
+fn unclaimed_consts(c: &mut C, v: &View, u: u32) {
+    let root = v.root;
+    let constants = view::count(v, root, CxfTag.constants);
+    if (constants == 0) {
+        return;
+    }
+    if (u as usize >= c.u_k_first.len() || c.u_k_first[u as usize] == no_index) {
+        punt(c, "conform-unclaimed");
+        return;
+    }
+    let kfirst = c.u_k_first[u as usize] as usize;
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let node = child(c, v, root, CxfTag.constants, i, ast::k_constant);
+        if (node == 0 || kfirst + i as usize >= c.k_pois.len()) {
+            punt(c, "conform-node");
+            return;
+        }
+        let name = view::name(v, node);
+        var dot: usize = name.len();
+        for (var j: usize = 0; j < name.len(); j += 1) {
+            if (name[j] == b'.') {
+                dot = j;
+                break;
+            }
+        }
+        if (dot == name.len() || c.k_pois[kfirst + i as usize] != 0) {
+            continue;
+        }
+        var claimed = false;
+        for (var q: usize = 0; q < c.cf.cc_const.len(); q += 1) {
+            claimed = claimed || c.cf.cc_const[q] == i;
+        }
+        if (claimed) {
+            continue;
+        }
+        if (const_literal(c, v, node) != ok) {
+            if (c.punt) {
+                c.punt_reason.clear();
+                c.punt_reason.extend_from_slice("conform-unclaimed".bytes());
+            }
+            return;
+        }
+        msg_start(c);
+        msg_text(c, "'");
+        c.msg.extend_from_slice(name[dot + 1..name.len()]);
+        msg_text(c, "' is not an associated constant of an interface this module's conformances of '");
+        c.msg.extend_from_slice(name[0..dot]);
+        msg_text(c, "' declare");
+        let r = fail(c, "E0413", v.starts[node as usize], v.ends[node as usize]);
+        if (!recover(c, r)) {
+            return;
+        }
+    }
+}
+
 // checker.cpp check_statements, then check_conformances' list loops (`type T.Name`
 // definitions and qualified members punt): loop 1 resolves each entry, loop 3 checks its
 // requirements.
@@ -5339,6 +5472,9 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.ea_entry.clear();
     c.cf.ea_name.clear();
     c.cf.ea_type.clear();
+    // Statements and list entries claim into one set (claimed_consts spans both).
+    c.cf.cc_const.clear();
+    c.cf.cc_if.clear();
     let defs = view::count(v, root, CxfTag.associated_definitions);
     for (var k: u32 = 0; k < defs; k += 1) {
         c.cf.ad_rec.push(no_index);
@@ -5362,8 +5498,6 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.e_arg_first.clear();
     c.cf.e_arg_count.clear();
     c.cf.e_args.clear();
-    c.cf.cc_const.clear();
-    c.cf.cc_if.clear();
     if (n != 0 && c.cf.u_count[u as usize] != n) {
         return punt(c, "conform-poison");
     }
@@ -12548,7 +12682,9 @@ fn requests_run(c: &mut C) {
         c.q.u_start.push(c.q.out.len() as u64);
         if (!c.escaped) {
             if (known) {
-                request_unit(c, u);
+                if (late_unit(c, u)) {
+                    request_unit(c, u);
+                }
             } else {
                 // A unit this side stopped in early: the requests it makes (in any unit, through
                 // the instances it builds) are unknown.
@@ -12557,6 +12693,105 @@ fn requests_run(c: &mut C) {
         }
         c.q.u_end.push(c.q.out.len() as u64);
     }
+}
+
+// P3.4b s8 L1 (D-P3.46): unit `u`'s diagnostics of the checks between the signatures unit
+// loop and the D478 requests (types_dump.cpp begin_instances_dump): check_associated_bounds
+// (its definitions punt conform-assoc-bound), check_c_twins, the HX1.4 import binds (an
+// `import m::S` of a static: resolve refuses every clash first, so none reports). False =
+// stopped (a punt tails the unit, or the error limit).
+fn late_unit(c: &mut C, u: u32): bool {
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.errors = c.u_errors[u as usize];
+    c.diag_text.clear();
+    c.punt = false;
+    for (var t: usize = 0; t < c.tw_unit.len(); t += 1) {
+        if (c.tw_unit[t] != u) {
+            continue;
+        }
+        let slot = c.tw_slot[t] as usize;
+        let fu = c.sym_import[slot] - 1;
+        let fj = c.tw_fn[t];
+        let gj = c.sym_fn[slot];
+        let f = twin_record(c, u, fj);
+        let g = twin_record(c, fu, gj);
+        let convention = c.tw_abi[t] == c.sym_abi[slot] && c.tw_var[t] == c.sym_var[slot];
+        if (f == no_index || g == no_index) {
+            punt(c, "late-twin");
+        } else if (c.s.fs_first[f as usize] != no_index && c.s.fs_first[g as usize] != no_index &&
+            !twin_same(c, f, g, convention)) {
+            msg_start(c);
+            msg_text(c, "C symbol '");
+            c.msg.extend_from_slice(c.names.bytes_of(slot as u32));
+            msg_text(c, "' is declared with a different signature in module ");
+            let first_module = c.sym_module[slot];
+            c.msg.extend_from_slice(c.names.bytes_of(first_module));
+            msg_text(c, " (identical `extern C fn` declarations share one symbol)");
+            let start = c.tw_start[t];
+            let end = c.tw_end[t];
+            let r = fail(c, "E0611", start, end);
+            c.q.out.extend_from_slice(c.diag_text.as_slice());
+            c.diag_text.clear();
+            if (!recover(c, r)) {
+                c.u_errors[u as usize] = c.errors;
+                return false;
+            }
+        }
+        if (c.punt) {
+            c.q.out.extend_from_slice("  unsupported-tail ".bytes());
+            c.q.out.extend_from_slice(c.punt_reason.as_slice());
+            c.q.out.push(b'\n');
+            c.punt = false;
+            c.u_errors[u as usize] = c.errors;
+            return false;
+        }
+    }
+    c.u_errors[u as usize] = c.errors;
+    return true;
+}
+
+// Fn ordinal `j` of unit `u` as a fn record (c.s.fn_*), no_index = not recorded here.
+fn twin_record(c: &mut C, u: u32, j: u32): u32 {
+    if (u as usize >= c.s.u_fn_count.len() || c.s.u_fn_count[u as usize] == no_index ||
+        j >= c.s.u_fn_count[u as usize]) {
+        return no_index;
+    }
+    let k = c.s.u_fn_first[u as usize] + j;
+    if (k as usize >= c.s.fs_first.len()) {
+        return no_index;
+    }
+    return k;
+}
+
+// check_c_twins' match of two checked signatures (records f, g; `same` = convention + C
+// variadic): never, result, parameter count, each type equal or both one C pointer word
+// (D-C371: raw / nullable / C fn pointers).
+fn twin_same(c: &mut C, f: u32, g: u32, same: bool): bool {
+    let fk = f as usize;
+    let gk = g as usize;
+    let fr = c.s.fs_result[fk];
+    let gr = c.s.fs_result[gk];
+    if (!same || c.s.fs_never[fk] != c.s.fs_never[gk] || c.s.fs_count[fk] != c.s.fs_count[gk] ||
+        !twin_type(c, fr, gr)) {
+        return false;
+    }
+    for (var i: u32 = 0; i < c.s.fs_count[fk]; i += 1) {
+        let a = c.s.fs_pool[(c.s.fs_first[fk] + i) as usize];
+        let b = c.s.fs_pool[(c.s.fs_first[gk] + i) as usize];
+        if (!twin_type(c, a, b)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn twin_type(c: &mut C, a: u32, b: u32): bool {
+    return a == b || (c_word(c, a) && c_word(c, b));
+}
+
+fn c_word(c: &mut C, t: u32): bool {
+    return is_pointer(c, t) || c_fn(c, t) || null_niche(c, t);
 }
 
 fn request_unit(c: &mut C, u: u32) {
@@ -14175,8 +14410,14 @@ fn write_unit(c: &mut C, v: &View, root: u32) {
         k += 1;
     }
     let constants = view::count(v, root, CxfTag.constants);
+    while (c.u_k_first.len() <= c.unit as usize) {
+        c.u_k_first.push(no_index);
+    }
+    c.u_k_first[c.unit as usize] = c.k_pois.len() as u32;
     for (var i: u32 = 0; i < constants; i += 1) {
         let node = c.d_node[k];
+        let kp = poisoned_of(c, k);
+        c.k_pois.push(kp);
         c.out.extend_from_slice("  const ".bytes());
         quote(&mut c.out, view::name(v, node));
         c.out.push(b' ');
