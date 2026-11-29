@@ -3282,6 +3282,29 @@ pub fn main(): i32 {
 # P3.4b s8 L1 (D-P3.46): the checks after the signatures unit loop: check_unclaimed_consts
 # (E0413, joins the conform diags) and check_c_twins (E0611 on a twin import whose signature
 # differs; raw / nullable pointers are one C word, so `free_it` twins match).
+# P3.4b s8 L4: the fn registry (Phases::constants loop 1): `static_assert` is reserved (E0101,
+# the fn poisoned: its sig is skipped); its diagnostic joins the declare section.
+REGISTRY_FILES = {
+    "main.cx": """module main;
+
+pub fn twice(x: i32): i32 {
+    return x;
+}
+
+pub fn twice(x: i64): i64 {
+    return x;
+}
+
+pub fn static_assert(x: bool): bool {
+    return x;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 # P3.4b s8 L3: a method adopting its owner's closure bound (the owner's template is E0901) gets
 # the adopted copy without the signature: E0102 per method.
 OWNER_FN_FILES = {
@@ -5080,6 +5103,9 @@ def crux_checker(cruxc, work):
         "'M' is not an associated constant of an interface this module's conformances of 'A' declare",
         "'K' is not an associated constant of an interface this module's conformances of 'B' declare",
         "diag E0611 ", "C symbol 'free_it' is declared with a different signature in module main"])
+    types_parity(cruxc, work, "fn-registry", REGISTRY_FILES, [
+        "\"'static_assert' is reserved for static assertions\"\n  sig \"twice\" 0\n",
+        "  sig \"static_assert\" 1\n"])
     types_parity(cruxc, work, "owner-fn-bound", OWNER_FN_FILES, [
         "sig \"S.call\" 1\n", "sig \"T.twice\" 1\n",
         "\"bound 'Fn' needs its signature: write `F: Fn(A): R`\"",

@@ -2756,6 +2756,9 @@ void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit)
 // P3.4b s8 L1 (D-P3.46): after the signatures unit loop, before check_associated_bounds /
 // check_c_twins / the HX1.4 import binds; begin_instances_dump prints their diagnostics.
 void begin_late_dump(const Program& program, TypesDump& dump);
+// P3.4b s8 L4: Phases::constants loop 1 (the fn registry) of unit `unit`; its diagnostics from
+// `mark` join the unit's declare section.
+void functions_dump(const Program& program, TypesDump& dump, size_t unit, size_t mark);
 // P3.4b instance requests: around the D478 deferred bound checks at the end of
 // Phases::signatures (each unit's request count, then those checks' diagnostics).
 void begin_instances_dump(const Program& program, TypesDump& dump);

@@ -20765,8 +20765,9 @@ class Checker {
     std::vector<std::pair<const Function*, bool>>* body_log = nullptr;
     // Runs before signatures resolve (units deps first) so array lengths can name constants
     // declared anywhere in a module or in its imports. Forward const-to-const references stay
-    // unsupported.
-    void constants() {
+    // unsupported. Loop 1 (register_functions) runs first, apart, so the types dump can show its
+    // diagnostics (P3.4b s8 L4).
+    void register_functions() {
         for (auto& f : module.functions) {
             // A parser placeholder (D227) registers poisoned: calls to it abort silently.
             if (!f.destructor_target.empty() || (f.poisoned && !f.placeholder)) {
@@ -20790,6 +20791,8 @@ class Checker {
                 f.poisoned = true;
             }
         }
+    }
+    void constants() {
         // L-7 slice 6: which constants call a const fn or read one that does (`[K.f]`, K a
         // call constant), in any declaration order; they all wait for the body pass.
         for (bool grew = true; grew;) {
@@ -23612,6 +23615,11 @@ class Phases {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
             checkers[index] = std::make_unique<Checker>(program, unit);
+            const size_t mark = unit.source->diagnostics.size();
+            checkers[index]->register_functions();
+            if (types_dump) {
+                functions_dump(program, *types_dump, index, mark);
+            }
             checkers[index]->constants();
         }
     }

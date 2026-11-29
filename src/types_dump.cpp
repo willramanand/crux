@@ -494,6 +494,14 @@ void begin_late_dump(const Program& program, TypesDump& dump) {
     }
 }
 
+void functions_dump(const Program& program, TypesDump& dump, size_t unit, size_t mark) {
+    if (!dump.active || dump.crux || unit >= program.units.size() || unit >= dump.sections.size()) {
+        return;
+    }
+    const std::vector<size_t> starts(unit + 1, mark);
+    diagnostics_since(dump.sections[unit], *program.units[unit], starts, unit);
+}
+
 void begin_instances_dump(const Program& program, TypesDump& dump) {
     if (!dump.active || dump.crux) {
         return;

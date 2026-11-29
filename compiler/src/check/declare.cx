@@ -1662,7 +1662,81 @@ fn declare_one(c: &mut C, v: &View) {
         return;
     }
     write_unit(c, v, root);
+    // Phases::constants loop 1 (the fn registry) reports right after the declare section.
+    c.diag_text.clear();
+    registry_unit(c, v, root);
+    c.out.extend_from_slice(c.diag_text.as_slice());
+    c.diag_text.clear();
+    if (c.escaped) {
+        return;
+    }
     c.declared = true;
+}
+
+// checker.cpp Checker::constants loop 1 (register_functions): each fn but a destructor or a
+// poisoned non-placeholder registers by name (a qualified member by its qualified key, which
+// declare already keeps unique); a real fn after a registered non-placeholder one is E0101,
+// and so is a fn named `static_assert` (D670). A failing fn is poisoned (its sig is skipped).
+fn registry_unit(c: &mut C, v: &View, root: u32) {
+    let first = view::count(v, root, CxfTag.structures) + view::count(v, root, CxfTag.enumerations) +
+                view::count(v, root, CxfTag.constants) + view::count(v, root, CxfTag.aliases) +
+                view::count(v, root, CxfTag.interfaces);
+    let fns = view::count(v, root, CxfTag.functions);
+    var keys = ArrayList<u32>.new();
+    var places = ArrayList<u8>.new();
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let k = (first + i) as usize;
+        if (k >= c.d_node.len()) {
+            return;
+        }
+        let node = c.d_node[k];
+        let poisoned = poisoned_of(c, k);
+        let place = c.d_place[k];
+        if (node == 0 || view::text(v, string(c, v, node, CxfTag.destructor_target)).len() != 0 ||
+            (poisoned != 0 && place == 0)) {
+            continue;
+        }
+        var key: u32 = 0;
+        if (!view::has(v, node, CxfTag.conformance_qualifier)) {
+            key = c.names.intern(view::name(v, node));
+        }
+        var found = no_index;
+        for (var q: usize = 0; key != 0 && q < keys.len(); q += 1) {
+            if (keys[q] == key) {
+                found = q as u32;
+            }
+        }
+        let start = v.starts[node as usize];
+        let end = v.ends[node as usize];
+        var r = ok;
+        if (found != no_index && places[found as usize] == 0) {
+            msg_start(c);
+            msg_text(c, "duplicate function '");
+            c.msg.extend_from_slice(view::name(v, node));
+            msg_text(c, "'");
+            r = fail(c, "E0101", start, end);
+        } else if (slice::eq<u8>(view::name(v, node), "static_assert".bytes())) {
+            msg_start(c);
+            msg_text(c, "'static_assert' is reserved for static assertions");
+            r = fail(c, "E0101", start, end);
+        }
+        if (r != ok) {
+            c.d_poison[k] = 1;
+            if (!recover(c, r)) {
+                return;
+            }
+            continue;
+        }
+        if (key == 0) {
+            continue;
+        }
+        if (found != no_index) {
+            places[found as usize] = place;
+        } else {
+            keys.push(key);
+            places.push(place);
+        }
+    }
 }
 
 fn unit_head(c: &mut C, v: &View, u: u32, root: u32) {
