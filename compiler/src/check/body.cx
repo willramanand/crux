@@ -464,6 +464,17 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_owner_gen.resize_zeroed(need);
         b.rf_prev.resize_zeroed(need);
     }
+    var std_ids = ArrayList<u32>.new();
+    let n_std = view::count(v, v.root, CxfTag.std_only);
+    for (var si: u32 = 0; si < n_std; si += 1) {
+        let so = view::nth(v, v.root, CxfTag.std_only, si);
+        if (so != 0) {
+            let sid = declare::find_name(cx, view::name(v, so));
+            if (sid != 0) {
+                std_ids.push(sid);
+            }
+        }
+    }
     for (var k = first; k < first + count; k += 1) {
         let f = declare::fn_node(cx, k);
         b.rf_unit[k as usize] = u;
@@ -524,6 +535,13 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         }
         if (view::num(v, f, CxfTag.std_only, 0) != 0) {
             flags |= rf_std_only;
+        } else if (id != 0) {
+            for (var si: usize = 0; si < std_ids.len(); si += 1) {
+                if (std_ids[si] == id as u32) {
+                    flags |= rf_std_only;
+                    break;
+                }
+            }
         }
         if (view::num(v, f, CxfTag.package_only, 0) != 0 ||
             view::num(v, f, CxfTag.pkg_only, 0) != 0) {
@@ -2911,6 +2929,38 @@ fn const_pointer_root(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
     return ref_kind(b, ot) == table::k_cptr;
 }
 
+// 0 = `static` (E0862), 1 = `extern C let` (E0602), 255 = neither.
+fn readonly_global_root(b: &mut B, cx: &mut C, v: &View, place: u32): u8 {
+    var root = place;
+    var rk = kind(b, cx, v, root);
+    while (rk == e_member || rk == e_index) {
+        let base = arg(b, cx, v, root, 0);
+        let bt = ty(b, base);
+        let bk = ref_kind(b, bt);
+        if (bk == table::k_shared || bk == table::k_mut) {
+            break;
+        }
+        root = base;
+        rk = kind(b, cx, v, root);
+    }
+    if (rk != e_name || root >= b.n) {
+        return 255;
+    }
+    if (lookup(b, cx, v, root) != no_local) {
+        return 255;
+    }
+    let name = view::name(v, root);
+    if (!dotted(name)) {
+        if (declare::unit_global(cx, b.unit_index, name) != 0) {
+            let gf = declare::unit_global_flags(cx) & 3;
+            if (gf == 0 || gf == 1) {
+                return gf;
+            }
+        }
+    }
+    return 255;
+}
+
 // raw_value_check's test without the place mark (an operator receiver: punt either way).
 fn raw_borrow_read(b: &mut B, cx: &mut C, v: &View, e: u32) {
     if (b.stop || raw_root(b, cx, v, e) == 0) {
@@ -2948,6 +2998,11 @@ fn raw_address(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let writable = slice::eq<u8>(view::name(v, e), "&raw mut".bytes());
     if (writable && b.n_mut[a as usize] == 0 && !mutable_index(b, cx, v, a)) {
         if (b.stop) {
+            return;
+        }
+        if (readonly_global_root(b, cx, v, a) == 1) {
+            fail_at(b, cx, v, "E0602".bytes(), e,
+                    "`&raw mut` of read-only C storage (`extern C let`)".bytes());
             return;
         }
         fail_at(b, cx, v, "E0104".bytes(), e, "`&raw mut` requires a mutable place".bytes());
@@ -4553,6 +4608,17 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         }
         if (const_pointer_root(b, cx, v, place)) {
             fail_at(b, cx, v, "E0104".bytes(), place, "cannot write through a `const T*`; use a `T*`".bytes());
+            return false;
+        }
+        let gr = readonly_global_root(b, cx, v, place);
+        if (gr == 1) {
+            fail_at(b, cx, v, "E0602".bytes(), place,
+                    "cannot assign to read-only C storage (`extern C let`); declare it `extern C var`".bytes());
+            return false;
+        }
+        if (gr == 0) {
+            fail_at(b, cx, v, "E0862".bytes(), place,
+                    "a static is never assigned; mutate it through its type's API (`Atomic`, `Mutex`, ..)".bytes());
             return false;
         }
         fail_at(b, cx, v, "E0104".bytes(), place, "cannot assign through an immutable place".bytes());
