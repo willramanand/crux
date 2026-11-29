@@ -182,6 +182,10 @@ pub struct B {
     rf_code: ArrayList<u32>;
     rf_flags: ArrayList<u8>;
     rf_unit: ArrayList<u32>;
+    /// A code_generic record's type parameter count (its own generics, no owner ones).
+    rf_gen: ArrayList<u32>;
+    /// checker.cpp infer_hint: hint runs for an outer generic call's inference.
+    infer_hint: bool;
     /// Records by interned name over every unit: name id -> last record + 1, rf_prev = the
     /// record before it of that name + 1 (0 = none).
     rf_by_name: ArrayList<u32>;
@@ -261,6 +265,8 @@ pub fn B.new(): B {
         rf_code: ArrayList<u32>.new(),
         rf_flags: ArrayList<u8>.new(),
         rf_unit: ArrayList<u32>.new(),
+        rf_gen: ArrayList<u32>.new(),
+        infer_hint: false,
         rf_by_name: ArrayList<u32>.new(),
         rf_prev: ArrayList<u32>.new(),
         m_covered: ArrayList<u8>.new(),
@@ -298,6 +304,8 @@ pub fn begin(b: &mut B) {
     b.rf_code.clear();
     b.rf_flags.clear();
     b.rf_unit.clear();
+    b.rf_gen.clear();
+    b.infer_hint = false;
     b.rf_by_name.clear();
     b.rf_prev.clear();
 }
@@ -333,6 +341,7 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_code.resize_zeroed(need);
         b.rf_flags.resize_zeroed(need);
         b.rf_unit.resize_zeroed(need);
+        b.rf_gen.resize_zeroed(need);
         b.rf_prev.resize_zeroed(need);
     }
     for (var k = first; k < first + count; k += 1) {
@@ -347,6 +356,13 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
             b.rf_by_name[id] = k + 1;
         }
         b.rf_code[k as usize] = callable_code(cx, v, k);
+        if (b.rf_code[k as usize] == code_generic) {
+            let gen = generic_fits(cx, v, k, f);
+            if (gen == 0) {
+                b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
+            }
+            b.rf_gen[k as usize] = gen;
+        }
         if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
             b.rf_flags[k as usize] = rf_indexed;
             continue;
@@ -1373,6 +1389,11 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         } else if (tag == CxfTag.module_segments.raw()) {
             if (k != e_call) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.type_args.raw()) {
+            if (k != e_call || value == 0 || value as usize >= v.kinds.len() ||
+                v.kinds[value as usize] != ast::k_list) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.module_segments_hi.raw()) {
@@ -2578,9 +2599,13 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     } else if (k == e_cast) {
         cast(b, cx, v, e);
     } else if (k == e_call && constructor(b, cx, v, e, expected)) {
+        if (type_args(b, v, e) != 0) {
+            punt(b, "constructor-type-args".bytes());
+            return;
+        }
         result_constructor(b, cx, v, e, expected);
     } else if (k == e_call) {
-        call(b, cx, v, e);
+        call(b, cx, v, e, expected);
     } else if (k == e_try) {
         attempt(b, cx, v, e, expected);
     } else if (k == e_initializer) {
@@ -3031,9 +3056,15 @@ fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32, instance: u32): bool {
         code = b.rf_code[rec as usize];
     } else {
         code = callable_code(cx, v, rec);
+        if (code == code_generic) {
+            code = code_fn_tag | CxfTag.generics.raw(); // generic_fits runs at index only
+        }
     }
-    if (code == 0 || (code == code_owner && instance != 0)) {
+    if (code == 0 || (code == code_owner && instance != 0) || (code == code_generic && instance == 0)) {
         return true;
+    }
+    if (code == code_generic) {
+        return punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw());
     }
     if (code == code_owner) {
         return punt(b, "call-owner".bytes()); // an owner-generic fn without an instance
@@ -3057,6 +3088,8 @@ const code_parameter_tag: u32 = 0x10000;
 const code_fn_tag: u32 = 0x20000;
 // Callable only on a generic instance's receiver (owner generics bound from it, D476).
 const code_owner: u32 = 0x40000;
+// A free generic fn (own generics, no owner ones): plain calls bind it (generic_call).
+const code_generic: u32 = 0x80000;
 
 // callable's shape test over record `rec`'s declaration in its own unit's view `v`.
 fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
@@ -3068,6 +3101,7 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
     var owner = false;
+    var generic = false;
     for (var i: usize = 0; i < pairs; i += 1) {
         let tag = v.extra[first + 2 * i];
         let value = v.extra[first + 2 * i + 1];
@@ -3084,8 +3118,9 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
             }
         } else if (value != 0 && tag == CxfTag.owner_generics.raw()) {
             owner = true;
-        } else if (value != 0 && (tag == CxfTag.generics.raw() ||
-                   tag == CxfTag.async_function.raw() ||
+        } else if (value != 0 && tag == CxfTag.generics.raw()) {
+            generic = true;
+        } else if (value != 0 && (tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
                    tag == CxfTag.target_features.raw() ||
@@ -3096,10 +3131,95 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
             return code_fn_tag | tag;
         }
     }
+    if (generic && owner) {
+        return code_fn_tag | CxfTag.generics.raw();
+    }
+    if (generic) {
+        return code_generic;
+    }
     if (owner) {
         return code_owner;
     }
     return 0;
+}
+
+// index's test of a code_generic record `k` (fn node `f`): every type parameter one generic_call
+// binds and checks here (no const or closure bound, each bound kept as a marker or interface)
+// and signature types unify / substitute over; its parameter count, else 0.
+fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32): u32 {
+    let tp = declare::fn_tparams(cx, k);
+    let count = view::count(v, f, CxfTag.generics);
+    if (tp == no_record || count == 0) {
+        return 0;
+    }
+    for (var i: u32 = 0; i < count; i += 1) {
+        let g = view::nth(v, f, CxfTag.generics, i);
+        if (g == 0 || g as usize >= v.kinds.len() || v.kinds[g as usize] != ast::k_generic ||
+            view::has(v, g, CxfTag.const_type) || view::has(v, g, CxfTag.fn_bound)) {
+            return 0;
+        }
+        let shape = declare::tparam_shape(cx, tp + i);
+        var kept = shape >> 16;
+        for (var m: u32 = 8; m < 16; m += 1) {
+            kept += (shape >> m) & 1;
+        }
+        let pname = declare::tparam_name(cx, tp + i);
+        if (kept != view::count(v, g, CxfTag.bounds) ||
+            !slice::eq<u8>(declare::name_text(cx, pname), view::name(v, g))) {
+            return 0;
+        }
+    }
+    let n = declare::sig_params(cx, k);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let p = declare::sig_param(cx, k, i);
+        if (!generic_type_ok(cx, p, 0)) {
+            return 0;
+        }
+    }
+    let r = declare::sig_result(cx, k);
+    if (!generic_type_ok(cx, r, 0)) {
+        return 0;
+    }
+    return count;
+}
+
+// A signature TypeId generic_call unifies and substitutes: parameters (no `T.Name`
+// projections), instances of a template, composites over those; parameter-free others.
+fn generic_type_ok(cx: &mut C, t: u32, depth: u32): bool {
+    if (t == 0 || depth > 32) {
+        return false;
+    }
+    if (!declare::type_parametric(cx, t)) {
+        return true;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_param) {
+        let pname = declare::type_operand(cx, t);
+        return !dotted(declare::name_text(cx, pname));
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let n = declare::instance_arity(cx, t);
+        if (n == 0) {
+            return false;
+        }
+        for (var j: u32 = 0; j < n; j += 1) {
+            let a = declare::instance_arg(cx, t, j);
+            if (!generic_type_ok(cx, a, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    let element = declare::type_operand(cx, t);
+    if (k == table::k_result) {
+        let error = declare::type_second(cx, t);
+        return generic_type_ok(cx, element, depth + 1) && generic_type_ok(cx, error, depth + 1);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        return generic_type_ok(cx, element, depth + 1);
+    }
+    return false;
 }
 
 // `a.m(..)` / `a.b.m(..)` rooted at a local: the last dot's index (checker.cpp rewrites the
@@ -3266,6 +3386,10 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     }
     if (home != here && (flags & rf_internal) != 0) {
         punt(b, "method-internal".bytes());
+        return no_record;
+    }
+    if (generic_record(b, rec)) {
+        punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw()); // generic methods: not yet
         return no_record;
     }
     if (!callable(b, cx, v, rec, inst)) {
@@ -4128,15 +4252,19 @@ fn say_ref(b: &mut B, t: u32) {
     }
 }
 
-fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
         let rec = module_callee(b, cx, v, e);
         if (rec != no_record) {
-            call_rest(b, cx, v, e, rec);
+            call_rest(b, cx, v, e, rec, expected);
         }
         return;
     }
     let dot = method_dot(b, v, e);
+    if (dot != 0 && type_args(b, v, e) != 0) {
+        punt(b, "method-type-args".bytes());
+        return;
+    }
     if (dot != 0) {
         method_call(b, cx, v, e, dot);
         return;
@@ -4145,7 +4273,51 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     if (rec == no_record) {
         return;
     }
-    call_rest(b, cx, v, e, rec);
+    call_rest(b, cx, v, e, rec, expected);
+}
+
+// A real Call's written `f<..>` type argument count (0 = none or a synthetic node).
+fn type_args(b: &mut B, v: &View, e: u32): u32 {
+    let list = type_list(b, v, e);
+    if (list == 0) {
+        return 0;
+    }
+    return view::count(v, list, CxfTag.item);
+}
+
+// A real Call's `f<..>` type argument list node (k_list of k_type_argument items), else 0.
+fn type_list(b: &mut B, v: &View, e: u32): u32 {
+    if (e >= b.n) {
+        return 0;
+    }
+    let list = view::num(v, e, CxfTag.type_args, 0);
+    if (list == 0 || list as usize >= v.kinds.len() || v.kinds[list as usize] != ast::k_list) {
+        return 0;
+    }
+    return list;
+}
+
+// Written type argument `i` of call `e` resolved in the body (local_type), else 0: a const
+// argument or a type local_type does not take punts.
+fn type_arg(b: &mut B, cx: &mut C, v: &View, e: u32, i: u32): u32 {
+    let a = view::nth(v, type_list(b, v, e), CxfTag.item, i);
+    if (a == 0 || a as usize >= v.kinds.len() || v.kinds[a as usize] != ast::k_type_argument ||
+        view::has(v, a, CxfTag.value)) {
+        punt(b, "generic-type-arg".bytes());
+        return 0;
+    }
+    let t = local_type(b, cx, v, view::num(v, a, CxfTag.type_, 0), 0, false);
+    if (t == t_none) {
+        punt(b, "generic-type-arg".bytes());
+        return 0;
+    }
+    return type_id(b, cx, t);
+}
+
+// Record `rec` is a callable free generic fn (index's code_generic).
+fn generic_record(b: &mut B, rec: u32): bool {
+    return (rec as usize) < b.rf_code.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
+           b.rf_code[rec as usize] == code_generic;
 }
 
 // checker.cpp validate_qualification + find_function for `m::f(..)` / `a::b::f(..)` (Call text
@@ -4267,7 +4439,7 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
 
 // A resolved plain / module call's checks (checker.cpp Call after find_function): unsafe,
 // arity, the args against the recorded parameter types, the result.
-fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32) {
+fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
     b.n_call[e as usize] = rec + 1;
     var unsafe_fn = false;
     if ((rec as usize) < b.rf_flags.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0) {
@@ -4291,6 +4463,23 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32) {
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
+    let generic = generic_record(b, rec);
+    if (!generic && type_args(b, v, e) != 0) {
+        say(b, "'".bytes());
+        say(b, view::name(v, e));
+        say(b, "' is not generic; drop the type arguments".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    if (generic) {
+        generic_call(b, cx, v, e, rec, expected);
+        return;
+    }
+    plain_args(b, cx, v, e, rec, n);
+}
+
+// call_rest's non-generic tail: the args against the recorded parameter types, the result.
+fn plain_args(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, n: u32) {
     for (var i: u32 = 0; i < n; i += 1) {
         let id = declare::sig_param(cx, rec, i);
         let t = code_of(b, cx, id);
@@ -4311,6 +4500,433 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32) {
         return;
     }
     set_type(b, e, t);
+}
+
+// checker.cpp generic_call for a free generic fn (D115, D459-D461): each type parameter binds
+// from the written `f<..>` args, else the expected result, else the args left to right (a bare
+// generic call arg waits); each binding meets its bounds (unmet ones punt); the args check
+// against the substituted parameters, the call takes the substituted result.
+fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
+    let tp = declare::fn_tparams(cx, rec);
+    let count = b.rf_gen[rec as usize];
+    let home_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
+    let home = declare::name_text(cx, home_name);
+    if (slice::starts_with<u8>(home, "std.reflect".bytes()) ||
+        slice::starts_with<u8>(home, "std.meta".bytes()) ||
+        slice::starts_with<u8>(home, "std.dylib".bytes())) {
+        punt(b, "generic-std-query".bytes()); // reflect / meta / foreign symbol checks
+        return;
+    }
+    var bound = ArrayList<u32>.new();
+    bound.resize_zeroed(count as usize);
+    if (type_list(b, v, e) != 0) {
+        let written = type_args(b, v, e);
+        if (written != count) {
+            say(b, "'".bytes());
+            say(b, view::name(v, e));
+            say(b, "' takes ".bytes());
+            number(&mut b.d_msg, count as u64);
+            say(b, " type argument".bytes());
+            if (count != 1) {
+                say(b, "s".bytes());
+            }
+            say(b, ", got ".bytes());
+            number(&mut b.d_msg, written as u64);
+            fail_node(b, cx, v, "E0102".bytes(), e);
+            return;
+        }
+        for (var i: u32 = 0; i < written; i += 1) {
+            let t = type_arg(b, cx, v, e, i);
+            if (t == 0) {
+                return;
+            }
+            bound[i as usize] = t;
+        }
+    }
+    let result = declare::sig_result(cx, rec);
+    if (expected != t_none && g_unbound(cx, tp, count, result, bound.as_slice())) {
+        // A clash is not an error here: the ordinary result check reports it.
+        var trial = ArrayList<u32>.new();
+        trial.extend_from_slice(bound.as_slice());
+        let want = type_id(b, cx, expected);
+        if (g_unify(cx, tp, count, result, want, &mut trial)) {
+            bound.clear();
+            bound.extend_from_slice(trial.as_slice());
+        }
+    }
+    let n = declare::sig_params(cx, rec);
+    var checked = ArrayList<u8>.new();
+    checked.resize_zeroed(n as usize);
+    var deferred = ArrayList<u32>.new();
+    for (var i: u32 = 0; i < n && !b.stop; i += 1) {
+        if (infer_from(b, cx, v, e, rec, i, true, &mut bound, &mut checked)) {
+            deferred.push(i);
+        }
+    }
+    for (var k: usize = 0; k < deferred.len() && !b.stop; k += 1) {
+        discard infer_from(b, cx, v, e, rec, deferred[k], false, &mut bound, &mut checked);
+    }
+    if (b.stop) {
+        return;
+    }
+    for (var i: u32 = 0; i < count; i += 1) {
+        let argument = bound[i as usize];
+        if (argument == 0) {
+            say(b, "cannot infer type parameter '".bytes());
+            let pname = declare::tparam_name(cx, tp + i);
+            say(b, declare::name_text(cx, pname));
+            say(b, "' of '".bytes());
+            say(b, view::name(v, e));
+            say(b, "'; write it explicitly: ".bytes());
+            say(b, view::name(v, e));
+            say(b, "<..>(..)".bytes());
+            fail_node(b, cx, v, "E0102".bytes(), e);
+            return;
+        }
+        if (!declare::tparam_plain(cx, tp + i, argument, b.g_linear, b.unit_index, false)) {
+            punt(b, "generic-bound".bytes()); // E0414 / E0102 / E0204 / E0607 .. not ported
+            return;
+        }
+    }
+    for (var i: u32 = 0; i < n; i += 1) {
+        let p = declare::sig_param(cx, rec, i);
+        let want = g_subst(cx, tp, count, p, bound.as_slice(), 0);
+        if (want == 0) {
+            punt(b, "generic-instance".bytes());
+            return;
+        }
+        let t = code_of(b, cx, want);
+        if (t == t_none) {
+            punt(b, "call-type".bytes());
+            return;
+        }
+        let a = arg(b, cx, v, e, i);
+        if (checked[i as usize] != 0) {
+            coerce(b, cx, v, a, t);
+        } else {
+            expression(b, cx, v, a, t);
+        }
+        if (b.stop) {
+            return;
+        }
+    }
+    if (declare::type_kind(cx, result) == table::k_result && declare::type_parametric(cx, result)) {
+        punt(b, "generic-result".bytes()); // result_shape registers the new Result shape
+        return;
+    }
+    let made = g_subst(cx, tp, count, result, bound.as_slice(), 0);
+    if (made == 0) {
+        punt(b, "generic-instance".bytes());
+        return;
+    }
+    let t = code_of(b, cx, made);
+    if (t == t_none) {
+        punt(b, "call-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
+}
+
+// generic_call's infer_from: arg `i` binds the parameters its pattern mentions unbound, from
+// its hint, else (not deferred) from the arg checked on its own; true = deferred (a bare
+// generic call arg on the first pass).
+fn infer_from(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, i: u32, deferrable: bool,
+              bound: &mut ArrayList<u32>, checked: &mut ArrayList<u8>): bool {
+    let tp = declare::fn_tparams(cx, rec);
+    let count = b.rf_gen[rec as usize];
+    let pattern = declare::sig_param(cx, rec, i);
+    if (!g_unbound(cx, tp, count, pattern, bound.as_slice())) {
+        return false;
+    }
+    let a = arg(b, cx, v, e, i);
+    let outer = b.infer_hint;
+    b.infer_hint = true;
+    let told = hint(b, cx, v, a);
+    b.infer_hint = outer;
+    if (b.stop) {
+        return false;
+    }
+    if (told != t_none) {
+        var trial = ArrayList<u32>.new();
+        trial.extend_from_slice(bound.as_slice());
+        let have = type_id(b, cx, told);
+        if (g_unify(cx, tp, count, pattern, have, &mut trial)) {
+            bound.clear();
+            bound.extend_from_slice(trial.as_slice());
+        }
+    }
+    if (!g_unbound(cx, tp, count, pattern, bound.as_slice())) {
+        return false;
+    }
+    if (deferrable && bare_generic_call(b, cx, v, a)) {
+        return true;
+    }
+    expression(b, cx, v, a, t_none);
+    if (b.stop) {
+        return false;
+    }
+    checked[i as usize] = 1;
+    let at = ty(b, a);
+    let have = type_id(b, cx, at);
+    if (!g_unify(cx, tp, count, pattern, have, bound)) {
+        punt(b, "generic-fit".bytes()); // "argument i of 'f' is X, which does not fit P"
+    }
+    return false;
+}
+
+// generic_call's bare_generic_call: arg `a` is a plain Call (no type args, no path) of a fn of
+// this unit with generics whose result mentions a parameter.
+fn bare_generic_call(b: &mut B, cx: &mut C, v: &View, a: u32): bool {
+    if (a >= b.n || kind(b, cx, v, a) != e_call || view::has(v, a, CxfTag.type_args) ||
+        view::num(v, a, CxfTag.module_segments, 0) != 0) {
+        return false;
+    }
+    let name = view::name(v, a);
+    for (var k: usize = 0; k < name.len(); k += 1) {
+        if (name[k] == b'.') {
+            return false;
+        }
+    }
+    if (lookup(b, cx, v, a) != no_local) {
+        return false;
+    }
+    let id = declare::find_name(cx, name) as usize;
+    if (id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0) {
+        return false;
+    }
+    if (b.fn_by_name[id] == no_record) {
+        punt(b, "generic-bare-overload".bytes());
+        return false;
+    }
+    let g = b.fn_by_name[id] - 1;
+    let f = declare::fn_node(cx, g);
+    return f != 0 && (f as usize) < v.kinds.len() && view::count(v, f, CxfTag.generics) != 0 &&
+           result_parametric(cx, g);
+}
+
+// Record `g`'s result mentions a type parameter.
+fn result_parametric(cx: &mut C, g: u32): bool {
+    let r = declare::sig_result(cx, g);
+    return declare::type_parametric(cx, r);
+}
+
+// checker.cpp parameter_index over the callee's pool parameters [tp, tp + count): the index of
+// parameter TypeId `t`'s name, else no_record.
+fn g_index(cx: &mut C, tp: u32, count: u32, t: u32): u32 {
+    let name = declare::type_operand(cx, t);
+    for (var j: u32 = 0; j < count; j += 1) {
+        if (declare::tparam_name(cx, tp + j) == name) {
+            return j;
+        }
+    }
+    return no_record;
+}
+
+// checker.cpp mentions_unbound: `t` mentions a callee parameter `bound` has not bound.
+fn g_unbound(cx: &mut C, tp: u32, count: u32, t: u32, bound: Slice<u32>): bool {
+    if (t == 0) {
+        return false;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_param) {
+        let j = g_index(cx, tp, count, t);
+        return j != no_record && bound[j as usize] == 0;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let n = declare::instance_arity(cx, t);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let a = declare::instance_arg(cx, t, j);
+            if (g_unbound(cx, tp, count, a, bound)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let element = declare::type_operand(cx, t);
+    if (k == table::k_result) {
+        let error = declare::type_second(cx, t);
+        return g_unbound(cx, tp, count, element, bound) || g_unbound(cx, tp, count, error, bound);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        return g_unbound(cx, tp, count, element, bound);
+    }
+    return false;
+}
+
+// checker.cpp unify over TypeIds: binds the unbound parameters `pattern` mentions from `actual`;
+// false on a shape clash or a conflicting binding. `&T` matches `&mut X` (a reborrow), `&T[]`
+// a `&X[N]`.
+fn g_unify(cx: &mut C, tp: u32, count: u32, pattern: u32, actual: u32, bound: &mut ArrayList<u32>): bool {
+    if (pattern == 0 || actual == 0) {
+        return false;
+    }
+    let k = declare::type_kind(cx, pattern);
+    if (k == table::k_param) {
+        let j = g_index(cx, tp, count, pattern);
+        if (j == no_record) {
+            return pattern == actual;
+        }
+        if (bound[j as usize] == 0) {
+            bound[j as usize] = actual;
+            return true;
+        }
+        return bound[j as usize] == actual;
+    }
+    if (!declare::type_parametric(cx, pattern)) {
+        return true; // checked against the argument by the ordinary rules
+    }
+    let ka = declare::type_kind(cx, actual);
+    if (k == table::k_struct || k == table::k_enum) {
+        let template = declare::instance_template(cx, pattern);
+        if (template == 0 || declare::instance_template(cx, actual) != template) {
+            return false;
+        }
+        let n = declare::instance_arity(cx, pattern);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let want = declare::instance_arg(cx, pattern, j);
+            let got = declare::instance_arg(cx, actual, j);
+            if (!g_unify(cx, tp, count, want, got, bound)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    let reborrow = k == table::k_shared && ka == table::k_mut;
+    if (k != ka && !reborrow) {
+        return false;
+    }
+    let element = declare::type_operand(cx, pattern);
+    let have = declare::type_operand(cx, actual);
+    if ((k == table::k_shared || k == table::k_mut) &&
+        declare::type_kind(cx, element) == table::k_array &&
+        declare::type_second(cx, element) == table::unsized &&
+        declare::type_kind(cx, have) == table::k_array) {
+        let want = declare::type_operand(cx, element);
+        let got = declare::type_operand(cx, have);
+        return g_unify(cx, tp, count, want, got, bound);
+    }
+    let second = declare::type_second(cx, pattern);
+    let other = declare::type_second(cx, actual);
+    if (k == table::k_array && second != other) {
+        return false;
+    }
+    if (k == table::k_result) {
+        return g_unify(cx, tp, count, element, have, bound) &&
+               g_unify(cx, tp, count, second, other, bound);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        return g_unify(cx, tp, count, element, have, bound);
+    }
+    return false;
+}
+
+// checker.cpp substitute_generic over TypeIds: `t` with the bound parameters replaced; an
+// instance only when made already (bound_instance), else 0.
+fn g_subst(cx: &mut C, tp: u32, count: u32, t: u32, bound: Slice<u32>, depth: u32): u32 {
+    if (t == 0 || depth > 32) {
+        return 0;
+    }
+    if (!declare::type_parametric(cx, t)) {
+        return t;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_param) {
+        let j = g_index(cx, tp, count, t);
+        if (j == no_record) {
+            return t;
+        }
+        return bound[j as usize];
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        let n = declare::instance_arity(cx, t);
+        if (n == 0) {
+            return 0;
+        }
+        var args = ArrayList<u32>.new();
+        for (var j: u32 = 0; j < n; j += 1) {
+            let ta = declare::instance_arg(cx, t, j);
+            let a = g_subst(cx, tp, count, ta, bound, depth + 1);
+            if (a == 0) {
+                return 0;
+            }
+            args.push(a);
+        }
+        return declare::bound_instance(cx, t, args.as_slice());
+    }
+    let element = declare::type_operand(cx, t);
+    let second = declare::type_second(cx, t);
+    if (k == table::k_result) {
+        let value = g_subst(cx, tp, count, element, bound, depth + 1);
+        let error = g_subst(cx, tp, count, second, bound, depth + 1);
+        if (value == 0 || error == 0) {
+            return 0;
+        }
+        return declare::make_type(cx, k, value, error);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        let inner = g_subst(cx, tp, count, element, bound, depth + 1);
+        if (inner == 0) {
+            return 0;
+        }
+        return declare::make_type(cx, k, inner, second);
+    }
+    return 0;
+}
+
+// checker.cpp hint for a call of code_generic record `rec`: a parameter-free result as is; with
+// all `f<..>` args written the substituted result; outside inference an unsubstituted
+// non-parameter result (a shape hint) or a bare parameter result's written arg; else none.
+fn generic_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32): u32 {
+    let result = declare::sig_result(cx, rec);
+    if (!declare::type_parametric(cx, result)) {
+        return hint_code(b, cx, result);
+    }
+    let tp = declare::fn_tparams(cx, rec);
+    let count = b.rf_gen[rec as usize];
+    let written = type_args(b, v, e);
+    if (type_list(b, v, e) != 0 && written == count) {
+        var bound = ArrayList<u32>.new();
+        for (var i: u32 = 0; i < written; i += 1) {
+            let t = type_arg(b, cx, v, e, i);
+            if (t == 0) {
+                return t_none;
+            }
+            bound.push(t);
+        }
+        let made = g_subst(cx, tp, count, result, bound.as_slice(), 0);
+        if (made == 0) {
+            punt(b, "generic-instance".bytes());
+            return t_none;
+        }
+        return hint_code(b, cx, made);
+    }
+    if (b.infer_hint) {
+        return t_none;
+    }
+    if (declare::type_kind(cx, result) != table::k_param) {
+        return hint_code(b, cx, result);
+    }
+    let j = g_index(cx, tp, count, result);
+    if (j != no_record && j < written) {
+        let t = type_arg(b, cx, v, e, j);
+        if (t == 0) {
+            return t_none;
+        }
+        return hint_code(b, cx, t);
+    }
+    return t_none;
+}
+
+// code_of for a hint, punting a type the codes cannot hold.
+fn hint_code(b: &mut B, cx: &mut C, t: u32): u32 {
+    let code = code_of(b, cx, t);
+    if (code == t_none) {
+        punt(b, "call-type".bytes());
+    }
+    return code;
 }
 
 fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
@@ -4825,6 +5441,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         if (rec == no_record) {
             return t_none;
+        }
+        if (generic_record(b, rec) && b.m_inst == 0) {
+            return generic_hint(b, cx, v, e, rec);
         }
         return result_code(b, cx, rec);
     }

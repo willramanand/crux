@@ -5513,6 +5513,128 @@ BODY_GENERIC_BODIES = 12
 BODY_GENERIC_FAILED = 1
 BODY_GENERIC_LINES = ['e 4 "put" 363..371 "void"', 'e 4 "first" 444..460 "i64"',
                       's 1 "m" "bool?"', 'e 4 "get" 783..793 "T"', 'e 4 "get" 840..847 "u8"']
+# c3 part 4 (D-P3.160): calls of free generic fns bind each parameter from `f<..>`, the expected
+# result or the args (a bare generic call arg waits), then check the args substituted.
+BODY_GENERIC_FN_FILES = {
+    "main.cx": """module main;
+
+struct Box<T> {
+    v: T;
+}
+
+fn id<T>(x: T): T {
+    return x;
+}
+
+fn pick<T>(a: T, b: T): T {
+    return a;
+}
+
+fn wrap<T>(x: T): T? {
+    return x;
+}
+
+fn make<T>(): T? {
+    return null;
+}
+
+fn two<T>(a: T?, b: T): T {
+    return b;
+}
+
+fn dup<T: Copy>(x: T): T {
+    return x;
+}
+
+fn unbox<T>(b: Box<T>): T {
+    return b.v;
+}
+
+fn first<T>(b: &Box<T>): &T {
+    return &b.v;
+}
+
+fn plain(x: i32): i32 {
+    return x;
+}
+
+fn outer<T>(x: T): T {
+    return id(x);
+}
+
+fn use1(): i32 {
+    return id(3);
+}
+
+fn use2(a: i64): i64 {
+    return pick(a, 4);
+}
+
+fn use3(x: bool): bool? {
+    return wrap(x);
+}
+
+fn use4(): i32? {
+    return make();
+}
+
+fn use5(): u8 {
+    let x = id<u8>(7);
+    return x;
+}
+
+fn use6(b: Box<u8>): u8 {
+    let r = first(&b);
+    return unbox(b);
+}
+
+fn use7(x: u16): u16 {
+    return dup(x);
+}
+
+fn nest(): i32 {
+    return id(id(3));
+}
+
+fn later(): i32 {
+    return two(make(), 5);
+}
+
+fn opt(): i32? {
+    return id(4);
+}
+
+fn bad1(): i32 {
+    let x = make();
+    return 0;
+}
+
+fn bad2(a: i32, b: bool): i32 {
+    return pick(a, b);
+}
+
+fn bad3(): i32 {
+    return id<i32, u8>(1);
+}
+
+fn bad4(): i32 {
+    return plain<i32>(1);
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_GENERIC_FN_WANT = ["cannot infer type parameter 'T' of 'make'", "expected i32, found bool",
+                        "'id' takes 1 type argument, got 2",
+                        "'plain' is not generic; drop the type arguments"]
+BODY_GENERIC_FN_BODIES = 25
+BODY_GENERIC_FN_FAILED = 4
+BODY_GENERIC_FN_LINES = ['e 4 "id" 508..513 "T"', 'e 4 "pick" 598..608 "i64"',
+                         'e 4 "wrap" 654..661 "bool?"', 'e 4 "make" 699..705 "i32?"',
+                         'e 4 "id" 742..751 "u8"', 's 1 "r" "&(u8)"', 'e 4 "unbox" 836..844 "u8"',
+                         'e 4 "dup" 887..893 "u16"', 'e 4 "make" 981..987 "i32?"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5697,6 +5819,8 @@ def body_parity(cruxc, work):
                  BODY_RANGE_FAILED, BODY_RANGE_WANT, BODY_RANGE_LINES)
     body_project(cruxc, work, "bodies-generic", BODY_GENERIC_FILES, BODY_GENERIC_BODIES,
                  BODY_GENERIC_FAILED, BODY_GENERIC_WANT, BODY_GENERIC_LINES)
+    body_project(cruxc, work, "bodies-generic-fn", BODY_GENERIC_FN_FILES, BODY_GENERIC_FN_BODIES,
+                 BODY_GENERIC_FN_FAILED, BODY_GENERIC_FN_WANT, BODY_GENERIC_FN_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
