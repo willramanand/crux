@@ -937,6 +937,37 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     return code_of(b, cx, id);
 }
 
+// A written body type (binding annotation, call type argument): local_type, else checker.cpp
+// resolve_type through declare (D-P3.200: imported names, aliases, generic instances, module
+// paths; the fn's type parameters in scope), else t_none. A resolution through an alias or a
+// target C scalar sets `spelled` (C++ shows `c_int (= i32)`). `void` and a bare `T[]` stay
+// local_type's refusals.
+fn written_type(b: &mut B, cx: &mut C, v: &View, t: u32, view_ok: bool): u32 {
+    let local = local_type(b, cx, v, t, 0, view_ok);
+    if (local != t_none) {
+        return local;
+    }
+    let unit = b.unit_index;
+    let tp_first = b.g_tp;
+    let tp_n = b.g_tp_n;
+    let id = declare::body_type(cx, v, unit, tp_first, tp_n, t);
+    if (id == 0) {
+        return t_none;
+    }
+    let kind = declare::type_kind(cx, id);
+    if (kind == table::k_array && declare::type_second(cx, id) == table::unsized && !view_ok) {
+        return t_none;
+    }
+    let code = code_of(b, cx, id);
+    if (code == t_void) {
+        return t_none;
+    }
+    if (code != t_none && declare::body_spelled(cx)) {
+        b.spelled = true;
+    }
+    return code;
+}
+
 // A written `Name<A, ..>` type of this unit's generic struct / enum (D-P3.176): its already made
 // instance over the local_type args, else t_none.
 fn instance_local(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32): u32 {
@@ -1811,7 +1842,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         } else if (tag == CxfTag.annotation.raw()) {
             var t = t_none;
             if (k == s_binding) {
-                t = local_type(b, cx, v, value, 0, false);
+                t = written_type(b, cx, v, value, false);
             }
             if (t == t_none) {
                 return punt(b, "annotation".bytes());
@@ -6084,7 +6115,7 @@ fn type_arg(b: &mut B, cx: &mut C, v: &View, e: u32, i: u32): u32 {
         punt(b, "generic-type-arg".bytes());
         return 0;
     }
-    let t = local_type(b, cx, v, view::num(v, a, CxfTag.type_, 0), 0, false);
+    let t = written_type(b, cx, v, view::num(v, a, CxfTag.type_, 0), false);
     if (t == t_none) {
         punt(b, "generic-type-arg".bytes());
         return 0;

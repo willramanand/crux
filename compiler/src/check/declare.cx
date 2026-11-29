@@ -286,6 +286,8 @@ pub struct C {
     /// rewound and written `unsupported` (`punt_reason`).
     punt: bool;
     punt_reason: ArrayList<u8>;
+    /// body_type's last resolution set a C++ Type::spelling (body_spelled).
+    body_spelled: bool;
     /// The unit `declare_one` just ran was declared and written in full.
     declared: bool;
     msg: ArrayList<u8>;
@@ -1042,6 +1044,9 @@ struct Generic {
     positions: u64;
     resolving: u32;
     rp_memo: ArrayList<u64>;
+    /// Resolutions that set a C++ Type::spelling (alias use, target C scalar); body_type reads
+    /// it (D-P3.200).
+    spelled: u32;
 }
 
 const tp_ref: u8 = 1;
@@ -1119,6 +1124,7 @@ fn Generic.new(): Generic {
         positions: 0,
         resolving: 0,
         rp_memo: ArrayList<u64>.new(),
+        spelled: 0,
     };
 }
 
@@ -1342,6 +1348,7 @@ pub fn C.new(): C {
         mk_open: ArrayList<u64>.new(),
         punt: false,
         punt_reason: ArrayList<u8>.new(),
+        body_spelled: false,
         declared: false,
         msg: ArrayList<u8>.new(),
         diag_text: ArrayList<u8>.new(),
@@ -13044,6 +13051,7 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     if (fixed.len() != 0) {
         let id = c.names.intern(fixed);
         c.rt = c.types.make(table::k_scalar, id, 0);
+        c.g.spelled += 1;
         return ok;
     }
     if (slice::eq<u8>(name, "never".bytes())) {
@@ -13326,6 +13334,84 @@ pub fn unit_alias(c: &mut C, u: u32, name: Slice<u8>): u32 {
     return c.g.al_type[a - 1];
 }
 
+/// checker.cpp resolve_type for a written body type of unit `u` (lane B body shadow, D-P3.200):
+/// type node `t` of `v` resolved with the body fn's pool type parameters `tp_first`.. (`tp_n`,
+/// opaque) in scope, like a signature type: imports, aliases (settled on first use), generic
+/// instances (made on first use). Its TypeId, else 0 when it would report a diagnostic, punt or
+/// queue an instance bound request (Phases::signatures' requests are already dumped); the
+/// diagnostic count, text and punt state are restored then.
+pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32): u32 {
+    if (u as usize >= c.u_module.len() || t == 0 || t as usize >= v.kinds.len()) {
+        return 0;
+    }
+    let unit = c.unit;
+    let module_name = c.module_name;
+    let errors = c.errors;
+    let count = c.diag_count;
+    let len = c.diag_text.len();
+    let in_sig = c.s.in_sig;
+    let req_if = c.s.req_if;
+    let positions = c.g.positions;
+    let requests = c.q.unit.len();
+    let args = c.g.args.len();
+    let was_punt = c.punt;
+    let spelled = c.g.spelled;
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.s.in_sig = false;
+    c.s.req_if = 0;
+    c.punt = false;
+    clear_scope(c);
+    if (tp_n != 0) {
+        push_frame(c, tp_first as usize, tp_n as usize, 0, false);
+    }
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, t, v.starts[t as usize], v.ends[t as usize]);
+    let rt = c.rt;
+    let failed = r != ok || c.punt || c.diag_count != count || c.q.unit.len() != requests;
+    clear_scope(c);
+    c.g.args.truncate(args);
+    c.unit = unit;
+    c.module_name = module_name;
+    c.s.in_sig = in_sig;
+    c.s.req_if = req_if;
+    c.g.positions = positions;
+    c.pointee = false;
+    if (failed) {
+        c.errors = errors;
+        c.diag_count = count;
+        c.diag_text.truncate(len);
+        c.punt = was_punt;
+        if (!was_punt) {
+            c.punt_reason.clear();
+        }
+        if (c.q.unit.len() != requests) {
+            let first = c.q.arg_first[requests] as usize;
+            c.q.unit.truncate(requests);
+            c.q.alias.truncate(requests);
+            c.q.tp_first.truncate(requests);
+            c.q.tp_count.truncate(requests);
+            c.q.name.truncate(requests);
+            c.q.arg_first.truncate(requests);
+            c.q.args.truncate(first);
+            c.q.start.truncate(requests);
+            c.q.end.truncate(requests);
+            c.q.made.truncate(requests);
+        }
+        return 0;
+    }
+    c.punt = was_punt;
+    c.body_spelled = c.g.spelled != spelled;
+    return rt;
+}
+
+/// The last body_type resolution went through an alias or a target C scalar (C++ sets
+/// Type::spelling: diagnostics show `c_int (= i32)`).
+pub fn body_spelled(c: &mut C): bool {
+    return c.body_spelled;
+}
+
 // resolve_type's alias path (a use without type arguments).
 fn use_alias(c: &mut C, a: usize, name: Slice<u8>, target: u32, start: u32, end: u32): u8 {
     let state = c.g.al_state[a];
@@ -13369,6 +13455,7 @@ fn use_alias(c: &mut C, a: usize, name: Slice<u8>, target: u32, start: u32, end:
         return punt(c, "alias-budget");
     }
     c.rt = c.g.al_type[a];
+    c.g.spelled += 1;
     return ok;
 }
 
@@ -13855,6 +13942,7 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         if (r == stop && !c.punt) {
             return punt(c, "alias-fail");
         }
+        c.g.spelled += 1;
         return r;
     }
     let made = make_instance(c, n - 1, base);

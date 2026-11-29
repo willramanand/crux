@@ -7118,6 +7118,67 @@ BODY_ALIAS_INSTANCE_LINES = [
     's 1 "kv" "main.KeyValue<u32, u64>"',
     's 1 "t" "main.Slot<u8>"',
 ]
+BODY_WRITTEN_TYPE_FILES = {
+    "main.cx": """module main;
+
+import std::memory::core as memory;
+import std::cell::Cell;
+
+type BytePtr = u8*;
+type Words = u32[4];
+type SlotPtr<ref T> = T*;
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+fn cast(p: u32*): u8* {
+    unsafe {
+        return memory::transmute<BytePtr>(p);
+    }
+}
+
+fn generic_alias(p: u32*): u32* {
+    let q: SlotPtr<u32> = p;
+    return q;
+}
+
+fn imported(x: u32): u32 {
+    let c: Cell<u32> = Cell<u32>.new(x);
+    return x;
+}
+
+fn body_only(x: u32): u32 {
+    let p: Pair<u8, u16> = Pair<u8, u16> { a: 1, b: 2 };
+    return x;
+}
+
+fn words(): u32 {
+    let w: Words = [1, 2, 3, 4];
+    return w[0];
+}
+
+fn bad(x: u32): i32 {
+    let p: Pair<u8, u16> = Pair<u8, u16> { a: 1, b: 2 };
+    return true;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_WRITTEN_TYPE_WANT = ['expected i32, found bool']
+BODY_WRITTEN_TYPE_BODIES = 7
+BODY_WRITTEN_TYPE_FAILED = 1
+BODY_WRITTEN_TYPE_LINES = [
+    'e 30 "transmute" 254..283 "u8*"',
+    's 1 "q" "u32*"',
+    's 1 "c" "std.cell.Cell<u32>"',
+    's 1 "p" "main.Pair<u8, u16>"',
+    's 1 "w" "u32[4]"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7343,6 +7404,8 @@ def body_parity(cruxc, work):
                  BODY_RESULT_MATCH_FAILED, BODY_RESULT_MATCH_WANT, BODY_RESULT_MATCH_LINES)
     body_project(cruxc, work, "bodies-alias-instance", BODY_ALIAS_INSTANCE_FILES, BODY_ALIAS_INSTANCE_BODIES,
                  BODY_ALIAS_INSTANCE_FAILED, BODY_ALIAS_INSTANCE_WANT, BODY_ALIAS_INSTANCE_LINES)
+    body_project(cruxc, work, "bodies-written-type", BODY_WRITTEN_TYPE_FILES, BODY_WRITTEN_TYPE_BODIES,
+                 BODY_WRITTEN_TYPE_FAILED, BODY_WRITTEN_TYPE_WANT, BODY_WRITTEN_TYPE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
