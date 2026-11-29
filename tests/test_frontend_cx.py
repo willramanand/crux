@@ -5471,16 +5471,32 @@ fn kept(p: Pair<bool>): bool {
     return p.first();
 }
 
+struct Cell<T: Copy> {
+    v: T;
+}
+
+fn Cell.get(self: &Cell<T>): T {
+    return self.v;
+}
+
+fn Cell.twice(self: &Cell<T>): T {
+    return self.get();
+}
+
+fn peek(c: Cell<u8>): u8 {
+    return c.get();
+}
+
 fn main(): i32 {
     return 0;
 }
 """,
 }
 BODY_GENERIC_WANT = ["expected i32, found bool"]
-BODY_GENERIC_BODIES = 9
+BODY_GENERIC_BODIES = 12
 BODY_GENERIC_FAILED = 1
 BODY_GENERIC_LINES = ['e 4 "put" 363..371 "void"', 'e 4 "first" 444..460 "i64"',
-                      's 1 "m" "bool?"']
+                      's 1 "m" "bool?"', 'e 4 "get" 783..793 "T"', 'e 4 "get" 840..847 "u8"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
