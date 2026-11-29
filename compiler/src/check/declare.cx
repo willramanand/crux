@@ -9914,6 +9914,40 @@ pub fn name_text(c: &mut C, id: u32): Slice<u8> from c {
     return c.names.bytes_of(id);
 }
 
+/// checker.cpp exact_member(program, unit u, prefix, member) for a module-qualified body path:
+/// (defining unit << 32 | member name id); unit 0xffffffff = `prefix` names no module of `u`,
+/// member 0 = never interned (no declaration has that name).
+pub fn module_member_of(c: &mut C, u: u32, prefix: Slice<u8>, member: Slice<u8>): u64 {
+    let p = c.names.find(prefix);
+    let m = c.names.find(member);
+    if (p == 0 || u as usize >= c.u_logical.len()) {
+        return ((no_unit as u64) << 32) | m as u64;
+    }
+    let saved = c.unit;
+    c.unit = u;
+    let r = exact_member(c, p, m);
+    c.unit = saved;
+    return r;
+}
+
+/// Unit `u` has a symbol import keyed `key` (checker.cpp imported_symbol: imported_symbols or
+/// symbol_paths).
+pub fn has_symbol(c: &mut C, u: u32, key: Slice<u8>): bool {
+    let id = c.names.find(key);
+    if (id == 0 || u as usize >= c.u_sym_first.len()) {
+        return false;
+    }
+    return find_symbol(c, u, id) != 0;
+}
+
+/// Unit `u`'s module name id (`Module::name`, name_text gives its text), 0 = none.
+pub fn unit_module(c: &mut C, u: u32): u32 {
+    if (u as usize >= c.u_module.len()) {
+        return 0;
+    }
+    return c.u_module[u as usize];
+}
+
 /// TypeId `t`'s C++ Type name (what `type.name.str()` dumps).
 pub fn type_name_text(c: &mut C, t: u32): Slice<u8> from c {
     c.tname.clear();
