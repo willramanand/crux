@@ -103,7 +103,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2111664,
+     "link_input_bytes": 2114065,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -135,7 +135,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1240254,
-     "link_input_bytes": 2111746,
+     "link_input_bytes": 2114147,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -151,14 +151,14 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1175287,
-     "link_input_bytes": 2112009,
+     "link_input_bytes": 2114410,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-28T12:51:49+00:00",
-   "reason": "Rebase VG G1b + RO.4-RO.7 runtime/panic.c+crash.c (+28146 link_input_bytes) onto main 473b1489",
+   "recorded_utc": "2026-11-29T02:00:53+00:00",
+   "reason": "RO review 8/10/12 fixes in runtime/crash.c (Windows: owner-only DACL, bounded wait, filter chain) and runtime/stdout.c (guest flush before host): +2401 link_input_bytes, other counters unchanged",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -437,6 +437,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-28T12:51:49+00:00",
    "reason": "Rebase VG G1b + RO.4-RO.7 runtime/panic.c+crash.c (+28146 link_input_bytes) onto main 473b1489"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-29T02:00:53+00:00",
+   "reason": "RO review 8/10/12 fixes in runtime/crash.c (Windows: owner-only DACL, bounded wait, filter chain) and runtime/stdout.c (guest flush before host): +2401 link_input_bytes, other counters unchanged"
   }
  ]
 }
