@@ -4,8 +4,9 @@
 // - forward (`build_forward`, the loan pass): blocks with a branch kind / level / loop flag,
 //   steps (kind, level, Close scope + count) and edges in creation order, scopes' declared
 //   symbols; `rank` = reverse postorder from block 0 (last successor searched first);
-// - liveness (`build`): blocks 0 = entry, 1 = exit, loop flags and edges (B3 adds the
-//   instructions).
+// - liveness (`build`): blocks 0 = entry, 1 = exit, loop flags, edges and instructions (B2:
+//   evaluate / use / kill / before / after / arm, drop levels D763, referents D769, A = the
+//   loan path roots D186); `liveness` (B3) = per-block live-in bitset rows to the fixpoint.
 // Every list is a flat column in creation order; `group` buckets one by block (stable), so a
 // block's successors / steps keep the C++ push order. `G` is reset per fn and reused (no per-fn
 // heap once warm). `bodies_ok` checks the arena's tree shape once before any build: every child
@@ -38,7 +39,11 @@ const s_match: u8 = 12;
 const s_discard: u8 = 13;
 const s_const_for: u8 = 14;
 // Expr kinds (crux.hpp Expr::Kind); e_last = PointerMethod.
+const e_name: u8 = 3;
 const e_call: u8 = 4;
+const e_member: u8 = 9;
+const e_borrow: u8 = 13;
+const e_dereference: u8 = 14;
 const e_temporary: u8 = 17;
 const e_match: u8 = 21;
 const e_try: u8 = 22;
@@ -60,6 +65,20 @@ pub const br_goto: u8 = 0;
 pub const br_if: u8 = 1;
 pub const br_loop: u8 = 2;
 pub const br_match: u8 = 3;
+
+/// Liveness instruction kinds (borrow_cfg.hpp Instruction::Kind order); `in_use` = an Evaluate
+/// without a record point (a drop / referent use, `U` in the dump).
+pub const in_evaluate: u8 = 0;
+pub const in_kill: u8 = 1;
+pub const in_before: u8 = 2;
+pub const in_after: u8 = 3;
+pub const in_arm: u8 = 4;
+pub const in_use: u8 = 5;
+// `borrow_bits` / arm `types` (src/frontend_cx/borrow.cpp `type_bits`).
+const tb_borrow: u32 = 1;
+const tb_reference: u32 = 2;
+const tb_ref_struct: u32 = 4;
+const tb_drop: u32 = 8;
 
 /// `rank` of a block block 0 does not reach.
 pub const unreached: u32 = 0xffffffff;
@@ -98,6 +117,38 @@ pub struct G {
     ll_exit: ArrayList<u32>;
     ll_next: ArrayList<u32>;
     entries: ArrayList<u32>;
+    // Liveness instructions in creation order (block, kind, symbol, arm node).
+    pub i_block: ArrayList<u32>;
+    pub i_kind: ArrayList<u8>;
+    pub i_sym: ArrayList<i64>;
+    i_arm: ArrayList<u32>;
+    pub i_first: ArrayList<u32>;
+    pub i_order: ArrayList<u32>;
+    // Drop levels: (level, symbol) entries, `dr_open` levels open.
+    dr_level: ArrayList<u32>;
+    dr_sym: ArrayList<i64>;
+    dr_open: usize;
+    temp_level: usize;
+    assign_root: u32;
+    /// A: the loan path roots, ascending, unique.
+    pub addressed: ArrayList<i64>;
+    // Referents: sources (target, value expr), pairs (target, referent) in insertion order,
+    // `rf_keys` = targets ascending with `rf_first` / `rf_order` over the pairs.
+    src_target: ArrayList<i64>;
+    src_value: ArrayList<u32>;
+    pub rf_target: ArrayList<i64>;
+    pub rf_sym: ArrayList<i64>;
+    pub rf_keys: ArrayList<i64>;
+    pub rf_first: ArrayList<u32>;
+    pub rf_order: ArrayList<u32>;
+    rf_key_of: ArrayList<u32>;
+    found: ArrayList<i64>;
+    // B3: used symbols (row bits) and per-block rows of `words` u64.
+    pub sym_ids: ArrayList<i64>;
+    pub words: usize;
+    gen: ArrayList<u64>;
+    kill: ArrayList<u64>;
+    pub live_in: ArrayList<u64>;
     // `group` / `rank` outputs and scratch.
     pub e_first: ArrayList<u32>;
     pub e_order: ArrayList<u32>;
@@ -143,6 +194,32 @@ pub fn G.new(): G {
         ll_exit: ArrayList<u32>.new(),
         ll_next: ArrayList<u32>.new(),
         entries: ArrayList<u32>.new(),
+        i_block: ArrayList<u32>.new(),
+        i_kind: ArrayList<u8>.new(),
+        i_sym: ArrayList<i64>.new(),
+        i_arm: ArrayList<u32>.new(),
+        i_first: ArrayList<u32>.new(),
+        i_order: ArrayList<u32>.new(),
+        dr_level: ArrayList<u32>.new(),
+        dr_sym: ArrayList<i64>.new(),
+        dr_open: 0,
+        temp_level: 0,
+        assign_root: 0,
+        addressed: ArrayList<i64>.new(),
+        src_target: ArrayList<i64>.new(),
+        src_value: ArrayList<u32>.new(),
+        rf_target: ArrayList<i64>.new(),
+        rf_sym: ArrayList<i64>.new(),
+        rf_keys: ArrayList<i64>.new(),
+        rf_first: ArrayList<u32>.new(),
+        rf_order: ArrayList<u32>.new(),
+        rf_key_of: ArrayList<u32>.new(),
+        found: ArrayList<i64>.new(),
+        sym_ids: ArrayList<i64>.new(),
+        words: 0,
+        gen: ArrayList<u64>.new(),
+        kill: ArrayList<u64>.new(),
+        live_in: ArrayList<u64>.new(),
         e_first: ArrayList<u32>.new(),
         e_order: ArrayList<u32>.new(),
         t_first: ArrayList<u32>.new(),
@@ -201,7 +278,8 @@ fn child_kind(kind: u8, tag: u32): u8 {
     }
     if (kind == ast::k_stmt) {
         if (tag == CxfTag.symbol.raw() || tag == CxfTag.loop_depth.raw() ||
-            tag == CxfTag.value_first.raw()) {
+            tag == CxfTag.value_first.raw() || tag == CxfTag.borrow_bits.raw() ||
+            tag == CxfTag.op.raw()) {
             return 0;
         }
         if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
@@ -218,7 +296,7 @@ fn child_kind(kind: u8, tag: u32): u8 {
     if (kind == ast::k_expr) {
         if (tag == CxfTag.symbol.raw() || tag == CxfTag.terminates.raw() ||
             tag == CxfTag.operands_first.raw() || tag == CxfTag.constant.raw() ||
-            tag == CxfTag.borrow_bits.raw()) {
+            tag == CxfTag.borrow_bits.raw() || tag == CxfTag.link_name.raw()) {
             return 0;
         }
         if (tag == CxfTag.args.raw()) {
@@ -230,7 +308,8 @@ fn child_kind(kind: u8, tag: u32): u8 {
         return 255;
     }
     if (kind == ast::k_arm) {
-        if (tag == CxfTag.symbols.raw() || tag == CxfTag.terminates.raw()) {
+        if (tag == CxfTag.symbols.raw() || tag == CxfTag.types.raw() ||
+            tag == CxfTag.terminates.raw()) {
             return 0;
         }
         if (tag == CxfTag.guard.raw() || tag == CxfTag.expr.raw()) {
@@ -723,7 +802,7 @@ fn f_const_for(g: &mut G, v: &View, s: u32) {
     emit(g, st_prune);
 }
 
-// --- liveness graph (borrow_cfg.cpp Builder; block / edge structure) ---
+// --- liveness graph (borrow_cfg.cpp Builder) ---
 
 fn l_block(g: &mut G): u32 {
     g.l_head.push(0);
@@ -750,14 +829,277 @@ fn l_jump(g: &mut G, to: u32) {
     g.l_cur = l_block(g);
 }
 
-fn l_value(g: &mut G, v: &View, e: u32) {
-    if (e != 0) {
-        l_expr(g, v, e);
+// One instruction of the current block (`arm` = the MatchArm node of `in_arm`).
+fn l_emit(g: &mut G, kind: u8, sym: i64, arm: u32) {
+    let block = g.l_cur;
+    g.i_block.push(block);
+    g.i_kind.push(kind);
+    g.i_sym.push(sym);
+    g.i_arm.push(arm);
+}
+
+fn bits(v: &View, node: u32): u32 {
+    return view::num(v, node, CxfTag.borrow_bits, 0);
+}
+
+// A Name the borrow pass treats as a local (no link name).
+fn local_name(v: &View, e: u32): bool {
+    return sub(v, e) == e_name && !flag(v, e, CxfTag.link_name);
+}
+
+// Member / Index / Dereference (Builder::address_root's chain links).
+fn chain_link(k: u8): bool {
+    return k == e_member || k == e_index || k == e_dereference;
+}
+
+// borrow_cfg.cpp `chain_root`: the local a place chain starts at, or -1.
+fn chain_root(v: &View, e: u32): i64 {
+    var at = e;
+    while (chain_link(sub(v, at)) && first_arg(v, at) != 0) {
+        at = first_arg(v, at);
+    }
+    if (local_name(v, at)) {
+        return symbol(v, at);
+    }
+    return -1;
+}
+
+// A (D186): the root of `e` through Member / Index / Dereference, when a Name or Temporary.
+fn address_root(g: &mut G, v: &View, e: u32) {
+    var at = e;
+    while (chain_link(sub(v, at)) && first_arg(v, at) != 0) {
+        at = first_arg(v, at);
+    }
+    let k = sub(v, at);
+    if ((k == e_name || k == e_temporary) && symbol(v, at) >= 0) {
+        g.addressed.push(symbol(v, at));
     }
 }
 
-// Each arm starts from the current block, a guard's false edge reaches every later arm, then
-// all join (borrow_cfg.cpp Builder::arms).
+// --- drop levels (Builder::drops, D763): one (level, symbol) entry per drop-reading value ---
+
+fn d_open(g: &mut G) {
+    g.dr_open += 1;
+}
+
+fn d_push(g: &mut G, level: usize, sym: i64) {
+    g.dr_level.push(level as u32);
+    g.dr_sym.push(sym);
+}
+
+// Builder::drop_uses: one use per value of the levels `from` and up, innermost level first,
+// each level's values in reverse.
+fn drop_uses(g: &mut G, from: usize) {
+    var level = g.dr_open;
+    while (level > from) {
+        level -= 1;
+        var k = g.dr_sym.len();
+        while (k > 0) {
+            k -= 1;
+            if (g.dr_level[k] as usize == level) {
+                let sym = g.dr_sym[k];
+                l_emit(g, in_use, sym, 0);
+            }
+        }
+    }
+}
+
+// Uses the innermost level's values, then drops the level.
+fn d_close(g: &mut G) {
+    let top = g.dr_open - 1;
+    drop_uses(g, top);
+    var kept: usize = 0;
+    for (var k: usize = 0; k < g.dr_sym.len(); k += 1) {
+        if (g.dr_level[k] as usize != top) {
+            g.dr_level[kept] = g.dr_level[k];
+            g.dr_sym[kept] = g.dr_sym[k];
+            kept += 1;
+        }
+    }
+    g.dr_level.truncate(kept);
+    g.dr_sym.truncate(kept);
+    g.dr_open = top;
+}
+
+// --- referents (Builder::collect_referents, D769) ---
+
+// The (target, value) pairs of borrow-carrying bindings / local assignments in `s`.
+fn referent_sources(g: &mut G, v: &View, s: u32) {
+    if (s == 0) {
+        return;
+    }
+    let k = sub(v, s);
+    let e = child(v, s, CxfTag.expr);
+    let place = child(v, s, CxfTag.place);
+    if (k == s_binding && symbol(v, s) >= 0 && e != 0 && (bits(v, s) & tb_borrow) != 0) {
+        g.src_target.push(symbol(v, s));
+        g.src_value.push(e);
+    } else if (k == s_assign && place != 0 && sub(v, place) == e_name &&
+               symbol(v, place) >= 0 && e != 0 && (bits(v, place) & tb_borrow) != 0) {
+        g.src_target.push(symbol(v, place));
+        g.src_value.push(e);
+    }
+    let first = v.firsts[s as usize] as usize;
+    let len = v.lens[s as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.statements.raw()) {
+            referent_sources(g, v, v.extra[first + 2 * i + 1]);
+        }
+    }
+    referent_sources(g, v, child(v, s, CxfTag.body));
+    referent_sources(g, v, child(v, s, CxfTag.otherwise));
+    referent_sources(g, v, child(v, s, CxfTag.init));
+    referent_sources(g, v, child(v, s, CxfTag.increment));
+    arm_sources(g, v, e);
+    arm_sources(g, v, child(v, s, CxfTag.condition));
+    arm_sources(g, v, place);
+}
+
+// The sources of every `match` arm body in `e`.
+fn arm_sources(g: &mut G, v: &View, e: u32) {
+    if (e == 0) {
+        return;
+    }
+    let first = v.firsts[e as usize] as usize;
+    let len = v.lens[e as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
+            arm_sources(g, v, v.extra[first + 2 * i + 1]);
+        }
+    }
+    for (var i: usize = 0; i < len; i += 1) {
+        let arm = v.extra[first + 2 * i + 1];
+        if (v.extra[first + 2 * i] != CxfTag.arms.raw() || arm == 0) {
+            continue;
+        }
+        referent_sources(g, v, child(v, arm, CxfTag.body));
+        arm_sources(g, v, child(v, arm, CxfTag.guard));
+        arm_sources(g, v, child(v, arm, CxfTag.expr));
+    }
+}
+
+fn found_add(g: &mut G, sym: i64) {
+    for (var k: usize = 0; k < g.found.len(); k += 1) {
+        if (g.found[k] == sym) {
+            return;
+        }
+    }
+    g.found.push(sym);
+}
+
+// Builder::referent_roots: into `found`, the borrow-carrying roots of `e`'s `&` operands and the
+// referents of every local it reads (the pairs so far, in insertion order).
+fn referent_roots(g: &mut G, v: &View, e: u32) {
+    let k = sub(v, e);
+    let a0 = first_arg(v, e);
+    if (k == e_borrow && a0 != 0) {
+        var root = a0;
+        while ((sub(v, root) == e_member || sub(v, root) == e_index) && first_arg(v, root) != 0) {
+            root = first_arg(v, root);
+        }
+        if (local_name(v, root) && symbol(v, root) >= 0 && (bits(v, root) & tb_borrow) != 0) {
+            found_add(g, symbol(v, root));
+        }
+    }
+    if (local_name(v, e) && symbol(v, e) >= 0) {
+        let sym = symbol(v, e);
+        for (var p: usize = 0; p < g.rf_target.len(); p += 1) {
+            if (g.rf_target[p] == sym) {
+                let s = g.rf_sym[p];
+                found_add(g, s);
+            }
+        }
+    }
+    let first = v.firsts[e as usize] as usize;
+    let len = v.lens[e as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        let value = v.extra[first + 2 * i + 1];
+        if (v.extra[first + 2 * i] == CxfTag.args.raw() && value != 0) {
+            referent_roots(g, v, value);
+        }
+    }
+    for (var i: usize = 0; i < len; i += 1) {
+        let arm = v.extra[first + 2 * i + 1];
+        if (v.extra[first + 2 * i] == CxfTag.arms.raw() && arm != 0) {
+            let value = child(v, arm, CxfTag.expr);
+            if (value != 0) {
+                referent_roots(g, v, value);
+            }
+        }
+    }
+}
+
+fn has_referent(targets: Slice<i64>, syms: Slice<i64>, target: i64, sym: i64): bool {
+    for (var p: usize = 0; p < targets.len(); p += 1) {
+        if (targets[p] == target && syms[p] == sym) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The fixpoint (a loop body may copy rr before its later `rr = &r`), then `rf_keys` (targets,
+// ascending) with `rf_first` / `rf_order` = each target's referents in insertion order.
+fn collect_referents(g: &mut G, v: &View, body: u32) {
+    referent_sources(g, v, body);
+    var changed = g.src_target.len() > 0;
+    while (changed) {
+        changed = false;
+        for (var i: usize = 0; i < g.src_target.len(); i += 1) {
+            let target = g.src_target[i];
+            g.found.clear();
+            let value = g.src_value[i];
+            referent_roots(g, v, value);
+            for (var k: usize = 0; k < g.found.len(); k += 1) {
+                let sym = g.found[k];
+                if (sym != target &&
+                    !has_referent(g.rf_target.as_slice(), g.rf_sym.as_slice(), target, sym)) {
+                    g.rf_target.push(target);
+                    g.rf_sym.push(sym);
+                    changed = true;
+                }
+            }
+        }
+    }
+    g.rf_keys.clear();
+    for (var p: usize = 0; p < g.rf_target.len(); p += 1) {
+        let target = g.rf_target[p];
+        g.rf_keys.push(target);
+    }
+    sort_unique(&mut g.rf_keys);
+    g.rf_key_of.clear();
+    for (var p: usize = 0; p < g.rf_target.len(); p += 1) {
+        let key = find(g.rf_keys.as_slice(), g.rf_target[p]);
+        g.rf_key_of.push(key as u32);
+    }
+    group(g.rf_key_of.as_slice(), g.rf_keys.len(), &mut g.rf_first, &mut g.rf_order);
+}
+
+// The referent uses of a read rooted at `root` (D769), in insertion order.
+fn referent_uses(g: &mut G, root: i64) {
+    let key = find(g.rf_keys.as_slice(), root);
+    if (key == 0xffffffff) {
+        return;
+    }
+    let start = g.rf_first[key] as usize;
+    let end = g.rf_first[key + 1] as usize;
+    for (var k = start; k < end; k += 1) {
+        let sym = g.rf_sym[g.rf_order[k] as usize];
+        l_emit(g, in_use, sym, 0);
+    }
+}
+
+// --- the walk ---
+
+fn l_value(g: &mut G, v: &View, e: u32, address: bool) {
+    if (e != 0) {
+        l_expr(g, v, e, address);
+    }
+}
+
+// Each arm starts from the current block, records its entry, opens its drop level (its
+// drop-reading bindings); a guard runs after the bindings and its false edge reaches every later
+// arm; then all join (borrow_cfg.cpp Builder::arms).
 fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
     let from = g.l_cur;
     let join = l_block(g);
@@ -776,6 +1118,7 @@ fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
         }
     }
     let count = g.entries.len() - base;
+    let outer_temp = g.temp_level;
     var at: usize = 0;
     for (var i: usize = 0; i < len; i += 1) {
         if (v.extra[first + 2 * i] != CxfTag.arms.raw()) {
@@ -786,9 +1129,25 @@ fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
         }
         let arm = v.extra[first + 2 * i + 1];
         g.l_cur = g.entries[base + at];
+        l_emit(g, in_arm, -1, arm);
+        d_open(g);
+        let syms = view::count(v, arm, CxfTag.symbols);
+        let types = view::count(v, arm, CxfTag.types);
+        for (var j: u32 = 0; j < syms && j < types; j += 1) {
+            let sym = signed(view::nth(v, arm, CxfTag.symbols, j));
+            if (sym >= 0 && (view::nth(v, arm, CxfTag.types, j) & tb_drop) != 0) {
+                let top = g.dr_open - 1;
+                d_push(g, top, sym);
+            }
+        }
+        if (statement_arm) {
+            g.temp_level = g.dr_open - 1;
+        }
         let guard = child(v, arm, CxfTag.guard);
         if (guard != 0) {
-            l_expr(g, v, guard);
+            l_expr(g, v, guard, false);
+            let top = g.dr_open - 1;
+            drop_uses(g, top);
             let guarded = g.l_cur;
             for (var j: usize = at + 1; j < count; j += 1) {
                 let arg = g.entries[base + j];
@@ -803,11 +1162,11 @@ fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
             if (body != 0) {
                 l_statement(g, v, body);
             } else {
-                l_expr(g, v, value);
+                l_expr(g, v, value, false);
             }
         } else {
             if (body != 0 && value != 0) {
-                // D1107: an `if` arm's statements, then its value.
+                // D1107: an `if` arm's statements, in the arm's drop level, then its value.
                 let bf = v.firsts[body as usize] as usize;
                 let bl = v.lens[body as usize] as usize;
                 for (var j: usize = 0; j < bl; j += 1) {
@@ -819,12 +1178,17 @@ fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
                 l_statement(g, v, body);
             }
             if (value != 0) {
-                l_expr(g, v, value);
+                l_expr(g, v, value, false);
                 if (flag(v, arm, CxfTag.terminates)) {
                     l_jump(g, exit_block);
                 }
             }
         }
+        if (g.bad) {
+            return;
+        }
+        d_close(g);
+        g.temp_level = outer_temp;
         l_edge_out(g, join);
         at += 1;
     }
@@ -832,25 +1196,42 @@ fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
     g.l_cur = join;
 }
 
-fn l_expr(g: &mut G, v: &View, e: u32) {
+fn l_expr(g: &mut G, v: &View, e: u32, address: bool) {
     if (e == 0 || g.bad) {
         g.bad = true;
         return;
     }
     let k = sub(v, e);
+    let a0 = first_arg(v, e);
+    // `&` operand roots; D401: an `Index` base is held while the index runs.
+    if ((k == e_borrow || k == e_index) && a0 != 0) {
+        address_root(g, v, a0);
+    } else if (k == e_temporary && symbol(v, e) >= 0) {
+        g.addressed.push(symbol(v, e));
+    }
+    // D764: a call temporary whose drop reads its loans is used where it drops.
+    if (k == e_temporary && symbol(v, e) >= 0 && g.temp_level < g.dr_open &&
+        (bits(v, e) & tb_drop) != 0) {
+        let level = g.temp_level;
+        d_push(g, level, symbol(v, e));
+    }
     if (k == e_match) {
-        let scrutinee = first_arg(v, e);
-        if (scrutinee == 0) {
+        if (a0 == 0) {
             g.bad = true;
             return;
         }
-        l_expr(g, v, scrutinee);
+        if ((bits(v, a0) & tb_reference) != 0) {
+            address_root(g, v, a0);
+        }
+        l_expr(g, v, a0, false);
         l_arms(g, v, e, false);
+        l_emit(g, in_evaluate, -1, 0);
         return;
     }
+    // A place under `&` (and the base of a member path under it) is addressed, not read.
+    let child_address = (address && k == e_member) || k == e_borrow;
     let args = view::count(v, e, CxfTag.args);
-    let index_last = k == e_index && args > 1 &&
-                     (view::num(v, e, CxfTag.borrow_bits, 0) & 1) != 0;
+    let index_last = k == e_index && args > 1 && (bits(v, e) & tb_borrow) != 0;
     let first = v.firsts[e as usize] as usize;
     let len = v.lens[e as usize] as usize;
     if ((flag(v, e, CxfTag.operands_first) || index_last) && args > 1) {
@@ -858,19 +1239,43 @@ fn l_expr(g: &mut G, v: &View, e: u32) {
         for (var i: usize = 0; i < len; i += 1) {
             if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
                 if (seen_first) {
-                    l_expr(g, v, v.extra[first + 2 * i + 1]);
+                    l_expr(g, v, v.extra[first + 2 * i + 1], child_address);
                 }
                 seen_first = true;
             }
         }
-        l_expr(g, v, first_arg(v, e));
+        l_expr(g, v, a0, child_address);
     } else {
         for (var i: usize = 0; i < len; i += 1) {
             if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
-                l_expr(g, v, v.extra[first + 2 * i + 1]);
+                l_expr(g, v, v.extra[first + 2 * i + 1], child_address);
             }
         }
     }
+    if (g.bad) {
+        return;
+    }
+    // R4b b7 + D765: a read of a borrow-carrying local; an assignment's target root is not
+    // read (overwritten) unless it is a ref struct.
+    let b = bits(v, e);
+    let reads = local_name(v, e) && (b & tb_borrow) != 0 &&
+                (!address || (b & tb_ref_struct) != 0 || e != g.assign_root);
+    var root: i64 = -1;
+    if (k == e_name) {
+        if (reads) {
+            root = symbol(v, e);
+        }
+    } else if (chain_link(k)) {
+        root = chain_root(v, e);
+    }
+    if (root >= 0) {
+        referent_uses(g, root);
+    }
+    var sym: i64 = -1;
+    if (reads) {
+        sym = symbol(v, e);
+    }
+    l_emit(g, in_evaluate, sym, 0);
     if (k == e_try) {
         let next = l_block(g);
         l_edge_out(g, exit_block);
@@ -885,13 +1290,36 @@ fn l_loop_pop(g: &mut G) {
     g.ll_next.truncate(n);
 }
 
+// An assignment's place; its member-path root is written, not read (D765).
+fn assign_place(g: &mut G, v: &View, s: u32, place: u32) {
+    var root = place;
+    while (root != 0 && sub(v, root) == e_member && view::count(v, root, CxfTag.args) > 0) {
+        root = first_arg(v, root);
+    }
+    g.assign_root = root;
+    l_expr(g, v, place, flag(v, s, CxfTag.op));
+    g.assign_root = 0;
+}
+
+// Builder::statement: a call temporary of the statement drops with the innermost open level.
 fn l_statement(g: &mut G, v: &View, s: u32) {
+    let outer_temp = g.temp_level;
+    if (g.dr_open > 0) {
+        g.temp_level = g.dr_open - 1;
+    }
+    l_statement_body(g, v, s);
+    g.temp_level = outer_temp;
+}
+
+fn l_statement_body(g: &mut G, v: &View, s: u32) {
     if (s == 0 || g.bad) {
         g.bad = true;
         return;
     }
+    l_emit(g, in_before, -1, 0);
     let k = sub(v, s);
     if (k == s_block) {
+        d_open(g);
         let first = v.firsts[s as usize] as usize;
         let len = v.lens[s as usize] as usize;
         for (var i: usize = 0; i < len; i += 1) {
@@ -899,24 +1327,41 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
                 l_statement(g, v, v.extra[first + 2 * i + 1]);
             }
         }
+        if (g.bad) {
+            return;
+        }
+        d_close(g);
     } else if (k == s_binding) {
-        l_value(g, v, child(v, s, CxfTag.expr));
+        l_value(g, v, child(v, s, CxfTag.expr), false);
+        let sym = symbol(v, s);
+        l_emit(g, in_kill, sym, 0);
+        if (g.dr_open > 0 && sym >= 0 && (bits(v, s) & tb_drop) != 0) {
+            let top = g.dr_open - 1;
+            d_push(g, top, sym);
+        }
     } else if (k == s_assign) {
         let place = child(v, s, CxfTag.place);
         if (place == 0) {
             g.bad = true;
             return;
         }
+        // D401: a projected target is reserved (a loan on its root).
+        if (sub(v, place) != e_name) {
+            address_root(g, v, place);
+        }
         if (flag(v, s, CxfTag.value_first)) {
-            l_value(g, v, child(v, s, CxfTag.expr));
-            l_expr(g, v, place);
+            l_value(g, v, child(v, s, CxfTag.expr), false);
+            assign_place(g, v, s, place);
         } else {
-            l_expr(g, v, place);
-            l_value(g, v, child(v, s, CxfTag.expr));
+            assign_place(g, v, s, place);
+            l_value(g, v, child(v, s, CxfTag.expr), false);
+        }
+        if (sub(v, place) == e_name && flag(v, s, CxfTag.op)) {
+            l_emit(g, in_kill, symbol(v, place), 0);
         }
     } else if (k == s_expression || k == s_defer || k == s_discard) {
         let e = child(v, s, CxfTag.expr);
-        l_value(g, v, e);
+        l_value(g, v, e, false);
         if (k == s_expression) {
             if (e == 0) {
                 g.bad = true;
@@ -930,12 +1375,18 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
             g.bad = true;
             return;
         }
-        l_expr(g, v, first_arg(v, m));
+        let scrutinee = first_arg(v, m);
+        if ((bits(v, scrutinee) & tb_reference) != 0) {
+            address_root(g, v, scrutinee);
+        }
+        l_expr(g, v, scrutinee, false);
         l_arms(g, v, m, true);
     } else if (k == s_return) {
-        l_value(g, v, child(v, s, CxfTag.expr));
+        l_value(g, v, child(v, s, CxfTag.expr), false);
+        drop_uses(g, 0);
         l_jump(g, exit_block);
     } else if (k == s_break || k == s_continue) {
+        drop_uses(g, 0);
         let at = target(v, s, g.ll_exit.len());
         if (at == 0xffffffff) {
             g.bad = true;
@@ -949,12 +1400,32 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
             l_jump(g, arg);
         }
     } else if (k == s_if || k == s_if_let) {
-        l_value(g, v, child(v, s, CxfTag.condition));
+        let condition = child(v, s, CxfTag.condition);
+        if (k == s_if_let && condition != 0 && (bits(v, condition) & tb_reference) != 0) {
+            address_root(g, v, condition);
+        }
+        l_value(g, v, condition, false);
         let from = g.l_cur;
         let join = l_block(g);
         g.l_cur = l_block(g);
         l_edge_in(g, from);
-        l_statement(g, v, child(v, s, CxfTag.body));
+        if (k == s_if_let) {
+            let sym = symbol(v, s);
+            l_emit(g, in_kill, sym, 0);
+            // D764: the binding drops at the body's end (its own level).
+            d_open(g);
+            if (sym >= 0 && (bits(v, s) & tb_drop) != 0) {
+                let top = g.dr_open - 1;
+                d_push(g, top, sym);
+            }
+            l_statement(g, v, child(v, s, CxfTag.body));
+            if (g.bad) {
+                return;
+            }
+            d_close(g);
+        } else {
+            l_statement(g, v, child(v, s, CxfTag.body));
+        }
         l_edge_out(g, join);
         let other = child(v, s, CxfTag.otherwise);
         if (other != 0) {
@@ -967,6 +1438,9 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
         }
         g.l_cur = join;
     } else if (k == s_while || k == s_for) {
+        // D764: the init binding and condition temporaries drop at the loop exit (one level).
+        d_open(g);
+        g.temp_level = g.dr_open - 1;
         let init = child(v, s, CxfTag.init);
         if (init != 0) {
             l_statement(g, v, init);
@@ -975,7 +1449,7 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
         g.l_head[head as usize] = 1;
         l_edge_out(g, head);
         g.l_cur = head;
-        l_value(g, v, child(v, s, CxfTag.condition));
+        l_value(g, v, child(v, s, CxfTag.condition), false);
         let body = l_block(g);
         let exit = l_block(g);
         l_edge_out(g, body);
@@ -995,15 +1469,25 @@ fn l_statement(g: &mut G, v: &View, s: u32) {
             l_statement(g, v, inc);
             l_edge_out(g, head);
         }
+        if (g.bad) {
+            return;
+        }
         l_loop_pop(g);
         g.l_cur = exit;
+        d_close(g);
     } else {
         l_const_for(g, v, s);
     }
+    if (g.bad) {
+        return;
+    }
+    l_emit(g, in_after, -1, 0);
 }
 
 fn l_const_for(g: &mut G, v: &View, s: u32) {
     let body = child(v, s, CxfTag.body);
+    d_open(g);
+    g.temp_level = g.dr_open - 1;
     if (body != 0) {
         let head = l_block(g);
         g.l_head[head as usize] = 1;
@@ -1016,10 +1500,22 @@ fn l_const_for(g: &mut G, v: &View, s: u32) {
         g.ll_exit.push(exit);
         g.ll_next.push(head);
         g.l_cur = inner;
+        let sym = symbol(v, s);
+        l_emit(g, in_kill, sym, 0);
+        d_open(g);
+        if (sym >= 0 && (bits(v, s) & tb_drop) != 0) {
+            let top = g.dr_open - 1;
+            d_push(g, top, sym);
+        }
         l_statement(g, v, body);
+        if (g.bad) {
+            return;
+        }
+        d_close(g);
         l_edge_out(g, head);
         l_loop_pop(g);
         g.l_cur = exit;
+        d_close(g);
         return;
     }
     let exit = l_block(g);
@@ -1039,6 +1535,9 @@ fn l_const_for(g: &mut G, v: &View, s: u32) {
         g.ll_exit.push(exit);
         g.ll_next.push(next);
         l_statement(g, v, v.extra[first + 2 * i + 1]);
+        if (g.bad) {
+            return;
+        }
         l_edge_out(g, next);
         l_loop_pop(g);
         if (!last) {
@@ -1050,6 +1549,161 @@ fn l_const_for(g: &mut G, v: &View, s: u32) {
         l_edge_out(g, exit);
     }
     g.l_cur = exit;
+    d_close(g);
+}
+
+// --- B3 liveness: bitset rows per block (borrow_ssa.cpp Liveness, live-in sets) ---
+
+// `sym_ids` = the symbols some use reads (ascending; row bit i = sym_ids[i]), `live_in` = per
+// block `words` u64 words: the symbols live at its entry. Uses: E / U; defs: K and an arm's
+// bindings. Backward dataflow to the least fixpoint (sweeps in reverse block order).
+fn liveness(g: &mut G, v: &View) {
+    g.sym_ids.clear();
+    for (var i: usize = 0; i < g.i_kind.len(); i += 1) {
+        let kind = g.i_kind[i];
+        if ((kind == in_evaluate || kind == in_use) && g.i_sym[i] >= 0) {
+            let sym = g.i_sym[i];
+            g.sym_ids.push(sym);
+        }
+    }
+    sort_unique(&mut g.sym_ids);
+    let words = (g.sym_ids.len() + 63) / 64;
+    g.words = words;
+    let blocks = g.l_head.len();
+    g.gen.clear();
+    g.gen.resize_zeroed(blocks * words);
+    g.kill.clear();
+    g.kill.resize_zeroed(blocks * words);
+    g.live_in.clear();
+    g.live_in.resize_zeroed(blocks * words);
+    if (words == 0) {
+        return;
+    }
+    for (var b: usize = 0; b < blocks; b += 1) {
+        var k = g.i_first[b + 1] as usize;
+        while (k > g.i_first[b] as usize) {
+            k -= 1;
+            let i = g.i_order[k] as usize;
+            let kind = g.i_kind[i];
+            if (kind == in_kill) {
+                let sym = g.i_sym[i];
+                live_def(g, b, sym);
+            } else if (kind == in_arm) {
+                let arm = g.i_arm[i];
+                let syms = view::count(v, arm, CxfTag.symbols);
+                for (var j: u32 = 0; j < syms; j += 1) {
+                    live_def(g, b, signed(view::nth(v, arm, CxfTag.symbols, j)));
+                }
+            } else if ((kind == in_evaluate || kind == in_use) && g.i_sym[i] >= 0) {
+                let at = find(g.sym_ids.as_slice(), g.i_sym[i]);
+                g.gen[b * words + at / 64] |= (1 as u64) << ((at % 64) as u64);
+            }
+        }
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var b = blocks;
+        while (b > 0) {
+            b -= 1;
+            for (var w: usize = 0; w < words; w += 1) {
+                var out: u64 = 0;
+                for (var k = g.l_first[b] as usize; k < g.l_first[b + 1] as usize; k += 1) {
+                    let to = g.l_to[g.l_order[k] as usize] as usize;
+                    out |= g.live_in[to * words + w];
+                }
+                let row = b * words + w;
+                let next = g.gen[row] | (out & ~g.kill[row]);
+                if (next != g.live_in[row]) {
+                    g.live_in[row] = next;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
+// A def of `sym` in block `b`, walking it backwards: killed, no longer upward exposed.
+fn live_def(g: &mut G, b: usize, sym: i64) {
+    if (sym < 0) {
+        return;
+    }
+    let at = find(g.sym_ids.as_slice(), sym);
+    if (at == 0xffffffff) {
+        return;
+    }
+    let row = b * g.words + at / 64;
+    let bit = (1 as u64) << ((at % 64) as u64);
+    g.kill[row] |= bit;
+    g.gen[row] &= ~bit;
+}
+
+// --- sorted i64 sets ---
+
+// The index of `value` in the ascending `items`, or 0xffffffff.
+fn find(items: Slice<i64>, value: i64): usize {
+    var low: usize = 0;
+    var high = items.len();
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (items[mid] < value) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if (low < items.len() && items[low] == value) {
+        return low;
+    }
+    return 0xffffffff;
+}
+
+// Heap sort ascending, then drops repeats.
+fn sort_unique(items: &mut ArrayList<i64>) {
+    let n = items.len();
+    var start = n / 2;
+    while (start > 0) {
+        start -= 1;
+        sift(items, start, n);
+    }
+    var end = n;
+    while (end > 1) {
+        end -= 1;
+        let top = items[0];
+        items[0] = items[end];
+        items[end] = top;
+        sift(items, 0, end);
+    }
+    var kept: usize = 0;
+    for (var i: usize = 0; i < n; i += 1) {
+        if (kept == 0 || items[kept - 1] != items[i]) {
+            items[kept] = items[i];
+            kept += 1;
+        }
+    }
+    items.truncate(kept);
+}
+
+fn sift(items: &mut ArrayList<i64>, root: usize, n: usize) {
+    var at = root;
+    while (true) {
+        var big = at;
+        let left = 2 * at + 1;
+        let right = left + 1;
+        if (left < n && items[left] > items[big]) {
+            big = left;
+        }
+        if (right < n && items[right] > items[big]) {
+            big = right;
+        }
+        if (big == at) {
+            return;
+        }
+        let held = items[at];
+        items[at] = items[big];
+        items[big] = held;
+        at = big;
+    }
 }
 
 // --- per body ---
@@ -1084,6 +1738,20 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     g.ll_exit.clear();
     g.ll_next.clear();
     g.entries.clear();
+    g.i_block.clear();
+    g.i_kind.clear();
+    g.i_sym.clear();
+    g.i_arm.clear();
+    g.dr_level.clear();
+    g.dr_sym.clear();
+    g.dr_open = 0;
+    g.temp_level = 0;
+    g.assign_root = 0;
+    g.addressed.clear();
+    g.src_target.clear();
+    g.src_value.clear();
+    g.rf_target.clear();
+    g.rf_sym.clear();
     // Forward: block 0 = entry, the body block's statements at scope level 0.
     g.cur = f_block(g);
     open(g);
@@ -1093,16 +1761,20 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     l_block(g);
     l_block(g);
     g.l_cur = 0;
+    collect_referents(g, v, body);
     l_statement(g, v, body);
     l_edge_out(g, exit_block);
     if (g.bad) {
         return false;
     }
+    sort_unique(&mut g.addressed);
     group(g.f_from.as_slice(), g.f_branch.len(), &mut g.e_first, &mut g.e_order);
     group(g.s_block.as_slice(), g.f_branch.len(), &mut g.t_first, &mut g.t_order);
     group(g.d_scope.as_slice(), g.sc_size.len(), &mut g.c_first, &mut g.c_order);
     group(g.l_from.as_slice(), g.l_head.len(), &mut g.l_first, &mut g.l_order);
+    group(g.i_block.as_slice(), g.l_head.len(), &mut g.i_first, &mut g.i_order);
     rank(g);
+    liveness(g, v);
     return true;
 }
 

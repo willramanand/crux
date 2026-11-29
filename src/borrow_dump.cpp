@@ -16,7 +16,11 @@
 //         scope <i> <symbols>
 //       rank <per block>
 //       live <blocks> <edges>
-//         b <i> [head] succ <..>
+//         b <i> [head] succ <..> ins <..> in <..>   (B2 instructions: E<sym> evaluate, U<sym>
+//                                          use without a record point, K<sym>, B before, A
+//                                          after, M arm; B3 live-in symbols, `symbol_set`)
+//       addressed <symbols>               (B2: A, the loan path roots)
+//       ref <symbol> <symbols>            (B2: its D769 referents, non-empty only)
 //       work <units>                      (its borrow_work reading)
 //       diag <code> <span> <message>      (its diagnostics)
 //     fn <link name> unsupported <reason> (the Crux side: a fn the port does not cover yet)
@@ -24,8 +28,10 @@
 //                                          cover yet, in their place)
 // Strings are quoted as frontend_dump.cpp does.
 #include "borrow_cfg.hpp"
+#include "borrow_ssa.hpp"
 #include "crux.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <mutex>
@@ -58,6 +64,31 @@ std::string quote_text(std::string_view text) {
         }
     }
     return out + '"';
+}
+
+// A sorted symbol set: ` <ids>` up to 16, else ` #<count>:<hash>` (FNV-1a 32 over each id's
+// four little-endian bytes, 8 hex digits), so a wide body's dump stays O(blocks).
+std::string symbol_set(const std::vector<int>& symbols) {
+    std::string out;
+    if (symbols.size() <= 16) {
+        for (const int symbol : symbols) {
+            out += ' ' + std::to_string(symbol);
+        }
+        return out;
+    }
+    uint32_t hash = 2166136261U;
+    for (const int symbol : symbols) {
+        const auto value = static_cast<uint32_t>(symbol);
+        for (int k = 0; k < 4; ++k) {
+            hash = (hash ^ ((value >> (8 * k)) & 0xff)) * 16777619U;
+        }
+    }
+    static constexpr char hex[] = "0123456789abcdef";
+    out = " #" + std::to_string(symbols.size()) + ':';
+    for (int k = 7; k >= 0; --k) {
+        out += hex[(hash >> (4 * k)) & 15];
+    }
+    return out;
 }
 
 // P3.5 B1: the two graphs borrow_cfg.cpp builds for one body. The forward (loan pass) graph per
@@ -109,16 +140,55 @@ std::string cfg_text(Stmt& body) {
     }
     out += '\n';
     const auto live = borrow_cfg::build(body);
+    const borrow_ssa::Liveness liveness(live, [](uint64_t) {});
+    std::vector<int> used = liveness.used_symbols();
+    std::sort(used.begin(), used.end());
     edges = 0;
     for (const auto& block : live.blocks) {
         edges += block.successors.size();
     }
     out += "    live " + std::to_string(live.blocks.size()) + ' ' + std::to_string(edges) + '\n';
+    static constexpr char instructions[] = "EKBAM"; // Instruction::Kind order
     for (size_t i = 0; i < live.blocks.size(); ++i) {
         const auto& block = live.blocks[i];
         out += "      b " + std::to_string(i) + (block.loop_head ? " head succ" : " succ");
         for (const uint32_t to : block.successors) {
             out += ' ' + std::to_string(to);
+        }
+        // B2: the instructions; a use without a record point (a drop / referent use) is `U`.
+        out += " ins";
+        for (const auto& step : block.instructions) {
+            const bool use = step.kind == borrow_cfg::Instruction::Evaluate && !step.expr;
+            out += ' ';
+            out += use ? 'U' : instructions[step.kind];
+            if (step.kind == borrow_cfg::Instruction::Evaluate ||
+                step.kind == borrow_cfg::Instruction::Kill) {
+                out += std::to_string(step.symbol);
+            }
+        }
+        // B3: the symbols live into the block (live at its entry point).
+        const uint32_t entry = liveness.entry_point(static_cast<uint32_t>(i));
+        std::vector<int> in;
+        for (const int symbol : used) {
+            if (liveness.live(symbol, entry)) {
+                in.push_back(symbol);
+            }
+        }
+        out += " in" + (entry == borrow_ssa::none ? std::string(" -") : symbol_set(in)) + '\n';
+    }
+    // B2: A (the loan path roots) and the D769 referents per borrow-carrying local.
+    out += "    addressed";
+    for (const int symbol : live.addressed) {
+        out += ' ' + std::to_string(symbol);
+    }
+    out += '\n';
+    for (size_t i = 0; i < live.referents.size(); ++i) {
+        if (live.referents[i].empty()) {
+            continue;
+        }
+        out += "    ref " + std::to_string(i);
+        for (const int symbol : live.referents[i]) {
+            out += ' ' + std::to_string(symbol);
         }
         out += '\n';
     }

@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 2;
+constexpr uint32_t facts_format = 3;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -38,11 +38,13 @@ struct Facts {
 // The body arena (B1, compiler/src/borrow/dump.cx `run`): the checked bodies as the
 // ast_schema.hpp node columns, with only the fields the borrow port reads. Root = a k_module node
 // with one `body` pair per fn (0 = none). Stmt (sub = kind): symbol, loop_depth, value_first,
-// then the children expr, condition, place, statements, body, otherwise, init, increment. Expr
-// (sub = kind): symbol, terminates, operands_first, constant (1 = a constant other than 0),
-// borrow_bits (bit 0 = the type contains a borrow), args, arms. MatchArm: symbols, terminates,
-// guard, expr, body. A parent's id is below its children's (begin before the children), and a
-// node has one parent (the Crux side checks both).
+// borrow_bits (of its type), op (1 = `=`), then the children expr, condition, place, statements,
+// body, otherwise, init, increment. Expr (sub = kind): symbol, terminates, operands_first,
+// constant (1 = a constant other than 0), borrow_bits, link_name (1 = set), args, arms.
+// MatchArm: symbols, types (borrow_bits per binding type), terminates, guard, expr, body.
+// borrow_bits (B2): 1 = the type contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its
+// drop reads loans (`type_bits`). A parent's id is below its children's (begin before the
+// children), and a node has one parent (the Crux side checks both).
 class BodyWriter {
   public:
     explicit BodyWriter(ast::Arena& out) : a(out) {}
@@ -64,6 +66,10 @@ class BodyWriter {
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
+    }
+    static uint32_t type_bits(const Type& t) {
+        return (t.contains_borrow() ? 1U : 0U) | (t.reference() ? 2U : 0U) |
+               (t.ref_struct() ? 4U : 0U) | (t.drop_reads_loans() ? 8U : 0U);
     }
     void put(std::vector<uint32_t>& pairs, uint32_t tag, uint32_t value) {
         pairs.push_back(tag);
@@ -110,6 +116,12 @@ class BodyWriter {
         if (s.value_first) {
             put(pairs, CxfTag_value_first, 1);
         }
+        if (const uint32_t bits = type_bits(s.type)) {
+            put(pairs, CxfTag_borrow_bits, bits);
+        }
+        if (s.op == "=") {
+            put(pairs, CxfTag_op, 1);
+        }
         const auto child = [&](uint32_t tag, uint32_t value) {
             if (value) {
                 put(pairs, tag, value);
@@ -143,9 +155,11 @@ class BodyWriter {
         if (e.constant && *e.constant != 0) {
             put(pairs, CxfTag_constant, 1);
         }
-        const uint32_t bits = e.type.contains_borrow() ? 1U : 0U;
-        if (bits) {
+        if (const uint32_t bits = type_bits(e.type)) {
             put(pairs, CxfTag_borrow_bits, bits);
+        }
+        if (!e.link_name.empty()) {
+            put(pairs, CxfTag_link_name, 1);
         }
         for (const auto& arg : e.args) {
             put(pairs, CxfTag_args, expr_or_none(arg));
@@ -161,6 +175,9 @@ class BodyWriter {
         std::vector<uint32_t> pairs;
         for (const int symbol : m.symbols) {
             put(pairs, CxfTag_symbols, word(symbol));
+        }
+        for (const Type& type : m.types) {
+            put(pairs, CxfTag_types, type_bits(type));
         }
         if (m.terminates) {
             put(pairs, CxfTag_terminates, 1);
@@ -297,7 +314,8 @@ bool borrow_selftest() {
     const std::string_view want =
         "crux-borrow-1\nunits 1\nunit 0 \"m\"\n  fn \"f\"\n    forward 2 0\n"
         "      b 0 goto succ steps E0 R0\n      b 1 goto succ steps N0\n      scope 0\n"
-        "    rank 0 -\n    live 3 2\n      b 0 succ 1\n      b 1 succ\n      b 2 succ 1\n"
+        "    rank 0 -\n    live 3 2\n      b 0 succ 1 ins B B in\n      b 1 succ ins in\n"
+        "      b 2 succ 1 ins A A in\n    addressed\n"
         "    unsupported not-ported\n  fn \"g\"\n    unsupported not-ported\n";
     if (std::string_view(reinterpret_cast<const char*>(out.dump), out.dump_len) != want) {
         return false;

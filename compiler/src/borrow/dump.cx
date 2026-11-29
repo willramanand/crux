@@ -22,7 +22,7 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 2;
+const facts_format: u32 = 3;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
@@ -190,8 +190,88 @@ fn graphs(out: &mut ArrayList<u8>, g: &G) {
             out.push(b' ');
             number(out, g.l_to[g.l_order[k] as usize] as u64);
         }
+        out.extend_from_slice(" ins".bytes());
+        let ins = "EKBAMU".bytes();
+        for (var k = g.i_first[i] as usize; k < g.i_first[i + 1] as usize; k += 1) {
+            let at = g.i_order[k] as usize;
+            let kind = g.i_kind[at];
+            out.push(b' ');
+            out.push(ins[kind as usize]);
+            if (kind == cfg::in_evaluate || kind == cfg::in_use || kind == cfg::in_kill) {
+                signed_number(out, g.i_sym[at]);
+            }
+        }
+        out.extend_from_slice(" in".bytes());
+        live_set(out, g, i);
         out.push(b'\n');
     }
+    out.extend_from_slice("    addressed".bytes());
+    for (var k: usize = 0; k < g.addressed.len(); k += 1) {
+        out.push(b' ');
+        signed_number(out, g.addressed[k]);
+    }
+    out.push(b'\n');
+    for (var key: usize = 0; key < g.rf_keys.len(); key += 1) {
+        out.extend_from_slice("    ref ".bytes());
+        signed_number(out, g.rf_keys[key]);
+        for (var k = g.rf_first[key] as usize; k < g.rf_first[key + 1] as usize; k += 1) {
+            out.push(b' ');
+            signed_number(out, g.rf_sym[g.rf_order[k] as usize]);
+        }
+        out.push(b'\n');
+    }
+}
+
+// borrow_dump.cpp `symbol_set` of block `b`'s live-in row: the ids up to 16, else
+// ` #<count>:<FNV-1a 32 of each id's 4 LE bytes>`.
+fn live_set(out: &mut ArrayList<u8>, g: &G, b: usize) {
+    var count: usize = 0;
+    for (var i: usize = 0; i < g.sym_ids.len(); i += 1) {
+        if (live_bit(g, b, i)) {
+            count += 1;
+        }
+    }
+    if (count <= 16) {
+        for (var i: usize = 0; i < g.sym_ids.len(); i += 1) {
+            if (live_bit(g, b, i)) {
+                out.push(b' ');
+                signed_number(out, g.sym_ids[i]);
+            }
+        }
+        return;
+    }
+    var hash: u64 = 2166136261;
+    for (var i: usize = 0; i < g.sym_ids.len(); i += 1) {
+        if (!live_bit(g, b, i)) {
+            continue;
+        }
+        let value = g.sym_ids[i] as u64 & 0xffffffff;
+        for (var k: u64 = 0; k < 4; k += 1) {
+            hash = ((hash ^ ((value >> (8 * k)) & 0xff)) * 16777619) & 0xffffffff;
+        }
+    }
+    out.extend_from_slice(" #".bytes());
+    number(out, count as u64);
+    out.push(b':');
+    let hex = "0123456789abcdef".bytes();
+    var shift: u64 = 32;
+    while (shift > 0) {
+        shift -= 4;
+        out.push(hex[((hash >> shift) & 15) as usize]);
+    }
+}
+
+fn live_bit(g: &G, b: usize, i: usize): bool {
+    return ((g.live_in[b * g.words + i / 64] >> ((i % 64) as u64)) & 1) != 0;
+}
+
+fn signed_number(out: &mut ArrayList<u8>, value: i64) {
+    if (value < 0) {
+        out.push(b'-');
+        number(out, (0 - value) as u64);
+        return;
+    }
+    number(out, value as u64);
 }
 
 fn range_ok(start: u32, end: u32, len: usize): bool {

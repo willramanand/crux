@@ -7544,6 +7544,50 @@ fn deferred(p: &mut P): i32 {
     return p.x;
 }
 
+// P3.5 B2 / B3: referents (D769, through copies), a ref struct with a drop that reads its loan
+// (K20 drop uses), `=` kills vs compound assignment, a borrowed `if let` / `match` scrutinee, a
+// projected assignment target (A), a wide live set (the hashed `in` form).
+ref struct G {
+    b: &i32;
+}
+
+drop fn G(self: &mut G) { }
+
+fn chained(p: &mut P): i32 {
+    var n: i32 = 1;
+    let r = &n;
+    let rr = &r;
+    let r2 = rr;
+    var q: &i32 = &p.x;
+    q = &n;
+    p.x = **r2 + *q;
+    n += 1;
+    return p.x;
+}
+
+fn guarded(x: &i32, o: &i32?): i32 {
+    let g = G { b: x };
+    if let v = o {
+        return *v + *g.b;
+    }
+    return *g.b;
+}
+
+fn wide(a: i32): i32 {
+    var s0 = a; var s1 = a; var s2 = a; var s3 = a; var s4 = a; var s5 = a;
+    var s6 = a; var s7 = a; var s8 = a; var s9 = a; var t0 = a; var t1 = a;
+    var t2 = a; var t3 = a; var t4 = a; var t5 = a; var t6 = a; var t7 = a;
+    let r0 = &s0; let r1 = &s1; let r2 = &s2; let r3 = &s3; let r4 = &s4; let r5 = &s5;
+    let r6 = &s6; let r7 = &s7; let r8 = &s8; let r9 = &s9; let u0 = &t0; let u1 = &t1;
+    let u2 = &t2; let u3 = &t3; let u4 = &t4; let u5 = &t5; let u6 = &t6; let u7 = &t7;
+    var total: i32 = 0;
+    while (total < 100) {
+        total += *r0 + *r1 + *r2 + *r3 + *r4 + *r5 + *r6 + *r7 + *r8 + *r9;
+        total += *u0 + *u1 + *u2 + *u3 + *u4 + *u5 + *u6 + *u7;
+    }
+    return total;
+}
+
 fn main(): i32 {
     var p = P { x: 1 };
     bump(&mut p);
@@ -7556,7 +7600,7 @@ fn main(): i32 {
 """,
 }
 BORROW_FNS = ("read", "bump", "conflict", "looped", "branch", "matched", "valued", "half", "bound",
-              "jumps", "may", "tried", "stop", "deferred", "main")
+              "jumps", "may", "tried", "stop", "deferred", "$drop.G", "chained", "guarded", "wide", "main")
 
 
 def borrow_sections(text):
@@ -7613,6 +7657,19 @@ def borrow_parity(cruxc, work):
               f"borrow {name}: the CFG lines match C++ (crux {cfg!r} cxx {want!r})")
         check(mine.get(name, [])[-1:] == ["    unsupported not-ported"],
               f"borrow {name}: the work / diag lines are an unsupported punt")
+    # P3.5 B2 / B3: the instruction, A, referent and live-in lines are present (and matched
+    # above): a referent use (`U`), a D769 `ref` row, a projected / borrowed root in A, a
+    # hashed wide live set, a drop-reading binding's use.
+    lines = {name: theirs.get(name, []) for name in names}
+    chained = lines['  fn "crux_fn_main$chained"']
+    check(any(line.startswith("    ref ") for line in chained) and
+          any(" U" in line for line in chained) and
+          any(line.startswith("    addressed ") for line in chained),
+          f"borrow chained: referents, their uses and A ({chained!r})")
+    check(any(" in #" in line for line in lines['  fn "crux_fn_main$wide"']),
+          "borrow wide: a hashed live-in set")
+    check(any(" U" in line for line in lines['  fn "crux_fn_main$guarded"']),
+          "borrow guarded: the ref struct's drop use")
     check([line for line in cxx.splitlines() if line.startswith("unit ")] ==
           [line for line in crux.splitlines() if line.startswith("unit ")],
           "borrow: the same unit lines")
