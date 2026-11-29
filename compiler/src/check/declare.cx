@@ -753,8 +753,13 @@ struct Sig {
     nf_count: ArrayList<u32>;
     /// 1 = no annotation on the struct or a field (its C size is its fields' sizes).
     nf_plain: ArrayList<u8>;
+    /// 1 = a `layout::` or `gpu` annotation on the struct or a field (packed / aligned / bit
+    /// places the bodies pass does not model).
+    nf_layout: ArrayList<u8>;
     nf_name: ArrayList<u32>;
     nf_type: ArrayList<u32>;
+    /// Per field: field_public | field_package.
+    nf_pub: ArrayList<u8>;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -822,8 +827,10 @@ fn Sig.new(): Sig {
         nf_at: ArrayList<u32>.new(),
         nf_count: ArrayList<u32>.new(),
         nf_plain: ArrayList<u8>.new(),
+        nf_layout: ArrayList<u8>.new(),
         nf_name: ArrayList<u32>.new(),
         nf_type: ArrayList<u32>.new(),
+        nf_pub: ArrayList<u8>.new(),
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -884,8 +891,10 @@ fn Sig.reset(self: &mut Sig) {
     self.nf_at.clear();
     self.nf_count.clear();
     self.nf_plain.clear();
+    self.nf_layout.clear();
     self.nf_name.clear();
     self.nf_type.clear();
+    self.nf_pub.clear();
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -9891,6 +9900,82 @@ pub fn plain_field_type(c: &mut C, i: u32): u32 {
     return c.s.nf_type[i as usize];
 }
 
+// The template nominal index + 1 of struct TypeId `t` (its own for a plain struct, the template
+// for a built non-tuple instance), else 0.
+fn member_nominal(c: &mut C, t: u32): usize {
+    if (c.types.kind(t) != table::k_struct) {
+        return 0;
+    }
+    let i = instance_of(c, t);
+    if (i == 0) {
+        return nominal_of(c, t);
+    }
+    if (c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+        return 0;
+    }
+    return c.g.i_nom[i - 1] as usize + 1;
+}
+
+/// TypeId `t` names a struct of any unit, a plain one or a built generic instance (native
+/// layout, not opaque, poisoned, a template, a tuple or under a layout control), whose fields are
+/// checked: its first field index + 1 (plain_field_name / member_field_flags), else 0;
+/// member_count = its field count, member_field_type its field types.
+pub fn member_fields(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len() || n - 1 >= c.s.nf_at.len()) {
+        return 0;
+    }
+    let k = n - 1;
+    if (c.n_kind[k] != 0 || c.n_poison[k] != 0 || c.n_opaque[k] != 0 || c.n_c[k] != 0 ||
+        c.s.nf_at[k] == no_index || c.s.nf_layout[k] != 0) {
+        return 0;
+    }
+    let i = instance_of(c, t);
+    if (i == 0 && c.n_generic[k] != 0) {
+        return 0;
+    }
+    if (i != 0 && c.g.i_field_count[i - 1] != c.s.nf_count[k]) {
+        return 0;
+    }
+    return c.s.nf_at[k] + 1;
+}
+
+pub fn member_count(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    return c.s.nf_count[n - 1];
+}
+
+/// Field `j` (0-based) of member_fields TypeId `t`: its type (an instance's bound type).
+pub fn member_field_type(c: &mut C, t: u32, j: u32): u32 {
+    let i = instance_of(c, t);
+    if (i != 0) {
+        return c.g.i_field_pool[c.g.i_field_first[i - 1] as usize + j as usize];
+    }
+    let n = member_nominal(c, t);
+    return c.s.nf_type[(c.s.nf_at[n - 1] + j) as usize];
+}
+
+/// Field index `i` (member_fields - 1 + j): field_public | field_package.
+pub fn member_field_flags(c: &mut C, i: u32): u8 {
+    return c.s.nf_pub[i as usize];
+}
+
+/// Member_fields TypeId `t`: its declaring module's name id (u_module).
+pub fn member_module(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    let u = c.g.n_unit[n - 1] as usize;
+    if (u >= c.u_module.len()) {
+        return 0;
+    }
+    return c.u_module[u];
+}
+
+/// Member_fields TypeId `t` is declared `pub`.
+pub fn member_public(c: &mut C, t: u32): bool {
+    let n = member_nominal(c, t);
+    return c.n_public[n - 1] == 1;
+}
+
 /// TypeId `t` names a plain enum of unit `u` (not generic, poisoned or a c enum): its
 /// declaration node in unit `u`'s view, else 0.
 pub fn plain_enum(c: &mut C, t: u32, u: u32): u32 {
@@ -11082,6 +11167,11 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     if (annotations == 0) {
         plain = 1;
     }
+    var layout: u8 = 0;
+    for (var i: u32 = 0; i < annotations; i += 1) {
+        let a = view::nth(v, node, CxfTag.annotations, i);
+        layout = layout | layout_mark(c, v, a);
+    }
     for (var i: u32 = 0; i < fields; i += 1) {
         let f = child(c, v, node, CxfTag.fields, i, ast::k_field);
         if (f == 0) {
@@ -11099,6 +11189,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             if (view::has(v, a, CxfTag.constant)) {
                 return punt(c, "fields-annotation");
             }
+            layout = layout | layout_mark(c, v, a);
         }
         let start = v.starts[f as usize];
         let end = v.ends[f as usize];
@@ -11165,16 +11256,41 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
         field_line(c, "    field ", name, t);
         c.s.nf_name.push(fid);
         c.s.nf_type.push(t);
+        var visible: u8 = 0;
+        if (flag(v, f, CxfTag.public_symbol)) {
+            visible = field_public;
+        }
+        if (flag(v, f, CxfTag.package_only)) {
+            visible = visible | field_package;
+        }
+        c.s.nf_pub.push(visible);
     }
     while (c.s.nf_at.len() <= k) {
         c.s.nf_at.push(no_index);
         c.s.nf_count.push(0);
         c.s.nf_plain.push(0);
+        c.s.nf_layout.push(0);
     }
     c.s.nf_at[k] = nf_first;
     c.s.nf_count[k] = fields;
     c.s.nf_plain[k] = plain;
+    c.s.nf_layout[k] = layout;
     return ok;
+}
+
+pub const field_public: u8 = 1;
+pub const field_package: u8 = 2;
+
+// A `layout::` (packed / align / bits) or `gpu` annotation: 1, else 0.
+fn layout_mark(c: &mut C, v: &View, a: u32): u8 {
+    if (a == 0) {
+        return 0;
+    }
+    let space = view::text(v, string(c, v, a, CxfTag.space));
+    if (slice::eq<u8>(space, "layout".bytes()) || slice::eq<u8>(view::name(v, a), "gpu".bytes())) {
+        return 1;
+    }
+    return 0;
 }
 
 fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
