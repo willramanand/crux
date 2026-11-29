@@ -2913,6 +2913,52 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b s7d: `ref type` conformances (lending_fails, D124): the impl names a field of `self`
+# (`from self.slots`); `from self` / no source is E0204; signature_matches skips the source.
+LENDING_FILES = {
+    "main.cx": """module main;
+
+pub interface Walk {
+    ref type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+pub ref struct It<T> impl Walk {
+    slots: Slice<T>;
+}
+
+type It.Item = &T;
+
+pub fn It.next(self: &mut Self): &T? from self.slots {
+    return null;
+}
+
+pub ref struct Whole impl Walk {
+    slots: Slice<i32>;
+}
+
+type Whole.Item = &i32;
+
+pub fn Whole.next(self: &mut Self): &i32? from self {
+    return null;
+}
+
+pub ref struct Plain impl Walk {
+    slots: Slice<i32>;
+}
+
+type Plain.Item = i32;
+
+pub fn Plain.next(self: &mut Self): i32? {
+    return null;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 # P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
 # for, ranges): one clean body + one failing body per ported diagnostic.
@@ -3661,6 +3707,9 @@ def crux_checker(cruxc, work):
         "main::Lost<T> impl Show is missing method 'show'",
         "'show' implements public interface Show for a public type, so it must be 'pub'",
         "'next' does not match the signature Iter requires (after Self = main::Pair<A, B>)"])
+    types_parity(cruxc, work, "lending-conformances", LENDING_FILES, [
+        "conform list 0", "conform list 1",
+        "a `ref type` result borrows only the loans `self` holds, not `self` itself"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

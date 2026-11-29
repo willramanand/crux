@@ -344,6 +344,8 @@ struct Conf {
     rq_count: ArrayList<u32>;
     rq_res: ArrayList<u32>;
     rq_res_borrow: ArrayList<u8>;
+    /// Per requirement: its result names a `ref type` (mentions_ref_associated, lending_fails).
+    rq_lend: ArrayList<u8>;
     rq_from: ArrayList<u32>;
     rq_more_first: ArrayList<u32>;
     rq_more_count: ArrayList<u32>;
@@ -418,6 +420,7 @@ fn Conf.new(): Conf {
         rq_count: ArrayList<u32>.new(),
         rq_res: ArrayList<u32>.new(),
         rq_res_borrow: ArrayList<u8>.new(),
+        rq_lend: ArrayList<u8>.new(),
         rq_from: ArrayList<u32>.new(),
         rq_more_first: ArrayList<u32>.new(),
         rq_more_count: ArrayList<u32>.new(),
@@ -5397,13 +5400,6 @@ fn conform_interface(c: &mut C, v: &View, root: u32, d: u32): u8 {
         c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
         return fail(c, "E0111", istart, iend);
     }
-    // A `ref type` brings the lending rules (impl_lends_fails), not ported yet.
-    let at = c.s.if_at_first[x] as usize;
-    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
-        if (c.s.at_ref[a] == 1) {
-            return punt(c, "conform-assoc-ref");
-        }
-    }
     if (c.cf.if_consts[x] != 0) {
         return punt(c, "conform-consts");
     }
@@ -6092,6 +6088,10 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         if (rj == no_index) {
             return punt(c, "conform-req");
         }
+        let rl = conform_lends(c, v, rj as usize, k, f, self_id);
+        if (rl != ok) {
+            return rl;
+        }
         if (!conform_matches(c, v, rj as usize, k, f, self_id)) {
             if (c.punt) {
                 return stop;
@@ -6277,6 +6277,10 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             msg_text(c, "' cannot declare `fails` (spec 11 Operators: operator methods may trap like built-in arithmetic, not fail)");
             return fail(c, "E0413", fstart, fend);
         }
+        let rl = conform_lends(c, v, j, k, f, self_id);
+        if (rl != ok) {
+            return rl;
+        }
         if (!conform_matches(c, v, j, k, f, self_id)) {
             if (c.punt) {
                 return stop;
@@ -6331,6 +6335,23 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
     return ok;
 }
 
+// lending_fails (DF.3b, D124): a method meeting requirement `j` whose result names a `ref type`
+// borrows only the loans `self` holds: it must write `from self.field`.
+fn conform_lends(c: &mut C, v: &View, j: usize, k: usize, f: u32, self_id: u32): u8 {
+    let fres = c.cf.fs_res[k];
+    if (c.cf.rq_lend[j] == 0 || !contains_borrow(c, fres)) {
+        return ok;
+    }
+    let first = c.cf.fs_first[k] as usize;
+    let receiver = c.cf.fs_count[k] != 0 && c.cf.p_name[first] == self_id;
+    let from = view::text(v, string(c, v, f, CxfTag.borrow_from));
+    if (!receiver || !slice::eq<u8>(from, "self".bytes()) || view::count(v, f, CxfTag.borrow_from_fields) == 0 ||
+        view::count(v, f, CxfTag.borrow_from_more) != 0) {
+        return sig_span_fail(c, "E0204", "a `ref type` result borrows only the loans `self` holds, not `self` itself (a lending impl); write `from self.field` naming a borrowed field", v.starts[f as usize], v.ends[f as usize]);
+    }
+    return ok;
+}
+
 // signature_matches(r = requirement `j`, f = the unit's fn `k`, node `f`): counts, own
 // generics, `unsafe`, every type (TypeIds: Self is the target), then the returned borrow's
 // source: `from a, b` sets, else the one `from` / implicit source, then `from p.f` fields.
@@ -6343,6 +6364,9 @@ fn conform_matches(c: &mut C, v: &View, j: usize, k: usize, f: u32, self_id: u32
         (c.cf.rq_unsafe[j] == 1) == flag(v, f, CxfTag.unsafe_function) && c.cf.rq_res[j] == c.cf.fs_res[k];
     for (var i: usize = 0; same && i < fcount; i += 1) {
         same = c.cf.rp_type[rfirst + i] == c.cf.p_type[ffirst + i];
+    }
+    if (c.cf.rq_lend[j] != 0) {
+        return same; // lending_fails checked the impl's contract (D124)
     }
     // The method's `from` names.
     let ftext = view::text(v, string(c, v, f, CxfTag.borrow_from));
@@ -6450,6 +6474,7 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
     c.cf.rq_count.clear();
     c.cf.rq_res.clear();
     c.cf.rq_res_borrow.clear();
+    c.cf.rq_lend.clear();
     c.cf.rq_from.clear();
     c.cf.rq_more_first.clear();
     c.cf.rq_more_count.clear();
@@ -6518,6 +6543,8 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
             c.cf.rq_res.push(t);
             c.cf.rq_res_borrow.push(bit(borrowed));
         }
+        let lends = mentions_ref_associated(c, v, node, rt);
+        c.cf.rq_lend.push(bit(lends));
         let from = view::text(v, string(c, v, rn, CxfTag.borrow_from));
         if (from.len() != 0) {
             let id = c.names.intern(from);
