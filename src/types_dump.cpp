@@ -7,7 +7,8 @@
 // struct / enum's resolved field types after the unit's field loops with their diagnostics, as
 // `crux-types-3` text, so scripts/frontend_diff.py can diff the C++ checker against the Crux one
 // (compiler/src/check/declare.cx writes the same body; the hook below runs it before prepare).
-// The block is written after the signatures unit loop: a check stopped before it writes none.
+// The block is written after the deferred instance bound checks that end Phases::signatures: a
+// check stopped before them writes none.
 //
 // Block: `file <entry path> program <frontend>`, then the body:
 //   crux-types-3
@@ -39,6 +40,9 @@
 //     conform list <poisoned>               (each list conformance)
 //     assoc <poisoned>                      (each module-scope `type T.Name = X;`)
 //     diag <code> <span> <message>      (check_statements + check_conformances diagnostics)
+//     requests <n>        (P3.4b: the unit's deferred concrete instance / alias bound checks,
+//                          only when n > 0)
+//     diag <code> <span> <message>      (check_instance_bounds diagnostics)
 // <traits> = `-` or the copyable / borrows / mutable_borrows digits; an interface prints as
 // `<owner module>.<name>`. Traits print `- -` while a type has none (declare stopped before
 // it). Strings are quoted as frontend_dump.cpp does. A check the error limit stops (E0002)
@@ -469,6 +473,45 @@ void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit)
         }
     }
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
+}
+
+void begin_instances_dump(const Program& program, TypesDump& dump) {
+    if (!dump.active || dump.crux) {
+        return;
+    }
+    dump.request_counts.assign(program.units.size(), 0);
+    dump.field_starts.clear();
+    const auto count = [&](const Unit* use) {
+        for (size_t i = 0; i < program.units.size(); ++i) {
+            if (program.units[i].get() == use) {
+                ++dump.request_counts[i];
+            }
+        }
+    };
+    for (const auto& [name, use, span] : program.instance_bound_checks) {
+        count(use);
+    }
+    for (const auto& [alias, args, use, span] : program.alias_bound_checks) {
+        count(use);
+    }
+    for (const auto& unit : program.units) {
+        dump.field_starts.push_back(unit->source->diagnostics.size());
+    }
+}
+
+// P3.4b: each unit's deferred instance requests (instance_bound_checks + alias_bound_checks
+// it is the use unit of), then the diagnostics of their checks. Lines only for a unit with any.
+void end_instances_dump(const Program& program, TypesDump& dump) {
+    if (!dump.active || dump.crux) {
+        return;
+    }
+    for (size_t i = 0; i < program.units.size() && i < dump.sections.size(); ++i) {
+        auto& out = dump.sections[i];
+        if (i < dump.request_counts.size() && dump.request_counts[i] != 0) {
+            out += "  requests " + std::to_string(dump.request_counts[i]) + '\n';
+        }
+        diagnostics_since(out, *program.units[i], dump.field_starts, i);
+    }
 }
 
 void end_fields_dump(const Program& program, const TypesDump& dump) {

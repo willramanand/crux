@@ -2657,6 +2657,8 @@ struct TypesDump {
     std::vector<size_t> bound_starts;
     // Each unit's diagnostic count at begin_fields (one unit at a time).
     std::vector<size_t> field_starts;
+    // Each unit's deferred instance requests (D478) at begin_instances_dump.
+    std::vector<size_t> request_counts;
     // The C++ side's head and per-unit sections (declare, then bounds, then fields).
     std::string head;
     std::vector<std::string> sections;
@@ -2680,6 +2682,10 @@ void end_fields_unit(const Program& program, TypesDump& dump, size_t unit);
 void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit);
 // P3.4b s7: the unit's conformance checks (after check_statements + check_conformances).
 void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit);
+// P3.4b instance requests: around the D478 deferred bound checks at the end of
+// Phases::signatures (each unit's request count, then those checks' diagnostics).
+void begin_instances_dump(const Program& program, TypesDump& dump);
+void end_instances_dump(const Program& program, TypesDump& dump);
 void end_fields_dump(const Program& program, const TypesDump& dump);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.

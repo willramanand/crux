@@ -3235,6 +3235,50 @@ pub fn main(): i32 {
 """,
 }
 
+INSTANCE_REQUEST_FILES = {
+    "main.cx": """module main;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+pub struct Need<T: Copy> {
+    t: T;
+}
+
+pub struct Shown<T: Show> {
+    t: T;
+}
+
+type Twin<T: Copy> = Need<T>;
+
+pub struct Fine impl Show {
+    x: i32;
+}
+
+pub fn Fine.show(self: &Self): i32 {
+    return self.x;
+}
+
+pub struct Uses {
+    b: Shown<i32>;
+    c: Shown<Fine>;
+    d: Twin<own i32>;
+    e: Need<i32>;
+    f: Need<own i32>;
+    g: Shown<Bare>;
+}
+
+pub struct Bare {
+    x: i32;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 QUALIFIED_LIST_FILES = {
     "main.cx": """module main;
 
@@ -4844,6 +4888,11 @@ def crux_checker(cruxc, work):
         "a bounded member cannot implement Show.show for every instance; make the conformance conditional: `Pair<T: Same> impl Show;`"])
     types_parity(cruxc, work, "instance-interface-argument", INSTANCE_ARG_FILES, [
         "conform list 1", "'into' does not match the signature Into requires (after Self = main::H)"])
+    types_parity(cruxc, work, "instance-requests", INSTANCE_REQUEST_FILES, [
+        "requests 7",
+        "type i32 does not implement Show, required by the bound of 'T' in Shown\"",
+        "required by the bound of 'T' in Twin: `own i32` is an owner (it moves)",
+        "add `struct Bare impl main::Show` and `fn Bare.show(..)`"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

@@ -21959,9 +21959,6 @@ class Phases {
             }
             check_unclaimed_consts(*unit);
         }
-        if (types_dump) {
-            end_fields_dump(program, *types_dump);
-        }
         check_associated_bounds();
         check_c_twins();
         // HX1.4: `import m::NAME` of a static, once every static has its type (units above run
@@ -21983,6 +21980,9 @@ class Phases {
             }
         }
         reproject_instance_fields(program);
+        if (types_dump) {
+            begin_instances_dump(program, *types_dump);
+        }
         // D478: every conformance is known now; instances written before it check their bounds.
         program.instance_bounds_ready = true;
         auto pending = std::move(program.instance_bound_checks);
@@ -22014,6 +22014,10 @@ class Phases {
             recover(*use->source, [&] {
                 check_instance_bounds(program, alias->generics, args, alias->name, *use, span);
             });
+        }
+        if (types_dump) {
+            end_instances_dump(program, *types_dump);
+            end_fields_dump(program, *types_dump);
         }
     }
     // R4c c3 (D115): each bound names an interface (local or `alias::I`, visible) -> the

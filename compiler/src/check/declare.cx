@@ -260,6 +260,74 @@ pub struct C {
     s: Sig;
     /// P3.4b s7: conformances.
     cf: Conf;
+    /// P3.4b: deferred instance requests.
+    q: Req;
+}
+
+/// P3.4b instance requests (checker.cpp Program::instance_bound_checks + alias_bound_checks):
+/// each concrete bounded instance / alias use made before Phases::signatures' end, checked
+/// there (check_instance_bounds) once every conformance is known. Per request: use unit, 1 =
+/// an alias, its template's first parameter + count, template name id, args (first into
+/// `args`), span, made (0 = the instance did not make here: a punt). Per conformance slot
+/// (interface, key) whether its last list registration was conditional (conformance_conditions).
+struct Req {
+    unit: ArrayList<u32>;
+    alias: ArrayList<u8>;
+    tp_first: ArrayList<u32>;
+    tp_count: ArrayList<u32>;
+    name: ArrayList<u32>;
+    arg_first: ArrayList<u32>;
+    args: ArrayList<u32>;
+    start: ArrayList<u32>;
+    end: ArrayList<u32>;
+    made: ArrayList<u8>;
+    cond_if: ArrayList<u32>;
+    cond_key: ArrayList<u32>;
+    cond_on: ArrayList<u8>;
+    /// Per unit its spliced text (`requests` + diagnostics).
+    out: ArrayList<u8>;
+    u_start: ArrayList<u64>;
+    u_end: ArrayList<u64>;
+}
+
+fn Req.new(): Req {
+    return Req {
+        unit: ArrayList<u32>.new(),
+        alias: ArrayList<u8>.new(),
+        tp_first: ArrayList<u32>.new(),
+        tp_count: ArrayList<u32>.new(),
+        name: ArrayList<u32>.new(),
+        arg_first: ArrayList<u32>.new(),
+        args: ArrayList<u32>.new(),
+        start: ArrayList<u32>.new(),
+        end: ArrayList<u32>.new(),
+        made: ArrayList<u8>.new(),
+        cond_if: ArrayList<u32>.new(),
+        cond_key: ArrayList<u32>.new(),
+        cond_on: ArrayList<u8>.new(),
+        out: ArrayList<u8>.new(),
+        u_start: ArrayList<u64>.new(),
+        u_end: ArrayList<u64>.new(),
+    };
+}
+
+fn Req.reset(self: &mut Req) {
+    self.unit.clear();
+    self.alias.clear();
+    self.tp_first.clear();
+    self.tp_count.clear();
+    self.name.clear();
+    self.arg_first.clear();
+    self.args.clear();
+    self.start.clear();
+    self.end.clear();
+    self.made.clear();
+    self.cond_if.clear();
+    self.cond_key.clear();
+    self.cond_on.clear();
+    self.out.clear();
+    self.u_start.clear();
+    self.u_end.clear();
 }
 
 /// P3.4b s7 state. Per unit (record_unit / record_bare) its conformances' declare poison (first +
@@ -1076,6 +1144,7 @@ pub fn C.new(): C {
         g: Generic.new(),
         s: Sig.new(),
         cf: Conf.new(),
+        q: Req.new(),
     };
 }
 
@@ -1177,6 +1246,7 @@ fn C.reset(self: &mut C) {
     self.g.reset();
     self.s.reset();
     self.cf.reset();
+    self.q.reset();
 }
 
 /// P3.4b s5: the host's arenas (index = unit), read when a template or alias of another unit
@@ -1224,6 +1294,9 @@ pub fn finish(c: &mut C): u32 {
         c.reset();
         return invalid;
     }
+    if (!c.escaped && c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize) {
+        requests_run(c);
+    }
     if (!c.escaped && c.next_bound == c.unit_count && c.u_sec_start.len() == c.unit_count as usize) {
         splice_bounds(c);
     }
@@ -1259,6 +1332,9 @@ fn splice_bounds(c: &mut C) {
             spliced.extend_from_slice(text);
             if (fields) {
                 spliced.extend_from_slice(c.f_out.as_slice()[c.u_f_start[u] as usize..c.u_f_end[u] as usize]);
+                if (c.q.u_start.len() == c.unit_count as usize) {
+                    spliced.extend_from_slice(c.q.out.as_slice()[c.q.u_start[u] as usize..c.q.u_end[u] as usize]);
+                }
             }
         }
     }
@@ -5430,6 +5506,8 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     if (rcond != ok) {
         return rcond;
     }
+    let ckey = conform_key(c, target);
+    cond_slot(c, x as u32, ckey, view::count(v, d, CxfTag.statement_generics) != 0);
     c.cf.e_decl.push(i);
     c.cf.e_if.push(x as u32);
     c.cf.e_type.push(target);
@@ -12227,6 +12305,29 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             return r;
         }
     }
+    // Concrete bounded args wait for Phases::signatures' end (instance_bound_checks /
+    // alias_bound_checks): one request per use.
+    var request = no_index as usize;
+    if (bounded && concrete) {
+        request = c.q.unit.len();
+        c.q.unit.push(c.unit);
+        c.q.alias.push(bit(a != 0));
+        c.q.tp_first.push(first as u32);
+        c.q.tp_count.push(count as u32);
+        if (n != 0) {
+            c.q.name.push(c.n_name[n - 1]);
+        } else {
+            c.q.name.push(c.al_name[a - 1]);
+        }
+        c.q.arg_first.push(c.q.args.len() as u32);
+        for (var i: usize = 0; i < count; i += 1) {
+            let arg = c.g.args[base + i];
+            c.q.args.push(arg);
+        }
+        c.q.start.push(start);
+        c.q.end.push(end);
+        c.q.made.push(1);
+    }
     if (a != 0) {
         c.g.job_base = base;
         let home = c.g.al_unit[a - 1];
@@ -12236,7 +12337,11 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         }
         return r;
     }
-    return make_instance(c, n - 1, base);
+    let made = make_instance(c, n - 1, base);
+    if (made != ok && request != no_index as usize) {
+        c.q.made[request] = 0;
+    }
+    return made;
 }
 
 // checker.cpp check_instance_bounds over the args at g.args[base..]: a parameter arg meets each
@@ -12370,6 +12475,481 @@ fn unmet_bound(c: &mut C, id: u32, bound: Slice<u8>, p: usize, template: u32, co
         msg_text(c, "` bound");
     }
     return fail(c, code, start, end);
+}
+
+// --- instance requests (P3.4b) ------------------------------------------------------------------
+// checker.cpp's D478 loops after reproject_instance_fields: each concrete bounded instance /
+// alias use (Req) checks its args against its template's bounds once every conformance is
+// known. Per unit (types_dump.cpp end_instances_dump): `requests <n>` when it has any, then
+// those checks' diagnostics, instance requests first, then alias ones (the C++ loop order).
+
+// conformance_conditions: interface `x` on `key` is conditional (`on`) after this list
+// registration (register_conditions sets or erases the slot).
+fn cond_slot(c: &mut C, x: u32, key: u32, on: bool) {
+    for (var k: usize = 0; k < c.q.cond_if.len(); k += 1) {
+        if (c.q.cond_if[k] == x && c.q.cond_key[k] == key) {
+            c.q.cond_on[k] = bit(on);
+            return;
+        }
+    }
+    c.q.cond_if.push(x);
+    c.q.cond_key.push(key);
+    c.q.cond_on.push(bit(on));
+}
+
+fn cond_on(c: &mut C, x: u32, key: u32): bool {
+    for (var k: usize = 0; k < c.q.cond_if.len(); k += 1) {
+        if (c.q.cond_if[k] == x && c.q.cond_key[k] == key) {
+            return c.q.cond_on[k] == 1;
+        }
+    }
+    return false;
+}
+
+/// The request pass, after every unit's conformances; its text joins each unit's section.
+fn requests_run(c: &mut C) {
+    var known = c.cf.u_claims.len() >= c.unit_count as usize;
+    for (var u: usize = 0; known && u < c.unit_count as usize; u += 1) {
+        known = c.cf.u_claims[u] == 1;
+    }
+    for (var u: u32 = 0; u < c.unit_count; u += 1) {
+        c.q.u_start.push(c.q.out.len() as u64);
+        if (!c.escaped) {
+            if (known) {
+                request_unit(c, u);
+            } else {
+                // A unit this side stopped in early: the requests it makes (in any unit, through
+                // the instances it builds) are unknown.
+                c.q.out.extend_from_slice("  unsupported-tail instance-unknown\n".bytes());
+            }
+        }
+        c.q.u_end.push(c.q.out.len() as u64);
+    }
+}
+
+fn request_unit(c: &mut C, u: u32) {
+    var count: u64 = 0;
+    for (var k: usize = 0; k < c.q.unit.len(); k += 1) {
+        if (c.q.unit[k] == u) {
+            count += 1;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    c.q.out.extend_from_slice("  requests ".bytes());
+    number(&mut c.q.out, count);
+    c.q.out.push(b'\n');
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.errors = c.u_errors[u as usize];
+    for (var pass: u8 = 0; pass < 2; pass += 1) {
+        for (var k: usize = 0; k < c.q.unit.len(); k += 1) {
+            if (c.q.unit[k] != u || c.q.alias[k] != pass) {
+                continue;
+            }
+            c.diag_text.clear();
+            c.punt = false;
+            let r = request_check(c, k);
+            if (c.punt) {
+                c.q.out.extend_from_slice("  unsupported-tail ".bytes());
+                c.q.out.extend_from_slice(c.punt_reason.as_slice());
+                c.q.out.push(b'\n');
+                c.punt = false;
+                c.u_errors[u as usize] = c.errors;
+                return;
+            }
+            c.q.out.extend_from_slice(c.diag_text.as_slice());
+            if (!recover(c, r)) {
+                return;
+            }
+        }
+    }
+    c.u_errors[u as usize] = c.errors;
+}
+
+// checker.cpp check_instance_bounds for request `k` (every arg concrete).
+fn request_check(c: &mut C, k: usize): u8 {
+    if (c.q.made[k] == 0) {
+        return punt(c, "instance-made");
+    }
+    let first = c.q.tp_first[k] as usize;
+    let base = c.q.arg_first[k] as usize;
+    for (var i: usize = 0; i < c.q.tp_count[k] as usize; i += 1) {
+        let p = first + i;
+        if ((c.g.tp_flags[p] & tp_bounded) == 0) {
+            continue;
+        }
+        let arg = c.q.args[base + i];
+        let marks = c.g.tp_marks[p];
+        if ((marks & tpm_copy) != 0 && !copyable(c, arg)) {
+            c.f_tmp.clear();
+            if (!copy_reason(c, arg)) {
+                return punt(c, "type-display");
+            }
+            var why = ArrayList<u8>.new();
+            if (c.f_tmp.len() != 0) {
+                why.extend_from_slice(": ".bytes());
+                why.extend_from_slice(c.f_tmp.as_slice());
+            }
+            return request_unmet(c, k, arg, "Copy".bytes(), p, "E0102", why.as_slice());
+        }
+        if ((marks & tpm_plain) != 0) {
+            return punt(c, "instance-plain");
+        }
+        if ((marks & (tpm_share | tpm_transfer)) != 0) {
+            return punt(c, "instance-marker");
+        }
+        let ifs = c.g.tp_if_first[p] as usize;
+        for (var j = ifs; j < ifs + c.g.tp_if_count[p] as usize; j += 1) {
+            let met = request_meets(c, arg, j);
+            if (c.punt) {
+                return stop;
+            }
+            let x = c.g.bi_if[j] as usize;
+            if (!met) {
+                var shown = ArrayList<u8>.new();
+                shown.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+                let af = c.g.bi_arg_first[j] as usize;
+                for (var a = af; a < af + c.g.bi_arg_count[j] as usize; a += 1) {
+                    if (a == af) {
+                        shown.push(b'<');
+                    } else {
+                        shown.extend_from_slice(", ".bytes());
+                    }
+                    shown.extend_from_slice(c.names.bytes_of(c.types.operand(c.g.bi_args[a])));
+                }
+                if (c.g.bi_arg_count[j] != 0) {
+                    shown.push(b'>');
+                }
+                var hint = ArrayList<u8>.new();
+                if (!bound_hint(c, arg, x, &mut hint)) {
+                    return stop;
+                }
+                return request_unmet(c, k, arg, shown.as_slice(), p, "E0414", hint.as_slice());
+            }
+            if (output_is_self(c, x)) {
+                return punt(c, "instance-output");
+            }
+        }
+    }
+    return ok;
+}
+
+// The `unmet` diagnostic: "type <arg> does not implement <bound>, required by the bound of
+// '<param>' in <template>" + the bound's tail.
+fn request_unmet(c: &mut C, k: usize, arg: u32, bound: Slice<u8>, p: usize, code: StringView, tail: Slice<u8>): u8 {
+    msg_start(c);
+    msg_text(c, "type ");
+    if (!display_type(c, arg)) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, " does not implement ");
+    c.msg.extend_from_slice(bound);
+    msg_text(c, ", required by the bound of '");
+    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+    msg_text(c, "' in ");
+    c.msg.extend_from_slice(c.names.bytes_of(c.q.name[k]));
+    c.msg.extend_from_slice(tail);
+    let qs = c.q.start[k];
+    let qe = c.q.end[k];
+    return fail(c, code, qs, qe);
+}
+
+// Type::copyable while Phases::signatures runs: a declared nominal copies unless `linear`
+// (the traits pass settles destructors / fields later), an instance's traits are the defaults.
+fn copyable(c: &mut C, t: u32): bool {
+    let k = c.types.kind(t);
+    if (k == table::k_array || k == table::k_optional) {
+        let e = c.types.operand(t);
+        return copyable(c, e);
+    }
+    if (k == table::k_result) {
+        let e = c.types.operand(t);
+        let r = c.types.second(t);
+        return copyable(c, e) && copyable(c, r);
+    }
+    if (k == table::k_mut || k == table::k_owner) {
+        return false;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        if (instance_of(c, t) != 0) {
+            return true;
+        }
+        let n = nominal_of(c, t);
+        return n == 0 || c.g.n_linear[n - 1] == 0;
+    }
+    return true;
+}
+
+// checker.cpp copy_reason into `f_tmp` (empty when no part explains it); false = a display
+// punt.
+fn copy_reason(c: &mut C, t: u32): bool {
+    if (copyable(c, t)) {
+        return true;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_owner || k == table::k_mut) {
+        if (!shown_type(c, t)) {
+            return false;
+        }
+        if (k == table::k_owner) {
+            c.f_tmp.extend_from_slice(" is an owner (it moves)".bytes());
+        } else {
+            c.f_tmp.extend_from_slice(" is an exclusive reference".bytes());
+        }
+        return true;
+    }
+    if (k == table::k_array || k == table::k_optional) {
+        c.f_tmp.extend_from_slice("its element ".bytes());
+        let e = c.types.operand(t);
+        return copy_part(c, e);
+    }
+    if (k == table::k_result) {
+        let element = c.types.operand(t);
+        if (!copyable(c, element)) {
+            c.f_tmp.extend_from_slice("its value ".bytes());
+            return copy_part(c, element);
+        }
+        c.f_tmp.extend_from_slice("its error ".bytes());
+        let r = c.types.second(t);
+        return copy_part(c, r);
+    }
+    // A declared `linear` nominal (the only named type that does not copy here).
+    if (!shown_type(c, t)) {
+        return false;
+    }
+    c.f_tmp.extend_from_slice(" is linear".bytes());
+    return true;
+}
+
+fn copy_part(c: &mut C, t: u32): bool {
+    let at = c.f_tmp.len();
+    if (!copy_reason(c, t)) {
+        return false;
+    }
+    if (c.f_tmp.len() == at) {
+        if (!shown_type(c, t)) {
+            return false;
+        }
+        c.f_tmp.extend_from_slice(" does not copy".bytes());
+    }
+    return true;
+}
+
+// "`<display_type(t)>`" onto f_tmp.
+fn shown_type(c: &mut C, t: u32): bool {
+    let saved = c.msg.len();
+    if (!display_type(c, t)) {
+        return false;
+    }
+    c.f_tmp.push(b'`');
+    c.f_tmp.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+    c.f_tmp.push(b'`');
+    c.msg.truncate(saved);
+    return true;
+}
+
+fn std_ops(c: &mut C, x: usize): bool {
+    let home = interface_unit(c, x);
+    return slice::eq<u8>(c.names.bytes_of(c.u_module[home as usize]), "std.ops".bytes());
+}
+
+// checker.cpp output_is_self: a std::ops interface (not Index / IndexMut) with an `Output`.
+fn output_is_self(c: &mut C, x: usize): bool {
+    if (!std_ops(c, x)) {
+        return false;
+    }
+    let name = c.names.bytes_of(c.if_name[x]);
+    if (slice::eq<u8>(name, "Index".bytes()) || slice::eq<u8>(name, "IndexMut".bytes())) {
+        return false;
+    }
+    if (x >= c.s.if_at_first.len()) {
+        return false;
+    }
+    let first = c.s.if_at_first[x] as usize;
+    for (var a = first; a < first + c.s.if_at_count[x] as usize; a += 1) {
+        if (slice::eq<u8>(c.names.bytes_of(c.s.at_name[a]), "Output".bytes())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// checker.cpp builtin_operator_conformance.
+fn builtin_operator(c: &mut C, t: u32, x: usize): bool {
+    if (c.types.kind(t) != table::k_scalar || !std_ops(c, x)) {
+        return false;
+    }
+    let n = c.names.bytes_of(c.types.operand(t));
+    let name = c.names.bytes_of(c.if_name[x]);
+    let float = floating(n);
+    let integer = bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !float && !slice::eq<u8>(n, "char".bytes());
+    if (slice::eq<u8>(name, "Eq".bytes())) {
+        return integer || float || slice::eq<u8>(n, "bool".bytes());
+    }
+    if (float) {
+        return slice::eq<u8>(name, "Add".bytes()) || slice::eq<u8>(name, "Sub".bytes()) ||
+            slice::eq<u8>(name, "Mul".bytes()) || slice::eq<u8>(name, "Div".bytes()) ||
+            slice::eq<u8>(name, "Neg".bytes());
+    }
+    if (!integer) {
+        return false;
+    }
+    if (slice::eq<u8>(name, "Neg".bytes())) {
+        return n[0] == b'i';
+    }
+    return slice::eq<u8>(name, "Order".bytes()) || slice::eq<u8>(name, "Add".bytes()) ||
+        slice::eq<u8>(name, "Sub".bytes()) || slice::eq<u8>(name, "Mul".bytes()) ||
+        slice::eq<u8>(name, "Div".bytes()) || slice::eq<u8>(name, "Rem".bytes()) ||
+        slice::eq<u8>(name, "BitAnd".bytes()) || slice::eq<u8>(name, "BitOr".bytes()) ||
+        slice::eq<u8>(name, "BitXor".bytes()) || slice::eq<u8>(name, "Shl".bytes()) ||
+        slice::eq<u8>(name, "Shr".bytes()) || slice::eq<u8>(name, "BitNot".bytes());
+}
+
+// checker.cpp satisfies_bound for concrete `t` and bound `j` (a punt sets c.punt).
+fn request_meets(c: &mut C, t: u32, j: usize): bool {
+    let x = c.g.bi_if[j] as usize;
+    if (c.if_generics[x] == 0) {
+        return request_meets_if(c, t, x);
+    }
+    let af = c.g.bi_arg_first[j] as usize;
+    let an = c.g.bi_arg_count[j] as usize;
+    if (builtin_operator(c, t, x)) {
+        var same = true;
+        for (var a = af; a < af + an; a += 1) {
+            same = same && c.g.bi_args[a] == t;
+        }
+        if (same) {
+            return true;
+        }
+    }
+    let i = instance_of(c, t);
+    if (i != 0) {
+        if (c.g.i_nom[i - 1] == tuple_nom) {
+            punt(c, "instance-tuple");
+            return false;
+        }
+        return request_meets_if(c, t, x);
+    }
+    // bound_arguments_text: the written args, then each omitted one's default (`Self` = t; a
+    // parameter without a default never matches a claim's resolved argument).
+    let total = c.if_generics[x] as usize;
+    var want = ArrayList<u32>.new();
+    for (var a = af; a < af + an; a += 1) {
+        let w = c.g.bi_args[a];
+        want.push(w);
+    }
+    let gf = c.cf.ig_first[x] as usize;
+    for (var a = an; a < total; a += 1) {
+        let def = c.cf.ig_def[gf + a];
+        if (def == 0) {
+            return false;
+        }
+        if (def != 1) {
+            punt(c, "instance-bound-default");
+            return false;
+        }
+        want.push(t);
+    }
+    let key = conform_key(c, t);
+    for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
+        if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != key || c.cf.cl_arg_count[k] as usize != total) {
+            continue;
+        }
+        let cf = c.cf.cl_arg_first[k] as usize;
+        var same = true;
+        for (var a: usize = 0; a < total; a += 1) {
+            same = same && c.cf.cl_args[cf + a] == want[a];
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// checker.cpp satisfies_interface for concrete `t`.
+fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
+    if (builtin_operator(c, t, x)) {
+        return true;
+    }
+    if (is_reference(c, t)) {
+        // reads_through_shared_self (D-B8) is not ported.
+        punt(c, "instance-ref-bound");
+        return false;
+    }
+    let key = conform_key(c, t);
+    for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
+        if (c.cf.cl_if[k] as usize != x || (c.cf.cl_type[k] != t && c.cf.cl_type[k] != key)) {
+            continue;
+        }
+        if (c.cf.cl_type[k] == key && key != t && cond_on(c, x as u32, key)) {
+            punt(c, "instance-conditional");
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// checker.cpp missing_bound_hint into `out`: for a declared struct / enum lacking interface
+// `x` with requirements, how to declare it. False = a punt.
+fn bound_hint(c: &mut C, t: u32, x: usize, out: &mut ArrayList<u8>): bool {
+    let k = c.types.kind(t);
+    if (k != table::k_struct && k != table::k_enum) {
+        return true;
+    }
+    if (x >= c.cf.if_rq_count.len()) {
+        punt(c, "instance-hint");
+        return false;
+    }
+    if (c.cf.if_rq_count[x] == 0) {
+        return true;
+    }
+    let i = instance_of(c, t);
+    if (i != 0) {
+        if (k == table::k_enum) {
+            punt(c, "instance-hint");
+            return false;
+        }
+        return true;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0) {
+        return true;
+    }
+    out.extend_from_slice("; add `".bytes());
+    if (k == table::k_struct) {
+        out.extend_from_slice("struct ".bytes());
+    } else {
+        out.extend_from_slice("enum ".bytes());
+    }
+    let home = interface_unit(c, x);
+    let tid = c.types.operand(t);
+    var type_name = ArrayList<u8>.new();
+    type_name.extend_from_slice(after_dot(c.names.bytes_of(tid)));
+    out.extend_from_slice(type_name.as_slice());
+    out.extend_from_slice(" impl ".bytes());
+    let hm = c.u_module[home as usize];
+    out.extend_from_slice(after_dot(c.names.bytes_of(hm)));
+    out.extend_from_slice("::".bytes());
+    out.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+    out.extend_from_slice("` and `fn ".bytes());
+    out.extend_from_slice(type_name.as_slice());
+    out.push(b'.');
+    let method = c.cf.rq_all[c.cf.if_rq_first[x] as usize];
+    out.extend_from_slice(after_dot(c.names.bytes_of(method)));
+    out.extend_from_slice("(..)`".bytes());
+    return true;
+}
+
+fn after_dot(text: Slice<u8>): Slice<u8> from text {
+    var at = text.len();
+    while (at > 0 && text[at - 1] != b'.') {
+        at -= 1;
+    }
+    return text[at..text.len()];
 }
 
 const instance_depth_limit: u32 = 256;
