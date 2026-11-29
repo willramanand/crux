@@ -6139,6 +6139,19 @@ pub fn fn_node(c: &mut C, k: u32): u32 {
     return c.s.fn_node[k as usize];
 }
 
+/// Fn record `k`'s interned name, 0 = none.
+pub fn fn_name(c: &mut C, k: u32): u32 {
+    if (k as usize >= c.s.fn_name.len()) {
+        return 0;
+    }
+    return c.s.fn_name[k as usize];
+}
+
+/// The interned id of `text`, 0 = never interned (no declaration is named that).
+pub fn find_name(c: &mut C, text: Slice<u8>): u32 {
+    return c.names.find(text);
+}
+
 /// Fn record `k`'s checked parameter count, no_index = no signature recorded.
 pub fn sig_params(c: &mut C, k: u32): u32 {
     if (k as usize >= c.s.fs_first.len() || c.s.fs_first[k as usize] == no_index) {
