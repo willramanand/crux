@@ -1207,6 +1207,29 @@ tails alias-fail on crux and prints no C++ diag), instance-made (does C++ still 
 failed instantiation), split-module consts, compound / foreign Self.Name, cross-home qualified order, plus
 the ROADMAP rest list.
 
+p3-4b17 built (D-P3.146-152); closes P3.4b. D-P3.146 conformance Outputs: program-wide associated type
+store (C++ program.associated_types keys: with-args, exact type, template; written in conform_statement +
+conform_check, last wins), read by the request Output check. D-P3.147 Plain / marker over named struct /
+enum args: plain_record (padding, trailing, bool / enum / c union fields, destructor = not Plain) and
+marker_nominal (fields walk, opt-ins recorded by marker(), borrows), C++ reason tails. D-P3.148
+missing_bound_hint on an enum instance keeps the text after the instance name's last '.' (C++ quirk:
+`Opt<main.A>` hints `enum A>`; user review). D-P3.149 signatures run as their own driver pass (pass 4,
+`sigs_unit` / `sigs_skip`, body pass now 5) after every unit's fields, as checker.cpp signatures(): an
+earlier unit's sig now sees a later unit's fields poison (was a silent dump divergence, no punt). Residual
+order gap (0 hits): C++ hoists requirement types for all units and runs conformances after all sigs; the
+shadow keeps both inside each unit's sigs_run. D-P3.150 split-module consts check removed (dead: E0112, one
+unit per module identity). D-P3.151 instance-made: a poisoned instance keeps its pending bound check
+(C++ instance_of set), a never-made one returns ok; no reachable fixture (same-unit failure stops the unit,
+cross-unit template poison precedes the request, recursion caught in layout). D-P3.152 compound Self.Name:
+the missing name resolves to a `Self.`-named param stand-in, assoc_walk = requirement_matches' walk (tuple
+elementwise, array length, result error first, then element; fn / dyn / Named-with-args = mismatch);
+first stand-in -> E0102 at the part, earlier shape mismatch -> E0413. Kept punts (0 hits, user review):
+foreign Self.Name (diag lands in the interface's unit), cross-home qualified order (C++ sorts by Interface*
+address, allocation-dependent: not portable), plus the ROADMAP rest items (const type args, non-scalar
+bound args, named directive constants, sig-c-target, Output projections) move to the P3.7 cutover audit.
+Fixtures (each fails on base): `conform-output`, `plain-nominal`, `enum-hint`, `later-poison`,
+`compound-self`.
+
 P3.5 plan (lane A next after the P3.4b carry; plan only). C++ = src/borrowing.cpp (BorrowChecker, 8.4k
 lines) + borrow_cfg / borrow_place / borrow_ssa / borrow_sparse / borrow_undo / borrow_view / borrow_facts;
 tests = tests/test_borrow_model.py + tests/borrow_model/ seeds, tests/borrow_diff.py,

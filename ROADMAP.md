@@ -1197,11 +1197,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [x] P3.4b p3-4b16: the three tail roots (ReloadSafe bounds, C fn pointer records, later-unit c
         struct sigs) + leaf Plain / marker args, builtin Outputs, tuple bounds (D-P3.140-145); 3577
         checked / 732 -> 0 tail units, 0 new diffs
-  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` p3-4b16 para; all 0 corpus hits): conformance Outputs
-        (instance-output store), struct / enum Plain + marker args, enum-instance hints, instance-made,
-        split-module consts, compound / foreign Self.Name, cross-home qualified order, const type args,
-        non-scalar bound args, named directive constants, sig-c-target, Output projections; s8 body
-        side = lane B carry
+  - [x] P3.4b p3-4b17 (frontend-crux.md `### P3.4b` p3-4b17 para; D-P3.146-152): conformance Outputs
+        store, struct / enum Plain + marker args, enum-instance hints, sigs pass after all fields,
+        instance-made, split-module consts (dead), compound Self.Name; kept 0-hit punts (foreign Self.Name,
+        cross-home qualified order, const type args, non-scalar bound args, named directive constants,
+        sig-c-target, Output projections) -> P3.7 cutover audit; s8 body side = lane B carry
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
