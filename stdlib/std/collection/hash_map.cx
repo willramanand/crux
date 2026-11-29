@@ -15,9 +15,10 @@
 ///   (double, or the same size when tombstones made most of the load).
 /// - `remove` leaves a tombstone unless the slot's group already holds an `EMPTY` byte (then no
 ///   probe passes that group).
-/// - Hash = keyed SipHash-1-3 (`std::hash`). `Map.new()` uses a fixed key until std has OS
-///   randomness (D962, R6a); `with_seed(k0, k1)` picks the key. A fixed key lets a party that
+/// - Hash = keyed SipHash-1-3 (`std::hash`). `Map.new()` uses a per-process key from the OS
+///   CSPRNG (D962, D-GX.9); `with_seed(k0, k1)` picks the key. A fixed key lets a party that
 ///   chooses the keys force long probe runs (HashDoS), so seed maps that hold untrusted keys.
+///   Only programs that build a default-keyed map reach the OS source (VG5).
 /// - Growth is visible at the call (rule 11): `insert` / `reserve` / `get_or_insert` stop the
 ///   program when the allocator fails (D830); their `try_` twins return the `AllocError` and
 ///   leave the map unchanged (the moved-in key and value are dropped).
@@ -35,7 +36,6 @@ import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::ops;
-import std::random::os as os_rng;
 import std::slice;
 
 type SlotPtr<K, V> = KeyValue<K, V>*;
@@ -48,21 +48,32 @@ const EMPTY: u8 = 0x80;
 const DELETED: u8 = 0xfe;
 /// The smallest non-zero slot count.
 const MIN_SLOTS: usize = 8;
-/// The default SipHash key (D962) until std has OS randomness.
+/// The per-process default SipHash key (D962, D-GX.9): 0 = unset, 1 = being published, 2 = set.
 static DEFAULT_KEY_STATE: Atomic<u32> = Atomic.new(0);
 static DEFAULT_K0: Atomic<u64> = Atomic.new(0);
 static DEFAULT_K1: Atomic<u64> = Atomic.new(0);
 
-// Lazily initializes a per-process 128-bit SipHash key from the OS CSPRNG on first default-seeded Map.
-fn default_map_keys(): (u64, u64) {
+// VG5 seam (pay for what you use): the OS CSPRNG in the runtime's lazy member
+// runtime/os_random.c (shared with std::random::os). Referenced only from the generic
+// `Map.default_keys`, so the reference (and on Windows the bcrypt import library) exists only
+// in programs that instantiate a default-keyed map; this module imports no OS-layer module.
+extern C fn crux_rt_os_random(out: u8*, len: usize): i32;
+
+// The published default key, if any.
+fn cached_default_keys(): (u64, u64)? {
     if (DEFAULT_KEY_STATE.load_explicit(.acquire) == 2) {
         return (DEFAULT_K0.load_explicit(.relaxed), DEFAULT_K1.load_explicit(.relaxed));
     }
+    return null;
+}
+
+// Publishes (`k0`, `k1`) as the default key unless another thread published first; returns the
+// key every default-seeded map of this process uses.
+fn publish_default_keys(k0: u64, k1: u64): (u64, u64) {
     while (true) {
         match DEFAULT_KEY_STATE.compare_exchange_weak_explicit(0, 1, .acq_rel, .acquire) {
             ok(old) => {
                 discard old;
-                let (k0, k1) = os_rng::seed_u64x2();
                 DEFAULT_K0.store_explicit(k0, .relaxed);
                 DEFAULT_K1.store_explicit(k1, .relaxed);
                 DEFAULT_KEY_STATE.store_explicit(2, .release);
@@ -78,6 +89,14 @@ fn default_map_keys(): (u64, u64) {
             },
         }
     }
+}
+
+fn decode_key_half(bytes: Slice<u8>): u64 {
+    var v: u64 = 0;
+    for (i in 0..8) {
+        v = v | ((bytes[i as usize] as u64) << ((i * 8) as u64));
+    }
+    return v;
 }
 const MAX: usize = 18446744073709551615;
 /// Control bytes per probe group (one `u64`).
@@ -212,8 +231,25 @@ pub fn Map.new(): Self {
 
 /// An empty map whose blocks come from `allocator` (moved in), per-process random SipHash-1-3 key.
 pub fn Map.using(allocator: AllocRef): Self {
-    let (k0, k1) = default_map_keys();
+    let (k0, k1) = Map<K, V>.default_keys();
     return Map<K, V>.with_alloc_and_seed(move allocator, k0, k1);
+}
+
+// The per-process default key, fetched from the OS CSPRNG on first use (panics if the OS
+// source fails or the target has none). Generic only so the OS reference stays in the
+// programs that build default-keyed maps (VG5).
+fn Map.default_keys(): (u64, u64) {
+    if let keys = cached_default_keys() {
+        return keys;
+    }
+    var buf: u8[16] = [0; 16];
+    var status: i32 = -1;
+    // SAFETY: `buf` is live and writable for 16 bytes.
+    unsafe {
+        status = crux_rt_os_random(&raw mut buf[0], 16);
+    }
+    assert(status == 0, "std::collection::Map: OS random source failed");
+    return publish_default_keys(decode_key_half(&buf[0..8]), decode_key_half(&buf[8..16]));
 }
 
 /// An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a

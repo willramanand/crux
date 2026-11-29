@@ -15,6 +15,8 @@
 6. args-only (R6a.3).
 7. fs read-only (R6a.4b): fs::read_file keeps the open / read / close path; no write / atomic /
    remove / stream code.
+8. VG5: ArrayList-only / explicitly seeded Map programs link no OS random code and no bcrypt;
+   a default-keyed Map links the runtime's os_random member.
 
 Usage: test_link_size.py <cruxc> <work dir>
 """
@@ -317,6 +319,35 @@ def main():
             if label == "fs-debug":
                 expect(f"{label}: read path kept", any("$read_file" in s for s in own) and
                        any(s.startswith(SYS + "$open_file") for s in own), f"{sorted(own)}")
+
+    # 8. VG5: a program importing std::collection (ArrayList only, or a Map with an explicit
+    # seed) loads no OS-layer random module, links no OS random code and (Windows) puts no
+    # bcrypt on the link line; a default-keyed Map links the runtime's os_random member (its
+    # own directive brings bcrypt) and draws a key.
+    vg5 = {
+        "vg5_list": "import std::collection::ArrayList;\n\nfn main(): i32 {\n"
+                    "    var xs = ArrayList<i32>.new();\n    xs.push(3);\n    return (xs.len() as i32) - 1;\n}\n",
+        "vg5_seed": "import std::collection::Map;\n\nfn main(): i32 {\n"
+                    "    var m = Map<i32, i32>.with_seed(1, 2);\n    discard m.insert(1, 2);\n"
+                    "    return (m.len() as i32) - 1;\n}\n",
+        "vg5_default": "import std::collection::Map;\n\nfn main(): i32 {\n"
+                       "    var m = Map<i32, i32>.new();\n    discard m.insert(1, 2);\n"
+                       "    return (m.len() as i32) - 1;\n}\n",
+    }
+    for label, body in vg5.items():
+        (work / f"{label}.cx").write_text(f"module {label};\n" + body, encoding="utf-8")
+        built, vg_exe, vg_line, text = build(cruxc, work, label, "--release", source=f"{label}.cx")
+        if not expect(f"{label}: builds", built.returncode == 0 and vg_exe.is_file(), built.stdout + built.stderr):
+            continue
+        expect(f"{label}: runs", subprocess.run([str(vg_exe)]).returncode == 0)
+        symbols = surviving_symbols(text, None)
+        reached = sorted(s for s in symbols if "random" in s.lower() or "bcrypt" in s.lower())
+        libs = [arg for arg in vg_line if "bcrypt" in arg.lower()]
+        if label == "vg5_default":
+            expect(f"{label}: OS random source linked", "crux_rt_os_random" in symbols, f"{reached}")
+        else:
+            expect(f"{label}: no OS random code", not reached, f"{reached}")
+            expect(f"{label}: no bcrypt on the link line", not libs, f"{libs}")
 
     # 3. Unused vendored function out, used one in (release + debug link).
     (work / "fixv.c").write_text(

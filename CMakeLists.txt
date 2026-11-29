@@ -304,6 +304,19 @@ if(CRUX_RUNTIME_TRIPLE)
       VERBATIM)
     list(APPEND CRUX_INT128_MEMBERS "${member}")
   endforeach()
+  # VG5 (pay for what you use): the OS CSPRNG (runtime/os_random.c) as its own lazy member, so
+  # only programs referencing crux_rt_os_random pull it and (Windows) its bcrypt directive.
+  set(member "${CRUX_RUNTIME_DIR}/os_random.o")
+  add_custom_command(
+    OUTPUT "${member}"
+    COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" -O2 -ffreestanding -fno-builtin
+            -ffunction-sections -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/os_random.c"
+            ${CRUX_RUNTIME_INCLUDES} -MD -MF "${member}.d" -o "${member}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/os_random.c"
+    DEPFILE "${member}.d"
+    COMMENT "Precompiling the OS random source"
+    VERBATIM)
+  list(APPEND CRUX_INT128_MEMBERS "${member}")
   set(CRUX_INT128_ARCHIVE "${CRUX_RUNTIME_DIR}/builtins.a")
   add_custom_command(
     OUTPUT "${CRUX_INT128_ARCHIVE}"
