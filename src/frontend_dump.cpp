@@ -184,6 +184,8 @@ const char* stmt_kind_name(Stmt::Kind kind) {
         return "While";
     case Stmt::For:
         return "For";
+    case Stmt::ConstFor:
+        return "ConstFor";
     case Stmt::Return:
         return "Return";
     case Stmt::Break:

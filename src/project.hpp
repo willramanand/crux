@@ -50,6 +50,7 @@ inline constexpr size_t max_c_import_lock_entries = 1024;
 inline constexpr size_t max_c_import_target_bytes = 64;
 // VG G3a/G3b (PK.2 / PK.2b): `[c-source.<name>]` host C / C++ library source definition.
 // Typed fields only (no arbitrary cflags / script hooks). Untrusted manifest bounds below.
+// NOLINTNEXTLINE(bugprone-exception-escape): std::map move allocates on MSVC
 struct CSource {
     std::string name;
     std::string lang = "c"; // "c" or "c++"

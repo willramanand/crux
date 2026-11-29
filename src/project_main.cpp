@@ -344,7 +344,7 @@ struct BenchCaseResult {
     size_t samples = 0;
     uint64_t iters_per_sample = 0;
     double median_ns = 0, p95_ns = 0, min_ns = 0, mad_ns = 0, cpu_wall_ratio = 1.0;
-    std::optional<double> mb_per_sec, ratio_median, ratio_min, ratio_max;
+    std::optional<double> mb_per_sec, ratio_median{}, ratio_min{}, ratio_max{};
 };
 struct Report {
     std::string command;
@@ -1684,9 +1684,7 @@ int run_project(int argc, char** argv) {
             : report.offline ? cp::GitFetch::offline
                              : cp::GitFetch::allowed,
             prepare);
-        if (prepare) {
-            cp::record_c_source_lock(root, cs_build.lock_rows, report.locked);
-        } else if (!cs_build.lock_rows.empty()) {
+        if (prepare || !cs_build.lock_rows.empty()) {
             cp::record_c_source_lock(root, cs_build.lock_rows, report.locked);
         }
         // R6a.9e: build / run / test / fuzz run bind-c for each `[c-import.*]` (its manifest

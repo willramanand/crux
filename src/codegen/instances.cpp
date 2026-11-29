@@ -1974,12 +1974,13 @@ class Instantiator {
                             if (!chain.empty()) {
                                 chain += ')';
                             }
-                            fail(request_unit, "E0806",
-                                 "variant '" + var.name + "' field '" + field.name + "' of " +
-                                     display_type(parent_target) +
-                                     " does not satisfy `const for` bound '" +
-                                     s.const_for->bounds[0].name + "': " + why + chain,
-                                 request_span);
+                            std::string message = "variant '" + var.name;
+                            message.append("' field '").append(field.name).append("' of ");
+                            message.append(display_type(parent_target));
+                            message.append(" does not satisfy `const for` bound '");
+                            message.append(s.const_for->bounds[0].name).append("': ");
+                            message.append(why).append(chain);
+                            fail(request_unit, "E0806", message, request_span);
                         }
                     }
                     MetaScope scope;
@@ -2032,11 +2033,12 @@ class Instantiator {
                         if (!chain.empty()) {
                             chain += ')';
                         }
-                        fail(request_unit, "E0806",
-                             "field '" + field.name + "' of " + display_type(target) +
-                                 " does not satisfy `const for` bound '" +
-                                 s.const_for->bounds[0].name + "': " + why + chain,
-                             request_span);
+                        std::string message = "field '" + field.name;
+                        message.append("' of ").append(display_type(target));
+                        message.append(" does not satisfy `const for` bound '");
+                        message.append(s.const_for->bounds[0].name).append("': ");
+                        message.append(why).append(chain);
+                        fail(request_unit, "E0806", message, request_span);
                     }
                 }
                 MetaScope scope;

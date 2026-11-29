@@ -42,7 +42,7 @@ struct StartupHooks {
     bool main_thread = false;
     bool executable = false;
     bool panic_hook_external = false;
-    std::string panic_hook;
+    std::string panic_hook{};
     // SO.2 (D-B4): `main` returns a signed integer; a status narrower than i32 sign-extends
     // (zero-extends when unsigned), a wider one truncates.
     bool signed_status = true;

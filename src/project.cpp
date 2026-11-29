@@ -2287,7 +2287,7 @@ void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
         const auto& import = *import_ptr;
         const auto& name = import.name;
         const auto segments = c_import_segments(import.module);
-        const auto alias = segments.front();
+        const auto& alias = segments.front();
         const auto id = "c_import_" + alias;
         if (const auto found = entry.dependencies.find(alias);
             found != entry.dependencies.end() && found->second != id) {

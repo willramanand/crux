@@ -315,7 +315,7 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
         const auto abs = fs::weakly_canonical(fs::path(archive), ec);
         const std::string digest =
             (!ec && fs::is_regular_file(abs, ec)) ? file_fingerprint(abs) : std::string("missing");
-        fields.push_back("archive=" + archive + ":" + digest);
+        fields.push_back(std::string("archive=").append(archive).append(":").append(digest));
     }
     if (request.link_cpp) {
         fields.push_back("cpp=1");

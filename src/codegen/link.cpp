@@ -356,12 +356,12 @@ fs::path vendor_root() {
         return fs::path(*root);
     }
     const fs::path exe = executable_path();
-    const fs::path installed = vendor_root_for(exe);
+    fs::path installed = vendor_root_for(exe);
     std::error_code error;
     if (fs::is_directory(installed, error)) {
         return installed;
     }
-    const fs::path staged = exe.parent_path() / "vendor-stage";
+    fs::path staged = exe.parent_path() / "vendor-stage";
     if (fs::is_directory(staged, error)) {
         return staged;
     }

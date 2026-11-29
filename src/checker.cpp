@@ -2574,9 +2574,9 @@ void structural_layout_key(const Program& program, const Type& t, std::set<std::
             if (program.nominal_layouts) {
                 if (auto laid = program.nominal_layouts->find(key);
                     laid != program.nominal_layouts->end()) {
-                    out += "#";
+                    out += '#';
                     out += std::to_string(laid->second.size);
-                    out += "/";
+                    out += '/';
                     out += std::to_string(laid->second.align);
                 }
             }
@@ -6315,8 +6315,11 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
             const auto output =
                 project_associated(program, one, field_type, projection_type(param.type, "Output"));
             if (output.form != Type::Parameter && output != field_type) {
-                return "type " + shown + " has " + bound_display(interface, written) +
-                       ".Output = " + display_type(output) + " (expected " + shown + ")";
+                std::string why = "type " + shown;
+                why.append(" has ").append(bound_display(interface, written));
+                why.append(".Output = ").append(display_type(output));
+                why.append(" (expected ").append(shown).append(")");
+                return why;
             }
         }
     }
@@ -14599,6 +14602,9 @@ class Checker {
             e->is_place = false;
             return;
         }
+        if (!ann_type) { // only `Type.name` passes none, and it returned above
+            return;
+        }
         const Type opt_type = Type::compose(Type::Optional, *ann_type);
         e->args.clear();
         e->instance_call.reset();
@@ -18716,10 +18722,9 @@ class Checker {
                                    e->span);
                         }
                         validate_meta_annotation_type(e->instance_call->args[1], e->span);
-                    } else if (f.name == "type_annotation" && e->instance_call->args.size() >= 2) {
-                        validate_meta_annotation_type(e->instance_call->args[1], e->span);
-                    } else if ((f.name == "StructInfo.annotation" || f.name == "StructInfo.has" ||
-                                f.name == "FieldInfo.annotation" || f.name == "FieldInfo.has") &&
+                    } else if ((f.name == "type_annotation" || f.name == "StructInfo.annotation" ||
+                                f.name == "StructInfo.has" || f.name == "FieldInfo.annotation" ||
+                                f.name == "FieldInfo.has") &&
                                e->instance_call->args.size() >= 2) {
                         validate_meta_annotation_type(e->instance_call->args[1], e->span);
                     }
@@ -26647,7 +26652,8 @@ class Phases {
                 }
                 program.associated_types[{interface, target_key}] = c.types;
                 if (!interface->generics.empty()) { // D737: also keyed with the args
-                    const std::string with_args = target_key + '|' + arguments_text;
+                    const std::string with_args =
+                        std::string(target_key).append(1, '|').append(arguments_text);
                     if (&unit == program.units[0].get() &&
                         !program.associated_types.contains({interface, with_args})) {
                         program.root_associated_types.emplace(interface, with_args);

@@ -433,8 +433,10 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
             const auto hash = spec_identity(cs, base, git_checksum, cs_links);
             if (auto it = seen.find(cs_name); it != seen.end()) {
                 if (it->second.spec_hash != hash) {
-                    fail_cs("PKG0001", where + " conflicts with another package's [c-source." +
-                                           cs_name + "] (different source, files, or defines)");
+                    std::string message = where;
+                    message.append(" conflicts with another package's [c-source.").append(cs_name);
+                    message.append("] (different source, files, or defines)");
+                    fail_cs("PKG0001", message);
                 }
                 continue; // identical spec deduplicates
             }
@@ -486,8 +488,10 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
             if (!hdr_files.empty()) {
                 const std::string mod_name = cs.module.empty() ? ("c::" + cs_name) : cs.module;
                 if (!synthetic_modules.insert(mod_name).second) {
-                    fail_cs("PKG0001", where + " module '" + mod_name +
-                                           "' duplicates another c-source module");
+                    std::string message = where;
+                    message.append(" module '").append(mod_name);
+                    message.append("' duplicates another c-source module");
+                    fail_cs("PKG0001", message);
                 }
                 CImport synth;
                 synth.name = "csource_" + cs_name;
@@ -496,7 +500,7 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                 synth.clang_builtins = true;
                 synth.env_bases.push_back(base);
                 for (const auto& [k, v] : cs.defines) {
-                    synth.defines.push_back(v.empty() ? k : (k + "=" + v));
+                    synth.defines.push_back(v.empty() ? k : std::string(k).append("=").append(v));
                 }
                 if (hdr_files.size() == 1) {
                     synth.header = hdr_files[0];
@@ -603,7 +607,8 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                     }
                 }
                 for (const auto& [k, v] : cs.defines) {
-                    argv.push_back(v.empty() ? ("-D" + k) : ("-D" + k + "=" + v));
+                    argv.push_back(v.empty() ? ("-D" + k)
+                                             : std::string("-D").append(k).append("=").append(v));
                 }
                 argv.push_back(src.string());
                 argv.emplace_back("-o");
