@@ -162,9 +162,9 @@ class Transform {
         return st;
     }
     // D1118: an `if c { .. } else { .. }` expression (text "if", a bool value match) whose arms
-    // await. `if let` (a pattern match, its scrutinee in a statement slot) stays refused.
+    // await; D1124: also an `if let PATTERN = v` or value `match` expression.
     static bool if_awaits(const Expr& e) {
-        return e.kind == Expr::Match && e.text == "if" && !e.args.empty() &&
+        return e.kind == Expr::Match && !e.statement_match && !e.args.empty() &&
                std::any_of(e.arms.begin(), e.arms.end(),
                            [](const auto& arm) { return arm_awaits(*arm); });
     }
@@ -174,9 +174,16 @@ class Transform {
     // statements (`{ ..; let $awaitN = await op; $awaitN }`), and an `else if` nests the same
     // way. Lowering takes the arm statements in the arm's scope (arm_statements), so each
     // suspension is an ordinary suspension statement.
+    // D1124: an `if let PATTERN = v` / `match` scrutinee stays in place (its arms bind into it,
+    // as for a `match` statement); a temporary one that owns a resource is refused like there.
     void if_arms(Expr& e, std::vector<S>& before) {
         lift(e.args[0], before, false);
-        if (e.args[0]->kind != Expr::Name && e.args[0]->kind != Expr::Boolean) {
+        if (e.text != "if") {
+            if (!e.args[0]->is_place && e.args[0]->type.needs_cleanup()) {
+                refuse("an `await` in an arm of a `match` on a temporary that owns a resource",
+                       e.span);
+            }
+        } else if (e.args[0]->kind != Expr::Name && e.args[0]->kind != Expr::Boolean) {
             auto condition = local("$if", std::move(e.args[0]));
             e.args[0] = read(*condition, condition->span);
             before.push_back(std::move(condition));
@@ -245,13 +252,6 @@ class Transform {
             e = read(*st, st->span);
             before.push_back(std::move(st));
             return;
-        }
-        for (const auto& arm : e->arms) {
-            if (arm_awaits(*arm)) {
-                refuse(e->text.starts_with("if") ? "an `await` inside an `if let` expression arm"
-                                                 : "an `await` inside a `match` expression arm",
-                       arm->span);
-            }
         }
         const bool short_circuit =
             e->kind == Expr::Binary && (e->text == "&&" || e->text == "||" || e->text == "??");
@@ -339,11 +339,24 @@ class Transform {
             lift(m.args[0], before, false);
             const auto& scrutinee = *m.args[0];
             for (auto& arm : m.arms) {
-                if ((arm->guard && expression_awaits(*arm->guard)) ||
-                    (arm->expr && expression_awaits(*arm->expr))) {
-                    refuse("an `await` in a `match` guard or expression arm (write the arm as a "
-                           "block)",
-                           arm->span);
+                if (arm->guard && expression_awaits(*arm->guard)) {
+                    refuse("an `await` in a `match` guard", arm->guard->span);
+                }
+                if (arm->expr && arm->body && expression_awaits(*arm->expr)) {
+                    refuse("an `await` in a `match` arm value after its statements", arm->span);
+                }
+                if (arm->expr && !arm->body && expression_awaits(*arm->expr)) {
+                    // D1124: `p => await op,` runs as the block arm `p => { discard await op; }`.
+                    auto st = std::make_unique<Stmt>();
+                    const auto& type = arm->expr->type;
+                    st->kind = type.form == Type::Named && type.name == "void" ? Stmt::Expression
+                                                                               : Stmt::Discard;
+                    st->span = arm->expr->span;
+                    st->expr = std::move(arm->expr);
+                    arm->body = std::make_unique<Stmt>();
+                    arm->body->kind = Stmt::Block;
+                    arm->body->span = st->span;
+                    arm->body->statements.push_back(std::move(st));
                 }
                 if (arm->body && statement_awaits(*arm->body) && !scrutinee.is_place &&
                     scrutinee.type.needs_cleanup()) {

@@ -21131,14 +21131,21 @@ fn main(): i32 { let op = total(); return 0; }'''
                 self.assertEqual(run.stdout.splitlines(),
                                  ["resumed", "drop", "cancel", "drop", "end"], run.stdout)
         head = ("module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
-                "enum Pick { small { n: u32 }, big }\n")
+                "enum Pick { small { n: u32 }, big }\n"
+                "struct Noisy { id: u32; }\ndrop fn Noisy(self: &mut Noisy) { }\n"
+                "enum Hold { some { k: Noisy }, none }\nfn mk(): Hold { return Hold.none; }\n")
         for body, needle in [
             ("async fn a(b: bool): u32 { return if b && if b { await one() == 1 } else { false } "
              "{ 1 } else { 0 }; }", "only on some paths"),
+            # D1124 lifted the `if let PATTERN` / `match` arm refusals: accepted now (the run is
+            # test_async_await_in_match_arms); its limits stay E0901.
             ("async fn a(p: Pick): u32 { return if let .small { n } = p { await one() } else "
-             "{ 0 }; }", "inside an `if let` expression arm"),
-            ("async fn a(n: u32): u32 { return match n { 0 => await one(), _ => 0, }; }",
-             "inside a `match` expression arm"),
+             "{ 0 }; }", ""),
+            ("async fn a(n: u32): u32 { return match n { 0 => await one(), _ => 0, }; }", ""),
+            ("async fn a(n: u32): u32 { match n { 0 if await one() == 1 => { return 1; } "
+             "_ => { return 0; } } }", "in a `match` guard"),
+            ("async fn a(): u32 { return match mk() { .some { k } => await one(), .none => 0, }; }",
+             "on a temporary that owns a resource"),
             ("async fn a(b: bool): u32 { return if b { 1 } else if await one() == 1 { 2 } else "
              "{ 3 }; }", ""),
         ]:
@@ -21148,11 +21155,65 @@ fn main(): i32 { let op = total(); return 0; }'''
                                                   "json"))
                 codes = [d["code"] for d in built["diagnostics"]]
                 if not needle:
-                    # An `else if` condition awaits on the else path only: accepted (D1118).
+                    # An `else if` condition awaits on the else path only: accepted (D1118);
+                    # `if let PATTERN` / `match` arms await since D1124.
                     self.assertFalse([c for c in codes if c.startswith("E")], built)
                     continue
                 self.assertEqual(codes[:1], ["E0901"], built)
                 self.assertIn(needle, built["diagnostics"][0]["message"])
+
+    def test_async_await_in_match_arms(self):
+        # D1124 (hardening-debt `## if expression`): `await` in an `if let PATTERN` arm, in its
+        # scrutinee, in `match` expression arms (scrutinee a place or a plain temporary), and in
+        # an expression-only statement `match` arm; a drop local of an arm drops once.
+        later = (
+            "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+            "type Later.Output = u32;\n"
+            "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+            "    self.polls = self.polls + 1;\n"
+            "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+            "    return task::Poll<u32>.ready { value: self.value };\n"
+            "}\n")
+        source = (
+            "module main;\nimport std::task;\nimport std::io;\n" + later +
+            "enum Pick { small { n: u32 }, big }\n"
+            "struct Noisy { id: u32; }\n"
+            "drop fn Noisy(self: &mut Noisy) { discard io::println(\"drop\"); }\n"
+            "async fn one(n: u32): u32 { return await Later { value: n, polls: 0 }; }\n"
+            "async fn get(n: u32): Pick {\n    let v = await one(n);\n"
+            "    if (v > 10) { return Pick.big; }\n    return Pick.small { n: v };\n}\n"
+            "fn make(n: u32): Pick {\n    if (n > 10) { return Pick.big; }\n"
+            "    return Pick.small { n: n };\n}\n"
+            "async fn pat(p: Pick): u32 {\n"
+            "    let a = if let .small { n } = p { await one(n) + 1 } else { 100 };\n"
+            "    return a;\n}\n"
+            "async fn scrut(n: u32): u32 {\n"
+            "    let a = if let .small { n } = await get(n) { n * 2 } else { 50 };\n"
+            "    return a;\n}\n"
+            "async fn temp(n: u32): u32 {\n"
+            "    let a: u32 = 1 + if let .small { n } = make(n) {\n"
+            "        let k = Noisy { id: n };\n        let x = await one(k.id);\n"
+            "        x + n\n    } else { 7 };\n    return a;\n}\n"
+            "async fn arms(n: u32): u32 {\n"
+            "    let a = match n { 0 => await one(40), 1 => await one(2) * 3, _ => 9, };\n"
+            "    return a + match make(n) { .small { n } => await one(n), .big => 1000, };\n}\n"
+            "fn note(v: u32) { discard io::println(\"note\"); }\n"
+            "async fn stmt(n: u32): u32 {\n    var t: u32 = 0;\n"
+            "    match n { 0 => { t = await one(5); } _ => { t = await one(n); } }\n"
+            "    match n { 0 => note(await one(5)), _ => {} }\n    return t;\n}\n"
+            "fn main(): i32 {\n"
+            "    if (task::block_on(pat(make(3))) != 4 || task::block_on(pat(make(30))) != 100) {\n"
+            "        return 1;\n    }\n"
+            "    if (task::block_on(scrut(4)) != 8 || task::block_on(scrut(40)) != 50) { return 2; }\n"
+            "    if (task::block_on(temp(3)) != 7 || task::block_on(temp(30)) != 8) { return 3; }\n"
+            "    if (task::block_on(arms(0)) != 40 || task::block_on(arms(1)) != 7) { return 4; }\n"
+            "    if (task::block_on(arms(20)) != 1009) { return 5; }\n"
+            "    if (task::block_on(stmt(0)) != 5 || task::block_on(stmt(6)) != 6) { return 6; }\n"
+            "    return 7;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(source, 7, mode=mode)
+                self.assertEqual(run.stdout.splitlines(), ["drop", "note"], run.stdout)
 
     def test_async_borrows(self):
         # R9 step 5 (docs/architecture/async.md 2.1, D1088): an async fn takes borrows; its
