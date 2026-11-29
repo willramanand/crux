@@ -37629,6 +37629,112 @@ fn main(): i32 {
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def _ro_crash_run(self, program, name, timeout=20):
+        src = self.fixture(program)
+        exe = src.parent / (name + (".exe" if os.name == "nt" else ""))
+        built = self.invoke("build", src, "-o", exe, "--format", "json")
+        self.assertEqual(built.returncode, 0, self.envelope(built))
+        return subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout * SCALE)
+
+    def test_ro10_windows_crash_prune_dacl_and_chain(self):
+        # RO review 8 + 10 (Windows half of runtime/crash.c). Old code: the keep_last prune
+        # loop retried a file it could not delete forever (a dump held open by a debugger hung
+        # dump_now), dumps took the directory's inherited DACL, and the filter returned
+        # EXCEPTION_EXECUTE_HANDLER without calling the filter it replaced.
+        if os.name != "nt":
+            self.skipTest("Windows unhandled-exception filter")
+        import ctypes
+        from ctypes import wintypes
+        work_dir = Path(tempfile.mkdtemp(dir=str(self.fixture("module d;\n").parent)))
+        held = []
+        try:
+            dump_dir = work_dir / "dumps"
+            dump_dir.mkdir()
+            esc = str(dump_dir).replace("\\", "\\\\")
+            dump_prog = (
+                "module main;\n"
+                "import std::crash;\n"
+                "fn main(): i32 {\n"
+                f"    let dir = \"{esc}\";\n"
+                "    match crash::dump_now(dir, .mini, 1) { ok() => {}, err(_) => { return 1; } }\n"
+                "    return 0;\n"
+                "}\n"
+            )
+            first = self._ro_crash_run(dump_prog, "dump1")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            dumps = sorted(dump_dir.glob("*.dmp"))
+            self.assertEqual(len(dumps), 1, [p.name for p in dumps])
+
+            # 10: owner-only, protected DACL (one ACE, no inheritance).
+            advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            dacl = ctypes.c_void_p()
+            sd = ctypes.c_void_p()
+            rc = advapi.GetNamedSecurityInfoW(
+                ctypes.c_wchar_p(str(dumps[0])), 1, 4, None, None,
+                ctypes.byref(dacl), None, ctypes.byref(sd))
+            self.assertEqual(rc, 0)
+            try:
+                control = wintypes.WORD()
+                revision = wintypes.DWORD()
+                self.assertTrue(advapi.GetSecurityDescriptorControl(
+                    sd, ctypes.byref(control), ctypes.byref(revision)))
+                self.assertTrue(control.value & 0x1000, hex(control.value))  # SE_DACL_PROTECTED
+                self.assertTrue(dacl.value)
+                ace_count = ctypes.c_uint16.from_address(dacl.value + 4).value
+                self.assertEqual(ace_count, 1)
+            finally:
+                kernel.LocalFree(sd)
+
+            # 10: an undeletable old dump ends the prune; dump_now returns (keep_last = 1).
+            for p in dump_dir.iterdir():
+                held.append(open(p, "rb"))
+            second = self._ro_crash_run(dump_prog, "dump2", timeout=30)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(len(list(dump_dir.glob("*.dmp"))), 2)
+            for f in held:
+                f.close()
+            held.clear()
+
+            # 8: the filter install() replaced still runs (here it ends the process with 77).
+            chain_dir = work_dir / "chain"
+            chain_dir.mkdir()
+            cesc = str(chain_dir).replace("\\", "\\\\")
+            run = self._ro_crash_run(
+                "module main;\n"
+                "import std::crash;\n"
+                "import std::crash::CrashConfig;\n"
+                "import std::hint;\n"
+                "import std::memory::core as memory;\n"
+                "extern C fn SetUnhandledExceptionFilter(f: extern C fn(void*): c_int): void*;\n"
+                "extern C fn ExitProcess(code: c_int);\n"
+                "export C fn prior_filter(ep: void*): c_int {\n"
+                "    discard ep;\n"
+                "    unsafe { ExitProcess(77); }\n"
+                "    return 0;\n"
+                "}\n"
+                "fn main(): i32 {\n"
+                "    unsafe { discard SetUnhandledExceptionFilter(prior_filter); }\n"
+                f"    let g = match crash::install(CrashConfig.new(\"{cesc}\")) {{\n"
+                "        ok(v) => move v,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let addr = hint::black_box(0x1000 as usize);\n"
+                "    unsafe {\n"
+                "        let p = memory::transmute<u32*>(addr);\n"
+                "        *p = 0x1234;\n"
+                "    }\n"
+                "    discard move g;\n"
+                "    return 0;\n"
+                "}\n", "chain")
+            self.assertEqual(run.returncode, 77, run.stderr)
+            self.assertGreaterEqual(len(list(chain_dir.glob("*.dmp"))), 1)
+            self.assertGreaterEqual(len(list(chain_dir.glob("*.txt"))), 1)
+        finally:
+            for f in held:
+                f.close()
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     def test_ro7_reload_toolchain_layout_id_and_reload_safe(self):
         # 1. reflect::layout_id<T>() invariance and sensitivity rows.
         lid_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))

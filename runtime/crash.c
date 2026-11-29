@@ -5,6 +5,10 @@
 #ifdef _WIN32
 
 #include <dbghelp.h>
+#include <sddl.h>
+// Owner-only dump / report DACL (ConvertStringSecurityDescriptorToSecurityDescriptorW). An import
+// library adds nothing to a program that never installs the handler.
+#pragma comment(lib, "advapi32.lib")
 
 typedef BOOL(WINAPI* CruxMiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
                                               PMINIDUMP_EXCEPTION_INFORMATION,
@@ -15,11 +19,22 @@ typedef BOOL(WINAPI* CruxMiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TY
 #define CRUX_CRASH_ERR_ALREADY (-2)
 #define CRUX_CRASH_ERR_INVALID (-3)
 #define CRUX_CRASH_DIR_CAP (MAX_PATH * 2)
+// How long a faulting thread or dump_now waits for the dump thread (design: at most 30 s).
+#define CRUX_CRASH_WAIT_MS 30000
 
 static int crux_crash_installed = 0;
 static long crux_crash_busy = 0;
 static long crux_crash_in_filter = 0;
 static uint64_t crux_crash_seq = 0;
+// The dump thread missed a deadline and may still be inside a request: no new request (and no
+// dbghelp unload) until it signals done (RO review 10).
+static int crux_crash_worker_stuck = 0;
+// The directory of the request in flight. The request never points at a caller's stack, so a
+// dump_now that timed out cannot leave the dump thread reading a dead frame.
+static wchar_t crux_crash_req_dir_w[CRUX_CRASH_DIR_CAP];
+// Owner-only DACL for dumps / reports ("D:P(A;;FA;;;OW)", built at install: the filter never
+// allocates). NULL until install; dump_now without install builds a temporary one.
+static PSECURITY_DESCRIPTOR crux_crash_sd = NULL;
 
 static HMODULE crux_dbghelp_mod = NULL;
 static CruxMiniDumpWriteDumpFn crux_minidump_fn = NULL;
@@ -37,11 +52,23 @@ typedef struct {
     DWORD tid;
     PEXCEPTION_POINTERS ep;
     const wchar_t* dir_w;
+    PSECURITY_DESCRIPTOR sd;
     int dump_kind;
     uint32_t keep_last;
     int quit;
     int err;
 } CruxCrashRequest;
+
+// A protected DACL with one ACE: full access for the file's owner (OWNER RIGHTS), nobody else.
+// Free with LocalFree. NULL on failure (the caller then refuses to write).
+static PSECURITY_DESCRIPTOR crux_crash_owner_only_sd(void) {
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1,
+                                                              &sd, NULL)) {
+        return NULL;
+    }
+    return sd;
+}
 
 static CruxCrashRequest crux_crash_req;
 
@@ -118,7 +145,11 @@ static void crux_prune_crash_dir(const wchar_t* dir_w, uint32_t keep_last) {
         }
         wchar_t target[CRUX_CRASH_DIR_CAP + MAX_PATH + 4];
         swprintf(target, CRUX_CRASH_DIR_CAP + MAX_PATH + 4, L"%ls\\%ls", dir_w, oldest);
-        DeleteFileW(target);
+        if (!DeleteFileW(target)) {
+            // A locked / ACL-protected oldest dump stays the oldest: retrying it would spin
+            // forever (and hang dump_now behind the dump thread). Leave the rest (RO review 10).
+            return;
+        }
         size_t len = wcslen(oldest);
         if (len >= 4 && wcscmp(oldest + len - 4, L".dmp") == 0) {
             oldest[len - 4] = L'\0';
@@ -142,9 +173,12 @@ static int crux_execute_dump_request(const CruxCrashRequest* req, CruxMiniDumpWr
     wchar_t dmp_path[CRUX_CRASH_DIR_CAP + 128];
     swprintf(dmp_path, CRUX_CRASH_DIR_CAP + 128, L"%ls\\%ls.dmp", req->dir_w, base_name);
 
+    if (req->sd == NULL) {
+        return (int)ERROR_INVALID_SECURITY_DESCR;
+    }
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof(sa);
-    sa.lpSecurityDescriptor = NULL;
+    sa.lpSecurityDescriptor = req->sd; // owner-only, never the directory's inherited ACL
     sa.bInheritHandle = FALSE;
 
     HANDLE h_dmp =
@@ -233,18 +267,24 @@ static LONG WINAPI crux_unhandled_exception_filter(EXCEPTION_POINTERS* ep) {
             Sleep(1000);
         }
     }
-    crux_crash_req.tid = GetCurrentThreadId();
-    crux_crash_req.ep = ep;
-    crux_crash_req.dir_w = crux_crash_dir_w;
-    crux_crash_req.dump_kind = crux_crash_dump_kind;
-    crux_crash_req.keep_last = crux_crash_keep_last;
-    crux_crash_req.quit = 0;
-    crux_crash_req.err = 0;
-    if (crux_crash_req_ev && crux_crash_done_ev) {
+    if (crux_crash_req_ev && crux_crash_done_ev && !crux_crash_worker_stuck) {
+        crux_crash_req.tid = GetCurrentThreadId();
+        crux_crash_req.ep = ep;
+        crux_crash_req.dir_w = crux_crash_dir_w;
+        crux_crash_req.sd = crux_crash_sd;
+        crux_crash_req.dump_kind = crux_crash_dump_kind;
+        crux_crash_req.keep_last = crux_crash_keep_last;
+        crux_crash_req.quit = 0;
+        crux_crash_req.err = 0;
         SetEvent(crux_crash_req_ev);
-        WaitForSingleObject(crux_crash_done_ev, 15000);
+        WaitForSingleObject(crux_crash_done_ev, CRUX_CRASH_WAIT_MS);
     }
-    return EXCEPTION_EXECUTE_HANDLER;
+    // Design: the fault continues to the previous filter, else to the OS (WER, a JIT / attached
+    // debugger, the exception exit status), never swallowed here (RO review 8).
+    if (crux_prev_filter != NULL) {
+        return crux_prev_filter(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, uint32_t keep_last) {
@@ -275,9 +315,10 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
         __atomic_store_n(&crux_crash_busy, 0, __ATOMIC_RELEASE);
         return err ? (int)err : (int)ERROR_PROC_NOT_FOUND;
     }
+    PSECURITY_DESCRIPTOR sd = crux_crash_owner_only_sd();
     HANDLE req_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     HANDLE done_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!req_ev || !done_ev) {
+    if (!req_ev || !done_ev || !sd) {
         DWORD err = GetLastError();
         if (req_ev) {
             CloseHandle(req_ev);
@@ -285,10 +326,15 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
         if (done_ev) {
             CloseHandle(done_ev);
         }
+        if (sd) {
+            LocalFree(sd);
+        }
         FreeLibrary(mod);
         __atomic_store_n(&crux_crash_busy, 0, __ATOMIC_RELEASE);
         return err ? (int)err : (int)ERROR_OUTOFMEMORY;
     }
+    crux_crash_sd = sd;
+    crux_crash_worker_stuck = 0;
     crux_dbghelp_mod = mod;
     crux_minidump_fn = fn;
     crux_crash_dump_kind = dump_kind;
@@ -303,6 +349,8 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
         CloseHandle(req_ev);
         CloseHandle(done_ev);
         FreeLibrary(mod);
+        LocalFree(sd);
+        crux_crash_sd = NULL;
         crux_dbghelp_mod = NULL;
         crux_minidump_fn = NULL;
         crux_crash_req_ev = NULL;
@@ -347,26 +395,48 @@ int crux_rt_crash_dump_now(const char* dir_utf8, size_t dir_len, int dump_kind,
     }
     int res = 0;
     if (crux_crash_installed && crux_crash_req_ev && crux_crash_done_ev) {
+        if (crux_crash_worker_stuck) {
+            // The late `done` of the request that timed out: only then is the thread free.
+            if (WaitForSingleObject(crux_crash_done_ev, 0) != WAIT_OBJECT_0) {
+                __atomic_store_n(&crux_crash_busy, 0, __ATOMIC_RELEASE);
+                return (int)ERROR_BUSY;
+            }
+            crux_crash_worker_stuck = 0;
+        }
+        wcsncpy(crux_crash_req_dir_w, dir_w, CRUX_CRASH_DIR_CAP - 1);
+        crux_crash_req_dir_w[CRUX_CRASH_DIR_CAP - 1] = L'\0';
         crux_crash_req.tid = GetCurrentThreadId();
         crux_crash_req.ep = NULL;
-        crux_crash_req.dir_w = dir_w;
+        crux_crash_req.dir_w = crux_crash_req_dir_w;
+        crux_crash_req.sd = crux_crash_sd;
         crux_crash_req.dump_kind = dump_kind;
         crux_crash_req.keep_last = keep_last;
         crux_crash_req.quit = 0;
         crux_crash_req.err = 0;
         SetEvent(crux_crash_req_ev);
-        WaitForSingleObject(crux_crash_done_ev, INFINITE);
-        res = crux_crash_req.err;
+        // Bounded (RO review 10): a dump thread stuck in dbghelp or on a locked file cannot
+        // hang the caller.
+        if (WaitForSingleObject(crux_crash_done_ev, CRUX_CRASH_WAIT_MS) == WAIT_OBJECT_0) {
+            res = crux_crash_req.err;
+        } else {
+            crux_crash_worker_stuck = 1;
+            res = (int)ERROR_TIMEOUT;
+        }
     } else {
+        PSECURITY_DESCRIPTOR sd = crux_crash_owner_only_sd();
         CruxCrashRequest req;
         req.tid = GetCurrentThreadId();
         req.ep = NULL;
         req.dir_w = dir_w;
+        req.sd = sd;
         req.dump_kind = dump_kind;
         req.keep_last = keep_last;
         req.quit = 0;
         req.err = 0;
         res = crux_execute_dump_request(&req, fn);
+        if (sd) {
+            LocalFree(sd);
+        }
     }
     if (temp_mod) {
         FreeLibrary(temp_mod);
@@ -384,21 +454,34 @@ void crux_rt_crash_uninstall(void) {
     SetUnhandledExceptionFilter(crux_prev_filter);
     crux_prev_filter = NULL;
     crux_rt_set_thread_stack_init_hook(NULL);
+    int worker_exited = 1;
     if (crux_crash_thread && crux_crash_req_ev && crux_crash_done_ev) {
+        if (crux_crash_worker_stuck && WaitForSingleObject(crux_crash_done_ev, 0) == WAIT_OBJECT_0) {
+            crux_crash_worker_stuck = 0;
+        }
         crux_crash_req.quit = 1;
         SetEvent(crux_crash_req_ev);
-        WaitForSingleObject(crux_crash_thread, 5000);
+        worker_exited = WaitForSingleObject(crux_crash_thread, 5000) == WAIT_OBJECT_0;
         CloseHandle(crux_crash_thread);
     }
-    if (crux_crash_req_ev) {
-        CloseHandle(crux_crash_req_ev);
+    if (worker_exited) {
+        if (crux_crash_req_ev) {
+            CloseHandle(crux_crash_req_ev);
+        }
+        if (crux_crash_done_ev) {
+            CloseHandle(crux_crash_done_ev);
+        }
+        if (crux_dbghelp_mod) {
+            FreeLibrary(crux_dbghelp_mod);
+        }
+        if (crux_crash_sd) {
+            LocalFree(crux_crash_sd);
+        }
     }
-    if (crux_crash_done_ev) {
-        CloseHandle(crux_crash_done_ev);
-    }
-    if (crux_dbghelp_mod) {
-        FreeLibrary(crux_dbghelp_mod);
-    }
+    // else: a dump thread still inside dbghelp keeps its events, module and DACL (leaked, never
+    // freed under it).
+    crux_crash_sd = NULL;
+    crux_crash_worker_stuck = 0;
     crux_crash_thread = NULL;
     crux_crash_req_ev = NULL;
     crux_crash_done_ev = NULL;
