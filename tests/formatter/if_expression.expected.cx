@@ -1,0 +1,54 @@
+module picked;
+enum Shape {
+    circle { r: i32 },
+    dot,
+}
+fn sign(n: i32): i32 {
+    return if n < 0 {
+        -1
+    } else if n == 0 {
+        0
+    } else {
+        1
+    };
+}
+fn area(s: Shape): i32 {
+    let a = if let .circle { r } = s {
+        r * r * 3
+    } else {
+        0
+    };
+    return a;
+}
+fn pick(c: bool, n: i32): i32 {
+    let x = if c {
+        let t = n * 2;
+        t + 1
+    } else {
+        return 0;
+    };
+    let y = if c {
+        x
+    } else {
+        n
+    } + 1;
+    let z = add(
+        if c {
+            1
+        } else {
+            2
+        },
+        if n > 0 {
+            match n {
+                1 => 10,
+                _ => 20,
+            }
+        } else {
+            0
+        }
+    );
+    return x + y + z;
+}
+fn add(a: i32, b: i32): i32 {
+    return a + b;
+}

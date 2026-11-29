@@ -92,6 +92,10 @@ pub struct Layout {
     // closure `[move name]` captures (E0100); `sig_params` = the last signature's names.
     pub locals: ArrayList<lex::Token>;
     pub sig_params: ArrayList<lex::Token>;
+    // D1107 (C++ `tail_allowed` / `tail_found`): directly inside an `if` expression arm, an
+    // expression statement without `;` before the `}` is the arm's value.
+    pub tail_allowed: bool;
+    pub tail_found: bool;
 }
 
 /// Empty tables, ready for `parse`.
@@ -124,6 +128,8 @@ pub fn empty(): Layout {
         builtin_fn: false,
         locals: ArrayList<lex::Token>.new(),
         sig_params: ArrayList<lex::Token>.new(),
+        tail_allowed: false,
+        tail_found: false,
     };
 }
 
@@ -2494,6 +2500,76 @@ fn match_expression(src: StringView, p: &mut Layout): bool {
     return blocks;
 }
 
+// D1107 (C++ `Parser::if_arm`): `{ statements.. value }`, laid out like a match body; `if` not
+// followed by `(` / `let` starts a nested `if` expression.
+fn if_arm(src: StringView, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    mark_need(src, p, "{", match_role);
+    let outer_locals = p.locals.len();
+    let outer_tail = p.tail_allowed;
+    while (p.failed == 0 && at(src, p, "}") == false && lex::code(p.tok.kind) != 4) {
+        p.tail_allowed = true;
+        p.tail_found = false;
+        let next = following(src, p);
+        if (at(src, p, "if") && is(src, next, "(") == false && is(src, next, "let") == false) {
+            simple(src, p, true);
+        } else {
+            statement(src, p);
+        }
+        p.tail_allowed = false;
+        if (p.tail_found) {
+            break;
+        }
+    }
+    p.tail_allowed = outer_tail;
+    p.tail_found = false;
+    if (p.locals.len() > outer_locals) {
+        p.locals.truncate(outer_locals);
+    }
+    need(src, p, "}");
+    p.depth -= 1;
+}
+
+// D1107 (C++ `Parser::if_expression`), after `if`: `c { a } else { b }`, `else if` chains,
+// `if let PATTERN = v { a } else { b }`; `else` is required.
+fn if_expression(src: StringView, p: &mut Layout) {
+    if (p.failed != 0 || enter(p) == false) {
+        return;
+    }
+    let outer_locals = p.locals.len();
+    if (eat(src, p, "let")) {
+        let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_") == false &&
+                        at(src, p, "ok") == false &&
+                        at(src, p, "err") == false &&
+                        at(src, p, "true") == false &&
+                        at(src, p, "false") == false &&
+                        at(src, p, "null") == false &&
+                        is(src, following(src, p), "=");
+        if (name_form) {
+            fail(p); // C++ E0901: `if let name = optional` is not an expression yet
+            p.depth -= 1;
+            return;
+        }
+        match_pattern(src, p);
+        need(src, p, "=");
+    }
+    expression(src, p, 1, false, false);
+    if_arm(src, p);
+    if (p.locals.len() > outer_locals) {
+        p.locals.truncate(outer_locals);
+    }
+    if (eat(src, p, "else") == false) {
+        fail(p); // C++ E0003: an `if` expression needs an `else` arm
+    } else if (eat(src, p, "if")) {
+        if_expression(src, p);
+    } else {
+        if_arm(src, p);
+    }
+    p.depth -= 1;
+}
+
 // `[a, b]` / `[v; n]` after its `[` (marked List, taken).
 fn array_literal(src: StringView, p: &mut Layout) {
     if (at(src, p, "]") == false) {
@@ -2550,6 +2626,10 @@ fn primary(src: StringView, p: &mut Layout, named: bool, statement_match: bool):
     if (eat(src, p, "fn")) {
         closure_literal(src, p);
         return shape_closure;
+    }
+    if (eat(src, p, "if")) {
+        if_expression(src, p); // D1107: an `if` expression (C++ `if_expression`)
+        return shape_other;
     }
     if (eat(src, p, "match")) {
         let blocks = match_expression(src, p);
@@ -3279,9 +3359,12 @@ fn block_stmt(src: StringView, p: &mut Layout) {
     }
     mark_need(src, p, "{", block);
     let outer_locals = p.locals.len();
+    let outer_tail = p.tail_allowed;
+    p.tail_allowed = false;
     while (p.failed == 0 && at(src, p, "}") == false && lex::code(p.tok.kind) != 4) {
         statement(src, p);
     }
+    p.tail_allowed = outer_tail;
     if (p.locals.len() > outer_locals) {
         p.locals.truncate(outer_locals); // names end with the block
     }
@@ -3429,6 +3512,9 @@ fn simple(src: StringView, p: &mut Layout, semicolon: bool) {
             }
             take(src, p);
             value_expression(src, p);
+        } else if (semicolon && p.tail_allowed && at(src, p, "}")) {
+            p.tail_found = true; // D1107: an `if` expression arm's value
+            return;
         }
     }
     if (semicolon) {
@@ -3554,7 +3640,10 @@ fn statement_body(src: StringView, p: &mut Layout) {
         }
     }
     if (at(src, p, "match")) {
-        if (expression(src, p, 1, true, true) == shape_match) {
+        let shape = expression(src, p, 1, true, true);
+        if (p.tail_allowed && at(src, p, "}")) {
+            p.tail_found = true; // D1107: an `if` expression arm's value
+        } else if (shape == shape_match) {
             add_end(p); // C++ `Stmt::Match`: the match's `}`
             eat(src, p, ";");
         } else {
