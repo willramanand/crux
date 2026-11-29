@@ -5359,6 +5359,22 @@ fn scalar(b: bool): i32 {
     return 0;
 }
 
+fn nested(a: Shape, b: Shape): i32 {
+    return match (a) {
+        .dot => match (b) {
+            .dot => 1,
+            .circle { r: _ } => 2,
+            _ => 3,
+        },
+        .circle { r: _ } => match (b) {
+            .dot => 4,
+            .circle { r: _ } => 5,
+            .rect { w: _, h: _ } => 6,
+        },
+        .rect { w: _, h: _ } => 7,
+    };
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -5371,7 +5387,7 @@ BODY_MATCH_WANT = [
     "duplicate payload field in match pattern", "match arms must have a common result type",
     "match requires a tagged enum, tuple, or struct scrutinee",
 ]
-BODY_MATCH_BODIES = 12
+BODY_MATCH_BODIES = 13
 BODY_MATCH_FAILED = 8
 BODY_MATCH_LINES = ['s 12 "" "void"', 's 1 "c" "i32"', 'e 21 "" ']
 # c3 part 3 (D-P3.124): range indexes `xs[a..b]` / `&xs[a..b]` / `&mut xs[..b]` as views.

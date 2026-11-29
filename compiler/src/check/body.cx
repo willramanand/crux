@@ -2143,10 +2143,10 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         return false;
     }
     let arms = view::count(v, e, CxfTag.arms);
-    b.m_covered.resize_zeroed(variants as usize);
-    for (var i: u32 = 0; i < variants; i += 1) {
-        b.m_covered[i as usize] = 0;
-    }
+    // Coverage rows sit past the enclosing match's rows: a nested match in an arm keeps its
+    // own (base .. base + variants), dropped again once this match is checked.
+    let base = b.m_covered.len();
+    b.m_covered.resize_zeroed(base + variants as usize);
     var wildcard = false;
     var all_return = true;
     var rows: u32 = 0;
@@ -2170,7 +2170,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 for (var j: u32 = 0; j < variants; j += 1) {
                     let y = view::nth(v, node, CxfTag.variants, j);
                     let n = view::count(v, y, CxfTag.fields);
-                    if (b.m_covered[j as usize] == 0 && !plain_payload(cx, enum_id, at, n)) {
+                    if (b.m_covered[base + j as usize] == 0 && !plain_payload(cx, enum_id, at, n)) {
                         punt(b, "match-wildcard".bytes());
                         return false;
                     }
@@ -2208,12 +2208,12 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 fail(b, "E0100".bytes(), s, x);
                 return false;
             }
-            if (b.m_covered[found as usize] != 0) {
+            if (b.m_covered[base + found as usize] != 0) {
                 say(b, "duplicate enum match arm".bytes());
                 fail(b, "E0311".bytes(), s, x);
                 return false;
             }
-            b.m_covered[found as usize] = 1;
+            b.m_covered[base + found as usize] = 1;
             rows += 1;
             if (!match_payload(b, cx, v, arm, node, found, enum_id, at, borrowed, rk_form)) {
                 return false;
@@ -2257,7 +2257,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     if (!wildcard) {
         var missing = variants;
         for (var j: u32 = 0; j < variants && rows != 0; j += 1) {
-            if (b.m_covered[j as usize] == 0) {
+            if (b.m_covered[base + j as usize] == 0) {
                 missing = j;
                 break;
             }
@@ -2276,6 +2276,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
             return false;
         }
     }
+    b.m_covered.truncate(base);
     if (common_set) {
         set_type(b, e, common);
     } else {
