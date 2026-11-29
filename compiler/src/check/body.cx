@@ -51,8 +51,12 @@ const e_member: u8 = 9;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_place_value: u8 = 18;
+const e_length: u8 = 27;
 // sy_len of a synthetic node whose text is its op string.
 const op_text: u32 = 0xffffffff;
+// sy_len of a synthetic receiver Borrow (`&` / `&mut`, checker.cpp receiver).
+const amp_text: u32 = 0xfffffffe;
+const amp_mut_text: u32 = 0xfffffffd;
 
 // Stmt::Kind numbers.
 const s_block: u8 = 0;
@@ -108,6 +112,10 @@ pub struct B {
     /// a path / Dereference place reads a shared reference).
     n_mut: ArrayList<u8>;
     n_thru: ArrayList<u8>;
+    /// A checked call's fn record + 1 (0 = none; a statement call to a `never` fn ends the path).
+    n_call: ArrayList<u32>;
+    /// A real node's checked kind + 1 (0 = as parsed; a method call checked as Length).
+    n_as: ArrayList<u8>;
     /// Synthetic nodes (index id - n): kind, op string id (Binary text = op minus `=`), span,
     /// args.
     sy_kind: ArrayList<u8>;
@@ -157,6 +165,8 @@ pub struct B {
     d_start: u32;
     d_end: u32;
     d_msg: ArrayList<u8>;
+    /// Scratch text (a method's qualified name).
+    d_scratch: ArrayList<u8>;
     /// Literal / fold results.
     value: i64;
     pub checked: u32;
@@ -178,6 +188,8 @@ pub fn B.new(): B {
         n_over: ArrayList<u32>.new(),
         n_mut: ArrayList<u8>.new(),
         n_thru: ArrayList<u8>.new(),
+        n_call: ArrayList<u32>.new(),
+        n_as: ArrayList<u8>.new(),
         sy_kind: ArrayList<u8>.new(),
         sy_op: ArrayList<u32>.new(),
         sy_start: ArrayList<u32>.new(),
@@ -213,6 +225,7 @@ pub fn B.new(): B {
         d_start: 0,
         d_end: 0,
         d_msg: ArrayList<u8>.new(),
+        d_scratch: ArrayList<u8>.new(),
         value: 0,
         checked: 0,
         unsupported: 0,
@@ -519,6 +532,8 @@ fn scalar(v: &View, t: u32): u32 {
 }
 
 const no_record: u32 = 0xffffffff;
+// method_target's answer for `xs.len()` on an array / view.
+const builtin_len: u32 = 0xfffffffe;
 
 // A declare TypeId as a type code: a keyword scalar's code (t_none for the half / 128-bit
 // ones), else t_ref + its ty_* index (made on first sight, with its C++ Type name).
@@ -701,6 +716,8 @@ fn touch(b: &mut B, id: u32) {
         b.n_over.push(0);
         b.n_mut.push(0);
         b.n_thru.push(0);
+        b.n_call.push(0);
+        b.n_as.push(0);
     }
     let k = id as usize;
     if (b.n_mark[k] != b.serial) {
@@ -713,6 +730,8 @@ fn touch(b: &mut B, id: u32) {
         b.n_over[k] = 0;
         b.n_mut[k] = 0;
         b.n_thru[k] = 0;
+        b.n_call[k] = 0;
+        b.n_as[k] = 0;
     }
 }
 
@@ -775,6 +794,9 @@ fn ann(b: &mut B, id: u32): u32 {
 // Node accessors over the arena + the synthetic nodes.
 fn kind(b: &mut B, cx: &mut C, v: &View, id: u32): u8 {
     if (id < b.n) {
+        if (live(b, id) && b.n_as[id as usize] != 0) {
+            return b.n_as[id as usize] - 1;
+        }
         return v.subs[id as usize];
     }
     return b.sy_kind[(id - b.n) as usize];
@@ -796,10 +818,25 @@ fn end(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
 
 fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (id < b.n) {
-        return view::name(v, id);
+        let name = view::name(v, id);
+        if (receiver_of(b, v, id) != 0) {
+            // A method call's text is the method (checker.cpp splits `a.m` at the last dot).
+            var dot = name.len();
+            while (dot > 0 && name[dot - 1] != b'.') {
+                dot -= 1;
+            }
+            return name[dot..];
+        }
+        return name;
     }
     let op = b.sy_op[(id - b.n) as usize];
     let len = b.sy_len[(id - b.n) as usize];
+    if (len == amp_text) {
+        return "&".bytes();
+    }
+    if (len == amp_mut_text) {
+        return "&mut".bytes();
+    }
     if (len != op_text) {
         let off = b.sy_off[(id - b.n) as usize] as usize;
         return view::name(v, op)[off..off + len as usize];
@@ -813,16 +850,28 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
 
 fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
-        return view::count(v, id, CxfTag.args);
+        let n = view::count(v, id, CxfTag.args);
+        if (receiver_of(b, v, id) != 0) {
+            return n + 1;
+        }
+        return n;
     }
     let k = b.sy_kind[(id - b.n) as usize];
     if (k == e_binary) {
         return 2;
     }
-    if (k == e_member || k == e_dereference) {
+    if (k == e_member || k == e_dereference || k == e_borrow) {
         return 1;
     }
     return 0;
+}
+
+// A real Call node's synthetic receiver (checked as a method call, D-P3.79), else 0.
+fn receiver_of(b: &mut B, v: &View, id: u32): u32 {
+    if (id >= b.n || !live(b, id) || v.subs[id as usize] != e_call) {
+        return 0;
+    }
+    return b.n_over[id as usize];
 }
 
 // A synthetic node (id n + index): compound-assign Binary / PlaceValue, path Name / Member /
@@ -842,6 +891,13 @@ fn synth(b: &mut B, k: u8, op: u32, s: u32, e: u32, a0: u32, a1: u32, off: u32, 
 
 fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
     if (id < b.n) {
+        let r = receiver_of(b, v, id);
+        if (r != 0) {
+            if (i == 0) {
+                return r;
+            }
+            return view::nth(v, id, CxfTag.args, i - 1);
+        }
         return view::nth(v, id, CxfTag.args, i);
     }
     if (i == 0) {
@@ -1066,7 +1122,15 @@ fn dotted(name: Slice<u8>): bool {
 // `build`, the synthetic Name / Dereference / Member chain (n_over[e] = its top) and e's type +
 // place mutability. Its type, t_none = punted / failed.
 fn path(b: &mut B, cx: &mut C, v: &View, e: u32, build: bool): u32 {
-    let name = view::name(v, e);
+    let len = view::name(v, e).len();
+    return path_of(b, cx, v, e, len, e, build);
+}
+
+// path over the first `limit` bytes of node `src`'s name (a method call's receiver `a.b` of
+// `a.b.m(..)`), annotating node `target` (the synthetic receiver Name).
+fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32, build: bool): u32 {
+    let e = src;
+    let name = view::name(v, src)[0..limit];
     var dot: usize = 0;
     while (name[dot] != b'.') {
         dot += 1;
@@ -1165,11 +1229,11 @@ fn path(b: &mut B, cx: &mut C, v: &View, e: u32, build: bool): u32 {
         }
     }
     if (build) {
-        set_type(b, e, t);
-        b.n_mut[e as usize] = mutable;
-        b.n_over[e as usize] = node;
+        set_type(b, target, t);
+        b.n_mut[target as usize] = mutable;
+        b.n_over[target as usize] = node;
         if (shared) {
-            b.n_thru[e as usize] = 1;
+            b.n_thru[target as usize] = 1;
         }
     }
     return t;
@@ -1366,8 +1430,11 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             return false;
         }
         // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
-        let rec = callee(b, cx, v, e);
-        return rec != no_record && declare::sig_never(cx, rec);
+        if (!live(b, e) || b.n_call[e as usize] == 0) {
+            return false;
+        }
+        let rec = b.n_call[e as usize] - 1;
+        return declare::sig_never(cx, rec);
     }
     if (k == s_assign) {
         return assign(b, cx, v, s);
@@ -1841,11 +1908,20 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return no_record;
     }
     let rec = b.fn_by_name[id] - 1;
+    if (!callable(b, cx, v, rec)) {
+        return no_record;
+    }
+    return rec;
+}
+
+// The callee forms the port calls: a recorded signature and none of the forms checker.cpp's
+// Call path special-cases (generic, variadic, `params`, builtin, async, closure, annotated,
+// target features, qualified members); else punts.
+fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32): bool {
     let f = declare::fn_node(cx, rec);
     if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function ||
         declare::sig_params(cx, rec) != view::count(v, f, CxfTag.parameters)) {
-        punt(b, "call-signature".bytes());
-        return no_record;
+        return punt(b, "call-signature".bytes());
     }
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
@@ -1854,15 +1930,13 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         let value = v.extra[first + 2 * i + 1];
         if (tag == CxfTag.parameters.raw()) {
             if (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_parameter) {
-                punt(b, "call-parameter".bytes());
-                return no_record;
+                return punt(b, "call-parameter".bytes());
             }
             let pf = v.firsts[value as usize] as usize;
             for (var k: usize = 0; k < v.lens[value as usize] as usize; k += 1) {
                 let pt = v.extra[pf + 2 * k];
                 if (pt != CxfTag.type_.raw() && pt != CxfTag.mutable_binding.raw()) {
-                    punt_tag(b, "call-parameter-tag-".bytes(), pt);
-                    return no_record;
+                    return punt_tag(b, "call-parameter-tag-".bytes(), pt);
                 }
             }
         } else if (value != 0 && (tag == CxfTag.generics.raw() ||
@@ -1872,19 +1946,335 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
                    tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
-                   tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw())) {
-            punt_tag(b, "call-fn-tag-".bytes(), tag);
+                   tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw() ||
+                   tag == CxfTag.conformance_qualifier.raw())) {
+            return punt_tag(b, "call-fn-tag-".bytes(), tag);
+        }
+    }
+    return true;
+}
+
+// `a.m(..)` / `a.b.m(..)` rooted at a local: the last dot's index (checker.cpp rewrites the
+// Call into a MethodCall on receiver `a.b`), else 0.
+fn method_dot(b: &mut B, v: &View, e: u32): usize {
+    if (e >= b.n) {
+        return 0;
+    }
+    let name = view::name(v, e);
+    var first: usize = 0;
+    var last: usize = 0;
+    for (var k: usize = 0; k < name.len(); k += 1) {
+        if (name[k] == b':' || name[k] == b'$') {
+            return 0;
+        }
+        if (name[k] == b'.') {
+            if (first == 0) {
+                first = k;
+            }
+            last = k;
+        }
+    }
+    if (first == 0 || lookup_text(b, v, name[..first]) == no_local) {
+        return 0;
+    }
+    return last;
+}
+
+// checker.cpp any_method -> find_method for a method call's receiver (D-P3.79): the receiver
+// (behind any references) is a plain struct of this unit and `Struct.m` one recorded fn of
+// it; its record, else punts (scalar / view / pointer / generic receivers, other units'
+// types, interface impls, distinct conversions) and gives no_record.
+fn method_target(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
+    let name = view::name(v, e);
+    let method = name[dot + 1..];
+    if (slice::eq<u8>(method, "raw".bytes()) || slice::eq<u8>(method, "repr".bytes())) {
+        punt(b, "method-distinct".bytes());
+        return no_record;
+    }
+    var t = t_none;
+    if (dotted(name[..dot])) {
+        t = path_of(b, cx, v, e, dot, e, false);
+    } else {
+        let at = lookup_text(b, v, name[..dot]);
+        t = b.sc_type[at];
+    }
+    if (t == t_none) {
+        return no_record;
+    }
+    var rk = ref_kind(b, t);
+    while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
+        let element = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        t = code_of(b, cx, element);
+        if (t == t_none) {
+            punt(b, "method-type".bytes());
             return no_record;
         }
+        rk = ref_kind(b, t);
+    }
+    if (t < t_ref) {
+        punt(b, "method-scalar".bytes());
+        return no_record;
+    }
+    if (rk == table::k_array && slice::eq<u8>(method, "len".bytes())) {
+        return builtin_len; // checker.cpp array_method: a Length node
+    }
+    if (rk != table::k_struct) {
+        punt_tag(b, "method-receiver-".bytes(), rk as u32);
+        return no_record;
+    }
+    let id = b.ty_id[(t - t_ref) as usize];
+    if (declare::plain_fields(cx, id, b.unit_index) == 0) {
+        punt(b, "method-base".bytes());
+        return no_record;
+    }
+    // Structure::name (the short name `Point` of `main.Point`) + '.' + the method.
+    let k = (t - t_ref) as usize;
+    let from = b.ty_start[k] as usize;
+    let to = b.ty_end[k] as usize;
+    var short = from;
+    for (var i = from; i < to; i += 1) {
+        if (b.ty_text[i] == b'.') {
+            short = i + 1;
+        }
+    }
+    b.d_scratch.clear();
+    for (var i = short; i < to; i += 1) {
+        let c = b.ty_text[i];
+        b.d_scratch.push(c);
+    }
+    if (slice::eq<u8>(b.d_scratch.as_slice(), "StringView".bytes()) ||
+        slice::eq<u8>(b.d_scratch.as_slice(), "CStr".bytes()) ||
+        slice::eq<u8>(b.d_scratch.as_slice(), "WStr".bytes())) {
+        punt(b, "method-sealed".bytes());
+        return no_record;
+    }
+    b.d_scratch.push(b'.');
+    b.d_scratch.extend_from_slice(method);
+    let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
+    if (fid == 0 || fid >= b.fn_by_name.len() || b.fn_by_name[fid] == 0 ||
+        b.fn_by_name[fid] == no_record) {
+        punt(b, "method-target".bytes());
+        return no_record;
+    }
+    let rec = b.fn_by_name[fid] - 1;
+    if (!callable(b, cx, v, rec)) {
+        return no_record;
     }
     return rec;
 }
 
+// A method call (checker.cpp Call -> MethodCall, D-P3.79): the receiver `a.b` becomes arg 0
+// (a synthetic Name spanning the call, n_over[e]), adjusted by `receiver` to the method's
+// `self` type; the rest coerce to the parameters.
+fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
+    let s = v.starts[e as usize];
+    let x = v.ends[e as usize];
+    let r = synth(b, e_name, e, s, x, 0, 0, 0, dot as u32);
+    touch(b, r);
+    let name = view::name(v, e);
+    if (dotted(name[..dot])) {
+        path_of(b, cx, v, e, dot, r, true);
+    } else {
+        let at = lookup_text(b, v, name[..dot]);
+        let t = b.sc_type[at];
+        set_type(b, r, t);
+        b.n_mut[r as usize] = b.sc_mut[at];
+    }
+    if (b.stop) {
+        return;
+    }
+    b.n_over[e as usize] = r;
+    let rec = method_target(b, cx, v, e, dot);
+    if (rec == no_record) {
+        return;
+    }
+    if (rec == builtin_len) {
+        length(b, cx, v, e);
+        return;
+    }
+    let f = declare::fn_node(cx, rec);
+    let p0 = view::nth(v, f, CxfTag.parameters, 0);
+    if (p0 == 0 || !slice::eq<u8>(view::name(v, p0), "self".bytes())) {
+        fail_at(b, cx, v, "E0102".bytes(), e,
+                "a factory/static method requires a type-qualified call".bytes());
+        return;
+    }
+    if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
+        say(b, "call to unsafe function '".bytes());
+        say(b, name[dot + 1..]);
+        say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
+        fail_node(b, cx, v, "E0830".bytes(), e);
+        return;
+    }
+    let n = declare::sig_params(cx, rec);
+    if (arg_count(b, cx, v, e) != n) {
+        say(b, "wrong argument count for '".bytes());
+        say(b, name[dot + 1..]);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let p0_id = declare::sig_param(cx, rec, 0);
+    let self_type = code_of(b, cx, p0_id);
+    if (self_type == t_none) {
+        punt(b, "call-type".bytes());
+        return;
+    }
+    receiver(b, cx, v, e, self_type);
+    for (var i: u32 = 1; i < n && !b.stop; i += 1) {
+        let id = declare::sig_param(cx, rec, i);
+        let t = code_of(b, cx, id);
+        if (t == t_none) {
+            punt(b, "call-type".bytes());
+            return;
+        }
+        let a = arg(b, cx, v, e, i);
+        expression(b, cx, v, a, t);
+    }
+    if (b.stop) {
+        return;
+    }
+    let rid = declare::sig_result(cx, rec);
+    let t = code_of(b, cx, rid);
+    if (t == t_none) {
+        punt(b, "call-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
+    b.n_call[e as usize] = rec + 1;
+}
+
+// `xs.len()` on an array / view (checker.cpp array_method + array_base): a Length node over
+// the dereferenced receiver.
+fn length(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (arg_count(b, cx, v, e) != 1) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "len() takes no arguments".bytes());
+        return;
+    }
+    let r = b.n_over[e as usize];
+    let rt = ty(b, r);
+    if (ref_kind(b, rt) == table::k_owner) {
+        punt(b, "receiver-owner".bytes());
+        return;
+    }
+    let node = deref_all(b, cx, v, e, r);
+    if (b.stop) {
+        return;
+    }
+    b.n_over[e as usize] = node;
+    b.n_as[e as usize] = e_length + 1;
+    set_type(b, e, t_usize);
+}
+
+// One implicit `*r` over receiver chain node `node` (checker.cpp dereference_one).
+fn deref_one(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
+    let t = own_type(b, node);
+    let rk = ref_kind(b, t);
+    let element = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+    let inner = code_of(b, cx, element);
+    if (inner == t_none) {
+        punt(b, "deref-type".bytes());
+        return node;
+    }
+    let s = start(b, cx, v, node);
+    let x = end(b, cx, v, node);
+    let d = synth(b, e_dereference, e, s, x, node, 0, 0, 0);
+    set_type(b, d, inner);
+    if (rk == table::k_mut && b.n_thru[node as usize] == 0) {
+        b.n_mut[d as usize] = 1;
+    }
+    if (rk == table::k_shared) {
+        b.n_thru[d as usize] = 1;
+    }
+    return d;
+}
+
+// checker.cpp `dereference`: `*` until the node is no reference.
+fn deref_all(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
+    var at = node;
+    var at_type = own_type(b, at);
+    var rk = ref_kind(b, at_type);
+    while (!b.stop && (rk == table::k_shared || rk == table::k_mut)) {
+        at = deref_one(b, cx, v, e, at);
+        at_type = own_type(b, at);
+        rk = ref_kind(b, at_type);
+    }
+    return at;
+}
+
+// checker.cpp `receiver`: call `e`'s receiver (n_over[e]) to the method's `self` type `want`:
+// by value = dereferenced + coerced, by reference = the same reference, or a reborrow of the
+// dereferenced place (E0102 shared for `&mut self`, E0104 immutable place).
+fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
+    let r = b.n_over[e as usize];
+    let wk = ref_kind(b, want);
+    let t = ty(b, r);
+    let rk = ref_kind(b, t);
+    if (wk == table::k_owner || rk == table::k_owner) {
+        punt(b, "receiver-owner".bytes());
+        return;
+    }
+    if (wk != table::k_shared && wk != table::k_mut) {
+        let node = deref_all(b, cx, v, e, r);
+        b.n_over[e as usize] = node;
+        if (!b.stop) {
+            coerce(b, cx, v, node, want);
+        }
+        return;
+    }
+    if (t == want) {
+        return;
+    }
+    var node = r;
+    if (rk == table::k_shared || rk == table::k_mut) {
+        if (wk == table::k_mut && rk != table::k_mut) {
+            fail_at(b, cx, v, "E0102".bytes(), r,
+                    "a shared receiver cannot provide exclusive access".bytes());
+            return;
+        }
+        node = deref_all(b, cx, v, e, r);
+        if (b.stop) {
+            return;
+        }
+    }
+    let want_id = b.ty_id[(want - t_ref) as usize];
+    let element_id = declare::type_operand(cx, want_id);
+    let element = code_of(b, cx, element_id);
+    if (element == t_none) {
+        punt(b, "receiver-type".bytes());
+        return;
+    }
+    if (own_type(b, node) != element) {
+        fail_at(b, cx, v, "E0102".bytes(), node, "receiver type does not match its method".bytes());
+        return;
+    }
+    var len = amp_text;
+    if (wk == table::k_mut) {
+        if (b.n_mut[node as usize] == 0) {
+            fail_at(b, cx, v, "E0104".bytes(), node,
+                    "exclusive receiver borrow requires a mutable place".bytes());
+            return;
+        }
+        len = amp_mut_text;
+    }
+    let s = start(b, cx, v, node);
+    let x = end(b, cx, v, node);
+    let borrow = synth(b, e_borrow, e, s, x, node, 0, 0, len);
+    set_type(b, borrow, want);
+    b.n_over[e as usize] = borrow;
+}
+
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let dot = method_dot(b, v, e);
+    if (dot != 0) {
+        method_call(b, cx, v, e, dot);
+        return;
+    }
     let rec = callee(b, cx, v, e);
     if (rec == no_record) {
         return;
     }
+    b.n_call[e as usize] = rec + 1;
     let f = declare::fn_node(cx, rec);
     if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
         say(b, "call to unsafe function '".bytes());
@@ -2352,7 +2742,16 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return own_type(b, e);
     }
     if (k == e_call) {
-        let rec = callee(b, cx, v, e);
+        let dot = method_dot(b, v, e);
+        var rec = no_record;
+        if (dot != 0) {
+            rec = method_target(b, cx, v, e, dot);
+        } else {
+            rec = callee(b, cx, v, e);
+        }
+        if (rec == builtin_len) {
+            return t_usize;
+        }
         if (rec == no_record) {
             return t_none;
         }

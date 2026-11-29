@@ -3663,6 +3663,110 @@ BODY_SIG_WANT = [
 ]
 
 
+# c3 rest sample (D-P3.79..), its own project (BODY_SIG_FILES nears the error cap too).
+BODY_CALL_FILES = {
+    "main.cx": """module main;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn Point.get(self: &Point, n: i32): i32 {
+    return self.x + n;
+}
+
+fn Point.set(self: &mut Point, n: i32) {
+    self.x = n;
+}
+
+fn Point.val(self: Point): i32 {
+    return self.y;
+}
+
+fn Point.make(n: i32): Point {
+    return Point.make(n);
+}
+
+unsafe fn Point.risky(self: &Point): i32 {
+    return 1;
+}
+
+struct Pair {
+    a: Point;
+    n: i64;
+}
+
+fn by_ref(p: Point, r: &Point): i32 {
+    return p.get(1) + r.get(2);
+}
+
+fn reborrow(p: &mut Point): i32 {
+    p.set(3);
+    return p.get(4);
+}
+
+fn by_value(p: Point, r: &Point): i32 {
+    return p.val() + r.val();
+}
+
+fn nested(q: &mut Pair): i32 {
+    q.a.set(1);
+    return q.a.get(2);
+}
+
+fn lengths(xs: Slice<u8>, ys: u8[4], zs: &SliceMut<i32>): bool {
+    return xs.len() + ys.len() == 0 || zs.len() == 0;
+}
+
+fn shared_self(p: &Point) {
+    p.set(1);
+}
+
+fn frozen_self(p: Point) {
+    p.set(1);
+}
+
+fn method_arity(p: Point): i32 {
+    return p.get();
+}
+
+fn static_method(p: Point): Point {
+    return p.make(1);
+}
+
+fn unsafe_method(p: Point): i32 {
+    return p.risky();
+}
+
+fn len_arity(xs: Slice<u8>): usize {
+    return xs.len(1);
+}
+
+fn method_arg(p: Point): i32 {
+    return p.get(true);
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+BODY_CALL_WANT = [
+    # D-P3.79: method calls + receivers.
+    "a shared receiver cannot provide exclusive access",
+    "exclusive receiver borrow requires a mutable place", "wrong argument count for 'get'",
+    "a factory/static method requires a type-qualified call",
+    "call to unsafe function 'risky' requires an `unsafe { }` block",
+    "len() takes no arguments", "expected i32, found bool",
+]
+BODY_CALL_BODIES = 18
+BODY_CALL_LINES = [
+    'e 4 "get" ', 'e 13 "&" ', 'e 13 "&mut" ', 'e 27 "len" ', 'e 4 "val" ',
+]
+
+
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     """`check` of project `name` under both frontends: same diagnostics (exit 1), the Crux
     `crux-types-3` dump equals the C++ one, no project unit (or unit tail) unsupported but the
@@ -3747,6 +3851,18 @@ def body_parity(cruxc, work):
                  'e 13 "&mut" ', 'e 14 "*" ', 's 1 "r" "&(main.Point)"',
                  'e 4 "Point.keep" '):
         check(line in main, f"bodies-sig: tree holds {line!r}")
+    # c3 rest (D-P3.79..): method calls + receivers, array len, its own project.
+    calls = types_parity(cruxc, work, "bodies-call", BODY_CALL_FILES, [])
+    main = dict(dump_units(calls["crux"])).get("main", "")
+    check(main != "" and main == dict(dump_units(calls["cxx"])).get("main"),
+          "bodies-call: crux unit == cxx unit")
+    check(" unsupported" not in main and main.count("\n  body ") == BODY_CALL_BODIES and
+          main.count(" failed\n") == len(BODY_CALL_WANT),
+          f"bodies-call: {BODY_CALL_BODIES} bodies, {len(BODY_CALL_WANT)} failed, none unsupported")
+    missing = [w for w in BODY_CALL_WANT if w not in main]
+    check(not missing, f"bodies-call: sample covers {missing or BODY_CALL_WANT}")
+    for line in BODY_CALL_LINES:
+        check(line in main, f"bodies-call: tree holds {line!r}")
 
 
 def dump_units(text):
