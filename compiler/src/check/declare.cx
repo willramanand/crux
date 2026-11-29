@@ -8355,8 +8355,8 @@ fn quiet_type(c: &mut C, v: &View, t: u32): u8 {
 }
 
 // check_associated_consts: each `const N: T;` of interface `x` needs the module constant
-// `written.N` (E0412 missing), claimed by one interface only (E0416), of type T (E0413). The
-// module lives in this unit alone (else punted); T is a plain named type (`Self` would be E0901 in
+// `written.N` (E0412 missing), claimed by one interface only (E0416), of type T (E0413), among
+// this unit's constants (D-P3.150); T is a plain named type (`Self` would be E0901 in
 // the interface's unit: punted). An interface of another unit reads its declare-time record
 // (ic_*): T as its sig pass resolved it (ic_type; unresolved punts).
 fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice<u8>, start: u32, end: u32): u8 {
@@ -8364,13 +8364,8 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
     if (n == 0) {
         return ok;
     }
+    // C++ reads this unit's `unit.module.constants` only (one unit per module identity, E0112).
     let foreign = if_home(c, x) != c.unit;
-    let own_mod = c.u_module[c.unit as usize];
-    for (var u: usize = 0; u < c.u_module.len(); u += 1) {
-        if (u != c.unit as usize && c.u_module[u] == own_mod) {
-            return punt(c, "conform-consts");
-        }
-    }
     if (foreign) {
         let home = if_home(c, x);
         let r = at_unit(c, home, job_consts, x);
