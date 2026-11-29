@@ -1405,3 +1405,34 @@ short E0203, field E0201 member, reset accepted reinit + compound assign + `||`,
 = B4 slice 2: loans (borrow_place PlaceIndex, `add_loan`, E0202 / E0206, liveness points via a
 step -> instruction map) to cover the `param` bulk, plus `if let` / `null` / optional-wrap returns
 (the `stmt` / `expr` skips), then the sparse engine (B5).
+
+B4 slice 2 notes (`p3-5b4`): plain-reference loans. D-P3.196 subset = every param / local / expr
+type has borrow bits 4 / 8 / 32 / 64 clear and bit 1 only with 2 (a plain `&T` / `&mut T` whose
+referent is borrow-free; facts format 5 adds bit 64 = a reference whose referent contains a borrow,
+Expr `mutable_place` and a non-union Member's `field_indices`). Ported: param signature loans
+(Root::parameter, stored at scope 0), `&place` / `&mut place` loans per place path (Name / Member
+field path / Dereference through each loan of the reference value; E0202 "exclusive access cannot
+be obtained from a shared loan"; E0902 dereference provenance; E0902 loop-carried identity), plain
+calls with `&mut` name / member-place arguments reborrowed (source + later temporaries ignored) and
+each argument reference's referent accessed per its loan's mut, a borrowed `&T` result = a
+static-text loan per site, `len` place reads, the held stack (expression wrapper retain + truncate,
+clear at statements / branches / closes), prune at each expression / stmt Before / After point,
+store_scan E0204 "cannot escape", close E0204 "would outlive" (first active loan rooted at the
+closing level or deeper), require_ready E0902 reference liveness. D-P3.197 a reference = its loan:
+loan identity (site, path, mut) carries one fixed permits set (its own bit + the place's permits);
+a second reach with other permits punts `loans`; at most 64 loans per body (`size`). D-P3.198 any
+access conflict (a live loan outside the place's permits, overlapping, exclusive or meeting a write)
+punts `unsupported conflict`: its E0202 names the loan's line:col and the arena has no line table
+(conservative: an over-reported conflict only adds a skip). D-P3.199 liveness points: `cfg.cx`
+`points` maps (2 * node + After) -> the record instruction (highest block, first index there, as
+borrow_ssa.cpp) and keeps per-instruction live-after rows (over 1 << 24 words = `size`); prune
+scans every holder (the C++ death-list walk is checked equal under CRUX_INTERNAL_CLOSE_CHECK).
+State = 6 words per local (status, move start / end, refs low / high, scope). Still punted: a
+borrow-typed return (`return`, verify_return sources), non-Name assign targets of borrow type,
+`&r` of a reference, casts / unaries of borrow type, borrow_source calls (`call`). Corpus: 364
+compared, 64797 fns, 17208 checked identical (8554 before), counted skips expr 17639, param 14292,
+stmt 4765, loans 4008, return 3952, call 1484, place 1447, conflict 1, size 1; 0 new diffs.
+Fixture `borrow_loan_parity` (get / bump / twice / local accepted, conflict punts, escape E0204);
+fails on base (base punts every reference param `param`). Next = B4 slice 3: borrow-typed returns
+(verify_return), `if let` / `null` / optional wraps, conflicts with line:col (a line table in the
+arena), then B5.

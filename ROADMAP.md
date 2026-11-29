@@ -1217,7 +1217,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [ ] P3.5 B4: port `evaluate()` transfer incl. places + loans, then E0201 / E0202 / E0205 / E0206
     - [x] B4 slice 1: loan-free forward pass (`borrow/flow.cx`), E0201 / E0203 / E0205 + related notes,
           facts format 4 (D-P3.191-195); 8554 of 64746 fns checked identical, 0 new diffs
-    - [ ] B4 slice 2: loans (PlaceIndex, E0202 / E0206) -> the 49029 `param` skips
+    - [x] B4 slice 2: plain-reference loans, held stack, prune points, E0202 shared loan / E0204 /
+          E0902, conflicts punt (D-P3.196-199); 17208 fns checked identical, 0 new diffs
+    - [ ] B4 slice 3: borrow-typed returns (verify_return), `if let` / `null` / optional wraps,
+          conflict line:col (arena line table), E0206
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
       re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)
