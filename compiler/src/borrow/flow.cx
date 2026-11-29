@@ -40,6 +40,7 @@ const s_for: u8 = 7;
 const s_return: u8 = 8;
 const s_break: u8 = 9;
 const s_continue: u8 = 10;
+const s_defer: u8 = 11;
 const s_match: u8 = 12;
 const s_discard: u8 = 13;
 // Expr kinds (crux.hpp Expr::Kind).
@@ -86,6 +87,7 @@ const rf_unchecked: u32 = 1;
 const rf_source: u32 = 2;
 const rf_field: u32 = 4;
 const rf_linear_consumer: u32 = 16;
+const rf_scope_body: u32 = 128;
 // borrowing.cpp `optional_payload` (size_t -2): the payload projection of an optional.
 const optional_payload: u32 = 0xfffffffe;
 const owner_deref: u32 = 0xffffffff;
@@ -196,6 +198,12 @@ pub const m_move_out_dead: u32 = 59;
 pub const m_move_out_provenance: u32 = 60;
 pub const m_hole_unrestored: u32 = 61;
 pub const m_move_restore_dup: u32 = 62;
+pub const m_spawn_temp: u32 = 63;
+pub const m_spawn_local: u32 = 64;
+pub const m_spawn_param: u32 = 65;
+pub const m_defer_temp_res: u32 = 66;
+pub const m_defer_temp_root: u32 = 67;
+pub const m_defer_result_ref: u32 = 68;
 
 // Local status words.
 const absent: u32 = 0;
@@ -454,6 +462,23 @@ pub struct F {
     rep_len: ArrayList<u32>;
     rep_pool: ArrayList<u32>;
     rep_ob: ArrayList<u32>;
+    // Interned deferred-action lists (`df_id = 0` is empty, sorted by `df_site`).
+    df_first: ArrayList<u32>;
+    df_len: ArrayList<u32>;
+    df_site: ArrayList<u32>;
+    df_scope: ArrayList<u32>;
+    df_cert: ArrayList<u8>;
+    df_arg_first: ArrayList<u32>;
+    df_arg_len: ArrayList<u32>;
+    df_arg_refs: ArrayList<u32>;
+    df_arg_tags: ArrayList<u32>;
+    df_arg_abs: ArrayList<u32>;
+    df_arg_term: ArrayList<u8>;
+    cur_def: u32;
+    joined_def: u32;
+    reg_defer: u32;
+    entry_def: ArrayList<u32>;
+    outs_def: ArrayList<u32>;
 }
 
 pub fn F.new(): F {
@@ -621,6 +646,22 @@ pub fn F.new(): F {
         rep_len: ArrayList<u32>.new(),
         rep_pool: ArrayList<u32>.new(),
         rep_ob: ArrayList<u32>.new(),
+        df_first: ArrayList<u32>.new(),
+        df_len: ArrayList<u32>.new(),
+        df_site: ArrayList<u32>.new(),
+        df_scope: ArrayList<u32>.new(),
+        df_cert: ArrayList<u8>.new(),
+        df_arg_first: ArrayList<u32>.new(),
+        df_arg_len: ArrayList<u32>.new(),
+        df_arg_refs: ArrayList<u32>.new(),
+        df_arg_tags: ArrayList<u32>.new(),
+        df_arg_abs: ArrayList<u32>.new(),
+        df_arg_term: ArrayList<u8>.new(),
+        cur_def: 0,
+        joined_def: 0,
+        reg_defer: 0,
+        entry_def: ArrayList<u32>.new(),
+        outs_def: ArrayList<u32>.new(),
     };
 }
 
@@ -956,6 +997,22 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.rep_len.clear();
     f.rep_pool.clear();
     f.rep_ob.clear();
+    f.df_first.clear();
+    f.df_len.clear();
+    f.df_site.clear();
+    f.df_scope.clear();
+    f.df_cert.clear();
+    f.df_arg_first.clear();
+    f.df_arg_len.clear();
+    f.df_arg_refs.clear();
+    f.df_arg_tags.clear();
+    f.df_arg_abs.clear();
+    f.df_arg_term.clear();
+    f.df_first.push(0);
+    f.df_len.push(0);
+    f.cur_def = 0;
+    f.joined_def = 0;
+    f.reg_defer = 0;
     f.moves.clear();
     f.scope = 0;
     f.reachable = true;
@@ -1258,7 +1315,7 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
         k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break &&
-        k != s_continue && k != s_match && k != s_discard) {
+        k != s_continue && k != s_defer && k != s_match && k != s_discard) {
         f.reason = r_stmt;
         return;
     }
@@ -1459,11 +1516,9 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
     }
     let k = v.subs[e as usize];
     let b = bits(v, e);
-    // B5: call bits except `scoped_spawn` (Step 4b with `s_defer`).
     let cb = view::num(v, e, CxfTag.borrow_source, 0);
     if (k == e_call && cb != 0 &&
-        ((cb & cb_scoped_spawn) != 0 ||
-         ((cb & cb_source) != 0 && ((cb >> 9) >= view::count(v, e, CxfTag.args) || e >= split_field - 2)) ||
+        (((cb & cb_source) != 0 && ((cb >> 9) >= view::count(v, e, CxfTag.args) || e >= split_field - 2)) ||
          ((cb & cb_carried_view) != 0 && (bt_of(v, e) == 0 || view::count(v, e, CxfTag.args) == 0)) ||
          ((cb & cb_fresh_loan) != 0 && e >= split_field - 2))) {
         f.reason = r_call;
@@ -2984,10 +3039,14 @@ fn forward(f: &mut F, g: &G, v: &View) {
     let w = f.w;
     f.entry.clear();
     f.entry.resize_zeroed(blocks * w);
+    f.entry_def.clear();
+    f.entry_def.resize_zeroed(blocks);
     f.has_entry.clear();
     f.has_entry.resize_zeroed(blocks);
     f.outs.clear();
     f.outs.resize_zeroed(edges * w);
+    f.outs_def.clear();
+    f.outs_def.resize_zeroed(edges);
     f.has_out.clear();
     f.has_out.resize_zeroed(edges);
     f.queued.clear();
@@ -2995,9 +3054,11 @@ fn forward(f: &mut F, g: &G, v: &View) {
     f.heap.clear();
     f.joined.clear();
     f.joined.resize_zeroed(w);
+    f.joined_def = 0;
     // The initial state (block 0's first join).
     f.saved.clear();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let init_def = f.cur_def;
     enqueue(f, g, 0);
     var initial = true;
     while (f.heap.len() > 0) {
@@ -3008,6 +3069,7 @@ fn forward(f: &mut F, g: &G, v: &View) {
             for (var i: usize = 0; i < w; i += 1) {
                 f.joined[i] = f.saved[i];
             }
+            f.joined_def = init_def;
             have = true;
             initial = false;
         }
@@ -3020,9 +3082,13 @@ fn forward(f: &mut F, g: &G, v: &View) {
                 for (var i: usize = 0; i < w; i += 1) {
                     f.joined[i] = f.outs[edge * w + i];
                 }
+                f.joined_def = f.outs_def[edge];
                 have = true;
             } else {
                 unite_out(f, edge);
+                let edge_def = f.outs_def[edge];
+                let cur_j = f.joined_def;
+                f.joined_def = join_def(f, cur_j, edge_def);
             }
         }
         if (!have) {
@@ -3038,8 +3104,11 @@ fn forward(f: &mut F, g: &G, v: &View) {
             for (var i: usize = 0; i < w; i += 1) {
                 f.joined[i] = f.cur[i];
             }
+            let edef = f.entry_def[at];
+            let jdef = f.joined_def;
+            f.joined_def = join_def(f, edef, jdef);
         }
-        if (f.has_entry[at] != 0) {
+        if (f.has_entry[at] != 0 && f.entry_def[at] == f.joined_def) {
             // State equality: a move site is display only (borrowing.cpp MoveSite ==).
             var same = true;
             for (var i: usize = 0; i < w; i += 1) {
@@ -3059,10 +3128,12 @@ fn forward(f: &mut F, g: &G, v: &View) {
         for (var i: usize = 0; i < w; i += 1) {
             f.entry[at * w + i] = f.joined[i];
         }
+        f.entry_def[at] = f.joined_def;
         f.has_entry[at] = 1;
         for (var i: usize = 0; i < w; i += 1) {
             f.cur[i] = f.joined[i];
         }
+        f.cur_def = f.joined_def;
         f.held.clear();
         let first = g.e_first[at] as usize;
         let last = g.e_first[at + 1] as usize;
@@ -3302,6 +3373,7 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
         for (var i: usize = 0; i < w; i += 1) {
             f.outs[edge * w + i] = f.cur[i];
         }
+        f.outs_def[edge] = f.cur_def;
         f.has_out[edge] = 1;
     }
 }
@@ -3354,6 +3426,11 @@ fn simple(f: &mut F, g: &G, v: &View, s: u32) {
         set_refs(f, at, 0);
     } else if (k == s_expression || k == s_discard) {
         expression(f, g, v, child(v, s, CxfTag.expr), false);
+    } else if (k == s_defer) {
+        let saved_reg = f.reg_defer;
+        f.reg_defer = s;
+        expression(f, g, v, child(v, s, CxfTag.expr), false);
+        f.reg_defer = saved_reg;
     } else {
         f.reason = r_stmt;
     }
@@ -3681,6 +3758,7 @@ fn close_sym_list(f: &mut F, level: u32, syms: Slice<i64>) {
     if (!f.reachable) {
         return;
     }
+    drop_def(f, level);
     var loaned = false;
     for (var i: usize = 0; i < syms.len(); i += 1) {
         let sym = syms[i];
@@ -5492,6 +5570,13 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     let n = view::count(v, e, CxfTag.args);
     let rotate = flag(v, e, CxfTag.operands_first) && n > 1;
     let cb = view::num(v, e, CxfTag.borrow_source, 0);
+    let capture = f.reg_defer != 0 && child(v, f.reg_defer, CxfTag.expr) == e;
+    var cap_refs = ArrayList<u32>.new();
+    var cap_tags = ArrayList<u32>.new();
+    var cap_abs = ArrayList<u32>.new();
+    var cap_term = ArrayList<u8>.new();
+    var has_spawned = false;
+    var spawned_val = empty_val();
     var input = empty_val();
     var input_arg: u32 = 0;
     var more_input_refs: u32 = 0;
@@ -5543,7 +5628,9 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 f.rep_pool.truncate(rep_pool_mark);
                 return empty_val();
             }
-            let two_phase = index + 1 < n && !rotate && v.subs[arg as usize] != e_dereference;
+            let two_phase = index + 1 < n && !rotate && !capture &&
+                            (cb & (cb_store_into | cb_scoped_spawn)) == 0 &&
+                            v.subs[arg as usize] != e_dereference;
             let own_end = f.held.len();
             let ignore_slot = find(f, symbol(v, root));
             if (ignore_slot == 0xffffffff) {
@@ -5830,6 +5917,40 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                 fresh_carried = bs_or(f, fresh_carried, carried);
             }
         }
+        if ((cb & cb_scoped_spawn) != 0 && index == 1) {
+            scoped_spawn_scan(f, v, refs, arg);
+            if (failed(f)) {
+                f.rep_kind.truncate(rep_mark);
+                f.rep_root.truncate(rep_mark);
+                f.rep_first.truncate(rep_mark);
+                f.rep_len.truncate(rep_mark);
+                f.rep_ob.truncate(rep_mark);
+                f.rep_pool.truncate(rep_pool_mark);
+                return empty_val();
+            }
+            has_spawned = true;
+            spawned_val = arg_val;
+        }
+        if (capture) {
+            defer_scan(f, v, refs, arg);
+            if (failed(f)) {
+                f.rep_kind.truncate(rep_mark);
+                f.rep_root.truncate(rep_mark);
+                f.rep_first.truncate(rep_mark);
+                f.rep_len.truncate(rep_mark);
+                f.rep_ob.truncate(rep_mark);
+                f.rep_pool.truncate(rep_pool_mark);
+                return empty_val();
+            }
+            cap_refs.push(arg_val.refs);
+            cap_tags.push(arg_val.tags);
+            cap_abs.push(arg_val.absences);
+            if (arg_val.terminal) {
+                cap_term.push(1);
+            } else {
+                cap_term.push(0);
+            }
+        }
     }
     var ridx = res_start.len();
     while (ridx > 0) {
@@ -5874,21 +5995,32 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         f.held.extend_from_slice(tail_h.as_slice());
     }
     var rep_buf = ArrayList<u32>.new();
-    for (var ri = rep_mark; ri < f.rep_kind.len(); ri += 1) {
-        let rf = f.rep_first[ri] as usize;
-        let rl = f.rep_len[ri] as usize;
-        rep_buf.clear();
-        rep_buf.extend_from_slice(f.rep_pool.as_slice()[rf..rf + rl]);
-        reinstate(f, f.rep_root[ri] as usize, rep_buf.as_slice(), f.rep_ob[ri]);
-        if (failed(f)) {
-            f.rep_kind.truncate(rep_mark);
-            f.rep_root.truncate(rep_mark);
-            f.rep_first.truncate(rep_mark);
-            f.rep_len.truncate(rep_mark);
-            f.rep_ob.truncate(rep_mark);
-            f.rep_pool.truncate(rep_pool_mark);
-            return empty_val();
+    if (!capture) {
+        for (var ri = rep_mark; ri < f.rep_kind.len(); ri += 1) {
+            let rf = f.rep_first[ri] as usize;
+            let rl = f.rep_len[ri] as usize;
+            rep_buf.clear();
+            rep_buf.extend_from_slice(f.rep_pool.as_slice()[rf..rf + rl]);
+            reinstate(f, f.rep_root[ri] as usize, rep_buf.as_slice(), f.rep_ob[ri]);
+            if (failed(f)) {
+                f.rep_kind.truncate(rep_mark);
+                f.rep_root.truncate(rep_mark);
+                f.rep_first.truncate(rep_mark);
+                f.rep_len.truncate(rep_mark);
+                f.rep_ob.truncate(rep_mark);
+                f.rep_pool.truncate(rep_pool_mark);
+                return empty_val();
+            }
         }
+    } else if (f.rep_kind.len() > rep_mark) {
+        fail(f, 902, m_defer_result_ref, v.starts[e as usize], v.ends[e as usize]);
+        f.rep_kind.truncate(rep_mark);
+        f.rep_root.truncate(rep_mark);
+        f.rep_first.truncate(rep_mark);
+        f.rep_len.truncate(rep_mark);
+        f.rep_ob.truncate(rep_mark);
+        f.rep_pool.truncate(rep_pool_mark);
+        return empty_val();
     }
     f.rep_kind.truncate(rep_mark);
     f.rep_root.truncate(rep_mark);
@@ -5896,6 +6028,28 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     f.rep_len.truncate(rep_mark);
     f.rep_ob.truncate(rep_mark);
     f.rep_pool.truncate(rep_pool_mark);
+    if (has_spawned && spawned_val.refs != 0) {
+        let spawn_site = e | 0x80000000;
+        let held_arg = unite_existing_def_arg(f, spawn_site, spawned_val);
+        var s_refs = ArrayList<u32>.new();
+        var s_tags = ArrayList<u32>.new();
+        var s_abs = ArrayList<u32>.new();
+        var s_term = ArrayList<u8>.new();
+        s_refs.push(held_arg.refs);
+        s_tags.push(held_arg.tags);
+        s_abs.push(held_arg.absences);
+        if (held_arg.terminal) {
+            s_term.push(1);
+        } else {
+            s_term.push(0);
+        }
+        upsert_def(f, spawn_site, 0, true, s_refs.as_slice(), s_tags.as_slice(),
+                   s_abs.as_slice(), s_term.as_slice());
+    }
+    if (capture) {
+        upsert_def(f, f.reg_defer, f.scope, true, cap_refs.as_slice(), cap_tags.as_slice(),
+                   cap_abs.as_slice(), cap_term.as_slice());
+    }
     var result_stored: u32 = 0;
     if ((cb & cb_store_into) != 0) {
         result_stored =
@@ -5905,7 +6059,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
         }
     }
     let store_borrows = (cb & cb_store_result) != 0 && (bits(v, e) & tb_borrow) != 0;
-    if ((cb & cb_source) != 0 && ((cb & cb_store_result) == 0 || store_borrows)) {
+    if ((cb & cb_source) != 0 && !capture && ((cb & cb_store_result) == 0 || store_borrows)) {
         return returned(f, v, e, cb, input, input_arg, more_input_refs, more_absences,
                         fresh_carried, result_stored, store_borrows);
     }
@@ -5913,7 +6067,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
     let opt = opt_of(v, e);
     var res = unknown(f, ob, opt);
     let b = bits(v, e);
-    if ((b & tb_borrow) == 0 || (cb & cb_store_result) != 0 || (cb & cb_source) != 0) {
+    if (capture || (b & tb_borrow) == 0 || (cb & cb_store_result) != 0 || (cb & cb_source) != 0) {
         return res;
     }
     // The static-text root: one shared loan per call site, a reference per shared result path.
@@ -6795,6 +6949,36 @@ fn active(f: &mut F, ignore: u32, limit: u32): u32 {
             }
         }
     }
+    if (f.cur_def != 0) {
+        let df_at = f.cur_def as usize;
+        let d_first = f.df_first[df_at] as usize;
+        let d_end = d_first + f.df_len[df_at] as usize;
+        for (var di = d_first; di < d_end; di += 1) {
+            let act_cert = f.df_cert[di] != 0;
+            let a_first = f.df_arg_first[di] as usize;
+            let a_end = a_first + f.df_arg_len[di] as usize;
+            for (var ai = a_first; ai < a_end; ai += 1) {
+                let dv = Val {
+                    refs: f.df_arg_refs[ai],
+                    results: 0,
+                    tags: f.df_arg_tags[ai],
+                    absences: f.df_arg_abs[ai],
+                    terminal: f.df_arg_term[ai] != 0,
+                };
+                if (dv.refs == 0) {
+                    continue;
+                }
+                let only = act_cert && sure_val(f, dv);
+                for (var r = bs_next_bit(f, dv.refs, no_ref); r != no_ref;
+                     r = bs_next_bit(f, dv.refs, r)) {
+                    live = bs_or(f, live, f.rf_permits[r]);
+                    if (only) {
+                        certain = bs_or(f, certain, f.rf_permits[r]);
+                    }
+                }
+            }
+        }
+    }
     var n = f.held.len();
     if (limit != none && (limit as usize) < n) {
         n = limit as usize;
@@ -6891,6 +7075,7 @@ fn short_circuit(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
     let w = f.w;
     let base = f.saved.len();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let saved_def = f.cur_def;
     f.held.truncate(held);
     expression(f, g, v, view::nth(v, e, CxfTag.args, 1), false);
     if (failed(f)) {
@@ -6902,12 +7087,15 @@ fn short_circuit(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
             for (var i: usize = 0; i < w; i += 1) {
                 f.cur[i] = f.saved[base + i];
             }
+            f.cur_def = saved_def;
             f.reachable = true;
         }
         f.saved.truncate(base);
         return unknown(f, ob, opt);
     }
     unite_saved(f, base);
+    let rhs_def = f.cur_def;
+    f.cur_def = join_def(f, saved_def, rhs_def);
     f.saved.truncate(base);
     return unknown(f, ob, opt);
 }
@@ -6930,6 +7118,7 @@ fn coalesce(f: &mut F, g: &G, v: &View, e: u32): Val {
     }
     let base = f.saved.len();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let saved_def = f.cur_def;
     f.held.truncate(held);
     f.held_results = saved_hr;
     let right = expression(f, g, v, view::nth(v, e, CxfTag.args, 1), false);
@@ -6945,11 +7134,14 @@ fn coalesce(f: &mut F, g: &G, v: &View, e: u32): Val {
         for (var i: usize = 0; i < f.w; i += 1) {
             f.cur[i] = f.saved[base + i];
         }
+        f.cur_def = saved_def;
         f.reachable = true;
         f.saved.truncate(base);
         return payload;
     }
     unite_saved(f, base);
+    let rhs_def = f.cur_def;
+    f.cur_def = join_def(f, saved_def, rhs_def);
     f.saved.truncate(base);
     return unite_val(f, payload, right);
 }
@@ -7279,6 +7471,7 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
     let w = f.w;
     let base = f.saved.len();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let saved_def = f.cur_def;
     let first = g.e_first[at] as usize;
     let last = g.e_first[at + 1] as usize;
     let st_ob = ob_of(v, st);
@@ -7317,17 +7510,20 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         for (var i: usize = 0; i < w; i += 1) {
             f.outs[edge * w + i] = f.cur[i];
         }
+        f.outs_def[edge] = f.cur_def;
         f.has_out[edge] = 1;
     }
     if (borrowed || (value.absences & 1) != 0) {
         for (var i: usize = 0; i < w; i += 1) {
             f.cur[i] = f.saved[base + i];
         }
+        f.cur_def = saved_def;
         for (var e = first + 1; e < last; e += 1) {
             let edge = g.e_order[e] as usize;
             for (var i: usize = 0; i < w; i += 1) {
                 f.outs[edge * w + i] = f.cur[i];
             }
+            f.outs_def[edge] = f.cur_def;
             f.has_out[edge] = 1;
         }
     }
@@ -7758,8 +7954,10 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
     let w = f.w;
     let state_base = f.saved.len();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let saved_def = f.cur_def;
     let joined_base = f.saved.len();
     f.saved.resize_zeroed(joined_base + w);
+    var joined_def: u32 = 0;
     var has_joined = false;
     var joined_reachable = false;
     var has_val = false;
@@ -7773,6 +7971,7 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
         for (var i: usize = 0; i < w; i += 1) {
             f.cur[i] = f.saved[state_base + i];
         }
+        f.cur_def = saved_def;
         f.reachable = true;
         f.held.clear();
         f.held.extend_from_slice(saved_held.as_slice());
@@ -7844,6 +8043,7 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
                 for (var i: usize = 0; i < w; i += 1) {
                     f.saved[joined_base + i] = f.cur[i];
                 }
+                joined_def = f.cur_def;
                 has_joined = true;
                 joined_reachable = f.reachable;
             }
@@ -7916,6 +8116,7 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
             for (var i: usize = 0; i < w; i += 1) {
                 f.saved[joined_base + i] = f.cur[i];
             }
+            joined_def = f.cur_def;
             has_joined = true;
             joined_reachable = f.reachable;
         } else if (f.reachable) {
@@ -7923,12 +8124,15 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
                 for (var i: usize = 0; i < w; i += 1) {
                     f.saved[joined_base + i] = f.cur[i];
                 }
+                joined_def = f.cur_def;
                 joined_reachable = true;
             } else {
                 for (var l: usize = 0; l < w / k_w; l += 1) {
                     let j = k_w * l;
                     unite_slot(f, sl_saved, joined_base + j, sl_saved, joined_base + j, sl_cur, j);
                 }
+                let arm_def = f.cur_def;
+                joined_def = join_def(f, joined_def, arm_def);
             }
         }
     }
@@ -7940,6 +8144,7 @@ fn match_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
     for (var i: usize = 0; i < w; i += 1) {
         f.cur[i] = f.saved[joined_base + i];
     }
+    f.cur_def = joined_def;
     f.reachable = true;
     f.saved.truncate(state_base);
     if (!has_val) {
@@ -7966,6 +8171,7 @@ fn branch_match(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
     let w = f.w;
     let base = f.saved.len();
     f.saved.extend_from_slice(f.cur.as_slice());
+    let saved_def = f.cur_def;
     let saved_scope = f.scope;
     let first = g.e_first[at] as usize;
     let arms = view::count(v, e, CxfTag.arms);
@@ -7977,6 +8183,7 @@ fn branch_match(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         for (var i: usize = 0; i < w; i += 1) {
             f.cur[i] = f.saved[base + i];
         }
+        f.cur_def = saved_def;
         f.reachable = true;
         f.scope = saved_scope + 1;
         let syms = view::count(v, arm, CxfTag.symbols);
@@ -8010,6 +8217,7 @@ fn branch_match(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         for (var i: usize = 0; i < w; i += 1) {
             f.outs[edge * w + i] = f.cur[i];
         }
+        f.outs_def[edge] = f.cur_def;
         f.has_out[edge] = 1;
     }
     f.saved.truncate(base);
@@ -8468,6 +8676,27 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         decimal(out, f.c_line);
         out.push(b':');
         decimal(out, f.c_column);
+    } else if (m == m_spawn_temp) {
+        out.extend_from_slice("a scoped thread cannot borrow a temporary (S1)".bytes());
+    } else if (m == m_spawn_local) {
+        out.extend_from_slice(
+            "a scoped thread may borrow only what lives outside the scope body ".bytes());
+        out.extend_from_slice(
+            "(S1): this closure borrows a local of the body, which dies before ".bytes());
+        out.extend_from_slice("the scope joins; move it in with `fn [move x](..)`".bytes());
+    } else if (m == m_spawn_param) {
+        out.extend_from_slice("a scoped thread may borrow only in the closure given to ".bytes());
+        out.extend_from_slice(
+            "`thread::scope` (S1): here the borrowed input may end before the ".bytes());
+        out.extend_from_slice("scope joins; start it there or move the values in".bytes());
+    } else if (m == m_defer_temp_res) {
+        out.extend_from_slice(
+            "bind the owning receiver/temporary before deferring a loan into it".bytes());
+    } else if (m == m_defer_temp_root) {
+        out.extend_from_slice("a deferred reference cannot borrow a temporary receiver".bytes());
+    } else if (m == m_defer_result_ref) {
+        out.extend_from_slice(
+            "a deferred call cannot take '&mut' to result-bearing storage".bytes());
     }
 }
 
@@ -8981,4 +9210,342 @@ fn signed(word: u32): i64 {
         return word as i64 - 0x100000000;
     }
     return word as i64;
+}
+
+fn defer_scan(f: &mut F, v: &View, refs: u32, arg: u32) {
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
+        let loan = f.rf_loan[r] as usize;
+        if (f.ln_kind[loan] != root_local) {
+            continue;
+        }
+        let slot = f.ln_root[loan] as usize;
+        if (f.local_temp_res[slot] != 0) {
+            fail(f, 902, m_defer_temp_res, v.starts[arg as usize], v.ends[arg as usize]);
+            return;
+        }
+        if (f.local_temp_root[slot] != 0) {
+            fail(f, 204, m_defer_temp_root, v.starts[arg as usize], v.ends[arg as usize]);
+            return;
+        }
+    }
+}
+
+fn scoped_spawn_scan(f: &mut F, v: &View, refs: u32, arg: u32) {
+    for (var r = bs_next_bit(f, refs, no_ref); r != no_ref; r = bs_next_bit(f, refs, r)) {
+        let loan = f.rf_loan[r] as usize;
+        if (f.ln_kind[loan] == root_local) {
+            let slot = f.ln_root[loan] as usize;
+            if (f.local_temp_res[slot] != 0 || f.local_temp_root[slot] != 0) {
+                fail(f, 204, m_spawn_temp, v.starts[arg as usize], v.ends[arg as usize]);
+                return;
+            }
+            fail(f, 204, m_spawn_local, v.starts[arg as usize], v.ends[arg as usize]);
+            return;
+        }
+        if (f.ln_kind[loan] == root_param && (f.ret_flags & rf_scope_body) == 0) {
+            fail(f, 204, m_spawn_param, v.starts[arg as usize], v.ends[arg as usize]);
+            return;
+        }
+    }
+}
+
+fn unite_existing_def_arg(f: &mut F, site: u32, val: Val): Val {
+    var out = val;
+    if (f.cur_def == 0) {
+        return out;
+    }
+    let at = f.cur_def as usize;
+    let d_first = f.df_first[at] as usize;
+    let d_end = d_first + f.df_len[at] as usize;
+    for (var di = d_first; di < d_end; di += 1) {
+        if (f.df_site[di] == site && f.df_arg_len[di] > 0) {
+            let ai = f.df_arg_first[di] as usize;
+            let prev = Val {
+                refs: f.df_arg_refs[ai],
+                results: 0,
+                tags: f.df_arg_tags[ai],
+                absences: f.df_arg_abs[ai],
+                terminal: f.df_arg_term[ai] != 0,
+            };
+            out = unite_val(f, out, prev);
+        }
+    }
+    return out;
+}
+
+fn intern_def(f: &mut F, sites: Slice<u32>, scopes: Slice<u32>, certs: Slice<u8>,
+              arg_firsts: Slice<u32>, arg_lens: Slice<u32>, a_refs: Slice<u32>,
+              a_tags: Slice<u32>, a_abs: Slice<u32>, a_term: Slice<u8>): u32 {
+    let n = sites.len();
+    if (n == 0) {
+        return 0;
+    }
+    var id = f.df_first.len();
+    while (id > 1) {
+        id -= 1;
+        if (f.df_len[id] as usize != n) {
+            continue;
+        }
+        let d0 = f.df_first[id] as usize;
+        var eq = true;
+        for (var k: usize = 0; k < n; k += 1) {
+            if (f.df_site[d0 + k] != sites[k] || f.df_scope[d0 + k] != scopes[k] ||
+                f.df_cert[d0 + k] != certs[k] || f.df_arg_len[d0 + k] != arg_lens[k]) {
+                eq = false;
+                break;
+            }
+            let al = arg_lens[k] as usize;
+            let pf = f.df_arg_first[d0 + k] as usize;
+            let qf = arg_firsts[k] as usize;
+            for (var ai: usize = 0; ai < al; ai += 1) {
+                if (f.df_arg_refs[pf + ai] != a_refs[qf + ai] ||
+                    f.df_arg_tags[pf + ai] != a_tags[qf + ai] ||
+                    f.df_arg_abs[pf + ai] != a_abs[qf + ai] ||
+                    f.df_arg_term[pf + ai] != a_term[qf + ai]) {
+                    eq = false;
+                    break;
+                }
+            }
+            if (!eq) {
+                break;
+            }
+        }
+        if (eq) {
+            return id as u32;
+        }
+    }
+    let out_id = f.df_first.len() as u32;
+    f.df_first.push(f.df_site.len() as u32);
+    f.df_len.push(n as u32);
+    for (var k: usize = 0; k < n; k += 1) {
+        f.df_site.push(sites[k]);
+        f.df_scope.push(scopes[k]);
+        f.df_cert.push(certs[k]);
+        let al = arg_lens[k] as usize;
+        let qf = arg_firsts[k] as usize;
+        f.df_arg_first.push(f.df_arg_refs.len() as u32);
+        f.df_arg_len.push(al as u32);
+        for (var ai: usize = 0; ai < al; ai += 1) {
+            f.df_arg_refs.push(a_refs[qf + ai]);
+            f.df_arg_tags.push(a_tags[qf + ai]);
+            f.df_arg_abs.push(a_abs[qf + ai]);
+            f.df_arg_term.push(a_term[qf + ai]);
+        }
+    }
+    return out_id;
+}
+
+fn push_def_copy(f: &mut F, di: usize, cert_override: u8, sites: &mut ArrayList<u32>,
+                 scopes: &mut ArrayList<u32>, certs: &mut ArrayList<u8>,
+                 arg_firsts: &mut ArrayList<u32>, arg_lens: &mut ArrayList<u32>,
+                 a_refs: &mut ArrayList<u32>, a_tags: &mut ArrayList<u32>,
+                 a_abs: &mut ArrayList<u32>, a_term: &mut ArrayList<u8>) {
+    sites.push(f.df_site[di]);
+    scopes.push(f.df_scope[di]);
+    certs.push(cert_override);
+    let qf = f.df_arg_first[di] as usize;
+    let ql = f.df_arg_len[di] as usize;
+    arg_firsts.push(a_refs.len() as u32);
+    arg_lens.push(ql as u32);
+    for (var ai: usize = 0; ai < ql; ai += 1) {
+        a_refs.push(f.df_arg_refs[qf + ai]);
+        a_tags.push(f.df_arg_tags[qf + ai]);
+        a_abs.push(f.df_arg_abs[qf + ai]);
+        a_term.push(f.df_arg_term[qf + ai]);
+    }
+}
+
+fn drop_def(f: &mut F, level: u32) {
+    if (f.cur_def == 0) {
+        return;
+    }
+    let at = f.cur_def as usize;
+    let first = f.df_first[at] as usize;
+    let len = f.df_len[at] as usize;
+    var any_drop = false;
+    for (var di = first; di < first + len; di += 1) {
+        if (f.df_scope[di] >= level) {
+            any_drop = true;
+            break;
+        }
+    }
+    if (!any_drop) {
+        return;
+    }
+    var sites = ArrayList<u32>.new();
+    var scopes = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var arg_firsts = ArrayList<u32>.new();
+    var arg_lens = ArrayList<u32>.new();
+    var a_refs = ArrayList<u32>.new();
+    var a_tags = ArrayList<u32>.new();
+    var a_abs = ArrayList<u32>.new();
+    var a_term = ArrayList<u8>.new();
+    for (var di = first; di < first + len; di += 1) {
+        if (f.df_scope[di] < level) {
+            push_def_copy(f, di, f.df_cert[di], &mut sites, &mut scopes, &mut certs,
+                          &mut arg_firsts, &mut arg_lens, &mut a_refs, &mut a_tags,
+                          &mut a_abs, &mut a_term);
+        }
+    }
+    f.cur_def = intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
+                           arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
+                           a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+}
+
+fn upsert_def(f: &mut F, site: u32, scope: u32, certain: bool, refs: Slice<u32>,
+              tags: Slice<u32>, abs: Slice<u32>, term: Slice<u8>) {
+    var sites = ArrayList<u32>.new();
+    var scopes = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var arg_firsts = ArrayList<u32>.new();
+    var arg_lens = ArrayList<u32>.new();
+    var a_refs = ArrayList<u32>.new();
+    var a_tags = ArrayList<u32>.new();
+    var a_abs = ArrayList<u32>.new();
+    var a_term = ArrayList<u8>.new();
+    var cert_b: u8 = 0;
+    if (certain) {
+        cert_b = 1;
+    }
+    var inserted = false;
+    if (f.cur_def != 0) {
+        let at = f.cur_def as usize;
+        let first = f.df_first[at] as usize;
+        let end = first + f.df_len[at] as usize;
+        for (var di = first; di < end; di += 1) {
+            let ds = f.df_site[di];
+            if (ds == site) {
+                continue;
+            }
+            if (!inserted && ds > site) {
+                sites.push(site);
+                scopes.push(scope);
+                certs.push(cert_b);
+                arg_firsts.push(a_refs.len() as u32);
+                arg_lens.push(refs.len() as u32);
+                a_refs.extend_from_slice(refs);
+                a_tags.extend_from_slice(tags);
+                a_abs.extend_from_slice(abs);
+                a_term.extend_from_slice(term);
+                inserted = true;
+            }
+            push_def_copy(f, di, f.df_cert[di], &mut sites, &mut scopes, &mut certs,
+                          &mut arg_firsts, &mut arg_lens, &mut a_refs, &mut a_tags,
+                          &mut a_abs, &mut a_term);
+        }
+    }
+    if (!inserted) {
+        sites.push(site);
+        scopes.push(scope);
+        certs.push(cert_b);
+        arg_firsts.push(a_refs.len() as u32);
+        arg_lens.push(refs.len() as u32);
+        a_refs.extend_from_slice(refs);
+        a_tags.extend_from_slice(tags);
+        a_abs.extend_from_slice(abs);
+        a_term.extend_from_slice(term);
+    }
+    f.cur_def = intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
+                           arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
+                           a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+}
+
+fn join_def(f: &mut F, a: u32, b: u32): u32 {
+    if (a == b) {
+        return a;
+    }
+    if (a == 0 && b == 0) {
+        return 0;
+    }
+    var ia: usize = 0;
+    var a_end: usize = 0;
+    if (a != 0) {
+        ia = f.df_first[a as usize] as usize;
+        a_end = ia + f.df_len[a as usize] as usize;
+    }
+    var ib: usize = 0;
+    var b_end: usize = 0;
+    if (b != 0) {
+        ib = f.df_first[b as usize] as usize;
+        b_end = ib + f.df_len[b as usize] as usize;
+    }
+    var sites = ArrayList<u32>.new();
+    var scopes = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var arg_firsts = ArrayList<u32>.new();
+    var arg_lens = ArrayList<u32>.new();
+    var a_refs = ArrayList<u32>.new();
+    var a_tags = ArrayList<u32>.new();
+    var a_abs = ArrayList<u32>.new();
+    var a_term = ArrayList<u8>.new();
+    while (ia < a_end || ib < b_end) {
+        var take_a = false;
+        var take_b = false;
+        if (ia < a_end && ib < b_end) {
+            let sa = f.df_site[ia];
+            let sb = f.df_site[ib];
+            if (sa < sb) {
+                take_a = true;
+            } else if (sb < sa) {
+                take_b = true;
+            }
+        } else if (ia < a_end) {
+            take_a = true;
+        } else {
+            take_b = true;
+        }
+        if (take_a) {
+            push_def_copy(f, ia, 0, &mut sites, &mut scopes, &mut certs, &mut arg_firsts,
+                          &mut arg_lens, &mut a_refs, &mut a_tags, &mut a_abs, &mut a_term);
+            ia += 1;
+        } else if (take_b) {
+            push_def_copy(f, ib, 0, &mut sites, &mut scopes, &mut certs, &mut arg_firsts,
+                          &mut arg_lens, &mut a_refs, &mut a_tags, &mut a_abs, &mut a_term);
+            ib += 1;
+        } else {
+            sites.push(f.df_site[ia]);
+            scopes.push(f.df_scope[ia]);
+            var cert: u8 = 0;
+            if (f.df_cert[ia] != 0 && f.df_cert[ib] != 0) {
+                cert = 1;
+            }
+            certs.push(cert);
+            let p0 = f.df_arg_first[ia] as usize;
+            let p1 = f.df_arg_first[ib] as usize;
+            let len = f.df_arg_len[ia] as usize;
+            arg_firsts.push(a_refs.len() as u32);
+            arg_lens.push(len as u32);
+            for (var k: usize = 0; k < len; k += 1) {
+                let va = Val {
+                    refs: f.df_arg_refs[p0 + k],
+                    results: 0,
+                    tags: f.df_arg_tags[p0 + k],
+                    absences: f.df_arg_abs[p0 + k],
+                    terminal: f.df_arg_term[p0 + k] != 0,
+                };
+                let vb = Val {
+                    refs: f.df_arg_refs[p1 + k],
+                    results: 0,
+                    tags: f.df_arg_tags[p1 + k],
+                    absences: f.df_arg_abs[p1 + k],
+                    terminal: f.df_arg_term[p1 + k] != 0,
+                };
+                let u = unite_val(f, va, vb);
+                a_refs.push(u.refs);
+                a_tags.push(u.tags);
+                a_abs.push(u.absences);
+                if (u.terminal) {
+                    a_term.push(1);
+                } else {
+                    a_term.push(0);
+                }
+            }
+            ia += 1;
+            ib += 1;
+        }
+    }
+    return intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
+                      arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
+                      a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
 }

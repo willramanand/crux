@@ -847,7 +847,7 @@ void return_facts(const Function* fn, Facts& facts) {
     facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
                           (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U) |
                           (fn->linear_consumer ? 16U : 0U) | (relaxed.empty() ? 0U : 32U) |
-                          (mut_params.empty() ? 0U : 64U));
+                          (mut_params.empty() ? 0U : 64U) | (fn->scope_body ? 128U : 0U));
     std::string name;
     if (source) {
         const auto& parameter = fn->parameters[*fn->borrow_source];
