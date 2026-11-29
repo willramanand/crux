@@ -7921,6 +7921,42 @@ BODY_SEALED_BODIES = 5
 BODY_SEALED_FAILED = 1
 BODY_SEALED_PUNTS = [("missing", "method-sealed")]
 BODY_SEALED_LINES = ['e 4 "byte_len" ', 'e 4 "bytes" ', 'e 4 "byte" ']
+BODY_MEMBER_HINT_FILES = {
+    "main.cx": """module main;
+
+struct Scan {
+    error: u32;
+    end: usize;
+}
+
+fn raw(a: usize, b: usize): Scan {
+    return Scan { error: 0, end: a + b };
+}
+
+fn ok(): bool {
+    return raw(0, 1).error == 0;
+}
+
+fn wide(): u64 {
+    let x: u64 = raw(0, 1).end + 1;
+    return x;
+}
+
+fn unknown(): bool {
+    return raw(0, 1).nope == 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.213: hint of `call(..).field` = the field's type (C++ hint Member), so an untyped
+# literal beside it takes that type; an unknown field fails in the hint.
+BODY_MEMBER_HINT_WANT = ["unknown field 'nope' on main.Scan", "expected u64, found usize"]
+BODY_MEMBER_HINT_BODIES = 5
+BODY_MEMBER_HINT_FAILED = 2
+BODY_MEMBER_HINT_LINES = ['e 9 "error" ', 'e 0 "0" ']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8176,6 +8212,9 @@ def body_parity(cruxc, work):
                  BODY_CONST_FAILED, BODY_CONST_WANT, BODY_CONST_LINES)
     body_project(cruxc, work, "bodies-sealed", BODY_SEALED_FILES, BODY_SEALED_BODIES,
                  BODY_SEALED_FAILED, BODY_SEALED_WANT, BODY_SEALED_LINES, BODY_SEALED_PUNTS)
+    body_project(cruxc, work, "bodies-member-hint", BODY_MEMBER_HINT_FILES,
+                 BODY_MEMBER_HINT_BODIES, BODY_MEMBER_HINT_FAILED, BODY_MEMBER_HINT_WANT,
+                 BODY_MEMBER_HINT_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):

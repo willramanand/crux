@@ -8454,7 +8454,39 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         return code_of(b, cx, element);
     }
+    if (k == e_member && e < b.n) {
+        return member_hint(b, cx, v, e);
+    }
     return t_none;
+}
+
+// checker.cpp hint's Member (D-P3.213): the base's hint through references / owners, then
+// field()'s type (its diagnostics too); a type-parameter base has none. Bases other than a
+// struct punt member-hint.
+fn member_hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let a0 = view::nth(v, e, CxfTag.args, 0);
+    var base = hint(b, cx, v, a0);
+    if (base == t_none || b.stop) {
+        return t_none;
+    }
+    var rk = ref_kind(b, base);
+    while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
+        let element = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
+        base = code_of(b, cx, element);
+        if (base == t_none) {
+            punt(b, "member-hint".bytes());
+            return t_none;
+        }
+        rk = ref_kind(b, base);
+    }
+    if (rk == table::k_param) {
+        return t_none;
+    }
+    if (rk != table::k_struct) {
+        punt(b, "member-hint".bytes());
+        return t_none;
+    }
+    return field_of(b, cx, base, view::name(v, e), v.starts[e as usize], v.ends[e as usize]);
 }
 
 fn floating_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
