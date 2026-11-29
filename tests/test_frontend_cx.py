@@ -2839,6 +2839,80 @@ pub struct Bad {
 """,
 }
 
+# P3.4b s7d: list conformances of generic local owners (conformance_target's parametric
+# `Holder<T>`, D479; claims keyed by the template), their `type T.Name` in the template's scope.
+GENERIC_CONFORM_FILES = {
+    "main.cx": """module main;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+interface Iter {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+pub struct Holder<T> impl Show, Iter {
+    v: T;
+}
+
+type Holder.Item = T;
+
+pub fn Holder.show(self: &Self): i32 {
+    return 1;
+}
+
+fn Holder.next(self: &mut Self): T? {
+    return null;
+}
+
+enum Opt<T> impl Show {
+    some { v: T },
+    none,
+}
+
+fn Opt.show(self: &Self): i32 {
+    return 2;
+}
+
+struct Wrong<T> impl Show {
+    v: T;
+}
+
+fn Wrong.show(self: &Self): i64 {
+    return 3;
+}
+
+struct Lost<T> impl Show {
+    v: T;
+}
+
+pub struct Private<T> impl Show {
+    v: T;
+}
+
+fn Private.show(self: &Self): i32 {
+    return 4;
+}
+
+struct Pair<A, B> impl Iter {
+    a: A;
+    b: B;
+}
+
+type Pair.Item = B;
+
+fn Pair.next(self: &mut Self): A? {
+    return null;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 # P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
 # for, ranges): one clean body + one failing body per ported diagnostic.
@@ -3581,6 +3655,12 @@ def crux_checker(cruxc, work):
         "associated type 'Item' is owned (`type Item;`), so it cannot be borrowed",
         "main::NoItem impl Iter is missing associated type 'Item'; add `type NoItem.Item = ..;`",
         "'next' does not match the signature Iter requires (after Self = main::Bad)"])
+    types_parity(cruxc, work, "generic-conformances", GENERIC_CONFORM_FILES, [
+        "conform list 0", "conform list 1", "assoc 0",
+        "'show' does not match the signature Show requires (after Self = main::Wrong<T>)",
+        "main::Lost<T> impl Show is missing method 'show'",
+        "'show' implements public interface Show for a public type, so it must be 'pub'",
+        "'next' does not match the signature Iter requires (after Self = main::Pair<A, B>)"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

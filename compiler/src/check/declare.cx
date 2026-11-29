@@ -5239,9 +5239,10 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     } else {
         owner = child(c, v, root, CxfTag.structures, index, ast::k_structure);
     }
-    if (owner == 0 || view::count(v, owner, CxfTag.generics) != 0) {
-        return punt(c, "conform-generic");
+    if (owner == 0) {
+        return punt(c, "conform-node");
     }
+    let generic = view::count(v, owner, CxfTag.generics) != 0;
     let ri = conform_interface(c, v, root, d);
     if (ri != ok) {
         // failed_targets: the target's `type T.Name` stays silent.
@@ -5259,17 +5260,25 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     if (rs != ok) {
         return rs;
     }
-    // conformance_target: the owner's own type.
+    // conformance_target: the owner's own type; a generic local owner's is its parametric
+    // shape `Holder<T>` (D479, the template's params implicit).
     let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
     if (t == 0) {
         return punt(c, "conform-node");
     }
-    clear_scope(c);
-    c.depth = 0;
-    c.pointee = false;
-    let r = resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
-    if (r != ok) {
-        return r;
+    if (generic) {
+        let r = generic_target(c, v, t, flag(v, d, CxfTag.owner_enumeration));
+        if (r != ok) {
+            return r;
+        }
+    } else {
+        clear_scope(c);
+        c.depth = 0;
+        c.pointee = false;
+        let r = resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
+        if (r != ok) {
+            return r;
+        }
     }
     let target = c.rt;
     for (var e: usize = 0; e < c.cf.dc_if.len(); e += 1) {
@@ -5297,6 +5306,31 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     c.cf.e_target.push(c.names.intern(type_name(v, t)));
     c.cf.e_path.push(path_id);
     return ok;
+}
+
+// conformance_target for a generic local owner `t` (struct, else enum when `is_enum`): the
+// parametric instance over the template's own parameter names (self_instance).
+fn generic_target(c: &mut C, v: &View, t: u32, is_enum: bool): u8 {
+    let id = c.names.intern(type_name(v, t));
+    let unit = c.unit;
+    var kind: u8 = 0;
+    if (is_enum) {
+        kind = 1;
+    }
+    let n = registered(c, unit, id, kind);
+    if (n == 0 || c.n_generic[n - 1] != 1 || view::has(v, t, CxfTag.args)) {
+        return punt(c, "conform-generic");
+    }
+    return self_instance(c, n - 1);
+}
+
+// conformance_key: the nominal a conformance is recorded for (an instance's template, D479).
+fn conform_key(c: &mut C, t: u32): u32 {
+    let i = instance_of(c, t);
+    if (i == 0 || c.g.i_nom[i - 1] == tuple_nom) {
+        return t;
+    }
+    return c.n_type[c.g.i_nom[i - 1] as usize];
 }
 
 // resolve_interface without type arguments (`c.cf.cx` / `chome` / `cpath`): E0102 form /
@@ -5481,7 +5515,7 @@ fn declares(c: &mut C, x: usize, name: u32): bool {
 // One `type T.Name = X;` of a conformance to interface `x` (`am_*` so far, check_statements'
 // impl.types or a list entry's): resolve X, E0101 duplicate, associated_capability_fails;
 // a bounded associated type (check_associated_bounds, later) punts.
-fn assoc_type(c: &mut C, v: &View, d: u32, x: usize): u8 {
+fn assoc_type(c: &mut C, v: &View, d: u32, x: usize, list: bool): u8 {
     let start = v.starts[d as usize];
     let end = v.ends[d as usize];
     let name = c.names.intern(view::name(v, d));
@@ -5490,6 +5524,23 @@ fn assoc_type(c: &mut C, v: &View, d: u32, x: usize): u8 {
         return punt(c, "conform-node");
     }
     clear_scope(c);
+    // A list definition resolves in its owner template's parameters (find_template).
+    let ot = child(c, v, d, CxfTag.owner, 0, ast::k_type);
+    if (list && ot != 0) {
+        let oid = c.names.intern(type_name(v, ot));
+        let unit = c.unit;
+        var n = registered(c, unit, oid, 0);
+        if (n == 0) {
+            n = registered(c, unit, oid, 1);
+        }
+        if (n != 0 && c.n_generic[n - 1] == 1) {
+            let node = c.n_node[n - 1];
+            let tp = c.g.n_tp_first[n - 1];
+            if (!template_scope(c, v, node, tp, false)) {
+                return stop;
+            }
+        }
+    }
     c.depth = 0;
     c.pointee = false;
     let r = resolve(c, v, t, start, end);
@@ -5600,7 +5651,7 @@ fn conform_assoc(c: &mut C, v: &View, d: u32): u8 {
     }
     let ex = c.cf.e_if[e] as usize;
     let had = c.cf.am_type.len();
-    let r = assoc_type(c, v, d, ex);
+    let r = assoc_type(c, v, d, ex, true);
     // Emplaced before associated_capability_fails: a refused type still answers `Self.Name`.
     if (c.cf.am_type.len() != had) {
         let ty = c.cf.am_type[had];
@@ -5617,6 +5668,7 @@ fn conform_assoc(c: &mut C, v: &View, d: u32): u8 {
 fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32, path: u32, start: u32, end: u32): u8 {
     let own_mod = c.u_module[u as usize];
     let hmod = c.u_module[home as usize];
+    let key = conform_key(c, target);
     for (var w: usize = 0; w < u as usize; w += 1) {
         let known = w < c.cf.u_claims.len() && c.cf.u_claims[w] == 1;
         let wm = c.u_module[w];
@@ -5625,7 +5677,7 @@ fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32,
         }
     }
     for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
-        if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != target) {
+        if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != key) {
             continue;
         }
         if (c.cf.cl_module[k] == own_mod) {
@@ -5643,7 +5695,7 @@ fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32,
         return fail(c, "E0418", start, end);
     }
     c.cf.cl_if.push(x as u32);
-    c.cf.cl_type.push(target);
+    c.cf.cl_type.push(key);
     c.cf.cl_module.push(own_mod);
     return ok;
 }
@@ -5952,7 +6004,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
             c.msg.extend_from_slice(c.names.bytes_of(path_id));
             return fail(c, "E0413", v.starts[ad as usize], v.ends[ad as usize]);
         }
-        let ra = assoc_type(c, v, ad, x);
+        let ra = assoc_type(c, v, ad, x, false);
         if (ra != ok) {
             return ra;
         }
@@ -6163,8 +6215,9 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
     if (ncount == no_index) {
         return punt(c, "conform-nominals");
     }
+    let key = conform_key(c, target);
     for (var k = nfirst; k < nfirst + ncount as usize; k += 1) {
-        if (c.n_type[k] == target) {
+        if (c.n_type[k] == key) {
             type_public = c.n_public[k] == 1;
         }
     }
