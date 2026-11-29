@@ -161,7 +161,7 @@ def main():
     check("main refused", refused.returncode == 1 and "E0005" in refused.stderr and
           "must not define fn main" in refused.stderr, refused.stderr)
     bad = run([cruxc, "build", source, "--lib", "dynamic"], cwd=work)
-    check("bad kind refused", bad.returncode == 1 and "--lib takes shared or static" in bad.stderr,
+    check("bad kind refused", bad.returncode == 1 and "--lib takes shared, static, or reloadable" in bad.stderr,
           bad.stderr)
     if failures:
         print(f"{len(failures)} failure(s)")
