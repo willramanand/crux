@@ -8140,6 +8140,44 @@ BODY_VIEW_PTR_BODIES = 7
 BODY_VIEW_PTR_FAILED = 2
 BODY_VIEW_PTR_LINES = ['e 30 "as_ptr" 65..76 "const u8*"', 'e 30 "as_mut_ptr" 131..146 "u32*"',
                        'e 30 "as_ptr" 406..423 "const u16*"']
+BODY_OWNER_DEREF_FILES = {
+    "main.cx": """module main;
+
+fn read(o: own i32): i32 {
+    let x = *o;
+    return x;
+}
+
+fn make(): own i32 {
+    return new i32(5);
+}
+
+fn fresh(): i32 {
+    return *make();
+}
+
+fn write(o: own i32): i32 {
+    var p = move o;
+    *p = 3;
+    return *p;
+}
+
+fn fixed(o: own i32) {
+    *o = 4;
+}
+
+fn main(): i32 {
+    return fresh();
+}
+""",
+}
+# D-P3.219: `*o` of an `own T` is checker.cpp's dereference_one over o: the node takes
+# o's span and no text, a call result is held in a Temporary first, and the place is
+# mutable only when o's is (E0104 through an immutable owner parameter).
+BODY_OWNER_DEREF_WANT = ['cannot assign through an immutable place']
+BODY_OWNER_DEREF_BODIES = 6
+BODY_OWNER_DEREF_FAILED = 1
+BODY_OWNER_DEREF_LINES = ['e 14 "" 57..58 "i32"', 'e 17 "" 163..169 "own (i32)"', 'e 14 "" 232..233 "i32"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8406,6 +8444,8 @@ def body_parity(cruxc, work):
                  BODY_WIDE_FAILED, BODY_WIDE_WANT, BODY_WIDE_LINES, BODY_WIDE_PUNTS)
     body_project(cruxc, work, "bodies-view-ptr", BODY_VIEW_PTR_FILES, BODY_VIEW_PTR_BODIES,
                  BODY_VIEW_PTR_FAILED, BODY_VIEW_PTR_WANT, BODY_VIEW_PTR_LINES)
+    body_project(cruxc, work, "bodies-owner-deref", BODY_OWNER_DEREF_FILES, BODY_OWNER_DEREF_BODIES,
+                 BODY_OWNER_DEREF_FAILED, BODY_OWNER_DEREF_WANT, BODY_OWNER_DEREF_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):

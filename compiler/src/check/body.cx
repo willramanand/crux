@@ -1515,6 +1515,10 @@ fn kind(b: &mut B, cx: &mut C, v: &View, id: u32): u8 {
 
 fn start(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
+        if (owner_deref_node(b, v, id)) {
+            let o = b.n_over[id as usize];
+            return start(b, cx, v, o);
+        }
         return v.starts[id as usize];
     }
     return b.sy_start[(id - b.n) as usize];
@@ -1522,6 +1526,10 @@ fn start(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
 
 fn end(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
+        if (owner_deref_node(b, v, id)) {
+            let o = b.n_over[id as usize];
+            return end(b, cx, v, o);
+        }
         return v.ends[id as usize];
     }
     return b.sy_end[(id - b.n) as usize];
@@ -1552,6 +1560,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
         }
         if (live(b, id) && b.n_as[id as usize] == e_cast + 1 && v.subs[id as usize] == e_call) {
             return "".bytes(); // `char.from_u32` / `StringView.from_utf8_unchecked` (builtin_static)
+        }
+        if (owner_deref_node(b, v, id)) {
+            return "".bytes(); // checker.cpp dereference_one's node has no text
         }
         if (receiver_of(b, v, id) != 0) {
             // A method call's text is the method (checker.cpp splits `a.m` at the last dot).
@@ -1672,6 +1683,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
         }
         let sub = v.subs[id as usize];
         if (i == 0 && sub == e_binary && optional_test_node(b, v, id)) {
+            return b.n_over[id as usize];
+        }
+        if (i == 0 && owner_deref_node(b, v, id)) {
             return b.n_over[id as usize];
         }
         if (i == 0 && (sub == e_index || sub == e_method_call || sub == e_member) && live(b, id) &&
@@ -2568,6 +2582,40 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
 
 // checker.cpp Dereference (D-P3.77): `*r` of a safe reference (a place, mutable through
 // `&mut` unless a shared deref sits below); a raw pointer outside `unsafe` is E0830.
+// checker.cpp Dereference of an Owner (D-P3.219): `*o` is dereference_one over o (a mutable
+// Temporary when o is no place), so the node takes o's span; its place is mutable when o's is.
+// The rewritten node keeps its slot: n_as = e_dereference + 1, n_over = the operand.
+fn owner_dereference(b: &mut B, cx: &mut C, v: &View, e: u32, a: u32, at: u32) {
+    let element = declare::type_operand(cx, b.ty_id[(at - t_ref) as usize]);
+    if (declare::type_kind(cx, element) == table::k_dyn) {
+        punt(b, "deref-interface".bytes());
+        return;
+    }
+    let inner = code_of(b, cx, element);
+    if (inner == t_none) {
+        punt(b, "deref-type".bytes());
+        return;
+    }
+    var mutable = b.n_mut[a as usize] != 0;
+    let node = place_of(b, cx, v, e, a);
+    if (node != a) {
+        mutable = true;
+        b.n_mut[node as usize] = 1;
+    }
+    b.n_as[e as usize] = e_dereference + 1;
+    b.n_over[e as usize] = node;
+    set_type(b, e, inner);
+    if (mutable) {
+        b.n_mut[e as usize] = 1;
+    }
+}
+
+// The real Dereference `*o` owner_dereference rewrote: its span and operand are o's.
+fn owner_deref_node(b: &mut B, v: &View, id: u32): bool {
+    return id < b.n && live(b, id) && v.subs[id as usize] == e_dereference &&
+        b.n_as[id as usize] == e_dereference + 1;
+}
+
 fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let a = arg(b, cx, v, e, 0);
     place_expression(b, cx, v, a);
@@ -2602,7 +2650,7 @@ fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     if (ak == table::k_owner) {
-        punt(b, "deref-owner".bytes());
+        owner_dereference(b, cx, v, e, a, at);
         return;
     }
     if (ak != table::k_shared && ak != table::k_mut) {
