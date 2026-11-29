@@ -72,12 +72,17 @@ class BodyWriter {
                (t.copyable() ? 0U : 16U) | (t.contains_obligation() ? 32U : 0U) |
                (t.reference() && t.element && t.element->contains_borrow() ? 64U : 0U);
     }
-    // B4: a call's special fields (borrowing.cpp `evaluate` Call), 0 = a plain call.
+    // B4: a call's special fields (borrowing.cpp `evaluate` Call), 0 = a plain call. B5 (format
+    // 7): 256 = a `from p.field` / carried source (`borrow_field`, `borrow_carried`), bits 9 and
+    // up = the borrow_source argument index.
     static uint32_t call_bits(const Expr& e) {
+        const uint32_t index = e.borrow_source ? narrow(*e.borrow_source) : 0;
         return (e.borrow_source ? 1U : 0U) | (e.borrow_sources_more ? 2U : 0U) |
                (e.store_into ? 4U : 0U) | (e.store_result ? 8U : 0U) | (e.fresh_loan ? 16U : 0U) |
                (e.carried_view ? 32U : 0U) | (e.scoped_spawn ? 64U : 0U) |
-               (e.result_constructor ? 128U : 0U);
+               (e.result_constructor ? 128U : 0U) |
+               (!e.borrow_field.empty() || e.borrow_carried ? 256U : 0U) |
+               (index < (1U << 22) ? index << 9 : 0x7fffffffU);
     }
     // B4 slice 3 (format 6): a PointerMethod's evaluate case (borrowing.cpp `evaluate`
     // default): 0 = each operand read, 1 = `as_ptr` / `as_mut_ptr` (operands inspected), 2 =

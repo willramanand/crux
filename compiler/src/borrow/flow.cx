@@ -73,6 +73,9 @@ const rf_source: u32 = 2;
 const rf_field: u32 = 4;
 // borrowing.cpp `optional_payload` (size_t -2): the payload projection of an optional.
 const optional_payload: u32 = 0xfffffffe;
+// A `from` call's returned-borrow origin field (borrowing.cpp `returned_projection - origin`):
+// this bit | the call's node id (only equality matters: one origin per call site).
+const origin_field: u32 = 0x80000000;
 // A value's presence (borrowing.cpp Value `absences` / `present()`): may be null, may be present.
 const may_absent: u32 = 1;
 const may_present: u32 = 2;
@@ -120,6 +123,7 @@ pub const m_return_input: u32 = 15;
 pub const m_index_copy: u32 = 16;
 pub const m_index_move: u32 = 17;
 pub const m_conflict: u32 = 18;
+pub const m_origin_loop: u32 = 19;
 
 // Local status words.
 const absent: u32 = 0;
@@ -141,6 +145,8 @@ const root_global: u8 = 3;
 
 // A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low byte = loan.
 const held_certain: u32 = 0x100;
+// call_bits (borrow.cpp): 1 = a borrow_source; bits 9 and up its argument index.
+const cb_source: u32 = 1;
 
 // A body's state cap in words (entries + edge outs); past it the body is `unsupported size`.
 const state_words: usize = 1 << 24;
@@ -541,7 +547,12 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         f.reason = r_type;
         return;
     }
-    if (k == e_call && view::num(v, e, CxfTag.borrow_source, 0) != 0) {
+    // B5: a plain `from` call (a borrow_source, no further / field / store / fresh source) is
+    // ported; the other call bits punt.
+    let cb = view::num(v, e, CxfTag.borrow_source, 0);
+    if (k == e_call && cb != 0 &&
+        ((cb & 0x1ff) != cb_source || (cb >> 9) >= view::count(v, e, CxfTag.args) ||
+         e >= origin_field - 2)) {
         f.reason = r_call;
         return;
     }
@@ -1364,6 +1375,8 @@ fn borrow(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32,
 fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
     let n = view::count(v, e, CxfTag.args);
     let rotate = flag(v, e, CxfTag.operands_first) && n > 1;
+    let cb = view::num(v, e, CxfTag.borrow_source, 0);
+    var input: u64 = 0;
     for (var step: u32 = 0; step < n; step += 1) {
         var index = step;
         if (rotate) {
@@ -1409,6 +1422,9 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
                 return 0;
             }
         }
+        if (cb != 0 && index == cb >> 9) {
+            input = refs;
+        }
         for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
             if ((refs & bit(id)) == 0) {
                 continue;
@@ -1422,6 +1438,9 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
                 return 0;
             }
         }
+    }
+    if (cb != 0) {
+        return returned(f, v, e, input);
     }
     let b = bits(v, e);
     if ((b & tb_borrow) == 0 || (b & tb_noncopyable) != 0) {
@@ -1438,6 +1457,51 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
         return 0;
     }
     return bit(id as usize);
+}
+
+// borrowing.cpp Call's borrow_source result (a plain reference, no field / further source): per
+// input reference a loan on its referent below the call's origin (`&mut` only from an exclusive
+// one), E0902 when the input already sits below that origin (a loop-carried result). No loan
+// (the result unavailable: an unreachable state) punts `call`.
+fn returned(f: &mut F, v: &View, e: u32, input: u64): u64 {
+    let origin = origin_field | e;
+    let mutable = (bits(v, e) & tb_noncopyable) != 0;
+    let certain = single(input);
+    var out: u64 = 0;
+    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+        if ((input & bit(id)) == 0) {
+            continue;
+        }
+        let p = loan_place(f, id, certain);
+        let pool_at = f.pl_first[p] as usize;
+        var carried = false;
+        for (var i = pool_at; i < f.pl_pool.len(); i += 1) {
+            if (f.pl_pool[i] == origin) {
+                carried = true;
+            }
+        }
+        if (carried) {
+            pop_places(f, p, pool_at);
+            fail(f, 902, m_origin_loop, v.starts[e as usize], v.ends[e as usize]);
+            return 0;
+        }
+        f.pl_pool.push(origin);
+        f.pl_len[p] += 1;
+        if (mutable && f.ln_mut[id] == 0) {
+            pop_places(f, p, pool_at);
+            continue;
+        }
+        let o = borrow(f, v, e, p, mutable, none, none);
+        pop_places(f, p, pool_at);
+        if (failed(f)) {
+            return 0;
+        }
+        out |= bit(o as usize);
+    }
+    if (out == 0) {
+        f.reason = r_call;
+    }
+    return out;
 }
 
 // The reborrowed root of a `&mut` argument: the name itself, or a member place's root name
@@ -2213,6 +2277,9 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
             "a reference cannot escape the lifetime of its source storage".bytes());
     } else if (m == m_outlive) {
         out.extend_from_slice("a reference would outlive its source storage".bytes());
+    } else if (m == m_origin_loop) {
+        out.extend_from_slice(
+            "loop-carried returned-borrow origin requires a more precise analysis".bytes());
     } else if (m == m_conflict) {
         let mutable = f.ln_mut[f.c_loan as usize] != 0;
         if (f.c_certain) {

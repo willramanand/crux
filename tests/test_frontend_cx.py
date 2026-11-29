@@ -8610,6 +8610,7 @@ def crux_checker(cruxc, work):
     borrow_loan_parity(cruxc, work)
     borrow_slice3_parity(cruxc, work)
     borrow_slice4_parity(cruxc, work)
+    borrow_calls_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9254,6 +9255,145 @@ BORROW_SLICE4_FNS = {"read": None, "bump": None, "certain": "E0202", "shared_wri
 BORROW_SLICE4_TEXT = {"certain": "access conflicts with exclusive loan at 18:13",
                       "maybe": "access may conflict: exclusive loan live on a path through 35:13",
                       "element": "access conflicts with shared loan at 60:13"}
+
+
+# P3.5 B5: plain `from` calls (a borrow_source result): the result's loan below the input's
+# referent (held, conflicting, exclusive), a `&mut` reborrow input, a wrong / static source
+# (E0204), a loop re-taking the result.
+BORROW_CALL_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: i32;
+}
+
+fn pick(p: &P): &i32 {
+    return &p.x;
+}
+
+fn pick_mut(p: &mut P): &mut i32 {
+    return &mut p.y;
+}
+
+fn either(a: &P, b: &P): &i32 from a {
+    return &a.y;
+}
+
+fn chained(p: &P): &i32 {
+    return pick(p);
+}
+
+fn wrong_source(a: &P, b: &P): &i32 from a {
+    return pick(b);
+}
+
+fn plain(): i32 {
+    let p: P = {x: 1, y: 2};
+    let r = pick(&p);
+    return *r;
+}
+
+fn held(): i32 {
+    var p: P = {x: 1, y: 2};
+    let r = pick(&p);
+    p.x = 3;
+    return *r;
+}
+
+fn exclusive(): i32 {
+    var p: P = {x: 1, y: 2};
+    let r = pick_mut(&mut p);
+    *r = 4;
+    let s = pick_mut(&mut p);
+    *s = 5;
+    return p.y;
+}
+
+fn overlap(): i32 {
+    var p: P = {x: 1, y: 2};
+    let r = pick_mut(&mut p);
+    let n = p.x;
+    *r = n;
+    return p.y;
+}
+
+fn through(q: &mut P): i32 {
+    let r = pick_mut(q);
+    *r = 1;
+    q.x = 2;
+    return q.y;
+}
+
+fn through_held(q: &mut P): i32 {
+    let r = pick_mut(q);
+    q.x = 2;
+    *r = 1;
+    return q.y;
+}
+
+fn source_only(c: bool): i32 {
+    let a: P = {x: 1, y: 2};
+    let b: P = {x: 3, y: 4};
+    let r = either(&a, &b);
+    return *r;
+}
+
+fn escape(): &i32 {
+    let p: P = {x: 1, y: 2};
+    return pick(&p);
+}
+
+fn looped(n: i32): i32 {
+    var p: P = {x: 1, y: 2};
+    var r = pick(&p);
+    var i = 0;
+    while (i < n) {
+        r = pick(&p);
+        i = i + 1;
+    }
+    return *r;
+}
+
+fn main(): i32 {
+    var q: P = {x: 1, y: 2};
+    return plain() + held() + exclusive() + overlap() + through(&mut q) + through_held(&mut q) +
+           source_only(true) + looped(2);
+}
+""",
+}
+BORROW_CALL_FNS = {"pick": None, "pick_mut": None, "either": None, "chained": None,
+                   "wrong_source": "E0204", "plain": None, "held": "E0202", "exclusive": None,
+                   "overlap": "E0202", "through": None, "through_held": "E0202",
+                   "source_only": None, "escape": "E0204", "looped": None, "main": None}
+
+
+def borrow_calls_parity(cruxc, work):
+    """P3.5 B5: each plain `from` call fn is checked (not a punt) with the C++ diagnostic."""
+    project = work / "borrow-calls"
+    project.mkdir()
+    for file, text in BORROW_CALL_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-calls-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-calls-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr and "E0204" in result.stderr,
+              f"borrow calls {side}: the conflicts are E0202, the escapes E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_CALL_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_CALL_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow calls {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
 
 def borrow_slice4_parity(cruxc, work):
