@@ -82,6 +82,10 @@ module.exports = grammar({
     [$.scoped_identifier, $._offset_of_scoped],
     // `{}` at statement start or after `=>` is a block; elsewhere an initializer.
     [$.block, $.initializer_list],
+    // D1107: `if (c) {` = a statement condition or a parenthesized `if` expression condition;
+    // `{ .. }` after it = a statement block or an `if` expression arm.
+    [$.condition, $.parenthesized_expression],
+    [$.block, $.value_block],
     // `{ outer: while` (L5 loop label) vs `{ x: 1 }` (initializer field); the next token decides.
     [$._loop_label, $._field_identifier],
     // `match x {` / `if let v = x {`: the scrutinee never takes a named initializer.
@@ -784,6 +788,7 @@ module.exports = grammar({
       $.range_expression,
       $.assignment_expression,
       $.match_expression,
+      $.if_expression,
       $.closure_expression,
     ),
 
@@ -1041,6 +1046,23 @@ module.exports = grammar({
         prec.dynamic(1, seq(field('value', $.block), optional(','))),
         seq(field('value', $._expression), ','),
       ),
+    ),
+
+    // D1107: `if c { a } else { b }` in expression position (a statement-start `if` is the
+    // statement); each arm ends in its value, written without `;`.
+    if_expression: $ => prec.right(seq(
+      'if',
+      field('condition', choice($._scrutinee, $.let_condition)),
+      field('consequence', $.value_block),
+      'else',
+      field('alternative', choice($.value_block, $.if_expression)),
+    )),
+
+    value_block: $ => seq(
+      '{',
+      repeat($._statement),
+      optional(field('value', $._expression)),
+      '}',
     ),
 
     // L8 (D649): `pattern if cond =>`.

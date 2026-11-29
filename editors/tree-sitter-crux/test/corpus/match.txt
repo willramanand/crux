@@ -292,3 +292,88 @@ fn f(e: Event) {
             (match_arm
               (wildcard_pattern)
               (integer_literal))))))))
+
+================================================================================
+If expressions (D1107)
+================================================================================
+
+fn f(c: bool, n: i32): i32 {
+    let x = if c { let t = n * 2; t + 1 } else if n == 0 { 0 } else { return 1; };
+    if (c) { x = 2; } else { x = 3; }
+    return add(if c { 1 } else { 2 }, x) + if let .some { v } = n { v } else { 0 };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_declaration
+        (identifier)
+        (if_expression
+          (identifier)
+          (value_block
+            (let_declaration
+              (identifier)
+              (binary_expression
+                (identifier)
+                (integer_literal)))
+            (binary_expression
+              (identifier)
+              (integer_literal)))
+          (if_expression
+            (binary_expression
+              (identifier)
+              (integer_literal))
+            (value_block
+              (integer_literal))
+            (value_block
+              (return_statement
+                (integer_literal))))))
+      (if_statement
+        (condition
+          (identifier))
+        (block
+          (expression_statement
+            (assignment_expression
+              (identifier)
+              (integer_literal))))
+        (else_clause
+          (block
+            (expression_statement
+              (assignment_expression
+                (identifier)
+                (integer_literal))))))
+      (return_statement
+        (binary_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (if_expression
+                (identifier)
+                (value_block
+                  (integer_literal))
+                (value_block
+                  (integer_literal)))
+              (identifier)))
+          (if_expression
+            (let_condition
+              (variant_pattern
+                (identifier)
+                (field_pattern_list
+                  (field_pattern
+                    (field_identifier))))
+              (identifier))
+            (value_block
+              (identifier))
+            (value_block
+              (integer_literal))))))))

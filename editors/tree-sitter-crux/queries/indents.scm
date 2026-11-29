@@ -8,6 +8,7 @@
   (variant_field_list)
   (initializer_list)
   (match_block)
+  (value_block)
   (parameter_list)
   (arguments)
   (array_expression)
