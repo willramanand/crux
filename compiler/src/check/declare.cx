@@ -10706,6 +10706,21 @@ pub fn unit_std(c: &mut C, u: u32): bool {
     return (u as usize) < c.u_std.len() && c.u_std[u as usize] == 1;
 }
 
+/// The lang item a builtin type import of unit `u` binds to name `alias`
+/// (`Unit::builtin_types`), 0 when none does.
+pub fn builtin_target(c: &mut C, u: u32, alias: u32): u32 {
+    if (alias == 0 || (u as usize) >= c.u_builtin_first.len()) {
+        return 0;
+    }
+    let first = c.u_builtin_first[u as usize] as usize;
+    for (var k = first; k < first + c.u_builtin_count[u as usize] as usize; k += 1) {
+        if (c.b_alias[k] == alias) {
+            return c.b_name[k];
+        }
+    }
+    return 0;
+}
+
 /// TypeId `t`'s C++ Type name (what `type.name.str()` dumps).
 pub fn type_name_text(c: &mut C, t: u32): Slice<u8> from c {
     c.tname.clear();

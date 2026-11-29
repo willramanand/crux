@@ -1545,6 +1545,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
             }
             return name[cut..];
         }
+        if (live(b, id) && b.n_as[id as usize] == e_cast + 1 && v.subs[id as usize] == e_call) {
+            return "".bytes(); // `char.from_u32` / `StringView.from_utf8_unchecked` (builtin_static)
+        }
         if (receiver_of(b, v, id) != 0) {
             // A method call's text is the method (checker.cpp splits `a.m` at the last dot).
             var dot = name.len();
@@ -6281,6 +6284,237 @@ fn assert_node(b: &mut B, cx: &mut C, v: &View, e: u32, k: u8): bool {
            slice::eq<u8>(view::name(v, e), "assert".bytes());
 }
 
+// checker.cpp Call's built-in statics ahead of find_function (D-P3.214): `char.from_u32(x)`
+// (D535), `StringView.from_utf8_unchecked(bytes)` (retype_primitive, D687) and the raw views
+// `Slice.from_raw_parts` / `SliceMut.from_raw_parts_mut` / `SliceMut.from_raw_parts_split`
+// (raw_view, D573 / D772). The call's root is no local (method_dot ran first). False for any
+// other call.
+fn builtin_static(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let name = view::name(v, e);
+    if (slice::eq<u8>(name, "char.from_u32".bytes())) {
+        char_from_u32(b, cx, v, e);
+        return true;
+    }
+    if (retype_primitive(b, cx, v, e, name)) {
+        view_retype(b, cx, v, e);
+        return true;
+    }
+    if (slice::eq<u8>(name, "Slice.from_raw_parts".bytes()) ||
+        slice::eq<u8>(name, "SliceMut.from_raw_parts_mut".bytes()) ||
+        slice::eq<u8>(name, "SliceMut.from_raw_parts_split".bytes())) {
+        raw_view(b, cx, v, e, name);
+        return true;
+    }
+    return false;
+}
+
+// checker.cpp `char.from_u32` (D535): a Cast to `char?` over the u32 (E0501 on a constant
+// surrogate or one above 0x10FFFF).
+fn char_from_u32(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (arg_count(b, cx, v, e) != 1) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "char.from_u32 takes one u32".bytes());
+        return;
+    }
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, t_u32);
+    if (b.stop) {
+        return;
+    }
+    if (cflag(b, a) == c_int) {
+        let x = cvalue(b, a);
+        if (x > 0x10ffff || (x >= 0xd800 && x <= 0xdfff)) {
+            fail_at(b, cx, v, "E0501".bytes(), e, "constant is not a Unicode scalar value".bytes());
+            return;
+        }
+    }
+    let ch = type_id(b, cx, t_char);
+    let id = declare::make_type(cx, table::k_optional, ch, 0);
+    let t = code_of(b, cx, id);
+    if (t == t_none) {
+        punt(b, "char-from-u32".bytes());
+        return;
+    }
+    b.n_as[e as usize] = e_cast + 1;
+    set_type(b, e, t);
+}
+
+// checker.cpp retype_primitive: `R.from_utf8_unchecked(..)` without type arguments where `R`
+// is a builtin type import of the StringView lang item or, in shipped std, `StringView`.
+fn retype_primitive(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): bool {
+    let member = ".from_utf8_unchecked".bytes();
+    if (type_args(b, v, e) != 0 || name.len() <= member.len() ||
+        !slice::eq<u8>(name[name.len() - member.len()..], member)) {
+        return false;
+    }
+    let root = name[..name.len() - member.len()];
+    let rid = declare::find_name(cx, root);
+    let target = declare::builtin_target(cx, b.unit_index, rid);
+    if (target != 0) {
+        return slice::eq<u8>(declare::name_text(cx, target), "std.string.view.StringView".bytes());
+    }
+    return declare::unit_std(cx, b.unit_index) && slice::eq<u8>(root, "StringView".bytes());
+}
+
+// `&T[]` / `&mut T[]` (Slice<T> / SliceMut<T>) over element code `element`, t_none if absent.
+fn view_code(b: &mut B, cx: &mut C, element: u32, exclusive: bool): u32 {
+    let eid = type_id(b, cx, element);
+    let array = declare::make_type(cx, table::k_array, eid, table::unsized);
+    var form = table::k_shared;
+    if (exclusive) {
+        form = table::k_mut;
+    }
+    let rid = declare::make_type(cx, form, array, 0);
+    return code_of(b, cx, rid);
+}
+
+// checker.cpp retype_primitive's Call (D556 / D687): unsafe, one `Slice<u8>`; a Cast typed
+// StringView.
+fn view_retype(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (b.unsafe_depth == 0) {
+        fail_at(b, cx, v, "E0830".bytes(), e, "StringView.from_utf8_unchecked requires an `unsafe { }` block".bytes());
+        return;
+    }
+    if (arg_count(b, cx, v, e) != 1) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "StringView.from_utf8_unchecked takes one Slice<u8>".bytes());
+        return;
+    }
+    let bytes = view_code(b, cx, t_u8, false);
+    let t = string_view(b, cx);
+    if (bytes == t_none || t == t_none) {
+        punt(b, "view-retype".bytes());
+        return;
+    }
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, bytes);
+    if (b.stop) {
+        return;
+    }
+    b.n_as[e as usize] = e_cast + 1;
+    set_type(b, e, t);
+}
+
+// A split anchor written as no Name (`SliceMut.from_raw_parts_split(a.b, ..)`).
+fn split_anchor(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let a0 = arg(b, cx, v, e, 0);
+    return kind(b, cx, v, a0) != e_name;
+}
+
+// checker.cpp raw_view (H2.2c, D573 / D574 / D660 / D772): `([anchor,] pointer, length)`
+// in unsafe code becomes PointerMethod `from_raw_parts[_mut | _split]` typed `&T[]` /
+// `&mut T[]` over the pointee. Explicit type arguments (`Slice<u8>.from_raw_parts`) and an
+// unanchored pointer-method chain (raw_view_pointer_root) punt.
+fn raw_view(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>) {
+    let split = slice::eq<u8>(name, "SliceMut.from_raw_parts_split".bytes());
+    let exclusive = split || slice::eq<u8>(name, "SliceMut.from_raw_parts_mut".bytes());
+    if (type_args(b, v, e) != 0) {
+        punt(b, "raw-view-type-args".bytes());
+        return;
+    }
+    let argc = arg_count(b, cx, v, e);
+    if (split && argc != 3) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "SliceMut.from_raw_parts_split takes (anchor, pointer, length)".bytes());
+        return;
+    }
+    if (split && split_anchor(b, cx, v, e)) {
+        let a0 = arg(b, cx, v, e, 0);
+        fail_at(b, cx, v, "E0102".bytes(), a0, "a split anchor must be a named `&mut` reference or view (a local or parameter), not an expression (D772)".bytes());
+        return;
+    }
+    if (b.unsafe_depth == 0) {
+        say(b, "'".bytes());
+        say(b, name);
+        say(b, "' requires an `unsafe { }` block (p must be non-null, aligned and point to len initialized values in one allocation".bytes());
+        if (exclusive) {
+            say(b, ", not aliased while the view lives".bytes());
+        }
+        say(b, ")".bytes());
+        fail_node(b, cx, v, "E0830".bytes(), e);
+        return;
+    }
+    if (argc != 2 && argc != 3) {
+        say(b, name);
+        say(b, " takes ([anchor,] pointer, length)".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let anchored = argc == 3;
+    var at: u32 = 0;
+    if (anchored) {
+        let a0 = arg(b, cx, v, e, 0);
+        expression(b, cx, v, a0, t_none);
+        if (b.stop) {
+            return;
+        }
+        let at0 = ty(b, a0);
+        let rk = ref_kind(b, at0);
+        var bad = rk != table::k_shared && rk != table::k_mut;
+        if (exclusive) {
+            bad = rk != table::k_mut;
+        }
+        if (bad) {
+            say(b, name);
+            say(b, "'s anchor must be ".bytes());
+            if (exclusive) {
+                say(b, "a `&mut` reference".bytes());
+            } else {
+                say(b, "a reference".bytes());
+            }
+            say(b, " the view borrows from (D574)".bytes());
+            fail_node(b, cx, v, "E0102".bytes(), a0);
+            return;
+        }
+        at = 1;
+    }
+    let p = arg(b, cx, v, e, at);
+    expression(b, cx, v, p, t_none);
+    if (b.stop) {
+        return;
+    }
+    let pt = ty(b, p);
+    let pk = ref_kind(b, pt);
+    if (pk != table::k_ptr && pk != table::k_cptr) {
+        say(b, name);
+        say(b, " takes a raw pointer to the first element".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), p);
+        return;
+    }
+    if (exclusive && pk != table::k_ptr) {
+        say(b, name);
+        say(b, " needs a `T*`, not `const T*`".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), p);
+        return;
+    }
+    let pid = b.ty_id[(pt - t_ref) as usize];
+    let eid = declare::type_operand(cx, pid);
+    let element = code_of(b, cx, eid);
+    if (element == t_void) {
+        say(b, name);
+        say(b, " needs a sized pointee; cast `void*` with cast<u8>() first".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), p);
+        return;
+    }
+    if (!anchored && !is_place(b, cx, v, p)) {
+        if (kind(b, cx, v, p) == e_pointer_method) {
+            punt(b, "raw-view-root".bytes()); // raw_view_pointer_root's `p.add(n)` chains
+            return;
+        }
+        fail_at(b, cx, v, "E0902".bytes(), p, "a view without an anchor borrows its pointer; bind the pointer to a local first or pass an anchor (D574)".bytes());
+        return;
+    }
+    let t = view_code(b, cx, element, exclusive);
+    if (element == t_none || t == t_none) {
+        punt(b, "raw-view-type".bytes());
+        return;
+    }
+    let n = arg(b, cx, v, e, at + 1);
+    expression(b, cx, v, n, t_usize);
+    if (b.stop) {
+        return;
+    }
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, t);
+}
+
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
         let rec = module_callee(b, cx, v, e);
@@ -6299,6 +6533,9 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e < b.n && slice::eq<u8>(view::name(v, e), "assert".bytes()) &&
         lookup(b, cx, v, e) == no_local) {
         assertion(b, cx, v, e);
+        return;
+    }
+    if (e < b.n && builtin_static(b, cx, v, e)) {
         return;
     }
     let rec = callee(b, cx, v, e);
@@ -8362,6 +8599,18 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     }
     if (k == e_call && constructor(b, cx, v, e, t_none)) {
         return t_none;
+    }
+    if (k == e_call && e < b.n && method_dot(b, v, e) == 0 &&
+        view::num(v, e, CxfTag.module_segments, 0) == 0) {
+        let name = view::name(v, e);
+        if (slice::eq<u8>(name, "char.from_u32".bytes())) {
+            let ch = type_id(b, cx, t_char);
+            let id = declare::make_type(cx, table::k_optional, ch, 0);
+            return code_of(b, cx, id);
+        }
+        if (retype_primitive(b, cx, v, e, name)) {
+            return string_view(b, cx);
+        }
     }
     if (k == e_call) {
         let dot = method_dot(b, v, e);

@@ -7995,6 +7995,72 @@ BODY_COMPARE_BODIES = 6
 BODY_COMPARE_FAILED = 2
 BODY_COMPARE_LINES = ['e 12 "!=" 56..65 "bool"', 'e 12 "==" 112..121 "bool"',
                       'e 6 "==" 173..179 "bool"']
+BODY_BUILTIN_FILES = {
+    "main.cx": """module main;
+
+import std::string::StringView;
+
+fn letter(x: u32): bool {
+    let c = char.from_u32(x);
+    return c != null;
+}
+
+fn bad_scalar(): bool {
+    return char.from_u32(0xd800) != null;
+}
+
+fn text(b: Slice<u8>): usize {
+    unsafe {
+        let s = StringView.from_utf8_unchecked(b);
+        return s.byte_len();
+    }
+}
+
+fn view(p: u8*, n: usize): usize {
+    unsafe {
+        let s = Slice.from_raw_parts(p, n);
+        return s.len();
+    }
+}
+
+fn view_mut(p: u32*, n: usize): usize {
+    unsafe {
+        let s = SliceMut.from_raw_parts_mut(p, n);
+        return s.len();
+    }
+}
+
+fn not_unsafe(p: u8*, n: usize): usize {
+    let s = Slice.from_raw_parts(p, n);
+    return s.len();
+}
+
+fn const_view(p: const u32*, n: usize): usize {
+    unsafe {
+        let s = SliceMut.from_raw_parts_mut(p, n);
+        return s.len();
+    }
+}
+
+fn main(): i32 {
+    if (letter(65)) {
+        return 0;
+    }
+    return 1;
+}
+""",
+}
+# D-P3.214: `char.from_u32` (Cast to char?, E0501 on a surrogate constant),
+# `StringView.from_utf8_unchecked` (unsafe Cast) and `Slice.from_raw_parts` /
+# `SliceMut.from_raw_parts_mut` (unsafe PointerMethod, `T*` for the mutable view).
+BODY_BUILTIN_WANT = ["constant is not a Unicode scalar value",
+                    "'Slice.from_raw_parts' requires an `unsafe { }` block",
+                    "SliceMut.from_raw_parts_mut needs a `T*`, not `const T*`"]
+BODY_BUILTIN_BODIES = 8
+BODY_BUILTIN_FAILED = 3
+BODY_BUILTIN_LINES = ['e 7 "" 90..106 "char?"', 'e 7 "" 272..305 "std.string.view.StringView"',
+                     'e 30 "from_raw_parts" 416..442 "Slice<u8>"',
+                     'e 30 "from_raw_parts_mut" 553..586 "SliceMut<u32>"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8255,6 +8321,8 @@ def body_parity(cruxc, work):
                  BODY_MEMBER_HINT_LINES)
     body_project(cruxc, work, "bodies-compare", BODY_COMPARE_FILES, BODY_COMPARE_BODIES,
                  BODY_COMPARE_FAILED, BODY_COMPARE_WANT, BODY_COMPARE_LINES)
+    body_project(cruxc, work, "bodies-builtin", BODY_BUILTIN_FILES, BODY_BUILTIN_BODIES,
+                 BODY_BUILTIN_FAILED, BODY_BUILTIN_WANT, BODY_BUILTIN_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):
