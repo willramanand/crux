@@ -61,6 +61,22 @@ defines = [
   "NGTCP2_AF_INET6=10",
 ]
 defines_windows = ["_CRT_SECURE_NO_WARNINGS"]
+# No config.h: the glibc headers + decls autoconf would probe (ngtcp2_net.h htonl / be64toh,
+# memzero via explicit_bzero). Without them crypto/shared.c fails on Linux (implicit htonl).
+# _DEFAULT_SOURCE: -std=c11 hides be64toh / explicit_bzero in glibc (autoconf builds gnu11).
+defines_unix = [
+  "_DEFAULT_SOURCE",
+  "HAVE_ARPA_INET_H",
+  "HAVE_NETINET_IN_H",
+  "HAVE_BYTESWAP_H",
+  "HAVE_ENDIAN_H",
+  "HAVE_UNISTD_H",
+  "HAVE_DECL_BE64TOH=1",
+  "HAVE_DECL_BSWAP_64=1",
+  "HAVE_EXPLICIT_BZERO",
+]
+# glibc 2.25+ libc symbol (ngtcp2_str.c memzero on Linux; Windows uses SecureZeroMemory).
+allowed_undefined = ["explicit_bzero"]
 public_root = "lib/includes"
 public_headers = [
   "lib/includes/ngtcp2/ngtcp2.h",
