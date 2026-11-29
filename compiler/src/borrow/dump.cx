@@ -26,13 +26,13 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 6;
+const facts_format: u32 = 7;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
 /// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
-/// fn count and per fn its link name (start, end), parameter count and per parameter (symbol,
-/// borrow_bits), then (format 6) the return facts (flags, source symbol, input name (start,
+/// (format 7) its source text (start, end), fn count and per fn its link name (start, end),
+/// parameter count and per parameter (symbol, borrow_bits), then (format 6) the return facts (flags, source symbol, input name (start,
 /// end), further-source count + symbols); strings index `bytes`. `v`'s root has one
 /// `body` pair per fn in the same order (0 = no body).
 pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
@@ -54,8 +54,9 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
         b.out.push(b' ');
         quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
         b.out.push(b'\n');
-        let count = w[at + 2] as usize;
-        at += 3;
+        let text = bytes[w[at + 2] as usize..w[at + 3] as usize];
+        let count = w[at + 4] as usize;
+        at += 5;
         for (var f: usize = 0; f < count; f += 1) {
             b.out.extend_from_slice("  fn ".bytes());
             quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
@@ -73,7 +74,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 }
                 graphs(&mut b.out, &b.g);
                 flow::check(&mut b.f, &b.g, v, body, params, ret,
-                            bytes[w[r + 2] as usize..w[r + 3] as usize]);
+                            bytes[w[r + 2] as usize..w[r + 3] as usize], text);
                 verdict(&mut b.out, &b.f);
                 if (b.f.reason != flow::r_none) {
                     b.unsupported += 1;
@@ -97,11 +98,12 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
     var at: usize = 2;
     var total: usize = 0;
     for (var u: usize = 0; u < units; u += 1) {
-        if (at + 3 > w.len() || !range_ok(w[at], w[at + 1], bytes)) {
+        if (at + 5 > w.len() || !range_ok(w[at], w[at + 1], bytes) ||
+            !range_ok(w[at + 2], w[at + 3], bytes)) {
             return 0xffffffff;
         }
-        let fns = w[at + 2] as usize;
-        at += 3;
+        let fns = w[at + 4] as usize;
+        at += 5;
         if (fns > (w.len() - at) / 3) {
             return 0xffffffff;
         }
@@ -157,12 +159,14 @@ fn verdict(out: &mut ArrayList<u8>, f: &F) {
     flow::message_text(&mut text, f);
     quote(out, text.as_slice());
     out.push(b'\n');
-    if (f.related) {
+    for (var i: usize = 0; i + 3 < f.notes.len(); i += 4) {
         out.extend_from_slice("      related ".bytes());
-        number(out, f.r_start as u64);
+        number(out, f.notes[i] as u64);
         out.extend_from_slice("..".bytes());
-        number(out, f.r_end as u64);
-        out.extend_from_slice(" \"moved here\"\n".bytes());
+        number(out, f.notes[i + 1] as u64);
+        out.push(b' ');
+        quote(out, f.note_text.as_slice()[f.notes[i + 2] as usize..f.notes[i + 3] as usize]);
+        out.push(b'\n');
     }
 }
 

@@ -8609,6 +8609,7 @@ def crux_checker(cruxc, work):
     borrow_move_parity(cruxc, work)
     borrow_loan_parity(cruxc, work)
     borrow_slice3_parity(cruxc, work)
+    borrow_slice4_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9003,13 +9004,13 @@ fn main(): i32 {
 }
 """,
 }
-BORROW_LOAN_FNS = {"get": None, "bump": None, "twice": None, "local": None, "conflict": "punt",
+BORROW_LOAN_FNS = {"get": None, "bump": None, "twice": None, "local": None, "conflict": "E0202",
                    "escape": "E0204", "main": None}
 
 
 def borrow_loan_parity(cruxc, work):
     """P3.5 B4 slice 2: the Crux forward pass with loans: each fn is checked with the C++ first
-    diagnostic, or (a conflict) punts `unsupported conflict`."""
+    diagnostic (slice 4: the conflict too, E0202 with its line:col)."""
     project = work / "borrow-loans"
     project.mkdir()
     for file, text in BORROW_LOAN_FILES.items():
@@ -9029,10 +9030,6 @@ def borrow_loan_parity(cruxc, work):
     verdicts = borrow_verdicts(names, mine, theirs)
     for fn, code in BORROW_LOAN_FNS.items():
         name = f'  fn "crux_fn_main${fn}"'
-        if code == "punt":
-            check(mine.get(name, [])[-1:] == ["    unsupported conflict"],
-                  f"borrow loans {fn}: punts the conflict ({mine.get(name)!r})")
-            continue
         diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
         want = [] if code is None else [f"    diag {code} "]
         check(verdicts.get(name) == "checked" and
@@ -9146,6 +9143,154 @@ BORROW_SLICE3_FNS = {"pick": None, "first": None, "wrong": "E0204", "stray": "E0
                      "raw": None}
 
 
+# P3.5 B4 slice 4: E0202 access conflicts (certain / may wording, the loan's line:col and its
+# related notes; a `for` head's note), the access spans (a statement, a name, a member, an
+# element, a call argument) and a loop-carried reborrow.
+BORROW_SLICE4_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: i32;
+}
+
+fn read(r: &i32): i32 {
+    return *r;
+}
+
+fn bump(r: &mut i32) {
+    *r = *r + 1;
+}
+
+fn certain(): i32 {
+    var x = 1;
+    let r = &mut x;
+    x = 2;
+    return *r;
+}
+
+fn shared_write(): i32 {
+    var x = 1;
+    let r = &x;
+    x = 3;
+    return *r;
+}
+
+fn maybe(c: bool): i32 {
+    var x = 1;
+    var y = 2;
+    var r = &mut y;
+    if (c) {
+        r = &mut x;
+    }
+    let v = x;
+    *r = 5;
+    return v;
+}
+
+fn field(): i32 {
+    var p: P = {x: 1, y: 2};
+    let r = &mut p.x;
+    let z = p.x;
+    *r = z;
+    return p.y;
+}
+
+fn arg(): i32 {
+    var x = 1;
+    let r = &mut x;
+    let n = read(&x);
+    bump(r);
+    return n;
+}
+
+fn element(i: usize): i32 {
+    var a: i32[3] = [1, 2, 3];
+    let r = &a[0];
+    a[i] = 4;
+    return *r;
+}
+
+fn heads(): i32 {
+    var a: i32[3] = [1, 2, 3];
+    var t = 0;
+    for (v in a) {
+        a[0] = *v;
+        t = t + *v;
+    }
+    return t;
+}
+
+fn heads_view(): i32 {
+    var a: i32[3] = [1, 2, 3];
+    var t = 0;
+    for (v in &a) {
+        a[0] = *v;
+        t = t + *v;
+    }
+    return t;
+}
+
+fn carried(n: i32): i32 {
+    var x = 1;
+    var r = &mut x;
+    var i = 0;
+    while (i < n) {
+        r = &mut x;
+        i = i + 1;
+    }
+    return *r;
+}
+
+fn main(): i32 {
+    return certain() + shared_write() + maybe(true) + field() + arg() + element(0) + heads() +
+           heads_view() + carried(2);
+}
+""",
+}
+BORROW_SLICE4_FNS = {"read": None, "bump": None, "certain": "E0202", "shared_write": "E0202",
+                     "maybe": "E0202", "field": "E0202", "arg": "E0202", "element": "E0202",
+                     "carried": "E0202", "main": None}
+BORROW_SLICE4_TEXT = {"certain": "access conflicts with exclusive loan at 18:13",
+                      "maybe": "access may conflict: exclusive loan live on a path through 35:13",
+                      "element": "access conflicts with shared loan at 60:13"}
+
+
+def borrow_slice4_parity(cruxc, work):
+    """P3.5 B4 slice 4: each E0202 conflict fn is checked (not a punt) with the C++ diagnostic,
+    message and related notes."""
+    project = work / "borrow-slice4"
+    project.mkdir()
+    for file, text in BORROW_SLICE4_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-slice4-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-slice4-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr,
+              f"borrow slice 4 {side}: the conflicts are E0202", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_SLICE4_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_SLICE4_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow slice 4 {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+        if fn in BORROW_SLICE4_TEXT:
+            check(diags[:1] and diags[0].endswith(f'"{BORROW_SLICE4_TEXT[fn]}"'),
+                  f"borrow slice 4 {fn}: the message ({diags!r})")
+        related = [line for line in mine.get(name, []) if line.startswith("      related ")]
+        check(code is None or related[:1] and related[0].endswith(" loan taken here\""),
+              f"borrow slice 4 {fn}: the loan note ({related!r})")
+
+
 def borrow_slice3_parity(cruxc, work):
     """P3.5 B4 slice 3: borrowed returns, `if let`, `??`, optional wraps, elements: each fn is
     checked (not a punt) with the C++ first diagnostic."""
@@ -9213,11 +9358,10 @@ def borrow_parity(cruxc, work):
     check(list(mine) == list(theirs) and any("std.string.view$" in n for n in theirs),
           f"borrow: the same fn list on both sides, std units included ({list(mine)!r})")
     verdicts = borrow_verdicts(names, mine, theirs)
-    # P3.5 B4: the loan-free bodies are checked (stop, jumps), the rest punt with a reason (bound:
-    # `if let` is outside slice 1).
+    # P3.5 B4: the loan-free bodies are checked (stop, jumps), slice 4 the E0202 conflict too.
     check(verdicts['  fn "crux_fn_main$stop"'] == "checked" and
           verdicts['  fn "crux_fn_main$jumps"'] == "checked" and
-          verdicts['  fn "crux_fn_main$conflict"'] == "unsupported",
+          verdicts['  fn "crux_fn_main$conflict"'] == "checked",
           f"borrow: the checked / unsupported split ({verdicts!r})")
     # P3.5 B2 / B3: the instruction, A, referent and live-in lines are present (and matched
     # above): a referent use (`U`), a D769 `ref` row, a projected / borrowed root in A, a

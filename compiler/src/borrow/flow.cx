@@ -119,6 +119,7 @@ pub const m_return_static: u32 = 14;
 pub const m_return_input: u32 = 15;
 pub const m_index_copy: u32 = 16;
 pub const m_index_move: u32 = 17;
+pub const m_conflict: u32 = 18;
 
 // Local status words.
 const absent: u32 = 0;
@@ -138,6 +139,9 @@ const root_param: u8 = 1;
 const root_text: u8 = 2;
 const root_global: u8 = 3;
 
+// A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low byte = loan.
+const held_certain: u32 = 0x100;
+
 // A body's state cap in words (entries + edge outs); past it the body is `unsupported size`.
 const state_words: usize = 1 << 24;
 const max_loans: usize = 64;
@@ -151,9 +155,19 @@ pub struct F {
     pub code: u32;
     pub d_start: u32;
     pub d_end: u32;
-    pub related: bool;
-    pub r_start: u32;
-    pub r_end: u32;
+    /// The related notes in report order: (start, end, text start, text end) per note, the
+    /// texts in `note_text`.
+    pub notes: ArrayList<u32>;
+    pub note_text: ArrayList<u8>;
+    // E0202 (`m_conflict`): the conflicting loan, the wording (certain) and its line:col.
+    c_loan: u32;
+    c_certain: bool;
+    c_line: u32;
+    c_column: u32;
+    // `active`'s certain permits: those of references held on every path (borrowing.cpp Live).
+    live_certain: u64;
+    // The `for` loop head bindings simple() met, in order (borrowing.cpp `for_heads`).
+    heads: ArrayList<u32>;
     /// The `from` input name of E0204 "returned reference must borrow from input".
     pub from: ArrayList<u8>;
     // The return facts: flags, the source parameter's symbol, the further sources' symbols.
@@ -202,6 +216,8 @@ pub struct F {
     pl_len: ArrayList<u32>;
     pl_permits: ArrayList<u64>;
     pl_mut: ArrayList<u8>;
+    // Whether the place is certain (borrowing.cpp Access::certain: not one of several targets).
+    pl_certain: ArrayList<u8>;
     pl_pool: ArrayList<u32>;
 }
 
@@ -212,9 +228,14 @@ pub fn F.new(): F {
         code: 0,
         d_start: 0,
         d_end: 0,
-        related: false,
-        r_start: 0,
-        r_end: 0,
+        notes: ArrayList<u32>.new(),
+        note_text: ArrayList<u8>.new(),
+        c_loan: 0,
+        c_certain: false,
+        c_line: 0,
+        c_column: 0,
+        live_certain: 0,
+        heads: ArrayList<u32>.new(),
         from: ArrayList<u8>.new(),
         ret_flags: 0,
         ret_source: -1,
@@ -253,18 +274,22 @@ pub fn F.new(): F {
         pl_len: ArrayList<u32>.new(),
         pl_permits: ArrayList<u64>.new(),
         pl_mut: ArrayList<u8>.new(),
+        pl_certain: ArrayList<u8>.new(),
         pl_pool: ArrayList<u32>.new(),
     };
 }
 
 /// Checks one built body (`g` = cfg::build of `body`); `params` = (symbol, borrow_bits) pairs,
 /// `ret` = the return facts (flags, source symbol, name range, count, further symbols), `from`
-/// = the input name. Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none = accepted).
+/// = the input name, `text` = the unit's source (E0202's line:col and notes). Sets `f.reason`
+/// (unsupported) or `f.diag` (rejected; m_none = accepted).
 pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Slice<u32>,
-             from: Slice<u8>) {
+             from: Slice<u8>, text: Slice<u8>) {
     f.reason = r_none;
     f.diag = m_none;
-    f.related = false;
+    f.notes.clear();
+    f.note_text.clear();
+    f.heads.clear();
     f.syms.clear();
     f.ref_syms.clear();
     f.ret_flags = ret[0];
@@ -335,6 +360,7 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.pl_len.clear();
     f.pl_permits.clear();
     f.pl_mut.clear();
+    f.pl_certain.clear();
     f.pl_pool.clear();
     f.moves.clear();
     f.scope = 0;
@@ -367,6 +393,9 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
         store_value(f, at, refs, 0);
     }
     forward(f, g, v);
+    if (f.reason == r_none && f.diag == m_conflict) {
+        conflict_notes(f, v, text);
+    }
 }
 
 // --- the subset ---
@@ -388,7 +417,8 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
         f.reason = r_stmt;
         return;
     }
-    if (flag(v, s, CxfTag.destructure)) {
+    // Bit 8 marks a `for` head binding (borrow.cpp), not a destructure.
+    if ((view::num(v, s, CxfTag.destructure, 0) & 7) != 0) {
         f.reason = r_stmt;
         return;
     }
@@ -876,6 +906,9 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
 fn simple(f: &mut F, g: &G, v: &View, s: u32) {
     let k = v.subs[s as usize];
     if (k == s_binding) {
+        if ((view::num(v, s, CxfTag.destructure, 0) & 8) != 0) {
+            f.heads.push(s);
+        }
         let refs = expression(f, g, v, child(v, s, CxfTag.expr), false);
         if (failed(f)) {
             return;
@@ -928,7 +961,7 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
     let hi = f.pl_kind.len();
     if (!whole) {
         for (var p = lo; p < hi; p += 1) {
-            access(f, p, false, none, none);
+            access(f, p, false, none, none, none, v.starts[s as usize], v.ends[s as usize]);
             if (failed(f)) {
                 return;
             }
@@ -950,7 +983,7 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                 }
             }
         }
-        access(f, p, true, none, none);
+        access(f, p, true, none, none, none, v.starts[s as usize], v.ends[s as usize]);
         if (failed(f)) {
             return;
         }
@@ -962,6 +995,7 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
     f.pl_len.truncate(lo);
     f.pl_permits.truncate(lo);
     f.pl_mut.truncate(lo);
+    f.pl_certain.truncate(lo);
     f.pl_pool.truncate(pool);
     if (v.subs[place as usize] == e_name && !flag(v, place, CxfTag.link_name)) {
         let at = find(f, symbol(v, place));
@@ -1069,9 +1103,14 @@ fn expression(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
 }
 
 fn retain(f: &mut F, refs: u64) {
+    // Dense `retain`: each reference held, certain when it is the value's only one.
+    var certain: u32 = 0;
+    if (single(refs)) {
+        certain = held_certain;
+    }
     for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
         if ((refs & bit(id)) != 0) {
-            f.held.push(id as u32);
+            f.held.push(id as u32 | certain);
         }
     }
 }
@@ -1098,7 +1137,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
             fail_moved(f, at, v, e);
             return 0;
         }
-        access_local(f, at, false, flag(v, e, CxfTag.mutable_place));
+        access_local(f, at, false, flag(v, e, CxfTag.mutable_place), v, e);
         if (failed(f)) {
             return 0;
         }
@@ -1119,7 +1158,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
             fail(f, 205, m_fields, v.starts[e as usize], v.ends[e as usize]);
             return 0;
         }
-        places_access(f, g, v, e, false);
+        places_access(f, g, v, e, false, e);
         return 0;
     }
     if (k == e_index) {
@@ -1127,11 +1166,11 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
             fail(f, 205, m_index_copy, v.starts[e as usize], v.ends[e as usize]);
             return 0;
         }
-        places_access(f, g, v, e, false);
+        places_access(f, g, v, e, false, e);
         return 0;
     }
     if (k == e_length) {
-        places_access(f, g, v, first_arg(v, e), false);
+        places_access(f, g, v, first_arg(v, e), false, e);
         return 0;
     }
     if (k == e_null) {
@@ -1177,7 +1216,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
         let sym = symbol(v, operand);
         let at = find(f, sym);
         // places(operand) (its status is Ready: the read above) and the write access.
-        access_local(f, at, true, flag(v, operand, CxfTag.mutable_place));
+        access_local(f, at, true, flag(v, operand, CxfTag.mutable_place), v, e);
         if (failed(f)) {
             return 0;
         }
@@ -1213,17 +1252,17 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
     return 0;
 }
 
-// The Name place of local `at` and its access (`write`).
-fn access_local(f: &mut F, at: usize, write: bool, mutable: bool) {
+// The Name place of local `at` and its access (`write`) at `site`'s span.
+fn access_local(f: &mut F, at: usize, write: bool, mutable: bool, v: &View, site: u32) {
     let p = f.pl_kind.len();
     let pool = f.pl_pool.len();
-    push_place(f, root_local, at as u32, pool as u32, 0, 0, mutable);
-    access(f, p, write, none, none);
+    push_place(f, root_local, at as u32, pool as u32, 0, 0, mutable, true);
+    access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
     pop_places(f, p, pool);
 }
 
-// places(e) and a read (or write) access of each.
-fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool) {
+// places(e) and a read (or write) access of each at `site`'s span.
+fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool, site: u32) {
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
     place_paths(f, g, v, e, false);
@@ -1231,7 +1270,7 @@ fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool) {
         if (failed(f)) {
             break;
         }
-        access(f, p, write, none, none);
+        access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
     }
     pop_places(f, lo, pool);
 }
@@ -1284,7 +1323,7 @@ fn borrow(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32,
         fail(f, 902, m_loop_carried, v.starts[site as usize], v.ends[site as usize]);
         return none;
     }
-    access(f, p, mutable, ignore, limit);
+    access(f, p, mutable, ignore, limit, site, v.starts[site as usize], v.ends[site as usize]);
     if (failed(f)) {
         return none;
     }
@@ -1353,7 +1392,7 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
                 if ((value & bit(id)) == 0) {
                     continue;
                 }
-                let p = loan_place(f, id);
+                let p = loan_place(f, id, single(value));
                 let out = borrow(f, v, arg, p, true, ignore, start);
                 let pool_at = f.pl_first[p] as usize;
                 pop_places(f, p, pool_at);
@@ -1374,11 +1413,11 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
             if ((refs & bit(id)) == 0) {
                 continue;
             }
-            let p = loan_place(f, id);
+            let p = loan_place(f, id, single(refs));
             let write = f.ln_mut[id] != 0;
-            access(f, p, write, source, start);
+            access(f, p, write, source, start, none, v.starts[arg as usize], v.ends[arg as usize]);
             let pool_at = f.pl_first[p] as usize;
-                pop_places(f, p, pool_at);
+            pop_places(f, p, pool_at);
             if (failed(f)) {
                 return 0;
             }
@@ -1391,10 +1430,10 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
     // The static-text root: one shared loan per call site.
     let p = f.pl_kind.len();
     let pool = f.pl_pool.len() as u32;
-    push_place(f, root_text, 0, pool, 0, 0, false);
+    push_place(f, root_text, 0, pool, 0, 0, false, true);
     let id = borrow(f, v, e, p, false, none, none);
     let pool_at = f.pl_first[p] as usize;
-                pop_places(f, p, pool_at);
+    pop_places(f, p, pool_at);
     if (id == none) {
         return 0;
     }
@@ -1435,7 +1474,7 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     if (k == e_name) {
         if (flag(v, e, CxfTag.link_name)) {
             let pool = f.pl_pool.len() as u32;
-            push_place(f, root_global, 0, pool, 0, 0, mutable);
+            push_place(f, root_global, 0, pool, 0, 0, mutable, true);
             return;
         }
         let at = find(f, symbol(v, e));
@@ -1448,7 +1487,7 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
             return;
         }
         let pool = f.pl_pool.len() as u32;
-        push_place(f, root_local, at as u32, pool, 0, 0, mutable);
+        push_place(f, root_local, at as u32, pool, 0, 0, mutable, true);
         return;
     }
     if (k == e_member) {
@@ -1487,7 +1526,11 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
             if (failed(f)) {
                 return;
             }
-            f.held.push(id);
+            var certain: u32 = 0;
+            if (f.pl_certain[p] != 0) {
+                certain = held_certain;
+            }
+            f.held.push(id | certain);
         }
         expression(f, g, v, view::nth(v, e, CxfTag.args, 1), false);
         if (failed(f)) {
@@ -1513,7 +1556,7 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
         if ((refs & bit(id)) == 0) {
             continue;
         }
-        let p = loan_place(f, id);
+        let p = loan_place(f, id, single(refs));
         f.pl_mut[p] = 0;
         if (through_mut && f.ln_mut[id] != 0) {
             f.pl_mut[p] = 1;
@@ -1525,8 +1568,9 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     }
 }
 
-// Pushes loan `id`'s referent place (its path and permits; mut = the loan's) and returns it.
-fn loan_place(f: &mut F, id: usize): usize {
+// Pushes loan `id`'s referent place (its path and permits; mut = the loan's) and returns it;
+// `certain` = the reference is its value's only one.
+fn loan_place(f: &mut F, id: usize, certain: bool): usize {
     let p = f.pl_kind.len();
     let at = f.pl_pool.len();
     let first = f.ln_first[id] as usize;
@@ -1539,12 +1583,12 @@ fn loan_place(f: &mut F, id: usize): usize {
     let len = f.ln_len[id];
     let permits = f.ln_permits[id];
     let mutable = f.ln_mut[id] != 0;
-    push_place(f, kind, root, at as u32, len, permits, mutable);
+    push_place(f, kind, root, at as u32, len, permits, mutable, certain);
     return p;
 }
 
 fn push_place(f: &mut F, kind: u8, root: u32, first: u32, len: u32, permits: u64,
-              mutable: bool) {
+              mutable: bool, certain: bool) {
     f.pl_kind.push(kind);
     f.pl_root.push(root);
     f.pl_first.push(first);
@@ -1555,6 +1599,11 @@ fn push_place(f: &mut F, kind: u8, root: u32, first: u32, len: u32, permits: u64
         m = 1;
     }
     f.pl_mut.push(m);
+    var c: u8 = 0;
+    if (certain) {
+        c = 1;
+    }
+    f.pl_certain.push(c);
 }
 
 fn pop_places(f: &mut F, lo: usize, pool: usize) {
@@ -1564,13 +1613,18 @@ fn pop_places(f: &mut F, lo: usize, pool: usize) {
     f.pl_len.truncate(lo);
     f.pl_permits.truncate(lo);
     f.pl_mut.truncate(lo);
+    f.pl_certain.truncate(lo);
     f.pl_pool.truncate(pool);
 }
 
-// borrowing.cpp `access` (dense `access_explicit`): a live loan outside the place's permits that
-// overlaps it and is exclusive or meets a write conflicts (E0202 with the loan's line:col: the
-// slice punts `conflict`). `ignore` = a slot not counted, `limit` = the held entries counted.
-fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32) {
+// borrowing.cpp `access` (dense `access_explicit`): the first live loan (ascending ids) outside
+// the place's permits that overlaps it and is exclusive or meets a write conflicts: E0902 when
+// the access belongs to borrow `site` and the loan is that site's (loop-carried identity), else
+// E0202 at `start..end` (`conflict_notes` adds its line:col and notes; a signature loan's span
+// is its parameter's, not in the facts: `conflict`). `ignore` = a slot not counted, `limit` =
+// the held entries counted.
+fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, start: u32,
+          end: u32) {
     if (f.ln_kind.len() == 0) {
         return;
     }
@@ -1582,17 +1636,30 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32) {
         if ((live & bit(id)) == 0 || (!write && f.ln_mut[id] == 0)) {
             continue;
         }
-        if (overlaps(f, p, id)) {
+        if (!overlaps(f, p, id)) {
+            continue;
+        }
+        if (site != none && f.ln_site[id] == site) {
+            fail(f, 902, m_loop_carried, start, end);
+            return;
+        }
+        if (f.ln_site[id] == 0) {
             f.reason = r_conflict;
             return;
         }
+        fail(f, 202, m_conflict, start, end);
+        f.c_loan = id as u32;
+        f.c_certain = (f.live_certain & bit(id)) != 0 && f.pl_certain[p] != 0;
+        return;
     }
 }
 
 // borrowing.cpp `active`: every permit of a reference a holder (not `ignore`, not moved) or one
-// of the first `limit` held entries holds.
+// of the first `limit` held entries holds; `f.live_certain` = those of a Ready holder's only
+// reference and of the certain held entries.
 fn active(f: &mut F, ignore: u32, limit: u32): u64 {
     var live: u64 = 0;
+    var certain: u64 = 0;
     for (var h: usize = 0; h < f.holders.len(); h += 1) {
         let at = f.holders[h];
         let status = f.cur[k_w * at as usize];
@@ -1603,9 +1670,13 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
         if (refs == 0) {
             continue;
         }
+        let sure = status == ready && single(refs);
         for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
             if ((refs & bit(id)) != 0) {
                 live |= f.ln_permits[id];
+                if (sure) {
+                    certain |= f.ln_permits[id];
+                }
             }
         }
     }
@@ -1614,8 +1685,14 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
         n = limit as usize;
     }
     for (var i: usize = 0; i < n; i += 1) {
-        live |= f.ln_permits[f.held[i] as usize];
+        let entry = f.held[i];
+        let permits = f.ln_permits[(entry & 0xff) as usize];
+        live |= permits;
+        if ((entry & held_certain) != 0) {
+            certain |= permits;
+        }
     }
+    f.live_certain = certain;
     return live;
 }
 
@@ -1836,7 +1913,7 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
                 if ((value & bit(id)) == 0) {
                     continue;
                 }
-                let p = loan_place(f, id);
+                let p = loan_place(f, id, single(value));
                 f.pl_pool.push(optional_payload);
                 f.pl_len[p] += 1;
                 let out = borrow(f, v, cond, p, mutable, none, none);
@@ -1895,7 +1972,7 @@ fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): u64 {
         if ((parent & bit(id)) == 0) {
             continue;
         }
-        let p = loan_place(f, id);
+        let p = loan_place(f, id, single(parent));
         let out = borrow(f, v, arg, p, true, at as u32, start);
         let pool_at = f.pl_first[p] as usize;
         pop_places(f, p, pool_at);
@@ -1927,9 +2004,161 @@ fn fail_moved(f: &mut F, at: usize, v: &View, e: u32) {
     }
     fail(f, code, m_moved, v.starts[e as usize], v.ends[e as usize]);
     if (f.cur[k_w * at + 2] > 0) {
-        f.related = true;
-        f.r_start = f.cur[k_w * at + 1];
-        f.r_end = f.cur[k_w * at + 2];
+        let start = f.cur[k_w * at + 1];
+        let end = f.cur[k_w * at + 2];
+        note(f, start, end, "moved here".bytes());
+    }
+}
+
+// A related note at `start..end`.
+fn note(f: &mut F, start: u32, end: u32, text: Slice<u8>) {
+    f.notes.push(start);
+    f.notes.push(end);
+    f.notes.push(f.note_text.len() as u32);
+    f.note_text.extend_from_slice(text);
+    f.notes.push(f.note_text.len() as u32);
+}
+
+const for_head_note: StringView =
+    "the `for` loop borrows this until the loop ends; change the sequence after the loop, ";
+const for_head_way: StringView = "or loop over indices (`for (i in 0..xs.len())`)";
+
+// borrowing.cpp `conflict`: the loan's line:col (Source::position: lines by '\n', the column in
+// UTF-8 lead bytes) and the related notes: the loan, the first `for` head holding the loan's
+// start, the iterator note.
+fn conflict_notes(f: &mut F, v: &View, text: Slice<u8>) {
+    let id = f.c_loan as usize;
+    let start = f.ln_start[id];
+    let end = f.ln_end[id];
+    var stop = start as usize;
+    if (stop > text.len()) {
+        stop = text.len();
+    }
+    var line: u32 = 1;
+    var from: usize = 0;
+    for (var i: usize = 0; i < stop; i += 1) {
+        if (text[i] == b'\n') {
+            line += 1;
+            from = i + 1;
+        }
+    }
+    var column: u32 = 1;
+    for (var i = from; i < stop; i += 1) {
+        if ((text[i] & 0xc0) != 0x80) {
+            column += 1;
+        }
+    }
+    f.c_line = line;
+    f.c_column = column;
+    var taken = ArrayList<u8>.new();
+    loan_kind(&mut taken, f.ln_mut[id] != 0);
+    taken.extend_from_slice(" loan taken here".bytes());
+    note(f, start, end, taken.as_slice());
+    for (var i: usize = 0; i < f.heads.len(); i += 1) {
+        let h = f.heads[i] as usize;
+        if (start >= v.starts[h] && start < v.ends[h]) {
+            var head = ArrayList<u8>.new();
+            head.extend_from_slice(for_head_note.bytes());
+            head.extend_from_slice(for_head_way.bytes());
+            note(f, v.starts[h], v.ends[h], head.as_slice());
+            break;
+        }
+    }
+    iterator_note(f, text, start, end);
+}
+
+// borrowing.cpp `iterator_note`: a loan taken by `xs.iter()` / `xs.iter_mut()` (the receiver's
+// span, or the call's) names the live iterator and the way out.
+fn iterator_note(f: &mut F, text: Slice<u8>, start: u32, end: u32) {
+    let s = start as usize;
+    let e = end as usize;
+    if (e > text.len() || s >= e) {
+        return;
+    }
+    let loaned = text[s..e];
+    let after = text[e..text.len()];
+    var name = "iter_mut".bytes();
+    var r = iter_receiver(loaned, after, name);
+    if (r == 0) {
+        name = "iter".bytes();
+        r = iter_receiver(loaned, after, name);
+    }
+    if (r <= 1) {
+        return;
+    }
+    let receiver = loaned[0..r - 1];
+    for (var i: usize = 0; i < receiver.len(); i += 1) {
+        let c = receiver[i];
+        if (c == b'\n' || c == b';' || c == b'{' || c == b'}') {
+            return;
+        }
+    }
+    var out = ArrayList<u8>.new();
+    out.extend_from_slice("the iterator from `".bytes());
+    out.extend_from_slice(receiver);
+    out.push(b'.');
+    out.extend_from_slice(name);
+    out.extend_from_slice("()` borrows `".bytes());
+    out.extend_from_slice(receiver);
+    out.extend_from_slice("` until its last use; finish iterating before changing `".bytes());
+    out.extend_from_slice(receiver);
+    out.extend_from_slice(
+        "`, or collect the changes first and apply them after (`retain` / indices)".bytes());
+    note(f, start, end, out.as_slice());
+}
+
+// The receiver length + 1 when `after` starts `.name(` (the whole loan) or `loaned` ends
+// `.name()`; 0 = neither.
+fn iter_receiver(loaned: Slice<u8>, after: Slice<u8>, name: Slice<u8>): usize {
+    let n = name.len();
+    if (after.len() >= n + 2 && after[0] == b'.' && has_at(after, 1, name) &&
+        after[n + 1] == b'(') {
+        return loaned.len() + 1;
+    }
+    if (loaned.len() >= n + 3) {
+        let at = loaned.len() - (n + 3);
+        if (loaned[at] == b'.' && has_at(loaned, at + 1, name) && loaned[at + n + 1] == b'(' &&
+            loaned[at + n + 2] == b')') {
+            return at + 1;
+        }
+    }
+    return 0;
+}
+
+fn has_at(text: Slice<u8>, at: usize, word: Slice<u8>): bool {
+    if (at + word.len() > text.len()) {
+        return false;
+    }
+    for (var i: usize = 0; i < word.len(); i += 1) {
+        if (text[at + i] != word[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn loan_kind(out: &mut ArrayList<u8>, mutable: bool) {
+    if (mutable) {
+        out.extend_from_slice("exclusive".bytes());
+    } else {
+        out.extend_from_slice("shared".bytes());
+    }
+}
+
+fn decimal(out: &mut ArrayList<u8>, value: u32) {
+    var digits = ArrayList<u8>.new();
+    var x = value;
+    while (true) {
+        digits.push(b'0' + (x % 10) as u8);
+        x = x / 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    var i = digits.len();
+    while (i > 0) {
+        i -= 1;
+        out.push(digits[i]);
     }
 }
 
@@ -1984,6 +2213,20 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
             "a reference cannot escape the lifetime of its source storage".bytes());
     } else if (m == m_outlive) {
         out.extend_from_slice("a reference would outlive its source storage".bytes());
+    } else if (m == m_conflict) {
+        let mutable = f.ln_mut[f.c_loan as usize] != 0;
+        if (f.c_certain) {
+            out.extend_from_slice("access conflicts with ".bytes());
+            loan_kind(out, mutable);
+            out.extend_from_slice(" loan at ".bytes());
+        } else {
+            out.extend_from_slice("access may conflict: ".bytes());
+            loan_kind(out, mutable);
+            out.extend_from_slice(" loan live on a path through ".bytes());
+        }
+        decimal(out, f.c_line);
+        out.push(b':');
+        decimal(out, f.c_column);
     }
 }
 
@@ -2016,6 +2259,11 @@ pub fn reason_text(out: &mut ArrayList<u8>, r: u32) {
 
 fn bit(id: usize): u64 {
     return (1 as u64) << (id as u64);
+}
+
+// One reference exactly (borrowing.cpp `certain_reference` on the subset's plain references).
+fn single(refs: u64): bool {
+    return refs != 0 && (refs & (refs - 1)) == 0;
 }
 
 fn mut_bit(b: u32): u8 {

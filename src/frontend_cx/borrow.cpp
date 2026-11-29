@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 6;
+constexpr uint32_t facts_format = 7;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -40,15 +40,16 @@ struct Facts {
 // with one `body` pair per fn (0 = none). Stmt (sub = kind): symbol, loop_depth, value_first,
 // borrow_bits (of its type), op (1 = `=`), then the children expr, condition, place, statements,
 // body, otherwise, init, increment; B4: destructure (1 = a destructure binding, 2 = its end, 4 =
-// a part). Expr (sub = kind): symbol, terminates, operands_first, constant (1 = a constant other
-// than 0, B4: 2 = the constant 0), borrow_bits, link_name (1 = set), args, arms; B4: is_place,
-// borrow_source (a call's special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3);
-// B4 slice 2 (format 5): mutable_place, field_indices (a Member's, not a union member's).
-// MatchArm: symbols, types (borrow_bits per binding type), terminates, guard, expr, body.
-// borrow_bits (B2): 1 = the type contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its drop
-// reads loans; B4: 16 = not copyable, 32 = contains an obligation, 64 = a reference whose referent
-// contains a borrow (`type_bits`). A parent's id is below its children's (begin before the
-// children), and a node has one parent (the Crux side checks both).
+// a part; B4 slice 4: 8 = a `for` loop's `$s` head binding, borrowing.cpp `for_heads`). Expr (sub =
+// kind): symbol, terminates, operands_first, constant (1 = a constant other than 0, B4: 2 = the
+// constant 0), borrow_bits, link_name (1 = set), args, arms; B4: is_place, borrow_source (a call's
+// special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3); B4 slice 2 (format 5):
+// mutable_place, field_indices (a Member's, not a union member's). MatchArm: symbols, types
+// (borrow_bits per binding type), terminates, guard, expr, body. borrow_bits (B2): 1 = the type
+// contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its drop reads loans; B4: 16 = not
+// copyable, 32 = contains an obligation, 64 = a reference whose referent contains a borrow
+// (`type_bits`). A parent's id is below its children's (begin before the children), and a node has
+// one parent (the Crux side checks both).
 class BodyWriter {
   public:
     explicit BodyWriter(ast::Arena& out) : a(out) {}
@@ -154,7 +155,8 @@ class BodyWriter {
             put(pairs, CxfTag_op, 1);
         }
         if (const uint32_t bits = (s.destructure ? 1U : 0U) | (s.destructure_end ? 2U : 0U) |
-                                  (s.destructure_part ? 4U : 0U)) {
+                                  (s.destructure_part ? 4U : 0U) |
+                                  (s.kind == Stmt::Binding && s.name.starts_with("$s") ? 8U : 0U)) {
             put(pairs, CxfTag_destructure, bits);
         }
         const auto child = [&](uint32_t tag, uint32_t value) {
@@ -304,9 +306,10 @@ void return_facts(const Function* fn, Facts& facts) {
 }
 
 // Words (compiler/src/borrow/dump.cx `run`): format, unit count, then per unit its module name,
-// fn count and per fn its link name, then (B4) its parameter count and per parameter (symbol,
-// borrow_bits), then (format 6) its `return_facts`; strings as (start, end) byte ranges. The
-// body arena has one root `body` pair per fn in the same order.
+// (format 7) its source text (E0202's loan line:col and notes), fn count and per fn its link name,
+// then (B4) its parameter count and per parameter (symbol, borrow_bits), then (format 6) its
+// `return_facts`; strings as (start, end) byte ranges. The body arena has one root `body` pair per
+// fn in the same order.
 bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns, Facts& facts) {
     facts.words = {facts_format, narrow(program.units.size())};
     // Per unit its fns in check order (borrow_dump.cpp y_unit); body pairs in the same order.
@@ -315,6 +318,8 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
     const auto units = borrow_dump_by_unit(program, fns);
     for (size_t i = 0; i < program.units.size(); ++i) {
         facts.text(program.units[i]->module.name);
+        const Source* unit_source = program.units[i]->source;
+        facts.text(unit_source ? std::string_view(unit_source->text) : std::string_view());
         facts.words.push_back(narrow(units[i].size()));
         for (const size_t k : units[i]) {
             facts.text(fns[k].name);
@@ -413,6 +418,7 @@ bool borrow_selftest() {
         Facts facts;
         facts.words = {facts_format, 1};
         facts.text("m");
+        facts.text("");
         facts.words.push_back(2);
         facts.text("f");
         facts.words.push_back(0);
@@ -451,9 +457,10 @@ bool borrow_selftest() {
     if (loop(0) != CxfBorrowStatus_checked) {
         return false;
     }
-    // One tampered copy per bound: format, unit count past the words, fn count past the words,
-    // a string past the bytes, a reversed range, a parameter count past the words (B4), a return
-    // name past the bytes and a further-source count past the words (format 6), trailing words.
+    // One tampered copy per bound: format, unit count past the words, a source text past the
+    // bytes (format 7), fn count past the words, a string past the bytes, a reversed range, a
+    // parameter count past the words (B4), a return name past the bytes and a further-source count
+    // past the words (format 6), trailing words.
     auto tampered = [&](size_t word, uint32_t value) {
         Facts copy = sample;
         copy.words[word] = value;
@@ -464,9 +471,10 @@ bool borrow_selftest() {
     Facts empty;
     empty.words = {facts_format};
     const bool refused =
-        tampered(0, 1) && tampered(1, 2) && tampered(4, 3) && tampered(4, 0x7fffffff) &&
-        tampered(6, 99) && tampered(5, 3) && tampered(7, 7) && tampered(7, 0x7fffffff) &&
-        tampered(10, 99) && tampered(12, 9) && tampered(12, 0x7fffffff) &&
+        tampered(0, 1) && tampered(1, 2) && tampered(5, 99) && tampered(6, 3) &&
+        tampered(6, 0x7fffffff) && tampered(8, 99) && tampered(7, 3) && tampered(9, 7) &&
+        tampered(9, 0x7fffffff) && tampered(12, 99) && tampered(14, 9) &&
+        tampered(14, 0x7fffffff) &&
         borrow_words(session, trailing, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, empty, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, sample, &out, true) == CxfBorrowStatus_invalid &&
