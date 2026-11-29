@@ -931,6 +931,43 @@ Implementation notes (c3 part 7, `p3-2k`, 2026-11-29): 41807 → 47985 of 77185 
   memory-intrinsic 28 / memory-forget 3 / int-static 6. (5) method-type-args 122 + expr-tag-289 287.
   (6) spelled-type: diagnostics naming aliases / C scalars need spelling tracking.
 
+Implementation notes (c3 part 8, `p3-2l`, 2026-11-29): 47864 → 51104 of 77031 bodies equal (rebased main
+corpus), 0 new diffs in types / borrow / diags / tokens / ast / resolve.
+- D-P3.200 written body types (annotations, call type args) the local table cannot name go through
+  declare::body_type = declare's resolve_type in the body's unit + type-parameter scope: imported generic
+  instances, plain / generic aliases, C scalars, body-only instances. A resolution that would add a
+  diagnostic, punt or queue a new instance request rolls back and the body keeps punting (dumped instance
+  list stays C++'s). generic-type-arg 1139 → 0, annotation 196 → 3.
+- D-P3.201 size_of / align_of / transmute sizes via declare::layout, a port of laid_out (ir_shape +
+  named_body over IrTypes alloc_size / alignment): scalars, pointers, refs, slices, fat refs, optionals,
+  results, fixed arrays, plain / built-instance structs + enums ({i32, {payload}...}; fields pass records
+  ne_vat / ne_vn). SIMD, odd-width ints, tuples, c / distinct / annotated / opaque records, parametric
+  instances punt. memory-layout 370 → 0, memory-size 28 → 0.
+- D-P3.202 built-in pointer methods (pointer_method / pointer_method_type): add / sub / offset,
+  wrapping_*, diff, addr, with_addr, expose_provenance, cast<U> / cast_mut / cast_const, read* / write*,
+  drop_in_place on `T*` / `const T*` receivers (local, path, call result) → PointerMethod (30); unsafe,
+  const-write, type-arg, arity, void-pointee rules, then the result type; hint() answers the same;
+  cast<U> resolves U as a pointee (body_type `pointee` flag: `void`, `c opaque`). c opaque access (E0607)
+  and borrow-holding pointee reads (D665) print display_type → punt. method-receiver-9 1429 → 0,
+  method-receiver-10 209 → 0, method-pointer 1031 → 0, method-type-args 122 → 4.
+- D-P3.203 memory::forget of a record checks when declare::forget_clear proves no linear value inside
+  (element / error chains, fields, instance bound fields, `linear` param args recursively) → neither
+  holds_linear nor contains_released_linear fires; else punt. memory-forget 3 (194 once bodies reached
+  further) → 0. D-P3.204 memory::c_zeroed<T> of a record via declare::zero_valid (zero_valid_failure's
+  accepting paths: numbers, bool / char, sized arrays, `T*?`, c enums, destructor-free concrete structs /
+  c unions with zero-valid fields); E0832 reasons name display_type → punt.
+- D-P3.205 spelled bodies (`c_int` / alias bindings) punt spelled-type only when the failing message
+  prints a type (say_scalar / say_ref / record-name loops set `typed`); type-free diagnostics check.
+- Shared declare.cx edits (lane A note): body_type (+ pointee flag), layout, nominal_opaque,
+  type_stores_borrow, forget_clear, zero_valid; fields pass ne_vat / ne_vn.
+- Tests: test_frontend_cx `BODY_WRITTEN_TYPE_*`, `BODY_LAYOUT_*`, `BODY_POINTER_METHOD_*`,
+  `BODY_FORGET_ZEROED_*`, `BODY_SPELLED_*` (each fails on its base binary).
+- Carry (exact): (1) result-type 28: std json `ArrayList<T: Decode>` / `Option<T: Decode>` extension
+  sigs (Self of an imported / builtin generic owner); needs a std-unit body test. (2) if-expr 1 (`if let`
+  expression, D1107) + return-wrap 1. (3) memory-intrinsic 28 + int-static 6 (`T.from_le_bytes` text
+  rewrite + int methods). (4) method-type-args 4 + expr-tag-289. (5) deref-pointer 681, coerce-type 126
+  (`u8*` → `const u8*`). (6) spelled-type diagnostics that print a type need spelling tracking.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
