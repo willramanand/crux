@@ -180,9 +180,9 @@ pub interface Decode {
     }
 
     fn decode_json(r: &mut Reader): Self fails Error {
-        if (meta::has_hidden<Self>()) {
-            return err(r.error_at_token(.wrong_type));
-        }
+        // UA2: checked per conformance; a hidden field could never be filled in.
+        static_assert(!meta::has_hidden<Self>(),
+                      "derived Decode needs every field pub or @meta::fields(\"all\")");
         let open_tok = try r.next();
         if (open_tok != .begin_object) {
             return err(r.error_at_token(.wrong_type));
@@ -356,6 +356,9 @@ pub interface Decode {
 /// `const for` object serializer honoring `@json::{Member, Skip}`.
 pub interface Encode {
     fn encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
+        // UA2: checked per conformance; skipping a hidden field would drop data silently.
+        static_assert(!meta::has_hidden<Self>(),
+                      "derived Encode needs every field pub or @meta::fields(\"all\")");
         try w.begin_object();
         const for <F: Encode>(f in meta::fields<Self>()) {
             if (!f.has<Skip>()) {

@@ -6684,6 +6684,15 @@ class Checker {
         std::string site_module;
         bool is_enum = false;
     };
+    // UA2: a block `static_assert` in a generic / default body whose condition asks
+    // `meta::has_hidden` about a type parameter; it holds per instance, so it is checked where the
+    // body meets concrete types (a conformance using the default body, a concrete call).
+    struct StaticAssertReq {
+        const Function* fn = nullptr;
+        const Expr* condition = nullptr;
+        std::string message;
+        std::string site_module;
+    };
     struct ConcreteGenericCall {
         const Function* fn = nullptr;
         std::vector<Type> args;
@@ -6698,6 +6707,7 @@ class Checker {
 
   private:
     std::vector<ConstForReq> fn_const_for_reqs;
+    std::vector<StaticAssertReq> fn_static_assert_reqs;
     std::vector<ConcreteGenericCall> concrete_generic_calls;
     std::vector<GenericCallEdge> generic_call_edges;
     bool is_self_record_ok(const Type& t) {
@@ -15047,6 +15057,17 @@ class Checker {
         return std::any_of(e.args.begin(), e.args.end(),
                            [](const E& arg) { return arg && reads_literal_part(*arg); });
     }
+    // UA2: `e` asks `meta::has_hidden` about a type that mentions a type parameter (left
+    // unfolded as a PointerMethod), so it folds only per instance. A generic layout query
+    // stays E0835 (test_static_assert pins it).
+    static bool asks_generic_query(const Expr& e) {
+        if (e.kind == Expr::PointerMethod && e.text == "meta_has_hidden" &&
+            type_mentions_parameter(e.cast_type)) {
+            return true;
+        }
+        return std::any_of(e.args.begin(), e.args.end(),
+                           [](const auto& a) { return a && asks_generic_query(*a); });
+    }
     void static_assertion(E& e, bool keep_operands = false) {
         if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
@@ -15065,6 +15086,19 @@ class Checker {
             if (outcome.error.empty() && outcome.value) {
                 e->args[0]->constant = *outcome.value;
             }
+        }
+        if (!e->args[0]->constant && keep_operands && current_function &&
+            asks_generic_query(*e->args[0])) {
+            // UA2: the condition holds per instance (`!meta::has_hidden<Self>()` in a default
+            // interface body); the program pass checks it at each conformance / concrete call.
+            fn_static_assert_reqs.push_back(
+                {current_function, e->args[0].get(), message, module.name});
+            e->kind = Expr::Boolean;
+            e->text = "true";
+            e->type = Type{"bool"};
+            e->constant = Wide(1);
+            e->is_place = false;
+            return;
         }
         if (!e->args[0]->constant) {
             s.fail("E0835", "static_assert condition is not a constant: " + message,
@@ -21721,6 +21755,9 @@ class Checker {
     const std::vector<ConstForReq>& const_for_reqs() const {
         return fn_const_for_reqs;
     }
+    const std::vector<StaticAssertReq>& static_assert_reqs() const {
+        return fn_static_assert_reqs;
+    }
     const std::vector<ConcreteGenericCall>& concrete_calls() const {
         return concrete_generic_calls;
     }
@@ -28080,6 +28117,8 @@ class Phases {
         // derived interface default bodies (errors reported at call / conformance site).
         std::unordered_map<const Function*, std::vector<Checker::ConstForReq>> reqs_by_fn;
         std::unordered_map<const Function*, std::vector<Checker::GenericCallEdge>> edges_by_fn;
+        std::unordered_map<const Function*, std::vector<const Checker::StaticAssertReq*>>
+            asserts_by_fn;
         for (size_t index : units_in_order()) {
             if (!checkers[index]) {
                 continue;
@@ -28090,7 +28129,41 @@ class Phases {
             for (const auto& edge : checkers[index]->generic_edges()) {
                 edges_by_fn[edge.caller].push_back(edge);
             }
+            for (const auto& req : checkers[index]->static_assert_reqs()) {
+                asserts_by_fn[req.fn].push_back(&req);
+            }
         }
+        // UA2: a deferred `static_assert` of `fn`, evaluated as its instance for `args`; the
+        // failure (or a condition that still does not fold) is reported at `span` of `source`.
+        lowering::IrTypes assert_types;
+        const auto check_asserts = [&](const Function& fn, const std::vector<Type>& args,
+                                       Source& source, Span span, const std::string& where) {
+            const auto found = asserts_by_fn.find(&fn);
+            if (found == asserts_by_fn.end()) {
+                return;
+            }
+            for (const auto& arg : args) {
+                if (type_mentions_parameter(arg)) {
+                    return;
+                }
+            }
+            for (const Checker::StaticAssertReq* req : found->second) {
+                const auto hooks = const_generics_of(program, assert_types, req->site_module);
+                const auto outcome = const_eval::expression_in(
+                    *req->condition,
+                    [&](const Expr& call) { return const_callee_of(program, call, false); }, hooks,
+                    fn, args);
+                if (!outcome.error.empty() || !outcome.value) {
+                    source.fail("E0835",
+                                where +
+                                    ": static_assert condition is not a constant: " + req->message,
+                                span);
+                }
+                if (*outcome.value == 0) {
+                    source.fail("E0835", where + ": static_assert failed: " + req->message, span);
+                }
+            }
+        };
         if (!default_conformance_uses.empty()) {
             for (const auto& use : default_conformance_uses) {
                 if (type_mentions_parameter(use.target)) {
@@ -28221,6 +28294,9 @@ class Phases {
                                 }
                             }
                         }
+                        check_asserts(*fn, cur_args, *use.unit->source, use.span,
+                                      "in conformance " + display_type(use.target) + " impl " +
+                                          use.interface->name);
                         if (const auto found_edges = edges_by_fn.find(fn);
                             found_edges != edges_by_fn.end()) {
                             for (const auto& edge : found_edges->second) {
@@ -28262,6 +28338,21 @@ class Phases {
                         }
                     }
                 });
+            }
+        }
+        if (!asserts_by_fn.empty()) {
+            for (size_t index : units_in_order()) {
+                if (!checkers[index]) {
+                    continue;
+                }
+                for (const auto& call : checkers[index]->concrete_calls()) {
+                    if (asserts_by_fn.count(call.fn) != 0) {
+                        recover(*call.unit->source, [&] {
+                            check_asserts(*call.fn, call.args, *call.unit->source, call.call_span,
+                                          "in call to '" + call.fn->name + "'");
+                        });
+                    }
+                }
             }
         }
         if (!reqs_by_fn.empty()) {

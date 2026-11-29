@@ -1195,6 +1195,20 @@ Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generi
     }
 }
 
+Outcome expression_in(const Expr& e, const Resolve& resolve, const Generics& generics,
+                      const Function& instance_of, std::vector<Type> type_args) {
+    Machine machine{resolve};
+    machine.generics = &generics;
+    machine.instance_of = &instance_of;
+    machine.instance_args = std::move(type_args);
+    try {
+        Value v = machine.eval(e);
+        return {v.bits, std::move(v), {}, {}};
+    } catch (const Failure& failure) {
+        return {std::nullopt, std::nullopt, failure.why, failure.at};
+    }
+}
+
 Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve,
              const Generics* generics, std::vector<Type> type_args) {
     Machine machine{resolve};

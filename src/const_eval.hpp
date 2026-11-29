@@ -59,6 +59,11 @@ double float_value(Wide bits);
 // condition): folded constants, operators, calls to const fns.
 // Without `generics`, a generic const fn call fails evaluation (E0835 at the caller).
 Outcome expression(const Expr& e, const Resolve& resolve, const Generics* generics = nullptr);
+// UA2: `e` from the body of generic `instance_of` (a default interface body, a generic fn),
+// evaluated as that body's instance for `type_args` (a deferred block `static_assert` over
+// `meta::has_hidden<Self>()`).
+Outcome expression_in(const Expr& e, const Resolve& resolve, const Generics& generics,
+                      const Function& instance_of, std::vector<Type> type_args);
 // Calls `f` with already folded argument values; a generic `f` runs as the instance for
 // `type_args` through `generics` (an array length `u8[stride_of<T>()]`).
 Outcome call(const Function& f, const std::vector<Wide>& args, const Resolve& resolve,

@@ -44169,6 +44169,75 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f'rc={run.returncode}\n{run.stdout}\n{run.stderr}')
 
+    def test_json_derived_refuses_hidden_fields(self):
+        # UA2: the derived Encode / Decode default bodies `static_assert(!meta::has_hidden<Self>())`,
+        # checked per conformance: a private field without @meta::fields("all") is E0835 at the
+        # `impl` (old: Encode skipped the field silently, Decode failed only at run time).
+        hidden = (
+            'module main;\n'
+            'import std::json as json;\n'
+            'pub struct Secret impl json::Encode, json::Decode {\n'
+            '    pub name: i32;\n'
+            '    token: i32;\n'
+            '}\n'
+            'fn main(): i32 { discard Secret { name: 1, token: 2 }; return 0; }\n'
+        )
+        data = self.reject(hidden, "E0835")
+        messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0835"]
+        self.assertEqual(len(messages), 2, data)
+        self.assertTrue(any("impl Encode" in m and "derived Encode" in m for m in messages), data)
+        self.assertTrue(any("impl Decode" in m and "derived Decode" in m for m in messages), data)
+        # A conformance with its own body never meets the default assertion.
+        self.accept(
+            'module main;\n'
+            'import std::json as json;\n'
+            'import std::memory::AllocError;\n'
+            'pub struct Secret impl json::Encode {\n'
+            '    pub name: i32;\n'
+            '    token: i32;\n'
+            '}\n'
+            'pub fn Secret.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) '
+            'fails json::WriteError<AllocError> { return self.name.encode_json(w); }\n'
+            'fn main(): i32 { discard Secret { name: 1, token: 2 }; return 0; }\n'
+        )
+        # The same deferral in a plain generic fn: checked per concrete call, with visibility
+        # from the generic's module (vault's private field is hidden from main).
+        vault = ('module vault;\n'
+                 'pub struct Secret { pub name: i32; token: i32; }\n'
+                 'pub struct Open { pub name: i32; }\n'
+                 'pub fn mk(): Secret { return Secret { name: 1, token: 2 }; }\n')
+        generic_main = ('module main;\n'
+                        'import std::meta;\n'
+                        'import vault;\n'
+                        'fn needs_open<T: meta::Record>() {\n'
+                        '    static_assert(!meta::has_hidden<T>(), "T must be open");\n'
+                        '}\n'
+                        'fn main(): i32 {\n'
+                        '    needs_open<vault::Open>();\n'
+                        '    needs_open<vault::Secret>();\n'
+                        '    discard vault::mk();\n'
+                        '    return 0;\n'
+                        '}\n')
+        src = self.module_fixture({'vault.cx': vault, 'main.cx': generic_main})
+        data = self.envelope(self.invoke('check', src, '--format', 'json'))
+        found = [(d['code'], d['message'], d['primary_span']['start_line'])
+                 for d in data['diagnostics']]
+        self.assertEqual(found, [('E0835', "in call to 'needs_open': static_assert failed: "
+                                  'T must be open', 9)], data)
+        # Positive controls: every field pub, or @meta::fields("all").
+        self.accept(
+            'module main;\n'
+            'import std::json as json;\n'
+            'pub struct Open impl json::Encode, json::Decode { pub name: i32; pub token: i32; }\n'
+            '@meta::fields("all")\n'
+            'pub struct Shown impl json::Encode, json::Decode { pub name: i32; token: i32; }\n'
+            'fn main(): i32 {\n'
+            '    discard Open { name: 1, token: 2 };\n'
+            '    discard Shown { name: 1, token: 2 };\n'
+            '    return 0;\n'
+            '}\n'
+        )
+
     def test_json_typed_decode_encode(self):
         # J.7: typed decode / encode via UA const for + @json::{Member,Skip,Default,DenyUnknown}
         # + foreign (ArrayList<T>) & Option<T> D-C294 conditional conformances + security bounds.
@@ -44176,6 +44245,7 @@ fn main(): i32 {
         secret_mod = (
             'module vault;\n'
             'import std::json as json;\n'
+            '@meta::fields("all")\n'
             'pub struct Sealed impl json::Decode {\n'
             '    pub visible: i32;\n'
             '    hidden: i32;\n'
@@ -44345,7 +44415,8 @@ fn main(): i32 {
             '    match json::decode<f32>("1e100") { ok(_) => { return ok(31); }, err(e) => { if (e.kind != .number_out_of_range) { return ok(32); } } }\n'
             '    match json::decode<StrictEndpoint>("{\\"addr\\":123,\\"port\\":1}") { ok(_) => { return ok(33); }, err(e) => { if (e.kind != .wrong_type) { return ok(34); } } }\n'
             '    match json::decode<StrictEndpoint>("{\\"addr\\":\\"a\\",\\"port\\":1} extra") { ok(_) => { return ok(35); }, err(e) => { if (e.kind != .trailing_content) { return ok(36); } } }\n'
-            '    match json::decode<vault::Sealed>("{\\"visible\\":1}") { ok(_) => { return ok(37); }, err(e) => { if (e.kind != .wrong_type) { return ok(38); } } }\n'
+            '    match json::decode<vault::Sealed>("{\\"visible\\":1}") { ok(_) => { return ok(37); }, err(e) => { if (e.kind != .missing_field) { return ok(38); } } }\n'
+            '    match json::decode<vault::Sealed>("{\\"visible\\":1,\\"hidden\\":2}") { ok(v) => { if (v.visible != 1) { return ok(39); } }, err(_e) => { return ok(40); } }\n'
             '    return ok(0);\n'
             '}\n'
             '\n'
