@@ -426,6 +426,7 @@ struct Conf {
     if_rq_first: ArrayList<u32>;
     if_rq_count: ArrayList<u32>;
     rq_all: ArrayList<u32>;
+    rq_default: ArrayList<u8>;
     /// sig_lines' result (sig_body's last resolved signature).
     res: u32;
     lined: bool;
@@ -576,6 +577,7 @@ fn Conf.new(): Conf {
         if_rq_first: ArrayList<u32>.new(),
         if_rq_count: ArrayList<u32>.new(),
         rq_all: ArrayList<u32>.new(),
+        rq_default: ArrayList<u8>.new(),
         res: 0,
         lined: false,
         fs_ok: ArrayList<u8>.new(),
@@ -696,6 +698,7 @@ fn Conf.reset(self: &mut Conf) {
     self.if_rq_first.clear();
     self.if_rq_count.clear();
     self.rq_all.clear();
+    self.rq_default.clear();
     self.ig_first.clear();
     self.ig_name.clear();
     self.ig_def.clear();
@@ -2699,6 +2702,16 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
             c.cf_statement[i as usize] = 0;
             continue;
         }
+        let target_node = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        let tname = type_name(v, target_node);
+        let may_be_foreign_or_opt =
+            (slice::eq<u8>(tname, "Option".bytes()) &&
+             !(target_node != 0 && view::has(v, target_node, CxfTag.args)) &&
+             !scope_item(c, v, root, "Option".bytes())) ||
+            last_dot(tname, tname.len()) != tname.len();
+        if (may_be_foreign_or_opt) {
+            continue;
+        }
         if (c.cf_poison[i as usize] == 1) {
             continue;
         }
@@ -3769,6 +3782,19 @@ fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32, member: bool): u
     if (!local_owner && target.len() == 0 && !member) {
         sealed = sealed_owner(builtin_owner(c, owner));
     }
+    var stmt_params: u32 = 0;
+    if (params == 0 && member) {
+        let oid = c.names.intern(owner);
+        for (var i: usize = 0; i < c.made.len(); i += 1) {
+            if (c.made[i] == oid) {
+                let d = c.made_node[i];
+                if (view::count(v, d, CxfTag.statement_generics) != 0) {
+                    stmt_params = d;
+                }
+                break;
+            }
+        }
+    }
     // D1071: a bare re-spell (no bounds) reports through reject_explicit_owner_args.
     let bounded = view::count(v, f, CxfTag.owner_bounds);
     var respell = bounded != 0;
@@ -3778,7 +3804,7 @@ fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32, member: bool): u
     }
     let bounds_start = view::num(v, f, CxfTag.owner_bounds_span, 0);
     let bounds_end = view::num(v, f, CxfTag.owner_bounds_span_end, 0);
-    if (params == 0 && sealed != sealed_view && sealed != sealed_optional) {
+    if (params == 0 && stmt_params == 0 && sealed != sealed_view && sealed != sealed_optional) {
         if (bounded != 0 && !respell) {
             msg_start(c);
             msg_text(c, "`");
@@ -3796,6 +3822,12 @@ fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32, member: bool): u
         let count = view::count(v, params, CxfTag.generics);
         for (var i: u32 = 0; i < count; i += 1) {
             let g = child(c, v, params, CxfTag.generics, i, ast::k_generic);
+            adopted.push(g);
+        }
+    } else if (stmt_params != 0) {
+        let count = view::count(v, stmt_params, CxfTag.statement_generics);
+        for (var i: u32 = 0; i < count; i += 1) {
+            let g = child(c, v, stmt_params, CxfTag.statement_generics, i, ast::k_generic);
             adopted.push(g);
         }
     } else {
@@ -3904,9 +3936,13 @@ fn respell_fits(c: &mut C, v: &View, f: u32, onode: u32): bool {
         adopted.push(0);
         return owner_bounds_fit(c, v, f, adopted.as_slice());
     }
-    let count = view::count(v, onode, CxfTag.generics);
+    var tag = CxfTag.generics;
+    if (v.kinds[onode as usize] == ast::k_conformance) {
+        tag = CxfTag.statement_generics;
+    }
+    let count = view::count(v, onode, tag);
     for (var i: u32 = 0; i < count; i += 1) {
-        let g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+        let g = child(c, v, onode, tag, i, ast::k_generic);
         if (g == 0) {
             return false;
         }
@@ -4389,6 +4425,7 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
             let rn = child(c, v, node, CxfTag.requirements, j, ast::k_function);
             if (rn != 0) {
                 c.cf.rq_all.push(c.names.intern(view::name(v, rn)));
+                c.cf.rq_default.push(bit(view::has(v, rn, CxfTag.body)));
             }
         }
         c.cf.if_rq_count.push(c.cf.rq_all.len() as u32 - c.cf.if_rq_first[c.cf.if_rq_first.len() - 1]);
@@ -4422,6 +4459,21 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
                 let t = owner_template(c, v, node);
                 if (t != 0 && view::count(v, t, CxfTag.generics) == c.d_owner[k]) {
                     onode = t;
+                } else if (t == 0 && member == 1) {
+                    let nbytes = view::name(v, node);
+                    let dot = last_dot(nbytes, nbytes.len());
+                    if (dot != nbytes.len()) {
+                        let oid = c.names.intern(nbytes[0..dot]);
+                        for (var m: usize = 0; m < c.made.len(); m += 1) {
+                            if (c.made[m] == oid) {
+                                let d = c.made_node[m];
+                                if (view::count(v, d, CxfTag.statement_generics) == c.d_owner[k]) {
+                                    onode = d;
+                                }
+                                break;
+                            }
+                        }
+                    }
                 } else if (t == 0 && c.d_owner[k] == 1) {
                     // adopt_owner_generics' sealed view / optional owner: one plain `T`.
                     onode = sealed_onode;
@@ -4692,9 +4744,13 @@ fn generics_head(c: &mut C, v: &View, node: u32, kind: u8, poisoned: bool) {
 // checker.cpp resolve_bounds(unit, generics, false) over one template's parameters; each
 // parameter's line goes to `b_out` and its bounds to the pool from `tp` on.
 fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
-    let count = view::count(v, node, CxfTag.generics);
+    var tag = CxfTag.generics;
+    if (v.kinds[node as usize] == ast::k_conformance) {
+        tag = CxfTag.statement_generics;
+    }
+    let count = view::count(v, node, tag);
     for (var i: u32 = 0; i < count; i += 1) {
-        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        let g = child(c, v, node, tag, i, ast::k_generic);
         if (g == 0) {
             return stop;
         }
@@ -5381,9 +5437,14 @@ fn record_params(c: &mut C, v: &View, node: u32) {
     if (node == 0) {
         return;
     }
-    let count = view::count(v, node, CxfTag.generics);
+    let stmt = v.kinds[node as usize] == ast::k_conformance;
+    var tag = CxfTag.generics;
+    if (stmt) {
+        tag = CxfTag.statement_generics;
+    }
+    let count = view::count(v, node, tag);
     for (var i: u32 = 0; i < count; i += 1) {
-        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        let g = child(c, v, node, tag, i, ast::k_generic);
         if (g == 0) {
             return;
         }
@@ -5397,7 +5458,7 @@ fn record_params(c: &mut C, v: &View, node: u32) {
         if (flag(v, g, CxfTag.linear)) {
             flags |= tp_linear;
         }
-        if (view::count(v, g, CxfTag.bounds) != 0) {
+        if (!stmt && view::count(v, g, CxfTag.bounds) != 0) {
             flags |= tp_bounded;
         }
         c.g.tp_name.push(c.names.intern(view::name(v, g)));
@@ -6327,6 +6388,9 @@ fn generic_target(c: &mut C, v: &View, t: u32, is_enum: bool): u8 {
 
 // conformance_key: the nominal a conformance is recorded for (an instance's template, D479).
 fn conform_key(c: &mut C, t: u32): u32 {
+    if (c.types.kind(t) == table::k_optional) {
+        return c.types.make(table::k_optional, 0, 0);
+    }
     let i = instance_of(c, t);
     if (i == 0 || c.g.i_nom[i - 1] == tuple_nom) {
         return t;
@@ -7420,23 +7484,31 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         return punt(c, "conform-simd");
     }
     let kind = c.types.kind(target);
+    let is_option = kind == table::k_optional;
+    let inst = instance_of(c, target);
     var n: usize = 0;
     if (kind == table::k_struct || kind == table::k_enum) {
         n = nominal_of(c, target);
-        if (n == 0 || ((target as usize) < c.g.ty_inst.len() && c.g.ty_inst[target as usize] != 0)) {
+        if (n == 0 && inst != 0 && c.g.i_nom[inst - 1] != tuple_nom &&
+            view::count(v, d, CxfTag.statement_generics) != 0) {
+            n = c.g.i_nom[inst - 1] as usize + 1;
+        }
+        if (n == 0 || (inst != 0 && view::count(v, d, CxfTag.statement_generics) == 0)) {
             return punt(c, "conform-instance");
         }
     }
     let structure = kind == table::k_struct;
-    let primitive = kind == table::k_scalar && bits(c.names.bytes_of(c.types.operand(target))) != 0;
-    if (!structure && kind != table::k_enum && !primitive) {
+    let primitive = is_option || (kind == table::k_scalar && bits(c.names.bytes_of(c.types.operand(target))) != 0);
+    if (!is_option && !structure && kind != table::k_enum && !primitive) {
         return sig_span_fail(c, "E0901", "impls for this kind of type are not implemented", tstart, tend);
     }
     let own_mod = c.u_module[u as usize];
     var tmod = no_index;
     var tname: u32 = 0;
     var type_public = true;
-    if (n != 0) {
+    if (is_option) {
+        tname = c.names.intern("Option".bytes());
+    } else if (n != 0) {
         tmod = c.u_module[c.g.n_unit[n - 1] as usize];
         tname = c.n_name[n - 1];
         type_public = c.n_public[n - 1] == 1;
@@ -7466,7 +7538,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         }
         return fail(c, "E0415", dstart, dend);
     }
-    if (primitive && !slice::eq<u8>(written.as_slice(), c.names.bytes_of(c.types.operand(target)))) {
+    if (primitive && !is_option && !slice::eq<u8>(written.as_slice(), c.names.bytes_of(c.types.operand(target)))) {
         msg_start(c);
         msg_text(c, "conformance through an alias is not supported; name the primitive '");
         if (!display_type(c, target)) {
@@ -7488,7 +7560,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
             return sig_span_fail(c, "E0111", "conformance through an alias is not supported; name the type by its module path", tstart, tend);
         }
     }
-    if (!foreign && c.names.intern(written.as_slice()) != tname) {
+    if (!foreign && !is_option && c.names.intern(written.as_slice()) != tname) {
         msg_start(c);
         if (last_dot(written.as_slice(), written.len()) != written.len()) {
             msg_text(c, "conformance through a qualified path");
@@ -7515,6 +7587,12 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         return rc;
     }
     conform_declare(c, x, target);
+    let rcond = conform_conditions(c, v, root, d);
+    if (rcond != ok) {
+        return rcond;
+    }
+    let ckey = conform_key(c, target);
+    cond_slot(c, x as u32, ckey, view::count(v, d, CxfTag.statement_generics) != 0);
     var cargs = ArrayList<u32>.new();
     for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
         let at = c.cf.ca_type[a];
@@ -7635,6 +7713,12 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         if (rj == no_index) {
             return punt(c, "conform-req");
         }
+        if (view::count(v, f, CxfTag.owner_bounds) != 0) {
+            let rb = conform_bounded(c, v, d, f, path_id);
+            if (rb != ok) {
+                return rb;
+            }
+        }
         let rl = conform_lends(c, v, rj as usize, k, f, self_id);
         if (rl != ok) {
             return rl;
@@ -7674,7 +7758,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     let qfirst = c.cf.if_rq_first[x] as usize;
     for (var q = qfirst; q < qfirst + c.cf.if_rq_count[x] as usize; q += 1) {
         let rname = c.cf.rq_all[q];
-        if (listed(c.cf.implemented.as_slice(), rname)) {
+        if (listed(c.cf.implemented.as_slice(), rname) || c.cf.rq_default[q] != 0) {
             continue;
         }
         msg_start(c);
@@ -9451,9 +9535,6 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     // A statement member splits at its last dot (`fn sv.StringView.m`).
     let member = c.s.fn_member[k] == 1;
     if (member) {
-        if (onode != 0) {
-            return punt(c, "sig-member-owner");
-        }
         dot = last_dot(name, name.len());
     }
     let method = dot != name.len() && !destructor;
@@ -9469,7 +9550,8 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
     }
     var record = no_index;
     if (method && member) {
-        // adopt_owner_generics: `Self` is the statement's written target (replace_self).
+        // adopt_owner_generics: `Self` is the statement's written target (replace_self), or
+        // the resolved generic/Option target when statement_generics is present.
         let owner_id = c.names.intern(name[0..dot]);
         method_id = c.names.intern(name[dot + 1..name.len()]);
         let first = c.s.u_st_first[c.unit as usize] as usize;
@@ -9478,7 +9560,11 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
             if (t != 0 && c.names.intern(type_name(v, t)) == owner_id) {
                 record = i as u32;
-                c.s.self_node = t;
+                if (onode != 0 && c.s.st_type[i] != 0) {
+                    c.s.self_type = c.s.st_type[i];
+                } else {
+                    c.s.self_node = t;
+                }
                 break;
             }
         }
@@ -9563,7 +9649,11 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         c.g.sc_linear.push(0);
         c.g.sc_tp.push(tp);
     } else if (onode != 0) {
-        owners = view::count(v, onode, CxfTag.generics);
+        var otag = CxfTag.generics;
+        if (v.kinds[onode as usize] == ast::k_conformance) {
+            otag = CxfTag.statement_generics;
+        }
+        owners = view::count(v, onode, otag);
         if (!template_scope(c, v, onode, tp, false)) {
             return stop;
         }
@@ -9584,13 +9674,18 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
             c.g.sc_tp.push(tp + owners + i);
         }
     }
+    let stmt_owner = onode != 0 && onode != sealed_onode && v.kinds[onode as usize] == ast::k_conformance;
     let generics = owners + view::count(v, node, CxfTag.generics);
     for (var i: u32 = 0; i < generics; i += 1) {
         var g: u32 = 0;
         var w: u32 = 0;
         if (i < owners) {
             if (onode != sealed_onode) {
-                g = child(c, v, onode, CxfTag.generics, i, ast::k_generic);
+                var otag = CxfTag.generics;
+                if (stmt_owner) {
+                    otag = CxfTag.statement_generics;
+                }
+                g = child(c, v, onode, otag, i, ast::k_generic);
             }
             if (respelled != 0) {
                 w = child(c, v, node, CxfTag.owner_bounds, i, ast::k_generic);
@@ -9606,7 +9701,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                     flags |= tp_linear;
                 }
                 var owned: u32 = 0;
-                if (g != 0) {
+                if (g != 0 && !stmt_owner) {
                     owned = view::count(v, g, CxfTag.bounds);
                 }
                 if (owned + view::count(v, w, CxfTag.bounds) != 0) {
@@ -9614,16 +9709,29 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                 }
                 c.g.tp_flags[p] = flags;
             }
-            if (onode == sealed_onode) {
-                // The merged sealed T is the re-spell itself (the owner's adds nothing).
+            if (onode == sealed_onode || stmt_owner) {
+                // Sealed T or statement-record owner param (bounds stripped in adopt_owner_generics):
+                // bounds come only from the member's own owner_bounds (`w`).
                 let mark = c.b_out.len();
                 var r = ok;
                 if (w != 0) {
-                    r = parameter_bounds(c, v, v.root, w, 0, tp as usize, true);
+                    r = parameter_bounds(c, v, v.root, w, 0, (tp + i) as usize, true);
                 } else {
                     c.bound_ifs.clear();
-                    keep_bounds(c, tp as usize, false, false, false, false);
-                    c.b_out.extend_from_slice("    bound \"T\" 0 0 0 0 0 -\n".bytes());
+                    keep_bounds(c, (tp + i) as usize, false, false, false, false);
+                    c.b_out.extend_from_slice("    bound \"".bytes());
+                    if (g != 0) {
+                        c.b_out.extend_from_slice(view::name(v, g));
+                    } else {
+                        c.b_out.push(b'T');
+                    }
+                    c.b_out.extend_from_slice("\" 0 0 0 0 ".bytes());
+                    if (g != 0 && flag(v, g, CxfTag.linear)) {
+                        c.b_out.push(b'1');
+                    } else {
+                        c.b_out.push(b'0');
+                    }
+                    c.b_out.extend_from_slice(" -\n".bytes());
                 }
                 c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
                 c.b_out.truncate(mark);
@@ -9835,6 +9943,22 @@ fn statement_target_type(c: &mut C, v: &View, d: u32): u8 {
     let start = view::num(v, d, CxfTag.target_span, 0);
     let end = view::num(v, d, CxfTag.target_span_end, 0);
     let name = type_name(v, t);
+    let heads = view::count(v, d, CxfTag.statement_generics);
+    if (heads != 0) {
+        let is_option = named_form(v, t) && slice::eq<u8>(name, "Option".bytes()) &&
+            !view::has(v, t, CxfTag.args) && !scope_item(c, v, v.root, "Option".bytes());
+        if (is_option) {
+            let g0 = child(c, v, d, CxfTag.statement_generics, 0, ast::k_generic);
+            if (heads != 1 || (g0 != 0 && view::has(v, g0, CxfTag.const_type))) {
+                msg_start(c);
+                msg_text(c, "`Option` takes 1 type parameter; conditional conformance must match");
+                return fail(c, "E0102", start, end);
+            }
+            let elem = c.types.make(table::k_param, c.names.intern(view::name(v, g0)), 0);
+            c.rt = c.types.make(table::k_optional, elem, 0);
+            return ok;
+        }
+    }
     var target = c.unit;
     var member = c.names.intern(name);
     let selected = module_member(c, name);
@@ -9846,6 +9970,7 @@ fn statement_target_type(c: &mut C, v: &View, d: u32): u8 {
         target = c.m_unit;
         member = c.m_member;
     }
+    var found_n: usize = 0;
     if (template) {
         let tu = target as usize;
         if (tu >= c.u_n_count.len() || c.u_n_count[tu] == no_index) {
@@ -9856,8 +9981,52 @@ fn statement_target_type(c: &mut C, v: &View, d: u32): u8 {
             n = registered(c, target, member, 1);
         }
         template = n != 0 && c.n_generic[n - 1] == 1;
+        found_n = n;
     }
     if (template) {
+        if (heads != 0) {
+            let ni = found_n - 1;
+            let first = c.g.n_tp_first[ni] as usize;
+            let tcount = c.g.n_tp_count[ni] as usize;
+            if (tcount != heads as usize) {
+                msg_start(c);
+                msg_text(c, "'");
+                c.msg.extend_from_slice(name);
+                msg_text(c, "' has ");
+                number(&mut c.msg, tcount as u64);
+                msg_text(c, " type parameter(s); conditional conformance names ");
+                number(&mut c.msg, heads as u64);
+                return fail(c, "E0102", start, end);
+            }
+            for (var i: usize = 0; i < tcount; i += 1) {
+                let sg = child(c, v, d, CxfTag.statement_generics, i as u32, ast::k_generic);
+                let tname_id = c.g.tp_name[first + i];
+                if (sg == 0 || !slice::eq<u8>(c.names.bytes_of(tname_id), view::name(v, sg)) ||
+                    (c.g.tp_flags[first + i] & tp_const) != 0 ||
+                    view::has(v, sg, CxfTag.const_type)) {
+                    msg_start(c);
+                    msg_text(c, "conditional conformance parameter '");
+                    if (sg != 0) {
+                        c.msg.extend_from_slice(view::name(v, sg));
+                    }
+                    msg_text(c, "' must match declaration parameter '");
+                    c.msg.extend_from_slice(c.names.bytes_of(tname_id));
+                    msg_text(c, "' in name and order");
+                    var gs = start;
+                    var ge = end;
+                    if (sg != 0) {
+                        gs = v.starts[sg as usize];
+                        ge = v.ends[sg as usize];
+                    }
+                    return fail(c, "E0102", gs, ge);
+                }
+            }
+            clear_scope(c);
+            let outer = push_frame(c, first, tcount, 0, false);
+            let r = self_instance(c, ni);
+            pop_frame(c, outer);
+            return r;
+        }
         if (target == c.unit) {
             return punt(c, "sig-member-local");
         }
@@ -9883,8 +10052,14 @@ fn sig_member(c: &mut C, v: &View, record: u32, method_id: u32, qualified: bool,
     }
     let kind = c.types.kind(target);
     if (kind == table::k_struct) {
-        let n = nominal_of(c, target);
-        if (n == 0 || ((target as usize) < c.g.ty_inst.len() && c.g.ty_inst[target as usize] != 0)) {
+        let sd = c.s.st_node[record as usize];
+        let heads = view::count(v, sd, CxfTag.statement_generics);
+        var n = nominal_of(c, target);
+        let inst = instance_of(c, target);
+        if (n == 0 && inst != 0 && c.g.i_nom[inst - 1] != tuple_nom && heads != 0) {
+            n = c.g.i_nom[inst - 1] as usize + 1;
+        }
+        if (n == 0 || (inst != 0 && heads == 0)) {
             return punt(c, "sig-member-instance");
         }
         let home = c.g.n_unit[n - 1];
@@ -9959,7 +10134,7 @@ fn sig_member(c: &mut C, v: &View, record: u32, method_id: u32, qualified: bool,
         if (bits(c.names.bytes_of(c.types.operand(target))) == 0) {
             return poison;
         }
-    } else if (kind != table::k_enum) {
+    } else if (kind != table::k_enum && kind != table::k_optional) {
         return poison;
     }
     // IS1 A6 slice 3: qualified members key apart (D719); same plain keys are E0416.
@@ -11504,9 +11679,13 @@ fn template_scope(c: &mut C, v: &View, node: u32, tp: u32, fns: bool): bool {
     c.g.sc_linear.clear();
     c.g.sc_tp.clear();
     c.g.sc_base = 0;
-    let count = view::count(v, node, CxfTag.generics);
+    var tag = CxfTag.generics;
+    if (v.kinds[node as usize] == ast::k_conformance) {
+        tag = CxfTag.statement_generics;
+    }
+    let count = view::count(v, node, tag);
     for (var i: u32 = 0; i < count; i += 1) {
-        let g = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+        let g = child(c, v, node, tag, i, ast::k_generic);
         if (g == 0) {
             return false;
         }
@@ -15838,6 +16017,20 @@ fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
             // head's bounds (satisfies_interface on each).
             let slot = cond_index(c, x as u32, key);
             if (slot == no_index as usize) {
+                return true;
+            }
+            if (c.types.kind(t) == table::k_optional) {
+                let elem = c.types.operand(t);
+                let first = c.q.cond_first[slot] as usize;
+                for (var q = first; q < first + c.q.cond_count[slot] as usize; q += 1) {
+                    if (c.q.cp_pos[q] != 0) {
+                        return false;
+                    }
+                    let bx = c.q.cp_if[q] as usize;
+                    if (!request_meets_if(c, elem, bx) || c.punt) {
+                        return false;
+                    }
+                }
                 return true;
             }
             let inst = instance_of(c, t);
