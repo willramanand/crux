@@ -10019,49 +10019,78 @@ pub fn instance_plain(c: &mut C, t: u32, linear_body: bool, unit: u32, owner: u3
     let first = c.g.n_tp_first[n - 1] as usize;
     let count = c.g.n_tp_count[n - 1] as usize;
     for (var j: usize = 0; j < count; j += 1) {
-        let flags = c.g.tp_flags[first + j];
-        let bounded = (flags & tp_bounded) != 0 || c.g.tp_marks[first + j] != 0 ||
-                      c.g.tp_if_count[first + j] != 0;
-        if ((flags & tp_const) != 0) {
-            return false;
-        }
         let arg = instance_arg(c, t, j as u32);
-        let k = c.types.kind(arg);
-        // A bounded parameter takes a concrete arg meeting its bounds, or (in a method of the
-        // template itself, `owner`) the template's own parameter, whose bounds are its own.
-        if (bounded && k == table::k_param &&
-            (nominal_of(c, owner) != n || c.types.operand(arg) != c.g.tp_name[first + j])) {
-            return false;
-        }
-        if (bounded && k != table::k_param && !bounds_met(c, first + j, arg, unit)) {
-            return false;
-        }
-        if (k == table::k_param) {
-            // A parameter of the body's: borrowing only for a `ref` parameter, linear (the
-            // body declares a linear parameter: `linear_body`) only for a `linear` one.
-            if ((c.types.second(arg) != 0 && (flags & tp_ref) == 0) ||
-                (linear_body && (flags & tp_linear) == 0)) {
-                return false;
-            }
-            continue;
-        }
-        if (k == table::k_dyn || mentions_param(c, arg)) {
-            return false;
-        }
-        if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
-            let a = nominal_of(c, arg);
-            if (a == 0 || c.n_opaque[a - 1] != 0) {
-                return false;
-            }
-        }
-        if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
-            return false;
-        }
-        if ((flags & tp_linear) == 0 && linear_of(c, arg) != 0) {
+        // In a method of the template itself (`owner`) its own parameter's bounds are its own.
+        let mine = c.types.kind(arg) == table::k_param && nominal_of(c, owner) == n &&
+                  c.types.operand(arg) == c.g.tp_name[first + j];
+        if (!tparam_plain(c, (first + j) as u32, arg, linear_body, unit, mine)) {
             return false;
         }
     }
     return true;
+}
+
+/// Pool type parameter `p` bound to `arg` has nothing to report (checker.cpp generic_call's
+/// per-parameter loop): not const; bounded only by a concrete arg meeting them (unit `u`'s
+/// view) or `mine` (the caller's same parameter); a parameter arg borrowing only for `ref`,
+/// linear (`linear_body`) only for `linear`; else parameter-free, not a closure view, not
+/// opaque, borrowing only for `ref` and linear only for `linear`.
+pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, mine: bool): bool {
+    let at = p as usize;
+    let flags = c.g.tp_flags[at];
+    let bounded = (flags & tp_bounded) != 0 || c.g.tp_marks[at] != 0 || c.g.tp_if_count[at] != 0;
+    if ((flags & tp_const) != 0) {
+        return false;
+    }
+    let k = c.types.kind(arg);
+    if (bounded && k == table::k_param && !mine) {
+        return false;
+    }
+    if (bounded && k != table::k_param && !bounds_met(c, at, arg, unit)) {
+        return false;
+    }
+    if (k == table::k_param) {
+        return (c.types.second(arg) == 0 || (flags & tp_ref) != 0) &&
+               (!linear_body || (flags & tp_linear) != 0);
+    }
+    if (k == table::k_dyn || mentions_param(c, arg)) {
+        return false;
+    }
+    if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
+        let a = nominal_of(c, arg);
+        if (a == 0 || c.n_opaque[a - 1] != 0) {
+            return false;
+        }
+    }
+    if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
+        return false;
+    }
+    return (flags & tp_linear) != 0 || linear_of(c, arg) == 0;
+}
+
+/// Fn record `k`'s first type parameter in the pool (owner parameters lead), no_index = none.
+pub fn fn_tparams(c: &mut C, k: u32): u32 {
+    if (k as usize >= c.s.fn_tp.len()) {
+        return no_index;
+    }
+    return c.s.fn_tp[k as usize];
+}
+
+/// Pool type parameter `p`'s name id.
+pub fn tparam_name(c: &mut C, p: u32): u32 {
+    return c.g.tp_name[p as usize];
+}
+
+/// Pool type parameter `p`: its tp_* flags | marks << 8 | interface bound count << 16
+/// (bit 1 of the flags = const).
+pub fn tparam_shape(c: &mut C, p: u32): u32 {
+    let at = p as usize;
+    return c.g.tp_flags[at] as u32 | (c.g.tp_marks[at] as u32 << 8) | (c.g.tp_if_count[at] << 16);
+}
+
+/// TypeId `t` mentions a type parameter (checker.cpp type_mentions_parameter).
+pub fn type_parametric(c: &mut C, t: u32): bool {
+    return mentions_param(c, t);
 }
 
 // instance_plain: parameter-free `arg` meets template parameter `p`'s bounds as unit `u` sees
