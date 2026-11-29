@@ -37,6 +37,7 @@
 #include <set>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -1321,30 +1322,119 @@ static int run_compiler(int argc, char** argv) {
         }
         checks[active] = syntax_failed ? "failed" : "passed";
         const auto& entry_module = program.units[0]->module;
-        // P2 a0: stage `output_guard` (one same_path per unit, ~0.5 s per build at 1M).
+        // P2 a2b: cache input file identities and size buckets across output_guard calls so
+        // checking timings, layout, doc pages and output avoids per-unit weakly_canonical walks.
+        struct GuardEntry {
+            fs::path path;
+            bool probed = false;
+            bool exists = false;
+            std::optional<FileIdentity> id;
+            std::optional<fs::path> weak;
+        };
+        struct {
+            bool ready = false;
+            bool sizes_ready = false;
+            std::vector<GuardEntry> always;
+            std::unordered_map<uintmax_t, std::vector<size_t>> units_by_size;
+            std::vector<std::optional<FileIdentity>> unit_ids;
+            std::vector<uint8_t> unit_probed;
+        } output_guard_cache;
         auto protects_input = [&](const fs::path& destination) {
             StageScope guard("output_guard");
-            if (!source_plan_path.empty() && same_path(destination, source_plan_path)) {
-                return true;
+            if (!output_guard_cache.ready) {
+                output_guard_cache.ready = true;
+                std::unordered_set<std::string> seen;
+                auto add_always = [&](const fs::path& path) {
+                    if (!path.empty() && seen.insert(path.string()).second) {
+                        output_guard_cache.always.push_back({path});
+                    }
+                };
+                add_always(source_plan_path);
+                if (source_plan) {
+                    for (const auto& [id, package] : source_plan->packages) {
+                        (void)id;
+                        add_always(package.entry);
+                    }
+                }
+                add_always(program.units.front()->source->path);
             }
-            if (source_plan) {
-                for (const auto& [id, package] : source_plan->packages) {
-                    (void)id;
-                    if (!package.entry.empty() && same_path(destination, package.entry)) {
+            auto probe_always = [&](GuardEntry& entry) {
+                if (!entry.probed) {
+                    entry.probed = true;
+                    std::error_code entry_ec;
+                    entry.exists = fs::exists(entry.path, entry_ec) && !entry_ec;
+                    if (entry.exists) {
+                        entry.id = file_identity(entry.path);
+                    }
+                }
+            };
+            std::error_code dest_ec;
+            const auto dest_status = fs::status(destination, dest_ec);
+            const bool dest_exists = !dest_ec && fs::exists(dest_status);
+            if (!dest_exists) {
+                std::optional<fs::path> dest_weak;
+                for (auto& entry : output_guard_cache.always) {
+                    probe_always(entry);
+                    if (entry.exists) {
+                        continue;
+                    }
+                    if (!dest_weak) {
+                        dest_weak = fs::weakly_canonical(destination);
+                    }
+                    if (!entry.weak) {
+                        entry.weak = fs::weakly_canonical(entry.path);
+                    }
+                    if (*dest_weak == *entry.weak) {
                         return true;
                     }
                 }
+                return false;
             }
-            // P2 b2: same_path canonicalizes both sides (~0.5 ms per unit, 9% of the 100k
-            // frontend thread). A unit is a file read whole, so only one whose size equals an
-            // existing destination's can be it (hard links share the size); a missing
-            // destination is no unit (the entry may be unread text: always compared).
-            std::error_code error;
-            const auto size = fs::file_size(destination, error);
-            for (const auto& unit : program.units) {
-                const bool candidate =
-                    unit == program.units.front() || (!error && unit->source->text.size() == size);
-                if (candidate && same_path(destination, unit->source->path)) {
+            const auto dest_id = file_identity(destination);
+            for (auto& entry : output_guard_cache.always) {
+                probe_always(entry);
+                if (!entry.exists) {
+                    continue;
+                }
+                if (dest_id && entry.id) {
+                    if (*dest_id == *entry.id) {
+                        return true;
+                    }
+                } else if (same_path(destination, entry.path)) {
+                    return true;
+                }
+            }
+            std::error_code size_ec;
+            const auto size = fs::is_regular_file(dest_status)
+                                  ? std::optional<uintmax_t>{fs::file_size(destination, size_ec)}
+                                  : std::nullopt;
+            if (!size || size_ec || program.units.size() <= 1) {
+                return false;
+            }
+            if (!output_guard_cache.sizes_ready) {
+                output_guard_cache.sizes_ready = true;
+                output_guard_cache.unit_ids.resize(program.units.size());
+                output_guard_cache.unit_probed.resize(program.units.size(), 0);
+                for (size_t i = 1; i < program.units.size(); ++i) {
+                    output_guard_cache.units_by_size[program.units[i]->source->text.size()]
+                        .push_back(i);
+                }
+            }
+            const auto bucket = output_guard_cache.units_by_size.find(*size);
+            if (bucket == output_guard_cache.units_by_size.end()) {
+                return false;
+            }
+            for (const size_t idx : bucket->second) {
+                if (!output_guard_cache.unit_probed[idx]) {
+                    output_guard_cache.unit_probed[idx] = 1;
+                    output_guard_cache.unit_ids[idx] =
+                        file_identity(program.units[idx]->source->path);
+                }
+                if (dest_id && output_guard_cache.unit_ids[idx]) {
+                    if (*dest_id == *output_guard_cache.unit_ids[idx]) {
+                        return true;
+                    }
+                } else if (same_path(destination, program.units[idx]->source->path)) {
                     return true;
                 }
             }
