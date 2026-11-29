@@ -57,6 +57,9 @@ const e_move: u8 = 15;
 const e_method_call: u8 = 16;
 const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
+const e_new: u8 = 19;
+const e_variant: u8 = 20;
+const e_try: u8 = 22;
 const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
@@ -578,7 +581,7 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
         }
         let id = declare::make_type(cx, table::k_struct, nid, 0);
         if (declare::plain_fields(cx, id, b.unit_index) == 0) {
-            return t_none;
+            return named_enum(b, cx, v, name);
         }
         return code_of(b, cx, id);
     }
@@ -622,6 +625,117 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     let eid = type_id(b, cx, inner);
     let id = declare::make_type(cx, kind, eid, length);
     return code_of(b, cx, id);
+}
+
+// A real dotted Name whose first segment is a local (a path, not an `E.v` variant).
+fn local_root(b: &mut B, v: &View, e: u32): bool {
+    let name = view::name(v, e);
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    return lookup_text(b, v, name[0..dot]) != no_local;
+}
+
+// An undotted type name of this unit's plain enum (declare plain_enum): its code, else t_none.
+fn named_enum(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>): u32 {
+    b.d_scratch.clear();
+    b.d_scratch.extend_from_slice(view::name(v, v.root));
+    b.d_scratch.push(b'.');
+    b.d_scratch.extend_from_slice(name);
+    let nid = declare::find_name(cx, b.d_scratch.as_slice());
+    if (nid == 0) {
+        return t_none;
+    }
+    let id = declare::make_type(cx, table::k_enum, nid, 0);
+    if (declare::plain_enum(cx, id, b.unit_index) == 0) {
+        return t_none;
+    }
+    return code_of(b, cx, id);
+}
+
+// `E.v` / contextual `.v` (D-P3.89): the enum's code and variant node (b.value), else t_none
+// (punted / failed).
+fn variant_of(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): u32 {
+    let name = view::name(v, e);
+    var dot: usize = 0;
+    var dots: u32 = 0;
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            dot = i;
+            dots += 1;
+        }
+    }
+    var t = t_none;
+    if (dot == 0) {
+        let ek = ref_kind(b, expected);
+        if (expected < t_ref) {
+            fail_at(b, cx, v, "E0102".bytes(), e,
+                    "a contextual enum variant requires an expected enum type".bytes());
+            return t_none;
+        }
+        if (ek != table::k_enum) {
+            punt(b, "variant-context".bytes());
+            return t_none;
+        }
+        t = expected;
+    } else {
+        if (dots != 1) {
+            punt(b, "variant-path".bytes());
+            return t_none;
+        }
+        t = named_enum(b, cx, v, name[0..dot]);
+        if (t == t_none) {
+            punt(b, "name-path".bytes());
+            return t_none;
+        }
+    }
+    let tid = b.ty_id[(t - t_ref) as usize];
+    let node = declare::plain_enum(cx, tid, b.unit_index);
+    if (node == 0) {
+        punt(b, "variant-enum".bytes());
+        return t_none;
+    }
+    let tag = name[dot + 1..];
+    let count = view::count(v, node, CxfTag.variants);
+    for (var i: u32 = 0; i < count; i += 1) {
+        let x = view::nth(v, node, CxfTag.variants, i);
+        if (slice::eq<u8>(view::name(v, x), tag)) {
+            if (view::num(v, x, CxfTag.inactive, 0) != 0 ||
+                view::count(v, x, CxfTag.target_conditions) != 0) {
+                punt(b, "variant-inactive".bytes());
+                return t_none;
+            }
+            b.value = x as i64;
+            return t;
+        }
+    }
+    say(b, "unknown enum variant '".bytes());
+    say(b, tag);
+    say(b, "'".bytes());
+    fail_node(b, cx, v, "E0100".bytes(), e);
+    return t_none;
+}
+
+// checker.cpp Variant of a payloadless variant (a dotted Name is rewritten to one).
+fn enum_variant(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    let t = variant_of(b, cx, v, e, expected);
+    if (t == t_none) {
+        return;
+    }
+    let x = b.value as u32;
+    if (arg_count(b, cx, v, e) != 0) {
+        punt(b, "variant-payload".bytes());
+        return;
+    }
+    if (view::count(v, x, CxfTag.fields) != 0) {
+        fail_at(b, cx, v, "E0103".bytes(), e, "missing required enum payload field".bytes());
+        return;
+    }
+    if (v.subs[e as usize] == e_name) {
+        b.n_as[e as usize] = e_variant + 1;
+    }
+    set_type(b, e, t);
 }
 
 const no_record: u32 = 0xffffffff;
@@ -917,6 +1031,13 @@ fn end(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
 fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (id < b.n) {
         let name = view::name(v, id);
+        if (live(b, id) && b.n_as[id as usize] == e_variant + 1 && v.subs[id as usize] == e_call) {
+            // A result constructor (checker.cpp rewrites `ok(..)` to Variant `.ok`).
+            if (name[0] == b'o') {
+                return ".ok".bytes();
+            }
+            return ".err".bytes();
+        }
         if (receiver_of(b, v, id) != 0) {
             // A method call's text is the method (checker.cpp splits `a.m` at the last dot).
             var dot = name.len();
@@ -1046,9 +1167,10 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference ||
-               k == e_move) {
+               k == e_move || k == e_try) {
         args = 1;
-    } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal) {
+    } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal ||
+               k == e_variant) {
         args = view::count(v, e, CxfTag.args);
     } else if (k == e_array_repeat) {
         args = 1;
@@ -1581,10 +1703,26 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             return true;
         }
         let rk = ref_kind(b, result);
-        if (rk == table::k_result) {
-            // checker.cpp wrap_return (c3 later).
-            punt(b, "return-wrap".bytes());
-            return true;
+        if (rk == table::k_result && e != 0 &&
+            !(kind(b, cx, v, e) == e_call && result_name(view::name(v, e)))) {
+            // checker.cpp wrap_return: a Result of the same value type but another error
+            // returns through `ok(try r)` (the error-enum wrap; punts).
+            let given = hint(b, cx, v, e);
+            if (b.stop) {
+                return true;
+            }
+            if (ref_kind(b, given) == table::k_result) {
+                let gid = b.ty_id[(given - t_ref) as usize];
+                let rid = b.ty_id[(result - t_ref) as usize];
+                let ge = declare::type_operand(cx, gid);
+                let re = declare::type_operand(cx, rid);
+                let gr = declare::type_second(cx, gid);
+                let rr = declare::type_second(cx, rid);
+                if (ge == re && gr != rr) {
+                    punt(b, "return-wrap".bytes());
+                    return true;
+                }
+            }
         }
         if (e != 0) {
             expression(b, cx, v, e, result);
@@ -1829,16 +1967,12 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         } else {
             set_const(b, e, c_int, 0);
         }
+    } else if (k == e_variant || (k == e_name && dotted(view::name(v, e)) && !local_root(b, v, e))) {
+        enum_variant(b, cx, v, e, expected);
     } else if (k == e_name && dotted(view::name(v, e))) {
         path(b, cx, v, e, true);
     } else if (k == e_name) {
-        let ek = ref_kind(b, expected);
-        if (ek == table::k_enum) {
-            // checker.cpp c_enum_constant: a bare name against an expected (c) enum. A bare
-            // name is never variant_named (that takes a dotted one).
-            punt(b, "name-variant".bytes());
-            return;
-        }
+        // A bare name is never variant_named / c_enum_member (both take a dotted one).
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
             punt(b, "name".bytes());
@@ -1849,8 +1983,12 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         b.n_mut[e as usize] = b.sc_mut[at];
     } else if (k == e_cast) {
         cast(b, cx, v, e);
+    } else if (k == e_call && constructor(b, cx, v, e, expected)) {
+        result_constructor(b, cx, v, e, expected);
     } else if (k == e_call) {
         call(b, cx, v, e);
+    } else if (k == e_try) {
+        attempt(b, cx, v, e, expected);
     } else if (k == e_initializer) {
         init_literal(b, cx, v, e, expected);
     } else if (k == e_index) {
@@ -1901,6 +2039,116 @@ fn present(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
         b.n_opt[e as usize] = expected;
     }
     return true;
+}
+
+// A Call `ok(..)` / `err(..)`: no fn of that name, or an expected Result (checker.cpp
+// expression_value's result constructors; an expected `T?` was stripped by present).
+fn constructor(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
+    if (e >= b.n || !result_name(view::name(v, e))) {
+        return false;
+    }
+    if (ref_kind(b, expected) == table::k_result) {
+        return true;
+    }
+    let id = declare::find_name(cx, view::name(v, e)) as usize;
+    return id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0;
+}
+
+fn result_name(name: Slice<u8>): bool {
+    return slice::eq<u8>(name, "ok".bytes()) || slice::eq<u8>(name, "err".bytes());
+}
+
+// D-P3.88: `ok(x)` / `ok()` / `err(x)` against an expected Result checks as Variant `.ok` /
+// `.err`, its payload against the Result's value / error type.
+fn result_constructor(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    if (ref_kind(b, expected) != table::k_result) {
+        fail_at(b, cx, v, "E0102".bytes(), e,
+                "ok/err constructors require an expected Result<T, E> type".bytes());
+        return;
+    }
+    let rid = b.ty_id[(expected - t_ref) as usize];
+    let ok = view::name(v, e)[0] == b'o';
+    var field = declare::type_operand(cx, rid);
+    if (!ok) {
+        field = declare::type_second(cx, rid);
+    }
+    let ft = code_of(b, cx, field);
+    if (ft == t_none) {
+        punt(b, "result-type".bytes());
+        return;
+    }
+    var count: u32 = 1;
+    if (ok && ft == t_void) {
+        count = 0;
+    }
+    if (arg_count(b, cx, v, e) != count) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "incorrect result constructor payload count".bytes());
+        return;
+    }
+    b.n_as[e as usize] = e_variant + 1;
+    if (count == 1) {
+        let a = arg(b, cx, v, e, 0);
+        expression(b, cx, v, a, ft);
+        if (b.stop) {
+            return;
+        }
+    }
+    set_type(b, e, expected);
+}
+
+// D-P3.88: checker.cpp Try: the enclosing fn fails with the operand's exact error type (an
+// error enum wrapping it punts); the value is the Result's payload.
+fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    let result = b.result;
+    if (ref_kind(b, result) != table::k_result) {
+        fail_at(b, cx, v, "E0302".bytes(), e,
+                "try requires an enclosing fallible function with the same error type".bytes());
+        return;
+    }
+    let rid = b.ty_id[(result - t_ref) as usize];
+    let error = declare::type_second(cx, rid);
+    let a = arg(b, cx, v, e, 0);
+    let ak = kind(b, cx, v, a);
+    if (ak == e_new) {
+        punt(b, "try-new".bytes());
+        return;
+    }
+    if (ak == e_call && a < b.n && result_name(view::name(v, a))) {
+        var element = declare::type_operand(cx, rid);
+        if (expected != t_none) {
+            element = type_id(b, cx, expected);
+        }
+        let made = declare::make_type(cx, table::k_result, element, error);
+        let target = code_of(b, cx, made);
+        if (target == t_none) {
+            punt(b, "result-type".bytes());
+            return;
+        }
+        expression(b, cx, v, a, target);
+    } else {
+        expression(b, cx, v, a, t_none);
+    }
+    if (b.stop) {
+        return;
+    }
+    let at = ty(b, a);
+    if (ref_kind(b, at) != table::k_result) {
+        fail_at(b, cx, v, "E0302".bytes(), e,
+                "try requires exactly the enclosing function's error type".bytes());
+        return;
+    }
+    let aid = b.ty_id[(at - t_ref) as usize];
+    if (declare::type_second(cx, aid) != error) {
+        punt(b, "try-wrap".bytes());
+        return;
+    }
+    let payload = declare::type_operand(cx, aid);
+    let t = code_of(b, cx, payload);
+    if (t == t_none) {
+        punt(b, "result-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
 }
 
 // checker.cpp Move: the operand's type + constant; a non-place operand must be copyable
@@ -3422,6 +3670,13 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         return t_none;
     }
+    if (k == e_variant && (e >= b.n || view::name(v, e)[0] == b'.')) {
+        return t_none;
+    }
+    if ((k == e_name || k == e_variant) && e < b.n && dotted(view::name(v, e)) &&
+        !local_root(b, v, e)) {
+        return variant_of(b, cx, v, e, t_none);
+    }
     if (k == e_name && e < b.n && dotted(view::name(v, e))) {
         return path(b, cx, v, e, false);
     }
@@ -3438,6 +3693,27 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     }
     if (k == e_place_value) {
         return own_type(b, e);
+    }
+    if (k == e_try) {
+        let a = arg(b, cx, v, e, 0);
+        if (kind(b, cx, v, a) == e_new) {
+            punt(b, "try-new".bytes());
+            return t_none;
+        }
+        let inner = hint(b, cx, v, a);
+        if (ref_kind(b, inner) != table::k_result) {
+            return t_none;
+        }
+        let iid = b.ty_id[(inner - t_ref) as usize];
+        let payload = declare::type_operand(cx, iid);
+        let t = code_of(b, cx, payload);
+        if (t == t_none) {
+            punt(b, "result-type".bytes());
+        }
+        return t;
+    }
+    if (k == e_call && constructor(b, cx, v, e, t_none)) {
+        return t_none;
     }
     if (k == e_call) {
         let dot = method_dot(b, v, e);

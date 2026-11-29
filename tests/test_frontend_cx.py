@@ -4247,6 +4247,143 @@ BODY_OPT_BODIES = 25
 BODY_OPT_FAILED = 6
 BODY_OPT_LINES = ['e 10 "null" ', 'e 11 "" ', 'e 15 "move" ', 's 5 "x" "i32"',
                   's 5 "p" "&(main.Point)"', 's 5 "p" "&mut (main.Point)"']
+BODY_RESULT_FILES = {
+    "main.cx": """module main;
+
+enum E {
+    bad,
+    worse,
+}
+
+enum Shape {
+    dot,
+    circle { r: i32 },
+}
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn good(n: i32): i32 fails E {
+    return ok(n);
+}
+
+fn fail_it(n: i32): i32 fails E {
+    return err(E.bad);
+}
+
+fn unit_ok(): void fails E {
+    return ok();
+}
+
+fn point(): Point fails E {
+    return ok(Point { x: 1, y: 2 });
+}
+
+fn passthrough(n: i32): i32 fails E {
+    return good(n);
+}
+
+fn tried(n: i32): i32 fails E {
+    let a = try good(n);
+    let b = try good(a + 1);
+    return ok(a + b);
+}
+
+fn tried_stmt(): void fails E {
+    try unit_ok();
+    return ok();
+}
+
+fn tried_ok(n: i32): i32 fails E {
+    let a = try ok(n);
+    return ok(a);
+}
+
+fn plain(): i32 {
+    let a = try good(1);
+    return a;
+}
+
+fn no_context(): i32 {
+    let a = ok(3);
+    return 0;
+}
+
+fn count(): i32 fails E {
+    return ok();
+}
+
+fn local_result(n: i32): i32 fails E {
+    let r = good(n);
+    return r;
+}
+
+fn ctx(): E {
+    return .worse;
+}
+
+fn named(): E {
+    let e = E.bad;
+    let f: E = .bad;
+    let g: E = E.worse;
+    return e;
+}
+
+fn optional(): E? {
+    return .bad;
+}
+
+fn optional_named(): E? {
+    return E.worse;
+}
+
+fn missing(): Shape {
+    return Shape.circle;
+}
+
+fn unknown(): E {
+    return E.nope;
+}
+
+fn no_ctx(): i32 {
+    let a = .bad;
+    return 0;
+}
+
+fn lits(): i32 fails E {
+    let a = try ok(5);
+    let b: u8 = try ok(3);
+    return ok(7);
+}
+
+fn opt_result(): i32? fails E {
+    return ok(null);
+}
+
+fn pt(): Point fails E {
+    return ok({ x: 1, y: 2 });
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_RESULT_WANT = [
+    # D-P3.88: result constructors + try.
+    "try requires an enclosing fallible function with the same error type",
+    "ok/err constructors require an expected Result<T, E> type",
+    "incorrect result constructor payload count",
+    # D-P3.89: payloadless enum variants.
+    "missing required enum payload field", "unknown enum variant 'nope'",
+    "a contextual enum variant requires an expected enum type",
+]
+BODY_RESULT_BODIES = 23
+BODY_RESULT_FAILED = 6
+BODY_RESULT_LINES = ['e 20 ".ok" ', 'e 20 ".err" ', 'e 22 "" ', 'e 20 "E.bad" ',
+                     'e 20 ".worse" ', '"Result<void,main.E>"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -4351,6 +4488,8 @@ def body_parity(cruxc, work):
                  BODY_MORE_WANT, BODY_MORE_LINES)
     body_project(cruxc, work, "bodies-opt", BODY_OPT_FILES, BODY_OPT_BODIES, BODY_OPT_FAILED,
                  BODY_OPT_WANT, BODY_OPT_LINES)
+    body_project(cruxc, work, "bodies-result", BODY_RESULT_FILES, BODY_RESULT_BODIES,
+                 BODY_RESULT_FAILED, BODY_RESULT_WANT, BODY_RESULT_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
