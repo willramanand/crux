@@ -3,10 +3,13 @@
 /// Layer: os.
 module std::json::file;
 
+import std::collection;
+import std::collection::ArrayList;
 import std::fmt;
 import std::fs;
 import std::io;
 import std::json::document::Document;
+import std::json::error as err_mod;
 import std::json::error::Error as JsonError;
 import std::json::error::Options;
 import std::memory::AllocRef;
@@ -31,16 +34,41 @@ pub fn LoadError.description(self: &Self): StringView {
     };
 }
 
-/// Reads `path` using `allocator` and parses it as JSON under `options`.
+/// Reads `path` using `allocator` and parses it as JSON under `options`. Reading stops as soon
+/// as the file passes `options.max_input_bytes` (`.parse` with `input_too_large`), so an
+/// oversized file is never buffered whole.
 pub fn load_file<ref P: PathLike>(
     path: P,
     options: &Options,
     allocator: AllocRef
 ): Document fails LoadError {
-    var bytes = match fs::read_file(move path, move allocator) {
-        ok(b) => move b,
+    var file = match fs::File.open(move path) {
+        ok(f) => move f,
         err(e) => { return err(LoadError.io { error: e }); },
     };
+    var bytes = ArrayList<u8>.using(move allocator);
+    var chunk: u8[8192] = [0; 8192];
+    while (true) {
+        let n = match file.read(&mut chunk) {
+            ok(v) => v,
+            err(e) => { return err(LoadError.io { error: e }); },
+        };
+        if (n == 0) {
+            break;
+        }
+        match collection::try_extend_from_slice(&mut bytes, chunk[0..n]) {
+            ok() => {},
+            err(_) => {
+                return err(LoadError.io { error: io::Error { kind: io::ErrorKind.out_of_memory, code: 0 } });
+            },
+        }
+        if (bytes.len() > options.max_input_bytes) {
+            let limit = options.max_input_bytes;
+            return err(LoadError.parse {
+                error: err_mod::fail_at(bytes.as_slice(), .input_too_large, limit)
+            });
+        }
+    }
     match Document.from_bytes(move bytes, options) {
         ok(doc) => { return ok(move doc); },
         err(e) => { return err(LoadError.parse { error: e }); },
