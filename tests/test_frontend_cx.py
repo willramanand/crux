@@ -3851,6 +3851,33 @@ fn main(): i32 {
 }
 
 # P3.4b (D-P3.140): `ReloadSafe` is a marker bound (a parameter arg meets it by declaring it)
+BUILTIN_OUTPUT_FILES = {
+    "main.cx": """module main;
+import std::ops;
+
+struct N<T: ops::Neg> { x: i32; }
+
+struct M<T: ops::Mul + ops::Add> { x: i32; }
+
+struct B<T: ops::BitAnd> { x: i32; }
+
+fn f(a: &N<i32>, b: &N<f64>, c: &M<u16>, d: &M<f32>): i32 {
+    return 0;
+}
+
+fn g(a: &B<u8>): i32 {
+    return 0;
+}
+
+fn h(a: &B<f32>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 MARKER_ARG_FILES = {
     "main.cx": """module main;
 
@@ -6844,6 +6871,9 @@ def crux_checker(cruxc, work):
         "type main::B does not implement Conv"])
     types_parity(cruxc, work, "conditional-requests", CONDITIONAL_REQUEST_FILES, [
         "type main::Box<main::No> does not implement Show"])
+    types_parity(cruxc, work, "builtin-output", BUILTIN_OUTPUT_FILES, [
+        "type f32 does not implement BitAnd, required by the bound of 'T' in B",
+    ])
     types_parity(cruxc, work, "marker-args", MARKER_ARG_FILES, [
         "type bool does not implement Plain, required by the bound of 'T' in P: `bool` has only 2",
         "in P: its element `char` bit patterns",

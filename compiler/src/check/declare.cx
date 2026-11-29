@@ -14099,7 +14099,7 @@ fn request_check(c: &mut C, k: usize): u8 {
                 }
                 return request_unmet(c, k, arg, shown.as_slice(), p, "E0414", hint.as_slice());
             }
-            if (output_is_self(c, x)) {
+            if (output_is_self(c, x) && !builtin_output(c, arg, j)) {
                 return punt(c, "instance-output");
             }
         }
@@ -14403,6 +14403,23 @@ fn output_is_self(c: &mut C, x: usize): bool {
         }
     }
     return false;
+}
+
+// checker.cpp project_associated's first rule (D735, D-P3.144): a builtin scalar's operator
+// Output is the scalar itself when every written arg of bound `j` is it, so
+// check_output_is_self holds. Conformance-declared Outputs still punt instance-output.
+fn builtin_output(c: &mut C, t: u32, j: usize): bool {
+    let x = c.g.bi_if[j] as usize;
+    if (!builtin_operator(c, t, x)) {
+        return false;
+    }
+    let af = c.g.bi_arg_first[j] as usize;
+    for (var a = af; a < af + c.g.bi_arg_count[j] as usize; a += 1) {
+        if (c.g.bi_args[a] != t) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // checker.cpp builtin_operator_conformance.
