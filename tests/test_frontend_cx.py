@@ -3282,6 +3282,33 @@ pub fn main(): i32 {
 # P3.4b s8 L1 (D-P3.46): the checks after the signatures unit loop: check_unclaimed_consts
 # (E0413, joins the conform diags) and check_c_twins (E0611 on a twin import whose signature
 # differs; raw / nullable pointers are one C word, so `free_it` twins match).
+# P3.4b s8 L3: a method adopting its owner's closure bound (the owner's template is E0901) gets
+# the adopted copy without the signature: E0102 per method.
+OWNER_FN_FILES = {
+    "main.cx": """module main;
+
+pub struct S<F: Fn(i32): i32> {
+    f: F;
+}
+
+pub fn S.call(self: &S<F>, x: i32): i32 {
+    return x;
+}
+
+pub struct T<H: FnOnce(): i32> {
+    h: H;
+}
+
+pub fn T.twice<G: Fn(i32): i32>(self: &T<H>, g: G): i32 {
+    return 0;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 # P3.4b s8 L3: associated consts of another unit's interface (builtin scalar types, ic_* record).
 FOREIGN_CONSTS_FILES = {
     "lib.cx": """module lib;
@@ -5053,6 +5080,10 @@ def crux_checker(cruxc, work):
         "'M' is not an associated constant of an interface this module's conformances of 'A' declare",
         "'K' is not an associated constant of an interface this module's conformances of 'B' declare",
         "diag E0611 ", "C symbol 'free_it' is declared with a different signature in module main"])
+    types_parity(cruxc, work, "owner-fn-bound", OWNER_FN_FILES, [
+        "sig \"S.call\" 1\n", "sig \"T.twice\" 1\n",
+        "\"bound 'Fn' needs its signature: write `F: Fn(A): R`\"",
+        "\"bound 'FnOnce' needs its signature: write `H: FnOnce(A): R`\""])
     types_parity(cruxc, work, "foreign-consts", FOREIGN_CONSTS_FILES, [
         "conform list 0",
         "main::A impl lib.Sized is missing associated constant 'W'; add `const A.W: u64 = ..;`",

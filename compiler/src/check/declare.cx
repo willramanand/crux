@@ -212,6 +212,9 @@ pub struct C {
     sym_cur_fn: u32;
     sym_cur_abi: u32;
     sym_cur_var: u8;
+    /// A method's adopted owner parameter: its Fn bound's signature is not carried over, so
+    /// parameter_bounds reads it as absent (the C++ copy drops fn_bound: E0102).
+    fn_sig_dropped: bool;
     /// check_c_twins' list (c_symbol_name order): the twin import's unit, fn ordinal, span,
     /// convention, variadic flag and C symbol slot (the first import's columns above).
     tw_unit: ArrayList<u32>;
@@ -1148,6 +1151,7 @@ pub fn C.new(): C {
         sym_cur_fn: 0,
         sym_cur_abi: 0,
         sym_cur_var: 0,
+        fn_sig_dropped: false,
         tw_unit: ArrayList<u32>.new(),
         tw_fn: ArrayList<u32>.new(),
         tw_start: ArrayList<u32>.new(),
@@ -4474,7 +4478,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
         if (slice::eq<u8>(path, "Fn".bytes()) || slice::eq<u8>(path, "FnMut".bytes()) ||
             slice::eq<u8>(path, "FnOnce".bytes())) {
             msg_start(c);
-            if (!view::has(v, g, CxfTag.fn_bound)) {
+            if (!view::has(v, g, CxfTag.fn_bound) || c.fn_sig_dropped) {
                 msg_text(c, "bound '");
                 c.msg.extend_from_slice(path);
                 msg_text(c, "' needs its signature: write `");
@@ -8897,12 +8901,12 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         if (g == 0) {
             return stop;
         }
-        if (i < owners && view::has(v, g, CxfTag.fn_bound)) {
-            // An owner's closure bound (its template is E0901) adopted by a method.
-            return punt(c, "sig-fn-bound");
-        }
+        // An owner's closure bound (its template is E0901) adopted by a method: the adopted
+        // copy has no signature, so the bound is E0102 (needs its signature).
+        c.fn_sig_dropped = i < owners && view::has(v, g, CxfTag.fn_bound);
         let mark = c.b_out.len();
         let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize, true);
+        c.fn_sig_dropped = false;
         c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
         c.b_out.truncate(mark);
         if (r != ok) {
