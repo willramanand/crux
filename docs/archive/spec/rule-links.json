@@ -76,5 +76,10 @@
  "Crux_Rename_and_Toolchain_Update.md#§3.2": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); legacy support cut (D-C305 update: no `crux migrate`, pre-rename formats not read), stated in section 18",
  "Crux_Rename_and_Toolchain_Update.md#§5.1": "§18.30 Migration and staged acceptance: rename history (names only, applied repo-wide 2026-11); verification and handoff = the section 18 staged acceptance paragraph",
  "Crux_Language_Spec_v0.md#§18.15": "§18.30 Migration and staged acceptance: pre-rename formats not read; `crux migrate` cut (D-C305 update), so no migration preserves manifest settings / locked identities; only `crux.toml` / `crux.lock` are read",
- "Crux_Rename_and_Toolchain_Update.md#§5.3": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); 'It must not acquire packages, resolve registry versions or execute native recipes'"
+ "Crux_Rename_and_Toolchain_Update.md#§5.3": "§17 Compiler architecture and build performance: rename history (names only, applied repo-wide 2026-11); 'It must not acquire packages, resolve registry versions or execute native recipes'",
+ "Crux_Language_Spec_v0.md#§13.5": "superseded by §13.6 User annotations: the namespaced-annotation future design landed (UA phase) as user annotations",
+ "Crux_Language_Spec_v0.md#§13.7": "§13.6 User annotations: unknown names / wrong targets report E0801, bad initializers E0802, repeats E0803",
+ "Crux_Language_Spec_v0.md#§13.8": "§13.6 User annotations: every annotation resolves to a declared annotation struct or reports E0801; nothing is ignored",
+ "Crux_Language_Spec_v0.md#§13.9": "§13.7 Field iteration: derived code is an ordinary `const for` body, type- and borrow-checked once; privacy through `@meta::fields`",
+ "Crux_Rename_and_Toolchain_Update.md#§4.1": "§1.1 1. Governing rules: heading of the rename doc's list of preserved decisions; each item is a rule in its own spec section"
 }
