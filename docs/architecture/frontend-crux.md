@@ -984,3 +984,37 @@ Test: `instance-requests`. Body-same 5279 -> 5173 at the rebase is not declare: 
 already gives 5172 (range 907e1ea9..fdd71698, lane C), lane B bisects. Carry (in order): s8 c6 + c7
 (needs a planner slice plan: closures / fn pointers / dyn checks sit in bodies), `p_` display (host
 package spellings in the facts), the 0-hit punts (conform-* list above + instance-* of D-P3.45).
+
+s8 plan (p3-4b14; C++ refs = current src/checker.cpp, the `:357` ranges drifted). c6 declaration side
+is already ported: fn pointer types + C parts (p3-4b11 k_fn), `&I` / `&Fn(..)` / `own FnOnce(..)` types
+(k_dyn), Fn bounds on sealed / sig generics (`parameter_bounds(.., fn_bounds)`, p3-4b9); left = owner Fn
+bounds (`sig-fn-bound`, 0 hits, rides the 0-hit punts). c7 declaration side = what runs between
+`end_types_dump` and the bodies dump outside an expression; statics (globals loop) are done. Slices:
+- L1 late checks (D-P3.46): C++ drops today the diags of check_unclaimed_consts (E0413, per unit after
+  end_conformances_unit), check_associated_bounds (E0414), check_c_twins (E0611) and the HX1.4 import
+  binds (`import m::S` of a static, bind_static E0101): begin_instances_dump resets the starts. Seam:
+  end_conformances_unit moves after check_unclaimed_consts (joins the `conform` diags), a `late` start
+  taken after the unit loop prints the rest per unit before `requests`. Crux: conform_run claims
+  (unclaimed consts), c_symbol_name twins (signature compare: abi, variadic, never, result + params,
+  word-pointer rule D-C371), imported static binds against the scope the globals loop keeps.
+- L2 `p_` display (D-P3.47): facts format 6 appends the package spellings (count, per entry identity
+  span, label span, entry flag; bounded + one selftest refusal each); display_name ports source.cpp
+  display_name (label + `::`, the entry package's dotted prefix dropped).
+- L3 0-hit punts, one commit each, each with a fixture failing on 088f2f90: conform-consts,
+  conform-assoc-bound + sig-assoc-bound (associated_type_bound + check_associated_bounds into L1's
+  `late` diags), conform-assoc-self, conform-args-self, conform-qualified-order / -target,
+  conform-conditional, instance-* (D-P3.45 list), sig-fn-bound (owner Fn bounds).
+- L4 function registry (Phases::constants loop 1: E0101 duplicate fn / qualified key, `static_assert`
+  reserved): today dropped too; `consts` diag point between that loop and the const items.
+Lane B carry (body-side, body.cx; not ported here): c6 fn_interface_coercion / interface_coercion /
+owned_closure_coercion / boxed_closure (dyn + closure coercions, dyn_refusal, FnOnce / FnMut / all-owned
+captures), dyn_method / any_method calls, generic_call + unify + meets_fn_bound + fn_conformance (Fn-bound
+args), named_function_value / generic_function_value / function_pointer_of / fn_pointer_call,
+refuse_builtin_reference; c7 const items (check_constant / constant(): now / late via layout_constants /
+call constants after const fns, const_order, run_const_calls E0835), const_fn_subset E0901, reflect
+queries (reflect_descriptor / reflect_kind, symbol tables), `@build::embed` values, static_value
+(initializer + Share), static_assert, check_associated_markers (traits phase). Seam: declare hands each
+const its resolved type + stage (holds_const_call / holds_layout_query / composite_constant are
+spelling walks, lane B ports them with the expression checker).
+Tests: types_parity fixtures per slice (`late-checks`, `package-display`, one per punt), shown failing
+on the 088f2f90 binary; gates G1 + G7 + frontend_diff types 0 diffs + ctest frontend-cx / -diff.
