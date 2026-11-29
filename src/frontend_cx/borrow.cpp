@@ -606,9 +606,17 @@ class BodyWriter {
                 put(pairs, CxfTag_literal, 2);
             }
         }
-        if (e.kind == Expr::Dereference && e.is_place && e.type.interface_reference() &&
-            !e.args.empty() && e.args[0] && e.args[0]->kind == Expr::Name &&
-            e.args[0]->link_name.empty()) {
+        if (e.kind == Expr::Dereference && !e.args.empty() && e.args[0]) {
+            if (e.args[0]->type.pointer()) {
+                put(pairs, CxfTag_op, 2);
+            } else if (e.args[0]->type.form == Type::Owner) {
+                put(pairs, CxfTag_op, 3);
+            } else if (e.is_place && e.type.interface_reference() &&
+                       e.args[0]->kind == Expr::Name && e.args[0]->link_name.empty()) {
+                put(pairs, CxfTag_op, 1);
+            }
+        }
+        if (e.kind == Expr::Member && e.union_member) {
             put(pairs, CxfTag_op, 1);
         }
         if (e.is_place) {
