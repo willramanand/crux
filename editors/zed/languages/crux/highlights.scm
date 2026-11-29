@@ -32,6 +32,9 @@
 (import_declaration
   path: (module_path (identifier) @namespace))
 
+(import_item
+  path: (module_path (identifier) @namespace))
+
 (scoped_identifier
   path: (identifier) @namespace)
 
