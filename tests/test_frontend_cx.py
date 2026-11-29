@@ -6664,9 +6664,43 @@ BODY_INDEX_OP_WANT = ["this `a[i]` needs mutable access: main::Ro implements ops
                       "ops::IndexMut"]
 BODY_INDEX_OP_BODIES = 9
 BODY_INDEX_OP_FAILED = 1
-BODY_INDEX_OP_LINES = ['e 4 "index_mut" 576..580 "&mut (main.P)"',
-                       'e 13 "&mut" 576..577 "&mut (main.Row)"',
-                       'e 4 "index" 669..673 "&(main.P)"', 'e 4 "index" 831..836 "&(u8)"']
+BODY_INDEX_OP_LINES = ['e 4 "index_mut" 613..617 "&mut (main.P)"',
+                       'e 13 "&mut" 613..614 "&mut (main.Row)"',
+                       'e 4 "index" 711..715 "&(main.P)"', 'e 4 "index" 883..888 "&(u8)"']
+# D-P3.169: `+` on text and `$"..."` fold to one text literal; a runtime hole is E0901.
+BODY_INTERP_FILES = {
+    "main.cx": """module main;
+import std::string::StringView;
+
+const NAME: StringView = "crux";
+
+fn folded(): StringView {
+    return $"a{"b"}c";
+}
+
+fn plus(): StringView {
+    return "x" + "y" + "z";
+}
+
+fn nested(): StringView {
+    return ("p" + "q") + ("r" + $"{"s"}t");
+}
+
+fn runtime(n: i32): StringView {
+    return $"n={n}";
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_INTERP_WANT = ["runtime interpolation needs a handler target"]
+BODY_INTERP_BODIES = 5
+BODY_INTERP_FAILED = 1
+BODY_INTERP_LINES = ['e 0 "abc" 123..133 "std.string.view.StringView"',
+                     'e 0 "xyz" 177..192 "std.string.view.StringView"',
+                     'e 0 "pqrst" 238..269 "std.string.view.StringView"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -6878,6 +6912,8 @@ def body_parity(cruxc, work):
                  BODY_TRY_WRAP_FAILED, BODY_TRY_WRAP_WANT, BODY_TRY_WRAP_LINES)
     body_project(cruxc, work, "bodies-index-op", BODY_INDEX_OP_FILES, BODY_INDEX_OP_BODIES,
                  BODY_INDEX_OP_FAILED, BODY_INDEX_OP_WANT, BODY_INDEX_OP_LINES)
+    body_project(cruxc, work, "bodies-interp", BODY_INTERP_FILES, BODY_INTERP_BODIES,
+                 BODY_INTERP_FAILED, BODY_INTERP_WANT, BODY_INTERP_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

@@ -591,6 +591,10 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_a1.clear();
     b.sy_off.clear();
     b.sy_len.clear();
+    b.fx_node.clear();
+    b.fx_off.clear();
+    b.fx_len.clear();
+    b.fx_text.clear();
     b.sc_name.clear();
     b.sc_type.clear();
     b.sc_mut.clear();
@@ -1335,10 +1339,6 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == amp_mut_text) {
         return "&mut".bytes();
     }
-    if (len != op_text) {
-        let off = b.sy_off[(id - b.n) as usize] as usize;
-        return view::name(v, op)[off..off + len as usize];
-    }
     if (len == index_text) {
         return "index".bytes();
     }
@@ -1347,6 +1347,10 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     }
     if (len == 0) {
         return "".bytes(); // op may be a synthetic call (an index receiver's `*r`)
+    }
+    if (len != op_text) {
+        let off = b.sy_off[(id - b.n) as usize] as usize;
+        return view::name(v, op)[off..off + len as usize];
     }
     let t = view::text(v, op);
     if (op == 0 || t.len() == 0) {
@@ -1361,13 +1365,16 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         if (receiver_of(b, v, id) != 0) {
             return n + 1;
         }
+        if (index_deref(b, v, id)) {
+            return 1;
+        }
+        if (live(b, id) && b.n_as[id as usize] == e_integer + 1 && v.subs[id as usize] == e_binary) {
+            return 0; // folded text (D-P3.169)
+        }
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
     if (k == e_binary || k == e_call) {
-        if (index_deref(b, v, id)) {
-            return 1;
-        }
         return 2;
     }
     if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary) {
@@ -1384,16 +1391,16 @@ fn receiver_of(b: &mut B, v: &View, id: u32): u32 {
     return b.n_over[id as usize];
 }
 
-// A real Initializer's filled defaults (synthetic Names n_over[e].., n_call[e] of them, D-P3.81).
-fn defaults_of(b: &mut B, v: &View, id: u32): u32 {
-    if (id >= b.n || !live(b, id) || v.subs[id as usize] != e_initializer) {
-        return 0;
 // A real Index node rewritten to `*a.index(i)` (D-P3.168): n_over = the synthetic call.
 fn index_deref(b: &mut B, v: &View, id: u32): bool {
     return id < b.n && live(b, id) && v.subs[id as usize] == e_index &&
         b.n_as[id as usize] == e_dereference + 1;
 }
 
+// A real Initializer's filled defaults (synthetic Names n_over[e].., n_call[e] of them, D-P3.81).
+fn defaults_of(b: &mut B, v: &View, id: u32): u32 {
+    if (id >= b.n || !live(b, id) || v.subs[id as usize] != e_initializer) {
+        return 0;
     }
     return b.n_call[id as usize];
 }
@@ -1533,6 +1540,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         } else if (tag == CxfTag.range_index.raw()) {
             if (k != e_index) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.interpolation.raw()) {
+            // `$"..."` (D-P3.169): a `+` chain of constant text folds; formats keep their
+            // link_name tag (punted).
+            if (k != e_binary) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
@@ -4638,6 +4651,10 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
         fail_node(b, cx, v, "E0102".bytes(), node);
         return;
     }
+    if (ref_kind(b, bt) == table::k_struct) {
+        index_operator(b, cx, v, e, a0, bt);
+        return;
+    }
     if (ref_kind(b, bt) != table::k_array) {
         punt(b, "index-base".bytes());
         return;
@@ -4648,10 +4665,6 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     expression(b, cx, v, a1, t_usize);
     if (b.stop) {
-    if (ref_kind(b, bt) == table::k_struct) {
-        index_operator(b, cx, v, e, a0, bt);
-        return;
-    }
         return;
     }
     let id = b.ty_id[(bt - t_ref) as usize];
@@ -4673,16 +4686,6 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     b.n_mut[e as usize] = b.n_mut[node as usize];
 }
 
-// checker.cpp subslice (L1, D632): `xs[a..b]` (index node `idx`: args base, start [, end]) as a
-// view typed on node `e` (`idx`, or the Borrow `&xs[a..b]` / `&mut xs[a..b]` it replaces, with
-// `access` 0 / 1; -1 = from `expected`). Text bases (text_slice), pointers and non-array bases
-// punt; E0102 non-array scalar, E0104 exclusive view of an immutable place, E0501 constant
-// range out of bounds.
-fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, access: i32) {
-    touch(b, idx);
-    let a0 = view::nth(v, idx, CxfTag.args, 0);
-    let a1 = view::nth(v, idx, CxfTag.args, 1);
-    var a2: u32 = 0;
 // checker.cpp index_method(Index) for struct `bt` (D-P3.168): `Struct.index` when the struct
 // conforms to plain ops::Index (b.m_inst = its instance), else no_record (punted / failed).
 // No conformance, `Index<K>` / two Idx candidates, statements and spellings other than
@@ -4872,6 +4875,16 @@ fn mutable_index(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
     return true;
 }
 
+// checker.cpp subslice (L1, D632): `xs[a..b]` (index node `idx`: args base, start [, end]) as a
+// view typed on node `e` (`idx`, or the Borrow `&xs[a..b]` / `&mut xs[a..b]` it replaces, with
+// `access` 0 / 1; -1 = from `expected`). Text bases (text_slice), pointers and non-array bases
+// punt; E0102 non-array scalar, E0104 exclusive view of an immutable place, E0501 constant
+// range out of bounds.
+fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, access: i32) {
+    touch(b, idx);
+    let a0 = view::nth(v, idx, CxfTag.args, 0);
+    let a1 = view::nth(v, idx, CxfTag.args, 1);
+    var a2: u32 = 0;
     if (view::count(v, idx, CxfTag.args) > 2) {
         a2 = view::nth(v, idx, CxfTag.args, 2);
     }
@@ -5814,6 +5827,112 @@ fn is_op(op: Slice<u8>, text: StringView): bool {
     return slice::eq<u8>(op, text.bytes());
 }
 
+// A real `$"..."` Binary (the parser's interpolation flag).
+fn interpolated(b: &mut B, v: &View, e: u32): bool {
+    return e < b.n && v.subs[e as usize] == e_binary && view::num(v, e, CxfTag.interpolation, 0) != 0;
+}
+
+// checker.cpp text_operand: a text literal or a `$"..."` (before checking).
+fn text_operand(b: &mut B, v: &View, a: u32): bool {
+    if (a >= b.n) {
+        return false;
+    }
+    return (v.subs[a as usize] == e_integer && literal(v, a) == lit_text) || interpolated(b, v, a);
+}
+
+// A checked operand that is constant text: a text literal or a folded `+` (fold index + 1).
+fn folded_text(b: &mut B, v: &View, a: u32): u32 {
+    if (a >= b.n || !live(b, a)) {
+        return 0;
+    }
+    if (v.subs[a as usize] == e_integer && literal(v, a) == lit_text && b.n_as[a as usize] == 0) {
+        return no_record;
+    }
+    if (b.n_as[a as usize] != e_integer + 1) {
+        return 0;
+    }
+    for (var i: usize = 0; i < b.fx_node.len(); i += 1) {
+        if (b.fx_node[i] == a) {
+            return i as u32 + 1;
+        }
+    }
+    return 0;
+}
+
+// Appends operand `a`'s constant text (folded_text `f`) to fx_text.
+fn append_text(b: &mut B, v: &View, a: u32, f: u32) {
+    if (f == no_record) {
+        b.fx_text.extend_from_slice(view::name(v, a));
+        return;
+    }
+    let off = b.fx_off[(f - 1) as usize] as usize;
+    let len = b.fx_len[(f - 1) as usize] as usize;
+    for (var i = off; i < off + len; i += 1) {
+        let c = b.fx_text[i];
+        b.fx_text.push(c);
+    }
+}
+
+// checker.cpp concatenate_text (D601 / D607, D-P3.169): `+` on text and `$"..."` fold to one
+// text literal when every operand is constant text (node `e` becomes an Integer of text
+// type StringView); a runtime hole is E0901, a runtime `+` operand E0102. `check` = the
+// operands are not checked yet (an interpolation's holes check with no expected type).
+fn concatenate(b: &mut B, cx: &mut C, v: &View, e: u32, check: bool) {
+    let view_type = string_view(b, cx);
+    if (view_type == t_none) {
+        punt(b, "text-type".bytes());
+        return;
+    }
+    let interp = interpolated(b, v, e);
+    for (var i: u32 = 0; i < 2; i += 1) {
+        let a = arg(b, cx, v, e, i);
+        if (check) {
+            if (interp) {
+                expression(b, cx, v, a, t_none);
+            } else {
+                expression(b, cx, v, a, view_type);
+            }
+            if (b.stop) {
+                return;
+            }
+        }
+        if (folded_text(b, v, a) != 0) {
+            continue;
+        }
+        if (interp) {
+            fail_at(b, cx, v, "E0901".bytes(), a, "runtime interpolation needs a handler target such as `buf.try_write($\"...\")`; $\"...\" folds only when every hole is constant text (D600, D607)".bytes());
+        } else {
+            fail_at(b, cx, v, "E0102".bytes(), a, "'+' joins only constant text (D601); runtime text needs $\"{a}{b}\" into a target or String.append (R5)".bytes());
+        }
+        return;
+    }
+    if (e >= b.n) {
+        punt(b, "text-fold".bytes());
+        return;
+    }
+    let x = arg(b, cx, v, e, 0);
+    let y = arg(b, cx, v, e, 1);
+    let fx = folded_text(b, v, x);
+    let fy = folded_text(b, v, y);
+    let off = b.fx_text.len() as u32;
+    append_text(b, v, x, fx);
+    append_text(b, v, y, fy);
+    b.fx_node.push(e);
+    b.fx_off.push(off);
+    b.fx_len.push(b.fx_text.len() as u32 - off);
+    set_type(b, e, view_type);
+    b.n_as[e as usize] = e_integer + 1;
+}
+
+// A literal's kind (checker.cpp Expr::literal): a folded `+` is Text.
+fn lit_of(b: &mut B, v: &View, id: u32): u32 {
+    if (id < b.n && live(b, id) && b.n_as[id as usize] == e_integer + 1 &&
+        v.subs[id as usize] == e_binary) {
+        return lit_text;
+    }
+    return literal(v, id);
+}
+
 fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = text(b, cx, v, e);
     let logical = is_op(op, "&&") || is_op(op, "||");
@@ -5822,6 +5941,10 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let shift = is_op(op, "<<") || is_op(op, ">>");
     let x = arg(b, cx, v, e, 0);
     let y = arg(b, cx, v, e, 1);
+    if (is_op(op, "+") && (interpolated(b, v, e) || text_operand(b, v, x) || text_operand(b, v, y))) {
+        concatenate(b, cx, v, e, true);
+        return;
+    }
     var ha = hint(b, cx, v, x);
     var hb = hint(b, cx, v, y);
     if (b.stop) {
@@ -5886,6 +6009,12 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
     }
     if (b.stop) {
+        return;
+    }
+    let view_type = string_view(b, cx);
+    if (is_op(op, "+") && view_type != t_none && (ty(b, x) == view_type || ty(b, y) == view_type)) {
+        // `("a" + "b") + ("c" + "d")`: checked operands show text (checker.cpp's second fold).
+        concatenate(b, cx, v, e, false);
         return;
     }
     if (ty(b, x) >= t_ref || ty(b, y) >= t_ref || target >= t_ref) {
@@ -6162,7 +6291,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return t_bool;
     }
     if (k == e_integer) {
-        let l = literal(v, e);
+        let l = lit_of(b, v, e);
         if (l == lit_char) {
             return t_char;
         } else if (l == lit_byte) {
@@ -6316,6 +6445,25 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (ranged && base != t_none && base == string_view(b, cx)) {
             return base; // L1 slice 4: text slices are text
         }
+        if (rk == table::k_struct && !ranged) {
+            // c7 slice 4: a user `a[i]` hints its ops::Index Output (the instance's binding).
+            let rec = index_read(b, cx, v, e, base);
+            if (rec == no_record) {
+                return t_none;
+            }
+            let inst = b.m_inst;
+            let pat = self_pattern(cx, rec, inst);
+            if (inst != 0 && pat == 0) {
+                return t_none;
+            }
+            let rid = declare::sig_result(cx, rec);
+            let rt = sig_code(b, cx, rid, inst, pat);
+            if (rt == t_none || ref_kind(b, rt) != table::k_shared) {
+                return t_none;
+            }
+            let out = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+            return code_of(b, cx, out);
+        }
         if (rk != table::k_array) {
             return t_none;
         }
@@ -6348,12 +6496,12 @@ fn floating_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
 
 fn number_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return floating_literal(b, cx, v, e) ||
-           (kind(b, cx, v, e) == e_integer && literal(v, e) == lit_number);
+           (kind(b, cx, v, e) == e_integer && lit_of(b, v, e) == lit_number);
 }
 
 fn has_untyped_number(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     let k = kind(b, cx, v, e);
-    if (k == e_float || (k == e_integer && literal(v, e) == lit_number)) {
+    if (k == e_float || (k == e_integer && lit_of(b, v, e) == lit_number)) {
         return true;
     }
     if (k == e_cast) {
@@ -6433,25 +6581,6 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     var d = depth;
     if (live(b, e) && b.n_opt[e as usize] != t_none) {
         let o = b.n_opt[e as usize];
-        if (rk == table::k_struct && !ranged) {
-            // c7 slice 4: a user `a[i]` hints its ops::Index Output (the instance's binding).
-            let rec = index_read(b, cx, v, e, base);
-            if (rec == no_record) {
-                return t_none;
-            }
-            let inst = b.m_inst;
-            let pat = self_pattern(cx, rec, inst);
-            if (inst != 0 && pat == 0) {
-                return t_none;
-            }
-            let rid = declare::sig_result(cx, rec);
-            let rt = sig_code(b, cx, rid, inst, pat);
-            if (rt == t_none || ref_kind(b, rt) != table::k_shared) {
-                return t_none;
-            }
-            let out = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
-            return code_of(b, cx, out);
-        }
         expr_line(b, cx, v, e, d, e_present, "".bytes(), o);
         d += 1;
     }
@@ -6476,6 +6605,19 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
             let child = arg(b, cx, v, idx, i);
             dump_expr(b, cx, v, child, d + 1);
         }
+        return;
+    }
+    let f = folded_text(b, v, e);
+    if (f != 0 && f != no_record) {
+        // A folded `+` / `$"..."` prints its joined text (D-P3.169).
+        var joined = ArrayList<u8>.new();
+        let off = b.fx_off[(f - 1) as usize] as usize;
+        let len = b.fx_len[(f - 1) as usize] as usize;
+        for (var i = off; i < off + len; i += 1) {
+            joined.push(b.fx_text[i]);
+        }
+        let ft = own_type(b, e);
+        expr_line(b, cx, v, e, d, k, joined.as_slice(), ft);
         return;
     }
     let t = text(b, cx, v, e);
