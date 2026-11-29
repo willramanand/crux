@@ -39793,6 +39793,109 @@ fn main(): i32 {
                 self.assertNotIn("ws2_32", hi)
                 self.assertIn("ws2_32", ni)
 
+    def test_quic_closed_streams_freed(self):
+        # NC review NC1: a peer cycling FIN'd uni streams must not grow the engine's stream
+        # list (heap + linear scans per packet): closed, drained streams are freed, and only
+        # then is the peer's stream credit returned.
+        src_text = """module nc_streams_freed;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, t0);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    discard cli.poll_event();
+    var buf: u8[16] = [0; 16];
+    var batch: usize = 0;
+    var peak: usize = 0;
+    while (batch < 40) {
+        var opened = 0;
+        var first = quic::StreamId.from_raw(0);
+        while (opened < 50) {
+            let s = try cli.open_uni_stream(cid);
+            if (opened == 0) { first = s; }
+            discard try cli.write(cid, s, "x".bytes(), true);
+            opened += 1;
+        }
+        let now = t0.checked_add(Duration.from_millis(10 + (batch as u64) * 5)) ?? t0;
+        pump(&mut cli, &mut srv, now);
+        // Drain every stream the server saw (events name them).
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .readable { conn: _, stream } = ev {
+                    discard try srv.read(srv_cid, stream, &mut buf[..]);
+                    if (!(try srv.stream_finished(srv_cid, stream))) { return ok(3); }
+                }
+            } else { break; }
+        }
+        pump(&mut cli, &mut srv, now);
+        let (n_srv, _) = try srv.tracked_counts(srv_cid);
+        let (n_cli, _) = try cli.tracked_counts(cid);
+        if (n_srv > peak) { peak = n_srv; }
+        if (n_cli > peak) { peak = n_cli; }
+        // A freed stream still reads as finished (no `.stale`).
+        if (!(try srv.stream_finished(srv_cid, first))) { return ok(4); }
+        batch += 1;
+    }
+    // 2000 streams cycled; only the in-flight batch may be tracked at once.
+    if (peak > 100) { return ok(5); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="nc_streams_freed.cx")
+        exe = src.with_name("nc_streams_freed" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_nc6_quic_core(self):
         # NC.6: ngtcp2 1.26.0 vendored core + std::net::quic (Identity/TLS 1.3/pinning,
         # sans-IO Engine fake-clock streams/flow-control/resets/idle-timeout, UDP Endpoint

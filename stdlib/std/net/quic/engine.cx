@@ -152,6 +152,9 @@ struct ConnSlot impl unsafe Transfer {
     pub next_dgram_id: u64;
     pub stream_index: Map<i64, usize>;
     pub streams: ArrayList<own StreamState>;
+    /// Highest stream sequence (`id >> 2`) seen per stream type (`id & 3`), -1 = none: an id at
+    /// or below it that `stream_index` no longer holds was closed, drained and freed.
+    pub max_stream_seq: i64[4];
     pub cids: ArrayList<CidKey>;
     pub close_pkt: ArrayList<u8>;
     pub dgram_out: ArrayList<DgramItem>;
@@ -347,7 +350,54 @@ fn slot_ensure_stream(slot: &mut ConnSlot, stream_id: i64): usize {
     let idx = slot.streams.len();
     slot.streams.push(new_stream_state(stream_id));
     discard slot.stream_index.insert(stream_id, idx);
+    if (stream_id >= 0 && (stream_id >> 2) > slot.max_stream_seq[(stream_id & 3) as usize]) {
+        slot.max_stream_seq[(stream_id & 3) as usize] = stream_id >> 2;
+    }
     return idx;
+}
+
+/// Whether `stream_id` was opened on this connection and then freed (closed + drained).
+fn slot_stream_retired(slot: &ConnSlot, stream_id: i64): bool {
+    if (stream_id < 0 || slot.stream_index.get(&stream_id) != null) {
+        return false;
+    }
+    return (stream_id >> 2) <= slot.max_stream_seq[(stream_id & 3) as usize];
+}
+
+/// Frees every stream ngtcp2 closed whose received bytes the app has read and whose send side
+/// holds nothing: the per-connection stream list stays bounded by the live streams. A freed
+/// peer-initiated stream returns its credit to the peer (MAX_STREAMS) only now, so a peer
+/// cannot open streams faster than the app drains them. Call outside ngtcp2 callbacks (the
+/// list is compacted by swap-remove).
+fn reap_closed_streams(slot: &mut ConnSlot) {
+    var i: usize = 0;
+    while (i < slot.streams.len()) {
+        let strm = &*slot.streams[i];
+        if (!strm.closed || strm.recv_head < strm.recv_buf.len() || strm.send_chunks.len() > 0) {
+            i += 1;
+            continue;
+        }
+        let id = strm.id;
+        discard slot.stream_index.remove(&id);
+        discard slot.streams.swap_remove(i);
+        if (i < slot.streams.len()) {
+            let moved_id = slot.streams[i].id;
+            discard slot.stream_index.insert(moved_id, i);
+        }
+        if let c = slot.conn {
+            unsafe {
+                let is_srv = ngtcp2::ngtcp2_conn_is_server2(c.cast_const()) != 0;
+                let client_init = (id & 1) == 0;
+                if ((is_srv && client_init) || (!is_srv && !client_init)) {
+                    if ((id & 2) == 0) {
+                        ngtcp2::ngtcp2_conn_extend_max_streams_bidi(c, 1);
+                    } else {
+                        ngtcp2::ngtcp2_conn_extend_max_streams_uni(c, 1);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn random_cid(len: usize): ngtcp2::ngtcp2_cid {
@@ -602,18 +652,7 @@ extern C fn cb_stream_close(
                 strm.send_chunks.clear();
             }
         }
-        if let c = conn {
-            let is_srv = ngtcp2::ngtcp2_conn_is_server2(c.cast_const()) != 0;
-            let client_init = (stream_id & 1) == 0;
-            let is_remote_init = (is_srv && client_init) || (!is_srv && !client_init);
-            if (is_remote_init) {
-                if ((stream_id & 2) == 0) {
-                    ngtcp2::ngtcp2_conn_extend_max_streams_bidi(c, 1);
-                } else {
-                    ngtcp2::ngtcp2_conn_extend_max_streams_uni(c, 1);
-                }
-            }
-        }
+        // NC review NC1: the stream is freed (and its credit returned) by reap_closed_streams.
         return 0;
     }
 }
@@ -920,6 +959,7 @@ fn alloc_conn_slot(
                 next_dgram_id: 1,
                 stream_index: Map<i64, usize>.new(),
                 streams: ArrayList<own StreamState>.new(),
+                max_stream_seq: [-1; 4],
                 cids: ArrayList<CidKey>.new(),
                 close_pkt: ArrayList<u8>.new(),
                 dgram_out: ArrayList<DgramItem>.new(),
@@ -948,6 +988,7 @@ fn alloc_conn_slot(
         next_dgram_id: 1,
         stream_index: Map<i64, usize>.new(),
         streams: ArrayList<own StreamState>.new(),
+        max_stream_seq: [-1; 4],
         cids: ArrayList<CidKey>.new(),
         close_pkt: ArrayList<u8>.new(),
         dgram_out: ArrayList<DgramItem>.new(),
@@ -1619,6 +1660,11 @@ pub fn Engine.handle_datagram(
                 }
             }
         }
+        if (read_rc == 0) {
+            if let slot = &mut st.slots[idx].slot {
+                reap_closed_streams(&mut **slot);
+            }
+        }
         if (read_rc != 0) {
             handle_conn_fatal(st, idx, read_rc, ts);
             if (read_rc == ngtcp2::NGTCP2_ERR_DROP_CONN
@@ -1879,6 +1925,11 @@ pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): 
     while (step < total) {
         let idx = (st.tx_cursor + step) % total;
         let (ok_tx, fatal_rc) = try_poll_slot_transmit(st, idx, ts, out);
+        if (fatal_rc == 0) {
+            if let slot = &mut st.slots[idx].slot {
+                reap_closed_streams(&mut **slot);
+            }
+        }
         if (fatal_rc != 0) {
             handle_conn_fatal(st, idx, fatal_rc, ts);
             if let slot = &mut st.slots[idx].slot {
@@ -2018,6 +2069,8 @@ pub fn Engine.write(
         var s_idx: usize = 0;
         if let found_s = slot_find_stream(&**slot, stream.raw) {
             s_idx = found_s;
+        } else if (slot_stream_retired(&**slot, stream.raw)) {
+            return err(Error.new(.closed));
         } else {
             return err(Error.new(.stale));
         }
@@ -2078,6 +2131,8 @@ pub fn Engine.read(
         var s_idx: usize = 0;
         if let found_s = slot_find_stream(&**slot, stream.raw) {
             s_idx = found_s;
+        } else if (slot_stream_retired(&**slot, stream.raw)) {
+            return ok(0); // freed after its last byte was read
         } else {
             return err(Error.new(.stale));
         }
@@ -2112,6 +2167,7 @@ pub fn Engine.read(
                 }
             }
         }
+        reap_closed_streams(&mut **slot);
         return ok(want);
     }
     return err(Error.new(.stale));
@@ -2130,11 +2186,29 @@ pub fn Engine.stream_finished(self: &Self, conn: ConnId, stream: StreamId): bool
         var s_idx: usize = 0;
         if let found_s = slot_find_stream(&**slot, stream.raw) {
             s_idx = found_s;
+        } else if (slot_stream_retired(&**slot, stream.raw)) {
+            return ok(true); // freed only once closed and fully read
         } else {
             return err(Error.new(.stale));
         }
         let strm = &*slot.streams[s_idx];
         return ok(strm.peer_fin && strm.recv_head >= strm.recv_buf.len());
+    }
+    return err(Error.new(.stale));
+}
+
+/// Number of streams and connection IDs `conn` currently tracks (diagnostics + bounded-state
+/// tests: closed, drained streams and retired CIDs must not accumulate).
+pub fn Engine.tracked_counts(self: &Self, conn: ConnId): (usize, usize) fails Error {
+    let st = &*self.state;
+    var idx: usize = 0;
+    if let found = lookup_live_slot_idx(&*st, conn) {
+        idx = found;
+    } else {
+        return err(Error.new(.stale));
+    }
+    if let slot = &st.slots[idx].slot {
+        return ok((slot.streams.len(), slot.cids.len()));
     }
     return err(Error.new(.stale));
 }
