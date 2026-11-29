@@ -37612,7 +37612,7 @@ fn main(): i32 {
                 "        ok(v) => move v,\n"
                 "        err(_) => { return 1; },\n"
                 "    };\n"
-                "    let r = blow(hint::black_box(2000 as u64));\n"
+                "    let r = blow(hint::black_box(1000000 as u64));\n"
                 "    discard move g;\n"
                 "    return (r & 1) as i32;\n"
                 "}\n"
@@ -37721,8 +37721,8 @@ fn main(): i32 {
             ro_dir.mkdir()
             run = self._ro_crash_run(program(ro_dir,
                 "    let s = \"read-only bytes\";\n"
-                "    let addr = hint::black_box(memory::transmute<usize>(s.as_ptr()));\n"
                 "    unsafe {\n"
+                "        let addr = hint::black_box(memory::transmute<usize>(s.bytes().as_ptr()));\n"
                 "        let p = memory::transmute<u8*>(addr);\n"
                 "        *p = 0x41;\n"
                 "    }\n"), "rowrite")
@@ -37735,8 +37735,8 @@ fn main(): i32 {
             th_dir = work_dir / "thread"
             th_dir.mkdir()
             run = self._ro_crash_run(program(th_dir,
-                "    let h = thread::start(fn (): u64 { return blow(hint::black_box(2000 as u64)); });\n"
-                "    let r = h.join();\n"
+                "    let h = thread::start(fn (): u64 { return blow(hint::black_box(1000000 as u64)); });\n"
+                "    let r = (move h).join();\n"
                 "    if ((r & 1) == 7) { return 3; }\n"), "thread_so")
             self.assertEqual(run.returncode, -signal.SIGSEGV, run.stderr)
             self.assertIn("P0007 stack overflow", run.stderr)

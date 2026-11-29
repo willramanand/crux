@@ -522,10 +522,18 @@ static void* crux_install_altstack = NULL;
 static pthread_key_t crux_altstack_key;
 static int crux_altstack_key_ok = 0;
 static struct sigaction crux_old_segv, crux_old_bus, crux_old_ill, crux_old_fpe, crux_old_abrt;
-// This thread's stack [lo, hi) for the P0007 test, recorded by the stack-init hook (never in
-// the handler: pthread_getattr_np is not async-signal-safe). 0 = unknown.
-static __thread uintptr_t crux_tls_stack_lo = 0;
-static __thread uintptr_t crux_tls_stack_hi = 0;
+// Each signal stack this file maps starts with this header: the owning thread's stack [lo, hi)
+// for the P0007 test, recorded by the stack-init hook (never in the handler: pthread_getattr_np
+// is not async-signal-safe). The handler finds it through sigaltstack (the bottom of the stack
+// it runs on, so always mapped); a foreign signal stack fails the magic check. Not __thread: the
+// runtime object is linked into shared libraries too, where local-exec TLS cannot link.
+#define CRUX_ALTSTACK_MAGIC 0x6372757873746b31ULL // "cruxstk1"
+typedef struct CruxAltstackHeader {
+    uint64_t magic;
+    uintptr_t lo;
+    uintptr_t hi;
+    uint64_t check; // magic ^ lo ^ hi
+} CruxAltstackHeader;
 
 static void crux_write_fd_str(int fd, const char* s) {
     size_t len = 0;
@@ -706,40 +714,75 @@ static void crux_altstack_free(void* stack) {
     }
 }
 
-static void crux_record_stack_bounds(void) {
+static void crux_record_stack_bounds(CruxAltstackHeader* h) {
+    uintptr_t lo = 0;
+    uintptr_t hi = 0;
 #if defined(__linux__)
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
         void* addr = NULL;
         size_t size = 0;
         if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr && size) {
-            crux_tls_stack_lo = (uintptr_t)addr;
-            crux_tls_stack_hi = (uintptr_t)addr + size;
+            lo = (uintptr_t)addr;
+            hi = (uintptr_t)addr + size;
         }
         pthread_attr_destroy(&attr);
     }
 #elif defined(__APPLE__)
-    uintptr_t hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
     size_t size = pthread_get_stacksize_np(pthread_self());
-    if (hi && size) {
-        crux_tls_stack_hi = hi;
-        crux_tls_stack_lo = hi - size;
+    lo = (hi && size) ? hi - size : 0;
+    if (!lo) {
+        hi = 0;
     }
 #endif
+    h->lo = lo;
+    h->hi = hi;
+    h->magic = CRUX_ALTSTACK_MAGIC;
+    h->check = CRUX_ALTSTACK_MAGIC ^ (uint64_t)lo ^ (uint64_t)hi;
 }
 
-// The stack-init hook (main thread at install; std threads in run_job; thread::adopt_current):
-// records the thread's stack bounds and gives it its own signal stack, freed at thread exit
-// (RO review 6). Idempotent: a thread that already has a signal stack keeps it.
-static void crux_crash_stack_init(void) {
-    crux_record_stack_bounds();
+// The header at the bottom of the signal stack this thread has registered, or NULL when it is
+// not one this file mapped. Async-signal-safe (one syscall, reads of the registered stack).
+static CruxAltstackHeader* crux_current_altstack_header(void) {
     stack_t cur;
-    if (sigaltstack(NULL, &cur) == 0 && (cur.ss_flags & SS_DISABLE) == 0) {
-        return;
+    if (sigaltstack(NULL, &cur) != 0 || (cur.ss_flags & SS_DISABLE) != 0 || !cur.ss_sp ||
+        cur.ss_size < sizeof(CruxAltstackHeader)) {
+        return NULL;
     }
+    CruxAltstackHeader* h = (CruxAltstackHeader*)cur.ss_sp;
+    if (h->magic != CRUX_ALTSTACK_MAGIC ||
+        h->check != (CRUX_ALTSTACK_MAGIC ^ (uint64_t)h->lo ^ (uint64_t)h->hi)) {
+        return NULL;
+    }
+    return h;
+}
+
+// Maps a signal stack whose header holds the calling thread's stack bounds; NULL on failure.
+static void* crux_altstack_map(void) {
     void* stack = mmap(NULL, CRUX_CRASH_ALTSTACK_SIZE, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stack == MAP_FAILED) {
+        return NULL;
+    }
+    crux_record_stack_bounds((CruxAltstackHeader*)stack);
+    return stack;
+}
+
+// The stack-init hook (std threads in run_job; thread::adopt_current): gives the thread its own
+// signal stack holding its stack bounds, freed at thread exit (RO review 6). Idempotent: a
+// thread on one of ours refreshes the bounds; a foreign signal stack is kept as is.
+static void crux_crash_stack_init(void) {
+    stack_t cur;
+    if (sigaltstack(NULL, &cur) == 0 && (cur.ss_flags & SS_DISABLE) == 0) {
+        CruxAltstackHeader* h = crux_current_altstack_header();
+        if (h) {
+            crux_record_stack_bounds(h);
+        }
+        return;
+    }
+    void* stack = crux_altstack_map();
+    if (!stack) {
         return;
     }
     stack_t ss;
@@ -755,17 +798,20 @@ static void crux_crash_stack_init(void) {
     }
 }
 
-// P0007 = a SIGSEGV whose address lies in, or just below, the faulting thread's stack. Not the
-// si_code: main-thread guard-gap faults are SEGV_MAPERR and a write to a read-only page is
-// SEGV_ACCERR (RO review 7).
+// P0007 = a SIGSEGV / SIGBUS whose address lies in, or just below, the faulting thread's stack.
+// Not the si_code: main-thread guard-gap faults are SEGV_MAPERR and a write to a read-only page
+// is SEGV_ACCERR (RO review 7).
 static int crux_is_stack_overflow(int signo, const siginfo_t* info) {
-    if ((signo != SIGSEGV && signo != SIGBUS) || !info || crux_tls_stack_hi == 0) {
+    if ((signo != SIGSEGV && signo != SIGBUS) || !info) {
+        return 0;
+    }
+    const CruxAltstackHeader* h = crux_current_altstack_header();
+    if (!h || h->hi == 0) {
         return 0;
     }
     uintptr_t addr = (uintptr_t)info->si_addr;
-    uintptr_t lo = crux_tls_stack_lo;
-    uintptr_t floor = lo > CRUX_CRASH_GUARD_SLACK ? lo - CRUX_CRASH_GUARD_SLACK : 0;
-    return addr >= floor && addr < crux_tls_stack_hi;
+    uintptr_t floor = h->lo > CRUX_CRASH_GUARD_SLACK ? h->lo - CRUX_CRASH_GUARD_SLACK : 0;
+    return addr >= floor && addr < h->hi;
 }
 
 static void crux_posix_crash_handler(int signo, siginfo_t* info, void* uctx) {
@@ -847,10 +893,9 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
         crux_altstack_key_ok = 1;
     }
     // The installing thread: its own signal stack, restored at uninstall.
-    void* stack = mmap(NULL, CRUX_CRASH_ALTSTACK_SIZE, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stack == MAP_FAILED) {
-        return errno;
+    void* stack = crux_altstack_map();
+    if (!stack) {
+        return errno ? errno : ENOMEM;
     }
     stack_t ss;
     memset(&ss, 0, sizeof(ss));
@@ -863,7 +908,6 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
     }
     crux_install_altstack = stack;
     crux_have_prev_altstack = 1;
-    crux_record_stack_bounds();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
