@@ -1,4 +1,5 @@
 import copy
+import decimal
 import functools
 import hashlib
 import json
@@ -44168,6 +44169,97 @@ fn main(): i32 {
         self.assertEqual(res.returncode, 0, self.envelope(res))
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f'rc={run.returncode}\n{run.stdout}\n{run.stderr}')
+
+    def test_float_format_parse_round_trip_sweep(self):
+        # J5: 1e6 deterministic f64 bit patterns (splitmix64; uniform, subnormal, short
+        # mantissa) -> format_f64 -> parse_f64 must give the same bits; the first 200k plus any
+        # failure also go to a file whose digits must equal Python's shortest repr. Old Ryu
+        # tested m2 +- 1 instead of 4 * m2 + 2 for the interval end: 0x43f147256ab74d29 printed
+        # 1.992007939621248e19 (the next double).
+        out_path = WORK / 'j5_float.txt'
+        WORK.mkdir(parents=True, exist_ok=True)
+        if out_path.exists():
+            out_path.unlink()
+        source = self.fixture(
+            'module main;\n'
+            'import std::collection::ArrayList;\n'
+            'import std::fs;\n'
+            'import std::memory;\n'
+            'import std::string::StringView;\n'
+            'import std::string::float;\n'
+            'fn next(state: &mut u64): u64 {\n'
+            '    *state = *state +% 0x9E3779B97F4A7C15;\n'
+            '    var z = *state;\n'
+            '    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;\n'
+            '    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;\n'
+            '    return z ^ (z >> 31);\n'
+            '}\n'
+            'fn hex_into(out: &mut ArrayList<u8>, bits: u64) {\n'
+            '    for (var i: u64 = 0; i < 16; i += 1) {\n'
+            '        let nib = ((bits >> (60 - 4 * i)) & 15) as u8;\n'
+            '        if (nib < 10) { out.push(b\'0\' + nib); } else { out.push(b\'a\' + nib - 10); }\n'
+            '    }\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    var state: u64 = 0x5EED_F64_0001;\n'
+            '    var buf: u8[32] = [0; 32];\n'
+            '    var sample = ArrayList<u8>.new();\n'
+            '    var failures: u64 = 0;\n'
+            '    var checked: u64 = 0;\n'
+            '    var pinned: u64 = 0x43f147256ab74d29;\n'
+            '    while (checked < 1_000_000) {\n'
+            '        let raw = next(&mut state);\n'
+            '        var bits = raw;\n'
+            '        if (checked == 0) {\n'
+            '            bits = pinned;\n'
+            '        } else if ((checked & 3) == 3) {\n'
+            '            bits = raw & 0x800F_FFFF_FFFF_FFFF;\n'
+            '        } else if ((checked & 3) == 2) {\n'
+            '            bits = raw & 0xFFFF_FFF0_0000_0000;\n'
+            '        }\n'
+            '        if (((bits >> 52) & 0x7FF) == 0x7FF) {\n'
+            '            continue;\n'
+            '        }\n'
+            '        let n = float::format_f64(memory::bitcast<f64>(bits), buf[0..32]);\n'
+            '        var text: StringView = "";\n'
+            '        unsafe { text = StringView.from_utf8_unchecked(buf[0..n]); }\n'
+            '        let back = match float::parse_f64(text) {\n'
+            '            ok(v) => memory::bitcast<u64>(v),\n'
+            '            err(_) => bits ^ 1,\n'
+            '        };\n'
+            '        if (back != bits) { failures += 1; }\n'
+            '        if (checked < 200_000 || (back != bits && failures <= 8)) {\n'
+            '            if (back != bits) { sample.push(b\'!\'); }\n'
+            '            hex_into(&mut sample, bits);\n'
+            '            sample.push(b\' \');\n'
+            '            for (var i: usize = 0; i < n; i += 1) { sample.push(buf[i]); }\n'
+            '            sample.push(b\'\\n\');\n'
+            '        }\n'
+            '        checked += 1;\n'
+            '    }\n'
+            '    discard pinned;\n'
+            f'    discard fs::write_file("{out_path.as_posix()}", sample.as_slice());\n'
+            '    if (failures != 0) { return 1; }\n'
+            '    return 0;\n'
+            '}\n')
+        exe = WORK / ('j5_float.exe' if os.name == 'nt' else 'j5_float')
+        res = self.invoke('build', source, '--release', '-o', exe, '--format', 'json')
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120 * SCALE)
+        lines = out_path.read_text(encoding='ascii').splitlines()
+        failed = [line for line in lines if line.startswith('!')]
+        self.assertEqual((run.returncode, failed), (0, []))
+
+        def digits(text):
+            return ''.join(map(str, decimal.Decimal(text).as_tuple().digits)).strip('0') or '0'
+
+        wrong = []
+        for line in lines:
+            bits, text = line.split(' ')
+            value = struct.unpack('>d', bytes.fromhex(bits))[0]
+            if float(text) != value or digits(text) != digits(repr(value)):
+                wrong.append(f'{bits} {text} want {value!r}')
+        self.assertEqual((len(lines), wrong[:5]), (200_000, []))
 
     def test_json_derived_refuses_hidden_fields(self):
         # UA2: the derived Encode / Decode default bodies `static_assert(!meta::has_hidden<Self>())`,

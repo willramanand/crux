@@ -841,12 +841,15 @@ pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
         vp = tvp;
         vm = tvm;
         if (q <= 21) {
-            if (m2 % 5 == 0) {
-                vr_is_trailing = multiple_of_power_of_5(m2, q as u32);
+            // The interval ends are mv - 1 - mm_shift and mv + 2 in units of 1/4 (mv = 4 * m2,
+            // as in Ryu's d2s.c); testing m2 +- 1 missed an excluded upper end (J5 sweep).
+            let mv = 4 * m2;
+            if (mv % 5 == 0) {
+                vr_is_trailing = multiple_of_power_of_5(mv, q as u32);
             } else if (accept_bounds) {
-                vm_is_trailing = multiple_of_power_of_5(m2 - 1 - mm_shift, q as u32);
+                vm_is_trailing = multiple_of_power_of_5(mv - 1 - mm_shift, q as u32);
             } else {
-                if (multiple_of_power_of_5(m2 + 1, q as u32)) {
+                if (multiple_of_power_of_5(mv + 2, q as u32)) {
                     vp -= 1;
                 }
             }
@@ -873,7 +876,8 @@ pub fn format_f64(value: f64, out: SliceMut<u8>): usize {
                 vp -= 1;
             }
         } else if (q < 63) {
-            vr_is_trailing = multiple_of_power_of_2(m2, (q - 1) as u32);
+            // The full product has q trailing zeros iff mv = 4 * m2 does (-e2 >= q).
+            vr_is_trailing = multiple_of_power_of_2(4 * m2, q as u32);
         }
     }
 
