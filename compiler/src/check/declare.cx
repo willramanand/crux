@@ -333,6 +333,16 @@ struct Sig {
     nf_plain: ArrayList<u8>;
     nf_name: ArrayList<u32>;
     nf_type: ArrayList<u32>;
+    /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
+    /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
+    /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
+    fs_first: ArrayList<u32>;
+    fs_count: ArrayList<u32>;
+    fs_result: ArrayList<u32>;
+    fs_never: ArrayList<u8>;
+    fs_pool: ArrayList<u32>;
+    fs_last: u32;
+    fs_last_never: bool;
 }
 
 fn Sig.new(): Sig {
@@ -382,6 +392,13 @@ fn Sig.new(): Sig {
         nf_plain: ArrayList<u8>.new(),
         nf_name: ArrayList<u32>.new(),
         nf_type: ArrayList<u32>.new(),
+        fs_first: ArrayList<u32>.new(),
+        fs_count: ArrayList<u32>.new(),
+        fs_result: ArrayList<u32>.new(),
+        fs_never: ArrayList<u8>.new(),
+        fs_pool: ArrayList<u32>.new(),
+        fs_last: 0,
+        fs_last_never: false,
     };
 }
 
@@ -427,6 +444,13 @@ fn Sig.reset(self: &mut Sig) {
     self.nf_plain.clear();
     self.nf_name.clear();
     self.nf_type.clear();
+    self.fs_first.clear();
+    self.fs_count.clear();
+    self.fs_result.clear();
+    self.fs_never.clear();
+    self.fs_pool.clear();
+    self.fs_last = 0;
+    self.fs_last_never = false;
 }
 
 /// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
@@ -4703,6 +4727,12 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         return;
     }
     let first = c.s.u_fn_first[u as usize] as usize;
+    while (c.s.fs_first.len() < c.s.fn_node.len()) {
+        c.s.fs_first.push(no_index);
+        c.s.fs_count.push(0);
+        c.s.fs_result.push(0);
+        c.s.fs_never.push(0);
+    }
     for (var k = first; k < first + count as usize; k += 1) {
         let node = c.s.fn_node[k];
         if (node == 0) {
@@ -4723,6 +4753,9 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         if (c.punt) {
             sig_tail(c, diags_before);
             return;
+        }
+        if (c.s.fn_poison[k] == 0 && r == ok) {
+            record_sig(c, k, node);
         }
         c.f_out.extend_from_slice("  sig ".bytes());
         quote(&mut c.f_out, view::name(v, node));
@@ -6040,6 +6073,8 @@ fn sig_sealed(c: &mut C, v: &View, node: u32, name: Slice<u8>, dot: usize, seale
 
 // The checked fn's `param` / `result` lines into `f_tmp`.
 fn sig_lines(c: &mut C, result: u32, never: bool) {
+    c.s.fs_last = result;
+    c.s.fs_last_never = never;
     for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
         c.f_tmp.extend_from_slice("    param ".bytes());
         quote(&mut c.f_tmp, c.names.bytes_of(c.s.p_name[i]));
@@ -6059,6 +6094,97 @@ fn sig_lines(c: &mut C, result: u32, never: bool) {
     } else {
         c.f_tmp.extend_from_slice(" 0\n".bytes());
     }
+}
+
+// A fn whose signature checked: its parameter / result types for the bodies pass.
+fn record_sig(c: &mut C, k: usize, node: u32) {
+    if (k >= c.s.fs_first.len() || c.s.fn_node[k] != node) {
+        return;
+    }
+    c.s.fs_first[k] = c.s.fs_pool.len() as u32;
+    c.s.fs_count[k] = c.s.p_type.len() as u32;
+    c.s.fs_result[k] = c.s.fs_last;
+    c.s.fs_never[k] = bit(c.s.fs_last_never);
+    for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
+        let t = c.s.p_type[i];
+        c.s.fs_pool.push(t);
+    }
+}
+
+// --- bodies pass reads (check/body.cx, P3.4a c3): read-only views of the tables ---
+
+/// Unit `u`'s first fn record (into the fn_* / fs_* columns).
+pub fn fn_first(c: &mut C, u: u32): u32 {
+    if (u as usize >= c.s.u_fn_first.len() || u as usize >= c.s.u_fn_count.len() ||
+        c.s.u_fn_count[u as usize] == no_index) {
+        return 0;
+    }
+    return c.s.u_fn_first[u as usize];
+}
+
+/// Unit `u`'s fn record count (0 = none recorded).
+pub fn fn_count(c: &mut C, u: u32): u32 {
+    if (u as usize >= c.s.u_fn_first.len() || u as usize >= c.s.u_fn_count.len() ||
+        c.s.u_fn_count[u as usize] == no_index) {
+        return 0;
+    }
+    return c.s.u_fn_count[u as usize];
+}
+
+/// Fn record `k`'s arena node (0 = none).
+pub fn fn_node(c: &mut C, k: u32): u32 {
+    if (k as usize >= c.s.fn_node.len()) {
+        return 0;
+    }
+    return c.s.fn_node[k as usize];
+}
+
+/// Fn record `k`'s checked parameter count, no_index = no signature recorded.
+pub fn sig_params(c: &mut C, k: u32): u32 {
+    if (k as usize >= c.s.fs_first.len() || c.s.fs_first[k as usize] == no_index) {
+        return no_index;
+    }
+    return c.s.fs_count[k as usize];
+}
+
+/// Fn record `k`'s parameter `i` TypeId (sig_params says it is recorded).
+pub fn sig_param(c: &mut C, k: u32, i: u32): u32 {
+    return c.s.fs_pool[(c.s.fs_first[k as usize] + i) as usize];
+}
+
+/// Fn record `k`'s result TypeId (void for a `never` fn).
+pub fn sig_result(c: &mut C, k: u32): u32 {
+    return c.s.fs_result[k as usize];
+}
+
+/// Fn record `k` returns `never`.
+pub fn sig_never(c: &mut C, k: u32): bool {
+    return c.s.fs_never[k as usize] != 0;
+}
+
+/// TypeId `t`'s kind (types/table.cx k_*), operands.
+pub fn type_kind(c: &mut C, t: u32): u8 {
+    return c.types.kind(t);
+}
+
+pub fn type_operand(c: &mut C, t: u32): u32 {
+    return c.types.operand(t);
+}
+
+pub fn type_second(c: &mut C, t: u32): u32 {
+    return c.types.second(t);
+}
+
+/// A program name id's text.
+pub fn name_text(c: &mut C, id: u32): Slice<u8> from c {
+    return c.names.bytes_of(id);
+}
+
+/// TypeId `t`'s C++ Type name (what `type.name.str()` dumps).
+pub fn type_name_text(c: &mut C, t: u32): Slice<u8> from c {
+    c.tname.clear();
+    type_text(c, t);
+    return c.tname.as_slice();
 }
 
 // Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum
