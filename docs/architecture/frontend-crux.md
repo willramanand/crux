@@ -1184,6 +1184,29 @@ instance-made, conform-consts split modules, conform-assoc-self compound / forei
 qualified order (needs a portable order call), plus the ROADMAP rest list (const type args, non-scalar
 bound args, named directive constants, sig-c-target, Output projections).
 
+p3-4b16 built (D-P3.140-145). Root cause of the 732 tails: `requests_run` prints instance-unknown on every
+unit once any unit tails earlier (`u_claims != 1`), so the 706 came from three root punts: type-fn-c-record
+(560, std crypto / quic), bound-reload-safe (146, hot_reload + std dylib reload), sig-c-record (guest.cx's
+later-unit `reload::ReloadInfo`). Calls: D-P3.140 `ReloadSafe` = marker bound unless a scope item (dup
+check, `tpm_reload`, param-arg E0864, conditional-head E0901). D-P3.141 C fn pointer types take c struct /
+union, c enum, integer distinct (shared `c_distinct_value`), native types E0609 (C++ c_part). D-P3.142 a
+later unit's c struct / union in a C sig is ok on aarch64 / x86_64 when `written_record` proves every field
+a plain named scalar (`repr_c_record` in n_repr), else sig-c-target. D-P3.143 request Plain / Share /
+Transfer / ReloadSafe on leaf + composite args (scalars, pointers, refs, fn pointers, owners, arrays,
+optionals, results) with the C++ reason tails; struct / enum args still punt (layout pass, field walks,
+opt-in needs). D-P3.144 builtin scalar operator Output = the scalar when every written bound arg is it
+(D735); conformance-declared Outputs punt. D-P3.145 a tuple arg takes the conformance_homes path (C++ keeps
+tuples as plain structures) + hint by display; a display with a module path punts instance-hint. Fixtures
+(each fails on the base binary): `reload-safe`, `c-fn-records`, `later-records`, `marker-args`,
+`builtin-output`, `tuple-bound`. Corpus (main 880e7341 base): 3577 checked / 0 unsupported / 0 tail units,
+358 compared, 0 new diffs, 11 pending. P3.4b stays open; carry (all 0 corpus hits now, fixture-driven): conformance Outputs (program-wide associated type store keyed like
+C++ associated_types: with-args key, exact type, template key; record in conform_statement + conform_check,
+last wins), struct / enum Plain (needs layout) + marker (fields, opt-in needs, InteriorMut, borrows) args,
+enum-instance hints (C++ instance name vs args unclear: the probe `W<OI>` with `type OI = Opt<i32>`
+tails alias-fail on crux and prints no C++ diag), instance-made (does C++ still run the request after a
+failed instantiation), split-module consts, compound / foreign Self.Name, cross-home qualified order, plus
+the ROADMAP rest list.
+
 P3.5 plan (lane A next after the P3.4b carry; plan only). C++ = src/borrowing.cpp (BorrowChecker, 8.4k
 lines) + borrow_cfg / borrow_place / borrow_ssa / borrow_sparse / borrow_undo / borrow_view / borrow_facts;
 tests = tests/test_borrow_model.py + tests/borrow_model/ seeds, tests/borrow_diff.py,
