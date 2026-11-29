@@ -2360,7 +2360,7 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
             continue;
         }
         msg_start(c);
-        msg_text(c, "a bounded statement head (`Box<T: ops::Eq> impl ops::Eq;`) names a generic struct / enum of this module and all its parameters in order, or is `impl unsafe Share` / `impl unsafe Transfer`");
+        msg_text(c, "a bounded statement head (`Box<T: ops::Eq> impl ops::Eq;`) names a generic struct / enum of this module and all its parameters in order, or `Option<T: ...>` / a module-qualified foreign generic type, or is `impl unsafe Share` / `impl unsafe Transfer` / `impl unsafe ReloadSafe`");
         let r = fail(c, "E0102", view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
         c.cf_poison[i as usize] = 1;
         if (!recover(c, r)) {
@@ -2671,7 +2671,7 @@ fn marker_needs(c: &mut C, v: &View, root: u32, d: u32, owner: u32): u8 {
                 let bound = view::text(v, view::str_of(v, view::nth(v, p, CxfTag.bounds, j), &mut c.bad));
                 if (!marker_name(bound) || scope_item(c, v, root, bound) || view::has(v, p, CxfTag.const_type)) {
                     msg_start(c);
-                    msg_text(c, "a marker statement bounds its parameters by `Share` / `Transfer` only; '");
+                    msg_text(c, "a marker statement bounds its parameters by `Share` / `Transfer` / `ReloadSafe` only; '");
                     c.msg.extend_from_slice(view::name(v, p));
                     msg_text(c, ": ");
                     c.msg.extend_from_slice(bound);
@@ -4551,6 +4551,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, bnode: u32, b: u32, p
         }
     }
     if (home == no_unit) {
+        if (slice::eq<u8>(path, "ReloadSafe".bytes())) {
+            return punt(c, "bound-reload-safe");
+        }
         msg_start(c);
         msg_text(c, "unknown interface '");
         c.msg.extend_from_slice(shown.as_slice());
@@ -4569,6 +4572,9 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, bnode: u32, b: u32, p
         }
     }
     if (found == 0) {
+        if (!dotted && slice::eq<u8>(path, "ReloadSafe".bytes())) {
+            return punt(c, "bound-reload-safe");
+        }
         msg_start(c);
         msg_text(c, "unknown interface '");
         c.msg.extend_from_slice(shown.as_slice());
@@ -5775,6 +5781,10 @@ fn resolve_interface(c: &mut C, v: &View, root: u32, it: u32, istart: u32, iend:
     if (found == 0) {
         if (slice::eq<u8>(path, "Plain".bytes())) {
             return sig_span_fail(c, "E0832", "'Plain' is inferred from the type's layout and cannot be implemented", istart, iend);
+        }
+        if (slice::eq<u8>(path, "ReloadSafe".bytes())) {
+            // RO.7 `X<T: ReloadSafe> impl unsafe ReloadSafe;`: the marker is not ported yet.
+            return punt(c, "conform-reload-safe");
         }
         msg_start(c);
         msg_text(c, "unknown interface '");
