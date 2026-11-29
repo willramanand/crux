@@ -26,14 +26,15 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 7;
+const facts_format: u32 = 8;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
 /// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
 /// (format 7) its source text (start, end), fn count and per fn its link name (start, end),
-/// parameter count and per parameter (symbol, borrow_bits), then (format 6) the return facts (flags, source symbol, input name (start,
-/// end), further-source count + symbols); strings index `bytes`. `v`'s root has one
+/// parameter count and per parameter (symbol, borrow_bits; format 8: a ref-struct / carried
+/// parameter's borrow paths, `flow::param_len`), then (format 6) the return facts (flags, source
+/// symbol, input name (start, end), further-source count + symbols); strings index `bytes`. `v`'s root has one
 /// `body` pair per fn in the same order (0 = no body).
 pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
     b.out.clear();
@@ -63,8 +64,11 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
             b.out.push(b'\n');
             // bodies_ok: the root holds only its fns' `body` pairs, in order.
             let body = v.extra[v.firsts[v.root as usize] as usize + 2 * fn_at as usize + 1];
-            let params = w[at + 3..at + 3 + 2 * w[at + 2] as usize];
-            let r = at + 3 + 2 * w[at + 2] as usize;
+            var r = at + 3;
+            for (var k: u32 = 0; k < w[at + 2]; k += 1) {
+                r += flow::param_len(w, r);
+            }
+            let params = w[at + 3..r];
             let ret = w[r..r + 5 + w[r + 4] as usize];
             if (body != 0) {
                 if (!cfg::build(&mut b.g, v, body)) {
@@ -116,7 +120,13 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
             if (params > (w.len() - at) / 2) {
                 return 0xffffffff;
             }
-            at += 2 * params;
+            for (var k: usize = 0; k < params; k += 1) {
+                let n = flow::param_len(w, at);
+                if (n == 0xffffffff) {
+                    return 0xffffffff;
+                }
+                at += n;
+            }
             // Format 6: flags, source, the input name (start, end), further sources + symbols.
             if (at + 5 > w.len() || !range_ok(w[at + 2], w[at + 3], bytes)) {
                 return 0xffffffff;

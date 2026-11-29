@@ -8614,6 +8614,7 @@ def crux_checker(cruxc, work):
     borrow_views_parity(cruxc, work)
     borrow_raw_views_parity(cruxc, work)
     borrow_casts_parity(cruxc, work)
+    borrow_ref_structs_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9741,6 +9742,103 @@ def borrow_casts_parity(cruxc, work):
               [line[:len("    diag E0000 ")] for line in diags] == want,
               f"borrow casts {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
+
+# P3.5 B5 slice 2: ref-struct values (per-reference projections): a ref-struct parameter's loan per
+# borrow path, field reads, initializers embedding at a field, call results borrowing per path.
+BORROW_REF_STRUCT_FILES = {
+    "main.cx": """module main;
+
+ref struct R {
+    a: &i32;
+    n: i32;
+}
+
+ref struct W {
+    a: &i32;
+    b: &mut i32;
+}
+
+fn get(r: R): i32 {
+    return *r.a + r.n;
+}
+
+fn first(w: W): i32 {
+    return *w.a;
+}
+
+fn make(a: &i32): R {
+    return R{a: a, n: 1};
+}
+
+fn fine(): i32 {
+    let x: i32 = 1;
+    let r: R = {a: &x, n: 2};
+    return get(r);
+}
+
+fn held(): i32 {
+    var x: i32 = 1;
+    let r = make(&x);
+    x = 2;
+    return get(r);
+}
+
+fn field(): i32 {
+    var x: i32 = 1;
+    let r: R = {a: &x, n: 2};
+    let p = r.a;
+    x = 2;
+    return *p;
+}
+
+fn both(): i32 {
+    let x: i32 = 1;
+    var y: i32 = 2;
+    let w: W = {a: &x, b: &mut y};
+    y = 3;
+    return first(w);
+}
+
+fn escape(): R {
+    let x: i32 = 1;
+    return R{a: &x, n: 0};
+}
+
+fn main(): i32 {
+    return fine() + held() + field() + both();
+}
+""",
+}
+BORROW_REF_STRUCT_FNS = {"get": None, "first": None, "make": None, "fine": None, "held": "E0202",
+                         "field": "E0202", "both": "E0202", "escape": "E0204", "main": None}
+
+
+def borrow_ref_structs_parity(cruxc, work):
+    """P3.5 B5 slice 2: each ref-struct fn is checked (not a punt) with the C++ diagnostic."""
+    project = work / "borrow-ref-structs"
+    project.mkdir()
+    for file, text in BORROW_REF_STRUCT_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-ref-structs-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-ref-structs-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr and "E0204" in result.stderr,
+              f"borrow ref structs {side}: the conflicts are E0202, the escape E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_REF_STRUCT_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_REF_STRUCT_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow ref structs {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
 def borrow_slice4_parity(cruxc, work):
     """P3.5 B4 slice 4: each E0202 conflict fn is checked (not a punt) with the C++ diagnostic,

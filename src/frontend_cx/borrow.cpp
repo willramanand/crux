@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 7;
+constexpr uint32_t facts_format = 8;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -51,9 +51,105 @@ struct Facts {
 // copyable, 32 = contains an obligation, 64 = a reference whose referent contains a borrow
 // (`type_bits`). A parent's id is below its children's (begin before the children), and a node has
 // one parent (the Crux side checks both).
+// B5 slice 2 (format 8): borrowing.cpp `borrow_paths` (the projection of each reference a value
+// of the type carries, and whether it is `&mut`), with the type each path ends at.
+struct BorrowPath {
+    std::vector<uint32_t> at;
+    bool mut = false;
+    const Type* type = nullptr;
+};
+
+class BorrowPaths {
+  public:
+    explicit BorrowPaths(const Program& p) : program(p) {}
+
+    void collect(const Type& type, std::vector<uint32_t> prefix,
+                 std::vector<BorrowPath>& paths) const {
+        if (!type.contains_borrow()) {
+            return;
+        }
+        if (type.reference()) {
+            paths.push_back({std::move(prefix), type.form == Type::MutableReference, &type});
+        } else if (type.form == Type::Array && type.element) {
+            collect(*type.element, std::move(prefix), paths);
+        } else if (type.borrow_parameter()) {
+            paths.push_back({std::move(prefix), type.traits->mutable_borrows, &type});
+        } else if (type.form == Type::Optional && type.element) {
+            prefix.push_back(0xfffffffeU); // borrowing.cpp `optional_payload`
+            collect(*type.element, std::move(prefix), paths);
+        } else if (type.form == Type::Result && type.element && type.error) {
+            auto success = prefix;
+            success.insert(success.end(), {0, 0});
+            collect(*type.element, std::move(success), paths);
+            prefix.insert(prefix.end(), {1, 0});
+            collect(*type.error, std::move(prefix), paths);
+        } else if (type.ref_struct() && type.traits->enumeration) {
+            const auto found = program.enumerations->find(type.name);
+            if (found == program.enumerations->end()) {
+                return;
+            }
+            const auto& variants = found->second->variants;
+            for (size_t v = 0; v < variants.size(); ++v) {
+                for (size_t f = 0; f < variants[v].fields.size(); ++f) {
+                    auto field = prefix;
+                    field.insert(field.end(), {narrow(v), narrow(f)});
+                    collect(variants[v].fields[f].type, std::move(field), paths);
+                }
+            }
+        } else if (type.ref_struct()) {
+            const auto found = program.structures->find(type.name);
+            if (found == program.structures->end()) {
+                return;
+            }
+            const auto& fields = found->second->fields;
+            for (size_t f = 0; f < fields.size(); ++f) {
+                auto field = prefix;
+                field.push_back(narrow(f));
+                collect(fields[f].type, std::move(field), paths);
+            }
+        }
+    }
+    // Every step a struct field (or an array, transparent) ending at a reference: no step needs
+    // the variant tags (an optional, a Result, a ref enum) and no `ref T` opaque loan.
+    bool plain(const Type& type) const {
+        if (!type.contains_borrow() || type.reference()) {
+            return true;
+        }
+        if (type.form == Type::Array && type.element) {
+            return plain(*type.element);
+        }
+        if (!type.ref_struct() || type.borrow_parameter() || type.traits->enumeration) {
+            return false;
+        }
+        const auto found = program.structures->find(type.name);
+        if (found == program.structures->end()) {
+            return false;
+        }
+        for (const auto& field : found->second->fields) {
+            if (!plain(field.type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // A path list: count, then per path (length << 1 | mut) and its projection.
+    void put(std::vector<uint32_t>& out, const std::vector<BorrowPath>& paths) const {
+        out.push_back(narrow(paths.size()));
+        for (const auto& path : paths) {
+            out.push_back((narrow(path.at.size()) << 1) | (path.mut ? 1U : 0U));
+            out.insert(out.end(), path.at.begin(), path.at.end());
+        }
+    }
+
+  private:
+    const Program& program;
+};
+
+// Each fn's body as an arena tree. Format 8: Member / Initializer / Variant nodes carry their
+// field_indices, a Call whose ref-struct type has plain borrow paths carries them (`fields`).
 class BodyWriter {
   public:
-    explicit BodyWriter(ast::Arena& out) : a(out) {}
+    BodyWriter(ast::Arena& out, const BorrowPaths& p) : a(out), paths(p) {}
 
     uint32_t root(const std::vector<const Function*>& fns) {
         const uint32_t id = begin(ast::k_module, 0, Span{});
@@ -67,11 +163,15 @@ class BodyWriter {
     }
     bool ok = true;
 
-    static uint32_t type_bits(const Type& t) {
+    // B5 slice 2 (format 8): 128 = borrow paths that are not plain (`BorrowPaths::plain`), of the
+    // type or (a reference) of its referent.
+    uint32_t type_bits(const Type& t) const {
+        const bool carried = t.reference() && t.element && t.element->contains_borrow();
         return (t.contains_borrow() ? 1U : 0U) | (t.reference() ? 2U : 0U) |
                (t.ref_struct() ? 4U : 0U) | (t.drop_reads_loans() ? 8U : 0U) |
                (t.copyable() ? 0U : 16U) | (t.contains_obligation() ? 32U : 0U) |
-               (t.reference() && t.element && t.element->contains_borrow() ? 64U : 0U);
+               (carried ? 64U : 0U) |
+               (!paths.plain(t) || (carried && !paths.plain(*t.element)) ? 128U : 0U);
     }
     // B4: a call's special fields (borrowing.cpp `evaluate` Call), 0 = a plain call. B5 (format
     // 7): 256 = a `from p.field` / carried source (`borrow_field`, `borrow_carried`), bits 9 and
@@ -114,6 +214,7 @@ class BodyWriter {
 
   private:
     ast::Arena& a;
+    const BorrowPaths& paths;
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
@@ -219,9 +320,22 @@ class BodyWriter {
         if (e.mutable_place) {
             put(pairs, CxfTag_mutable_place, 1);
         }
-        if (e.kind == Expr::Member && !e.union_member) {
+        // B5 slice 2 (format 8): an Initializer's / Variant's field per argument too.
+        if ((e.kind == Expr::Member && !e.union_member) || e.kind == Expr::Initializer ||
+            e.kind == Expr::Variant) {
             for (const size_t index : e.field_indices) {
                 put(pairs, CxfTag_field_indices, narrow(index));
+            }
+        }
+        // B5 slice 2 (format 8): a call's ref-struct result's borrow paths (`BorrowPaths::put`
+        // words), one `fields` pair per word.
+        if (e.kind == Expr::Call && e.type.ref_struct() && paths.plain(e.type)) {
+            std::vector<BorrowPath> result;
+            paths.collect(e.type, {}, result);
+            std::vector<uint32_t> words;
+            paths.put(words, result);
+            for (const uint32_t w : words) {
+                put(pairs, CxfTag_fields, w);
             }
         }
         if (e.kind == Expr::Binary) {
@@ -323,12 +437,38 @@ void return_facts(const Function* fn, Facts& facts) {
     facts.words.insert(facts.words.end(), symbols.begin(), symbols.end());
 }
 
+// B5 slice 2 (format 8): what borrowing.cpp `analyse` reads of a ref-struct (4) or carried-referent
+// (64) parameter: its borrow paths, then the referent's (a 64 parameter's carried loans; count 0
+// otherwise, UINT32_MAX when one of them is a reference carrying loans itself: carried_nested).
+void parameter_paths(const BorrowPaths& paths, const Type& type, std::vector<uint32_t>& words) {
+    std::vector<BorrowPath> outer;
+    paths.collect(type, {}, outer);
+    paths.put(words, outer);
+    if (!type.reference() || !type.element || !type.element->contains_borrow()) {
+        words.push_back(0);
+        return;
+    }
+    std::vector<BorrowPath> inner;
+    paths.collect(*type.element, {}, inner);
+    for (const auto& path : inner) {
+        if (path.type && path.type->reference() && path.type->element &&
+            path.type->element->contains_borrow()) {
+            words.push_back(UINT32_MAX);
+            return;
+        }
+    }
+    paths.put(words, inner);
+}
+
 // Words (compiler/src/borrow/dump.cx `run`): format, unit count, then per unit its module name,
 // (format 7) its source text (E0202's loan line:col and notes), fn count and per fn its link name,
-// then (B4) its parameter count and per parameter (symbol, borrow_bits), then (format 6) its
+// then (B4) its parameter count and per parameter (symbol, borrow_bits) (format 8: a 4 / 64
+// parameter adds its `parameter_paths`), then (format 6) its
 // `return_facts`; strings as (start, end) byte ranges. The body arena has one root `body` pair per
 // fn in the same order.
 bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns, Facts& facts) {
+    const BorrowPaths paths(program);
+    BodyWriter writer(facts.body, paths);
     facts.words = {facts_format, narrow(program.units.size())};
     // Per unit its fns in check order (borrow_dump.cpp y_unit); body pairs in the same order.
     std::vector<const Function*> bodies;
@@ -345,15 +485,18 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
             facts.words.push_back(fn ? narrow(fn->parameters.size()) : 0);
             if (fn) {
                 for (const auto& parameter : fn->parameters) {
+                    const uint32_t bits = writer.type_bits(parameter.type);
                     facts.words.push_back(static_cast<uint32_t>(parameter.symbol));
-                    facts.words.push_back(BodyWriter::type_bits(parameter.type));
+                    facts.words.push_back(bits);
+                    if (bits & (4U | 64U)) {
+                        parameter_paths(paths, parameter.type, facts.words);
+                    }
                 }
             }
             return_facts(fn, facts);
             bodies.push_back(fn);
         }
     }
-    BodyWriter writer(facts.body);
     writer.root(bodies);
     return writer.ok;
 }
@@ -484,6 +627,21 @@ bool borrow_selftest() {
         copy.words[word] = value;
         return borrow_words(session, copy, &out) == CxfBorrowStatus_invalid;
     };
+    // Format 8: a ref-struct parameter (symbol 0, bits 1 | 4) with one shared path at field 0 and
+    // no carried paths; then a path count, a path length and a carried count past the words.
+    Facts with_paths = sample;
+    with_paths.words[9] = 1;
+    with_paths.words.insert(with_paths.words.begin() + 10, {0, 5, 1, 2, 0, 0});
+    const auto paths_tampered = [&](size_t word, uint32_t value) {
+        Facts copy = with_paths;
+        copy.words[word] = value;
+        return borrow_words(session, copy, &out) == CxfBorrowStatus_invalid;
+    };
+    if (borrow_words(session, with_paths, &out) != CxfBorrowStatus_checked ||
+        !paths_tampered(12, 0x7fffffff) || !paths_tampered(13, 0x7ffffffe) ||
+        !paths_tampered(15, 0x7fffffff)) {
+        return false;
+    }
     Facts trailing = sample;
     trailing.words.push_back(0);
     Facts empty;
