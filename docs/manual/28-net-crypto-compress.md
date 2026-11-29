@@ -13,7 +13,7 @@ Crux wraps vetted C implementations (`lz4`, `zstd`, `AWS-LC`, `libargon2`, and `
 
 Pass `compress::Limits` whenever decoding untrusted compressed data. Both `zstd` and `lz4` enforce `max_output` and `window_log_max` before growing output buffers.
 
-```crux run
+```crux run vendor=lz4,zstd
 module compress_demo;
 
 import std::collection::ArrayList;
@@ -59,7 +59,7 @@ fn main(): i32 {
 
 Symmetric authenticated encryption (`std::crypto::aead`), digests (`sha2`, `blake3`), KDFs (`hkdf`), and signatures (`ed25519`) live in focused submodules so binaries link only what they import. On any decryption authentication failure, `Key.open` wipes the destination buffer via `crypto::cleanse`.
 
-```crux run
+```crux run vendor=aws-lc
 module crypto_demo;
 
 import std::crypto::aead;
@@ -176,7 +176,7 @@ fn main(): i32 {
 
 `quic::Engine` runs the QUIC state machine purely in memory (useful for deterministic simulation, fuzzing, and custom transports), while `quic::Endpoint` attaches it to a non-blocking `UdpSocket` and exposes `endpoint.next()` for `OsReactor`.
 
-```crux run
+```crux run vendor=ngtcp2,aws-lc
 module quic_demo;
 
 import std::net::addr as net;

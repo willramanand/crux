@@ -8,6 +8,10 @@ Every ```crux fenced block in docs/manual/*.md is a test; the fence info string 
   crux expect-error=CODE         cruxc check --format json: non-zero exit, CODE among diagnostics
   crux run expect-panic="TEXT"   cruxc run: non-zero exit, a stderr panic line `...:L:C: P000N: TEXT`
   crux ignore                    not run, counted
+  vendor=LIB[,LIB...]            (run modes) the program links these vendored C libraries (lib/crux/vendor,
+                                 vendored-c.md D-C32): a library not installed for this cruxc -> the block is
+                                 only checked (cruxc check, clean), printed as a vendor skip with the reason;
+                                 all installed -> it runs as usual. Without the attr a missing library fails.
   file=PATH                      multi-file group: back-to-back blocks with file= (only blank lines between)
                                  form one --module-root tree; the last block is the entry file and carries the
                                  mode; any prose or other fence between two file= blocks starts a new group
@@ -60,7 +64,9 @@ class Report:
     passed: int = 0
     ignored: int = 0
     failed: int = 0  # blocks that failed (a failing file= group counts every block) + stray runner errors
+    vendor_skipped: int = 0  # vendor= run blocks only checked: a vendored library is not installed
     failures: list[str] = field(default_factory=list)  # messages: one per failing group / block / runner error
+    notes: list[str] = field(default_factory=list)  # vendor skips (printed, never a failure)
 
     def fail(self, message: str, count: int = 1) -> None:
         self.failures.append(message)
@@ -68,7 +74,7 @@ class Report:
 
     def summary(self) -> str:
         return (f"{self.blocks} blocks, {self.passed} pass, {self.failed} fail, "
-                f"{self.ignored} ignored")
+                f"{self.ignored} ignored, {self.vendor_skipped} vendor-skipped")
 
 
 def parse_attrs(info: str) -> dict[str, str | None]:
@@ -77,9 +83,9 @@ def parse_attrs(info: str) -> dict[str, str | None]:
     for token in shlex.split(info):
         key, sep, value = token.partition("=")
         if key not in ("compile", "run", "ignore", "expect-output", "expect-exit", "expect-error", "expect-panic",
-                       "file"):
+                       "file", "vendor"):
             raise ValueError(f"unknown attribute {key!r}")
-        needs = key in ("expect-exit", "expect-error", "expect-panic", "file")
+        needs = key in ("expect-exit", "expect-error", "expect-panic", "file", "vendor")
         if needs and not sep:
             raise ValueError(f"attribute {key} needs =VALUE")
         if not needs and sep:
@@ -150,7 +156,9 @@ def parse_chapter(path: Path) -> tuple[list[Block], list[str]]:
 
 def mode_of(attrs: dict[str, str | None]) -> str:
     """check | error | run | ignore; ValueError on a contradictory attribute set."""
-    modes = [k for k in attrs if k not in ("file", "compile", "ignore")]
+    if "vendor" in attrs and not ("run" in attrs or any(k in attrs for k in RUN_ATTRS)):
+        raise ValueError("vendor= needs a run mode (run / expect-exit / expect-output / expect-panic)")
+    modes = [k for k in attrs if k not in ("file", "compile", "ignore", "vendor")]
     if "compile" in attrs and modes:
         raise ValueError(f"compile cannot combine with {' / '.join(modes)}")
     if "ignore" in attrs:
@@ -174,6 +182,21 @@ def safe_relative(text: str) -> str | None:
     if path.is_absolute() or ".." in path.parts or not path.parts or ":" in text:
         return None
     return str(path)
+
+
+def vendor_root(cruxc: str) -> Path:
+    """The vendored-C root this cruxc links from (src/codegen/link.cpp vendor_root, D-GX.75):
+    $CRUX_INTERNAL_VENDOR_ROOT, else <prefix>/lib/crux/vendor when present, else <exe dir>/vendor-stage
+    when present, else the installed path."""
+    override = os.environ.get("CRUX_INTERNAL_VENDOR_ROOT")
+    if override:
+        return Path(override)
+    exe = Path(shutil.which(cruxc) or cruxc).resolve()
+    installed = exe.parent.parent / "lib" / "crux" / "vendor"
+    if installed.is_dir():
+        return installed
+    staged = exe.parent / "vendor-stage"
+    return staged if staged.is_dir() else installed
 
 
 def invoke(cruxc: list[str], args: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -327,6 +350,17 @@ def run_group(group: list[Block], cruxc: list[str], work: Path, cache: Path, rep
     if mode == "ignore":
         report.ignored += len(group)
         return None
+    if "vendor" in last.attrs:
+        libs = [lib for lib in (last.attrs["vendor"] or "").split(",") if lib]
+        if not libs or any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", lib) for lib in libs):
+            return f"vendor={last.attrs['vendor']!r}: want LIB[,LIB...] (lowercase library names)"
+        root = vendor_root(cruxc[0])
+        missing = [lib for lib in libs if not (root / lib / "DEPS").is_file()]
+        if missing:
+            mode = "check"  # the link needs the archives; type-check what is there
+            report.vendor_skipped += len(group)
+            report.notes.append(f"{last.chapter}:{last.line}: vendor skip: run needs vendored "
+                                f"{', '.join(missing)}, not installed under {root}; checked only")
     # a manual chapter -> its stem; a doc-json source file -> a short hash of its whole path (deep std
     # paths stay under MAX_PATH; `a/b.cx` and `a_b.cx` never share a directory)
     if last.chapter.endswith(".md"):
@@ -430,6 +464,8 @@ def main(argv: list[str]) -> int:
         report = run_doc_json(doc_json, [args[0]], Path(args[1]), module_root)
     else:
         report = run_docs(docs, [args[0]], Path(args[1]))
+    for note in report.notes:
+        print(note)
     for failure in report.failures:
         print(failure)
     print(report.summary())

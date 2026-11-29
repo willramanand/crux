@@ -61,6 +61,7 @@ Every ` ```crux ` block is a test. The fence info string carries the mode:
 | ` ```crux expect-error=E0204 ` | `cruxc check --format json` | non-zero exit and code `E0204` among diagnostics |
 | ` ```crux run expect-panic="integer overflow" ` | `cruxc run` | non-zero exit, stderr has `: integer overflow` (runtime panic line `file:l:c: P0001: category`, exit 3) |
 | ` ```crux ignore ` | not run | listed in the runner summary (count of ignored blocks) |
+| ` ```crux run vendor=zstd,aws-lc ` | run modifier: the program links vendored C (`lib/crux/vendor/<lib>/DEPS`, D-C32; same root lookup as `link.cpp` `vendor_root`) | all listed libs installed → the run mode as usual; any missing → `cruxc check` only (clean), a `vendor skip` line names the missing libs, summary counts `vendor-skipped`. A run block without `vendor=` still fails on E9002 |
 
 Facts checked in `src/`: commands `check|build|run|capabilities` (`src/main.cpp` `help()`); `run` rejects
 `--format json` (main.cpp ~387) so error mode uses `check`; human diagnostics

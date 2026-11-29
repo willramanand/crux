@@ -5,7 +5,9 @@ Usage: test_manual_selftest.py CRUXC WORK_DIR [unittest args]"""
 import io
 import contextlib
 import json
+import os
 from pathlib import Path
+from unittest import mock
 import re
 import subprocess
 import sys
@@ -103,7 +105,35 @@ class RunnerTests(unittest.TestCase):
             report = run_real(docs, "counts")
         self.assertEqual(len(report.failures), 2, report.failures)
         self.assertEqual((report.blocks, report.passed, report.failed), (3, 0, 3))
-        self.assertEqual(report.summary(), "3 blocks, 0 pass, 3 fail, 0 ignored")
+        self.assertEqual(report.summary(), "3 blocks, 0 pass, 3 fail, 0 ignored, 0 vendor-skipped")
+
+    def test_vendor_attr_checks_only_when_not_installed(self):
+        """vendor=: a missing library -> check only (a wrong exit still passes, counted vendor-skipped); all
+        installed -> the block runs (the wrong exit fails); vendor= without a run mode / bad names rejected."""
+        text = ("# t\n\n```crux run expect-exit=41 vendor=zstd,lz4\nmodule a;\n\nfn main(): i32 {\n    return 42;\n}\n```\n\n"
+                "```crux vendor=zstd\nmodule b;\n```\n\n"
+                "```crux run vendor=Bad/../x\nmodule c;\n\nfn main() {\n}\n```\n")
+        with tempfile.TemporaryDirectory(dir=WORK.parent) as raw:
+            docs = Path(raw) / "docs"
+            docs.mkdir()
+            (docs / "vendor.md").write_text(text, encoding="utf-8", newline="\n")
+            root = Path(raw) / "vendor"
+            (root / "zstd").mkdir(parents=True)
+            (root / "zstd" / "DEPS").write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"CRUX_INTERNAL_VENDOR_ROOT": str(root)}):
+                skipped = run_real(docs, "vendor-missing")  # lz4 missing
+                (root / "lz4").mkdir()
+                (root / "lz4" / "DEPS").write_text("", encoding="utf-8")
+                installed = run_real(docs, "vendor-installed")
+        self.assertEqual((skipped.passed, skipped.vendor_skipped), (1, 1), skipped.failures)
+        self.assertEqual(len(skipped.notes), 1)
+        self.assertIn("vendor skip: run needs vendored lz4, not installed under", skipped.notes[0])
+        joined = "\n".join(skipped.failures)
+        self.assertEqual(len(skipped.failures), 2, skipped.failures)
+        self.assertIn("vendor= needs a run mode", joined)
+        self.assertIn("want LIB[,LIB...]", joined)
+        self.assertEqual((installed.passed, installed.vendor_skipped, installed.notes), (0, 0, []))
+        self.assertIn("expected exit 41, got 42", installed.failures[0])
 
     def test_contradictory_attrs_are_rejected(self):
         """fail-on-old: `compile run` and a repeated file= path in one group were accepted."""
