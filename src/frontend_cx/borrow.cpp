@@ -17,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 11;
+constexpr uint32_t facts_format = 12;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -203,8 +203,13 @@ class TypeTables {
             if (t.form == Type::MutableReference) {
                 entry.flags |= 1U;
             }
-            if (t.element && t.element->contains_obligation()) {
-                entry.referent_ob = ob_id(*t.element);
+            if (t.element) {
+                if (const uint32_t elem_bt = bt_id(*t.element)) {
+                    entry.data.push_back(elem_bt);
+                }
+                if (t.element->contains_obligation()) {
+                    entry.referent_ob = ob_id(*t.element);
+                }
             }
         } else if (t.borrow_parameter()) {
             entry.kind = 1;
@@ -341,7 +346,7 @@ class TypeTables {
             out.push_back(e.kind);
             out.push_back(e.flags);
             out.push_back(e.referent_ob);
-            if (e.kind == 2 || e.kind == 3 || e.kind == 4) {
+            if (e.kind == 0 || e.kind == 2 || e.kind == 3 || e.kind == 4) {
                 out.push_back(static_cast<uint32_t>(e.data.size()));
                 out.insert(out.end(), e.data.begin(), e.data.end());
             } else if (e.kind == 5 || e.kind == 6) {
@@ -678,6 +683,24 @@ class BodyWriter {
         if (const uint32_t bits = call_bits(e)) {
             put(pairs, CxfTag_borrow_source, bits);
         }
+        if (e.kind == Expr::Call && e.borrow_sources_more) {
+            for (const size_t idx : *e.borrow_sources_more) {
+                put(pairs, CxfTag_borrow_from_more, narrow(idx));
+            }
+        }
+        if (e.kind == Expr::Call && e.store_into) {
+            for (const auto& entry : *e.store_into) {
+                put(pairs, CxfTag_entries, narrow(entry.dest));
+                const uint32_t flags = (entry.whole ? 1U : 0U) | (entry.exact ? 2U : 0U) |
+                                       (entry.opaque ? 4U : 0U);
+                put(pairs, CxfTag_entries, flags);
+                put(pairs, CxfTag_entries, narrow(entry.sources.size()));
+                for (const auto& src : entry.sources) {
+                    put(pairs, CxfTag_entries, narrow(src.index));
+                    put(pairs, CxfTag_entries, static_cast<uint32_t>(src.kind));
+                }
+            }
+        }
         for (const auto& arg : e.args) {
             put(pairs, CxfTag_args, expr_or_none(arg));
         }
@@ -756,9 +779,23 @@ void return_facts(const Function* fn, Facts& facts) {
     }
     const bool source = fn->borrow_source && *fn->borrow_source < fn->parameters.size();
     const auto* more = fn->borrow_sources_more.get();
+    std::vector<uint32_t> relaxed;
+    if (fn->store_into) {
+        for (const auto& entry : *fn->store_into) {
+            if (!entry.whole) {
+                continue;
+            }
+            for (const auto& src : entry.sources) {
+                if (src.kind == StoreInto::Value) {
+                    relaxed.push_back(narrow(entry.dest));
+                    relaxed.push_back(narrow(src.index));
+                }
+            }
+        }
+    }
     facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
                           (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U) |
-                          (fn->linear_consumer ? 16U : 0U));
+                          (fn->linear_consumer ? 16U : 0U) | (relaxed.empty() ? 0U : 32U));
     std::string name;
     if (source) {
         const auto& parameter = fn->parameters[*fn->borrow_source];
@@ -792,6 +829,10 @@ void return_facts(const Function* fn, Facts& facts) {
         for (const size_t field : fn->borrow_field) {
             facts.words.push_back(narrow(field));
         }
+    }
+    if (!relaxed.empty()) {
+        facts.words.push_back(narrow(relaxed.size() / 2));
+        facts.words.insert(facts.words.end(), relaxed.begin(), relaxed.end());
     }
 }
 

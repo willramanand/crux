@@ -26,7 +26,7 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 11;
+const facts_format: u32 = 12;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
@@ -75,6 +75,9 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
             var r_end = r + 7 + w[r + 4] as usize;
             if ((w[r] & 4) != 0) {
                 r_end += 1 + w[r_end] as usize;
+            }
+            if ((w[r] & 32) != 0) {
+                r_end += 1 + 2 * w[r_end] as usize;
             }
             let ret = w[r..r_end];
             if (body != 0) {
@@ -157,6 +160,17 @@ fn words_ok(w: Slice<u32>, bytes: usize, types_at: &mut usize): usize {
                 }
                 at += fields;
             }
+            if ((r_flags & 32) != 0) {
+                if (at >= w.len()) {
+                    return 0xffffffff;
+                }
+                let rc = w[at] as usize;
+                at += 1;
+                if (rc > (w.len() - at) / 2) {
+                    return 0xffffffff;
+                }
+                at += 2 * rc;
+            }
         }
         total += fns;
     }
@@ -173,7 +187,7 @@ fn words_ok(w: Slice<u32>, bytes: usize, types_at: &mut usize): usize {
         let kind = w[at];
         let count = w[at + 3] as usize;
         at += 4;
-        if (kind == 2 || kind == 3 || kind == 4) {
+        if (kind == 0 || kind == 2 || kind == 3 || kind == 4) {
             if (count > w.len() - at) {
                 return 0xffffffff;
             }
