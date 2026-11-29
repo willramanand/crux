@@ -5951,6 +5951,76 @@ BODY_ON_TYPE_FAILED = 3
 BODY_ON_TYPE_LINES = ['e 4 "Pair.make" 253..269 "u8"', 'e 4 "Pair.make" 308..320 "u16"',
                       'e 4 "Pair.first" 368..381 "u8"',
                       'e 4 "Pair.wrap" 432..444 "main.Pair<u8>"']
+# D-P3.166: if expressions (D1107) - a bool condition, else-if chains, statements before an
+# arm's value, a leaving arm joining any type, and the if-arm E0102 / E0901 rules.
+BODY_IF_EXPR_FILES = {
+    "main.cx": """module main;
+
+fn pick(c: bool): i32 {
+    return if c { 1 } else { 2 };
+}
+
+fn chain(n: i32): u8 {
+    let x: u8 = if n < 0 { 0 } else if n == 0 { 1 } else { 2 };
+    return x;
+}
+
+fn stmts(c: bool): i32 {
+    let y = if c {
+        let a = 3;
+        a + 1
+    } else {
+        5
+    };
+    return y;
+}
+
+fn leaves(c: bool): i32 {
+    let z = if c { return 7; } else { 8 };
+    return z;
+}
+
+fn mixed(c: bool): i32 {
+    let w = if c { 1 } else { true };
+    return w;
+}
+
+fn noval(c: bool): i32 {
+    let q = if c { let r = 1; } else { 2 };
+    return q;
+}
+
+fn loopy(): i32 {
+    while (true) {
+        let k = if true { break; } else { 1 };
+    }
+    return 0;
+}
+
+fn nested(c: bool): i32 {
+    let m = if c {
+        if (c) {
+            discard 0;
+        }
+        1
+    } else {
+        2
+    };
+    return m;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
+                     "supports only straight-line statements ending in `return`",
+                     "supports only straight-line statements (`let`"]
+BODY_IF_EXPR_BODIES = 9
+BODY_IF_EXPR_FAILED = 4
+BODY_IF_EXPR_LINES = ['e 21 "if" 52..73 "i32"', 'e 21 "if" 121..167 "u8"',
+                      'e 21 "if" 228..301 "i32"', 'e 21 "if" 363..392 "i32"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -6149,6 +6219,8 @@ def body_parity(cruxc, work):
                  BODY_STATIC_FAILED, BODY_STATIC_WANT, BODY_STATIC_LINES)
     body_project(cruxc, work, "bodies-on-type", BODY_ON_TYPE_FILES, BODY_ON_TYPE_BODIES,
                  BODY_ON_TYPE_FAILED, BODY_ON_TYPE_WANT, BODY_ON_TYPE_LINES)
+    body_project(cruxc, work, "bodies-if-expr", BODY_IF_EXPR_FILES, BODY_IF_EXPR_BODIES,
+                 BODY_IF_EXPR_FAILED, BODY_IF_EXPR_WANT, BODY_IF_EXPR_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

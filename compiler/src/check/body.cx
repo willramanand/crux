@@ -1437,10 +1437,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
 // patterns, a body or an expression).
 fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     let text = view::name(v, e);
-    if (slice::eq<u8>(text, "if".bytes()) || slice::eq<u8>(text, "if let".bytes())) {
-        // D1107 if expressions (a Match named `if` / `if let`) have no port yet.
+    if (slice::eq<u8>(text, "if let".bytes())) {
+        // D1107 `if let` expressions (check_match's general path) have no port yet.
         return punt(b, "if-expr".bytes());
     }
+    // D1107: an `if` expression's arms may hold statements before their value.
+    let if_arms = slice::eq<u8>(text, "if".bytes());
     let first = v.firsts[e as usize] as usize;
     let pairs = v.lens[e as usize] as usize;
     var seen: u32 = 0;
@@ -1456,7 +1458,7 @@ fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             if (value == 0 || value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_arm) {
                 return punt(b, "arm-node".bytes());
             }
-            if (!scan_arm(b, cx, v, value)) {
+            if (!scan_arm(b, cx, v, value, if_arms)) {
                 return false;
             }
         } else if (tag != CxfTag.parenthesized.raw() && tag != CxfTag.tree_depth.raw() &&
@@ -1470,15 +1472,17 @@ fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return true;
 }
 
-fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32): bool {
+fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, if_arm: bool): bool {
     let first = v.firsts[arm as usize] as usize;
     let pairs = v.lens[arm as usize] as usize;
     var tails: u32 = 0;
+    var bodies: u32 = 0;
     for (var i: usize = 0; i < pairs; i += 1) {
         let tag = v.extra[first + 2 * i];
         let value = v.extra[first + 2 * i + 1];
         if (tag == CxfTag.body.raw()) {
             tails += 1;
+            bodies += 1;
             if (!scan_stmt(b, cx, v, value)) {
                 return false;
             }
@@ -1495,7 +1499,7 @@ fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32): bool {
             return punt_tag(b, "arm-tag-".bytes(), tag);
         }
     }
-    if (tails != 1) {
+    if (tails != 1 && !(if_arm && tails == 2 && bodies == 1)) {
         return punt(b, "arm-shape".bytes());
     }
     return true;
@@ -2252,6 +2256,9 @@ fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
 // arms (no guards, payload bindings or sub-patterns), block arms in a statement match and
 // expression arms in either; E0311 / E0310 / E0102 in C++ order. Its result: every arm returns.
 fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement_context: bool): bool {
+    if (slice::eq<u8>(view::name(v, e), "if".bytes())) {
+        return check_if(b, cx, v, e, expected);
+    }
     let scrutinee = view::nth(v, e, CxfTag.args, 0);
     expression(b, cx, v, scrutinee, t_none);
     if (b.stop) {
@@ -2394,7 +2401,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
             terminates = statement(b, cx, v, body, false);
         } else {
             let value = view::num(v, arm, CxfTag.expr, 0);
-            expression(b, cx, v, value, common);
+            terminates = arm_value(b, cx, v, value, common, statement_context);
             arm_type = ty(b, value);
         }
         pop_frame(b);
@@ -2445,6 +2452,169 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         set_type(b, e, t_void);
     }
     return all_return;
+}
+
+// checker.cpp void_call_value + match_arm_body's expression arm (D1107): outside a statement
+// match, a call whose natural type is void checks without the arms' type and leaves when it
+// calls a `never` fn; any other value checks against `common`. The result: the arm leaves.
+fn arm_value(b: &mut B, cx: &mut C, v: &View, value: u32, common: u32, statement_context: bool): bool {
+    let k = kind(b, cx, v, value);
+    if (statement_context || (k != e_call && k != e_method_call)) {
+        expression(b, cx, v, value, common);
+        return false;
+    }
+    if (k == e_method_call) {
+        // The port's hint has no method calls: check the call alone (instance_call ignores
+        // the expected type), then coerce a non-void result as expression would.
+        if (ref_kind(b, common) == table::k_optional) {
+            punt(b, "arm-method-optional".bytes());
+            return false;
+        }
+        expression(b, cx, v, value, t_none);
+        if (b.stop) {
+            return false;
+        }
+        if (ty(b, value) != t_void) {
+            if (common != t_none) {
+                coerce(b, cx, v, value, common);
+            }
+            return false;
+        }
+    } else {
+        let natural = hint(b, cx, v, value);
+        if (b.stop) {
+            return false;
+        }
+        if (natural != t_void) {
+            expression(b, cx, v, value, common);
+            return false;
+        }
+        expression(b, cx, v, value, t_none);
+    }
+    if (b.stop || !live(b, value) || b.n_call[value as usize] == 0) {
+        return false;
+    }
+    return declare::sig_never(cx, b.n_call[value as usize] - 1);
+}
+
+// checker.cpp check_if_expression (D1107): an `if` Match: a bool condition, then each arm
+// through match_arm_body's if-arm rules. Its result: every arm leaves.
+fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
+    let cond = view::nth(v, e, CxfTag.args, 0);
+    expression(b, cx, v, cond, t_bool);
+    if (b.stop) {
+        return false;
+    }
+    let ct = ty(b, cond);
+    if (ct != t_bool) {
+        if (ct >= t_ref) {
+            punt(b, "if-type".bytes());
+            return false;
+        }
+        say(b, "an `if` condition must be 'bool', found '".bytes());
+        say(b, type_name(ct));
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), cond);
+        return false;
+    }
+    let arms = view::count(v, e, CxfTag.arms);
+    var all_return = true;
+    var common = expected;
+    var common_set = expected != t_none;
+    for (var i: u32 = 0; i < arms; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        let s = v.starts[arm as usize];
+        let x = v.ends[arm as usize];
+        let body = view::num(v, arm, CxfTag.body, 0);
+        let value = view::num(v, arm, CxfTag.expr, 0);
+        var terminates = false;
+        var arm_type = t_void;
+        push_frame(b);
+        if (body != 0) {
+            terminates = statement(b, cx, v, body, false);
+            if (!b.stop) {
+                if_block_arm(b, v, arm, body, value != 0, terminates);
+            }
+        }
+        if (!b.stop && value != 0) {
+            // A leaving body already failed E0901, so only a `never` call leaves here.
+            terminates = arm_value(b, cx, v, value, common, false);
+            arm_type = ty(b, value);
+        }
+        pop_frame(b);
+        if (b.stop) {
+            return false;
+        }
+        if (!terminates) {
+            if (!common_set) {
+                common = arm_type;
+                common_set = true;
+            } else if (common != arm_type) {
+                if (common >= t_ref || arm_type >= t_ref) {
+                    punt(b, "if-type".bytes());
+                    return false;
+                }
+                say(b, "`if` expression arms must have a common type: found '".bytes());
+                say(b, type_name(common));
+                say(b, "' and '".bytes());
+                say(b, type_name(arm_type));
+                say(b, "'".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+        }
+        all_return = all_return && terminates;
+    }
+    if (common_set) {
+        set_type(b, e, common);
+    } else {
+        set_type(b, e, t_void);
+    }
+    return all_return;
+}
+
+// checker.cpp value_match_block_arm for an `if` arm: statements before the arm's value are
+// straight-line and do not leave; a value-less arm leaves with straight-line statements.
+fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, terminates: bool) {
+    var straight = v.subs[body as usize] == s_block;
+    var loop_exit = false;
+    if (straight) {
+        let first = v.firsts[body as usize] as usize;
+        let pairs = v.lens[body as usize] as usize;
+        for (var i: usize = 0; i < pairs; i += 1) {
+            let child = v.extra[first + 2 * i + 1];
+            if (v.extra[first + 2 * i] != CxfTag.statements.raw() || child == 0) {
+                continue;
+            }
+            let k = v.subs[child as usize];
+            if (k == s_break || k == s_continue) {
+                loop_exit = true;
+                straight = false;
+            } else if (k != s_binding && k != s_assign && k != s_expression && k != s_discard &&
+                       k != s_return) {
+                straight = false;
+            }
+        }
+    }
+    let s = v.starts[arm as usize];
+    let x = v.ends[arm as usize];
+    if (has_value) {
+        if (!straight || terminates) {
+            say(b, "an `if` expression arm supports only straight-line statements (`let`, assignments, calls, `discard`) before its value for now (`return` / `break` / nested control flow: use an `if` statement)".bytes());
+            fail(b, "E0901".bytes(), s, x);
+        }
+        return;
+    }
+    if (terminates && straight) {
+        return;
+    }
+    if (!terminates && !loop_exit) {
+        say(b, "an `if` expression arm must end in its value (an expression without `;`: `{ a }`) or leave with `return` or a panic".bytes());
+        fail(b, "E0102".bytes(), s, x);
+        return;
+    }
+    say(b, "an `if` expression arm supports only straight-line statements ending in `return` or a panic for now (`break` / `continue` / nested control flow: use an `if` statement)".bytes());
+    fail(b, "E0901".bytes(), s, x);
 }
 
 // TypeId `t` holds no result and no linear value (contains_result / contains_linear false):
