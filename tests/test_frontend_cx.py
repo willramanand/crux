@@ -3731,7 +3731,7 @@ fn main(): i32 {
 }
 
 # P3.4b (D-P3.57): a foreign interface's non-scalar associated const type resolves in its home unit
-FOREIGN_CONSTS_FILES = {
+FOREIGN_CONST_TYPES_FILES = {
     "geo.cx": """module geo;
 
 pub enum Unit { Meter, Foot }
@@ -5611,7 +5611,7 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "ref-bounds", REF_BOUND_FILES, [
         "type &main::Q does not implement Named",
         "type &main::P does not implement Built"])
-    types_parity(cruxc, work, "foreign-consts", FOREIGN_CONSTS_FILES, [
+    types_parity(cruxc, work, "foreign-const-types", FOREIGN_CONST_TYPES_FILES, [
         "requires geo::Unit",
         "add `const C.UNIT: Unit = ..;`"])
     types_parity(cruxc, work, "bound-defaults", BOUND_DEFAULT_FILES, [

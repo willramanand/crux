@@ -6945,8 +6945,8 @@ fn conform_unused(c: &mut C, v: &View): u8 {
         if (c.cf.qf_used[q] != 0 || listed(c.cf.lf_name.as_slice(), c.cf.qf_owner[q])) {
             continue;
         }
-        // Insertion by (owner, interface, method); interfaces of other homes or other
-        // argument lists sort by address / display text there: punted.
+        // Insertion by (owner, interface, arguments' display text, method); interfaces of
+        // other homes sort by Interface* address there: punted (qualified_before).
         var at = order.len();
         for (var o: usize = 0; o < order.len(); o += 1) {
             let p = order[o] as usize;
