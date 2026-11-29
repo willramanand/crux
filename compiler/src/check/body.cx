@@ -1419,6 +1419,11 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
 // A match: its scrutinee, then each arm's tags (check_match's subset: `_` / `.v` / ok-err
 // patterns, a body or an expression).
 fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let text = view::name(v, e);
+    if (slice::eq<u8>(text, "if".bytes()) || slice::eq<u8>(text, "if let".bytes())) {
+        // D1107 if expressions (a Match named `if` / `if let`) have no port yet.
+        return punt(b, "if-expr".bytes());
+    }
     let first = v.firsts[e as usize] as usize;
     let pairs = v.lens[e as usize] as usize;
     var seen: u32 = 0;
