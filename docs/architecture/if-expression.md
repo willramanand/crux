@@ -73,6 +73,10 @@ noise, a mutable binding, and no definite-init help. Vortex code hit it constant
   lifted first like an `if` condition. A non-place scrutinee owning a resource stays refused (its drop would
   move across the suspension). Statement `match` arms: an expression-only arm that awaits becomes a block
   (`Stmt::Expression` / `Stmt::Discard`); an await in a guard or in an arm value after statements stays E0901.
+  Evaluation order (review 1, also D1118): an operand of the same expression evaluated before a lifted
+  awaiting `if` / `match` stayed in place and so ran after the arms (`x * if c { x = 7; await a } else
+  { 1 }` read the new x). `lift` now copies a non-inert copyable operand into a `$argN` slot before the
+  arms; a non-copyable one (`take(move b, if ..)`) is E0901.
 - Hoist (D1125, if-expr-2): `hoist_statement_forms` walks a statement in evaluation order; a registered form
   whose earlier operands are inert (literals, constants, immutable non-`var` locals and their fields, borrows
   of those) moves into a `$ifN` local set by an `if` statement placed before the statement, and the

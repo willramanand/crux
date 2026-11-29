@@ -21278,6 +21278,59 @@ fn main(): i32 { let op = total(); return 0; }'''
                 run = self.native(source, 7, mode=mode)
                 self.assertEqual(run.stdout.splitlines(), ["drop", "note"], run.stdout)
 
+    def test_async_if_evaluation_order(self):
+        # Review 1 (D1118 / D1124): an operand evaluated before an awaiting `if` / `if let` /
+        # `match` expression keeps its place in the evaluation order (a copyable one is copied
+        # into a slot before the lifted arms), so each async fn returns what its sync twin does.
+        # Old code (D1118): `x * if n > 0 { x = 7; await .. }` read x after the arm (async 22,
+        # sync 13). A non-copyable operand there stays E0901.
+        later = (
+            "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+            "type Later.Output = u32;\n"
+            "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+            "    self.polls = self.polls + 1;\n"
+            "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+            "    return task::Poll<u32>.ready { value: self.value };\n"
+            "}\n")
+        head = ("module main;\nimport std::task;\n" + later +
+                "enum Pick { small { n: u32 }, big }\nstruct S { v: u32; }\n"
+                "async fn one(n: u32): u32 { return await Later { value: n, polls: 0 }; }\n"
+                "fn add(a: u32, b: u32): u32 { return a + b; }\n")
+        twins = (
+            "fn NAME_if(n: u32): u32 {\n    var x: u32 = 2;\n"
+            "    let y = x * if n > 0 { x = 7; WAIT(n) } else { 1 };\n    return y + x;\n}\n"
+            "fn NAME_let(p: Pick): u32 {\n    var x: u32 = 1;\n    var s = S { v: 5 };\n"
+            "    let y = x + s.v + if let .small { n } = p { x = 50; s.v = 9; WAIT(n) } "
+            "else { 0 };\n    return y + x + s.v;\n}\n"
+            "fn NAME_match(n: u32): u32 {\n    var x: u32 = 4;\n"
+            "    let y = add(x, match n { 0 => 1, _ => if n > 1 { x = 40; WAIT(n) } else { 0 }, "
+            "});\n    return y + x;\n}\n")
+        source = (
+            head + twins.replace("fn NAME", "async fn a").replace("WAIT(n)", "await one(n)") +
+            twins.replace("fn NAME", "fn s").replace("WAIT(n)", "n") +
+            "fn make(n: u32): Pick {\n    if (n > 10) { return Pick.big; }\n"
+            "    return Pick.small { n: n };\n}\n"
+            "fn main(): i32 {\n"
+            "    if (task::block_on(a_if(3)) != s_if(3) || s_if(3) != 13) { return 1; }\n"
+            "    if (task::block_on(a_let(make(3))) != s_let(make(3)) || s_let(make(3)) != 68) {\n"
+            "        return 2;\n    }\n"
+            "    if (task::block_on(a_let(make(30))) != s_let(make(30))) { return 3; }\n"
+            "    if (task::block_on(a_match(3)) != s_match(3) || s_match(3) != 47) { return 4; }\n"
+            "    return 7;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 7, mode=mode)
+        refused = (head + "struct Box { v: u32; }\ndrop fn Box(self: &mut Box) { }\n"
+                   "fn take(b: Box, n: u32): u32 { return b.v + n; }\n"
+                   "async fn a(n: u32): u32 {\n    var b = Box { v: 1 };\n"
+                   "    return take(move b, if n > 0 { b = Box { v: 2 }; await one(n) } "
+                   "else { 0 });\n}\nfn main() {}\n")
+        built = self.envelope(self.invoke("build", self.fixture(refused), "-o",
+                                          WORK / "async_if_order.exe", "--format", "json"))
+        codes = [d["code"] for d in built["diagnostics"]]
+        self.assertEqual(codes[:1], ["E0901"], built)
+        self.assertIn("its arms may change", built["diagnostics"][0]["message"])
+
     def test_async_borrows(self):
         # R9 step 5 (docs/architecture/async.md 2.1, D1088): an async fn takes borrows; its
         # operation is a ref struct holding every borrowed argument's loans until it is done or

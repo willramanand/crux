@@ -168,6 +168,45 @@ class Transform {
                std::any_of(e.arms.begin(), e.arms.end(),
                            [](const auto& arm) { return arm_awaits(*arm); });
     }
+    // An awaiting `if` / `match` expression `e` would lift (not inside another one's arms: those
+    // lift into the arm's statements).
+    static bool holds_awaiting_if(const Expr& e) {
+        if (if_awaits(e)) {
+            return true;
+        }
+        return e.kind != Expr::Match &&
+               std::any_of(e.args.begin(), e.args.end(),
+                           [](const auto& a) { return a && holds_awaiting_if(*a); });
+    }
+    // Review 1 (D1118 / D1124): an operand evaluated before a lifted awaiting `if` / `match`
+    // stays in place, so it runs after the arms; it is unaffected when no arm can change it:
+    // constants, reads of immutable locals (fresh `$await` / `$if` slots included) and their
+    // fields (not through `&mut` or a raw pointer).
+    static bool inert(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Integer:
+        case Expr::Float:
+        case Expr::Boolean:
+        case Expr::Null:
+            return true;
+        case Expr::Name:
+            return !e.is_place || !e.mutable_place;
+        case Expr::Move:
+            return !e.args.empty() && e.args[0]->kind == Expr::Name && inert(*e.args[0]);
+        case Expr::Member:
+            return !e.args.empty() && e.args[0]->type.form != Type::MutableReference &&
+                   !e.args[0]->type.pointer() && inert(*e.args[0]);
+        default:
+            return static_cast<bool>(e.constant);
+        }
+    }
+    // A copyable operand evaluated before the lifted `if` (`x`, `x + s.v`; no call runs there:
+    // an await after a call is refused first) is evaluated into a fresh slot first (`let $argN
+    // = x;`), so it keeps its place in the evaluation order.
+    static bool copied_read(const Expr& e) {
+        return e.type.copyable() && !e.type.needs_cleanup() && e.kind != Expr::Move &&
+               !expression_awaits(e);
+    }
     // D1118: makes each arm of the awaiting `if` expression `e` suspend in its own statements.
     // The condition is bound first (`let $ifN = c;`), so no temporary of the statement is in
     // flight when an arm suspends; an arm's value that awaits is lifted into the arm's
@@ -263,6 +302,25 @@ class Transform {
             }
             if (effects && expression_awaits(*a)) {
                 refuse("an `await` after a call in the same expression", a->span);
+            }
+            if (holds_awaiting_if(*a)) {
+                // operands_first (`a.f(b)` taking b first): args[1..] run before args[0].
+                const bool first = e->operands_first && e->args.size() > 1;
+                for (size_t j = 0; j < e->args.size(); ++j) {
+                    const bool before_a = first ? (i == 0 ? j > 0 : j > 0 && j < i) : j < i;
+                    auto& earlier = e->args[j];
+                    if (!before_a || !earlier || inert(*earlier)) {
+                        continue;
+                    }
+                    if (!copied_read(*earlier)) {
+                        refuse("an `if` / `match` expression whose arms await, after an operand "
+                               "of the same expression its arms may change",
+                               a->span);
+                    }
+                    auto copy = local("$arg", std::move(earlier));
+                    earlier = read(*copy, copy->span);
+                    before.push_back(std::move(copy));
+                }
             }
             lift(a, before, conditional || (short_circuit && i > 0));
             effects = effects || expression_calls(*a);
