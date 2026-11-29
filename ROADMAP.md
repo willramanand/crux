@@ -1155,9 +1155,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         9520 / 31836 bodies equal, 0 diffs
   - [x] P3.4a carry (c) c3 part 3: module calls, other-unit / instance members + methods, enum match, range
         index, instance method calls + bound guard (D-P3.121-126); 34372 of 75544 bodies equal (main d31c4ada), 0 diffs
-  - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, c3 rest (generic_call: free
-        generic fns, type args 289 / 290, bound loop) + c4 body slices (frontend-crux.md `### P3.4a` c3 part 3
-        notes, Carry)
+  - [x] P3.4a carry (c) c3 part 4: generic_call for free generic fns + explicit type args on fns, member
+        expressions, literal module constants (D-P3.160-162); 37178 of 75589 bodies equal (main 8814dcce), 0 diffs
+  - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, c3 rest (type args on types 290,
+        instance bound loop, static calls of imported types) + c4 body slices (frontend-crux.md `### P3.4a` c3
+        part 4 notes, Carry)
   - [x] P3.4b slice 1: c5 template bounds (D478 `resolve_bounds`) + cross-module `exact_member`, dump
         `crux-types-2` / facts format 3 (D-P3.35); 1563 / 1564 units checked, 0 diffs
   - [x] P3.4b slice 2: dotted-path display (bound-display + qualified-display punts gone), interface index pass

@@ -820,6 +820,34 @@ Implementation notes (c3 part 3, `p3-2g`, 2026-11-29, PARTIAL): 9520 → 13278 o
   lists not a `self` pattern so static calls bind too; new instances need a declare make_instance accessor.
   (2) c4 body slices: fails, try-wrap, text, bytes, arrays, views, interpolation.
 
+Implementation notes (c3 part 4, `p3-2h`, 2026-11-29, PARTIAL): 34372 → 37178 bodies equal, 0 diffs (main 8814dcce
+  corpus, 75589 bodies).
+- D-P3.160 generic_call for free generic fns (`id(3)`, `pick(a, 4)`, `make()` from the expected result,
+  `id<u8>(7)`): index keeps generic records whose params / sig the port types (generic_fits: no const params /
+  fn bounds, sig params plain or instances); bind order as C++: written args, expected result (trial unify), args
+  (hint then expression + unify; bare generic call args wait for the rest), then declare::tparam_plain per param
+  (instance_plain's per-param test, shared); args checked against the substituted params, call typed by the
+  substituted result. E0102 "takes N type arguments, got W", "'f' is not generic; drop the type arguments",
+  "cannot infer type parameter 'T' of 'f'; write it explicitly". Punts: std reflect / meta / dylib queries,
+  failing bounds (generic-bound), const / unresolvable written args (generic-type-arg), parametric Result
+  results, missing instances (bound_instance only), method type args, constructor type args.
+- D-P3.161 Member (expr-kind 9) over non-path bases: base dereferenced (n_over), field lookup shared with path_of
+  (field_of), a place iff its base is (is_place at borrow / assign / move / receiver / temporary). Owner /
+  pointer bases punt member-base.
+- D-P3.162 module constants: a bare non-local name naming one constant of this unit (no other item, no import),
+  scalar int / bool annotation, bool or in-range decimal literal: type + constant value (so constant widening
+  casts and E0501 match). Other initializers / hex / negative / other-unit constants punt `name`.
+- Tests: test_frontend_cx `BODY_GENERIC_FN_*`, `BODY_MEMBER_EXPR_*`, `BODY_CONSTANT_*`.
+- Top punts left: expr-tag-290 4034, call-fn-tag-10 2645, expr-tag-289 2495 (non-call type args), call-path-target
+  2376 (static calls of imported types `AllocRef.heap()`, generic owners `Cell.new(..)`, builtin statics
+  `char.from_u32`), expr-kind-29 2267, annotation 1997, method-receiver-3 1976, method-instance-bound 1897,
+  match-scrutinee 1590, method-sealed 1557, generic-type-arg 1528, name 1307, call-assert 1252.
+- Carry (exact): (1) method-instance-bound: port satisfies_bound for parameter args (each_named_parameter over
+  the caller's params: same interface + written args) so bounded owner params pass in generic bodies.
+  (2) call-path-target: checker.cpp find_function `qualified` for `Type.m` where Type is an imported symbol
+  (target unit = the symbol's unit, member `Type.m`, E0111 private), then generic owners. (3) 290 type args on
+  types (`Pair<u8>.make()`, `ArrayList<u8>.new()`). (4) c4 body slices as above.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
