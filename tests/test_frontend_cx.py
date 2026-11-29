@@ -4250,6 +4250,19 @@ BODY_OPT_LINES = ['e 10 "null" ', 'e 11 "" ', 'e 15 "move" ', 's 5 "x" "i32"',
 BODY_RESULT_FILES = {
     "main.cx": """module main;
 
+import std::string::StringView;
+
+fn take_text(s: StringView): i32 {
+    return 0;
+}
+
+fn text(): i32 {
+    let s = "abc";
+    let e = "a\\nb\\"c\\\\";
+    let n = take_text("hello");
+    return n;
+}
+
 enum E {
     bad,
     worse,
@@ -4380,10 +4393,12 @@ BODY_RESULT_WANT = [
     "missing required enum payload field", "unknown enum variant 'nope'",
     "a contextual enum variant requires an expected enum type",
 ]
-BODY_RESULT_BODIES = 23
+BODY_RESULT_BODIES = 25
 BODY_RESULT_FAILED = 6
 BODY_RESULT_LINES = ['e 20 ".ok" ', 'e 20 ".err" ', 'e 22 "" ', 'e 20 "E.bad" ',
-                     'e 20 ".worse" ', '"Result<void,main.E>"']
+                     'e 20 ".worse" ', '"Result<void,main.E>"',
+                     # D-P3.120: string literals are StringView.
+                     'e 0 "a\\x0ab\\x22c\\x5c" ', 'e 0 "hello" ']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 

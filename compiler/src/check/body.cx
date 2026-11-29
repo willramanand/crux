@@ -88,6 +88,7 @@ const s_discard: u8 = 13;
 const lit_number: u32 = 0;
 const lit_char: u32 = 1;
 const lit_byte: u32 = 2;
+const lit_text: u32 = 3;
 
 // Constant kinds: none, integer (value in n_const), float (value not kept: no c2 diagnostic
 // reads it), integer whose value is unknown (a float compare's bool: only compares / logic /
@@ -637,6 +638,16 @@ fn local_root(b: &mut B, v: &View, e: u32): bool {
     return lookup_text(b, v, name[0..dot]) != no_local;
 }
 
+// A string literal's type: the StringView lang item (checker.cpp string_view_type, D-P3.120).
+fn string_view(b: &mut B, cx: &mut C): u32 {
+    let nid = declare::find_name(cx, "std.string.view.StringView".bytes());
+    if (nid == 0) {
+        return t_none;
+    }
+    let id = declare::make_type(cx, table::k_struct, nid, 0);
+    return code_of(b, cx, id);
+}
+
 // An undotted type name of this unit's plain enum (declare plain_enum): its code, else t_none.
 fn named_enum(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>): u32 {
     b.d_scratch.clear();
@@ -1156,7 +1167,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     var args: u32 = 0;
     if (k == e_integer) {
         let l = literal(v, e);
-        if (l != lit_number && l != lit_char && l != lit_byte) {
+        if (l != lit_number && l != lit_char && l != lit_byte && l != lit_text) {
             return punt(b, "text-literal".bytes());
         }
     } else if (k == e_name) {
@@ -1941,7 +1952,14 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (ref_kind(b, expected) == table::k_optional && k != e_null && present(b, cx, v, e, expected)) {
         return;
     }
-    if (k == e_integer) {
+    if (k == e_integer && literal(v, e) == lit_text) {
+        let t = string_view(b, cx);
+        if (t == t_none) {
+            punt(b, "text-literal".bytes());
+            return;
+        }
+        set_type(b, e, t);
+    } else if (k == e_integer) {
         integer_literal(b, cx, v, e, expected);
     } else if (k == e_null) {
         if (ref_kind(b, expected) != table::k_optional) {
@@ -3667,6 +3685,8 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             return t_char;
         } else if (l == lit_byte) {
             return t_u8;
+        } else if (l == lit_text) {
+            return string_view(b, cx);
         }
         return t_none;
     }
