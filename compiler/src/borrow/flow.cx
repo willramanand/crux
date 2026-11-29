@@ -64,16 +64,23 @@ const e_subslice: u8 = 28;
 const e_raw_address: u8 = 29;
 const e_pointer_method: u8 = 30;
 // A PointerMethod's `op` (borrow.cpp `pointer_method`): 1 = `as_ptr` / `as_mut_ptr`, 2 =
-// `meta_variant_is`, 3 = a view / anchor / split method (outside the subset).
+// `meta_variant_is`, 3 = `bytes_of[_mut]`, 4 = `meta_variant_field[_mut]` (an optional result:
+// outside the subset), 5 = `from_raw_parts[_mut]`, 6 = `from_raw_parts_split`.
 const pm_address: u32 = 1;
 const pm_variant_is: u32 = 2;
-const pm_view: u32 = 3;
+const pm_bytes: u32 = 3;
+const pm_variant_field: u32 = 4;
+const pm_raw_parts: u32 = 5;
+const pm_split: u32 = 6;
 // The return facts' flags (borrow.cpp `return_facts`).
 const rf_unchecked: u32 = 1;
 const rf_source: u32 = 2;
 const rf_field: u32 = 4;
 // borrowing.cpp `optional_payload` (size_t -2): the payload projection of an optional.
 const optional_payload: u32 = 0xfffffffe;
+// A `from_raw_parts_split` view's origin field (borrowing.cpp `split_projection - origin`):
+// this bit | the call's node id (disjoint from the returned origins and field indices).
+const split_field: u32 = 0x40000000;
 // A `from` call's returned-borrow origin field (borrowing.cpp `returned_projection - origin`):
 // this bit | the call's node id (only equality matters: one origin per call site).
 const origin_field: u32 = 0x80000000;
@@ -579,8 +586,14 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         }
     } else if (k == e_pointer_method) {
         let op = view::num(v, e, CxfTag.op, 0);
-        if (op == pm_view || view::count(v, e, CxfTag.args) == 0) {
-            // The views / anchors (`bytes_of`, `from_raw_parts*`, `meta_variant_field*`): B5.
+        let n = view::count(v, e, CxfTag.args);
+        let arg = first_arg(v, e);
+        // B5: an unanchored `from_raw_parts(p, n)` borrows its pointer place (a chain root:
+        // punted); a split view's origin field carries the node id.
+        if (n == 0 || arg == 0 || op == pm_variant_field ||
+            (op == pm_raw_parts && n != 3 &&
+             (n != 2 || !flag(v, arg, CxfTag.is_place) || !place_ok(v, arg, false))) ||
+            (op == pm_split && e >= split_field - 2)) {
             f.reason = r_expr;
             return;
         }
@@ -1976,6 +1989,9 @@ fn presence_of(v: &View, e: u32): u32 {
 // (the address, not the elements); the rest read each operand. No references.
 fn pointer_method(f: &mut F, g: &G, v: &View, e: u32): u64 {
     let op = view::num(v, e, CxfTag.op, 0);
+    if (op == pm_bytes || op == pm_raw_parts || op == pm_split) {
+        return raw_view(f, g, v, e, op);
+    }
     if (op == pm_variant_is) {
         let arg = first_arg(v, e);
         let b = bits(v, arg);
@@ -1992,6 +2008,117 @@ fn pointer_method(f: &mut F, g: &G, v: &View, e: u32): u64 {
         }
     }
     return 0;
+}
+
+// borrowing.cpp `evaluate` H2.2c / H2.3b / DF.3c raw views. A split view (`from_raw_parts_split`)
+// takes a loan below each anchor loan at its call's split origin (as exclusive as the anchor
+// loan; E0902 when the anchor already sits below it). An anchored view (`bytes_of[_mut](&v)`,
+// `from_raw_parts[_mut](anchor, p, n)`) reborrows each anchor loan (a `&mut` local anchor
+// reborrowed, not moved; `&mut` only for a `_mut` view of an exclusive loan); else the view
+// borrows its pointer place shared. The other operands are plain reads after the anchor.
+fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): u64 {
+    let n = view::count(v, e, CxfTag.args);
+    let arg = first_arg(v, e);
+    var refs: u64 = 0;
+    if (op == pm_split) {
+        let anchor = expression(f, g, v, arg, true);
+        for (var i: u32 = 1; i < n; i += 1) {
+            if (failed(f)) {
+                return 0;
+            }
+            expression(f, g, v, view::nth(v, e, CxfTag.args, i), false);
+        }
+        if (failed(f)) {
+            return 0;
+        }
+        let origin = split_field | e;
+        let certain = single(anchor);
+        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+            if ((anchor & bit(id)) == 0) {
+                continue;
+            }
+            let p = loan_place(f, id, certain);
+            let pool_at = f.pl_first[p] as usize;
+            for (var i = pool_at; i < f.pl_pool.len(); i += 1) {
+                if (f.pl_pool[i] == origin) {
+                    pop_places(f, p, pool_at);
+                    fail(f, 902, m_origin_loop, v.starts[e as usize], v.ends[e as usize]);
+                    return 0;
+                }
+            }
+            f.pl_pool.push(origin);
+            f.pl_len[p] += 1;
+            let mutable = f.ln_mut[id] != 0;
+            let out = borrow(f, v, e, p, mutable, none, none);
+            pop_places(f, p, pool_at);
+            if (failed(f)) {
+                return 0;
+            }
+            refs |= bit(out as usize);
+        }
+        return refs;
+    }
+    if (op == pm_bytes || n == 3) {
+        let b = bits(v, arg);
+        let reborrow = v.subs[arg as usize] == e_name && (b & tb_reference) != 0 &&
+                       (b & tb_noncopyable) != 0;
+        let start = f.held.len() as u32;
+        let anchor = expression(f, g, v, arg, reborrow);
+        if (failed(f)) {
+            return 0;
+        }
+        var ignore = none;
+        var limit = none;
+        if (reborrow) {
+            let at = find(f, symbol(v, arg));
+            if (at == 0xffffffff) {
+                f.reason = r_local;
+                return 0;
+            }
+            ignore = at as u32;
+            limit = start;
+        }
+        let mutable = (bits(v, e) & tb_noncopyable) != 0;
+        let certain = single(anchor);
+        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
+            if ((anchor & bit(id)) == 0) {
+                continue;
+            }
+            let p = loan_place(f, id, certain);
+            let exclusive = mutable && f.pl_mut[p] != 0;
+            let pool_at = f.pl_first[p] as usize;
+            let out = borrow(f, v, e, p, exclusive, ignore, limit);
+            pop_places(f, p, pool_at);
+            if (failed(f)) {
+                return 0;
+            }
+            refs |= bit(out as usize);
+        }
+    } else {
+        let lo = f.pl_kind.len();
+        let pool = f.pl_pool.len();
+        place_paths(f, g, v, arg, false);
+        for (var p = lo; p < f.pl_kind.len(); p += 1) {
+            if (failed(f)) {
+                return 0;
+            }
+            let out = borrow(f, v, e, p, false, none, none);
+            if (out != none) {
+                refs |= bit(out as usize);
+            }
+        }
+        pop_places(f, lo, pool);
+        if (failed(f)) {
+            return 0;
+        }
+    }
+    for (var i: u32 = 1; i < n; i += 1) {
+        expression(f, g, v, view::nth(v, e, CxfTag.args, i), false);
+        if (failed(f)) {
+            return 0;
+        }
+    }
+    return refs;
 }
 
 // borrowing.cpp `verify_return` (no `from p.field` source: punted): with no borrow source each

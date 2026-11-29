@@ -8612,6 +8612,7 @@ def crux_checker(cruxc, work):
     borrow_slice4_parity(cruxc, work)
     borrow_calls_parity(cruxc, work)
     borrow_views_parity(cruxc, work)
+    borrow_raw_views_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9526,6 +9527,142 @@ def borrow_views_parity(cruxc, work):
         if fn in BORROW_VIEW_TEXT:
             check(diags[:1] and diags[0].endswith(f'"{BORROW_VIEW_TEXT[fn]}"'),
                   f"borrow views {fn}: {BORROW_VIEW_TEXT[fn]!r} ({diags!r})")
+
+
+# P3.5 B5: raw views: an anchored `from_raw_parts[_mut](anchor, p, n)` / `bytes_of[_mut](&v)`
+# (a reborrow of the anchor's loans), an unanchored `from_raw_parts(p, n)` (a loan on the
+# pointer place), `from_raw_parts_split` (sibling views below a split origin) and their
+# E0202 / E0204.
+BORROW_RAW_VIEW_FILES = {
+    "main.cx": """module main;
+import std::memory;
+
+struct Buf {
+    ptr: i32*;
+    count: usize;
+}
+
+fn view(b: &Buf): Slice<i32> from b {
+    unsafe {
+        return Slice.from_raw_parts(b, b.ptr.cast_const(), b.count);
+    }
+}
+
+fn view_mut(b: &mut Buf): SliceMut<i32> from b {
+    let p = b.ptr;
+    let n = b.count;
+    unsafe {
+        return SliceMut.from_raw_parts_mut(b, p, n);
+    }
+}
+
+fn wrong(a: &Buf, b: &Buf): Slice<i32> from a {
+    unsafe {
+        return Slice.from_raw_parts(b, b.ptr.cast_const(), b.count);
+    }
+}
+
+fn unanchored(p: const i32*, n: usize): i32 {
+    unsafe {
+        let s = Slice.from_raw_parts(p, n);
+        return s[0];
+    }
+}
+
+fn unanchored_escape(p: const i32*, n: usize): Slice<i32> {
+    unsafe {
+        return Slice.from_raw_parts(p, n);
+    }
+}
+
+fn bytes(): u8 {
+    let w: u32 = 7;
+    let b = memory::bytes_of(&w);
+    return b[0];
+}
+
+fn bytes_held(): u8 {
+    var w: u32 = 7;
+    let b = memory::bytes_of(&w);
+    w = 8;
+    return b[0];
+}
+
+fn bytes_mut(): u32 {
+    var w: u32 = 7;
+    let m = memory::bytes_of_mut(&mut w);
+    m[0] = 1;
+    return w;
+}
+
+fn bytes_mut_held(): u32 {
+    var w: u32 = 7;
+    let m = memory::bytes_of_mut(&mut w);
+    let x = w;
+    m[0] = 1;
+    return x;
+}
+
+fn bytes_escape(): Slice<u8> {
+    let w: u32 = 7;
+    return memory::bytes_of(&w);
+}
+
+fn split(view: SliceMut<i32>, head: i32*, tail: i32*, n: usize): i32 {
+    unsafe {
+        let first = SliceMut.from_raw_parts_split(view, head, 1);
+        let rest = SliceMut.from_raw_parts_split(view, tail, n - 1);
+        first[0] = rest[0];
+        return first[0];
+    }
+}
+
+fn split_held(view: SliceMut<i32>, head: i32*): i32 {
+    unsafe {
+        let first = SliceMut.from_raw_parts_split(view, head, 1);
+        view[0] = 2;
+        first[0] = 1;
+        return view[0];
+    }
+}
+
+fn main(): i32 {
+    return bytes() as i32 + bytes_held() as i32 + bytes_mut() as i32 + bytes_mut_held() as i32;
+}
+""",
+}
+BORROW_RAW_VIEW_FNS = {"view": None, "view_mut": None, "wrong": "E0204", "unanchored": None,
+                       "unanchored_escape": "E0204", "bytes": None, "bytes_held": "E0202",
+                       "bytes_mut": None, "bytes_mut_held": "E0202", "bytes_escape": "E0204",
+                       "split": None, "split_held": "E0202", "main": None}
+
+
+def borrow_raw_views_parity(cruxc, work):
+    """P3.5 B5: each raw view fn is checked (not a punt) with the C++ diagnostic."""
+    project = work / "borrow-raw-views"
+    project.mkdir()
+    for file, text in BORROW_RAW_VIEW_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-raw-views-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-raw-views-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr and "E0204" in result.stderr,
+              f"borrow raw views {side}: the conflicts are E0202, the escapes E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_RAW_VIEW_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_RAW_VIEW_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow raw views {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
 
 def borrow_slice4_parity(cruxc, work):

@@ -86,7 +86,9 @@ class BodyWriter {
     }
     // B4 slice 3 (format 6): a PointerMethod's evaluate case (borrowing.cpp `evaluate`
     // default): 0 = each operand read, 1 = `as_ptr` / `as_mut_ptr` (operands inspected), 2 =
-    // `meta_variant_is` (the target only), 3 = a view / anchor / split method (its own loans).
+    // `meta_variant_is` (the target only); B5 (format 7) the views with their own loans: 3 =
+    // `bytes_of[_mut]`, 4 = `meta_variant_field[_mut]`, 5 = `from_raw_parts[_mut]`, 6 =
+    // `from_raw_parts_split`.
     static uint32_t pointer_method(std::string_view text) {
         if (text == "as_ptr" || text == "as_mut_ptr") {
             return 1;
@@ -94,10 +96,17 @@ class BodyWriter {
         if (text == "meta_variant_is") {
             return 2;
         }
-        if (text == "bytes_of" || text == "bytes_of_mut" || text == "meta_variant_field" ||
-            text == "meta_variant_field_mut" || text == "from_raw_parts" ||
-            text == "from_raw_parts_mut" || text == "from_raw_parts_split") {
+        if (text == "bytes_of" || text == "bytes_of_mut") {
             return 3;
+        }
+        if (text == "meta_variant_field" || text == "meta_variant_field_mut") {
+            return 4;
+        }
+        if (text == "from_raw_parts" || text == "from_raw_parts_mut") {
+            return 5;
+        }
+        if (text == "from_raw_parts_split") {
+            return 6;
         }
         return 0;
     }
