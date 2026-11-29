@@ -336,10 +336,13 @@ fn space_between(src: StringView, left: Item, right: Item): bool {
         return is(src, left, "&") && is(src, right, "&");
     }
     if (role(right) == layout::angle_open) {
-        return false;
+        return is(src, left, "for");
     }
     if (is(src, right, "(")) {
         if (role(right) == layout::tight) {
+            return false;
+        }
+        if (role(right) == layout::control && role(left) == layout::angle_close) {
             return false;
         }
         if (role(right) == layout::list) {
@@ -384,7 +387,7 @@ fn flat_width(src: StringView, f: &mut Format, begin: usize, end: usize): usize 
         let it = f.items[i];
         let start = it.start as usize;
         let stop = it.end as usize;
-        if ((it.info & (is_line_comment | has_newline)) != 0) {
+        if ((it.info & (is_line_comment | has_newline | is_statement_end)) != 0) {
             return 0;
         }
         if ((it.info & is_comment) != 0) {
@@ -616,6 +619,16 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
                 line(f, 1);
             } else {
                 space(f);
+            }
+        } else if ((it.info & is_statement_end) != 0) {
+            var breaks = true;
+            if (i + 1 < end) {
+                let next = f.items[i + 1];
+                breaks = is(src, next, "else") == false && is(src, next, ",") == false &&
+                    is(src, next, ";") == false && is(src, next, ")") == false;
+            }
+            if (breaks) {
+                line(f, 1);
             }
         }
         has_previous = true;

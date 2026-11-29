@@ -59,15 +59,42 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     }
     auto annotation_ends = [&](const auto& declarations) {
         for (const auto& declaration : declarations) {
-            for (const auto& condition : declaration.target_conditions) {
-                ends.push_back(condition.span.end);
+            if constexpr (requires { declaration.target_conditions; }) {
+                for (const auto& condition : declaration.target_conditions) {
+                    ends.push_back(condition.span.end);
+                }
+            }
+            if constexpr (requires { declaration.annotations; }) {
+                for (const auto& annotation : declaration.annotations) {
+                    ends.push_back(annotation.span.end);
+                }
+            }
+            if constexpr (requires { declaration.user_annotations; }) {
+                for (const auto& annotation : declaration.user_annotations) {
+                    ends.push_back(annotation.span.end);
+                }
             }
         }
     };
     annotation_ends(module.imports);
     annotation_ends(module.functions);
     annotation_ends(module.structures);
+    for (const auto& structure : module.structures) {
+        annotation_ends(structure.fields);
+    }
     annotation_ends(module.enumerations);
+    for (const auto& enumeration : module.enumerations) {
+        for (const auto& variant : enumeration.variants) {
+            for (const auto& annotation : variant.user_annotations) {
+                ends.push_back(annotation.span.end);
+            }
+            for (const auto& field : variant.fields) {
+                for (const auto& annotation : field.user_annotations) {
+                    ends.push_back(annotation.span.end);
+                }
+            }
+        }
+    }
     annotation_ends(module.constants);
     annotation_ends(module.globals);
     annotation_ends(module.aliases);

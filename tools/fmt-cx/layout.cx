@@ -1395,6 +1395,9 @@ fn annotation_stack(src: StringView, p: &mut Layout, ends: bool) {
                 fail(p); // C++ E0901: user-defined annotations remain unsupported
             }
             builtin_annotation(src, p, space);
+            if (ends && p.failed == 0) {
+                add_end(p); // C++ `annotation_ends`: a directive ends its line too
+            }
             continue;
         }
         p.targeted = true;
