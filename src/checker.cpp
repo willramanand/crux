@@ -28367,12 +28367,15 @@ class Phases {
         if (!asserts_by_fn.empty()) {
             // The generic fns whose instances reach a deferred assert through generic calls;
             // `visited` = the instances already checked (each once, at its first concrete call).
+            // Both loops only build a set (a fixpoint), so their order cannot reach the output.
             std::unordered_set<const Function*> reaches_assert;
+            // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
             for (const auto& [fn, reqs] : asserts_by_fn) {
                 reaches_assert.insert(fn);
             }
             for (bool grew = true; grew;) {
                 grew = false;
+                // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
                 for (const auto& [caller, edges] : edges_by_fn) {
                     if (reaches_assert.count(caller) != 0) {
                         continue;

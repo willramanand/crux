@@ -1286,8 +1286,8 @@ class Instantiator {
                 where += '>';
             }
         }
-        where += "'";
-        const std::string& message = e.args[1] ? e.args[1]->text : std::string();
+        where += '\'';
+        const std::string message = e.args[1] ? e.args[1]->text : std::string();
         if (!outcome.error.empty() || !outcome.value) {
             fail(root_request.second, "E0835",
                  where + ": static_assert condition is not a constant: " + message,
