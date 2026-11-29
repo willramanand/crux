@@ -35,9 +35,13 @@ pub fn Level.high_default(): Self {
 
 /// Frame writer configuration. `FrameOptions.new()` enables content checksums and linked blocks.
 pub struct FrameOptions {
+    /// Compression level passed to the frame compressor (0 selects the default).
     pub level: i32;
+    /// Whether to append a checksum over the whole uncompressed content.
     pub content_checksum: bool;
+    /// Whether to append a checksum after each compressed block.
     pub block_checksum: bool;
+    /// Whether blocks may reference earlier blocks of the frame for better ratio.
     pub block_linked: bool;
 }
 

@@ -1665,8 +1665,11 @@ extern C fn crux_rt_posix_spawn(
 extern C fn crux_rt_waitpid(pid: c_int, nohang: c_int, raw_status: c_int*): c_int;
 extern C fn kill(pid: c_int, sig: c_int): c_int;
 
+/// Result of spawning a child process.
 pub(std) struct SpawnedProcess {
+    /// Process handle (unused on POSIX, where it is 0).
     pub handle: usize;
+    /// Process id.
     pub pid: u32;
 }
 
@@ -1859,8 +1862,11 @@ extern C fn crux_rt_pipe2(fds: c_int*): c_int;
 extern C fn crux_rt_poll2(fd0: c_int, fd1: c_int, rev0: i16*, rev1: i16*): c_int;
 extern C fn crux_rt_pidfd_open(pid: c_int): c_int;
 
+/// Both ends of a freshly created pipe.
 pub(std) struct PipePair {
+    /// Pipe end kept by the parent process.
     pub parent: usize;
+    /// Pipe end handed to the child process.
     pub child: usize;
 }
 

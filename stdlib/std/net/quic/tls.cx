@@ -361,9 +361,13 @@ pub fn Trust.pinned_one(hash: u8[32]): Self {
 
 /// QUIC server configuration.
 pub struct ServerConfig {
+    /// Server certificate and key.
     pub identity: Identity;
+    /// Supported application protocols in preference order.
     pub alpn: ArrayList<String>;
+    /// Transport limits applied to the engine.
     pub limits: TransportLimits;
+    /// Local address the engine reports as its own.
     pub local_addr: net::SocketAddr;
 }
 
@@ -392,9 +396,13 @@ pub fn ServerConfig.new(identity: Identity, alpn: Slice<StringView>): Self fails
 
 /// QUIC client configuration.
 pub struct ClientConfig {
+    /// How the server certificate is verified.
     pub trust: Trust;
+    /// Offered application protocols in preference order.
     pub alpn: ArrayList<String>;
+    /// Transport limits applied to the engine.
     pub limits: TransportLimits;
+    /// Local address the engine reports as its own.
     pub local_addr: net::SocketAddr;
 }
 
@@ -423,20 +431,27 @@ pub fn ClientConfig.new(trust: Trust, alpn: Slice<StringView>): Self fails Error
 
 /// Heap-owned wire-format ALPN list `[len, bytes..., ...]`.
 pub(std) struct AlpnWire {
+    /// Concatenated length-prefixed protocol names.
     pub bytes: ArrayList<u8>;
 }
 
 /// Heap-owned SHA-256 certificate pin list for client verification.
 pub(std) struct PinList {
+    /// Accepted SHA-256 certificate hashes.
     pub hashes: ArrayList<u8[32]>;
 }
 
 /// Per-connection bridge connecting `ngtcp2_conn*`, BoringSSL `SSL` ex_data, and pin failure state.
 pub(std) struct TlsBinding impl unsafe Transfer {
+    /// Pointer to the owning ngtcp2 connection once it exists.
     pub conn_ptr: void*?;
+    /// Pin list to verify the peer certificate against, if pinning is enabled.
     pub pin_list: (const PinList*)?;
+    /// Set when the peer certificate matched no pinned hash.
     pub pin_failed: bool;
+    /// Set when no application protocol could be negotiated.
     pub alpn_failed: bool;
+    /// Callback record that lets ngtcp2 crypto find the connection from the SSL object.
     pub conn_ref: ngtcp2::ngtcp2_crypto_conn_ref;
 }
 

@@ -58,9 +58,13 @@ fn to_sys_argon2_type(v: Argon2): a2::argon2_type {
 
 /// Work parameters (or verification upper caps) for Argon2 and PHC password hashing.
 pub struct Params impl Eq {
+    /// Memory cost in KiB.
     pub m_cost_kib: u32;
+    /// Time cost (number of passes over memory).
     pub t_cost: u32;
+    /// Parallelism degree (number of lanes).
     pub p: u32;
+    /// Whether lanes may run on multiple threads.
     pub threads: bool;
 }
 
@@ -334,9 +338,13 @@ pub fn pbkdf2(
 
 /// Parameters and memory cap for scrypt (`RFC 7914`). `N` is `1 << log_n`.
 pub struct ScryptParams impl Eq {
+    /// Base-2 log of the CPU and memory cost N.
     pub log_n: u8;
+    /// Block size parameter r.
     pub r: u32;
+    /// Parallelization parameter p.
     pub p: u32;
+    /// Upper bound in bytes on memory the derivation may use.
     pub max_mem: usize;
 }
 

@@ -18,9 +18,13 @@ import std::string::view::Text;
 
 /// JSON serialization formatting options.
 pub struct Format {
+    /// Spaces per nesting level (0 emits compact output).
     pub indent: u32;
+    /// Indent with one tab per nesting level instead of spaces.
     pub tabs: bool;
+    /// Escape every non-ASCII character as a unicode escape sequence.
     pub escape_non_ascii: bool;
+    /// Escape angle brackets and ampersands so the output is safe to embed in HTML.
     pub escape_html: bool;
 }
 
@@ -529,6 +533,7 @@ struct ByteListSink impl fmt::Writer {
 
 type ByteListSink.Error = AllocError;
 
+/// Appends serialized bytes to the buffer.
 pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError {
     return collection::try_extend_from_slice(&mut self.bytes, bytes);
 }

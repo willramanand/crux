@@ -121,22 +121,30 @@ def main() -> None:
         "/// Layer: core.",
         "module std::string::float_tables;",
         "",
+        # std's doc check makes a pub(std) item without `///` an error (E0700).
+        "/// High 64 bits of the normalized 128-bit powers of five used by Eisel-Lemire parsing.",
         fmt_u64("EM_POW5_HI", [e[0] for e in em]),
         "",
+        "/// Low 64 bits of the normalized 128-bit powers of five used by Eisel-Lemire parsing.",
         fmt_u64("EM_POW5_LO", [e[1] for e in em]),
         "",
+        "/// Binary exponents paired with the Eisel-Lemire power-of-five entries.",
         fmt_i16("EM_EXP2", [e[2] for e in em]),
         "",
+        "/// High 64 bits of the inverse powers of five used by Ryu formatting.",
         fmt_u64("RYU_POW5_INV_HI", [e[0] for e in rinv]),
         "",
+        "/// Low 64 bits of the inverse powers of five used by Ryu formatting.",
         fmt_u64("RYU_POW5_INV_LO", [e[1] for e in rinv]),
         "",
+        "/// High 64 bits of the powers of five used by Ryu formatting.",
         fmt_u64("RYU_POW5_HI", [e[0] for e in rfwd]),
         "",
+        "/// Low 64 bits of the powers of five used by Ryu formatting.",
         fmt_u64("RYU_POW5_LO", [e[1] for e in rfwd]),
         "",
     ]
-    OUT.write_text("\n".join(parts), encoding="utf-8")
+    OUT.write_text("\n".join(parts), encoding="utf-8", newline="\n")
     print(f"Verified and wrote {OUT} ({OUT.stat().st_size} bytes)")
 
 

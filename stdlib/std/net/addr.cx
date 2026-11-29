@@ -662,7 +662,9 @@ pub fn IpAddr.to_string(self: &Self): String {
 
 /// IP socket address pairing `ip` and UDP/TCP `port`.
 pub struct SocketAddr impl Eq, Hash {
+    /// IP address.
     pub ip: IpAddr;
+    /// Port number.
     pub port: u16;
 }
 

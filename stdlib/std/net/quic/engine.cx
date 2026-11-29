@@ -64,6 +64,7 @@ fn cid_key_from_ng(cid: &ngtcp2::ngtcp2_cid): CidKey {
     return k;
 }
 
+/// Two keys are equal when their lengths and bytes match.
 pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool {
     if (self.len != other.len) {
         return false;
@@ -79,6 +80,7 @@ pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool {
     return true;
 }
 
+/// Hashes the length and used bytes into the hasher state.
 pub fn CidKey.Hash.hash(self: &Self, state: &mut SipHash13) {
     state.write_u8(self.len);
     let n = self.len as usize;

@@ -59,9 +59,13 @@ pub fn ErrorKind.eq(self: &Self, other: &Self): bool {
 
 /// JSON error with kind, byte offset, and 1-based line/column.
 pub struct Error impl fmt::Describe, ops::Eq {
+    /// What went wrong.
     pub kind: ErrorKind;
+    /// Byte offset into the input where the error was detected.
     pub offset: usize;
+    /// 1-based line of the error.
     pub line: u32;
+    /// 1-based column of the error.
     pub column: u32;
 }
 
@@ -140,14 +144,23 @@ pub fn Surrogates.eq(self: &Self, other: &Self): bool {
 
 /// Trust-boundary bounds and parser options (`D-GX.23`, `D-GX.30`).
 pub struct Options {
+    /// Maximum nesting depth of arrays and objects (default 128).
     pub max_depth: u32;
+    /// Maximum input size in bytes (default 1 GiB).
     pub max_input_bytes: usize;
+    /// Maximum decoded string length in bytes (default 64 MiB).
     pub max_string_bytes: usize;
+    /// Maximum number literal length in bytes (default 4096).
     pub max_number_bytes: usize;
+    /// How repeated object keys are handled.
     pub duplicates: Duplicates;
+    /// How lone UTF-16 surrogate escapes are handled.
     pub surrogates: Surrogates;
+    /// Whether `//` and `/* */` comments are accepted (default false).
     pub comments: bool;
+    /// Whether trailing commas in arrays and objects are accepted (default false).
     pub trailing_commas: bool;
+    /// Whether RFC 7493 I-JSON restrictions are enforced (default false).
     pub enforce_i_json: bool;
 }
 

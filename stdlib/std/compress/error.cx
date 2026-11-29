@@ -31,7 +31,9 @@ pub fn Error.description(self: &Self): StringView {
 
 /// Resource bounds checked before allocation and during streaming decompression.
 pub struct Limits {
+    /// Maximum total decompressed output in bytes.
     pub max_output: u64;
+    /// Maximum base-2 log of the decompression window size.
     pub window_log_max: u8;
 }
 

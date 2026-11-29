@@ -41,7 +41,9 @@ import std::string::StringView;
 @runtime::builtin fn reflect_variant_annotation<E, ref A>(tag: usize): A?;
 /// 128-bit structural layout identity returned by `reflect::layout_id<T>()`.
 pub struct LayoutId impl ops::Eq, hash::Hash {
+    /// High 64 bits of the layout identity.
     pub hi: u64;
+    /// Low 64 bits of the layout identity.
     pub lo: u64;
 }
 
@@ -414,7 +416,9 @@ pub fn FieldInfo.set<V>(self: &Self, value: &mut T, v: V): bool {
 /// Runtime type identifier: first 128 bits of BLAKE3 over canonical type spelling (VG, G11).
 /// Deterministic across builds and targets for a given compiler version; not a durable wire format.
 pub struct TypeId impl ops::Eq, ops::Order, hash::Hash {
+    /// High 64 bits of the type identity.
     pub hi: u64;
+    /// Low 64 bits of the type identity.
     pub lo: u64;
 }
 

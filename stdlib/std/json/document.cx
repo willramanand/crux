@@ -89,7 +89,9 @@ pub ref struct Value {
 
 /// One object member `{ key, value }` yielded by `Value.members()`.
 pub ref struct Member {
+    /// Member key.
     pub key: StringView;
+    /// Member value.
     pub value: Value;
 }
 
@@ -878,6 +880,7 @@ pub fn Value.items(self: Self): Items {
     return Items { doc: self.doc, cursor: self.index + 1, end_idx: node.payload as usize };
 }
 
+/// Returns the original digits of an integer too large for 64 bits, or null for other values.
 pub(std) fn Value.bignum_raw(self: Self): StringView? {
     let node = self.doc.tape[self.index];
     if ((node.tag & 0xF) != NK_BIGNUM) {

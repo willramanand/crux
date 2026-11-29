@@ -49,6 +49,7 @@ pub fn ConnId.Hash.hash(self: &Self, state: &mut SipHash13) {
 
 /// Identifier of a QUIC stream (RFC 9000 sec 2.1).
 pub struct StreamId impl Eq, Hash {
+    /// Raw QUIC stream identifier value.
     pub raw: i64;
 }
 
@@ -129,7 +130,9 @@ pub fn ErrorKind.Eq.eq(self: &Self, other: &Self): bool {
 
 /// Error returned by `std::net::quic` operations.
 pub struct Error impl fmt::Describe {
+    /// Error category.
     pub kind: ErrorKind;
+    /// Library or wire error code (0 when none).
     pub code: i64;
 }
 
@@ -231,9 +234,13 @@ pub enum Event {
 
 /// Outbound UDP packet or coalesced GSO/USO batch emitted by `Engine.poll_transmit`.
 pub struct Transmit {
+    /// Destination address.
     pub to: net::SocketAddr;
+    /// ECN codepoint to mark the datagram with.
     pub ecn: udp::Ecn;
+    /// Size of each coalesced segment (0 for a single datagram).
     pub segment_size: u16;
+    /// Datagram bytes, possibly several coalesced segments.
     pub payload: ArrayList<u8>;
 }
 
@@ -249,16 +256,27 @@ pub fn Transmit.new(): Self {
 
 /// Resource, concurrency, and flow-control bounds enforced by a QUIC `Engine`.
 pub struct TransportLimits {
+    /// Maximum number of concurrent connections (default 1024).
     pub max_connections: u32;
+    /// Maximum concurrent bidirectional streams per connection (default 100).
     pub max_streams_bidi: u64;
+    /// Maximum concurrent unidirectional streams per connection (default 100).
     pub max_streams_uni: u64;
+    /// Initial connection-level flow-control limit in bytes (default 4 MiB).
     pub initial_max_data: u64;
+    /// Initial flow-control limit in bytes per bidirectional stream (default 1 MiB).
     pub initial_max_stream_data_bidi: u64;
+    /// Initial flow-control limit in bytes per unidirectional stream (default 256 KiB).
     pub initial_max_stream_data_uni: u64;
+    /// Idle time after which a connection is closed (default 30 s).
     pub max_idle_timeout: Duration;
+    /// Maximum time allowed to complete the handshake (default 10 s).
     pub handshake_timeout: Duration;
+    /// Largest DATAGRAM frame accepted in bytes (0 disables datagrams).
     pub max_datagram_frame_size: u64;
+    /// Maximum buffered unread bytes per stream (default 1 MiB).
     pub max_recv_buf_per_stream: usize;
+    /// Half-open connection count at which the server demands Retry (0 disables, default 64).
     pub retry_threshold: u32;
 }
 

@@ -28,6 +28,7 @@ import std::string::view::Text;
 /// Overrides the JSON member or variant wire name for a field or enum variant.
 @meta::annotation("field", "variant")
 pub ref struct Member {
+    /// Wire name used in JSON.
     pub name: StringView;
 }
 
@@ -48,6 +49,7 @@ type FieldPtr<T> = T*;
 
 /// Reusable byte-buffer `fmt::Writer` sink for streaming typed JSON serialization.
 pub struct ByteSink impl fmt::Writer {
+    /// Accumulated serialized bytes.
     pub bytes: ArrayList<u8>;
 }
 
@@ -372,10 +374,12 @@ pub interface Encode {
 // ---- Primitive & Stdlib Conformances ----
 
 bool impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn bool.default_json(r: &Reader): bool fails Error {
     discard r;
     return ok(false);
 }
+/// Decodes a boolean from the next JSON value.
 pub fn bool.decode_json(r: &mut Reader): bool fails Error {
     let tok = try r.next();
     if (tok != .boolean) {
@@ -383,54 +387,66 @@ pub fn bool.decode_json(r: &mut Reader): bool fails Error {
     }
     return ok(r.boolean());
 }
+/// Writes a boolean as a JSON value.
 pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.boolean(*self);
 }
 
 i8 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn i8.default_json(r: &Reader): i8 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes an 8-bit signed integer from the next JSON value.
 pub fn i8.decode_json(r: &mut Reader): i8 fails Error {
     let v = try decode_signed_range(r, -128, 127);
     return ok(v as i8);
 }
+/// Writes an 8-bit signed integer as a JSON value.
 pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.int((*self) as i64);
 }
 
 i16 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn i16.default_json(r: &Reader): i16 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 16-bit signed integer from the next JSON value.
 pub fn i16.decode_json(r: &mut Reader): i16 fails Error {
     let v = try decode_signed_range(r, -32768, 32767);
     return ok(v as i16);
 }
+/// Writes a 16-bit signed integer as a JSON value.
 pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.int((*self) as i64);
 }
 
 i32 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn i32.default_json(r: &Reader): i32 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 32-bit signed integer from the next JSON value.
 pub fn i32.decode_json(r: &mut Reader): i32 fails Error {
     let v = try decode_signed_range(r, -2147483648, 2147483647);
     return ok(v as i32);
 }
+/// Writes a 32-bit signed integer as a JSON value.
 pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.int((*self) as i64);
 }
 
 i64 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn i64.default_json(r: &Reader): i64 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 64-bit signed integer from the next JSON value.
 pub fn i64.decode_json(r: &mut Reader): i64 fails Error {
     let tok = try r.next();
     if (tok != .number) {
@@ -438,67 +454,82 @@ pub fn i64.decode_json(r: &mut Reader): i64 fails Error {
     }
     return r.number().as_i64();
 }
+/// Writes a 64-bit signed integer as a JSON value.
 pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.int(*self);
 }
 
 isize impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn isize.default_json(r: &Reader): isize fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a pointer-sized signed integer from the next JSON value.
 pub fn isize.decode_json(r: &mut Reader): isize fails Error {
     let v = try i64.decode_json(r);
     return ok(v as isize);
 }
+/// Writes a pointer-sized signed integer as a JSON value.
 pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.int((*self) as i64);
 }
 
 u8 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn u8.default_json(r: &Reader): u8 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes an 8-bit unsigned integer from the next JSON value.
 pub fn u8.decode_json(r: &mut Reader): u8 fails Error {
     let v = try decode_unsigned_range(r, 255);
     return ok(v as u8);
 }
+/// Writes an 8-bit unsigned integer as a JSON value.
 pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.uint((*self) as u64);
 }
 
 u16 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn u16.default_json(r: &Reader): u16 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 16-bit unsigned integer from the next JSON value.
 pub fn u16.decode_json(r: &mut Reader): u16 fails Error {
     let v = try decode_unsigned_range(r, 65535);
     return ok(v as u16);
 }
+/// Writes a 16-bit unsigned integer as a JSON value.
 pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.uint((*self) as u64);
 }
 
 u32 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn u32.default_json(r: &Reader): u32 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 32-bit unsigned integer from the next JSON value.
 pub fn u32.decode_json(r: &mut Reader): u32 fails Error {
     let v = try decode_unsigned_range(r, 4294967295);
     return ok(v as u32);
 }
+/// Writes a 32-bit unsigned integer as a JSON value.
 pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.uint((*self) as u64);
 }
 
 u64 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn u64.default_json(r: &Reader): u64 fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a 64-bit unsigned integer from the next JSON value.
 pub fn u64.decode_json(r: &mut Reader): u64 fails Error {
     let tok = try r.next();
     if (tok != .number) {
@@ -506,28 +537,34 @@ pub fn u64.decode_json(r: &mut Reader): u64 fails Error {
     }
     return r.number().as_u64();
 }
+/// Writes a 64-bit unsigned integer as a JSON value.
 pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.uint(*self);
 }
 
 usize impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn usize.default_json(r: &Reader): usize fails Error {
     discard r;
     return ok(0);
 }
+/// Decodes a pointer-sized unsigned integer from the next JSON value.
 pub fn usize.decode_json(r: &mut Reader): usize fails Error {
     let v = try u64.decode_json(r);
     return ok(v as usize);
 }
+/// Writes a pointer-sized unsigned integer as a JSON value.
 pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.uint((*self) as u64);
 }
 
 f32 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn f32.default_json(r: &Reader): f32 fails Error {
     discard r;
     return ok(0.0);
 }
+/// Decodes a 32-bit float from the next JSON value.
 pub fn f32.decode_json(r: &mut Reader): f32 fails Error {
     let tok = try r.next();
     if (tok != .number) {
@@ -544,15 +581,18 @@ pub fn f32.decode_json(r: &mut Reader): f32 fails Error {
     }
     return ok(f);
 }
+/// Writes a 32-bit float as a JSON value.
 pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.float((*self) as f64);
 }
 
 f64 impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn f64.default_json(r: &Reader): f64 fails Error {
     discard r;
     return ok(0.0);
 }
+/// Decodes a 64-bit float from the next JSON value.
 pub fn f64.decode_json(r: &mut Reader): f64 fails Error {
     let tok = try r.next();
     if (tok != .number) {
@@ -560,15 +600,18 @@ pub fn f64.decode_json(r: &mut Reader): f64 fails Error {
     }
     return r.number().as_f64();
 }
+/// Writes a 64-bit float as a JSON value.
 pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.float(*self);
 }
 
 std::string::String impl Decode, Encode;
+/// Returns the value used when a JSON member is absent.
 pub fn std::string::String.default_json(r: &Reader): String fails Error {
     discard r;
     return ok(String.new());
 }
+/// Decodes an owned string from the next JSON value.
 pub fn std::string::String.decode_json(r: &mut Reader): String fails Error {
     let tok = try r.next();
     if (tok != .string) {
@@ -576,15 +619,18 @@ pub fn std::string::String.decode_json(r: &mut Reader): String fails Error {
     }
     return decode_string_owned(r.str(), &*r);
 }
+/// Writes an owned string as a JSON value.
 pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     return w.string_view(self.view());
 }
 
 array_list::ArrayList<T: Decode> impl Decode;
+/// Returns the value used when a JSON member is absent.
 pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error {
     discard r;
     return ok(ArrayList<T>.new());
 }
+/// Decodes a list from the next JSON value.
 pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
     let open = try r.next();
     if (open != .begin_array) {
@@ -607,6 +653,7 @@ pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails 
 }
 
 array_list::ArrayList<T: Encode> impl Encode;
+/// Writes a list as a JSON value.
 pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     try w.begin_array();
     var i: usize = 0;
@@ -618,13 +665,16 @@ pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<
 }
 
 Option<T: Decode> impl Decode;
+/// Reports that this type may be absent in JSON.
 pub fn Option<T: Decode>.is_optional_json(): bool {
     return true;
 }
+/// Returns null when a JSON member is absent.
 pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error {
     discard r;
     return ok(null);
 }
+/// Decodes null as absent, otherwise the inner value.
 pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
     let next_tok = try r.peek();
     if (next_tok == .null_value) {
@@ -636,6 +686,7 @@ pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error {
 }
 
 Option<T: Encode> impl Encode;
+/// Writes the inner value, or null when absent.
 pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError> {
     if let inner = self {
         return inner.encode_json(w);

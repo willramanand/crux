@@ -9,11 +9,17 @@ import std::string::StringView;
 
 /// Static rodata record emitted in the caller's CGU for a `Caller` call site.
 pub c struct LocationRecord {
+    /// Pointer to the UTF-8 bytes of the source file path.
     pub file_ptr: const u8*;
+    /// Length of the source file path in bytes.
     pub file_len: usize;
+    /// Pointer to the UTF-8 bytes of the enclosing function name.
     pub fn_ptr: const u8*;
+    /// Length of the enclosing function name in bytes.
     pub fn_len: usize;
+    /// Source line number of the call site.
     pub line: u32;
+    /// Source column number of the call site.
     pub column: u32;
 }
 

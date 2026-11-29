@@ -55,11 +55,17 @@ pub fn Ecn.Eq.eq(self: &Self, other: &Self): bool {
 
 /// Configuration options applied when binding a `UdpSocket`.
 pub struct UdpOptions {
+    /// Accept both IPv4 and IPv6 on an IPv6 socket.
     pub dual_stack: bool;
+    /// Set the do-not-fragment flag on outgoing datagrams.
     pub dont_fragment: bool;
+    /// Request ECN codepoints on received datagrams.
     pub recv_ecn: bool;
+    /// Kernel receive buffer size in bytes (0 keeps the OS default).
     pub recv_buf_bytes: u32;
+    /// Kernel send buffer size in bytes (0 keeps the OS default).
     pub send_buf_bytes: u32;
+    /// Enable generic receive offload where the OS supports it.
     pub enable_gro: bool;
 }
 
@@ -77,18 +83,26 @@ pub fn UdpOptions.default(): Self {
 
 /// Metadata and payload length returned by `UdpSocket.recv_from`.
 pub struct RecvPacket {
+    /// Number of payload bytes written to the receive buffer.
     pub len: usize;
+    /// Source address of the datagram.
     pub from: SocketAddr;
+    /// ECN codepoint of the datagram.
     pub ecn: Ecn;
+    /// Size of each coalesced segment when receive offload merged datagrams, otherwise 0.
     pub segment_size: u16;
 }
 
 /// A contiguous batch buffer for UDP segmentation offload (GSO / USO).
 /// When `segment_size == 0` or `payload.len() <= segment_size`, sends as a single datagram.
 pub ref struct Batch {
+    /// Destination address.
     pub target: SocketAddr;
+    /// Contiguous payload made of equal-sized segments.
     pub payload: Slice<u8>;
+    /// Size of each datagram segment in bytes (0 sends one datagram).
     pub segment_size: u16;
+    /// ECN codepoint to mark outgoing datagrams with.
     pub ecn: Ecn;
 }
 
