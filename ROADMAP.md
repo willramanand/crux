@@ -1184,10 +1184,14 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         1616 checked / 0 tail units, 0 diffs
   - [x] P3.4b p3-4b14: s8 declaration side (late checks, `p_` display facts 6, fn registry, foreign
         scalar consts, owner Fn bounds; D-P3.46-50); 1616 checked / 0 tail units, 0 diffs
-  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` p3-4b14 para): 0-hit punts (assoc-bound / -self,
-        args-self, qualified-order / -target, conditional, non-scalar foreign consts, instance-* of
-        D-P3.45, const type args, non-scalar bound args, named directive constants, sig-c-target, Output
-        projections); s8 body side = lane B carry
+  - [x] P3.4b p3-4b15: 0-hit punts (assoc bounds / Self.Name, qualified order + owner targets, target
+        gates, ref / default / conditional request bounds, foreign const types; D-P3.51-59); 3577 checked / 0
+        unsupported / 732 tail units (instance-unknown 706, type-fn-c-record 22, bound-reload-safe 3,
+        sig-c-record 1), 358 compared, 0 new diffs, 11 pending
+  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` p3-4b15 para): instance-output / -plain / -marker /
+        -tuple / -hint / -made, split-module consts, compound / foreign Self.Name, cross-home qualified
+        order, const type args, non-scalar bound args, named directive constants, sig-c-target, Output
+        projections; s8 body side = lane B carry
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP

@@ -286,6 +286,36 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   unrecorded type punts `conform-consts`.
 - D-P3.50 (P3.4b p3-4b14) Owner Fn bounds in method sigs: an adopted owner parameter's Fn bound drops its
   signature as in C++ (fn_sig_dropped) -> E0102 "needs its signature" at the use, replaces `sig-fn-bound`.
+- D-P3.51 (P3.4b p3-4b15) Bounded associated types: sig_interface resolves `type N: B` bounds into the
+  `g.bi_*` pool (`at_bnd` 1); each binding queues (`pb_*`) and late_unit checks it (E0414 into the `late`
+  diags); a generic binding skips generic / claimed bounds. Marker bounds = traits phase (lane B,
+  check_associated_markers).
+- D-P3.52 (P3.4b p3-4b15) Requirement `Self.Name`: a bare missing name in the same unit fails E0102 at the
+  part (requirement_matches); a compound part or a foreign interface keeps `conform-assoc-self`.
+  `conform-args-self` is unreachable (statement target 0 poisons; entry / owner / receiver targets are
+  nonzero) -> kept as a defensive punt, no fixture possible.
+- D-P3.53 (P3.4b p3-4b15) Qualified order: members sort by (owner, interface, args display text, method);
+  interfaces of other homes keep the punt (C++ orders them by Interface* address: not portable).
+- D-P3.54 (P3.4b p3-4b15) Owner targets = conformance_target port (module_member / template detection,
+  E0901 generic of another module, E0102 bare template, self instance); the E0901 / E0102 branches have no
+  fixture (dotted receivers are skipped earlier).
+- D-P3.55 (P3.4b p3-4b15) Target gates: select_target drops inactive declarations with their list
+  conformances (main's filter_indexed) -> everything the checker sees is active: `conform-conditional`,
+  `fields-target`, `alias-target`, `instance-target` punts gone (`instance-variant` stays: an inactive
+  variant keeps its place). My own target.cpp fix was dropped at the rebase (main had the same fix).
+- D-P3.56 (P3.4b p3-4b15) Ref bounds (D-B8): reads_through_shared_self per interface from its written
+  types in its sig pass (`if_rts`; 2 = not computed -> punt); `&T` / `&mut T` meets the bound when a
+  struct / enum / scalar T does, else false.
+- D-P3.57 (P3.4b p3-4b15) Foreign const types: job_consts resolves the interface's consts in its home unit
+  on demand (`ic_type`); messages print the written name (`ic_scalar` = written plain name, any type). A
+  placeholder const is skipped (C++ `poisoned` -> continue). Split modules keep `conform-consts` (claimed
+  const index is per unit).
+- D-P3.58 (P3.4b p3-4b15) Bound defaults: a request bound omitting an arg with a concrete default resolves
+  it via job_default in the interface's unit (bound_arguments_text compares the same type).
+- D-P3.59 (P3.4b p3-4b15) Conditional requests: each conditional slot keeps its head bounds (`cp_*`, per
+  template position); an instance meets it when each arg meets them (satisfies_interface, args ignored as
+  in C++). Left instance-* (carry): plain (plain_rule port), marker (marker_type), output (needs the
+  claim's associated types: project_associated), tuple, hint (enum instance), made.
 - D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
   query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
   per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
@@ -1044,3 +1074,47 @@ in order): conform-assoc-bound + sig-assoc-bound (check_associated_bounds E0414 
 conform-assoc-self, conform-args-self, conform-qualified-order / -target, conform-conditional,
 conform-consts (non-scalar foreign / placeholder / split modules), instance-* (plain needs a plain_rule
 port; marker, output, tuple, ref-bound, conditional, bound-default, hint, made). Lane B carry = list above.
+
+p3-4b15 built (D-P3.51-59; rebased on main d31c4ada after `gaps`): bounded associated types + late E0414
+(`assoc-bounds`), requirement `Self.Name` E0102 (`assoc-self`), qualified order by args + owner targets
+(`qualified-order`), target-gated items (`target-conformances`), D-B8 ref bounds (`ref-bounds`), foreign
+non-scalar const types (`foreign-const-types`), concrete bound defaults (`bound-defaults`), conditional
+requests (`conditional-requests`); each fixture fails on the base binary (punt, diff or, for
+`target-conformances`, the C++ owner assert main fixed). Corpus (main d31c4ada base):
+3577 checked / 0 unsupported / 732 tail units (instance-unknown 706, type-fn-c-record 22, bound-reload-safe
+3, sig-c-record 1), 358 compared, 0 new diffs, 11 pending. P3.4b stays open: carry (in order)
+instance-output (claim associated types for project_associated), instance-plain (plain_rule) +
+instance-marker (marker_type; overlaps lane B traits), instance-tuple, instance-hint (enum instance),
+instance-made, conform-consts split modules, conform-assoc-self compound / foreign parts, cross-home
+qualified order (needs a portable order call), plus the ROADMAP rest list (const type args, non-scalar
+bound args, named directive constants, sig-c-target, Output projections).
+
+P3.5 plan (lane A next after the P3.4b carry; plan only). C++ = src/borrowing.cpp (BorrowChecker, 8.4k
+lines) + borrow_cfg / borrow_place / borrow_ssa / borrow_sparse / borrow_undo / borrow_view / borrow_facts;
+tests = tests/test_borrow_model.py + tests/borrow_model/ seeds, tests/borrow_diff.py,
+test_borrow_harness.py; bench = scripts/borrow_bench.py. Crux tree `compiler/src/borrow/`. Input = the
+checked bodies: until lane B's body parity (c2-c7) the Crux borrow pass reads the C++-checked body view
+(typed columns, D-P3.3 shadow), so B0-B7 do not wait on lane B; the cutover swaps the input only.
+- B0 seam + dump: `cxf_borrow` per program (diag table + per-fn facts), dump `borrow:<file>` per fn
+  (blocks, edges, places, loans, liveness hash, diags) on both sides; frontend_diff mode `borrow`;
+  `unsupported-fn <reason>` tails like types. Fixture: one fn per construct, C++ side only first.
+- B1 CFG (`borrow/cfg.cx`, port borrow_cfg.cpp): SoA blocks (stmt first / count, terminator), flat edge
+  pool (succ_first / succ_count / succ), RPO array; dump block + edge counts and RPO -> identical.
+- B2 dense places + loans (borrow_place.hpp / borrow_sparse.hpp): place = (local, projection pool range),
+  interned per fn; loan = (place, kind shared / mut / owner, origin span); per-thread scratch arena reset
+  per fn (no per-fn heap); bounded counts at the seam (security point: per-fn place / loan / block caps =
+  representation limits only, no source caps).
+- B3 bitset liveness: one u64-word row per block (words = ceil(locals / 64)), backward dataflow over RPO to
+  fixpoint, gen / kill per statement; dump live-in hash per block -> identical to C++ sets.
+- B4 transfer + conflicts: loan activation / kill along edges, two-phase + reborrow rules, E0201 / E0202 /
+  E0205 / E0206 texts byte-identical with related notes in C++ order (D-P3.10).
+- B5 moves / init + returned borrows: maybe-moved / maybe-uninit bitsets, linear drops (DF.*), E0208 /
+  E0210, E0204 returned-borrow rules (19 C++ sites, `from` lists) -> E02xx set complete.
+- B6 work units (D-P3.11): `borrow_work` counter + E0002 cutoffs identical; per-fn parallel on the pool,
+  diag order = serial.
+- B7 differential + perf: borrow-model seeds under `--frontend=crux` (`borrow_diff.py`), corpus E02xx
+  identical, `unsupported` 0; fuzz stage `borrow` (Linux ASan); borrow >= 100 MB/s/thread, Vortex >= 4x
+  (perf A/B in B7 only).
+Per slice: fixture failing on the base binary, G1 + G7 + frontend_diff `borrow` 0 diffs + ctest
+frontend-cx / -diff + touched borrow tests. Risks: borrow_ssa use (B4 decides port vs equivalent),
+C++ borrow churn (churn policy: port the tip, re-diff per rebase).
