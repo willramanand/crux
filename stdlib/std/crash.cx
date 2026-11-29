@@ -18,8 +18,11 @@ pub enum DumpKind {
 
 /// Configuration passed to `std::crash::install`.
 pub struct CrashConfig {
+    /// Directory the crash dumps and reports are written to.
     pub dir: Path;
+    /// How much process memory a dump captures.
     pub kind: DumpKind;
+    /// Number of newest dumps kept; older ones are pruned.
     pub keep_last: u32;
 }
 

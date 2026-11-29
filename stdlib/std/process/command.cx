@@ -29,8 +29,11 @@ static PIPE_SEQ: Atomic<u64> = Atomic.new(0);
 
 /// Exit status and captured stdout/stderr bytes from `Command.output`.
 pub struct Output {
+    /// How the child exited.
     pub status: ExitStatus;
+    /// Everything the child wrote to stdout.
     pub stdout: ArrayList<u8>;
+    /// Everything the child wrote to stderr.
     pub stderr: ArrayList<u8>;
 }
 

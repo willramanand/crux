@@ -52,11 +52,17 @@ const SESSION_TRIES: u32 = 8;
 
 /// ABI and state-layout header exported by reloadable guest DLLs (`reload_info`).
 pub c struct ReloadInfo {
+    /// Version of this header layout.
     pub version: u32;
+    /// Reserved; zero.
     pub reserved: u32;
+    /// High half of the guest API layout id.
     pub api_layout_hi: u64;
+    /// Low half of the guest API layout id.
     pub api_layout_lo: u64;
+    /// High half of the persisted state layout id.
     pub state_layout_hi: u64;
+    /// Low half of the persisted state layout id.
     pub state_layout_lo: u64;
 }
 

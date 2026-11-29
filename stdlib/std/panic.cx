@@ -10,11 +10,17 @@ import std::string::StringView;
 ///
 /// Field layout matches `CruxPanicInfo` in `runtime/panic.c` (`StringView` = 16 bytes, `u64` = 8 bytes).
 pub ref struct PanicInfo {
+    /// Panic message text.
     pub message: StringView;
+    /// Source file of the panic site.
     pub file: StringView;
+    /// Name of the panicking thread (empty when unnamed).
     pub thread: StringView;
+    /// 1-based line of the panic site.
     pub line: u64;
+    /// 1-based column of the panic site.
     pub column: u64;
+    /// OS id of the panicking thread.
     pub thread_id: u64;
 }
 

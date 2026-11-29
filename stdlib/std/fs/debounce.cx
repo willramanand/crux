@@ -22,7 +22,9 @@ pub enum WatchKind {
 
 /// One filesystem watch event.
 pub struct WatchEvent {
+    /// What happened to the path.
     pub kind: WatchKind;
+    /// Path the event refers to.
     pub path: Path;
 }
 

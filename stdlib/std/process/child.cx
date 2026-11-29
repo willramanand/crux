@@ -94,6 +94,7 @@ pub struct Child {
     err_h: usize;
 }
 
+/// Wraps a freshly spawned process and its parent-side pipe handles in a `Child`.
 @target::os("windows")
 pub(std) fn child_from_spawned(
     spawned: sys::SpawnedProcess,
@@ -121,6 +122,7 @@ pub(std) fn child_from_spawned(
     }
 }
 
+/// Wraps a freshly spawned process and its parent-side pipe fds in a `Child`.
 @target::family("posix")
 pub(std) fn child_from_spawned(
     spawned: sys::SpawnedProcess,
