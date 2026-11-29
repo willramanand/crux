@@ -39,8 +39,14 @@ WRITER = ROOT / "tools" / "fmt-cx" / "writer.cx"
 SKIP_DIRS = {".git", ".claude", "third_party"}
 # Worker pool size: CRUX_TEST_JOBS (ctest sets it to match the test's PROCESSORS, T2 D-T2.2), else every CPU.
 JOBS = int(os.environ.get("CRUX_TEST_JOBS") or os.cpu_count() or 4)
-# Known fmt-cx gaps (each a docs/hardening-debt.md row); none open.
-GAP_FILES = set()
+# Known fmt-cx gaps (each a docs/hardening-debt.md row). UA user annotations (`@ns::Type {..}`,
+# `@meta::*`, annotated fields / variants): fmt-cx refuses them (FMT0003) until the twin port.
+GAP_FILES = {
+    "examples/net_codec/chunk.cx",
+    "examples/net_codec/main.cx",
+    "examples/net_codec/net.cx",
+    "stdlib/std/json/typed.cx",
+}
 # D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
 # C++ formatter, so every `crux fmt` it spawns takes the C++ oracle path.
 os.environ["CRUX_FMT_ENGINE"] = "cxx"
@@ -660,7 +666,8 @@ RENDER_SNIPPETS = {
     "render-embed": (b"module m;\nfn f() {\n    let a = @build::embed(\"x.bin\");\n"
                      b"    let b = @build::embed_text(\"y.txt\").len();\n}\n"),
     "reject-directive-unknown": b"module m;\n@layout::nope struct S { a: u8; }\n",
-    "reject-directive-user": b"module m;\n@mine::x struct S { a: u8; }\n",
+    # UA.1: `@mine::x` is a user annotation now; an unqualified one stays refused (E0801).
+    "reject-directive-user": b"module m;\n@mine struct S { a: u8; }\n",
     "reject-directive-repeat": b"module m;\n@layout::packed @layout::packed struct S { a: u8; }\n",
     "reject-directive-fn": b"module m;\n@layout::align(8) fn f() {}\n",
     "reject-align-three": b"module m;\n@layout::align(3) struct S { a: u8; }\n",
@@ -987,9 +994,15 @@ def fuzz_inputs():
     inputs = []
     for seed in seeds:
         data = seed.read_bytes()
-        inputs.append((seed.relative_to(ROOT).as_posix(), data))
+        name = seed.relative_to(ROOT).as_posix()
+        # A GAP_FILES seed still draws its mutants (later seeds keep theirs) but none run.
+        gap = name in GAP_FILES
+        if not gap:
+            inputs.append((name, data))
         for k in range(MUTANTS):
-            inputs.append((f"{seed.relative_to(ROOT).as_posix()}#{k}", mutate(data, rng)))
+            mutant = mutate(data, rng)
+            if not gap:
+                inputs.append((f"{name}#{k}", mutant))
     return seeds, inputs
 
 

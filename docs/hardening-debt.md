@@ -2707,3 +2707,6 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: remeasure_async_frames re-measures frames + concrete structs holding one by value; an enum payload holding an instance frame keeps its pre-transform layout; `--layout` reports pre-instance sizes | src/async_transform.cpp.
 - gap: `hint` gives no type for a generic async fn call (its op instance needs the checked binding), so inference that wants the arg type first (`block_on(run(&t))`) checks the arg with no expected type | src/checker.cpp hint.
 - skipped: red shown by building the test's first sample on the 342d9584 binary (E0901 "generic `async fn`"), not by re-running the committed test on old code | tests/test_compiler.py test_async_generic_fn.
+
+## gaps integration (lane D, Gemini VG/J/RO/UA/NC)
+- [ ] fmt-cx | UA user annotations not ported to the fmt-cx twin: `@ns::Type { .. }`, the `meta` namespace (`@meta::annotation` target lists, `@meta::fields`), `@runtime::panic`, user annotations on fields / variants / variant fields + their line ends; fmt-cx refuses (FMT0003), so `crux fmt` on those files fails safe | tools/fmt-cx/layout.cx annotation_stack; tests/test_fmt_cx.py GAP_FILES (4 files) | gaps integration
