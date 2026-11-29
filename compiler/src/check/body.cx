@@ -111,6 +111,14 @@ const c_int: u8 = 1;
 const c_float: u8 = 2;
 const c_unknown: u8 = 3;
 
+// fold_core results.
+const fold_ok: u8 = 0;
+const fold_invalid: u8 = 1;
+const fold_up: u8 = 2;
+const fold_down: u8 = 3;
+const fold_wide: u8 = 4;
+const fold_op: u8 = 5;
+
 // Function::CAbi::Extern.
 const abi_extern: u32 = 1;
 
@@ -248,6 +256,8 @@ pub struct B {
     i_args: ArrayList<u32>;
     /// Literal / fold results.
     value: i64;
+    /// literal_magnitude result.
+    magnitude: u64;
     pub checked: u32;
     pub unsupported: u32;
 }
@@ -333,6 +343,7 @@ pub fn B.new(): B {
         i_seen: ArrayList<u8>.new(),
         i_args: ArrayList<u32>.new(),
         value: 0,
+        magnitude: 0,
         checked: 0,
         unsupported: 0,
     };
@@ -2171,13 +2182,16 @@ fn field_of(b: &mut B, cx: &mut C, t: u32, field: Slice<u8>, s: u32, x: u32): u3
     return out;
 }
 
-// checker.cpp Name -> lookup's module binding (expr `name`, D-P3.162): bare name `e` naming
-// one constant of this unit, no other item of the unit and no import, typed by a scalar
-// integer / bool annotation and initialized by a bool or decimal literal in range (so the
-// constants phase folded it to that value and poisoned nothing); its node, else 0.
+// checker.cpp Name -> lookup's module binding (expr `name`, D-P3.162, D-P3.211): bare name `e`
+// naming one constant of this unit, no other item of the unit and no import, typed by a scalar
+// integer / bool annotation and initialized by an expression const_eval folds the way the
+// constants phase does (so it poisoned nothing); its node with the value in b.value, else 0.
 fn module_constant(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
-    let name = view::name(v, e);
-    if (declare::has_symbol(cx, b.unit_index, name)) {
+    return constant_named(b, cx, v, view::name(v, e), 0);
+}
+
+fn constant_named(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>, depth: u32): u32 {
+    if (depth > 16 || declare::has_symbol(cx, b.unit_index, name)) {
         return 0;
     }
     var found: u32 = 0;
@@ -2201,10 +2215,206 @@ fn module_constant(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return 0;
     }
     let ct = constant_type(v, found);
-    if (ct == t_none || (ct != t_bool && !integer_type(ct)) || !default_ok(b, v, found, ct)) {
+    if (ct == t_none || (ct != t_bool && !integer_type(ct))) {
+        return 0;
+    }
+    if (!const_eval(b, cx, v, view::num(v, found, CxfTag.expr, 0), ct, depth + 1)) {
         return 0;
     }
     return found;
+}
+
+// The constants phase's fold of initializer `x` against type `t` (D-P3.211), without
+// diagnostics: number literals (decimal / hex / binary, `_` between digits) in range, `true` /
+// `false`, unary `-` / `-%` / `~` / `!`, a bare same-typed module constant, binary arithmetic /
+// bitwise / shift ops over `t` (fold_core; a shift count is a literal or any integer constant)
+// and `&&` / `||` / `==` / `!=` over bools. Every other form, or a fold checker.cpp rejects
+// (it would poison the constant): false. The value lands in b.value.
+fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool {
+    if (x == 0 || x as usize >= v.kinds.len() || v.kinds[x as usize] != ast::k_expr ||
+        depth > 16) {
+        return false;
+    }
+    let k = v.subs[x as usize];
+    if (k == e_boolean) {
+        if (t != t_bool) {
+            return false;
+        }
+        if (slice::eq<u8>(view::name(v, x), "true".bytes())) {
+            b.value = 1;
+        } else {
+            b.value = 0;
+        }
+        return true;
+    }
+    if (k == e_integer) {
+        return t != t_bool && literal(v, x) == lit_number && literal_value(b, view::name(v, x), t);
+    }
+    if (k == e_name) {
+        let name = view::name(v, x);
+        if (dotted(name) || view::count(v, x, CxfTag.type_args) != 0) {
+            return false;
+        }
+        let c = constant_named(b, cx, v, name, depth);
+        return c != 0 && constant_type(v, c) == t;
+    }
+    let op = view::name(v, x);
+    if (k == e_unary && view::count(v, x, CxfTag.args) == 1) {
+        let a = view::nth(v, x, CxfTag.args, 0);
+        if (is_op(op, "!")) {
+            if (t != t_bool || !const_eval(b, cx, v, a, t, depth + 1)) {
+                return false;
+            }
+            b.value = 1 - b.value;
+            return true;
+        }
+        if (t == t_bool || !integer_type(t)) {
+            return false;
+        }
+        if (is_op(op, "-") && (a as usize) < v.kinds.len() && v.kinds[a as usize] == ast::k_expr &&
+            v.subs[a as usize] == e_integer && literal(v, a) == lit_number) {
+            return negative_literal(b, view::name(v, a), t);
+        }
+        if (!const_eval(b, cx, v, a, t, depth + 1)) {
+            return false;
+        }
+        let y = b.value;
+        if (is_op(op, "-") || is_op(op, "-%")) {
+            return fold_core(b, op, 0, y, t) == fold_ok;
+        }
+        if (is_op(op, "~")) {
+            if (signed(t)) {
+                b.value = ~y;
+                return true;
+            }
+            if (bits(t) >= 64) {
+                return false;
+            }
+            b.value = (~y) & (max_u64(t) as i64);
+            return true;
+        }
+        return false;
+    }
+    if (k != e_binary || view::count(v, x, CxfTag.args) != 2 ||
+        view::num(v, x, CxfTag.interpolation, 0) != 0) {
+        return false;
+    }
+    let l = view::nth(v, x, CxfTag.args, 0);
+    let r = view::nth(v, x, CxfTag.args, 1);
+    if (t == t_bool) {
+        if (!is_op(op, "&&") && !is_op(op, "||") && !is_op(op, "==") && !is_op(op, "!=")) {
+            return false;
+        }
+    } else if (!integer_type(t) || is_op(op, "&&") || is_op(op, "||") || is_op(op, "==") ||
+               is_op(op, "!=") || is_op(op, "<") || is_op(op, "<=") || is_op(op, ">") ||
+               is_op(op, ">=")) {
+        return false;
+    }
+    if (!const_eval(b, cx, v, l, t, depth + 1)) {
+        return false;
+    }
+    let lv = b.value;
+    if (is_op(op, "<<") || is_op(op, ">>")) {
+        if (!shift_count(b, cx, v, r, depth + 1)) {
+            return false;
+        }
+    } else if (!const_eval(b, cx, v, r, t, depth + 1)) {
+        return false;
+    }
+    let rv = b.value;
+    return fold_core(b, op, lv, rv, t) == fold_ok;
+}
+
+// A constant shift count (checked against no hint): a number literal (as i32) or a bare
+// integer module constant of any type; its value in b.value.
+fn shift_count(b: &mut B, cx: &mut C, v: &View, x: u32, depth: u32): bool {
+    if (x == 0 || x as usize >= v.kinds.len() || v.kinds[x as usize] != ast::k_expr) {
+        return false;
+    }
+    let k = v.subs[x as usize];
+    if (k == e_integer) {
+        return literal(v, x) == lit_number && literal_value(b, view::name(v, x), t_i32);
+    }
+    if (k != e_name || dotted(view::name(v, x)) || view::count(v, x, CxfTag.type_args) != 0) {
+        return false;
+    }
+    let c = constant_named(b, cx, v, view::name(v, x), depth);
+    return c != 0 && constant_type(v, c) != t_bool;
+}
+
+// A number literal's value when it is well formed and fits `t` (integer's accepting path, no
+// diagnostics); b.value.
+fn literal_value(b: &mut B, digits: Slice<u8>, t: u32): bool {
+    let m = literal_magnitude(b, digits, max_u64(t));
+    if (!m) {
+        return false;
+    }
+    let top: u64 = 9223372036854775807;
+    if (b.magnitude > top) {
+        return false; // past i64 (const-wide)
+    }
+    b.value = b.magnitude as i64;
+    return true;
+}
+
+// `-<digits>` as integer(.., negative) folds it: in range of `t` (unsigned: only 0).
+fn negative_literal(b: &mut B, digits: Slice<u8>, t: u32): bool {
+    if (!literal_magnitude(b, digits, neg_limit(t))) {
+        return false;
+    }
+    let top: u64 = 9223372036854775807;
+    if (b.magnitude > top) {
+        b.value = i64_min;
+    } else {
+        b.value = -(b.magnitude as i64);
+    }
+    return true;
+}
+
+// integer's digit loop without diagnostics: b.magnitude = the literal's value when it is well
+// formed and at most `limit`.
+fn literal_magnitude(b: &mut B, digits: Slice<u8>, limit: u64): bool {
+    var base: u64 = 10;
+    var i: usize = 0;
+    if (digits.len() >= 2 && digits[0] == b'0' && digits[1] == b'x') {
+        base = 16;
+        i = 2;
+    } else if (digits.len() >= 2 && digits[0] == b'0' && digits[1] == b'b') {
+        base = 2;
+        i = 2;
+    }
+    if (i == digits.len()) {
+        return false;
+    }
+    var value: u64 = 0;
+    var previous = false;
+    while (i < digits.len()) {
+        let c = digits[i];
+        if (c == b'_') {
+            if (!previous || i + 1 == digits.len()) {
+                return false;
+            }
+            previous = false;
+            i += 1;
+            continue;
+        }
+        var d: u64 = 99;
+        if (c >= b'0' && c <= b'9') {
+            d = (c - b'0') as u64;
+        } else if (c >= b'a' && c <= b'f') {
+            d = (c - b'a') as u64 + 10;
+        } else if (c >= b'A' && c <= b'F') {
+            d = (c - b'A') as u64 + 10;
+        }
+        if (d >= base || d > limit || value > (limit - d) / base) {
+            return false;
+        }
+        value = value * base + d;
+        previous = true;
+        i += 1;
+    }
+    b.magnitude = value;
+    return true;
 }
 
 // Some root item under `tag` is named `name`.
@@ -2222,23 +2432,6 @@ fn item_named(v: &View, tag: CxfTag, name: Slice<u8>): bool {
 // Constant node `c`'s scalar annotation, t_none for any other.
 fn constant_type(v: &View, c: u32): u32 {
     return scalar(v, view::num(v, c, CxfTag.type_, 0));
-}
-
-// module_constant's literal value (bool 0 / 1, else the decimal digits).
-fn constant_value(v: &View, c: u32, ct: u32): i64 {
-    let x = view::num(v, c, CxfTag.expr, 0);
-    let text = view::name(v, x);
-    if (ct == t_bool) {
-        if (slice::eq<u8>(text, "true".bytes())) {
-            return 1;
-        }
-        return 0;
-    }
-    var value: i64 = 0;
-    for (var i: usize = 0; i < text.len(); i += 1) {
-        value = value * 10 + (text[i] - b'0') as i64;
-    }
-    return value;
 }
 
 // A type code's TypeId.
@@ -3645,9 +3838,10 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
                 punt(b, "name".bytes());
                 return;
             }
+            let cv = b.value;
             let ct = constant_type(v, c);
             set_type(b, e, ct);
-            set_const(b, e, c_int, constant_value(v, c, ct));
+            set_const(b, e, c_int, cv);
         } else {
             let t = b.sc_type[at];
             set_type(b, e, t);
@@ -7772,6 +7966,25 @@ fn magnitude(x: i64): u64 {
 
 // checker.cpp `fold` over i64 (a result past i64 that `t` holds punts const-wide).
 fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, e: u32): bool {
+    let r = fold_core(b, op, x, y, t);
+    if (r == fold_ok) {
+        return true;
+    } else if (r == fold_up) {
+        return wide(b, cx, v, op, t, e, true);
+    } else if (r == fold_down) {
+        return wide(b, cx, v, op, t, e, false);
+    } else if (r == fold_wide) {
+        return punt(b, "const-wide".bytes());
+    } else if (r == fold_op) {
+        return punt(b, "const-op".bytes());
+    }
+    return invalid_arithmetic(b, cx, v, op, t, e);
+}
+
+// fold without diagnostics (D-P3.211: the constants phase reuses it): fold_ok sets
+// b.value; fold_invalid = E0501, fold_up / fold_down = an i64 overflow (wide), fold_wide =
+// past i64, fold_op = an operator the fold does not know.
+fn fold_core(b: &mut B, op: Slice<u8>, x: i64, y: i64, t: u32): u8 {
     let w = bits(t);
     let one: i64 = 1;
     if (is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%")) {
@@ -7789,21 +8002,27 @@ fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, 
                 r = r - (one << (w as i64));
             }
         } else if (!signed(t) && r < 0) {
-            return punt(b, "const-wide".bytes());
+            return fold_wide;
         }
         b.value = r;
-        return true;
+        return fold_ok;
     }
     var value: i64 = 0;
     var invalid = false;
     if (is_op(op, "+")) {
         if ((y > 0 && x > i64_max - y) || (y < 0 && x < i64_min - y)) {
-            return wide(b, cx, v, op, t, e, y > 0);
+            if (y > 0) {
+                return fold_up;
+            }
+            return fold_down;
         }
         value = x + y;
     } else if (is_op(op, "-")) {
         if ((y < 0 && x > i64_max + y) || (y > 0 && x < i64_min + y)) {
-            return wide(b, cx, v, op, t, e, y < 0);
+            if (y < 0) {
+                return fold_up;
+            }
+            return fold_down;
         }
         value = x - y;
     } else if (is_op(op, "*")) {
@@ -7826,7 +8045,7 @@ fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, 
                     value = -(p as i64);
                 }
             } else if (p > top) {
-                return punt(b, "const-wide".bytes());
+                return fold_wide;
             } else {
                 value = p as i64;
             }
@@ -7860,7 +8079,7 @@ fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, 
             let keep = (w as i64) - y;
             let low_bits = x & ((one << keep) - 1);
             if (w >= 64 && (low_bits >> (keep - 1)) != 0) {
-                return punt(b, "const-wide".bytes());
+                return fold_wide;
             }
             value = low_bits << y;
             if (signed(t) && w < 64 && value > (one << ((w - 1) as i64)) - 1) {
@@ -7892,20 +8111,20 @@ fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, 
         } else if (is_op(op, "||")) {
             r = x != 0 || y != 0;
         } else {
-            return punt(b, "const-op".bytes());
+            return fold_op;
         }
         if (r) {
             b.value = 1;
         } else {
             b.value = 0;
         }
-        return true;
+        return fold_ok;
     }
     if (invalid || !in_range(t, value)) {
-        return invalid_arithmetic(b, cx, v, op, t, e);
+        return fold_invalid;
     }
     b.value = value;
-    return true;
+    return fold_ok;
 }
 
 // An i64 overflow: past every signed type's range (E0501); an unsigned 64-bit sum may still

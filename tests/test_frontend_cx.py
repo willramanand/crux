@@ -7848,6 +7848,45 @@ BODY_ASSERT_WANT = ['assert takes a condition and an optional string literal mes
 BODY_ASSERT_BODIES = 6
 BODY_ASSERT_FAILED = 4
 BODY_ASSERT_LINES = ['e 30 "assert" 68..100 "void"', 'e 6 "<" 75..82 "bool"']
+BODY_CONST_FILES = {
+    "main.cx": """module main;
+
+const MASK: u32 = 0xff_00;
+const SHIFT: u32 = 4;
+const BIG: u32 = MASK >> SHIFT | 1;
+const NEG: i32 = -12;
+const FLIP: i32 = ~NEG + 1;
+const ON: bool = !false && true;
+const BIN: u8 = 0b1010;
+const WRAP: u8 = BIN *% 100;
+
+fn masks(): u32 {
+    return BIG + SHIFT;
+}
+
+fn negs(): i32 {
+    return FLIP - NEG;
+}
+
+fn flags(): bool {
+    return ON && BIN == 10 && WRAP != 0;
+}
+
+fn over(): u32 {
+    return MASK * 0x1000000;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.211: a module constant whose initializer folds (hex / binary literals, unary and binary
+# ops, other constants) checks with its value; `MASK * 0x1000000` folds past u32 (E0501).
+BODY_CONST_WANT = ["invalid constant arithmetic: '*' for u32"]
+BODY_CONST_BODIES = 5
+BODY_CONST_FAILED = 1
+BODY_CONST_LINES = ['e 3 "BIG" ', 'e 3 "FLIP" ', 'e 3 "WRAP" ']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8099,6 +8138,8 @@ def body_parity(cruxc, work):
                      BODY_REFLECT_FAILED, BODY_REFLECT_WANT, BODY_REFLECT_STD)
     body_project(cruxc, work, "bodies-assert", BODY_ASSERT_FILES, BODY_ASSERT_BODIES,
                  BODY_ASSERT_FAILED, BODY_ASSERT_WANT, BODY_ASSERT_LINES)
+    body_project(cruxc, work, "bodies-const", BODY_CONST_FILES, BODY_CONST_BODIES,
+                 BODY_CONST_FAILED, BODY_CONST_WANT, BODY_CONST_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):
