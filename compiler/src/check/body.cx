@@ -226,8 +226,10 @@ pub struct B {
     stop: bool;
     punted: bool;
     /// A binding's type was written as a C scalar alias (`c_int`): C++ diagnostics show its
-    /// spelling (`c_int (= i32)`), which the port does not track, so a failure punts.
+    /// spelling (`c_int (= i32)`), which the port does not track, so a failure whose message
+    /// shows a type (`typed`, D-P3.205) punts.
     spelled: bool;
+    typed: bool;
     reason: ArrayList<u8>;
     d_code: ArrayList<u8>;
     d_start: u32;
@@ -314,6 +316,7 @@ pub fn B.new(): B {
         stop: false,
         punted: false,
         spelled: false,
+        typed: false,
         reason: ArrayList<u8>.new(),
         d_code: ArrayList<u8>.new(),
         d_start: 0,
@@ -598,6 +601,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.stop = false;
     b.punted = false;
     b.spelled = false;
+    b.typed = false;
     b.reason.clear();
     b.d_code.clear();
     b.d_msg.clear();
@@ -1900,6 +1904,12 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
 
 // --- diagnostics ---
 
+// A scalar type's name into the message (marks it `typed`).
+fn say_scalar(b: &mut B, t: u32) {
+    b.typed = true;
+    say(b, type_name(t));
+}
+
 fn say(b: &mut B, text: Slice<u8>) {
     if (!b.stop) {
         b.d_msg.extend_from_slice(text);
@@ -1910,7 +1920,7 @@ fn fail(b: &mut B, code: Slice<u8>, s: u32, e: u32) {
     if (b.stop) {
         return;
     }
-    if (b.spelled) {
+    if (b.spelled && b.typed) {
         b.d_msg.clear();
         punt(b, "spelled-type".bytes());
         return;
@@ -2084,7 +2094,7 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
 fn field_of(b: &mut B, cx: &mut C, t: u32, field: Slice<u8>, s: u32, x: u32): u32 {
     if (t < t_ref) {
         say(b, "type '".bytes());
-        say(b, type_name(t));
+        say_scalar(b, (t));
         say(b, "' has no fields".bytes());
         fail(b, "E0102".bytes(), s, x);
         return t_none;
@@ -2134,6 +2144,7 @@ fn field_of(b: &mut B, cx: &mut C, t: u32, field: Slice<u8>, s: u32, x: u32): u3
         say(b, "unknown field '".bytes());
         say(b, field);
         say(b, "' on ".bytes());
+        b.typed = true;
         let k = (t - t_ref) as usize;
         let from = b.ty_start[k] as usize;
         let to = b.ty_end[k] as usize;
@@ -2473,7 +2484,7 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
                     }
                     if (!integer_type(t)) {
                         say(b, "a range `for` needs integer bounds, found ".bytes());
-                        say(b, type_name(t));
+                        say_scalar(b, (t));
                         fail(b, "E0102".bytes(), v.starts[child as usize], v.ends[child as usize]);
                         return false;
                     }
@@ -2562,7 +2573,7 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             if (result >= t_ref) {
                 say_ref(b, result);
             } else {
-                say(b, type_name(result));
+                say_scalar(b, (result));
             }
             say(b, " value".bytes());
             fail(b, "E0102".bytes(), v.starts[s as usize], v.ends[s as usize]);
@@ -3078,7 +3089,7 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
             return false;
         }
         say(b, "an `if` condition must be 'bool', found '".bytes());
-        say(b, type_name(ct));
+        say_scalar(b, (ct));
         say(b, "'".bytes());
         fail_node(b, cx, v, "E0102".bytes(), cond);
         return false;
@@ -3121,9 +3132,9 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
                     return false;
                 }
                 say(b, "`if` expression arms must have a common type: found '".bytes());
-                say(b, type_name(common));
+                say_scalar(b, (common));
                 say(b, "' and '".bytes());
-                say(b, type_name(arm_type));
+                say_scalar(b, (arm_type));
                 say(b, "'".bytes());
                 fail(b, "E0102".bytes(), s, x);
                 return false;
@@ -3790,9 +3801,9 @@ fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
         return;
     }
     say(b, "expected ".bytes());
-    say(b, type_name(target));
+    say_scalar(b, (target));
     say(b, ", found ".bytes());
-    say(b, type_name(t));
+    say_scalar(b, (t));
     if (numeric(target) && numeric(t)) {
         say(b, "; use an explicit checked 'as' conversion".bytes());
     }
@@ -3878,7 +3889,7 @@ fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): boo
         }
         if (d > limit || value > (limit - d) / base) {
             say(b, "integer literal is outside the range of ".bytes());
-            say(b, type_name(t));
+            say_scalar(b, (t));
             fail_node(b, cx, v, "E0501".bytes(), e);
             return false;
         }
@@ -5424,7 +5435,7 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let bt = own_type(b, node);
     if (bt < t_ref) {
         say(b, "type '".bytes());
-        say(b, type_name(bt));
+        say_scalar(b, (bt));
         say(b, "' is not an array or slice".bytes());
         fail_node(b, cx, v, "E0102".bytes(), node);
         return;
@@ -5604,6 +5615,7 @@ fn mutable_index(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
             }
         }
         say(b, "this `a[i]` needs mutable access: ".bytes());
+        b.typed = true;
         for (var i = b.ty_start[k]; i < b.ty_end[k]; i += 1) {
             let c = b.ty_text[i as usize];
             if (c == b'.') {
@@ -5684,7 +5696,7 @@ fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, ac
     let bt = own_type(b, node);
     if (bt < t_ref) {
         say(b, "type '".bytes());
-        say(b, type_name(bt));
+        say_scalar(b, (bt));
         say(b, "' is not an array or slice".bytes());
         fail_node(b, cx, v, "E0102".bytes(), node);
         return;
@@ -5806,6 +5818,7 @@ fn place_of(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
 
 // Non-scalar type `t`'s C++ name into the message.
 fn say_ref(b: &mut B, t: u32) {
+    b.typed = true;
     let k = (t - t_ref) as usize;
     let from = b.ty_start[k] as usize;
     let to = b.ty_end[k] as usize;
@@ -7497,7 +7510,7 @@ fn invalid_arithmetic(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e:
     say(b, "invalid constant arithmetic: '".bytes());
     say(b, op);
     say(b, "' for ".bytes());
-    say(b, type_name(t));
+    say_scalar(b, (t));
     fail_node(b, cx, v, "E0501".bytes(), e);
     return false;
 }

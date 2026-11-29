@@ -7513,6 +7513,44 @@ BODY_FORGET_ZEROED_LINES = [
     'e 15 "move" 729..735 "main.Wrap<main.Pair>"',
     'e 30 "c_zeroed" 984..1009 "main.Plain"',
 ]
+BODY_SPELLED_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    a: i32;
+}
+
+fn one(a: i32): i32 {
+    return a;
+}
+
+fn spelled_dup(): i32 {
+    let x: c_int = 1;
+    let p = P { a: 1, a: 2 };
+    return 0;
+}
+
+fn spelled_arity(): i32 {
+    let x: c_int = 1;
+    return one(1, 2);
+}
+
+fn spelled_ok(): c_int {
+    let x: c_int = 2;
+    return x;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.205: a body with a C scalar alias binding (`c_int`) checks when its diagnostic
+# prints no type; one that prints a type still punts spelled-type.
+BODY_SPELLED_WANT = ["duplicate initializer field 'a'", "wrong argument count for 'one'"]
+BODY_SPELLED_BODIES = 5
+BODY_SPELLED_FAILED = 2
+BODY_SPELLED_LINES = []
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7748,6 +7786,9 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-forget-zeroed", BODY_FORGET_ZEROED_FILES,
                  BODY_FORGET_ZEROED_BODIES, BODY_FORGET_ZEROED_FAILED,
                  BODY_FORGET_ZEROED_WANT, BODY_FORGET_ZEROED_LINES)
+    body_project(cruxc, work, "bodies-spelled", BODY_SPELLED_FILES,
+                 BODY_SPELLED_BODIES, BODY_SPELLED_FAILED,
+                 BODY_SPELLED_WANT, BODY_SPELLED_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
