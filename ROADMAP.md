@@ -2234,6 +2234,9 @@ budget = merge gate (user 2026-11-22, doc §4.2).
       `fn T.method` (relax E0111 to defining package; cost: method sets need whole-package scan before call resolution
       -> summaries / incremental impact) -> design note, implement after P3.7; (5) `pub import mod::*` for facades only
       -> decide after (1) lands (lowers explicitness, LSP / summary cost)
+- [x] if expression (user 2026-11-28, Vortex friction) (`if-expr`, D1107-D1111): `let x = if c { a } else { b };`,
+      else-if chains, arm values without `;`, never arms; both parsers, fmt + fmt-cx, tree-sitter, spec section 7,
+      manual ch 1 (docs/architecture/if-expression.md; carries hardening-debt.md `## if expression`)
 
 ## N Rename Crux -> Corax (backlog, user 2026-11-22: name 'Crux' is taken; not urgent)
 

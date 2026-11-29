@@ -91,6 +91,34 @@ fn main(): i32 {
 }
 ```
 
+Where a value is expected, `if` is an expression: `if condition { a } else { b }`. Each arm is a
+block that ends in its value, written without a `;`. Straight-line statements may come first, and an
+arm may also leave with `return`. The `else` is required, `else if` chains, and both arms need one
+type. Only `if` expression arms end in a value like this. Function bodies still `return`, and an
+`if` at the start of a statement is the statement form above:
+
+```crux run expect-exit=8
+module tour::if_value;
+
+fn sign(value: i32): i32 {
+    return if value < 0 { -1 } else if value == 0 { 0 } else { 1 };
+}
+
+fn cost(items: i32, member: bool): i32 {
+    let base = if member {
+        let discount = items / 2;
+        items - discount
+    } else {
+        items
+    };
+    return base + if items > 5 { 0 } else { 2 };
+}
+
+fn main(): i32 {
+    return cost(6, true) + cost(4, false) + sign(-7) + sign(0);
+}
+```
+
 A label names a loop, so a nested loop can leave it or start its next iteration directly:
 `name: while (...)` or `name: for (...)`, then `break name;` / `continue name;`. Every scope the jump
 leaves is cleaned up on the way out (`defer`s and destructors, innermost first), as for a plain
