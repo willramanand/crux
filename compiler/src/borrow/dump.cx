@@ -1,0 +1,109 @@
+// The borrow checker port's dump (P3.5 B0, docs/architecture/frontend-crux.md "P3.5 plan";
+// src/borrow_dump.cpp has the `crux-borrow-1` format). B0 is the seam: the host passes the fns
+// its borrow pass checked, in check order, and every fn prints `unsupported not-ported` (a
+// counted skip in frontend_diff.py's `borrow` mode) until B1-B5 port the analysis.
+module borrow::dump;
+
+import std::collection::ArrayList;
+
+/// The borrow pass tables (`cxf_borrow`; CxfBorrowed points at `out`).
+pub struct Bo {
+    pub out: ArrayList<u8>;
+    pub unsupported: u32;
+}
+
+pub fn Bo.new(): Bo {
+    return Bo { out: ArrayList<u8>.new(), unsupported: 0 };
+}
+
+/// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
+const facts_format: u32 = 1;
+
+/// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
+/// or string range is past its bound. Words: format, unit count, then per unit its module name
+/// (start, end), fn count and per fn its link name (start, end); strings index `bytes`.
+pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>): bool {
+    b.out.clear();
+    b.unsupported = 0;
+    if (w.len() < 2 || w[0] != facts_format) {
+        return false;
+    }
+    let units = w[1] as usize;
+    var at: usize = 2;
+    b.out.extend_from_slice("crux-borrow-1\nunits ".bytes());
+    number(&mut b.out, units as u64);
+    b.out.push(b'\n');
+    for (var u: usize = 0; u < units; u += 1) {
+        if (at + 3 > w.len() || !range_ok(w[at], w[at + 1], bytes.len())) {
+            b.out.clear();
+            return false;
+        }
+        b.out.extend_from_slice("unit ".bytes());
+        number(&mut b.out, u as u64);
+        b.out.push(b' ');
+        quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
+        b.out.push(b'\n');
+        let fns = w[at + 2] as usize;
+        at += 3;
+        if (fns > (w.len() - at) / 2) {
+            b.out.clear();
+            return false;
+        }
+        for (var f: usize = 0; f < fns; f += 1) {
+            if (!range_ok(w[at], w[at + 1], bytes.len())) {
+                b.out.clear();
+                return false;
+            }
+            b.out.extend_from_slice("  fn ".bytes());
+            quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
+            b.out.extend_from_slice(" unsupported not-ported\n".bytes());
+            b.unsupported += 1;
+            at += 2;
+        }
+    }
+    if (at != w.len()) {
+        b.out.clear();
+        return false;
+    }
+    return true;
+}
+
+fn range_ok(start: u32, end: u32, len: usize): bool {
+    return start <= end && end as usize <= len;
+}
+
+fn number(out: &mut ArrayList<u8>, value: u64) {
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var v = value;
+    while (true) {
+        digits[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(digits[n]);
+    }
+}
+
+// frontend_dump.cpp `quote`: printable ASCII except `"` `\` as is, every other byte \xNN.
+fn quote(out: &mut ArrayList<u8>, text: Slice<u8>) {
+    let hex = "0123456789abcdef".bytes();
+    out.push(b'"');
+    for (var k: usize = 0; k < text.len(); k += 1) {
+        let c = text[k];
+        if (c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\') {
+            out.push(c);
+        } else {
+            out.push(b'\\');
+            out.push(b'x');
+            out.push(hex[(c >> 4) as usize]);
+            out.push(hex[(c & 15) as usize]);
+        }
+    }
+    out.push(b'"');
+}

@@ -15,4 +15,5 @@ void install_lexer() {}
 void install_parser() {}
 void install_resolver() {}
 void install_checker() {}
+void install_borrow_checker() {}
 } // namespace crux::frontend_cx

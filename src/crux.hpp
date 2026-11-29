@@ -2745,6 +2745,25 @@ TypesDump begin_types_dump(const Program& program, bool root_only);
 void begin_bodies_dump(const Program& program, TypesDump& dump);
 void end_bodies_dump(const Program& program, const TypesDump& dump);
 void end_types_dump(const Program& program, TypesDump& dump);
+// P3.5 B0 test-only borrow dump (src/borrow_dump.cpp): with CRUX_INTERNAL_DUMP=borrow:<path>,
+// each full borrow run (not root-only) that finishes appends one `crux-borrow-1` block: every
+// unit's checked fns in check order with their borrow work units and diagnostics. The borrow
+// pass runs serially while it is on (record order = check order). A set BorrowHook
+// (frontend_cx/borrow.cpp under --frontend=crux) gets the same fn list and its body is written
+// instead; false + `error` = E9000 on the entry source.
+struct BorrowFnRecord {
+    size_t unit = 0;
+    std::string name;
+    uint64_t work = 0;
+    std::string diagnostics; // `    diag <code> <start>..<end> <quoted message>` lines
+};
+using BorrowHook = bool (*)(const Program& program, const std::vector<BorrowFnRecord>& fns,
+                            std::string& body, std::string& error);
+void set_borrow_hook(BorrowHook hook);
+bool borrow_dump_active();
+// The `diag` lines of `source.diagnostics[first..)`.
+std::string borrow_dump_diagnostics(const Source& source, size_t first);
+void write_borrow_dump(const Program& program, const std::vector<BorrowFnRecord>& fns);
 void begin_bounds_dump(const Program& program, TypesDump& dump);
 void end_bounds_dump(const Program& program, TypesDump& dump);
 void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit);

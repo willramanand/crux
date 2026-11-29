@@ -33,5 +33,8 @@ void install_resolver();
 // P3.4a: the types dump (crux.hpp set_check_hook) comes from the Crux checker over the
 // program's exported arenas (shadow mode, D-P3.33). No-op without the library.
 void install_checker();
+// P3.5 B0: the borrow dump (crux.hpp set_borrow_hook) comes from the Crux borrow checker over
+// the fns the C++ borrow pass checked (shadow mode). No-op without the library.
+void install_borrow_checker();
 } // namespace frontend_cx
 } // namespace crux

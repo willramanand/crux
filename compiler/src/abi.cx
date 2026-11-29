@@ -42,6 +42,32 @@ pub c struct CxfChecked {
     pub diag_count: u32;
 }
 
+/// `cxf_borrow` results (P3.5 B0).
+pub c enum CxfBorrowStatus: u32 {
+    /// `CxfBorrowed` holds the dump.
+    checked = 0,
+    /// Bad arguments or facts past a bound (borrow/dump.cx `run`): nothing checked; the host
+    /// reports E9000.
+    invalid = 1,
+}
+
+/// One `cxf_borrow` call's input (P3.5 B0): the fns the C++ borrow pass checked, in check
+/// order (borrow/dump.cx `run` has the word format), strings as byte ranges of `bytes`.
+pub c struct CxfBorrowInput {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// One `cxf_borrow` result: the `crux-borrow-1` dump body and the fns the port does not cover
+/// (counted skips). Valid until the session's next `cxf_borrow` or `cxf_close`.
+pub c struct CxfBorrowed {
+    pub dump: (const u8*)?;
+    pub dump_len: u64;
+    pub unsupported: u32;
+}
+
 /// `cxf_resolve` results (P3.3).
 pub c enum CxfResolveStatus: u32 {
     /// `CxfResolved` holds the dump.

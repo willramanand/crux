@@ -26,6 +26,8 @@ bool resolve_selftest();
 bool load_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=check: the cxf_check facts + arena bounds (check.cpp).
 bool check_selftest();
+// CRUX_INTERNAL_FRONTEND_SELFTEST=borrow: the cxf_borrow facts bounds (borrow.cpp, P3.5 B0).
+bool borrow_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse: the cxf_parse bounds (ast_import.cpp).
 bool parse_selftest();
 // CRUX_INTERNAL_FRONTEND_SELFTEST=parse-bench: C++ vs Crux parse throughput over the

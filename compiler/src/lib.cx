@@ -7,6 +7,9 @@ module cxfront;
 
 import abi::CxfAbiVersion;
 import abi::CxfAst;
+import abi::CxfBorrowInput;
+import abi::CxfBorrowStatus;
+import abi::CxfBorrowed;
 import abi::CxfCheckInput;
 import abi::CxfCheckStatus;
 import abi::CxfChecked;
@@ -20,6 +23,8 @@ import abi::CxfResolveInput;
 import abi::CxfResolveStatus;
 import abi::CxfTag;
 import abi::CxfTokens;
+import borrow::dump;
+import borrow::dump::Bo;
 import check::body;
 import check::body::B;
 import check::declare;
@@ -59,6 +64,8 @@ struct CxfSession {
     c: C;
     /// The bodies pass tables (P3.4a carry (c); appended to `c.out`).
     b: B;
+    /// The borrow pass tables (`cxf_borrow`, P3.5; CxfBorrowed points at `bo.out`).
+    bo: Bo;
 }
 
 /// The library's ABI revision, for the host's startup handshake.
@@ -102,6 +109,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
                 r: R.new(),
                 c: C.new(),
                 b: B.new(),
+                bo: Bo.new(),
             });
             return session;
         }
@@ -566,6 +574,44 @@ export C fn cxf_check(
         }
     }
     return CxfCheckStatus.invalid;
+}
+
+/// Runs the borrow checker port over the fns the C++ borrow pass checked (P3.5 B0 seam;
+/// src/frontend_cx/borrow.cpp): the facts (borrow/dump.cx `run` format) -> the `crux-borrow-1`
+/// dump in `out` (valid until the session's next `cxf_borrow` or `cxf_close`). Bounds first: a
+/// null pointer, more than 2^32 - 1 words or bytes, or facts past any bound is `invalid`.
+export C fn cxf_borrow(
+    session: CxfSession*?,
+    input: (const CxfBorrowInput*)?,
+    out: CxfBorrowed*?
+): CxfBorrowStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                unsafe {
+                    let i = given.read();
+                    if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff) {
+                        if let w = i.words {
+                            if let b = i.bytes {
+                                let words = Slice.from_raw_parts(w, i.word_count as usize);
+                                let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                                let ok = dump::run(&mut (*p).bo, words, bytes);
+                                table.write(CxfBorrowed {
+                                    dump: (*p).bo.out.as_slice().as_ptr(),
+                                    dump_len: (*p).bo.out.len() as u64,
+                                    unsupported: (*p).bo.unsupported,
+                                });
+                                if (ok) {
+                                    return CxfBorrowStatus.checked;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CxfBorrowStatus.invalid;
 }
 
 // One unit's arena as a View (every column present), else `skip` (a unit the host could not

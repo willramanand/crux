@@ -23,6 +23,11 @@ Modes:
             generics, poisoned / placeholder flags, the unit's diagnostics, the budgets), the Crux
             side from compiler/src/check/declare.cx (shadow mode, D-P3.33). A unit the Crux side
             marks `unsupported` takes the crux section on both sides (a counted skip, printed).
+  borrow    diags plus CRUX_INTERNAL_DUMP=borrow:<file> (P3.5): each full borrow run's checked fns
+            (src/borrow_dump.cpp `crux-borrow-1`: per fn its work units and diagnostics), the
+            Crux side from compiler/src/borrow/ over the fns the C++ pass checked (shadow mode).
+            A fn the Crux side marks `unsupported <reason>` takes the crux section on both sides
+            (a counted skip, printed).
   summaries the per-stage dump; a stub until P3.3b: prints "not ported" and exits 0.
 
 Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
@@ -50,8 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_diag_parity import case_fixtures  # noqa: E402
 
 STUB_MODES = {"summaries": "P3.3b"}
-COMPARE_MODES = ["diags", "tokens", "ast", "resolve", "types"]
-DUMP_MODES = ("tokens", "ast", "resolve", "types")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
+COMPARE_MODES = ["diags", "tokens", "ast", "resolve", "types", "borrow"]
+DUMP_MODES = ("tokens", "ast", "resolve", "types", "borrow")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
 # --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): a crux run whose
 # ast blocks are not headed `crux` shows up as a diff. CRUX_INTERNAL_AST_ROUNDTRIP=1 in the
 # environment makes the crux side export the C++ parse and import it back (the arena-format
@@ -258,6 +263,48 @@ def splice_unsupported(cxx_blocks, crux_blocks, stats):
     return out
 
 
+def splice_borrow(cxx_blocks, crux_blocks, stats):
+    """P3.5 B0: the cxx borrow blocks with each fn section the matching crux block marks
+    `unsupported <reason>` replaced by the crux line (a counted skip, not a diff); counts fns. The
+    fn lists must agree: a missing or extra fn stays a diff."""
+    def sections(block):
+        head, fns = [], []
+        for line in block.split(b"\n"):
+            if line.startswith(b"  fn "):
+                fns.append([line])
+            elif fns and line.startswith(b"    "):
+                fns[-1].append(line)
+            elif fns:
+                fns.append([line])  # a `unit` line: its own section, never spliced
+            else:
+                head.append(line)
+        return head, fns
+
+    by_head = {}
+    for block in crux_blocks:
+        by_head.setdefault(block.split(b"\n", 1)[0], []).append(block)
+    out = []
+    for block in cxx_blocks:
+        twins = by_head.get(block.split(b"\n", 1)[0])
+        if not twins:
+            out.append(block)
+            continue
+        head, fns = sections(block)
+        _, crux_fns = sections(twins.pop(0))
+        for n, mine in enumerate(crux_fns):
+            if not mine[0].startswith(b"  fn "):
+                continue
+            stats["fns"] = stats.get("fns", 0) + 1
+            fields = mine[0].rsplit(b" ", 2)
+            if len(fields) == 3 and fields[1] == b"unsupported" and n < len(fns) and \
+                    fns[n][0] == fields[0]:
+                reason = fields[2].decode()
+                stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
+                fns[n] = mine
+        out.append(b"\n".join(head + [line for section in fns for line in section]))
+    return out
+
+
 def first_difference(a, b):
     """` at line N: <cxx line> | <crux line>` for the first line where two AST blocks differ (the
     indentation path above it is what places the field)."""
@@ -305,6 +352,8 @@ def mode_compare(args, items, scratch, pending):
                    dump=dumps / f"{index[item_id]}.crux" if dumped else None)
         if args.mode == "types":
             cxx = cxx[:2] + (splice_unsupported(cxx[2], crux[2], stats),)
+        elif args.mode == "borrow":
+            cxx = cxx[:2] + (splice_borrow(cxx[2], crux[2], stats),)
         differs = cxx != crux
         any_dump = dumped and bool(cxx[2])
         if dumped:
@@ -335,6 +384,11 @@ def mode_compare(args, items, scratch, pending):
         print(f"frontend_diff: types bodies: {stats.get('bodies_checked', 0)} same of "
               f"{stats.get('bodies', 0)} (counted skips: " +
               ", ".join(f"{k} {v}" for k, v in sorted(bodies.items())) + ")")
+    if args.mode == "borrow":
+        skipped = sum(stats["reasons"].values())
+        print(f"frontend_diff: borrow fns: {stats.get('fns', 0) - skipped} checked, {skipped} "
+              f"unsupported (counted skips: " +
+              ", ".join(f"{k} {v}" for k, v in sorted(stats["reasons"].items())) + ")")
     new, still = [], set()
     for item_id, differs, cxx, crux, _ in results:
         if not differs:

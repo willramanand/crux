@@ -7254,6 +7254,96 @@ def crux_checker(cruxc, work):
                  CRUX_INTERNAL_FRONTEND_SELFTEST="check")
     check(result.returncode == 0 and "cxfront selftest check: ok" in result.stderr,
           "selftest check (cxf_check facts + arena bounds)", result)
+    borrow_parity(cruxc, work)
+
+
+# P3.5 B0: one fn per construct for the borrow dump (C++ side facts, Crux side unsupported).
+BORROW_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+}
+
+fn read(p: &P): i32 {
+    return p.x;
+}
+
+fn bump(p: &mut P) {
+    p.x += 1;
+}
+
+fn conflict(p: &mut P): i32 {
+    let a = &p.x;
+    bump(p);
+    return *a;
+}
+
+fn looped(p: &mut P, n: i32): i32 {
+    var total: i32 = 0;
+    for (var i: i32 = 0; i < n; i += 1) {
+        bump(p);
+        total += p.x;
+    }
+    return total;
+}
+
+fn branch(p: &mut P, c: bool): i32 {
+    if (c) {
+        return p.x + 1;
+    }
+    bump(p);
+    return p.x;
+}
+
+fn main(): i32 {
+    var p = P { x: 1 };
+    bump(&mut p);
+    return read(&p) + looped(&mut p, 2) + branch(&mut p, true);
+}
+""",
+}
+
+
+def borrow_parity(cruxc, work):
+    """P3.5 B0: CRUX_INTERNAL_DUMP=borrow:<file> under both frontends: the C++ side lists every
+    checked fn with its work units and diagnostics, the Crux side (cxf_borrow) the same fns, each
+    `unsupported not-ported`, and the cxf_borrow bounds selftest passes."""
+    project = work / "borrow"
+    project.mkdir()
+    for file, text in BORROW_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr,
+              f"borrow {side}: the conflict is E0202", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    cxx, crux = texts["cxx"], texts["crux"]
+    check(cxx.startswith("file ") and " borrow cxx\ncrux-borrow-1\n" in cxx and
+          " borrow crux\ncrux-borrow-1\n" in crux, "borrow: both sides dump, headed by their side")
+    names = [f'"crux_fn_main${n}"' for n in ("read", "bump", "conflict", "looped", "branch", "main")]
+    want = "".join(f"  fn {n}\n" for n in names)
+    got = "".join(line + "\n" for line in cxx.splitlines()
+                  if line.startswith('  fn "crux_fn_main$'))
+    check(got == want, f"borrow cxx: the checked fns in order ({got!r})")
+    check('    diag E0202 ' in cxx and "    work " in cxx, "borrow cxx: work + diag lines")
+    want_crux = "".join(f"  fn {n} unsupported not-ported\n" for n in names)
+    got_crux = "".join(line + "\n" for line in crux.splitlines()
+                       if line.startswith('  fn "crux_fn_main$'))
+    check(got_crux == want_crux, f"borrow crux: the same fns, unsupported ({got_crux!r})")
+    check([line for line in cxx.splitlines() if line.startswith("unit ")] ==
+          [line for line in crux.splitlines() if line.startswith("unit ")],
+          "borrow: the same unit lines")
+    hello = work / "hello.cx"
+    result = run([cruxc, "check", hello, "--frontend=crux"], work,
+                 CRUX_INTERNAL_FRONTEND_SELFTEST="borrow")
+    check(result.returncode == 0 and "cxfront selftest borrow: ok" in result.stderr,
+          "selftest borrow (cxf_borrow facts bounds)", result)
 
 
 def main():

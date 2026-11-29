@@ -1247,6 +1247,7 @@ static int run_compiler(int argc, char** argv) {
                 frontend_cx::install_parser();
                 frontend_cx::install_resolver();
                 frontend_cx::install_checker();
+                frontend_cx::install_borrow_checker();
             });
         }
         auto tokens = timings.measure("lex", [&] {
