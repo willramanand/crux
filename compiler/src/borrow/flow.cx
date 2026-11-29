@@ -43,6 +43,7 @@ const s_continue: u8 = 10;
 const s_defer: u8 = 11;
 const s_match: u8 = 12;
 const s_discard: u8 = 13;
+const s_const_for: u8 = 14;
 // Expr kinds (crux.hpp Expr::Kind).
 const e_integer: u8 = 0;
 const e_float: u8 = 1;
@@ -1315,7 +1316,7 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
         k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break &&
-        k != s_continue && k != s_defer && k != s_match && k != s_discard) {
+        k != s_continue && k != s_defer && k != s_match && k != s_discard && k != s_const_for) {
         f.reason = r_stmt;
         return;
     }
@@ -1329,7 +1330,7 @@ fn supported_stmt(f: &mut F, v: &View, s: u32) {
     }
     let b = bits(v, s);
     let ob = ob_of(v, s);
-    if (k == s_binding) {
+    if (k == s_binding || (k == s_const_for && symbol(v, s) >= 0)) {
         record_sym(f, symbol(v, s), b, bt_of(v, s), ob, opt_of(v, s));
     }
     if (k == s_if_let) {
@@ -3368,7 +3369,45 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
         return;
     }
     let w = f.w;
-    for (var e = g.e_first[at] as usize; e < g.e_first[at + 1] as usize; e += 1) {
+    let first = g.e_first[at] as usize;
+    let last = g.e_first[at + 1] as usize;
+    if (branch == cfg::br_loop && v.subs[st as usize] == s_const_for && symbol(v, st) >= 0 &&
+        first < last) {
+        let slot = find(f, symbol(v, st));
+        if (slot == 0xffffffff) {
+            f.reason = r_local;
+            return;
+        }
+        let base = f.saved.len();
+        f.saved.extend_from_slice(f.cur.as_slice());
+        let saved_def = f.cur_def;
+        store(f, slot, empty_val(), f.scope + 1, v, st);
+        if (failed(f)) {
+            f.saved.truncate(base);
+            return;
+        }
+        let edge0 = g.e_order[first] as usize;
+        for (var i: usize = 0; i < w; i += 1) {
+            f.outs[edge0 * w + i] = f.cur[i];
+        }
+        f.outs_def[edge0] = f.cur_def;
+        f.has_out[edge0] = 1;
+        for (var i: usize = 0; i < w; i += 1) {
+            f.cur[i] = f.saved[base + i];
+        }
+        f.cur_def = saved_def;
+        f.saved.truncate(base);
+        for (var e = first + 1; e < last; e += 1) {
+            let edge = g.e_order[e] as usize;
+            for (var i: usize = 0; i < w; i += 1) {
+                f.outs[edge * w + i] = f.cur[i];
+            }
+            f.outs_def[edge] = f.cur_def;
+            f.has_out[edge] = 1;
+        }
+        return;
+    }
+    for (var e = first; e < last; e += 1) {
         let edge = g.e_order[e] as usize;
         for (var i: usize = 0; i < w; i += 1) {
             f.outs[edge * w + i] = f.cur[i];
