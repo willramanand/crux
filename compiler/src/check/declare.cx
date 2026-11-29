@@ -18388,6 +18388,335 @@ fn mentions_param(c: &mut C, t: u32): bool {
     return mentions_param(c, element) || (error != 0 && mentions_param(c, error));
 }
 
+pub fn nominal_has_dtor(c: &mut C, t: u32): bool {
+    let i = instance_of(c, t);
+    var n: usize = 0;
+    if (i != 0) {
+        let nom = c.g.i_nom[i - 1];
+        if (nom == tuple_nom) {
+            return false;
+        }
+        n = nom as usize;
+    } else {
+        let m = nominal_of(c, t);
+        if (m == 0) {
+            return false;
+        }
+        n = m - 1;
+    }
+    return listed(c.dt_nom.as_slice(), n as u32);
+}
+
+pub fn type_short_name(c: &mut C, t: u32): u32 {
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_name.len()) {
+        return 0;
+    }
+    return c.n_name[n - 1];
+}
+
+pub fn type_linear_root(c: &mut C, t: u32): bool {
+    let n = nominal_of(c, t);
+    if (n == 0) {
+        return false;
+    }
+    let k = n - 1;
+    if (k < c.g.n_linear.len() && c.g.n_linear[k] != 0) {
+        return true;
+    }
+    let i = instance_of(c, t);
+    if (i == 0 || c.n_borrows[k] != 0) {
+        return false;
+    }
+    let count = c.g.n_tp_count[k] as usize;
+    let first = c.g.n_tp_first[k] as usize;
+    let args = c.g.i_arg_first[i - 1] as usize;
+    for (var j: usize = 0; j < count; j += 1) {
+        if ((c.g.tp_flags[first + j] & tp_linear) != 0 &&
+            type_contains_linear(c, c.g.i_arg_pool[args + j]) == 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn range_match(c: &mut C, t: u32, want_inclusive: bool): u32 {
+    var cur = t;
+    while (true) {
+        let k = c.types.kind(cur);
+        if (k == table::k_shared || k == table::k_mut || k == table::k_owner) {
+            cur = c.types.operand(cur);
+        } else {
+            break;
+        }
+    }
+    let i = instance_of(c, cur);
+    if (i == 0) {
+        return 0;
+    }
+    let nom = c.g.i_nom[i - 1];
+    if (nom == tuple_nom) {
+        return 0;
+    }
+    let n = nom as usize;
+    let u = c.g.n_unit[n] as usize;
+    if (u >= c.u_module.len() || !slice::eq<u8>(c.names.bytes_of(c.u_module[u]), "std.ops".bytes())) {
+        return 0;
+    }
+    let sname = c.names.bytes_of(c.n_name[n]);
+    let is_inc = slice::eq<u8>(sname, "RangeInclusive".bytes());
+    if (!is_inc && !slice::eq<u8>(sname, "Range".bytes())) {
+        return 0;
+    }
+    if (want_inclusive && !is_inc) {
+        return 0;
+    }
+    if (c.g.n_tp_count[n] != 1) {
+        return 0;
+    }
+    return c.g.i_arg_pool[c.g.i_arg_first[i - 1] as usize];
+}
+
+pub fn range_elem_type(c: &mut C, t: u32): u32 {
+    return range_match(c, t, false);
+}
+
+pub fn is_range_inclusive(c: &mut C, t: u32): bool {
+    return range_match(c, t, true) != 0;
+}
+
+pub fn is_ref_struct(c: &mut C, t: u32): bool {
+    return ref_struct(c, t);
+}
+
+pub fn has_method_named(c: &mut C, t: u32, method: Slice<u8>): bool {
+    var cur = t;
+    while (true) {
+        let k = c.types.kind(cur);
+        if (k == table::k_shared || k == table::k_mut || k == table::k_owner) {
+            cur = c.types.operand(cur);
+        } else {
+            break;
+        }
+    }
+    let k = c.types.kind(cur);
+    if (k == table::k_dyn) {
+        return dyn_method_query(c, cur, method) == 1;
+    }
+    if (k != table::k_struct) {
+        return false;
+    }
+    let n = member_nominal(c, cur);
+    if (n == 0) {
+        return false;
+    }
+    let idx = n - 1;
+    var qname = ArrayList<u8>.new();
+    qname.extend_from_slice(c.names.bytes_of(c.n_name[idx]));
+    qname.push(b'.');
+    qname.extend_from_slice(method);
+    let qid = c.names.find(qname.as_slice());
+    if (qid == 0) {
+        return false;
+    }
+    let mod_id = c.u_module[c.g.n_unit[idx] as usize];
+    for (var u: u32 = 0; u < c.u_module.len() as u32; u += 1) {
+        if (c.u_module[u as usize] != mod_id) {
+            continue;
+        }
+        let first = fn_first(c, u);
+        let count = fn_count(c, u);
+        for (var f = first; f < first + count; f += 1) {
+            if (c.s.fn_name[f as usize] == qid) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn is_uninit_nominal(c: &mut C, n: usize): bool {
+    if (n >= c.n_name.len() || n >= c.n_kind.len() || n >= c.g.n_unit.len() || c.n_kind[n] != 0) {
+        return false;
+    }
+    if (!slice::eq<u8>(c.names.bytes_of(c.n_name[n]), "Uninit".bytes())) {
+        return false;
+    }
+    let u = c.g.n_unit[n] as usize;
+    if (u >= c.u_module.len()) {
+        return false;
+    }
+    let un = c.names.bytes_of(c.u_module[u]);
+    return slice::eq<u8>(un, "memory".bytes()) || slice::eq<u8>(un, "std.memory".bytes());
+}
+
+// checker.cpp Type::contains_result: 0 no, 1 yes, 2 unknown.
+pub fn type_contains_result(c: &mut C, t: u32): u8 {
+    var seen = ArrayList<u32>.new();
+    return walk_contains(c, t, false, &mut seen);
+}
+
+// checker.cpp Type::contains_linear: 0 no, 1 yes, 2 unknown.
+pub fn type_contains_linear(c: &mut C, t: u32): u8 {
+    var seen = ArrayList<u32>.new();
+    return walk_contains(c, t, true, &mut seen);
+}
+
+fn walk_contains(c: &mut C, t: u32, check_linear: bool, seen: &mut ArrayList<u32>): u8 {
+    if (t == 0 || is_reference(c, t) || is_pointer(c, t)) {
+        return 0;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_fn || k == table::k_scalar) {
+        return 0;
+    }
+    if (k == table::k_result) {
+        if (!check_linear) {
+            return 1;
+        }
+        let a = walk_contains(c, c.types.operand(t), true, seen);
+        if (a == 1) {
+            return 1;
+        }
+        let b = walk_contains(c, c.types.second(t), true, seen);
+        return linear_join(a, b);
+    }
+    if (k == table::k_param) {
+        if (!check_linear) {
+            return 0;
+        }
+        return linear_of(c, t);
+    }
+    if (k == table::k_dyn) {
+        if (!check_linear) {
+            return 0;
+        }
+        let f = fn_of(c, t);
+        if (f == 0) {
+            return 0;
+        }
+        return walk_contains(c, c.g.f_result[f - 1], true, seen);
+    }
+    if (k == table::k_array || k == table::k_optional || k == table::k_owner) {
+        return walk_contains(c, c.types.operand(t), check_linear, seen);
+    }
+    if (k != table::k_struct && k != table::k_enum) {
+        return 2;
+    }
+    if (listed(seen.as_slice(), t)) {
+        return 0;
+    }
+    if (seen.len() > 128) {
+        return 2;
+    }
+    seen.push(t);
+    var res: u8 = 0;
+    let i = instance_of(c, t);
+    if (i != 0) {
+        let nom = c.g.i_nom[i - 1];
+        var dtor_struct = false;
+        if (nom != tuple_nom) {
+            let n = nom as usize;
+            if (check_linear) {
+                if (is_uninit_nominal(c, n)) {
+                    return 0;
+                }
+                if (c.g.n_linear[n] != 0) {
+                    return 1;
+                }
+                if (c.n_borrows[n] == 0) {
+                    let count = c.g.n_tp_count[n] as usize;
+                    let first = c.g.n_tp_first[n] as usize;
+                    let args = c.g.i_arg_first[i - 1] as usize;
+                    for (var j: usize = 0; j < count; j += 1) {
+                        if ((c.g.tp_flags[first + j] & tp_linear) != 0) {
+                            res = linear_join(res, walk_contains(c, c.g.i_arg_pool[args + j], true, seen));
+                            if (res == 1) {
+                                return 1;
+                            }
+                        }
+                    }
+                }
+                dtor_struct = c.n_kind[n] == 0 && listed(c.dt_nom.as_slice(), n as u32);
+            }
+        }
+        if (c.g.i_state[i - 1] != 0) {
+            return 2;
+        }
+        let ff = c.g.i_field_first[i - 1] as usize;
+        let fc = c.g.i_field_count[i - 1] as usize;
+        for (var j: usize = 0; j < fc; j += 1) {
+            let ft = c.g.i_field_pool[ff + j];
+            if (dtor_struct && c.types.kind(ft) == table::k_optional) {
+                continue;
+            }
+            res = linear_join(res, walk_contains(c, ft, check_linear, seen));
+            if (res == 1) {
+                return 1;
+            }
+        }
+        return res;
+    }
+    let m = nominal_of(c, t);
+    if (m == 0) {
+        return 2;
+    }
+    let n = m - 1;
+    if (check_linear) {
+        if (is_uninit_nominal(c, n)) {
+            return 0;
+        }
+        if (c.g.n_linear[n] != 0) {
+            return 1;
+        }
+    }
+    if (c.n_c[n] == n_c_enum) {
+        return 0;
+    }
+    if (c.n_poison[n] != 0 || c.n_opaque[n] != 0 || (n < c.n_generic.len() && c.n_generic[n] != 0)) {
+        return 2;
+    }
+    if (c.n_kind[n] == 0) {
+        if (n >= c.s.nf_at.len() || c.s.nf_at[n] == no_index) {
+            return 2;
+        }
+        let dtor_struct = check_linear && listed(c.dt_nom.as_slice(), n as u32);
+        let first = c.s.nf_at[n] as usize;
+        let count = c.s.nf_count[n] as usize;
+        for (var j = first; j < first + count; j += 1) {
+            let ft = c.s.nf_type[j];
+            if (dtor_struct && c.types.kind(ft) == table::k_optional) {
+                continue;
+            }
+            res = linear_join(res, walk_contains(c, ft, check_linear, seen));
+            if (res == 1) {
+                return 1;
+            }
+        }
+        return res;
+    }
+    if (n >= c.s.ne_at.len() || c.s.ne_at[n] == no_index || n >= c.s.ne_vat.len() ||
+        c.s.ne_vat[n] == no_index) {
+        return 2;
+    }
+    let vat = c.s.ne_vat[n] as usize;
+    var total: usize = 0;
+    for (var vi: usize = 0; vi < c.s.ne_vn[vat] as usize; vi += 1) {
+        total += c.s.ne_vn[vat + 1 + vi] as usize;
+    }
+    let first = c.s.ne_at[n] as usize;
+    if (first + total > c.s.ne_type.len()) {
+        return 2;
+    }
+    for (var j = first; j < first + total; j += 1) {
+        res = linear_join(res, walk_contains(c, c.s.ne_type[j], check_linear, seen));
+        if (res == 1) {
+            return 1;
+        }
+    }
+    return res;
+}
+
 // contains_linear || holds_linear_parameter: 0 no, 1 yes, 2 unknown here.
 fn linear_of(c: &mut C, t: u32): u8 {
     let k = c.types.kind(t);

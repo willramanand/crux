@@ -280,6 +280,13 @@ pub struct B {
     ss_first: ArrayList<u32>;
     ss_len: ArrayList<u32>;
     ss_list: ArrayList<u32>;
+    ss_mut: ArrayList<u8>;
+    ss_inc: ArrayList<u32>;
+    ss_label: ArrayList<u32>;
+    ss_start: ArrayList<u32>;
+    ss_end: ArrayList<u32>;
+    ss_op: ArrayList<u32>;
+    ss_ann: ArrayList<u32>;
     reason: ArrayList<u8>;
     d_code: ArrayList<u8>;
     d_start: u32;
@@ -391,6 +398,13 @@ pub fn B.new(): B {
         ss_first: ArrayList<u32>.new(),
         ss_len: ArrayList<u32>.new(),
         ss_list: ArrayList<u32>.new(),
+        ss_mut: ArrayList<u8>.new(),
+        ss_inc: ArrayList<u32>.new(),
+        ss_label: ArrayList<u32>.new(),
+        ss_start: ArrayList<u32>.new(),
+        ss_end: ArrayList<u32>.new(),
+        ss_op: ArrayList<u32>.new(),
+        ss_ann: ArrayList<u32>.new(),
         reason: ArrayList<u8>.new(),
         d_code: ArrayList<u8>.new(),
         d_start: 0,
@@ -750,6 +764,13 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.ss_first.clear();
     b.ss_len.clear();
     b.ss_list.clear();
+    b.ss_mut.clear();
+    b.ss_inc.clear();
+    b.ss_label.clear();
+    b.ss_start.clear();
+    b.ss_end.clear();
+    b.ss_op.clear();
+    b.ss_ann.clear();
     b.fx_node.clear();
     b.fx_off.clear();
     b.fx_len.clear();
@@ -1273,7 +1294,7 @@ fn value_root(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     if (local_root(b, v, e)) {
         return true;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     var dot: usize = 0;
     while (dot < name.len() && name[dot] != b'.') {
         dot += 1;
@@ -1498,7 +1519,7 @@ fn try_c_enum_constant(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool):
     if (e >= b.n || type_args(b, v, e) != 0) {
         return t_none;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let dot = last_dot_of(name);
     if (dot == 0 || dot >= name.len()) {
         return t_none;
@@ -1556,7 +1577,7 @@ fn try_c_enum_constant(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool):
 // `E.v` / `m::E.v` / `E<T>.v` / contextual `.v`: returns enum's code and 0-based variant index in
 // `b.value`, else t_none (punted / failed).
 fn variant_of(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: bool): u32 {
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let dot = last_dot_of(name);
     var t = t_none;
     if (dot == 0) {
@@ -1665,7 +1686,7 @@ fn module_name_expr(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_
         }
         return t_none;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let prefix = name[..bound];
     let member = name[bound + 1..];
     if (!dotted(member)) {
@@ -1842,7 +1863,7 @@ fn distinct_static_call(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool)
     if (e >= b.n || local_root(b, v, e)) {
         return false;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let ldot = last_dot_of(name);
     if (ldot == 0 || ldot >= name.len()) {
         return false;
@@ -2248,6 +2269,10 @@ fn own_type(b: &mut B, id: u32): u32 {
 }
 
 fn set_type(b: &mut B, id: u32, t: u32) {
+    if ((id & ss_bit) != 0) {
+        b.ss_type[(id ^ ss_bit) as usize] = t;
+        return;
+    }
     touch(b, id);
     b.n_type[id as usize] = t;
 }
@@ -2287,10 +2312,10 @@ fn ann(b: &mut B, id: u32): u32 {
 
 // Node accessors over the arena + the synthetic nodes.
 fn kind(b: &mut B, cx: &mut C, v: &View, id: u32): u8 {
+    if (live(b, id) && b.n_as[id as usize] != 0) {
+        return b.n_as[id as usize] - 1;
+    }
     if (id < b.n) {
-        if (live(b, id) && b.n_as[id as usize] != 0) {
-            return b.n_as[id as usize] - 1;
-        }
         return v.subs[id as usize];
     }
     return b.sy_kind[(id - b.n) as usize];
@@ -2394,6 +2419,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == local_name_text) {
         return view::text(v, op);
     }
+    if (len == name_id_text) {
+        return "".bytes();
+    }
     if (len == 0) {
         return "".bytes(); // op may be a synthetic call (an index receiver's `*r`)
     }
@@ -2430,13 +2458,19 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
-    if (k == e_binary) {
+    if (k == e_binary || k == e_initializer) {
         return 2;
     }
     if (k == e_call) {
         if (b.sy_a1[(id - b.n) as usize] != 0) {
             return 2;
         }
+        if (b.sy_a0[(id - b.n) as usize] != 0) {
+            return 1;
+        }
+        return 0;
+    }
+    if (k == e_method_call) {
         return 1;
     }
     if (k == e_unary || k == e_member || k == e_dereference || k == e_borrow || k == e_temporary ||
@@ -2526,6 +2560,10 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
         return view::nth(v, id, CxfTag.args, i);
     }
     if (i == 0) {
+        let sk = b.sy_kind[(id - b.n) as usize];
+        if ((sk == e_method_call || sk == e_borrow) && live(b, id) && b.n_over[id as usize] != 0) {
+            return b.n_over[id as usize];
+        }
         return b.sy_a0[(id - b.n) as usize];
     }
     return b.sy_a1[(id - b.n) as usize];
@@ -2552,7 +2590,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             return punt(b, "text-literal".bytes());
         }
     } else if (k == e_name) {
-        let name = view::name(v, e);
+        let name = text(b, cx, v, e);
         for (var i: usize = 0; i < name.len(); i += 1) {
             if (name[i] == b':') {
                 return punt(b, "name-path".bytes());
@@ -2776,12 +2814,14 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
             if (value as usize > v.string_ends.len()) {
                 return punt(b, "stmt-string".bytes());
             }
-        } else if (tag == CxfTag.for_in.raw() && value != 0) {
-            return punt(b, "for-in".bytes());
-        } else if (tag == CxfTag.destructure.raw() && value != 0) {
-            return punt(b, "destructure".bytes());
+        } else if (tag == CxfTag.destructure.raw()) {
+            if (value != 0 && (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_destructure)) {
+                return punt(b, "destructure".bytes());
+            }
         } else if (tag != CxfTag.mutable_binding.raw() && tag != CxfTag.range_for.raw() &&
-                   tag != CxfTag.unsafe_block.raw()) {
+                   tag != CxfTag.unsafe_block.raw() && tag != CxfTag.destructure_end.raw() &&
+                   tag != CxfTag.destructure_part.raw() && tag != CxfTag.for_in.raw() &&
+                   tag != CxfTag.for_exclusive.raw() && tag != CxfTag.for_enumerate.raw()) {
             return punt_tag(b, "stmt-tag-".bytes(), tag);
         }
     }
@@ -2839,16 +2879,25 @@ fn fail_at(b: &mut B, cx: &mut C, v: &View, code: Slice<u8>, id: u32, message: S
 
 // --- scopes ---
 
-fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u32, e: u32) {
+fn sc_name_text(cx: &mut C, v: &View, raw: u32): Slice<u8> from cx, v {
+    if ((raw & ss_bit) != 0) {
+        return declare::name_text(cx, raw ^ ss_bit);
+    }
+    return view::text(v, raw);
+}
+
+fn bind_raw(b: &mut B, cx: &mut C, v: &View, raw_name: u32, t: u32, mutable: bool, s: u32, e: u32) {
     if (t == t_void) {
         say(b, "void cannot be used as a value type".bytes());
         fail(b, "E0102".bytes(), s, e);
         return;
     }
-    let text_of = view::text(v, name);
+    var tbuf = ArrayList<u8>.new();
+    tbuf.extend_from_slice(sc_name_text(cx, v, raw_name));
+    let text_of = tbuf.as_slice();
     let floor = b.frames[b.frames.len() - 1] as usize;
     for (var k: usize = floor; k < b.sc_name.len(); k += 1) {
-        if (slice::eq<u8>(view::text(v, b.sc_name[k]), text_of)) {
+        if (slice::eq<u8>(sc_name_text(cx, v, b.sc_name[k]), text_of)) {
             say(b, "duplicate name in the same block: '".bytes());
             say(b, text_of);
             say(b, "'".bytes());
@@ -2856,7 +2905,7 @@ fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u3
             return;
         }
     }
-    b.sc_name.push(name);
+    b.sc_name.push(raw_name);
     b.sc_type.push(t);
     if (mutable) {
         b.sc_mut.push(1);
@@ -2865,15 +2914,28 @@ fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u3
     }
 }
 
+fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u32, e: u32) {
+    bind_raw(b, cx, v, name, t, mutable, s, e);
+}
+
 // The innermost local named like node `id`, else none (no_local).
 const no_local: usize = 0xffffffffffffffff;
 
 fn lookup(b: &mut B, cx: &mut C, v: &View, id: u32): usize {
+    if (id >= b.n && b.sy_len[(id - b.n) as usize] == name_id_text) {
+        var nbuf = ArrayList<u8>.new();
+        nbuf.extend_from_slice(declare::name_text(cx, b.sy_op[(id - b.n) as usize]));
+        return lookup_bytes(b, cx, v, nbuf.as_slice());
+    }
     let name = text(b, cx, v, id);
+    return lookup_bytes(b, cx, v, name);
+}
+
+fn lookup_bytes(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>): usize {
     var k = b.sc_name.len();
     while (k > 0) {
         k -= 1;
-        if (slice::eq<u8>(view::text(v, b.sc_name[k]), name)) {
+        if (slice::eq<u8>(sc_name_text(cx, v, b.sc_name[k]), name)) {
             return k;
         }
     }
@@ -2884,7 +2946,7 @@ fn lookup_text(b: &mut B, v: &View, name: Slice<u8>): usize {
     var k = b.sc_name.len();
     while (k > 0) {
         k -= 1;
-        if (slice::eq<u8>(view::text(v, b.sc_name[k]), name)) {
+        if ((b.sc_name[k] & ss_bit) == 0 && slice::eq<u8>(view::text(v, b.sc_name[k]), name)) {
             return k;
         }
     }
@@ -3574,8 +3636,10 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
         b.n_over[e as usize] = node;
     }
     let bt = own_type(b, node);
-    let t = field_of(b, cx, bt, view::name(v, e), v.starts[e as usize],
-                     v.ends[e as usize]);
+    let mname = text(b, cx, v, e);
+    let ms = start(b, cx, v, e);
+    let me = end(b, cx, v, e);
+    let t = field_of(b, cx, bt, mname, ms, me);
     if (t == t_none) {
         return;
     }
@@ -3639,7 +3703,7 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
                 "a safe reference to C storage cannot be formed; take `&raw` / `&raw mut` in an `unsafe { }` block".bytes());
         return;
     }
-    let exclusive = slice::eq<u8>(view::name(v, e), "&mut".bytes());
+    let exclusive = slice::eq<u8>(text(b, cx, v, e), "&mut".bytes());
     if (exclusive && b.n_mut[target_a as usize] == 0 && !mutable_index(b, cx, v, target_a)) {
         fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive borrow requires a mutable place".bytes());
         return;
@@ -3968,106 +4032,62 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if (b.stop) {
         return false;
     }
+    if ((s & ss_bit) != 0) {
+        return synth_statement(b, cx, v, s, own_scope);
+    }
     let k = v.subs[s as usize];
     if (k == s_block) {
-        if (own_scope) {
-            push_frame(b);
-        }
         let unsafe_block = view::num(v, s, CxfTag.unsafe_block, 0) != 0;
-        if (unsafe_block) {
-            b.unsafe_depth += 1;
-        }
-        var returned = false;
+        let range_for = view::num(v, s, CxfTag.range_for, 0) != 0;
+        let for_in = view::num(v, s, CxfTag.for_in, 0) != 0;
+        var kids = ArrayList<u32>.new();
         let first = v.firsts[s as usize] as usize;
         let pairs = v.lens[s as usize] as usize;
         let want = CxfTag.statements.raw();
-        let range_for = view::num(v, s, CxfTag.range_for, 0) != 0;
-        var kids = ArrayList<u32>.new();
-        var rewrote = false;
-        var index: u32 = 0;
-        for (var i: usize = 0; i < pairs; i += 1) {
-            if (v.extra[first + 2 * i] != want) {
-                continue;
+        for (var j: usize = 0; j < pairs; j += 1) {
+            if (v.extra[first + 2 * j] == want) {
+                kids.push(v.extra[first + 2 * j + 1]);
             }
-            let child = v.extra[first + 2 * i + 1];
-            let form_mark = b.statement_forms.len();
-            let r = statement(b, cx, v, child, true);
-            if (b.stop) {
-                return false;
-            }
-            returned = returned || r;
-            if (range_for && index == 0) {
-                let second = view::nth(v, s, CxfTag.statements, 1);
-                if (second != 0 && v.subs[second as usize] == s_binding) {
-                    let t = own_type(b, child);
-                    if (t >= t_ref) {
-                        punt(b, "range-type".bytes());
-                        return false;
-                    }
-                    if (!integer_type(t)) {
-                        say(b, "a range `for` needs integer bounds, found ".bytes());
-                        say_scalar(b, (t));
-                        fail(b, "E0102".bytes(), v.starts[child as usize], v.ends[child as usize]);
-                        return false;
-                    }
-                    if (ann(b, second) == t_none) {
-                        touch(b, second);
-                        b.n_ann[second as usize] = t;
-                    }
-                }
-            }
-            if (b.statement_forms.len() > form_mark) {
-                if (!rewrote) {
-                    for (var j: usize = 0; j < i; j += 1) {
-                        if (v.extra[first + 2 * j] == want) {
-                            kids.push(v.extra[first + 2 * j + 1]);
-                        }
-                    }
-                    rewrote = true;
-                }
-                let at = kids.len();
-                kids.push(child);
-                if_statement_form(b, cx, v, &mut kids, at, form_mark);
-                if (b.stop) {
-                    return false;
-                }
-            } else if (rewrote) {
-                kids.push(child);
-            }
-            index += 1;
         }
-        if (rewrote) {
+        var rewrote = false;
+        let ret = check_block_stmts(b, cx, v, s, &mut kids, own_scope, unsafe_block, range_for,
+                                    for_in, &mut rewrote);
+        if (rewrote && !b.stop) {
             let blk = synth_block(b, kids.as_slice());
             touch(b, s);
             b.n_over[s as usize] = blk;
         }
-        if (unsafe_block) {
-            b.unsafe_depth -= 1;
-        }
-        if (own_scope) {
-            pop_frame(b);
-        }
-        return returned;
+        return ret;
     }
     if (k == s_binding) {
-        let e = view::num(v, s, CxfTag.expr, 0);
-        let want = ann(b, s);
-        expression(b, cx, v, e, want);
-        if (b.stop) {
-            return false;
+        var e = view::num(v, s, CxfTag.expr, 0);
+        if (live(b, s) && b.n_over[s as usize] != 0) {
+            e = b.n_over[s as usize];
         }
-        let t = ty(b, e);
-        set_type(b, s, t);
-        bind(b, cx, v, v.texts[s as usize], t, view::num(v, s, CxfTag.mutable_binding, 0) != 0,
-            v.starts[s as usize], v.ends[s as usize]);
-        return false;
+        let want = ann(b, s);
+        let mut_b = view::num(v, s, CxfTag.mutable_binding, 0) != 0;
+        return check_binding_parts(b, cx, v, s, 1, v.texts[s as usize], mut_b, want, e,
+                                   v.starts[s as usize], v.ends[s as usize]);
     }
     if (k == s_expression || k == s_discard) {
         let e = view::num(v, s, CxfTag.expr, 0);
         expression(b, cx, v, e, t_none);
-        if (!b.stop && ty(b, e) >= t_ref) {
-            // checker.cpp contains_result / contains_linear (c3 later).
-            punt(b, "stmt-value".bytes());
+        let ety = ty(b, e);
+        if (!b.stop && ety >= t_ref) {
+            if (k == s_expression) {
+                if (!check_obligation_code(b, cx, v, ety, true,
+                        "a result must be handled, propagated, returned, or explicitly discarded".bytes(),
+                        "a linear value is never consumed".bytes(),
+                        v.starts[s as usize], v.ends[s as usize], "stmt-value".bytes())) {
+                    return false;
+                }
+            } else if (view::num(v, s, CxfTag.destructure_end, 0) == 0) {
+                if (!check_obligation_code(b, cx, v, ety, false, "".bytes(),
+                        "`discard` cannot end a linear value".bytes(),
+                        v.starts[s as usize], v.ends[s as usize], "stmt-value".bytes())) {
+                    return false;
+                }
+            }
         }
         if (b.stop || k == s_discard || kind(b, cx, v, e) != e_call) {
             return false;
@@ -4127,9 +4147,14 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         let e = view::num(v, s, CxfTag.expr, 0);
         touch(b, e);
         let r = check_match(b, cx, v, e, t_none, true);
-        if (!b.stop && ty(b, e) >= t_ref) {
-            // checker.cpp contains_result / contains_linear of the match's value.
-            punt(b, "stmt-value".bytes());
+        let ety = ty(b, e);
+        if (!b.stop && ety >= t_ref) {
+            if (!check_obligation_code(b, cx, v, ety, true,
+                    "the result of this match must be handled or explicitly discarded".bytes(),
+                    "the linear value of this match is never consumed".bytes(),
+                    v.starts[s as usize], v.ends[s as usize], "stmt-value".bytes())) {
+                return false;
+            }
         }
         return r;
     }
@@ -4143,10 +4168,731 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     return false;
 }
 
+fn synth_statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
+    let idx = (s ^ ss_bit) as usize;
+    let k = b.ss_kind[idx];
+    if (k == s_block) {
+        var kids = ArrayList<u32>.new();
+        let first = b.ss_first[idx] as usize;
+        let count = b.ss_len[idx] as usize;
+        for (var j = first; j < first + count; j += 1) {
+            kids.push(b.ss_list[j]);
+        }
+        var rewrote = false;
+        let ret = check_block_stmts(b, cx, v, s, &mut kids, own_scope, false, false, false,
+                                    &mut rewrote);
+        if (rewrote && !b.stop) {
+            let nf = b.ss_list.len() as u32;
+            b.ss_list.extend_from_slice(kids.as_slice());
+            b.ss_first[idx] = nf;
+            b.ss_len[idx] = kids.len() as u32;
+        }
+        return ret;
+    }
+    if (k == s_binding) {
+        return check_binding_parts(b, cx, v, s, b.ss_name_kind[idx], b.ss_name_val[idx],
+                                   b.ss_mut[idx] != 0, b.ss_ann[idx], b.ss_expr[idx],
+                                   b.ss_start[idx], b.ss_end[idx]);
+    }
+    if (k == s_assign) {
+        let op = b.ss_op[idx];
+        let is_eq = op == 22;
+        var expr_op: u32 = 24;
+        if (op == 22) {
+            expr_op = 22;
+        }
+        return assign_parts(b, cx, v, s, b.ss_place[idx], b.ss_expr[idx], is_eq, expr_op,
+                            op_text_id, b.ss_start[idx], b.ss_end[idx]);
+    }
+    if (k == s_if) {
+        expression(b, cx, v, b.ss_cond[idx], t_bool);
+        let a = statement(b, cx, v, b.ss_body[idx], true);
+        var c = false;
+        let other = b.ss_other[idx];
+        if (other != 0) {
+            c = statement(b, cx, v, other, true);
+        }
+        return a && c;
+    }
+    if (k == s_if_let) {
+        return if_let_parts(b, cx, v, s, b.ss_cond[idx], b.ss_name_kind[idx], b.ss_name_val[idx],
+                            b.ss_body[idx], b.ss_other[idx], b.ss_start[idx], b.ss_end[idx]);
+    }
+    if (k == s_while || k == s_for) {
+        return loop_parts(b, cx, v, k == s_while, 0, b.ss_cond[idx], b.ss_label[idx],
+                          b.ss_body[idx], b.ss_inc[idx], b.ss_start[idx], b.ss_end[idx]);
+    }
+    if (k == s_break || k == s_continue) {
+        jump_parts(b, cx, v, k == s_break, 0, b.ss_start[idx], b.ss_end[idx]);
+        return false;
+    }
+    return false;
+}
+
+fn check_block_stmts(b: &mut B, cx: &mut C, v: &View, s_blk: u32, kids: &mut ArrayList<u32>,
+                     own_scope: bool, unsafe_block: bool, range_for: bool, for_in: bool,
+                     rewrote: &mut bool): bool {
+    if (own_scope) {
+        push_frame(b);
+    }
+    if (unsafe_block) {
+        b.unsafe_depth += 1;
+    }
+    var returned = false;
+    var did_for_in = !for_in;
+    var i: usize = 0;
+    while (i < kids.len()) {
+        if (!did_for_in && i == 0 && (*kids)[0] < b.n) {
+            let fn0 = view::text(v, v.texts[(*kids)[0] as usize]);
+            if (fn0.len() < 2 || fn0[0] != b'$' || fn0[1] != b'a') {
+                did_for_in = true;
+                let e0 = view::num(v, (*kids)[0], CxfTag.expr, 0);
+                let idx_e = view::nth(v, e0, CxfTag.args, 0);
+                let recv = view::nth(v, idx_e, CxfTag.args, 0);
+                let told = hint(b, cx, v, recv);
+                if (b.stop) {
+                    return false;
+                }
+                if (for_in_form(b, cx, v, s_blk, kids, 0, told)) {
+                    *rewrote = true;
+                }
+                if (b.stop) {
+                    return false;
+                }
+            }
+        } else if (!did_for_in && i == 1) {
+            did_for_in = true;
+            let told = own_type(b, (*kids)[0]);
+            if (for_in_form(b, cx, v, s_blk, kids, 1, told)) {
+                *rewrote = true;
+            }
+            if (b.stop) {
+                return false;
+            }
+        }
+        let child = (*kids)[i];
+        let form_mark = b.statement_forms.len();
+        let r = statement(b, cx, v, child, true);
+        if (b.stop) {
+            return false;
+        }
+        returned = returned || r;
+        if (child < b.n && view::num(v, child, CxfTag.destructure, 0) != 0) {
+            rewrite_destructure_refs(b, cx, v, child, kids.as_slice(), i);
+        }
+        if (range_for && i == 0 && kids.len() > 1) {
+            let second = (*kids)[1];
+            if (second < b.n && v.subs[second as usize] == s_binding) {
+                let t = own_type(b, child);
+                if (t >= t_ref) {
+                    punt(b, "range-type".bytes());
+                    return false;
+                }
+                if (!integer_type(t)) {
+                    say(b, "a range `for` needs integer bounds, found ".bytes());
+                    say_scalar(b, (t));
+                    fail(b, "E0102".bytes(), v.starts[child as usize], v.ends[child as usize]);
+                    return false;
+                }
+                if (ann(b, second) == t_none) {
+                    touch(b, second);
+                    b.n_ann[second as usize] = t;
+                }
+            }
+        }
+        if (child < b.n && b.statement_forms.len() > form_mark) {
+            *rewrote = true;
+            let prev_len = kids.len();
+            if_statement_form(b, cx, v, kids, i, form_mark);
+            if (b.stop) {
+                return false;
+            }
+            i += kids.len() - prev_len;
+        }
+        i += 1;
+    }
+    if (unsafe_block) {
+        b.unsafe_depth -= 1;
+    }
+    if (own_scope) {
+        pop_frame(b);
+    }
+    return returned;
+}
+
+fn check_binding_parts(b: &mut B, cx: &mut C, v: &View, s: u32, name_kind: u8, name_val: u32,
+                       mutable: bool, want: u32, e: u32, ss: u32, se: u32): bool {
+    expression(b, cx, v, e, want);
+    if (b.stop) {
+        return false;
+    }
+    let t = ty(b, e);
+    set_type(b, s, t);
+    if (s < b.n) {
+        let d = view::num(v, s, CxfTag.destructure, 0);
+        if (d != 0) {
+            check_destructure(b, cx, v, s, d, t, e);
+            if (b.stop) {
+                return false;
+            }
+        }
+    }
+    var raw = name_val;
+    if (name_kind == 3) {
+        raw = name_val | ss_bit;
+    }
+    bind_raw(b, cx, v, raw, t, mutable, ss, se);
+    return false;
+}
+
+fn rewrite_destructure_refs(b: &mut B, cx: &mut C, v: &View, child: u32, stmts: Slice<u32>,
+                            at: usize) {
+    let d = view::num(v, child, CxfTag.destructure, 0);
+    if (d == 0 || view::num(v, d, CxfTag.allow_ref, 0) == 0) {
+        return;
+    }
+    let ct = own_type(b, child);
+    let rk = ref_kind(b, ct);
+    if (rk != table::k_shared && rk != table::k_mut) {
+        return;
+    }
+    var ref_len = amp_text;
+    if (rk == table::k_mut) {
+        ref_len = amp_mut_text;
+    }
+    let head_name = view::text(v, v.texts[child as usize]);
+    var nest: i32 = 1;
+    for (var j = at + 1; j < stmts.len() && nest > 0; j += 1) {
+        let part = stmts[j];
+        if (part >= b.n) {
+            continue;
+        }
+        if (view::num(v, part, CxfTag.destructure, 0) != 0) {
+            nest += 1;
+        }
+        if (view::num(v, part, CxfTag.destructure_end, 0) != 0) {
+            nest -= 1;
+            continue;
+        }
+        if (v.subs[part as usize] != s_binding) {
+            continue;
+        }
+        let pe = view::num(v, part, CxfTag.expr, 0);
+        if (pe == 0 || pe >= b.n || v.subs[pe as usize] != e_move) {
+            continue;
+        }
+        let m_arg = view::nth(v, pe, CxfTag.args, 0);
+        if (m_arg == 0 || m_arg >= b.n || v.subs[m_arg as usize] != e_member) {
+            continue;
+        }
+        let base = view::nth(v, m_arg, CxfTag.args, 0);
+        if (base != 0 && base < b.n && v.subs[base as usize] == e_name &&
+            slice::eq<u8>(view::text(v, v.texts[base as usize]), head_name)) {
+            let borrow_e = synth(b, e_borrow, 0, v.starts[pe as usize], v.ends[pe as usize],
+                                 m_arg, 0, 0, ref_len);
+            touch(b, part);
+            b.n_over[part as usize] = borrow_e;
+        }
+    }
+}
+
+fn check_destructure(b: &mut B, cx: &mut C, v: &View, s: u32, d: u32, t: u32, e: u32) {
+    let allow_ref = view::num(v, d, CxfTag.allow_ref, 0) != 0;
+    let rk = ref_kind(b, t);
+    let by_ref = allow_ref && (rk == table::k_shared || rk == table::k_mut);
+    var target_tid: u32 = 0;
+    if (t >= t_ref) {
+        target_tid = b.ty_id[(t - t_ref) as usize];
+        if (by_ref) {
+            target_tid = declare::type_operand(cx, target_tid);
+        }
+    }
+    let ss = v.starts[s as usize];
+    let se = v.ends[s as usize];
+    if (view::num(v, d, CxfTag.tuple, 0) != 0) {
+        if (target_tid == 0 || !declare::is_tuple_type(cx, target_tid)) {
+            say(b, "tuple destructuring requires a tuple value, found ".bytes());
+            say_type(b, cx, t);
+            fail_node(b, cx, v, "E0102".bytes(), e);
+            return;
+        }
+        let count = declare::tuple_elem_count(cx, target_tid);
+        let arity = view::num(v, d, CxfTag.arity, 0);
+        let rest = view::num(v, d, CxfTag.rest, 0) != 0;
+        var arity_ok = count == arity;
+        if (rest) {
+            arity_ok = count >= arity;
+        }
+        if (!arity_ok) {
+            say(b, "tuple destructuring pattern element count mismatch".bytes());
+            fail(b, "E0102".bytes(), ss, se);
+            return;
+        }
+        var listed = ArrayList<u8>.new();
+        listed.resize_zeroed(count as usize);
+        let ic = view::count(v, d, CxfTag.indices);
+        for (var i: u32 = 0; i < ic; i += 1) {
+            let idx = view::nth(v, d, CxfTag.indices, i);
+            if (idx < count) {
+                listed[idx as usize] = 1;
+            }
+        }
+        if (!by_ref) {
+            for (var i: u32 = 0; i < count; i += 1) {
+                if (listed[i as usize] != 0) {
+                    continue;
+                }
+                let ftid = declare::tuple_elem_type(cx, target_tid, i);
+                let l = declare::type_contains_linear(cx, ftid);
+                if (l == 2) {
+                    punt(b, "destructure".bytes());
+                    return;
+                }
+                if (l == 1) {
+                    fail(b, "E0208".bytes(), ss, se);
+                    return;
+                }
+                let r = declare::type_contains_result(cx, ftid);
+                if (r == 2) {
+                    punt(b, "destructure".bytes());
+                    return;
+                }
+                if (r == 1) {
+                    fail(b, "E0301".bytes(), ss, se);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    if (target_tid == 0 || declare::type_kind(cx, target_tid) != table::k_struct ||
+        declare::is_tuple_type(cx, target_tid)) {
+        say(b, "a destructuring `let` needs a struct value, found ".bytes());
+        say_type(b, cx, t);
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let fields_at = declare::struct_init_fields(cx, target_tid);
+    if (fields_at == 0) {
+        punt(b, "destructure".bytes());
+        return;
+    }
+    let written_ty = view::num(v, d, CxfTag.type_, 0);
+    if (written_ty != 0) {
+        let wname = view::name(v, written_ty);
+        if (wname.len() != 0 && !slice::eq<u8>(wname, "void".bytes())) {
+            var cut = wname.len();
+            while (cut > 0 && wname[cut - 1] != b':' && wname[cut - 1] != b'.') {
+                cut -= 1;
+            }
+            let sname_id = declare::type_short_name(cx, target_tid);
+            var same = sname_id != 0 && slice::eq<u8>(wname[cut..], declare::name_text(cx, sname_id));
+            if (same && view::count(v, written_ty, CxfTag.type_args) != 0) {
+                let resolved_w = written_type(b, cx, v, written_ty, false);
+                if (resolved_w == t_none) {
+                    punt(b, "destructure".bytes());
+                    return;
+                }
+                same = resolved_w >= t_ref && b.ty_id[(resolved_w - t_ref) as usize] == target_tid;
+            }
+            if (!same) {
+                say(b, "destructuring pattern type mismatch".bytes());
+                fail(b, "E0102".bytes(), ss, se);
+                return;
+            }
+        }
+    }
+    let tmod = declare::member_module(cx, target_tid);
+    let umod = declare::unit_module(cx, b.unit_index);
+    let foreign = tmod != umod;
+    if (!by_ref && foreign && declare::type_linear_root(cx, target_tid)) {
+        say(b, "a linear struct can be destructured only in its defining module".bytes());
+        fail(b, "E0208".bytes(), ss, se);
+        return;
+    }
+    if (!by_ref && foreign && declare::nominal_has_dtor(cx, target_tid)) {
+        say(b, "destructuring struct would skip its destructor".bytes());
+        fail(b, "E0206".bytes(), ss, se);
+        return;
+    }
+    let fcount = declare::plain_count(cx, target_tid);
+    var listed = ArrayList<u8>.new();
+    listed.resize_zeroed(fcount as usize);
+    let pcount = view::count(v, d, CxfTag.fields);
+    for (var i: u32 = 0; i < pcount; i += 1) {
+        let fname = view::text(v, view::nth(v, d, CxfTag.fields, i));
+        var idx = fcount;
+        for (var f: u32 = 0; f < fcount; f += 1) {
+            let fnid = declare::plain_field_name(cx, fields_at + f);
+            if (slice::eq<u8>(declare::name_text(cx, fnid), fname)) {
+                idx = f;
+                break;
+            }
+        }
+        let fs = view::nth(v, d, CxfTag.spans, i);
+        let fe = view::nth(v, d, CxfTag.spans_end, i);
+        if (idx == fcount) {
+            say(b, "struct has no field '".bytes());
+            say(b, fname);
+            say(b, "'".bytes());
+            fail(b, "E0102".bytes(), fs, fe);
+            return;
+        }
+        if (listed[idx as usize] != 0) {
+            say(b, "field '".bytes());
+            say(b, fname);
+            say(b, "' is listed twice".bytes());
+            fail(b, "E0102".bytes(), fs, fe);
+            return;
+        }
+        listed[idx as usize] = 1;
+        if (!by_ref && slice::eq<u8>(view::text(v, view::nth(v, d, CxfTag.names, i)), "_".bytes())) {
+            let ftid = declare::member_field_type(cx, target_tid, idx);
+            let l = declare::type_contains_linear(cx, ftid);
+            if (l == 2) {
+                punt(b, "destructure".bytes());
+                return;
+            }
+            if (l == 1) {
+                fail(b, "E0208".bytes(), fs, fe);
+                return;
+            }
+            let r = declare::type_contains_result(cx, ftid);
+            if (r == 2) {
+                punt(b, "destructure".bytes());
+                return;
+            }
+            if (r == 1) {
+                fail(b, "E0301".bytes(), fs, fe);
+                return;
+            }
+        }
+    }
+    let rest = view::num(v, d, CxfTag.rest, 0) != 0;
+    for (var i: u32 = 0; i < fcount; i += 1) {
+        if (listed[i as usize] != 0) {
+            continue;
+        }
+        if (!rest) {
+            say(b, "the pattern does not list all struct fields; bind them or end with `..`".bytes());
+            fail(b, "E0102".bytes(), ss, se);
+            return;
+        }
+        if (!by_ref) {
+            let ftid = declare::member_field_type(cx, target_tid, i);
+            let l = declare::type_contains_linear(cx, ftid);
+            if (l == 2) {
+                punt(b, "destructure".bytes());
+                return;
+            }
+            if (l == 1) {
+                fail(b, "E0208".bytes(), ss, se);
+                return;
+            }
+            let r = declare::type_contains_result(cx, ftid);
+            if (r == 2) {
+                punt(b, "destructure".bytes());
+                return;
+            }
+            if (r == 1) {
+                fail(b, "E0301".bytes(), ss, se);
+                return;
+            }
+        }
+    }
+}
+
+fn erase_stmt_at(stmts: &mut ArrayList<u32>, at: usize) {
+    for (var k = at; k + 1 < stmts.len(); k += 1) {
+        (*stmts)[k] = (*stmts)[k + 1];
+    }
+    stmts.truncate(stmts.len() - 1);
+}
+
+fn range_field_expr(b: &mut B, counter_id: u32, field_op: u32, ss: u32, se: u32): u32 {
+    let base = synth(b, e_name, counter_id, ss, se, 0, 0, 0, local_name_text);
+    return synth(b, e_member, field_op, ss, se, base, 0, 0, op_text_id);
+}
+
+fn range_value_form(b: &mut B, cx: &mut C, v: &View, s_blk: u32, stmts: &mut ArrayList<u32>,
+                    at: usize, inclusive: bool, borrowed: bool) {
+    let view_s = (*stmts)[at];
+    let hs = v.starts[view_s as usize];
+    let he = v.ends[view_s as usize];
+    let counter_id = v.texts[view_s as usize];
+    let borrow_e = view::num(v, view_s, CxfTag.expr, 0);
+    let idx_e = view::nth(v, borrow_e, CxfTag.args, 0);
+    let recv = view::nth(v, idx_e, CxfTag.args, 0);
+    var range_expr = recv;
+    if (recv < b.n && v.subs[recv as usize] == e_borrow &&
+        slice::eq<u8>(view::name(v, recv), "&".bytes())) {
+        range_expr = view::nth(v, recv, CxfTag.args, 0);
+    } else if (borrowed) {
+        let rs = start(b, cx, v, recv);
+        let re = end(b, cx, v, recv);
+        range_expr = synth(b, e_dereference, 0, rs, re, recv, 0, 0, 0);
+    }
+    let new_view = synth_stmt_full(b, s_binding, 1, counter_id, t_void, 0, 0, range_expr, 0, 0,
+                                   0, 0, 1, 0, 0, hs, he, 0, 0);
+    (*stmts)[at] = new_view;
+    let index_s = (*stmts)[at + 1];
+    let index_name_id = v.texts[index_s as usize];
+    let enumerating = view::num(v, s_blk, CxfTag.for_enumerate, 0) != 0;
+    if (!enumerating) {
+        erase_stmt_at(stmts, at + 1);
+    }
+    let loop_s = (*stmts)[stmts.len() - 1];
+    let loop_label = view::num(v, loop_s, CxfTag.label, 0);
+    var cmp_op: u32 = 19;
+    if (inclusive) {
+        cmp_op = 20;
+    }
+    let c_start = range_field_expr(b, counter_id, 29, hs, he);
+    let c_end = range_field_expr(b, counter_id, 30, hs, he);
+    var cond = synth(b, e_binary, cmp_op, hs, he, c_start, c_end, 0, op_text_id);
+    let one = synth(b, e_integer, 27, hs, he, 0, 0, 0, op_text_id);
+    let inc_place = range_field_expr(b, counter_id, 29, hs, he);
+    var inc = synth_stmt_full(b, s_assign, 0, 0, t_void, 0, inc_place, one, 0, 0, 0, 0, 0, 0, 0,
+                              hs, he, 23, 0);
+    let old_body = view::num(v, loop_s, CxfTag.body, 0);
+    var bstmts = ArrayList<u32>.new();
+    let bc = view::count(v, old_body, CxfTag.statements);
+    for (var j: u32 = 0; j < bc; j += 1) {
+        bstmts.push(view::nth(v, old_body, CxfTag.statements, j));
+    }
+    let elem_s = bstmts[0];
+    let es = v.starts[elem_s as usize];
+    let ee = v.ends[elem_s as usize];
+    let elem_start = range_field_expr(b, counter_id, 29, es, ee);
+    if (enumerating) {
+        let idx_e2 = synth(b, e_name, index_name_id, es, ee, 0, 0, 0, local_name_text);
+        let pair = synth(b, e_initializer, 28, es, ee, idx_e2, elem_start, 0, op_text_id);
+        touch(b, elem_s);
+        b.n_over[elem_s as usize] = pair;
+        let bump_p = synth(b, e_name, index_name_id, hs, he, 0, 0, 0, local_name_text);
+        let bump_one = synth(b, e_integer, 27, hs, he, 0, 0, 0, op_text_id);
+        let bump = synth_stmt_full(b, s_assign, 0, 0, t_void, 0, bump_p, bump_one, 0, 0, 0, 0, 0,
+                                   0, 0, hs, he, 23, 0);
+        insert_stmt(&mut bstmts, 1, bump);
+    } else {
+        touch(b, elem_s);
+        b.n_over[elem_s as usize] = elem_start;
+    }
+    if (inclusive) {
+        var fbuf = ArrayList<u8>.new();
+        fbuf.extend_from_slice(view::text(v, counter_id));
+        fbuf.extend_from_slice("$g".bytes());
+        let flag_id = declare::intern_name(cx, fbuf.as_slice());
+        let f_ref1 = synth(b, e_name, flag_id, hs, he, 0, 0, 0, name_id_text);
+        cond = synth(b, e_binary, 21, hs, he, f_ref1, cond, 0, op_text_id);
+        let b_start = range_field_expr(b, counter_id, 29, hs, he);
+        let b_end = range_field_expr(b, counter_id, 30, hs, he);
+        let below = synth(b, e_binary, 19, hs, he, b_start, b_end, 0, op_text_id);
+        let stop_p = synth(b, e_name, flag_id, hs, he, 0, 0, 0, name_id_text);
+        let no_e = synth(b, e_boolean, 26, hs, he, 0, 0, 0, op_text_id);
+        let stop_st = synth_stmt_full(b, s_assign, 0, 0, t_void, 0, stop_p, no_e, 0, 0, 0, 0, 0, 0,
+                                      0, hs, he, 22, 0);
+        let then_b = synth_block_one(b, inc);
+        let else_b = synth_block_one(b, stop_st);
+        inc = synth_stmt_full(b, s_if, 0, 0, t_void, below, 0, 0, then_b, else_b, 0, 0, 0, 0, 0,
+                              hs, he, 0, 0);
+        let yes_e = synth(b, e_boolean, 25, hs, he, 0, 0, 0, op_text_id);
+        let flag_b = synth_stmt_full(b, s_binding, 3, flag_id, t_void, 0, 0, yes_e, 0, 0, 0, 0, 1,
+                                     0, 0, hs, he, 0, 0);
+        insert_stmt(stmts, stmts.len() - 1, flag_b);
+    }
+    let new_body = synth_block(b, bstmts.as_slice());
+    let new_loop = synth_stmt_full(b, s_for, 0, 0, t_void, cond, 0, 0, new_body, 0, 0, 0, 0, inc,
+                                   loop_label, v.starts[loop_s as usize], v.ends[loop_s as usize],
+                                   0, 0);
+    (*stmts)[stmts.len() - 1] = new_loop;
+}
+
+fn for_in_form(b: &mut B, cx: &mut C, v: &View, s_blk: u32, stmts: &mut ArrayList<u32>, at: usize,
+               told: u32): bool {
+    if (told == t_none) {
+        return false;
+    }
+    var base_tid = type_id(b, cx, told);
+    if (base_tid == 0) {
+        return false;
+    }
+    while (true) {
+        let tk = declare::type_kind(cx, base_tid);
+        if (tk == table::k_shared || tk == table::k_mut || tk == table::k_owner) {
+            base_tid = declare::type_operand(cx, base_tid);
+        } else {
+            break;
+        }
+    }
+    let bk = declare::type_kind(cx, base_tid);
+    if (bk == table::k_array || bk == table::k_param ||
+        (bk != table::k_struct && bk != table::k_dyn)) {
+        return false;
+    }
+    let view_s = (*stmts)[at];
+    let hs = v.starts[view_s as usize];
+    let he = v.ends[view_s as usize];
+    let range_elem = declare::range_elem_type(cx, base_tid);
+    if (range_elem != 0) {
+        let ec = code_of(b, cx, range_elem);
+        if (ec >= t_ref || !integer_type(ec)) {
+            say(b, "a `for` over a range needs integer bounds, found ".bytes());
+            say_type(b, cx, told);
+            fail(b, "E0102".bytes(), hs, he);
+            return false;
+        }
+        let inc = declare::is_range_inclusive(cx, base_tid);
+        let trk = ref_kind(b, told);
+        range_value_form(b, cx, v, s_blk, stmts, at, inc,
+                         trk == table::k_shared || trk == table::k_mut);
+        return true;
+    }
+    let exclusive = view::num(v, s_blk, CxfTag.for_exclusive, 0) != 0;
+    let enumerating = view::num(v, s_blk, CxfTag.for_enumerate, 0) != 0;
+    let borrow_e = view::num(v, view_s, CxfTag.expr, 0);
+    let idx_e = view::nth(v, borrow_e, CxfTag.args, 0);
+    let recv = view::nth(v, idx_e, CxfTag.args, 0);
+    var iterator = recv;
+    var place: u32 = 0;
+    if (declare::has_method_named(cx, base_tid, "next".bytes())) {
+        if (!exclusive && recv < b.n && v.subs[recv as usize] == e_name) {
+            let rn = view::name(v, recv);
+            if (rn.len() >= 2 && rn[0] == b'$' && rn[1] == b'a') {
+                iterator = synth(b, e_move, 0, v.starts[recv as usize], v.ends[recv as usize],
+                                 recv, 0, 0, move_text);
+            }
+        }
+        if (exclusive && declare::is_ref_struct(cx, base_tid)) {
+            place = iterator;
+        } else if (exclusive) {
+            iterator = synth(b, e_borrow, 0, hs, he, iterator, 0, 0, amp_mut_text);
+        }
+    } else {
+        var slice_m = "as_slice".bytes();
+        var slice_op: u32 = 32;
+        if (exclusive) {
+            slice_m = "as_mut_slice".bytes();
+            slice_op = 33;
+        }
+        if (declare::has_method_named(cx, base_tid, slice_m)) {
+            let call_e = synth(b, e_method_call, slice_op, hs, he, recv, 0, 0, op_text_id);
+            touch(b, view_s);
+            b.n_over[view_s as usize] = call_e;
+            return false;
+        }
+        var iter_m = "iter".bytes();
+        var iter_op: u32 = 34;
+        if (exclusive) {
+            iter_m = "iter_mut".bytes();
+            iter_op = 35;
+        }
+        if (declare::has_method_named(cx, base_tid, iter_m)) {
+            iterator = synth(b, e_method_call, iter_op, hs, he, recv, 0, 0, op_text_id);
+        } else {
+            say(b, "cannot iterate over ".bytes());
+            say_type(b, cx, told);
+            say(b, ": a `for` takes a range, an array, a view, a container with `".bytes());
+            say(b, slice_m);
+            say(b, "()` or a std::iter::Iterator (`next(self: &mut Self): Self.Item?`)".bytes());
+            fail(b, "E0102".bytes(), hs, he);
+            return false;
+        }
+    }
+    let view_name_id = v.texts[view_s as usize];
+    let index_s = (*stmts)[at + 1];
+    let index_name_id = v.texts[index_s as usize];
+    let loop_s = (*stmts)[stmts.len() - 1];
+    let loop_label = view::num(v, loop_s, CxfTag.label, 0);
+    let old_body = view::num(v, loop_s, CxfTag.body, 0);
+    let bc = view::count(v, old_body, CxfTag.statements);
+    var bstmts = ArrayList<u32>.new();
+    for (var j: u32 = 0; j < bc; j += 1) {
+        bstmts.push(view::nth(v, old_body, CxfTag.statements, j));
+    }
+    let elem_s = bstmts[0];
+    let user_s = bstmts[bstmts.len() - 1];
+    let es = v.starts[elem_s as usize];
+    let ee = v.ends[elem_s as usize];
+    if (place != 0) {
+        erase_stmt_at(stmts, at);
+        if (!enumerating) {
+            erase_stmt_at(stmts, at);
+        }
+    } else {
+        let nv = synth_stmt_full(b, s_binding, 1, view_name_id, t_void, 0, 0, iterator, 0, 0, 0,
+                                 0, 1, 0, 0, hs, he, 0, 0);
+        (*stmts)[at] = nv;
+        if (!enumerating) {
+            erase_stmt_at(stmts, at + 1);
+        }
+    }
+    let wrap_body = enumerating || view::num(v, elem_s, CxfTag.destructure, 0) != 0 ||
+                    bstmts.len() > 2;
+    var nk: u8 = 1;
+    var nv_id: u32 = v.texts[elem_s as usize];
+    if (wrap_body) {
+        var itbuf = ArrayList<u8>.new();
+        itbuf.extend_from_slice(view::text(v, view_name_id));
+        itbuf.extend_from_slice("$it".bytes());
+        nk = 3;
+        nv_id = declare::intern_name(cx, itbuf.as_slice());
+    }
+    var next_recv = place;
+    if (next_recv == 0) {
+        next_recv = synth(b, e_name, view_name_id, es, ee, 0, 0, 0, local_name_text);
+    }
+    let next_call = synth(b, e_method_call, 31, es, ee, next_recv, 0, 0, op_text_id);
+    var step_body = user_s;
+    if (wrap_body) {
+        let item_n = synth(b, e_name, nv_id, es, ee, 0, 0, 0, name_id_text);
+        let moved_item = synth(b, e_move, 0, es, ee, item_n, 0, 0, move_text);
+        var new_elem_expr = moved_item;
+        if (enumerating) {
+            let idx_n = synth(b, e_name, index_name_id, es, ee, 0, 0, 0, local_name_text);
+            new_elem_expr = synth(b, e_initializer, 28, es, ee, idx_n, moved_item, 0, op_text_id);
+        }
+        touch(b, elem_s);
+        b.n_over[elem_s as usize] = new_elem_expr;
+        var wrapped = ArrayList<u32>.new();
+        wrapped.push(elem_s);
+        for (var j: usize = 1; j + 1 < bstmts.len(); j += 1) {
+            wrapped.push(bstmts[j]);
+        }
+        if (enumerating) {
+            let bp = synth(b, e_name, index_name_id, hs, he, 0, 0, 0, local_name_text);
+            let bo = synth(b, e_integer, 27, hs, he, 0, 0, 0, op_text_id);
+            let bump = synth_stmt_full(b, s_assign, 0, 0, t_void, 0, bp, bo, 0, 0, 0, 0, 0, 0, 0,
+                                       hs, he, 23, 0);
+            wrapped.push(bump);
+        }
+        wrapped.push(user_s);
+        step_body = synth_block(b, wrapped.as_slice());
+    }
+    let brk = synth_stmt_full(b, s_break, 0, 0, t_void, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, hs, he, 0,
+                              0);
+    let stop_blk = synth_block_one(b, brk);
+    let step = synth_stmt_full(b, s_if_let, nk, nv_id, t_void, next_call, 0, 0, step_body,
+                               stop_blk, 0, 0, 0, 0, 0, es, v.ends[user_s as usize], 0, 0);
+    let loop_body = synth_block_one(b, step);
+    let truth = synth(b, e_boolean, 25, hs, he, 0, 0, 0, op_text_id);
+    let new_loop = synth_stmt_full(b, s_for, 0, 0, t_void, truth, 0, 0, loop_body, 0, 0, 0, 0, 0,
+                                   loop_label, v.starts[loop_s as usize], v.ends[loop_s as usize],
+                                   0, 0);
+    (*stmts)[stmts.len() - 1] = new_loop;
+    return true;
+}
+
 // checker.cpp Stmt::IfLet (D-P3.87): `if let x = opt { .. }` binds the payload (by value, or as
 // `&T` / `&mut T` through a borrowed `T?`) in a scope the body block shares.
 fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
-    let cond = view::num(v, s, CxfTag.condition, 0);
+    return if_let_parts(b, cx, v, s, view::num(v, s, CxfTag.condition, 0), 1, v.texts[s as usize],
+                        view::num(v, s, CxfTag.body, 0), view::num(v, s, CxfTag.otherwise, 0),
+                        v.starts[s as usize], v.ends[s as usize]);
+}
+
+fn if_let_parts(b: &mut B, cx: &mut C, v: &View, s: u32, cond: u32, name_kind: u8, name_val: u32,
+                body: u32, other: u32, ss: u32, se: u32): bool {
     expression(b, cx, v, cond, t_none);
     if (b.stop) {
         return false;
@@ -4180,14 +4926,17 @@ fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     }
     push_frame(b);
     set_type(b, s, t);
-    bind(b, cx, v, v.texts[s as usize], t, false, v.starts[s as usize], v.ends[s as usize]);
+    var raw = name_val;
+    if (name_kind == 3) {
+        raw = name_val | ss_bit;
+    }
+    bind_raw(b, cx, v, raw, t, false, ss, se);
     var a = false;
     if (!b.stop) {
-        a = statement(b, cx, v, view::num(v, s, CxfTag.body, 0), false);
+        a = statement(b, cx, v, body, false);
     }
     pop_frame(b);
     var c = false;
-    let other = view::num(v, s, CxfTag.otherwise, 0);
     if (other != 0) {
         c = statement(b, cx, v, other, true);
     }
@@ -4239,24 +4988,21 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         return false;
     }
     let enum_id = b.ty_id[(t - t_ref) as usize];
-    let node = declare::plain_enum(cx, enum_id, b.unit_index);
-    if (node == 0) {
+    if (!declare::enum_info_ok(cx, enum_id)) {
         punt(b, "match-enum".bytes());
         return false;
     }
-    let variants = view::count(v, node, CxfTag.variants);
+    let variants = declare::enum_variant_count(cx, enum_id);
     var payloads = false;
     for (var i: u32 = 0; i < variants; i += 1) {
-        let x = view::nth(v, node, CxfTag.variants, i);
-        if (view::num(v, x, CxfTag.inactive, 0) != 0 || view::count(v, x, CxfTag.target_conditions) != 0) {
-            punt(b, "match-gated".bytes());
-            return false;
+        if (declare::enum_variant_fields(cx, enum_id, i) != 0) {
+            payloads = true;
+            break;
         }
-        payloads = payloads || view::count(v, x, CxfTag.fields) != 0;
     }
-    if (!borrowed && unit_destructor(cx, v, b.unit_index)) {
-        // Enumeration::has_destructor (E0206 on an owned variant arm) is not modelled.
-        punt(b, "match-destructor".bytes());
+    if (!borrowed && declare::nominal_has_dtor(cx, enum_id)) {
+        say(b, "cannot match enum by value: it has a custom destructor (match a borrow instead)".bytes());
+        fail_node(b, cx, v, "E0206".bytes(), e);
         return false;
     }
     let arms = view::count(v, e, CxfTag.arms);
@@ -4281,17 +5027,20 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         push_frame(b);
         if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
             if (!borrowed && payloads) {
-                // A catch-all over an uncovered payload variant: E0301 / linear on a field that
-                // contains a result / linear value (only plain payloads are modelled).
-                var at: u32 = 0;
                 for (var j: u32 = 0; j < variants; j += 1) {
-                    let y = view::nth(v, node, CxfTag.variants, j);
-                    let n = view::count(v, y, CxfTag.fields);
-                    if (b.m_covered[base + j as usize] == 0 && !plain_payload(b, cx, v, enum_id, at, n)) {
-                        punt(b, "match-wildcard".bytes());
-                        return false;
+                    if (b.m_covered[base + j as usize] == 0) {
+                        let n = declare::enum_variant_fields(cx, enum_id, j);
+                        let off = declare::enum_variant_offset(cx, enum_id, j);
+                        for (var f: u32 = 0; f < n; f += 1) {
+                            let ftid = declare::enum_variant_field_type(cx, enum_id, off, f);
+                            if (!check_obligation_tid(b, cx, v, ftid, true,
+                                    "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
+                                    "a catch-all cannot drop a linear payload; bind it".bytes(),
+                                    s, x, "match-wildcard".bytes())) {
+                                return false;
+                            }
+                        }
                     }
-                    at += n;
                 }
             }
             wildcard = true;
@@ -4307,24 +5056,15 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 return false;
             }
             let tag = written[1..];
-            var found = variants;
-            // The variant's first payload field over all variants (payload_type).
-            var at: u32 = 0;
-            for (var j: u32 = 0; j < variants; j += 1) {
-                let y = view::nth(v, node, CxfTag.variants, j);
-                if (slice::eq<u8>(view::name(v, y), tag)) {
-                    found = j;
-                    break;
-                }
-                at += view::count(v, y, CxfTag.fields);
-            }
-            if (found == variants) {
+            let found_1 = declare::enum_variant_find(cx, enum_id, tag);
+            if (found_1 == 0) {
                 say(b, "unknown enum variant '".bytes());
                 say(b, tag);
                 say(b, "'".bytes());
                 fail(b, "E0100".bytes(), s, x);
                 return false;
             }
+            let found = found_1 - 1;
             if (b.m_covered[base + found as usize] != 0) {
                 say(b, "duplicate enum match arm".bytes());
                 fail(b, "E0311".bytes(), s, x);
@@ -4332,7 +5072,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
             }
             b.m_covered[base + found as usize] = 1;
             rows += 1;
-            if (!match_payload(b, cx, v, arm, node, found, enum_id, at, borrowed, rk_form)) {
+            if (!match_payload(b, cx, v, arm, found, enum_id, borrowed, rk_form)) {
                 return false;
             }
         }
@@ -4385,8 +5125,8 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 say(b, "_".bytes());
             } else {
                 say(b, ".".bytes());
-                let y = view::nth(v, node, CxfTag.variants, missing);
-                say(b, view::name(v, y));
+                let vname_id = declare::enum_variant_name(cx, enum_id, missing);
+                say(b, declare::name_text(cx, vname_id));
             }
             say(b, "`)".bytes());
             fail_node(b, cx, v, "E0310".bytes(), e);
@@ -4436,11 +5176,21 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
         }
         push_frame(b);
         if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
-            if (!borrowed && ((!covered_ok && ok_fields != 0 && !plain_value(b, cx, v, value_t, 0)) ||
-                              (!covered_err && !plain_value(b, cx, v, error_t, 0)))) {
-                // E0301 / linear over an uncovered non-plain payload: not modelled.
-                punt(b, "match-wildcard".bytes());
-                return false;
+            if (!borrowed && !covered_ok && ok_fields != 0) {
+                if (!check_obligation_tid(b, cx, v, value_t, true,
+                        "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
+                        "a catch-all cannot drop a linear payload; bind it".bytes(),
+                        s, x, "match-wildcard".bytes())) {
+                    return false;
+                }
+            }
+            if (!borrowed && !covered_err) {
+                if (!check_obligation_tid(b, cx, v, error_t, true,
+                        "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
+                        "a catch-all cannot drop a linear payload; bind it".bytes(),
+                        s, x, "match-wildcard".bytes())) {
+                    return false;
+                }
             }
             wildcard = true;
         } else {
@@ -4485,9 +5235,13 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                 }
                 let name = view::nth(v, arm, CxfTag.bindings, 0);
                 let ignored = slice::eq<u8>(view::text(v, name), "_".bytes());
-                if (!borrowed && ignored && !plain_value(b, cx, v, field, 0)) {
-                    punt(b, "match-payload".bytes());
-                    return false;
+                if (!borrowed && ignored) {
+                    if (!check_obligation_tid(b, cx, v, field, true,
+                            "a nested result cannot be discarded inside a match pattern".bytes(),
+                            "a linear payload cannot be discarded with `_`; bind it".bytes(),
+                            s, x, "match-payload".bytes())) {
+                        return false;
+                    }
                 }
                 var bound = field;
                 if (borrowed) {
@@ -4891,8 +5645,10 @@ fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, termi
 
 // --- statement-form `if` rewrite + D1125 hoist ---
 
-fn synth_stmt(b: &mut B, k: u8, name_kind: u8, name_val: u32, t: u32, cond: u32, place: u32,
-              expr: u32, body: u32, other: u32, first: u32, count: u32): u32 {
+fn synth_stmt_full(b: &mut B, k: u8, name_kind: u8, name_val: u32, t: u32, cond: u32,
+                   place: u32, expr: u32, body: u32, other: u32, first: u32, count: u32,
+                   mutable: u8, inc: u32, label: u32, ss: u32, se: u32, op: u32,
+                   ann_t: u32): u32 {
     let idx = b.ss_kind.len() as u32;
     b.ss_kind.push(k);
     b.ss_name_kind.push(name_kind);
@@ -4905,7 +5661,25 @@ fn synth_stmt(b: &mut B, k: u8, name_kind: u8, name_val: u32, t: u32, cond: u32,
     b.ss_other.push(other);
     b.ss_first.push(first);
     b.ss_len.push(count);
+    b.ss_mut.push(mutable);
+    b.ss_inc.push(inc);
+    b.ss_label.push(label);
+    b.ss_start.push(ss);
+    b.ss_end.push(se);
+    b.ss_op.push(op);
+    b.ss_ann.push(ann_t);
     return ss_bit | idx;
+}
+
+fn synth_stmt(b: &mut B, k: u8, name_kind: u8, name_val: u32, t: u32, cond: u32, place: u32,
+              expr: u32, body: u32, other: u32, first: u32, count: u32): u32 {
+    return synth_stmt_full(b, k, name_kind, name_val, t, cond, place, expr, body, other, first,
+                           count, 0, 0, 0, 0, 0, 0, 0);
+}
+
+fn synth_block_one(b: &mut B, stmt: u32): u32 {
+    var one: u32[1] = [stmt];
+    return synth_block(b, one[..]);
 }
 
 fn synth_block(b: &mut B, stmts: Slice<u32>): u32 {
@@ -5408,25 +6182,54 @@ fn plain_value(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32): bool {
     return true;
 }
 
-// Payload fields at .. at + n of plain_enum `t` (payload_type) are all plain_value.
-fn plain_payload(b: &mut B, cx: &mut C, v: &View, t: u32, at: u32, n: u32): bool {
-    for (var j: u32 = 0; j < n; j += 1) {
-        let field = declare::payload_type(cx, t, at + j);
-        if (!plain_value(b, cx, v, field, 0)) {
+fn check_obligation_code(b: &mut B, cx: &mut C, v: &View, code: u32, check_res: bool,
+                         res_msg: Slice<u8>, lin_msg: Slice<u8>, s: u32, x: u32,
+                         punt_name: Slice<u8>): bool {
+    if (code < t_ref) {
+        return true;
+    }
+    return check_obligation_tid(b, cx, v, b.ty_id[(code - t_ref) as usize], check_res, res_msg,
+                                lin_msg, s, x, punt_name);
+}
+
+fn check_obligation_tid(b: &mut B, cx: &mut C, v: &View, tid: u32, check_res: bool,
+                        res_msg: Slice<u8>, lin_msg: Slice<u8>, s: u32, x: u32,
+                        punt_name: Slice<u8>): bool {
+    if (tid == 0) {
+        punt(b, punt_name);
+        return false;
+    }
+    if (check_res) {
+        let r = declare::type_contains_result(cx, tid);
+        if (r == 2) {
+            punt(b, punt_name);
             return false;
         }
+        if (r == 1) {
+            say(b, res_msg);
+            fail(b, "E0301".bytes(), s, x);
+            return false;
+        }
+    }
+    let l = declare::type_contains_linear(cx, tid);
+    if (l == 2) {
+        punt(b, punt_name);
+        return false;
+    }
+    if (l == 1) {
+        say(b, lin_msg);
+        fail(b, "E0208".bytes(), s, x);
+        return false;
     }
     return true;
 }
 
-// checker.cpp check_match's payload fields of variant arm `arm` (variant `j` of enum `node`,
-// TypeId `t`, its first payload field `at`) without sub-patterns: variant_field (E0100), the
-// duplicate field E0101, each binding bound (a borrowed scrutinee binds `form` references),
-// and the omitted-field E0301 / linear checks (punted unless plain).
-fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t: u32, at: u32,
+// checker.cpp check_match's payload fields of variant arm `arm` (variant `j` of enum `t`)
+// without sub-patterns: variant_field (E0100), duplicate field E0101, binding, and E0301 / E0208.
+fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, j: u32, t: u32,
                  borrowed: bool, form: u8): bool {
-    let y = view::nth(v, node, CxfTag.variants, j);
-    let n = view::count(v, y, CxfTag.fields);
+    let n = declare::enum_variant_fields(cx, t, j);
+    let off = declare::enum_variant_offset(cx, t, j);
     let k = view::count(v, arm, CxfTag.fields);
     let s = v.starts[arm as usize];
     let x = v.ends[arm as usize];
@@ -5435,7 +6238,7 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
         return false;
     }
     for (var i: u32 = 0; i < k; i += 1) {
-        let index = payload_index(v, arm, y, i, n);
+        let index = payload_index(cx, v, arm, t, off, i, n);
         if (index == n) {
             say(b, "unknown enum payload field '".bytes());
             say(b, view::text(v, view::nth(v, arm, CxfTag.fields, i)));
@@ -5444,20 +6247,26 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
             return false;
         }
         for (var p: u32 = 0; p < i; p += 1) {
-            if (payload_index(v, arm, y, p, n) == index) {
+            if (payload_index(cx, v, arm, t, off, p, n) == index) {
                 say(b, "duplicate payload field in match pattern".bytes());
                 fail(b, "E0101".bytes(), s, x);
                 return false;
             }
         }
-        let field = declare::payload_type(cx, t, at + index);
+        let field = declare::enum_variant_field_type(cx, t, off, index);
         let name = view::nth(v, arm, CxfTag.bindings, i);
         let ignored = slice::eq<u8>(view::text(v, name), "_".bytes());
-        if (field == 0 || (!borrowed && ignored && !plain_value(b, cx, v, field, 0))) {
-            // The `_` E0301 / linear checks are not modelled (charge_value_results only spends
-            // a budget, D-P3.175).
+        if (field == 0) {
             punt(b, "match-payload".bytes());
             return false;
+        }
+        if (!borrowed && ignored) {
+            if (!check_obligation_tid(b, cx, v, field, true,
+                    "a nested result cannot be discarded inside a match pattern".bytes(),
+                    "a linear payload cannot be discarded with `_`; bind it".bytes(),
+                    s, x, "match-payload".bytes())) {
+                return false;
+            }
         }
         var bound = field;
         if (borrowed) {
@@ -5481,43 +6290,44 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
     for (var f: u32 = 0; f < n; f += 1) {
         var named = false;
         for (var i: u32 = 0; i < k; i += 1) {
-            named = named || payload_index(v, arm, y, i, n) == f;
+            named = named || payload_index(cx, v, arm, t, off, i, n) == f;
         }
-        let field = declare::payload_type(cx, t, at + f);
-        if (!named && !plain_value(b, cx, v, field, 0)) {
-            punt(b, "match-omitted".bytes());
-            return false;
+        if (!named) {
+            let field = declare::enum_variant_field_type(cx, t, off, f);
+            if (!check_obligation_tid(b, cx, v, field, true,
+                    "a result-bearing payload field cannot be omitted from a match pattern".bytes(),
+                    "a linear payload field cannot be omitted from a match pattern".bytes(),
+                    s, x, "match-omitted".bytes())) {
+                return false;
+            }
         }
     }
     return true;
 }
 
-// Pattern field `i` of `arm`: its index among variant `y`'s `n` payload fields, else n.
-fn payload_index(v: &View, arm: u32, y: u32, i: u32, n: u32): u32 {
+// Pattern field `i` of `arm`: its index among variant payload `n` fields at `off`, else `n`.
+fn payload_index(cx: &mut C, v: &View, arm: u32, t: u32, off: u32, i: u32, n: u32): u32 {
     let name = view::text(v, view::nth(v, arm, CxfTag.fields, i));
     for (var f: u32 = 0; f < n; f += 1) {
-        if (slice::eq<u8>(view::name(v, view::nth(v, y, CxfTag.fields, f)), name)) {
+        let fnid = declare::enum_variant_field_name(cx, t, off, f);
+        if (slice::eq<u8>(declare::name_text(cx, fnid), name)) {
             return f;
         }
     }
     return n;
 }
 
-// Unit `u` declares a destructor (`@destructor` fn).
-fn unit_destructor(cx: &mut C, v: &View, u: u32): bool {
-    let first = declare::fn_first(cx, u);
-    let count = declare::fn_count(cx, u);
-    for (var k = first; k < first + count; k += 1) {
-        let f = declare::fn_node(cx, k);
-        if (f != 0 && (f as usize) < v.kinds.len() && view::has(v, f, CxfTag.destructor_target)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let place = view::num(v, s, CxfTag.place, 0);
+    let expr_in = view::num(v, s, CxfTag.expr, 0);
+    let op = view::num(v, s, CxfTag.op, 0);
+    let is_eq = slice::eq<u8>(view::text(v, op), "=".bytes());
+    return assign_parts(b, cx, v, s, place, expr_in, is_eq, op, op_text,
+                        v.starts[s as usize], v.ends[s as usize]);
+}
+
+fn assign_parts(b: &mut B, cx: &mut C, v: &View, s: u32, place: u32, expr_in: u32, is_eq: bool,
+                op: u32, op_len: u32, ss: u32, se: u32): bool {
     place_expression(b, cx, v, place);
     if (b.stop) {
         return false;
@@ -5550,16 +6360,19 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     }
     let t = ty(b, place);
     set_type(b, s, t);
-    var e = view::num(v, s, CxfTag.expr, 0);
-    let op = view::num(v, s, CxfTag.op, 0);
-    if (!slice::eq<u8>(view::text(v, op), "=".bytes())) {
+    var e = expr_in;
+    if (!is_eq) {
         let bin = b.n + b.sy_kind.len() as u32;
         let pv = bin + 1;
-        synth(b, e_binary, op, v.starts[s as usize], v.ends[s as usize], pv, e, 0, op_text);
-        synth(b, e_place_value, 0, v.starts[s as usize], v.ends[s as usize], 0, 0, 0, op_text);
+        synth(b, e_binary, op, ss, se, pv, e, 0, op_len);
+        synth(b, e_place_value, 0, ss, se, 0, 0, 0, op_len);
         touch(b, bin);
         set_type(b, pv, t);
-        b.n_over[s as usize] = bin;
+        if ((s & ss_bit) != 0) {
+            b.ss_expr[(s ^ ss_bit) as usize] = bin;
+        } else {
+            b.n_over[s as usize] = bin;
+        }
         e = bin;
     }
     expression(b, cx, v, e, t);
@@ -5567,19 +6380,28 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
 }
 
 fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
-    push_frame(b);
+    let is_while = v.subs[s as usize] == s_while;
     let init = view::num(v, s, CxfTag.init, 0);
+    let cond = view::num(v, s, CxfTag.condition, 0);
+    let label = view::num(v, s, CxfTag.label, 0);
+    let body = view::num(v, s, CxfTag.body, 0);
+    let inc = view::num(v, s, CxfTag.increment, 0);
+    return loop_parts(b, cx, v, is_while, init, cond, label, body, inc,
+                      v.starts[s as usize], v.ends[s as usize]);
+}
+
+fn loop_parts(b: &mut B, cx: &mut C, v: &View, is_while: bool, init: u32, cond: u32, label: u32,
+              body: u32, inc: u32, ss: u32, se: u32): bool {
+    push_frame(b);
     if (init != 0) {
         statement(b, cx, v, init, true);
     }
-    let cond = view::num(v, s, CxfTag.condition, 0);
     if (cond != 0 && !b.stop) {
         expression(b, cx, v, cond, t_bool);
     }
     if (b.stop) {
         return false;
     }
-    let label = view::num(v, s, CxfTag.label, 0);
     let name = view::text(v, label);
     if (name.len() > 0) {
         for (var k: usize = 0; k < b.lp_label.len(); k += 1) {
@@ -5587,7 +6409,7 @@ fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
                 say(b, "label '".bytes());
                 say(b, name);
                 say(b, "' shadows the label of an enclosing loop".bytes());
-                fail(b, "E0911".bytes(), v.starts[s as usize], v.ends[s as usize]);
+                fail(b, "E0911".bytes(), ss, se);
                 return false;
             }
         }
@@ -5595,8 +6417,7 @@ fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     b.lp_label.push(label);
     b.lp_broke.push(0);
     b.lp_used.push(0);
-    statement(b, cx, v, view::num(v, s, CxfTag.body, 0), true);
-    let inc = view::num(v, s, CxfTag.increment, 0);
+    statement(b, cx, v, body, true);
     if (inc != 0) {
         statement(b, cx, v, inc, true);
     }
@@ -5613,22 +6434,27 @@ fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         say(b, "label '".bytes());
         say(b, name);
         say(b, "' is never used; remove it or name it in a 'break' / 'continue'".bytes());
-        fail(b, "E0912".bytes(), v.starts[s as usize], v.ends[s as usize]);
+        fail(b, "E0912".bytes(), ss, se);
         return false;
     }
     pop_frame(b);
-    return v.subs[s as usize] == s_while && cond != 0 && kind(b, cx, v, cond) == e_boolean &&
-           slice::eq<u8>(view::name(v, cond), "true".bytes()) && !broke;
+    return is_while && cond != 0 && kind(b, cx, v, cond) == e_boolean &&
+           slice::eq<u8>(text(b, cx, v, cond), "true".bytes()) && !broke;
 }
 
 fn jump(b: &mut B, cx: &mut C, v: &View, s: u32) {
+    let is_break = v.subs[s as usize] == s_break;
+    let label = view::num(v, s, CxfTag.label, 0);
+    jump_parts(b, cx, v, is_break, label, v.starts[s as usize], v.ends[s as usize]);
+}
+
+fn jump_parts(b: &mut B, cx: &mut C, v: &View, is_break: bool, label: u32, ss: u32, se: u32) {
     if (b.lp_label.len() == 0) {
         say(b, "break/continue requires an enclosing loop".bytes());
-        fail(b, "E0105".bytes(), v.starts[s as usize], v.ends[s as usize]);
+        fail(b, "E0105".bytes(), ss, se);
         return;
     }
-    let is_break = v.subs[s as usize] == s_break;
-    let name = view::text(v, view::num(v, s, CxfTag.label, 0));
+    let name = view::text(v, label);
     if (name.len() == 0) {
         if (is_break) {
             b.lp_broke[b.lp_broke.len() - 1] = 1;
@@ -5643,7 +6469,7 @@ fn jump(b: &mut B, cx: &mut C, v: &View, s: u32) {
         say(b, "no enclosing loop is labeled '".bytes());
         say(b, name);
         say(b, "'".bytes());
-        fail(b, "E0910".bytes(), v.starts[s as usize], v.ends[s as usize]);
+        fail(b, "E0910".bytes(), ss, se);
         return;
     }
     b.lp_used[target - 1] = 1;
@@ -5692,7 +6518,7 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
     } else if (k == e_boolean) {
         set_type(b, e, t_bool);
-        if (slice::eq<u8>(view::name(v, e), "true".bytes())) {
+        if (slice::eq<u8>(text(b, cx, v, e), "true".bytes())) {
             set_const(b, e, c_int, 1);
         } else {
             set_const(b, e, c_int, 0);
@@ -5732,13 +6558,13 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         attempt(b, cx, v, e, expected);
     } else if (k == e_initializer) {
         init_literal(b, cx, v, e, expected);
-    } else if (k == e_index && view::num(v, e, CxfTag.range_index, 0) != 0) {
+    } else if (k == e_index && e < b.n && view::num(v, e, CxfTag.range_index, 0) != 0) {
         subslice(b, cx, v, e, e, expected, -1);
     } else if (k == e_index) {
         subscript(b, cx, v, e);
     } else if (k == e_borrow && ranged_operand(b, cx, v, e) != 0) {
         var access: i32 = 0;
-        if (slice::eq<u8>(view::name(v, e), "&mut".bytes())) {
+        if (slice::eq<u8>(text(b, cx, v, e), "&mut".bytes())) {
             access = 1;
         }
         let idx = ranged_operand(b, cx, v, e);
@@ -6203,7 +7029,7 @@ fn integer_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
 // past i64).
 fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): bool {
     b.wide = false;
-    let digits = view::name(v, e);
+    let digits = text(b, cx, v, e);
     var base: u64 = 10;
     var i: usize = 0;
     if (digits.len() >= 2 && digits[0] == b'0' && digits[1] == b'x') {
@@ -6399,7 +7225,7 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
     if (e >= b.n || v.subs[e as usize] != e_call) {
         return false;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     if (name.len() != 0 && (!is_local || dotted(name))) {
         return false;
     }
@@ -6533,7 +7359,7 @@ fn fn_pointer_hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (e >= b.n || v.subs[e as usize] != e_call) {
         return t_none;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     var pt = t_none;
     if (name.len() == 0) {
         if (view::count(v, e, CxfTag.args) == 0) {
@@ -6803,7 +7629,7 @@ fn try_atomic_fence(b: &mut B, cx: &mut C, v: &View, e: u32, hint_only: bool): b
     if (e >= b.n || v.subs[e as usize] != e_call) {
         return false;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let segs = view::num(v, e, CxfTag.module_segments, 0);
     var fname: Slice<u8> = "".bytes();
     var is_atomic = false;
@@ -6888,7 +7714,7 @@ fn try_atomic_fence(b: &mut B, cx: &mut C, v: &View, e: u32, hint_only: bool): b
 // variadic, `params`, builtin, async, closure, annotated, target features); its record,
 // else punts and gives no_record. Paths, methods, locals (fn pointers) and imports punt.
 fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     if (name.len() == 0) {
         punt(b, "call-pointer".bytes());
         return no_record;
@@ -7399,7 +8225,7 @@ fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: b
         }
         return ct;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     let gid = declare::unit_global(cx, b.unit_index, name);
     if (gid != 0) {
         let gflags = declare::unit_global_flags(cx);
@@ -7535,7 +8361,7 @@ fn method_dot(b: &mut B, cx: &mut C, v: &View, e: u32): usize {
     if (e >= b.n) {
         return 0;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     var first: usize = 0;
     var last: usize = 0;
     for (var k: usize = 0; k < name.len(); k += 1) {
@@ -8362,21 +9188,22 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u3
 // A parser MethodCall `f().m(..)` / `xs[i].m(..)` (D-P3.83): the receiver (arg 0) checks
 // first, then the method resolves on its type; checked as a Call like method_call.
 fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
-    if (view::count(v, e, CxfTag.args) == 0) {
+    if (arg_count(b, cx, v, e) == 0) {
         punt(b, "method-shape".bytes());
         return;
     }
-    let r = view::nth(v, e, CxfTag.args, 0);
+    let r = arg(b, cx, v, e, 0);
     expression(b, cx, v, r, t_none);
     if (b.stop) {
         return;
     }
     let rt = ty(b, r);
     let rk = ref_kind(b, rt);
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     if (try_distinct_method(b, cx, v, e, r, rt, name, false) != t_none || b.stop) {
         return;
     }
+    touch(b, e);
     b.n_over[e as usize] = r;
     if (try_atomic_method(b, cx, v, e, rt, name, false) != t_none || b.stop) {
         return;
@@ -8392,7 +9219,7 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let vp = view_pointer_type(b, cx, rt, name);
     if (vp != t_none) {
         b.n_over[e as usize] = r;
-        let generic = type_list(b, v, e) != 0;
+        let generic = e < b.n && type_list(b, v, e) != 0;
         view_pointer(b, cx, v, e, vp, name, generic);
         return;
     }
@@ -8802,7 +9629,7 @@ fn own_instance(b: &mut B, cx: &mut C, id: u32): bool {
 }
 
 fn init_tuple(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
-    let given = view::count(v, e, CxfTag.args);
+    let given = arg_count(b, cx, v, e);
     if (expected >= t_ref) {
         let etid = b.ty_id[(expected - t_ref) as usize];
         if (declare::is_tuple_type(cx, etid) && declare::tuple_elem_count(cx, etid) == given) {
@@ -8813,7 +9640,8 @@ fn init_tuple(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
                     punt(b, "init-tuple".bytes());
                     return;
                 }
-                expression(b, cx, v, view::nth(v, e, CxfTag.args, i), ft);
+                let a = arg(b, cx, v, e, i);
+                expression(b, cx, v, a, ft);
             }
             if (!b.stop) {
                 set_type(b, e, expected);
@@ -8823,7 +9651,7 @@ fn init_tuple(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let base = b.i_args.len();
     for (var i: u32 = 0; i < given && !b.stop; i += 1) {
-        let a = view::nth(v, e, CxfTag.args, i);
+        let a = arg(b, cx, v, e, i);
         expression(b, cx, v, a, t_none);
         if (b.stop) {
             b.i_args.truncate(base);
@@ -8932,7 +9760,7 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
                 "use '.' for value members; '::' qualifies modules".bytes());
         return;
     }
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     if (slice::eq<u8>(name, "$tuple".bytes())) {
         init_tuple(b, cx, v, e, expected);
         return;
@@ -9793,7 +10621,7 @@ fn assert_node(b: &mut B, cx: &mut C, v: &View, e: u32, k: u8): bool {
 // (raw_view, D573 / D772). The call's root is no local (method_dot ran first). False for any
 // other call.
 fn builtin_static(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     if (slice::eq<u8>(name, "char.from_u32".bytes())) {
         char_from_u32(b, cx, v, e);
         return true;
@@ -11207,7 +12035,7 @@ fn resolve_reexported_method(b: &mut B, cx: &mut C, u: u32, prefix: Slice<u8>, m
 // symbol-import keys, `pub(std)` targets, intrinsic modules and dotted members punt.
 fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     let segments = view::num(v, e, CxfTag.module_segments, 0);
-    let name = view::name(v, e);
+    let name = text(b, cx, v, e);
     var boundary: usize = 0;
     var seen: u32 = 0;
     for (var k: usize = 0; k < name.len() && seen < segments; k += 1) {
@@ -12093,6 +12921,23 @@ fn ops_method_text(code: u32): Slice<u8> {
     if (code == 16) { return "is_le".bytes(); }
     if (code == 17) { return "is_gt".bytes(); }
     if (code == 18) { return "is_ge".bytes(); }
+    if (code == 19) { return "<".bytes(); }
+    if (code == 20) { return "<=".bytes(); }
+    if (code == 21) { return "&&".bytes(); }
+    if (code == 22) { return "=".bytes(); }
+    if (code == 23) { return "+=".bytes(); }
+    if (code == 24) { return "+".bytes(); }
+    if (code == 25) { return "true".bytes(); }
+    if (code == 26) { return "false".bytes(); }
+    if (code == 27) { return "1".bytes(); }
+    if (code == 28) { return "$tuple".bytes(); }
+    if (code == 29) { return "start".bytes(); }
+    if (code == 30) { return "end".bytes(); }
+    if (code == 31) { return "next".bytes(); }
+    if (code == 32) { return "as_slice".bytes(); }
+    if (code == 33) { return "as_mut_slice".bytes(); }
+    if (code == 34) { return "iter".bytes(); }
+    if (code == 35) { return "iter_mut".bytes(); }
     return "".bytes();
 }
 
@@ -13444,7 +14289,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (rt == t_none || b.stop) {
             return t_none;
         }
-        let name = view::name(v, e);
+        let name = text(b, cx, v, e);
         let dm = try_distinct_method(b, cx, v, e, a0, rt, name, true);
         if (dm != t_none) {
             return dm;
@@ -13510,7 +14355,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             return t;
         }
         var form = table::k_shared;
-        if (slice::eq<u8>(view::name(v, e), "&mut".bytes())) {
+        if (slice::eq<u8>(text(b, cx, v, e), "&mut".bytes())) {
             form = table::k_mut;
         }
         let element = type_id(b, cx, inner);
@@ -13648,7 +14493,10 @@ fn member_hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         punt(b, "member-hint".bytes());
         return t_none;
     }
-    return field_of(b, cx, base, view::name(v, e), v.starts[e as usize], v.ends[e as usize]);
+    let mname = text(b, cx, v, e);
+    let ms = start(b, cx, v, e);
+    let me = end(b, cx, v, e);
+    return field_of(b, cx, base, mname, ms, me);
 }
 
 fn floating_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
@@ -13711,6 +14559,10 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
             nbuf.extend_from_slice("$if".bytes());
             number(&mut nbuf, nv as u64);
             quote(&mut b.out, nbuf.as_slice());
+        } else if (nk == 3) {
+            var nbuf = ArrayList<u8>.new();
+            nbuf.extend_from_slice(declare::name_text(cx, nv));
+            quote(&mut b.out, nbuf.as_slice());
         } else {
             quote(&mut b.out, "".bytes());
         }
@@ -13741,6 +14593,10 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
         let other = b.ss_other[idx];
         if (other != 0) {
             dump_stmt(b, cx, v, other, depth + 1);
+        }
+        let inc = b.ss_inc[idx];
+        if (inc != 0) {
+            dump_stmt(b, cx, v, inc, depth + 1);
         }
         return;
     }
