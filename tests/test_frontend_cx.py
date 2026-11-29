@@ -3975,6 +3975,45 @@ fn main(): i32 {
 }""",
 }
 
+# D-P3.149: signatures run once every unit's fields resolved (checker.cpp signatures()), so a
+# later unit's poisoned struct / template poisons an earlier unit's signature that names it.
+LATER_POISON_FILES = {
+    "main.cx": """module main;
+import util;
+
+struct A { x: i32; }
+
+ref struct Rf { s: &i32; }
+
+fn f(a: &util::Bad): i32 {
+    return 0;
+}
+
+fn g(a: &util::Bx<A>): i32 {
+    return 0;
+}
+
+fn h(a: &util::Rx<Rf>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+    "util.cx": """module util;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+pub struct Bad { x: Nope; }
+
+pub struct Bx<T: Show> { x: Nope; y: T; }
+
+pub struct Rx<ref T: Show> { x: T[2]; }
+""",
+}
+
 # D-P3.148: missing_bound_hint on an enum instance (the text after the instance name's last '.').
 ENUM_HINT_FILES = {
     "main.cx": """module main;
@@ -7125,6 +7164,10 @@ def crux_checker(cruxc, work):
         "type u8* does not implement Share, required by the bound of 'T' in S: `u8*` is a raw",
         "in X: its error `i8*` is a raw pointer",
         "type u16* does not implement ReloadSafe, required by the bound of 'T' in R: `u16*` is a raw",
+    ])
+    types_parity(cruxc, work, "later-poison", LATER_POISON_FILES, [
+        'sig "f" 1', 'sig "g" 1', 'sig "h" 1',
+        "a ref struct can only be a field of another ref struct",
     ])
     types_parity(cruxc, work, "enum-hint", ENUM_HINT_FILES, [
         "in N; add `enum Opt<i32> impl main::Show` and `fn Opt<i32>.show(..)`",

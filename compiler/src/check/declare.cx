@@ -151,6 +151,12 @@ pub struct C {
     f_out: ArrayList<u8>;
     u_f_start: ArrayList<u64>;
     u_f_end: ArrayList<u64>;
+    /// The signatures pass (after every unit's fields, as checker.cpp signatures()): its next
+    /// unit, each unit's sig text range in f_out, and whether the unit's fields loop finished.
+    next_sig: u32;
+    u_g_start: ArrayList<u64>;
+    u_g_end: ArrayList<u64>;
+    u_fdone: ArrayList<u8>;
     n_name: ArrayList<u32>;
     n_type: ArrayList<u32>;
     n_kind: ArrayList<u8>;
@@ -1240,6 +1246,10 @@ pub fn C.new(): C {
         f_out: ArrayList<u8>.new(),
         u_f_start: ArrayList<u64>.new(),
         u_f_end: ArrayList<u64>.new(),
+        next_sig: 0,
+        u_g_start: ArrayList<u64>.new(),
+        u_g_end: ArrayList<u64>.new(),
+        u_fdone: ArrayList<u8>.new(),
         n_name: ArrayList<u32>.new(),
         n_type: ArrayList<u32>.new(),
         n_kind: ArrayList<u8>.new(),
@@ -1413,6 +1423,10 @@ fn C.reset(self: &mut C) {
     self.f_out.clear();
     self.u_f_start.clear();
     self.u_f_end.clear();
+    self.next_sig = 0;
+    self.u_g_start.clear();
+    self.u_g_end.clear();
+    self.u_fdone.clear();
     self.n_name.clear();
     self.n_type.clear();
     self.n_kind.clear();
@@ -1515,7 +1529,8 @@ pub fn finish(c: &mut C): u32 {
         c.reset();
         return invalid;
     }
-    if (!c.escaped && c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize) {
+    if (!c.escaped && c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize &&
+        c.next_sig == c.unit_count && c.u_g_start.len() == c.unit_count as usize) {
         requests_run(c);
     }
     if (!c.escaped && c.next_bound == c.unit_count && c.u_sec_start.len() == c.unit_count as usize) {
@@ -1533,7 +1548,8 @@ pub fn finish(c: &mut C): u32 {
 fn splice_bounds(c: &mut C) {
     var spliced = ArrayList<u8>.new();
     var punted: u32 = 0;
-    let fields = c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize;
+    let fields = c.next_field == c.unit_count && c.u_f_start.len() == c.unit_count as usize &&
+        c.next_sig == c.unit_count && c.u_g_start.len() == c.unit_count as usize;
     spliced.extend_from_slice(c.out.as_slice()[0..c.u_sec_start[0] as usize]);
     for (var u: usize = 0; u < c.unit_count as usize; u += 1) {
         let section = c.out.as_slice()[c.u_sec_start[u] as usize..c.u_sec_end[u] as usize];
@@ -1553,6 +1569,7 @@ fn splice_bounds(c: &mut C) {
             spliced.extend_from_slice(text);
             if (fields) {
                 spliced.extend_from_slice(c.f_out.as_slice()[c.u_f_start[u] as usize..c.u_f_end[u] as usize]);
+                spliced.extend_from_slice(c.f_out.as_slice()[c.u_g_start[u] as usize..c.u_g_end[u] as usize]);
                 if (c.q.u_start.len() == c.unit_count as usize) {
                     spliced.extend_from_slice(c.q.out.as_slice()[c.q.u_start[u] as usize..c.q.u_end[u] as usize]);
                 }
@@ -5419,11 +5436,33 @@ pub fn fields_unit(c: &mut C, v: &View) {
         return;
     }
     c.u_f_start.push(c.f_out.len() as u64);
+    while (c.u_fdone.len() <= u as usize) {
+        c.u_fdone.push(0);
+    }
+    if (c.u_ok[u as usize] == 1 && c.u_b_punt[u as usize] == 0 && !c.escaped && !c.bad) {
+        fields_run(c, v, u);
+    }
+    c.u_f_end.push(c.f_out.len() as u64);
+}
+
+/// The signatures pass over the next unit (index order), once every unit's fields resolved
+/// (checker.cpp signatures(): a later unit's poisoned field types poison this unit's uses).
+pub fn sigs_unit(c: &mut C, v: &View) {
+    let u = c.next_sig;
+    c.next_sig += 1;
+    if (u >= c.unit_count || u as usize >= c.u_fdone.len()) {
+        c.bad = true;
+        return;
+    }
+    c.u_g_start.push(c.f_out.len() as u64);
     c.s.done = false;
     c.s.g_next = 0;
     c.s.g_bound.clear();
-    if (c.u_ok[u as usize] == 1 && c.u_b_punt[u as usize] == 0 && !c.escaped && !c.bad) {
-        fields_run(c, v, u);
+    if (c.u_fdone[u as usize] == 1 && !c.escaped && !c.bad) {
+        c.unit = u;
+        c.module_name = c.u_module[u as usize];
+        c.errors = c.u_errors[u as usize];
+        sigs_run(c, v, u);
     }
     if (!c.s.done) {
         forget_interfaces(c, u);
@@ -5446,7 +5485,19 @@ pub fn fields_unit(c: &mut C, v: &View) {
             }
         }
     }
-    c.u_f_end.push(c.f_out.len() as u64);
+    c.u_g_end.push(c.f_out.len() as u64);
+}
+
+/// The signatures pass over a unit without an arena.
+pub fn sigs_skip(c: &mut C) {
+    let u = c.next_sig;
+    c.next_sig += 1;
+    if (u >= c.unit_count) {
+        c.bad = true;
+        return;
+    }
+    c.u_g_start.push(c.f_out.len() as u64);
+    c.u_g_end.push(c.f_out.len() as u64);
 }
 
 // A unit whose globals loop did not finish here: the C symbols its unchecked `extern C let /
@@ -5491,6 +5542,9 @@ pub fn fields_skip(c: &mut C) {
     }
     c.u_f_start.push(c.f_out.len() as u64);
     c.u_f_end.push(c.f_out.len() as u64);
+    while (c.u_fdone.len() <= u as usize) {
+        c.u_fdone.push(0);
+    }
     // A unit without an arena: its statement members are unknown.
     c.s.im_unknown = true;
 }
@@ -5546,7 +5600,7 @@ fn fields_run(c: &mut C, v: &View, u: u32) {
     }
     c.f_out.extend_from_slice(c.diag_text.as_slice());
     c.u_errors[u as usize] = c.errors;
-    sigs_run(c, v, u);
+    c.u_fdone[u as usize] = 1;
 }
 
 // --- fn signatures (P3.4b s4) -------------------------------------------------------------------

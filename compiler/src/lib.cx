@@ -527,8 +527,9 @@ export C fn cxf_check(
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
                                         declare::set_units(&mut (*p).c, i.units, i.unit_count);
                                         // P3.4b: every unit's interface names, then declare, then
-                                        // the template bounds once every unit declared, then the field types.
-                                        for (var pass: u8 = 0; pass < 4; pass += 1) {
+                                        // the template bounds once every unit declared, then the field types,
+                                        // then (every unit's fields in) the signatures.
+                                        for (var pass: u8 = 0; pass < 5; pass += 1) {
                                             for (var k: usize = 0; k < units.len(); k += 1) {
                                                 check_unit(&mut (*p).c, &mut (*p).b, units[k], pass);
                                             }
@@ -536,11 +537,11 @@ export C fn cxf_check(
                                         // Carry (c): the bodies, once every unit's fields + sigs are in.
                                         body::begin(&mut (*p).b);
                                         for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 6);
                                         }
                                         body::rewind(&mut (*p).b);
                                         for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 4);
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
                                         }
                                         status = declare::finish(&mut (*p).c);
                                         if (status == declare::checked && !escaped((*p).c.out.as_slice())) {
@@ -606,10 +607,12 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
                                                     string_ends: ends_of,
                                                     root: a.root,
                                                 };
-                                                if (pass == 4) {
+                                                if (pass == 5) {
                                                     body::unit(b, c, &v);
-                                                } else if (pass == 5) {
+                                                } else if (pass == 6) {
                                                     body::index(b, c, &v);
+                                                } else if (pass == 4) {
+                                                    declare::sigs_unit(c, &v);
                                                 } else if (pass == 0) {
                                                     declare::index_unit(c, &v);
                                                 } else if (pass == 2) {
@@ -631,10 +634,12 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
             }
         }
     }
-    if (pass == 4) {
+    if (pass == 5) {
         body::skip(b);
-    } else if (pass == 5) {
+    } else if (pass == 6) {
         body::index_skip(b);
+    } else if (pass == 4) {
+        declare::sigs_skip(c);
     } else if (pass == 0) {
         declare::index_skip(c);
     } else if (pass == 2) {
