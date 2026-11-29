@@ -261,6 +261,14 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   requirements re-resolve and is flagged (rq_missing); only comparing that requirement punts
   (`conform-assoc-self`, the C++ E0102 at match time). A conditional head's bounds run through
   parameter_bounds with tp = no_index (checked, nothing kept or dumped).
+- D-P3.45 (P3.4b p3-4b13) Instance requests: the types block now writes after the D478 deferred
+  checks (check_instance_bounds), not after the signatures unit loop; per unit `requests <n>` (pending
+  nominal + alias uses, no dedup, only n > 0) + that loop's diags. Crux side records a request per
+  concrete bounded instantiate (made = 0 when make_instance failed) and replays them after the
+  conformance pass, nominal pass first then alias, all-or-nothing per unit; unknown claims (any
+  u_claims != 1) tail every unit `instance-unknown`. Punts (all 0 on the corpus): instance-made,
+  -plain, -marker (Share / Transfer), -output (output_is_self), -tuple, -ref-bound, -conditional,
+  -bound-default (a non-Self default arg), -hint (enum / requirement-less hint).
 - D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
   query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
   per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
@@ -964,3 +972,11 @@ diffs; S7_TAILS empty. Tests: `interface-arguments`, `qualified-list-members`, `
 (check_associated_bounds), conform-assoc-self, conform-conditional (target_conditions),
 conform-qualified-order / -target, conform-args-self. Carry (in order): instance requests
 (check_instance_bounds: new dump facts), s8 c6 + c7, `p_` display, the 0-hit punts.
+
+p3-4b13 built (D-P3.45): instance requests (C++ begin/end_instances_dump around check_instance_bounds;
+Crux Req log + requests_run: Copy via copyable / copy reason E0102, interfaces via claims + builtin
+operators E0414 + missing_bound_hint). Corpus 1616 checked, 0 tails, 0 diffs (4 units carry requests).
+Test: `instance-requests`. Body-same 5279 -> 5173 at the rebase is not declare: the fdd71698 binary
+already gives 5172 (range 907e1ea9..fdd71698, lane C), lane B bisects. Carry (in order): s8 c6 + c7
+(needs a planner slice plan: closures / fn pointers / dyn checks sit in bodies), `p_` display (host
+package spellings in the facts), the 0-hit punts (conform-* list above + instance-* of D-P3.45).
