@@ -880,6 +880,27 @@ Implementation notes (c3 part 5, `p3-2i`, 2026-11-29, PARTIAL): 37186 (of 75609,
   (wrap_return). (5) big non-c4 punts: expr-tag-289, call-fn-tag-10 annotations, expr-kind-29 (RawAddress),
   method-receiver-3, match-scrutinee, method-sealed.
 
+Implementation notes (c3 part 6, `p3-2j`, 2026-11-29, PARTIAL): 41253 (index op) → 41644 of 76828 bodies equal, 0 diffs.
+- D-P3.168 user index operator (checker.cpp index_operator / mutable_index): `a[i]` on a struct conforming to
+  ops::Index becomes `*a.index(i)` (synthetic call, Index node shows as Dereference); a write / `&mut` /
+  `&mut self` use flips it to `index_mut` (E0104 "... implements ops::Index but not ops::IndexMut"). Odd
+  conformances (non-std path, args, statement form), instances, real `&mut` borrows punt. index-base 665 → 0.
+- D-P3.169 constant text folding (concatenate_text): `+` on text and `$"..."` fold into one StringView
+  literal (node shows as Integer with the joined text, fx_* side table); runtime holes E0901, runtime `+`
+  operands E0102. Format / alignment holes (link_name) still punt; handler lowering not ported (expr-tag-141).
+- D-P3.170 RawAddress (`&raw p` / `&raw mut p`): `const T*` / `T*` of a place, E0836 non-place, E0104
+  immutable `&raw mut`; a `*ptr` the operand projects through checks as the pointee with no E0830.
+- Shared declare.cx edits: none.
+- Tests: test_frontend_cx `BODY_INDEX_OP_*`, `BODY_INTERP_*`, `BODY_RAW_*` (each fails on its base binary).
+- Carry (exact): (1) result-type 75: declare-side (std.dylib.reload sigs, json typed owner extensions on
+  imported generics) + SIMD scalars (`f32x2`, Vec*.to_simd) — not a body fix. (2) `if let` expressions
+  (if-expr, 1 body) + return-wrap (wrap_return, 1 body; needs synthetic `ok(try r)` text). (3) call-fn-tag-10
+  (3180) = calls of `@runtime::builtin` std::memory fns: port checker.cpp memory_intrinsic (raw_allocation,
+  forget, copy / set_bytes, uninit_value, layout_query size_of / align_of needs layouts); result kind
+  PointerMethod (30), text = the bare name. (4) expr-tag-289 (3357) = type args on initializers / generic
+  static calls in generic owner bodies (`Cell<T> { .. }`, `InteriorMut<T>.new(..)`): needs generic instance
+  types in bodies. (5) annotation (2793): binding annotations local_type cannot resolve (named / generic types).
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
