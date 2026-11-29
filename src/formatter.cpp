@@ -95,9 +95,7 @@ Syntax syntax(Source& source) {
     annotation_ends(module.enumerations);
     for (const auto& enumeration : module.enumerations) {
         for (const auto& variant : enumeration.variants) {
-            for (const auto& condition : variant.target_conditions) {
-                result.statement_ends.push_back(condition.span.end);
-            }
+            // H5.4b: a gated variant keeps its conditions on the variant's line (no end).
             for (const auto& annotation : variant.user_annotations) {
                 result.statement_ends.push_back(annotation.span.end);
             }
