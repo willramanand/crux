@@ -5159,6 +5159,99 @@ BODY_MODULE_BODIES = 13
 BODY_MODULE_FAILED = 7
 BODY_MODULE_LINES = ['e 4 "util.add" ', 'e 4 "main.sum" ', 'e 4 "util.norm" ',
                      'e 4 "util.origin" ', 'e 4 "util.quit" ']
+# c3 part 3 (D-P3.122): members + methods of other units' structs and generic instances.
+BODY_MEMBER_FILES = {
+    "main.cx": """module main;
+import util;
+
+struct Local<T> {
+    v: T;
+}
+
+fn read(p: util::Point): i32 {
+    return p.x + p.y;
+}
+
+fn through(p: &util::Point): i32 {
+    return p.x;
+}
+
+fn inner(l: Local<bool>): bool {
+    return l.v;
+}
+
+fn pair(p: util::Pair<i64>): i64 {
+    return p.a + p.b;
+}
+
+fn call(p: util::Point): i32 {
+    return p.sum();
+}
+
+fn secret(p: util::Point): i32 {
+    return p.hidden;
+}
+
+fn closed(): i32 {
+    let i = util::make();
+    return i.x;
+}
+
+fn unknown(p: util::Point): i32 {
+    return p.z;
+}
+
+fn quiet(p: util::Point): i32 {
+    return p.inner();
+}
+
+fn mismatch(p: util::Point): bool {
+    return p.x;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Point {
+    pub x: i32;
+    pub y: i32;
+    hidden: i32;
+}
+
+pub struct Pair<T> {
+    pub a: T;
+    pub b: T;
+}
+
+struct Inner {
+    x: i32;
+}
+
+pub fn Point.sum(self: &Point): i32 {
+    return self.x + self.y;
+}
+
+fn Point.inner(self: &Point): i32 {
+    return self.hidden;
+}
+
+pub fn make(): Inner {
+    return Inner { x: 1 };
+}
+""",
+}
+BODY_MEMBER_WANT = [
+    "field 'hidden' is private to module util", "unknown field 'z' on util.Point",
+    "containing type is private to module util",
+    "method 'Point.inner' is private",
+]
+BODY_MEMBER_BODIES = 11
+BODY_MEMBER_FAILED = 5
+BODY_MEMBER_LINES = ['e 9 "x" 108..111 "i32"', 'e 9 "a" 286..289 "i64"', 'e 9 "v" 228..231 "bool"',
+                     'e 9 "x" 172..175 "i32"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5335,6 +5428,8 @@ def body_parity(cruxc, work):
                  BODY_RESULT_FAILED, BODY_RESULT_WANT, BODY_RESULT_LINES)
     body_project(cruxc, work, "bodies-module", BODY_MODULE_FILES, BODY_MODULE_BODIES,
                  BODY_MODULE_FAILED, BODY_MODULE_WANT, BODY_MODULE_LINES)
+    body_project(cruxc, work, "bodies-member", BODY_MEMBER_FILES, BODY_MEMBER_BODIES,
+                 BODY_MEMBER_FAILED, BODY_MEMBER_WANT, BODY_MEMBER_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

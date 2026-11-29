@@ -179,6 +179,10 @@ pub struct B {
     rf_code: ArrayList<u32>;
     rf_flags: ArrayList<u8>;
     rf_unit: ArrayList<u32>;
+    /// Records by interned name over every unit: name id -> last record + 1, rf_prev = the
+    /// record before it of that name + 1 (0 = none).
+    rf_by_name: ArrayList<u32>;
+    rf_prev: ArrayList<u32>;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -246,6 +250,8 @@ pub fn B.new(): B {
         rf_code: ArrayList<u32>.new(),
         rf_flags: ArrayList<u8>.new(),
         rf_unit: ArrayList<u32>.new(),
+        rf_by_name: ArrayList<u32>.new(),
+        rf_prev: ArrayList<u32>.new(),
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -277,6 +283,8 @@ pub fn begin(b: &mut B) {
     b.rf_code.clear();
     b.rf_flags.clear();
     b.rf_unit.clear();
+    b.rf_by_name.clear();
+    b.rf_prev.clear();
 }
 
 /// A unit the host passed no arena for.
@@ -310,10 +318,19 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_code.resize_zeroed(need);
         b.rf_flags.resize_zeroed(need);
         b.rf_unit.resize_zeroed(need);
+        b.rf_prev.resize_zeroed(need);
     }
     for (var k = first; k < first + count; k += 1) {
         let f = declare::fn_node(cx, k);
         b.rf_unit[k as usize] = u;
+        let id = declare::fn_name(cx, k) as usize;
+        if (id != 0) {
+            if (b.rf_by_name.len() <= id) {
+                b.rf_by_name.resize_zeroed(id + 1);
+            }
+            b.rf_prev[k as usize] = b.rf_by_name[id];
+            b.rf_by_name[id] = k + 1;
+        }
         b.rf_code[k as usize] = callable_code(cx, v, k);
         if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
             b.rf_flags[k as usize] = rf_indexed;
@@ -1538,18 +1555,44 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
             return t_none;
         }
         let id = b.ty_id[(t - t_ref) as usize];
-        let first = declare::plain_fields(cx, id, b.unit_index);
+        let first = declare::member_fields(cx, id);
         if (first == 0) {
             punt(b, "member-base".bytes());
             return t_none;
         }
-        let count = declare::plain_count(cx, id);
+        let home = declare::member_module(cx, id);
+        let here = declare::unit_module(cx, b.unit_index);
+        if (home != here && !declare::member_public(cx, id)) {
+            say(b, "containing type is private to module ".bytes());
+            say(b, declare::name_text(cx, home));
+            fail(b, "E0111".bytes(), s, x);
+            return t_none;
+        }
+        let count = declare::member_count(cx, id);
         let want = declare::find_name(cx, field);
         var found = no_record;
+        var slot: u32 = 0;
         for (var i: u32 = 0; i < count && want != 0; i += 1) {
             if (declare::plain_field_name(cx, first - 1 + i) == want) {
                 found = first - 1 + i;
+                slot = i;
                 break;
+            }
+        }
+        if (found != no_record && home != here) {
+            let flags = declare::member_field_flags(cx, found);
+            if ((flags & declare::field_public) == 0) {
+                say(b, "field '".bytes());
+                say(b, field);
+                say(b, "' is private to module ".bytes());
+                say(b, declare::name_text(cx, home));
+                fail(b, "E0111".bytes(), s, x);
+                return t_none;
+            }
+            if ((flags & declare::field_package) != 0) {
+                // package_hidden (same_package over the program's units) is not ported.
+                punt(b, "member-package".bytes());
+                return t_none;
             }
         }
         if (found == no_record) {
@@ -1566,7 +1609,7 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
             fail(b, "E0100".bytes(), s, x);
             return t_none;
         }
-        let ft = declare::plain_field_type(cx, found);
+        let ft = declare::member_field_type(cx, id, slot);
         t = code_of(b, cx, ft);
         if (t == t_none) {
             punt(b, "member-type".bytes());
@@ -2634,11 +2677,11 @@ fn method_target(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
     if (t == t_none) {
         return no_record;
     }
-    return method_of(b, cx, v, t, method);
+    return method_of(b, cx, v, e, t, method);
 }
 
 // method_target's lookup over receiver type `t` (a path's or a checked receiver's).
-fn method_of(b: &mut B, cx: &mut C, v: &View, receiver_type: u32, method: Slice<u8>): u32 {
+fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method: Slice<u8>): u32 {
     if (slice::eq<u8>(method, "raw".bytes()) || slice::eq<u8>(method, "repr".bytes())) {
         punt(b, "method-distinct".bytes());
         return no_record;
@@ -2666,7 +2709,7 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, receiver_type: u32, method: Slice<
         return no_record;
     }
     let id = b.ty_id[(t - t_ref) as usize];
-    if (declare::plain_fields(cx, id, b.unit_index) == 0) {
+    if (declare::member_fields(cx, id) == 0) {
         punt(b, "method-base".bytes());
         return no_record;
     }
@@ -2676,9 +2719,22 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, receiver_type: u32, method: Slice<
     let to = b.ty_end[k] as usize;
     var short = from;
     for (var i = from; i < to; i += 1) {
+        if (b.ty_text[i] == b'<') {
+            // An instance's methods are its template's generic ones (D476).
+            punt(b, "method-instance".bytes());
+            return no_record;
+        }
         if (b.ty_text[i] == b'.') {
             short = i + 1;
         }
+    }
+    let home = declare::member_module(cx, id);
+    let here = declare::unit_module(cx, b.unit_index);
+    if (home != here && !declare::member_public(cx, id)) {
+        say(b, "containing type is private to module ".bytes());
+        say(b, declare::name_text(cx, home));
+        fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
     }
     b.d_scratch.clear();
     for (var i = short; i < to; i += 1) {
@@ -2693,13 +2749,42 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, receiver_type: u32, method: Slice<
     }
     b.d_scratch.push(b'.');
     b.d_scratch.extend_from_slice(method);
+    // find_method: `Struct.m` among the fns of the struct's module's units (one match, else punt).
     let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
-    if (fid == 0 || fid >= b.fn_by_name.len() || b.fn_by_name[fid] == 0 ||
-        b.fn_by_name[fid] == no_record) {
+    var rec = no_record;
+    if (fid != 0 && fid < b.rf_by_name.len()) {
+        var at = b.rf_by_name[fid];
+        while (at != 0) {
+            let r = at - 1;
+            if (declare::unit_module(cx, b.rf_unit[r as usize]) == home) {
+                if (rec != no_record) {
+                    punt(b, "method-target".bytes());
+                    return no_record;
+                }
+                rec = r;
+            }
+            at = b.rf_prev[r as usize];
+        }
+    }
+    if (rec == no_record || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
         punt(b, "method-target".bytes());
         return no_record;
     }
-    let rec = b.fn_by_name[fid] - 1;
+    let flags = b.rf_flags[rec as usize];
+    if (home != here && (flags & rf_public) == 0) {
+        say(b, "method '".bytes());
+        for (var i: usize = 0; i < b.d_scratch.len(); i += 1) {
+            let c = b.d_scratch[i];
+            b.d_msg.push(c);
+        }
+        say(b, "' is private".bytes());
+        fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
+    }
+    if (home != here && (flags & rf_internal) != 0) {
+        punt(b, "method-internal".bytes());
+        return no_record;
+    }
     if (!callable(b, cx, v, rec)) {
         return no_record;
     }
@@ -2755,7 +2840,7 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     b.n_over[e as usize] = r;
-    let rec = method_of(b, cx, v, rt, name);
+    let rec = method_of(b, cx, v, e, rt, name);
     method_rest(b, cx, v, e, rec, name);
     if (!b.stop && b.n_as[e as usize] == 0) {
         b.n_as[e as usize] = e_call + 1;
@@ -2772,14 +2857,13 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         length(b, cx, v, e);
         return;
     }
-    let f = declare::fn_node(cx, rec);
-    let p0 = view::nth(v, f, CxfTag.parameters, 0);
-    if (p0 == 0 || !slice::eq<u8>(view::name(v, p0), "self".bytes())) {
+    let flags = b.rf_flags[rec as usize];
+    if ((flags & rf_self) == 0) {
         fail_at(b, cx, v, "E0102".bytes(), e,
                 "a factory/static method requires a type-qualified call".bytes());
         return;
     }
-    if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
+    if ((flags & rf_unsafe) != 0 && b.unsafe_depth == 0) {
         say(b, "call to unsafe function '".bytes());
         say(b, method);
         say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
@@ -3902,7 +3986,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (rt == t_none || rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
             return t_none;
         }
-        let rec = method_of(b, cx, v, rt, view::name(v, e));
+        let rec = method_of(b, cx, v, e, rt, view::name(v, e));
         if (rec == builtin_len) {
             return t_usize;
         }
