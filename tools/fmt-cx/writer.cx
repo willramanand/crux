@@ -453,8 +453,7 @@ fn if_chain(src: StringView, f: &mut Format, first: usize) {
     k = first;
     while (k != none as usize) {
         f.items[k].info = f.items[k].info | flag;
-        let close = f.items[k].closing as usize;
-        k = next_arm(src, f, close);
+        k = next_arm(src, f, f.items[k].closing as usize);
     }
 }
 

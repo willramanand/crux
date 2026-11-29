@@ -96,7 +96,9 @@ Entry format:
 - Workaround: `mark_here` / `mark_need` wrappers that hoist the read into a `let` first.
 - Proposal: two-phase borrows (`&mut` argument activates at the call) or evaluate plain-value
   arguments before the loan starts.
-- Outcome:
+- Outcome: D1123 (2026-11-29, C++ checker): a `&mut` local / field reborrow argument is reserved until
+  the call, so `mark(p, p.tok.start, role)` checks; `mark(p, need(src, p, ..), role)` (a `&mut` use
+  in a later argument) stays E0202 as in Rust. Crux checker mirror: lane A carry.
 
 ## 2026-11-21 S1 slice 3 (fmt-cx layout) role tables = fixed arrays in one big struct
 - Hurt: no `ArrayList` (R5), generic calls E0901: marks / splits / skips are fixed arrays inside
@@ -723,7 +725,8 @@ Entry format:
   mutably and shared at once (E0202), though `v[i]` is a `u32` copy read before the call.
 - Workaround: `let x = v[i]; v.push(x);` (compiler/src/syntax/ast.cx, `FRICTION(P3.2-1)`).
 - Proposal: evaluate Copy-typed arguments before the `&mut self` receiver borrow (two-phase borrows).
-- Outcome:
+- Outcome: open. D1123 covers `&mut` reborrow arguments only; an autoref receiver (`v.push(..)`)
+  keeps D129 (hardening-debt `## if expression`).
 
 ## 2026-11-28 P3.2-2 (compiler/ parser) `&mut` field of a ref struct needs explicit deref
 - Kind: feature
@@ -739,7 +742,9 @@ Entry format:
 - Workaround: hoist each such argument into a local first (pattern through grammar.cx,
   `FRICTION(P3.2-3)`); same pain as the 2026-11-21 S1 slice 3 entry.
 - Proposal: two-phase borrows (arguments evaluated before the `&mut` borrow activates).
-- Outcome:
+- Outcome: D1123 (2026-11-29, C++ checker): `add_flag(g, n, g.text_literals)` checks; `leaf(g, k,
+  end_at(g, close))` (a `&mut` use in a later argument) stays E0202 as in Rust. Crux checker mirror:
+  lane A carry.
 
 ## 2026-11-28 P3.2-4 (compiler/ parser) fn cannot return a ref struct built from several borrows
 - Kind: feature
@@ -773,7 +778,8 @@ Entry format:
 - Workaround: read-only helpers take `&mut R`; column reads hoisted into locals
   (compiler/src/names/resolve.cx, `FRICTION(P3.3-1)`); same as the 2026-11-21 S1 slice 3 entry.
 - Proposal: implicit shared reborrow `&mut T` -> `&T` at argument position + two-phase borrows.
-- Outcome:
+- Outcome: partial: D1123 (2026-11-29) makes `f(r, r.col[i])` check in the C++ checker; the
+  `&mut T` -> `&T` argument reborrow is still open.
 
 ## 2026-11-28 P3.4-1 (compiler/ checker) fn cannot return a View built from raw arena columns
 - Kind: feature

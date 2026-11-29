@@ -8837,6 +8837,52 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(source, 42, mode=mode)
 
+    def test_two_phase_reborrow_argument(self):
+        # D1123: a `&mut` local / field reborrow argument is reserved while the later arguments
+        # run (reads of its place pass) and activated at the call: `next(f, f.items.closing)`
+        # (fmt-cx writer.cx if_chain). Writes / `&mut` borrows of the place in a later argument
+        # and a shared loan passed on across the call stay E0202 (Rust's two-phase rule).
+        # Old code: E0202 on every read of the place after the reborrow (D129).
+        head = ("module main;\nstruct Item { closing: u32; }\n"
+                "struct Format { items: Item; n: u32; }\n"
+                "ref struct C { p: &mut Format; }\n"
+                "fn next(f: &mut Format, last: usize): usize { f.n += 1; return last; }\n"
+                "fn bump(f: &mut Format): usize { f.n += 1; return 1; }\n"
+                "fn keep(f: &mut Format, r: &u32): u32 { f.n += 1; return *r; }\n"
+                "fn both(a: &mut Format, b: &mut Format) {}\n")
+        source = head + (
+            "fn walk(f: &mut Format): usize {\n"
+            "    var k = next(f, f.items.closing as usize);\n"
+            "    k = next(f, k + f.n as usize + f.items.closing as usize);\n"
+            "    return k;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var fmt = Format { items: Item { closing: 30 }, n: 0 };\n"
+            "    let k = walk(&mut fmt);\n"
+            "    let c = C { p: &mut fmt };\n"
+            "    let j = next(c.p, c.p.n as usize);\n"
+            "    return (k + j) as i32 + 4;\n"
+            "}\n")
+        # walk: k = 30 (n 1), then next(f, 30 + 1 + 30) = 61 (n 2); main: j = next(c.p, 2) = 2;
+        # 61 + 2 + 4 = 67.
+        dense = dict(os.environ, CRUX_INTERNAL_BORROW_DENSE="1")
+        crosscheck = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        for env in (None, dense, crosscheck):
+            with self.subTest(accept=env is None):
+                self.accept(source, env=env)
+        self.native(source, 67)
+        cases = {
+            "write in a later argument": "fn g(f: &mut Format): usize { return next(f, bump(f)); }",
+            "shared loan across the call": "fn g(f: &mut Format): u32 { return keep(f, &f.n); }",
+            "same place twice": "fn g(f: &mut Format) { both(f, f); }",
+            "field write in a later argument":
+                "fn g(c: C): usize { return next(c.p, bump(c.p)); }",
+        }
+        for name, body in cases.items():
+            for env in (None, dense, crosscheck):
+                with self.subTest(name=name, dense=env is dense):
+                    self.reject(head + body + "\nfn main() {}\n", "E0202", env=env)
+
     def test_ref_struct_rules(self):
         # R4b b6: loans held until the ref struct's last use (E0202), escapes (E0204), the
         # storage limits (E0207, one per site), `&mut` fields make it noncopyable (E0205).

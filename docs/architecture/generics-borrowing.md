@@ -111,6 +111,12 @@ compiles it; d5 runs all of them as `tests/r4_paper/*.cx`.
      The caller's view of a target's loans never grows.
 129. D129: no two-phase borrows in R4. `v.push(v.len())` keeps the receiver `&mut` live while the args evaluate
      (left to right, §5 Types and numeric behavior; arg loop borrowing.cpp:1488-1530) -> E0202 + hint "bind `v.len()` first" (hint a5).
+     D1123 (lane C `if-expr-2`, 2026-11-29) lifts it for reborrow arguments: a `&mut` local / field
+     path (`f`, `c.p`) passed to a call is reserved (a shared loan) while the later arguments run, then
+     activated (its exclusive loan checked against all live loans, the later arguments' included):
+     `f(g, g.n)` ok, `f(g, bump(g))` / `f(g, &g.n)` E0202 (Rust's two-phase rule). Autoref receivers
+     (`v.push(v.len())`), `*r` reborrows, `operands_first` / defer / store-plan / scoped-spawn calls keep
+     D129. borrowing.cpp Expr::Call `Reserved`.
 
 ## Check-once guarantee (D115 + D126)
 - Claim: body accepted with param capabilities C, args satisfy C at every call -> each instance is accepted with the

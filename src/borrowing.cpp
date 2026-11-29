@@ -6062,6 +6062,19 @@ class BorrowChecker {
                 store_sources.resize(e.args.size());
                 store_dests.resize(e.args.size());
             }
+            // D1123 (two-phase reborrow): a `&mut` local or field reborrow argument is reserved
+            // while the later arguments run (a shared loan on its places: reads pass, writes and
+            // `&mut` borrows of them are E0202) and activated before the call (its exclusive loan
+            // checked against everything live then, the later arguments' loans included). Held
+            // entries: [start, own) the argument's own temporaries, [own, end) the reservation.
+            struct Reserved {
+                size_t start, own, end;
+                Value reborrow;
+                std::vector<Access> places;
+                Span span;
+                const Expr* site;
+            };
+            std::vector<Reserved> reserved;
             for (size_t step = 0; step < e.args.size(); ++step) {
                 // c7 slice 4: `operands_first` evaluates the arguments after the first, then the
                 // first.
@@ -6097,6 +6110,12 @@ class BorrowChecker {
                 }
                 if (reborrow_root) {
                     auto value = expression(*arg, state, true);
+                    const bool two_phase = argument_index + 1 < e.args.size() &&
+                                           !e.operands_first && !capture && !e.store_into &&
+                                           !e.scoped_spawn && arg->kind != Expr::Dereference;
+                    const size_t own_end = state.held().size();
+                    std::vector<Access> places;
+                    Value reservation;
                     Value reborrow;
                     const LoanSet value_refs = value.references.def();
                     for (const auto& reference : value_refs) {
@@ -6113,8 +6132,18 @@ class BorrowChecker {
                         place.ignore_local = reborrow_root->symbol;
                         place.held_limit = argument_start;
                         reborrow.references.add(borrow(*arg, place, true, state));
+                        if (two_phase) {
+                            reservation.references.add(borrow(*arg, place, false, state, false));
+                            places.push_back(std::move(place));
+                        }
                     }
-                    retain(state, reborrow);
+                    if (two_phase && !places.empty()) {
+                        retain(state, reservation);
+                        reserved.push_back({argument_start, own_end, state.held().size(), reborrow,
+                                            std::move(places), arg->span, arg.get()});
+                    } else {
+                        retain(state, reborrow);
+                    }
                     argument = std::move(reborrow);
                     source_local = reborrow_root->symbol;
                 } else {
@@ -6238,6 +6267,25 @@ class BorrowChecker {
                     argument.moves.clear();
                     arguments.push_back(std::move(argument));
                 }
+            }
+            // D1123: activate the reserved reborrows, the last first (each held range stays put).
+            for (auto at = reserved.rbegin(); at != reserved.rend(); ++at) {
+                const auto& held = state.held();
+                std::vector<Held> own(held.begin() + static_cast<ptrdiff_t>(at->start),
+                                      held.begin() + static_cast<ptrdiff_t>(at->own));
+                std::vector<Held> tail(held.begin() + static_cast<ptrdiff_t>(at->end), held.end());
+                state.truncate_held(at->start);
+                state.append_held(tail.begin(), tail.end());
+                for (auto& place : at->places) {
+                    place.held_limit.reset();
+                    access(place, true, state, at->span, at->site);
+                }
+                state.truncate_held(at->start);
+                state.append_held(std::make_move_iterator(own.begin()),
+                                  std::make_move_iterator(own.end()));
+                retain(state, at->reborrow);
+                state.append_held(std::make_move_iterator(tail.begin()),
+                                  std::make_move_iterator(tail.end()));
             }
             // R8.3 (S2): the closure's loans stay live until the scope body ends (the scope
             // joins after it), held like a deferred call's arguments at the body's outermost
