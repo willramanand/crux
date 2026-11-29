@@ -873,11 +873,34 @@ associated types / consts, owner bounds, units not checked here, a requirement w
 diagnostic.
 
 p3-4b12 built s7a (list conformances; test `list-conformances`): corpus 852 -> 489 tail units, 0 diffs.
-Tails left: conform-assoc 194, conform-statement 125, conform-args 71, conform-generic 57,
-conform-qualified 41, conform-claim 1. Carry (in order): s7b check_statements (checker.cpp
-check_statements: E0901 / E0415 coherence / alias E0111 / declared E0418 / claim, statement assoc types
-E0413 / E0101 / E0412 + associated_capability_fails, check_associated_consts, methods by
-conformance_statement / also_implements -> E0413 / lending_fails / E0417 / E0412; new facts: each fn's
-statement index + also list, struct / enum module + pub, conformance_key), s7c module-scope associated
-definitions, s7d interface args + generic / conditional owners + qualified members, instance requests;
-then s8 c6 + c7, `p_` display, the 0-hit punts above. Shrink test_frontend_cx S7_TAILS as each lands.
+
+s7b (test `statement-conformances`): conform_statements = check_statements over the unit's statement
+records. conform_owners ports desugar_statements' owners_of (each `fn T.m`: the records of T whose
+written interface requires m, else T's first) and the definitions' owner (below). Per record:
+conform_interface (shared with loop 1) + safety, E0901 kind, E0415 coherence, E0111 primitive alias /
+foreign module path / local alias or qualified path, E0418 against the unit's `declared` (dc_*, list
+entries join it after), conform_claim, then its methods (E0413 not a requirement / operator `fails` /
+mismatch, E0417) and E0412 missing method. Claims (cl_*) are program-wide; an earlier unit whose
+claims are unknown (tailed before its conformances) punts conform-claim when it is in the root
+module or in the interface's / type's module. Corpus 489 -> 421 tail units, 0 diffs.
+
+s7c (test `assoc-definitions`): `type T.Name = X;`. conform_owners hands each to a record (qualified:
+the last record of T naming that interface; else the first whose interface declares Name, else T's
+first; a failed statement's target poisons it). A record's definitions: E0413 not declared, then
+assoc_type = resolve X (empty scope), E0101 duplicate, E0204 associated_capability_fails; then E0412
+per missing one. List definitions (after loop 1, `assoc <p>` lines): the one entry of T declaring Name
+(none: Poisoned behind an entry whose interface failed, else E0413; two: E0416), assoc_type into the
+entry's types (kept when E0204 refuses it, as the C++ emplace); a poisoned one silences loop 3's E0412
+missing associated type. While requirements re-resolve (am_on) `Self.Name` = the conformance's type.
+Punts: conform-assoc-qualified, conform-assoc-index (std::ops Index + IndexMut share one Output),
+conform-assoc-bound (check_associated_bounds runs later), conform-assoc-ref (`ref type` lending
+rules), conform-assoc-self (a requirement naming a type the conformance lacks: C++ E0102 at match
+time). Corpus 421 -> 418 tail units, 0 diffs.
+
+Tails left: conform-generic 206, conform-qualified 122, conform-args 72, conform-claim 17 (std.io.error:
+std.fmt tails first), conform-assoc-ref 1. Carry (in order): s7d generic owners (template_scope +
+conformance_target's parametric `T<P..>`, conformance_key = template name, D476 owner generics in
+signature_matches), qualified members (IS1 A6), interface args, then the claim punt drops with them;
+consts (check_associated_consts, conform-consts), the s7c punts; instance requests; then s8 c6 + c7,
+`p_` display, the 0-hit punts above. Shrink test_frontend_cx S7_TAILS as each lands (now
+conform-conditional + conform-qualified).

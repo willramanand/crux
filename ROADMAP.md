@@ -1173,8 +1173,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [x] P3.4b p3-4b11: fn pointer + dyn / closure types, distinct + generic c fields, C records by value
         (D-P3.41 facts format 5), projections, wraps, async sigs, Simd; 1611 checked / 0 tail units, 0 diffs
   - [x] P3.4b s7a: list conformances (D-P3.42, `conform` dump lines); 852 -> 489 tail units, 0 diffs
-  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` last para): s7b-d statements / assoc defs / args +
-        generic owners + qualified, s7 / instance requests (concrete
+  - [x] P3.4b s7b: conformance statements (check_statements, claims); 489 -> 421 tail units, 0 diffs
+  - [x] P3.4b s7c: associated type definitions (statement + list, `assoc` lines); 421 -> 418, 0 diffs
+  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` last para): s7d generic owners (206) + qualified
+        (122) + interface args (72) + claim (17), consts, s7c punts, s7 / instance requests (concrete
         bounded args), s8 c6 + c7, `p_` display; 0-hit punts (const type args, non-scalar bound args, owner
         Fn bounds, named directive constants, sig-c-target, Output projections)
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
