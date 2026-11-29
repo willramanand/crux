@@ -342,6 +342,11 @@ void crux_rt_set_panic_hook(CruxPanicHook hook) {
     crux_panic_hook = hook;
 }
 
+// An empty text for absent panic fields. Writable + zero-initialized on purpose: an ASan
+// build pads a `""` literal with a redzone, and the linker may fold another image's
+// empty literal (the MSVC STL's) onto it, which then reads into the redzone.
+static char crux_no_text[1];
+
 void crux_rt_panic_report(const CruxPanicInfo* info) {
     if (!info) {
         return;
@@ -349,14 +354,14 @@ void crux_rt_panic_report(const CruxPanicInfo* info) {
     crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
     if (info->thread.len > 0 && info->thread.ptr) {
         fprintf(stderr, "thread '%.*s' panicked at %.*s:%llu:%llu: %.*s\n", (int)info->thread.len,
-                info->thread.ptr, (int)info->file.len, info->file.ptr ? info->file.ptr : "",
+                info->thread.ptr, (int)info->file.len, info->file.ptr ? info->file.ptr : crux_no_text,
                 (unsigned long long)info->line, (unsigned long long)info->column,
-                (int)info->message.len, info->message.ptr ? info->message.ptr : "");
+                (int)info->message.len, info->message.ptr ? info->message.ptr : crux_no_text);
     } else {
         fprintf(stderr, "%.*s:%llu:%llu: %.*s\n", (int)info->file.len,
-                info->file.ptr ? info->file.ptr : "", (unsigned long long)info->line,
+                info->file.ptr ? info->file.ptr : crux_no_text, (unsigned long long)info->line,
                 (unsigned long long)info->column, (int)info->message.len,
-                info->message.ptr ? info->message.ptr : "");
+                info->message.ptr ? info->message.ptr : crux_no_text);
     }
     crux_trace();
     fflush(stderr);
@@ -381,8 +386,8 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
         if (none != self) {
             crux_panic_park();
         }
-        fprintf(stderr, "crux recursive panic: %s at %s:%u:%u\n", category ? category : "",
-                file ? file : "", line, column);
+        fprintf(stderr, "crux recursive panic: %s at %s:%u:%u\n", category ? category : crux_no_text,
+                file ? file : crux_no_text, line, column);
         crux_trace();
         fflush(stderr);
         crux_panic_exit();
@@ -399,8 +404,8 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
         }
     }
     const CruxPanicInfo info = {
-        {category ? category : "", category ? strlen(category) : 0},
-        {file ? file : "", file ? strlen(file) : 0},
+        {category ? category : crux_no_text, category ? strlen(category) : 0},
+        {file ? file : crux_no_text, file ? strlen(file) : 0},
         {name, name_len},
         (uint64_t)line,
         (uint64_t)column,
