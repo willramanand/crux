@@ -26,7 +26,7 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 12;
+const facts_format: u32 = 13;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
@@ -79,6 +79,9 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
             if ((w[r] & 32) != 0) {
                 r_end += 1 + 2 * w[r_end] as usize;
             }
+            if ((w[r] & 64) != 0) {
+                r_end += 1 + 3 * w[r_end] as usize;
+            }
             let ret = w[r..r_end];
             if (body != 0) {
                 if (!cfg::build(&mut b.g, v, body)) {
@@ -88,7 +91,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 }
                 graphs(&mut b.out, &b.g);
                 flow::check(&mut b.f, &b.g, v, body, params, ret,
-                            bytes[w[r + 2] as usize..w[r + 3] as usize], text);
+                            bytes[w[r + 2] as usize..w[r + 3] as usize], text, bytes);
                 verdict(&mut b.out, &b.f);
                 if (b.f.reason != flow::r_none) {
                     b.unsupported += 1;
@@ -170,6 +173,22 @@ fn words_ok(w: Slice<u32>, bytes: usize, types_at: &mut usize): usize {
                     return 0xffffffff;
                 }
                 at += 2 * rc;
+            }
+            if ((r_flags & 64) != 0) {
+                if (at >= w.len()) {
+                    return 0xffffffff;
+                }
+                let mc = w[at] as usize;
+                at += 1;
+                if (mc > (w.len() - at) / 3) {
+                    return 0xffffffff;
+                }
+                for (var mi: usize = 0; mi < mc; mi += 1) {
+                    if (!range_ok(w[at + 3 * mi + 1], w[at + 3 * mi + 2], bytes)) {
+                        return 0xffffffff;
+                    }
+                }
+                at += 3 * mc;
             }
         }
         total += fns;

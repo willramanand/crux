@@ -3,6 +3,7 @@
 // cxf_borrow, whose `crux-borrow-1` dump body src/borrow_dump.cpp writes under --frontend=crux.
 // Shadow mode: the C++ borrow checker still decides; B2-B5 widen the body arena as the Crux port
 // grows.
+#include "borrow_cfg.hpp"
 #include "crux.hpp"
 #include "cxf_abi.h"
 #include "frontend_cx/ast_schema.hpp"
@@ -17,7 +18,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 12;
+constexpr uint32_t facts_format = 13;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -170,6 +171,9 @@ struct ObTypeEntry {
 class TypeTables {
   public:
     TypeTables(const Program& p, Facts& f) : program(p), facts(f) {}
+    const Program& prog() const {
+        return program;
+    }
 
     static uint32_t opt_depth(const Type& t) {
         uint32_t depth = 0;
@@ -484,6 +488,20 @@ class BodyWriter {
     const BorrowPaths& paths;
     TypeTables& types;
     std::unordered_map<std::string, uint32_t> link_names;
+    std::unordered_map<std::string, uint32_t> str_ids;
+
+    uint32_t text_id(std::string_view s) {
+        if (s.empty()) {
+            return 0;
+        }
+        auto [it, ins] = str_ids.try_emplace(std::string(s), 0);
+        if (ins) {
+            a.strings.insert(a.strings.end(), s.begin(), s.end());
+            a.string_ends.push_back(offset(a.strings.size()));
+            it->second = offset(a.string_ends.size());
+        }
+        return it->second;
+    }
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
@@ -625,6 +643,25 @@ class BodyWriter {
             }
         }
         if (e.kind == Expr::Member && e.union_member) {
+            put(pairs, CxfTag_op, 1);
+        }
+        if ((e.kind == Expr::Name || (e.kind == Expr::Member && !e.union_member)) &&
+            !e.text.empty()) {
+            a.texts[id] = text_id(e.text);
+        }
+        if (e.kind == Expr::Member && !e.union_member && !e.args.empty() && e.args[0]) {
+            const Type& base = e.args[0]->type;
+            const Type& owner = base.reference() ? *base.element : base;
+            const auto& progs = types.prog();
+            auto found = owner.form == Type::Owner ? progs.structures->end()
+                                                   : progs.structures->find(owner.name);
+            if (found == progs.structures->end()) {
+                put(pairs, CxfTag_struct_type, 1);
+            } else if (found->second->has_destructor()) {
+                put(pairs, CxfTag_destructor_target, text_id(found->second->name));
+            }
+        }
+        if (e.kind == Expr::Move && !e.type.copyable() && borrow_cfg::may_need_cleanup(e.type)) {
             put(pairs, CxfTag_op, 1);
         }
         if (e.kind == Expr::Temporary && e.type.needs_cleanup()) {
@@ -793,9 +830,24 @@ void return_facts(const Function* fn, Facts& facts) {
             }
         }
     }
+    struct ParamName {
+        uint32_t index;
+        uint32_t start;
+        uint32_t end;
+    };
+    std::vector<ParamName> mut_params;
+    for (size_t i = 0; i < fn->parameters.size(); ++i) {
+        if (fn->parameters[i].type.form == Type::MutableReference) {
+            const uint32_t s = narrow(facts.bytes.size());
+            facts.bytes += fn->parameters[i].name;
+            const uint32_t e = narrow(facts.bytes.size());
+            mut_params.push_back({narrow(i), s, e});
+        }
+    }
     facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
                           (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U) |
-                          (fn->linear_consumer ? 16U : 0U) | (relaxed.empty() ? 0U : 32U));
+                          (fn->linear_consumer ? 16U : 0U) | (relaxed.empty() ? 0U : 32U) |
+                          (mut_params.empty() ? 0U : 64U));
     std::string name;
     if (source) {
         const auto& parameter = fn->parameters[*fn->borrow_source];
@@ -833,6 +885,14 @@ void return_facts(const Function* fn, Facts& facts) {
     if (!relaxed.empty()) {
         facts.words.push_back(narrow(relaxed.size() / 2));
         facts.words.insert(facts.words.end(), relaxed.begin(), relaxed.end());
+    }
+    if (!mut_params.empty()) {
+        facts.words.push_back(narrow(mut_params.size()));
+        for (const auto& mp : mut_params) {
+            facts.words.push_back(mp.index);
+            facts.words.push_back(mp.start);
+            facts.words.push_back(mp.end);
+        }
     }
 }
 

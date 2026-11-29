@@ -183,6 +183,19 @@ pub const m_store_other: u32 = 46;
 pub const m_whole_opaque: u32 = 47;
 pub const m_whole_store: u32 = 48;
 pub const m_same_loan_call_store: u32 = 49;
+pub const m_partial_moved_read: u32 = 50;
+pub const m_partial_moved_whole: u32 = 51;
+pub const m_move_shared: u32 = 52;
+pub const m_move_struct_unsupp: u32 = 53;
+pub const m_move_destructor: u32 = 54;
+pub const m_move_place_unsupp: u32 = 55;
+pub const m_move_restore_unreadable: u32 = 56;
+pub const m_move_cleanup: u32 = 57;
+pub const m_move_out_nested: u32 = 58;
+pub const m_move_out_dead: u32 = 59;
+pub const m_move_out_provenance: u32 = 60;
+pub const m_hole_unrestored: u32 = 61;
+pub const m_move_restore_dup: u32 = 62;
 
 // Local status words.
 const absent: u32 = 0;
@@ -190,13 +203,14 @@ const ready: u32 = 1;
 const moved: u32 = 2;
 const maybe_moved: u32 = 3;
 // State: `k_w` words per local: status, move site (2), refs (1), val_res (1), pend_res (1),
-// tags (1), scope (1).
-const k_w: usize = 8;
+// tags (1), holes (1), scope (1).
+const k_w: usize = 9;
 const w_refs: usize = 3;
 const w_val_res: usize = 4;
 const w_pend_res: usize = 5;
 const w_tags: usize = 6;
-const w_scope: usize = 7;
+const w_holes: usize = 7;
+const w_scope: usize = 8;
 
 // Loan roots: a local's storage, a parameter's referent (Root::parameter), the static-text root,
 // a module-level value (a place only: no loan roots there in the subset).
@@ -281,8 +295,18 @@ pub struct F {
     reachable: bool;
     held_results: u32;
     consume_next: bool;
-    // E0208 linear hint text for the active diagnostic.
+    // E0208 linear hint / partial-move diagnostic formatting state.
     hint_text: ArrayList<u8>;
+    d_field: ArrayList<u8>;
+    d_name: ArrayList<u8>;
+    d_certain: bool;
+    d_overwrite: bool;
+    // Partial-move restore statement state (`assign` -> `move_restore`).
+    restore_place: u32;
+    restore_value: u32;
+    restore_t_lo: usize;
+    restore_t_hi: usize;
+    restore_moved: bool;
     // Program type tables (loaded once per run).
     bt_kind: ArrayList<u32>;
     bt_flags: ArrayList<u32>;
@@ -314,6 +338,10 @@ pub struct F {
     local_temp_res: ArrayList<u8>;
     local_destructured: ArrayList<u8>;
     local_param_idx: ArrayList<i32>;
+    local_param_mut: ArrayList<u8>;
+    local_mut_start: ArrayList<u32>;
+    local_mut_end: ArrayList<u32>;
+    mut_name_bytes: ArrayList<u8>;
     w: usize;
     cur: ArrayList<u32>;
     saved: ArrayList<u32>;
@@ -398,6 +426,14 @@ pub struct F {
     tm_len: ArrayList<u32>;
     tm_proj: ArrayList<u32>;
     tm_mask: ArrayList<u32>;
+    // Interned moved-fields lists (0 = empty, sorted by `tp_pool` path words).
+    hl_first: ArrayList<u32>;
+    hl_len: ArrayList<u32>;
+    hl_tp: ArrayList<u32>;
+    hl_cert: ArrayList<u8>;
+    hl_start: ArrayList<u32>;
+    hl_end: ArrayList<u32>;
+    hl_expr: ArrayList<u32>;
     // Interned multi-word bitsets (`bs_id = 0` is empty).
     bs_first: ArrayList<u32>;
     bs_len: ArrayList<u32>;
@@ -451,6 +487,15 @@ pub fn F.new(): F {
         held_results: 0,
         consume_next: false,
         hint_text: ArrayList<u8>.new(),
+        d_field: ArrayList<u8>.new(),
+        d_name: ArrayList<u8>.new(),
+        d_certain: false,
+        d_overwrite: false,
+        restore_place: 0,
+        restore_value: 0,
+        restore_t_lo: 0,
+        restore_t_hi: 0,
+        restore_moved: false,
         bt_kind: ArrayList<u32>.new(),
         bt_flags: ArrayList<u32>.new(),
         bt_ref_ob: ArrayList<u32>.new(),
@@ -480,6 +525,10 @@ pub fn F.new(): F {
         local_temp_res: ArrayList<u8>.new(),
         local_destructured: ArrayList<u8>.new(),
         local_param_idx: ArrayList<i32>.new(),
+        local_param_mut: ArrayList<u8>.new(),
+        local_mut_start: ArrayList<u32>.new(),
+        local_mut_end: ArrayList<u32>.new(),
+        mut_name_bytes: ArrayList<u8>.new(),
         w: 0,
         cur: ArrayList<u32>.new(),
         saved: ArrayList<u32>.new(),
@@ -559,6 +608,13 @@ pub fn F.new(): F {
         gf_first: ArrayList<u32>.new(),
         gf_len: ArrayList<u32>.new(),
         gf_pool: ArrayList<u32>.new(),
+        hl_first: ArrayList<u32>.new(),
+        hl_len: ArrayList<u32>.new(),
+        hl_tp: ArrayList<u32>.new(),
+        hl_cert: ArrayList<u8>.new(),
+        hl_start: ArrayList<u32>.new(),
+        hl_end: ArrayList<u32>.new(),
+        hl_expr: ArrayList<u32>.new(),
         rep_kind: ArrayList<u8>.new(),
         rep_root: ArrayList<u32>.new(),
         rep_first: ArrayList<u32>.new(),
@@ -672,7 +728,7 @@ fn record_sym(f: &mut F, sym: i64, borrow_bits: u32, bt: u32, ob: u32, opt: u32)
 /// (E0202's line:col and notes). Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none =
 /// accepted).
 pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Slice<u32>,
-             from: Slice<u8>, text: Slice<u8>) {
+             from: Slice<u8>, text: Slice<u8>, unit_bytes: Slice<u8>) {
     f.reason = r_none;
     f.diag = m_none;
     f.drop_use = false;
@@ -680,6 +736,15 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.notes.clear();
     f.note_text.clear();
     f.hint_text.clear();
+    f.d_field.clear();
+    f.d_name.clear();
+    f.d_certain = false;
+    f.d_overwrite = false;
+    f.restore_place = 0;
+    f.restore_value = 0;
+    f.restore_t_lo = 0;
+    f.restore_t_hi = 0;
+    f.restore_moved = false;
     f.heads.clear();
     f.syms.clear();
     f.sym_raw.clear();
@@ -720,6 +785,26 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
             f.ret_relaxed_dest.push(ret[r_at + 2 * i]);
             f.ret_relaxed_src.push(ret[r_at + 2 * i + 1]);
         }
+        r_at += 2 * rc;
+    }
+    var mut_p_idx = ArrayList<u32>.new();
+    var mut_p_s = ArrayList<u32>.new();
+    var mut_p_e = ArrayList<u32>.new();
+    f.mut_name_bytes.clear();
+    if ((f.ret_flags & 64) != 0) {
+        let mc = ret[r_at] as usize;
+        r_at += 1;
+        for (var i: usize = 0; i < mc; i += 1) {
+            let pidx = ret[r_at + 3 * i];
+            let s = ret[r_at + 3 * i + 1] as usize;
+            let e = ret[r_at + 3 * i + 2] as usize;
+            let ms = f.mut_name_bytes.len() as u32;
+            f.mut_name_bytes.extend_from_slice(unit_bytes[s..e]);
+            let me = f.mut_name_bytes.len() as u32;
+            mut_p_idx.push(pidx);
+            mut_p_s.push(ms);
+            mut_p_e.push(me);
+        }
     }
     f.from.clear();
     f.from.extend_from_slice(from);
@@ -757,6 +842,12 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.local_destructured.clear();
     f.local_destructured.resize_zeroed(locals);
     f.local_param_idx.clear();
+    f.local_param_mut.clear();
+    f.local_param_mut.resize_zeroed(locals);
+    f.local_mut_start.clear();
+    f.local_mut_start.resize_zeroed(locals);
+    f.local_mut_end.clear();
+    f.local_mut_end.resize_zeroed(locals);
     for (var i: usize = 0; i < locals; i += 1) {
         f.local_param_idx.push(-1);
     }
@@ -843,6 +934,15 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.tm_mask.clear();
     f.tm_first.push(0);
     f.tm_len.push(0);
+    f.hl_first.clear();
+    f.hl_len.clear();
+    f.hl_tp.clear();
+    f.hl_cert.clear();
+    f.hl_start.clear();
+    f.hl_end.clear();
+    f.hl_expr.clear();
+    f.hl_first.push(0);
+    f.hl_len.push(0);
     bs_reset(f);
     f.gf_arm.clear();
     f.gf_kind.clear();
@@ -873,6 +973,14 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
             continue;
         }
         f.local_param_idx[at] = param_idx as i32;
+        for (var mi: usize = 0; mi < mut_p_idx.len(); mi += 1) {
+            if (mut_p_idx[mi] == param_idx as u32) {
+                f.local_param_mut[at] = 1;
+                f.local_mut_start[at] = mut_p_s[mi];
+                f.local_mut_end[at] = mut_p_e[mi];
+                break;
+            }
+        }
         let pb = params[i + 1];
         var val = unknown(f, params[i + 3], params[i + 4]);
         if (failed(f)) {
@@ -1464,12 +1572,6 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             f.reason = r_expr;
             return;
         }
-        let ok = v.subs[operand as usize];
-        if ((b & tb_noncopyable) != 0 && ok != e_name && ok != e_index) {
-            // move_field / E0902 partial moves: B5 (an element move is E0206 below).
-            f.reason = r_place;
-            return;
-        }
     } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call &&
                k != e_unary && k != e_binary && k != e_cast && k != e_initializer &&
                k != e_null && k != e_array_literal && k != e_new) {
@@ -1520,6 +1622,474 @@ fn tags_of(f: &mut F, at: usize): u32 {
 
 fn set_tags_slot(f: &mut F, at: usize, tm: u32) {
     f.cur[k_w * at + w_tags] = tm;
+}
+
+fn holes_of(f: &mut F, at: usize): u32 {
+    return f.cur[k_w * at + w_holes];
+}
+
+fn set_holes(f: &mut F, at: usize, hl: u32) {
+    f.cur[k_w * at + w_holes] = hl;
+}
+
+fn tp_cmp(f: &mut F, a: u32, b: u32): i32 {
+    if (a == b) {
+        return 0;
+    }
+    let af = f.tp_first[a as usize] as usize;
+    let al = f.tp_len[a as usize] as usize;
+    let bf = f.tp_first[b as usize] as usize;
+    let bl = f.tp_len[b as usize] as usize;
+    var n = al;
+    if (bl < n) {
+        n = bl;
+    }
+    for (var i: usize = 0; i < n; i += 1) {
+        let aw = f.tp_pool[af + i];
+        let bw = f.tp_pool[bf + i];
+        if (aw < bw) {
+            return -1;
+        }
+        if (aw > bw) {
+            return 1;
+        }
+    }
+    if (al < bl) {
+        return -1;
+    }
+    if (al > bl) {
+        return 1;
+    }
+    return 0;
+}
+
+fn intern_holes(f: &mut F, tps: Slice<u32>, certs: Slice<u8>, starts: Slice<u32>,
+                ends: Slice<u32>, exprs: Slice<u32>): u32 {
+    if (tps.len() == 0) {
+        return 0;
+    }
+    let n = f.hl_first.len();
+    for (var i: usize = 1; i < n; i += 1) {
+        if (f.hl_len[i] as usize != tps.len()) {
+            continue;
+        }
+        let first = f.hl_first[i] as usize;
+        var same = true;
+        for (var k: usize = 0; k < tps.len(); k += 1) {
+            if (f.hl_tp[first + k] != tps[k] || f.hl_cert[first + k] != certs[k] ||
+                f.hl_start[first + k] != starts[k] || f.hl_end[first + k] != ends[k]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return i as u32;
+        }
+    }
+    let id = n as u32;
+    f.hl_first.push(f.hl_tp.len() as u32);
+    f.hl_len.push(tps.len() as u32);
+    f.hl_tp.extend_from_slice(tps);
+    f.hl_cert.extend_from_slice(certs);
+    f.hl_start.extend_from_slice(starts);
+    f.hl_end.extend_from_slice(ends);
+    f.hl_expr.extend_from_slice(exprs);
+    return id;
+}
+
+fn unite_holes(f: &mut F, ha: u32, hb: u32): u32 {
+    if (ha == hb) {
+        return ha;
+    }
+    if (ha == 0 && hb == 0) {
+        return 0;
+    }
+    var af: usize = 0;
+    var al: usize = 0;
+    if (ha != 0) {
+        af = f.hl_first[ha as usize] as usize;
+        al = f.hl_len[ha as usize] as usize;
+    }
+    var bf: usize = 0;
+    var bl: usize = 0;
+    if (hb != 0) {
+        bf = f.hl_first[hb as usize] as usize;
+        bl = f.hl_len[hb as usize] as usize;
+    }
+    var tps = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var starts = ArrayList<u32>.new();
+    var ends = ArrayList<u32>.new();
+    var exprs = ArrayList<u32>.new();
+    var ia: usize = 0;
+    var ib: usize = 0;
+    while (ia < al || ib < bl) {
+        var take = 0;
+        if (ib == bl) {
+            take = -1;
+        } else if (ia == al) {
+            take = 1;
+        } else {
+            take = tp_cmp(f, f.hl_tp[af + ia], f.hl_tp[bf + ib]);
+        }
+        if (take < 0) {
+            tps.push(f.hl_tp[af + ia]);
+            certs.push(0);
+            starts.push(f.hl_start[af + ia]);
+            ends.push(f.hl_end[af + ia]);
+            exprs.push(f.hl_expr[af + ia]);
+            ia += 1;
+        } else if (take > 0) {
+            tps.push(f.hl_tp[bf + ib]);
+            certs.push(0);
+            starts.push(f.hl_start[bf + ib]);
+            ends.push(f.hl_end[bf + ib]);
+            exprs.push(f.hl_expr[bf + ib]);
+            ib += 1;
+        } else {
+            tps.push(f.hl_tp[af + ia]);
+            var c: u8 = 0;
+            if (f.hl_cert[af + ia] != 0 && f.hl_cert[bf + ib] != 0) {
+                c = 1;
+            }
+            certs.push(c);
+            starts.push(f.hl_start[af + ia]);
+            ends.push(f.hl_end[af + ia]);
+            exprs.push(f.hl_expr[af + ia]);
+            ia += 1;
+            ib += 1;
+        }
+    }
+    return intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
+                        exprs.as_slice());
+}
+
+fn hl_set_entry(f: &mut F, slot: usize, path: Slice<u32>, start: u32, end: u32, expr: u32) {
+    let key = intern_tp(f, path);
+    let hl = holes_of(f, slot);
+    var hf: usize = 0;
+    var hlen: usize = 0;
+    if (hl != 0) {
+        hf = f.hl_first[hl as usize] as usize;
+        hlen = f.hl_len[hl as usize] as usize;
+    }
+    var tps = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var starts = ArrayList<u32>.new();
+    var ends = ArrayList<u32>.new();
+    var exprs = ArrayList<u32>.new();
+    var placed = false;
+    for (var i: usize = 0; i < hlen; i += 1) {
+        let cur_tp = f.hl_tp[hf + i];
+        let c = tp_cmp(f, cur_tp, key);
+        if (!placed && c == 0) {
+            tps.push(key);
+            certs.push(1);
+            starts.push(start);
+            ends.push(end);
+            exprs.push(expr);
+            placed = true;
+            continue;
+        }
+        if (!placed && c > 0) {
+            tps.push(key);
+            certs.push(1);
+            starts.push(start);
+            ends.push(end);
+            exprs.push(expr);
+            placed = true;
+        }
+        tps.push(cur_tp);
+        certs.push(f.hl_cert[hf + i]);
+        starts.push(f.hl_start[hf + i]);
+        ends.push(f.hl_end[hf + i]);
+        exprs.push(f.hl_expr[hf + i]);
+    }
+    if (!placed) {
+        tps.push(key);
+        certs.push(1);
+        starts.push(start);
+        ends.push(end);
+        exprs.push(expr);
+    }
+    let nhl = intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
+                           exprs.as_slice());
+    set_holes(f, slot, nhl);
+}
+
+fn hl_erase_prefix(f: &mut F, slot: usize, prefix: Slice<u32>) {
+    let hl = holes_of(f, slot);
+    if (hl == 0) {
+        return;
+    }
+    let hf = f.hl_first[hl as usize] as usize;
+    let hlen = f.hl_len[hl as usize] as usize;
+    var tps = ArrayList<u32>.new();
+    var certs = ArrayList<u8>.new();
+    var starts = ArrayList<u32>.new();
+    var ends = ArrayList<u32>.new();
+    var exprs = ArrayList<u32>.new();
+    for (var i: usize = 0; i < hlen; i += 1) {
+        let tp = f.hl_tp[hf + i];
+        if (tp_starts_with(f, tp, prefix)) {
+            continue;
+        }
+        tps.push(tp);
+        certs.push(f.hl_cert[hf + i]);
+        starts.push(f.hl_start[hf + i]);
+        ends.push(f.hl_end[hf + i]);
+        exprs.push(f.hl_expr[hf + i]);
+    }
+    let nhl = intern_holes(f, tps.as_slice(), certs.as_slice(), starts.as_slice(), ends.as_slice(),
+                           exprs.as_slice());
+    set_holes(f, slot, nhl);
+}
+
+fn moved_owner(f: &mut F, kind: u8, root: u32): u32 {
+    if (kind != root_local && kind != root_param) {
+        return none;
+    }
+    let slot = root as usize;
+    if (f.cur[k_w * slot] == absent ||
+        (kind == root_local) == ((f.local_bits[slot] & tb_reference) != 0)) {
+        return none;
+    }
+    return root;
+}
+
+fn build_field_name(v: &View, operand: u32, out: &mut ArrayList<u8>) {
+    out.clear();
+    var parts = ArrayList<u32>.new();
+    var at = operand;
+    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) &&
+           view::count(v, at, CxfTag.args) > 0) {
+        let base = first_arg(v, at);
+        if (v.subs[at as usize] == e_dereference) {
+            if ((bits(v, base) & tb_reference) == 0) {
+                break;
+            }
+            at = base;
+            continue;
+        }
+        parts.push(at);
+        if ((bits(v, base) & tb_reference) != 0) {
+            at = base;
+            continue;
+        }
+        at = base;
+    }
+    if (parts.len() == 0) {
+        out.push(b'?');
+        return;
+    }
+    var i = parts.len();
+    while (i > 0) {
+        i -= 1;
+        if (out.len() > 0) {
+            out.push(b'.');
+        }
+        let seg = view::text(v, v.texts[parts[i] as usize]);
+        if (seg.len() == 0) {
+            out.push(b'?');
+        } else {
+            out.extend_from_slice(seg);
+        }
+    }
+}
+
+fn hl_find(f: &mut F, hl: u32, key: u32): usize {
+    if (hl == 0) {
+        return no_ref;
+    }
+    let hf = f.hl_first[hl as usize] as usize;
+    let hlen = f.hl_len[hl as usize] as usize;
+    for (var i: usize = 0; i < hlen; i += 1) {
+        if (tp_cmp(f, f.hl_tp[hf + i], key) == 0) {
+            return hf + i;
+        }
+    }
+    return no_ref;
+}
+
+fn check_moved(f: &mut F, v: &View, p: usize, overwrite: bool, e: u32) {
+    let owner = moved_owner(f, f.pl_kind[p], f.pl_root[p]);
+    if (owner == none) {
+        return;
+    }
+    let hl = holes_of(f, owner as usize);
+    if (hl == 0) {
+        return;
+    }
+    let pf = f.pl_first[p] as usize;
+    let pl = f.pl_len[p] as usize;
+    var prefix = ArrayList<u32>.new();
+    for (var len: usize = 0; len <= pl; len += 1) {
+        if (len > 0) {
+            let word = f.pl_pool[pf + len - 1];
+            prefix.push(word);
+        }
+        if (overwrite && len == pl) {
+            continue;
+        }
+        let kt = intern_tp(f, prefix.as_slice());
+        let idx = hl_find(f, hl, kt);
+        if (idx == no_ref) {
+            continue;
+        }
+        let cert = f.hl_cert[idx] != 0;
+        var code: u32 = 203;
+        if (cert) {
+            code = 201;
+        }
+        build_field_name(v, first_arg(v, f.hl_expr[idx]), &mut f.d_field);
+        f.d_certain = cert;
+        f.d_overwrite = overwrite;
+        let hs = f.hl_start[idx];
+        let he = f.hl_end[idx];
+        fail(f, code, m_partial_moved_read, v.starts[e as usize], v.ends[e as usize]);
+        note(f, hs, he, "field moved here".bytes());
+        return;
+    }
+    if (overwrite) {
+        return;
+    }
+    var pbuf = ArrayList<u32>.new();
+    pbuf.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
+    let kt = intern_tp(f, pbuf.as_slice());
+    let hf = f.hl_first[hl as usize] as usize;
+    let hlen = f.hl_len[hl as usize] as usize;
+    for (var i: usize = 0; i < hlen; i += 1) {
+        let tp = f.hl_tp[hf + i];
+        if (tp_cmp(f, tp, kt) >= 0) {
+            if (tp_starts_with(f, tp, pbuf.as_slice())) {
+                let cert = f.hl_cert[hf + i] != 0;
+                build_field_name(v, first_arg(v, f.hl_expr[hf + i]), &mut f.d_field);
+                f.d_certain = cert;
+                let hs = f.hl_start[hf + i];
+                let he = f.hl_end[hf + i];
+                fail(f, 206, m_partial_moved_whole, v.starts[e as usize], v.ends[e as usize]);
+                note(f, hs, he, "field moved here".bytes());
+            }
+            break;
+        }
+    }
+}
+
+fn moved_out_at(f: &mut F, p: usize): bool {
+    var owner = moved_owner(f, f.pl_kind[p], f.pl_root[p]);
+    if (owner == none && f.pl_kind[p] == root_param) {
+        return false;
+    }
+    if (owner == none) {
+        return false;
+    }
+    let hl = holes_of(f, owner as usize);
+    if (hl == 0) {
+        return false;
+    }
+    let pf = f.pl_first[p] as usize;
+    let pl = f.pl_len[p] as usize;
+    var pbuf = ArrayList<u32>.new();
+    pbuf.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
+    let kt = intern_tp(f, pbuf.as_slice());
+    let idx = hl_find(f, hl, kt);
+    return idx != no_ref && f.hl_cert[idx] != 0;
+}
+
+fn refills_hole(f: &mut F, p: usize): bool {
+    return f.pl_kind[p] == root_param && moved_out_at(f, p);
+}
+
+fn restore_hole(f: &mut F, p: usize) {
+    if (f.pl_kind[p] != root_param) {
+        return;
+    }
+    let owner = moved_owner(f, f.pl_kind[p], f.pl_root[p]);
+    if (owner == none) {
+        return;
+    }
+    let pf = f.pl_first[p] as usize;
+    let pl = f.pl_len[p] as usize;
+    var pbuf = ArrayList<u32>.new();
+    pbuf.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
+    hl_erase_prefix(f, owner as usize, pbuf.as_slice());
+}
+
+fn check_holes(f: &mut F, v: &View, start: u32, end: u32) {
+    let locals = f.syms.len();
+    for (var slot: usize = 0; slot < locals; slot += 1) {
+        if (f.local_param_mut[slot] == 0) {
+            continue;
+        }
+        let hl = holes_of(f, slot);
+        if (hl == 0) {
+            continue;
+        }
+        let hf = f.hl_first[hl as usize] as usize;
+        let cert = f.hl_cert[hf] != 0;
+        build_field_name(v, first_arg(v, f.hl_expr[hf]), &mut f.d_field);
+        f.d_name.clear();
+        let ms = f.local_mut_start[slot] as usize;
+        let me = f.local_mut_end[slot] as usize;
+        f.d_name.extend_from_slice(f.mut_name_bytes.as_slice()[ms..me]);
+        f.d_certain = cert;
+        let hs = f.hl_start[hf];
+        let he = f.hl_end[hf];
+        fail(f, 206, m_hole_unrestored, start, end);
+        note(f, hs, he, "field moved here".bytes());
+        return;
+    }
+}
+
+fn same_place(v: &View, a: u32, b: u32): bool {
+    if (a == 0 || b == 0) {
+        return false;
+    }
+    let ka = v.subs[a as usize];
+    let kb = v.subs[b as usize];
+    if (ka != kb) {
+        return false;
+    }
+    if (ka == e_name) {
+        return symbol(v, a) >= 0 && symbol(v, a) == symbol(v, b) &&
+               !flag(v, a, CxfTag.link_name) && !flag(v, b, CxfTag.link_name);
+    }
+    if (ka == e_member) {
+        let ca = view::count(v, a, CxfTag.field_indices);
+        let cb = view::count(v, b, CxfTag.field_indices);
+        if (ca != cb) {
+            return false;
+        }
+        for (var i: u32 = 0; i < ca; i += 1) {
+            if (view::num(v, a, CxfTag.field_indices, i) !=
+                view::num(v, b, CxfTag.field_indices, i)) {
+                return false;
+            }
+        }
+        return same_place(v, first_arg(v, a), first_arg(v, b));
+    }
+    if (ka == e_dereference) {
+        return same_place(v, first_arg(v, a), first_arg(v, b));
+    }
+    return false;
+}
+
+fn restorable_value(v: &View, e: u32, sym: i64, uses: &mut usize): bool {
+    let k = v.subs[e as usize];
+    if (k == e_match || k == e_try || view::count(v, e, CxfTag.arms) != 0) {
+        return false;
+    }
+    if (k == e_name && symbol(v, e) == sym) {
+        *uses += 1;
+    }
+    let n = view::count(v, e, CxfTag.args);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let a = view::nth(v, e, CxfTag.args, i);
+        if (a != 0 && !restorable_value(v, a, sym, uses)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 fn val_present(v: Val): bool {
@@ -2202,6 +2772,7 @@ fn store_value(f: &mut F, at: usize, val: Val, level: u32) {
     set_val_res(f, at, val.results);
     set_pend(f, at, val.results);
     set_tags_slot(f, at, val.tags);
+    set_holes(f, at, 0);
     f.cur[k_w * at + w_scope] = level;
     f.root_level[at] = level as i64;
 }
@@ -2303,7 +2874,11 @@ fn fail_linear_ob(f: &mut F, ob: u32, msg: u32, start: u32, end: u32) {
     fail(f, 208, msg, start, end);
 }
 
-fn check_results(f: &mut F, start: u32, end: u32, error_exit: bool) {
+fn check_results(f: &mut F, v: &View, start: u32, end: u32, error_exit: bool) {
+    check_holes(f, v, start, end);
+    if (failed(f)) {
+        return;
+    }
     if (f.held_results != 0) {
         fail(f, 301, m_ob_held_result, start, end);
         return;
@@ -2586,6 +3161,10 @@ fn unite_slot(f: &mut F, dst_k: u8, dst_at: usize, a_k: u8, a_at: usize, b_k: u8
     let tb = slot_word(f, b_k, b_at + w_tags);
     let tags = unite_tags(f, ta, tb);
     set_slot_word(f, dst_k, dst_at + w_tags, tags);
+    let ha = slot_word(f, a_k, a_at + w_holes);
+    let hb = slot_word(f, b_k, b_at + w_holes);
+    let holes = unite_holes(f, ha, hb);
+    set_slot_word(f, dst_k, dst_at + w_holes, holes);
 }
 
 fn enqueue(f: &mut F, g: &G, block: u32) {
@@ -2666,6 +3245,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
                 if (!f.reachable || failed(f)) {
                     return;
                 }
+                check_holes(f, v, v.starts[node as usize], v.ends[node as usize]);
+                if (failed(f)) {
+                    return;
+                }
                 verify_return(f, val.refs, v, node);
                 if (failed(f)) {
                     return;
@@ -2675,10 +3258,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
             let err_exit = e != 0 && v.subs[e as usize] == e_variant &&
                            (view::num(v, e, CxfTag.borrow_source, 0) & 128) != 0 &&
                            symbol(v, e) == 1;
-            check_results(f, v.starts[node as usize], v.ends[node as usize], err_exit);
+            check_results(f, v, v.starts[node as usize], v.ends[node as usize], err_exit);
             return;
         } else if (kind == cfg::st_end) {
-            check_results(f, f.fn_start, f.fn_end, false);
+            check_results(f, v, f.fn_start, f.fn_end, false);
             return;
         } else if (kind == cfg::st_arm_expr) {
             expression(f, g, v, child(v, node, CxfTag.expr), false);
@@ -2826,7 +3409,7 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
     }
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
-    place_paths(f, g, v, place, whole);
+    places(f, g, v, place, whole);
     if (!f.reachable || failed(f)) {
         return;
     }
@@ -2868,6 +3451,12 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
             f.held.push(res | cert);
         }
     }
+    let saved_rplace = f.restore_place;
+    let saved_rval = f.restore_value;
+    let saved_rlo = f.restore_t_lo;
+    let saved_rhi = f.restore_t_hi;
+    let saved_rmoved = f.restore_moved;
+    f.restore_place = 0;
     if (!whole) {
         for (var p = lo; p < hi; p += 1) {
             access(f, p, false, none, none, none, v.starts[s as usize], v.ends[s as usize]);
@@ -2875,12 +3464,23 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
                 return;
             }
         }
+    } else if (!early) {
+        f.restore_place = place;
+        f.restore_value = right;
+        f.restore_t_lo = lo;
+        f.restore_t_hi = hi;
+        f.restore_moved = false;
     }
     if (!early) {
         val = expression(f, g, v, right, false);
-        if (!f.reachable || failed(f)) {
-            return;
-        }
+    }
+    f.restore_place = saved_rplace;
+    f.restore_value = saved_rval;
+    f.restore_t_lo = saved_rlo;
+    f.restore_t_hi = saved_rhi;
+    f.restore_moved = saved_rmoved;
+    if (!f.reachable || failed(f)) {
+        return;
     }
     if (f.held.len() > before_res) {
         f.held.truncate(before_res);
@@ -2891,19 +3491,46 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
         return;
     }
     if (v.subs[place as usize] != e_name && overwritten != 0) {
-        drop_carried(f, overwritten, true, v.starts[s as usize], v.ends[s as usize]);
-        if (failed(f)) {
-            pop_places(f, lo, pool);
-            return;
+        var all_holes = true;
+        for (var p = lo; p < hi; p += 1) {
+            if (!moved_out_at(f, p)) {
+                all_holes = false;
+                break;
+            }
+        }
+        if (!all_holes) {
+            drop_carried(f, overwritten, true, v.starts[s as usize], v.ends[s as usize]);
+            if (failed(f)) {
+                pop_places(f, lo, pool);
+                return;
+            }
         }
     }
     for (var p = lo; p < hi; p += 1) {
         if (f.pl_kind[p] == root_local) {
-            let root = f.syms[f.pl_root[p] as usize];
+            let slot = f.pl_root[p] as usize;
+            let root = f.syms[slot];
             for (var i = mark; i < f.moves.len(); i += 1) {
                 if (f.moves[i] == root) {
                     fail(f, 205, m_overlap, v.starts[s as usize], v.ends[s as usize]);
                     return;
+                }
+            }
+            let hl = holes_of(f, slot);
+            if (hl != 0) {
+                let pf = f.pl_first[p] as usize;
+                let pl = f.pl_len[p] as usize;
+                var prefix = ArrayList<u32>.new();
+                for (var len: usize = 0; len < pl; len += 1) {
+                    if (len > 0) {
+                        let word = f.pl_pool[pf + len - 1];
+                        prefix.push(word);
+                    }
+                    let kt = intern_tp(f, prefix.as_slice());
+                    if (hl_find(f, hl, kt) != no_ref) {
+                        fail(f, 205, m_overlap, v.starts[s as usize], v.ends[s as usize]);
+                        return;
+                    }
                 }
             }
         }
@@ -2984,12 +3611,14 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
         let place_ob = ob_of(v, place);
         for (var p = lo; p < hi; p += 1) {
             if (f.pl_kind[p] != root_local) {
-                if (place_ob != 0 && (f.ob_flags[(place_ob - 1) as usize] & 2) != 0) {
+                if (place_ob != 0 && (f.ob_flags[(place_ob - 1) as usize] & 2) != 0 &&
+                    !refills_hole(f, p)) {
                     fail_linear_ob(f, place_ob, m_ob_ref_assign_linear, v.starts[s as usize],
                                    v.ends[s as usize]);
                     pop_places(f, lo, pool);
                     return;
                 }
+                restore_hole(f, p);
                 continue;
             }
             let at = f.pl_root[p] as usize;
@@ -3022,6 +3651,7 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
             }
             pbuf.clear();
             pbuf.extend_from_slice(f.pl_pool.as_slice()[pf..pf + pl]);
+            hl_erase_prefix(f, at, pbuf.as_slice());
             if (widened) {
                 reinstate(f, at, pbuf.as_slice(), place_ob);
                 if (failed(f)) {
@@ -3478,7 +4108,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
                 if (failed(f)) {
                     return empty_val();
                 }
-                check_results(f, v.starts[e as usize], v.ends[e as usize], true);
+                check_results(f, v, v.starts[e as usize], v.ends[e as usize], true);
                 if (failed(f)) {
                     return empty_val();
                 }
@@ -3555,7 +4185,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
     if (k == e_raw_address) {
         let lo = f.pl_kind.len();
         let pool = f.pl_pool.len();
-        place_paths(f, g, v, first_arg(v, e), false);
+        places(f, g, v, first_arg(v, e), false);
         pop_places(f, lo, pool);
         return unknown(f, ob, opt);
     }
@@ -3585,7 +4215,7 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
         if (ob != 0 && !projected) {
             let lo = f.pl_kind.len();
             let pool = f.pl_pool.len();
-            place_paths(f, g, v, operand, false);
+            places(f, g, v, operand, false);
             if (!failed(f)) {
                 consume_range(f, lo, f.pl_kind.len());
             }
@@ -3597,12 +4227,20 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
         if (!noncopyable) {
             return val;
         }
+        if (op_k == e_member) {
+            move_field(f, g, v, e, val);
+            return val;
+        }
         if (op_k == e_index) {
             fail(f, 206, m_index_move, v.starts[e as usize], v.ends[e as usize]);
             return empty_val();
         }
-        if (flag(v, operand, CxfTag.link_name)) {
+        if (op_k == e_name && flag(v, operand, CxfTag.link_name)) {
             fail(f, 205, m_static_move, v.starts[e as usize], v.ends[e as usize]);
+            return empty_val();
+        }
+        if (op_k != e_name) {
+            fail(f, 902, m_move_place_unsupp, v.starts[e as usize], v.ends[e as usize]);
             return empty_val();
         }
         let sym = symbol(v, operand);
@@ -3712,7 +4350,7 @@ fn member_deref(f: &mut F, g: &G, v: &View, e: u32, k: u8, inspect: bool): Val {
     f.consume_next = false;
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
-    place_paths(f, g, v, e, false);
+    places(f, g, v, e, false);
     if (!f.reachable || failed(f)) {
         return empty_val();
     }
@@ -4528,7 +5166,10 @@ fn access_local(f: &mut F, at: usize, write: bool, mutable: bool, v: &View, site
     let p = f.pl_kind.len();
     let pool = f.pl_pool.len();
     push_place(f, root_local, at as u32, pool as u32, 0, 0, mutable, true);
-    access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
+    check_moved(f, v, p, false, site);
+    if (!failed(f)) {
+        access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
+    }
     pop_places(f, p, pool);
 }
 
@@ -4536,7 +5177,7 @@ fn access_local(f: &mut F, at: usize, write: bool, mutable: bool, v: &View, site
 fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool, site: u32) {
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
-    place_paths(f, g, v, e, false);
+    places(f, g, v, e, false);
     for (var p = lo; p < f.pl_kind.len(); p += 1) {
         if (failed(f)) {
             break;
@@ -4584,7 +5225,7 @@ fn subslice(f: &mut F, g: &G, v: &View, e: u32): Val {
         }
         retain_val(f, operand);
     } else {
-        place_paths(f, g, v, base, false);
+        places(f, g, v, base, false);
         if (!f.reachable || failed(f)) {
             return empty_val();
         }
@@ -4651,7 +5292,7 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
     if (ptr != 0) {
         let lo = f.pl_kind.len();
         let pool = f.pl_pool.len();
-        place_paths(f, g, v, ptr, false);
+        places(f, g, v, ptr, false);
         var chain_rev = ArrayList<u32>.new();
         var at = operand;
         while (v.subs[at as usize] != e_dereference) {
@@ -4690,7 +5331,7 @@ fn borrow_expr(f: &mut F, g: &G, v: &View, e: u32): Val {
     let carry = (bits(v, operand) & tb_borrow) != 0;
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
-    place_paths(f, g, v, operand, false);
+    places(f, g, v, operand, false);
     var res = unknown(f, ob_of(v, e), opt_of(v, e));
     for (var p = lo; p < f.pl_kind.len(); p += 1) {
         if (!f.reachable || failed(f)) {
@@ -5637,6 +6278,209 @@ fn reborrow_root(v: &View, arg: u32): u32 {
     return 0;
 }
 
+fn places(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
+    let lo = f.pl_kind.len();
+    place_paths(f, g, v, e, overwrite);
+    if (!f.reachable || failed(f)) {
+        return;
+    }
+    for (var p = lo; p < f.pl_kind.len(); p += 1) {
+        check_moved(f, v, p, overwrite, e);
+        if (failed(f)) {
+            return;
+        }
+    }
+}
+
+fn move_restore(f: &mut F, v: &View, e: u32, root: u32, moved_val: Val) {
+    let op = first_arg(v, e);
+    if (f.restore_place == 0 || f.restore_moved || !same_place(v, op, f.restore_place)) {
+        fail(f, 902, m_move_restore_dup, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    if (flag(v, e, CxfTag.op)) {
+        fail(f, 206, m_move_cleanup, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    var uses: usize = 0;
+    if (!restorable_value(v, f.restore_value, symbol(v, root), &mut uses) || uses != 1) {
+        fail(f, 201, m_move_restore_unreadable, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    for (var p = f.restore_t_lo; p < f.restore_t_hi; p += 1) {
+        access(f, p, true, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        if (failed(f)) {
+            return;
+        }
+    }
+    let certain = bs_single(f, moved_val.refs);
+    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref;
+         id = next_ref(f, moved_val.refs, id)) {
+        let lp = loan_place(f, id, certain);
+        let pool_at = f.pl_first[lp] as usize;
+        let w = f.pl_mut[lp] != 0;
+        access(f, lp, w, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        pop_places(f, lp, pool_at);
+        if (failed(f)) {
+            return;
+        }
+    }
+    f.restore_moved = true;
+}
+
+fn move_out(f: &mut F, g: &G, v: &View, e: u32, root: u32, hops: usize, path: Slice<u32>,
+            moved_val: Val) {
+    let rsym = symbol(v, root);
+    let rslot = find(f, rsym);
+    let is_mut_param = rslot != 0xffffffff && f.local_param_mut[rslot] != 0 &&
+                       !flag(v, root, CxfTag.link_name);
+    if (!is_mut_param || hops != 1 || path.len() == 0) {
+        fail(f, 902, m_move_out_nested, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    if (flag(v, e, CxfTag.op)) {
+        fail(f, 206, m_move_cleanup, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    if (f.cur[k_w * rslot] != absent && refs_of(f, rslot) == 0) {
+        f.d_name.clear();
+        f.d_name.extend_from_slice(view::text(v, v.texts[root as usize]));
+        fail(f, 206, m_move_out_dead, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    let lo = f.pl_kind.len();
+    let pool = f.pl_pool.len();
+    places(f, g, v, first_arg(v, e), false);
+    if (!f.reachable || failed(f)) {
+        pop_places(f, lo, pool);
+        return;
+    }
+    for (var p = lo; p < f.pl_kind.len(); p += 1) {
+        var same = f.pl_kind[p] == root_param && f.pl_root[p] == rslot as u32 &&
+                   f.pl_len[p] as usize == path.len();
+        if (same) {
+            let pf = f.pl_first[p] as usize;
+            for (var k: usize = 0; k < path.len(); k += 1) {
+                if (f.pl_pool[pf + k] != path[k]) {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (!same) {
+            f.d_name.clear();
+            f.d_name.extend_from_slice(view::text(v, v.texts[root as usize]));
+            pop_places(f, lo, pool);
+            fail(f, 206, m_move_out_provenance, v.starts[e as usize], v.ends[e as usize]);
+            return;
+        }
+        access(f, p, true, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        if (failed(f)) {
+            pop_places(f, lo, pool);
+            return;
+        }
+    }
+    pop_places(f, lo, pool);
+    let certain = bs_single(f, moved_val.refs);
+    for (var id = next_ref(f, moved_val.refs, no_ref); id != no_ref;
+         id = next_ref(f, moved_val.refs, id)) {
+        let lp = loan_place(f, id, certain);
+        let pool_at = f.pl_first[lp] as usize;
+        let w = f.pl_mut[lp] != 0;
+        access(f, lp, w, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        pop_places(f, lp, pool_at);
+        if (failed(f)) {
+            return;
+        }
+    }
+}
+
+fn move_field(f: &mut F, g: &G, v: &View, e: u32, moved_val: Val) {
+    var path_rev = ArrayList<u32>.new();
+    var at = first_arg(v, e);
+    var through = false;
+    var hops: usize = 0;
+    while ((v.subs[at as usize] == e_member || v.subs[at as usize] == e_dereference) &&
+           view::count(v, at, CxfTag.args) > 0) {
+        let ak = v.subs[at as usize];
+        let base = first_arg(v, at);
+        let bb = bits(v, base);
+        if (ak == e_dereference || (bb & tb_reference) != 0) {
+            if ((bb & tb_reference) == 0) {
+                break;
+            }
+            if ((bb & tb_noncopyable) == 0) {
+                fail(f, 206, m_move_shared, v.starts[e as usize], v.ends[e as usize]);
+                return;
+            }
+            through = true;
+            hops += 1;
+            if (ak == e_dereference) {
+                at = base;
+                continue;
+            }
+        }
+        if (view::num(v, at, CxfTag.struct_type, 0) != 0) {
+            fail(f, 902, m_move_struct_unsupp, v.starts[e as usize], v.ends[e as usize]);
+            return;
+        }
+        let dt_id = view::num(v, at, CxfTag.destructor_target, 0);
+        if (dt_id != 0) {
+            var destructuring = false;
+            if (v.subs[base as usize] == e_name && symbol(v, base) >= 0) {
+                let dslot = find(f, symbol(v, base));
+                if (dslot != 0xffffffff && f.local_destructured[dslot] != 0) {
+                    destructuring = true;
+                }
+            }
+            if (!destructuring) {
+                f.d_name.clear();
+                f.d_name.extend_from_slice(view::text(v, dt_id));
+                fail(f, 206, m_move_destructor, v.starts[e as usize], v.ends[e as usize]);
+                return;
+            }
+        }
+        path_rev.push(view::num(v, at, CxfTag.field_indices, 0));
+        at = base;
+    }
+    if (v.subs[at as usize] == e_name && flag(v, at, CxfTag.link_name)) {
+        fail(f, 205, m_static_move, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    if (v.subs[at as usize] != e_name) {
+        fail(f, 902, m_move_place_unsupp, v.starts[e as usize], v.ends[e as usize]);
+        return;
+    }
+    var path = ArrayList<u32>.new();
+    var pi = path_rev.len();
+    while (pi > 0) {
+        pi -= 1;
+        let word = path_rev[pi];
+        path.push(word);
+    }
+    let operand = first_arg(v, e);
+    if (through && f.restore_place != 0 && same_place(v, operand, f.restore_place)) {
+        move_restore(f, v, e, at, moved_val);
+        return;
+    }
+    if (through) {
+        move_out(f, g, v, e, at, hops, path.as_slice(), moved_val);
+        if (failed(f)) {
+            return;
+        }
+    } else {
+        places_access(f, g, v, operand, true, e);
+        if (failed(f)) {
+            return;
+        }
+    }
+    let root_slot = find(f, symbol(v, at));
+    if (!f.reachable || root_slot == 0xffffffff || f.cur[k_w * root_slot] == absent) {
+        return;
+    }
+    hl_set_entry(f, root_slot, path.as_slice(), v.starts[e as usize], v.ends[e as usize], e);
+}
+
 // borrowing.cpp `place_paths` on the subset, onto the place stack.
 fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     if (failed(f)) {
@@ -6246,7 +7090,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): Val {
     } else {
         let lo = f.pl_kind.len();
         let pool = f.pl_pool.len();
-        place_paths(f, g, v, arg, false);
+        places(f, g, v, arg, false);
         for (var p = lo; p < f.pl_kind.len(); p += 1) {
             if (!f.reachable || failed(f)) {
                 return empty_val();
@@ -6862,6 +7706,10 @@ fn leaving_arm(f: &mut F, g: &G, v: &View, body: u32) {
             if (!f.reachable || failed(f)) {
                 continue;
             }
+            check_holes(f, v, v.starts[st as usize], v.ends[st as usize]);
+            if (failed(f)) {
+                return;
+            }
             verify_return(f, val.refs, v, st);
             if (failed(f)) {
                 return;
@@ -6871,7 +7719,7 @@ fn leaving_arm(f: &mut F, g: &G, v: &View, body: u32) {
         let err_exit = ex != 0 && v.subs[ex as usize] == e_variant &&
                        (view::num(v, ex, CxfTag.borrow_source, 0) & 128) != 0 &&
                        symbol(v, ex) == 1;
-        check_results(f, v.starts[st as usize], v.ends[st as usize], err_exit);
+        check_results(f, v, v.starts[st as usize], v.ends[st as usize], err_exit);
         if (failed(f)) {
             return;
         }
@@ -7524,6 +8372,88 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
         out.extend_from_slice(
             "`*dest` already holds (same-loan store); pass a local's `&mut` (or assign it ".bytes());
         out.extend_from_slice("directly) to give it new loans".bytes());
+    } else if (m == m_partial_moved_read) {
+        out.extend_from_slice("field '".bytes());
+        out.extend_from_slice(f.d_field.as_slice());
+        if (f.d_certain) {
+            out.extend_from_slice("' was moved".bytes());
+        } else {
+            out.extend_from_slice("' may have been moved".bytes());
+        }
+        if (f.d_overwrite) {
+            out.extend_from_slice("; reinitialise the field as a whole".bytes());
+        }
+    } else if (m == m_partial_moved_whole) {
+        if (f.d_certain) {
+            out.extend_from_slice("value is partially moved: field '".bytes());
+            out.extend_from_slice(f.d_field.as_slice());
+            out.extend_from_slice("' was moved".bytes());
+        } else {
+            out.extend_from_slice("value may be partially moved: field '".bytes());
+            out.extend_from_slice(f.d_field.as_slice());
+            out.extend_from_slice("' may have been moved".bytes());
+        }
+        out.extend_from_slice("; reinitialise it before using the whole value".bytes());
+    } else if (m == m_move_shared) {
+        out.extend_from_slice(
+            "cannot move a field out through a shared reference (only a `&mut` place restored ".bytes());
+        out.extend_from_slice("before every exit may move)".bytes());
+    } else if (m == m_move_struct_unsupp) {
+        out.extend_from_slice(
+            "partial moves through references or owned allocations are not implemented".bytes());
+    } else if (m == m_move_destructor) {
+        out.extend_from_slice("cannot move a field out of '".bytes());
+        out.extend_from_slice(f.d_name.as_slice());
+        out.extend_from_slice("': it has a custom destructor (move the whole value instead)".bytes());
+    } else if (m == m_move_place_unsupp) {
+        out.extend_from_slice("partial moves of noncopyable places are not implemented".bytes());
+    } else if (m == m_move_restore_unreadable) {
+        out.extend_from_slice(
+            "the moved place is unreadable until the store restores it: the value may name its ".bytes());
+        out.extend_from_slice(
+            "root only inside the `move`, without `match` or `try` (read what you need before ".bytes());
+        out.extend_from_slice("the statement)".bytes());
+    } else if (m == m_move_cleanup) {
+        out.extend_from_slice(
+            "cannot move a field that needs cleanup out through a reference (take it with ".bytes());
+        out.extend_from_slice("`memory::replace`)".bytes());
+    } else if (m == m_move_out_nested) {
+        out.extend_from_slice(
+            "a field moves out through a reference only from a `&mut` parameter's referent ".bytes());
+        out.extend_from_slice(
+            "(one reference deep), or when the same statement stores it back (`self.f = ".bytes());
+        out.extend_from_slice("(move self.f).slice(1, n)`)".bytes());
+    } else if (m == m_move_restore_dup) {
+        out.extend_from_slice(
+            "a field moves out through a reference only when the same statement stores it back ".bytes());
+        out.extend_from_slice("(`self.f = (move self.f).slice(1, n)`)".bytes());
+    } else if (m == m_move_out_dead) {
+        out.extend_from_slice("field of '*".bytes());
+        out.extend_from_slice(f.d_name.as_slice());
+        out.extend_from_slice("' moves out here but '".bytes());
+        out.extend_from_slice(f.d_name.as_slice());
+        out.extend_from_slice(
+            "' is not used again, so the field is never restored before the exit (store it ".bytes());
+        out.extend_from_slice("back first)".bytes());
+    } else if (m == m_move_out_provenance) {
+        out.extend_from_slice("cannot move a field out through '".bytes());
+        out.extend_from_slice(f.d_name.as_slice());
+        out.extend_from_slice(
+            "': it may not designate the incoming referent (e.g. after a reassignment); move ".bytes());
+        out.extend_from_slice(
+            "out only through the incoming reference, or take it with `memory::replace`".bytes());
+    } else if (m == m_hole_unrestored) {
+        out.extend_from_slice("field '".bytes());
+        out.extend_from_slice(f.d_field.as_slice());
+        out.extend_from_slice("' of '*".bytes());
+        out.extend_from_slice(f.d_name.as_slice());
+        if (f.d_certain) {
+            out.extend_from_slice("' was".bytes());
+        } else {
+            out.extend_from_slice("' may have been".bytes());
+        }
+        out.extend_from_slice(
+            " moved out and is not restored before this exit (store it back first)".bytes());
     } else if (m == m_conflict) {
         let mutable = f.ln_mut[f.c_loan as usize] != 0;
         if (f.c_certain) {
