@@ -14042,10 +14042,34 @@ fn request_check(c: &mut C, k: usize): u8 {
             return request_unmet(c, k, arg, "Copy".bytes(), p, "E0102", why.as_slice());
         }
         if ((marks & tpm_plain) != 0) {
-            return punt(c, "instance-plain");
+            c.f_tmp.clear();
+            let r = plain_leaf(c, arg);
+            if (r == 2) {
+                return punt(c, "instance-plain");
+            }
+            if (r == 3) {
+                return punt(c, "type-display");
+            }
+            if (r == 0) {
+                return request_tail(c, k, arg, "Plain".bytes(), p, "E0832");
+            }
         }
-        if ((marks & (tpm_share | tpm_transfer | tpm_reload)) != 0) {
-            return punt(c, "instance-marker");
+        let kinds: u8[3] = [tpm_share, tpm_transfer, tpm_reload];
+        for (var m: usize = 0; m < 3; m += 1) {
+            if ((marks & kinds[m]) == 0) {
+                continue;
+            }
+            c.f_tmp.clear();
+            let r = marker_leaf(c, arg, m as u8);
+            if (r == 2) {
+                return punt(c, "instance-marker");
+            }
+            if (r == 3) {
+                return punt(c, "type-display");
+            }
+            if (r == 0) {
+                return request_tail(c, k, arg, marker_kind_name(m as u8), p, marker_kind_code(m as u8));
+            }
         }
         let ifs = c.g.tp_if_first[p] as usize;
         for (var j = ifs; j < ifs + c.g.tp_if_count[p] as usize; j += 1) {
@@ -14182,6 +14206,164 @@ fn copy_part(c: &mut C, t: u32): bool {
         c.f_tmp.extend_from_slice(" does not copy".bytes());
     }
     return true;
+}
+
+// request_unmet with the reason in `f_tmp` as its ": <why>" tail (empty = none).
+fn request_tail(c: &mut C, k: usize, arg: u32, bound: Slice<u8>, p: usize, code: StringView): u8 {
+    var why = ArrayList<u8>.new();
+    if (c.f_tmp.len() != 0) {
+        why.extend_from_slice(": ".bytes());
+        why.extend_from_slice(c.f_tmp.as_slice());
+    }
+    return request_unmet(c, k, arg, bound, p, code, why.as_slice());
+}
+
+// checker.cpp plain_rule for a concrete `t`, the leaf + composite forms only (D-P3.143): 1 =
+// Plain, 0 = not (the reason onto `f_tmp`), 2 = a nominal / unknown leaf (punt), 3 = a display
+// punt. Structs need the layout pass, so they still punt.
+fn plain_leaf(c: &mut C, t: u32): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_array) {
+        if (c.types.second(t) == table::unsized) {
+            c.f_tmp.extend_from_slice("an unsized array view".bytes());
+            return 0;
+        }
+        let at = c.f_tmp.len();
+        c.f_tmp.extend_from_slice("its element ".bytes());
+        let e = c.types.operand(t);
+        let r = plain_leaf(c, e);
+        if (r == 1) {
+            c.f_tmp.truncate(at);
+        }
+        return r;
+    }
+    var tail = "";
+    if (k == table::k_ptr || k == table::k_cptr) {
+        tail = " is a pointer (not every address is valid)";
+    } else if (k == table::k_shared || k == table::k_mut) {
+        tail = " is a reference";
+    } else if (k == table::k_dyn) {
+        tail = " is an interface";
+    } else if (k == table::k_fn) {
+        tail = " is a function pointer";
+    } else if (k == table::k_owner) {
+        tail = " is an owner";
+    } else if (k == table::k_optional) {
+        tail = " is an optional (its tag has invalid bit patterns)";
+    } else if (k == table::k_result) {
+        tail = " is a result";
+    } else if (k == table::k_scalar) {
+        let n = c.names.bytes_of(c.types.operand(t));
+        if (floating(n) || (bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !slice::eq<u8>(n, "char".bytes()))) {
+            return 1;
+        }
+        if (slice::eq<u8>(n, "bool".bytes())) {
+            c.f_tmp.extend_from_slice("`bool` has only 2 valid bit patterns".bytes());
+            return 0;
+        }
+        if (slice::eq<u8>(n, "char".bytes())) {
+            c.f_tmp.extend_from_slice("`char` bit patterns above 0x10FFFF or in the surrogate range are invalid".bytes());
+            return 0;
+        }
+        if (slice::eq<u8>(n, "void".bytes())) {
+            c.f_tmp.extend_from_slice("`void` has no bytes".bytes());
+            return 0;
+        }
+        return 2;
+    } else {
+        return 2;
+    }
+    if (!shown_type(c, t)) {
+        return 3;
+    }
+    c.f_tmp.extend_from_slice(tail.bytes());
+    return 0;
+}
+
+fn marker_kind_name(m: u8): Slice<u8> {
+    if (m == 0) {
+        return "Share".bytes();
+    }
+    if (m == 1) {
+        return "Transfer".bytes();
+    }
+    return "ReloadSafe".bytes();
+}
+
+fn marker_kind_code(m: u8): StringView {
+    if (m == 2) {
+        return "E0864";
+    }
+    return "E0863";
+}
+
+// checker.cpp marker_rule (m: 0 Share, 1 Transfer, 2 ReloadSafe) for a concrete `t`, the
+// leaf + composite forms only (D-P3.143); codes as plain_leaf. Nominals (fields, opt-ins,
+// InteriorMut, borrows) still punt.
+fn marker_leaf(c: &mut C, t: u32, m: u8): u8 {
+    let k = c.types.kind(t);
+    if (k == table::k_scalar) {
+        return 1;
+    }
+    var tail = "";
+    if (k == table::k_ptr || k == table::k_cptr) {
+        tail = " is a raw pointer";
+    } else if (k == table::k_dyn) {
+        tail = " is an interface (dynamic type unknown)";
+    } else if (k == table::k_fn) {
+        if (m != 2) {
+            return 1;
+        }
+        tail = " is a function pointer";
+    } else if (k == table::k_shared || k == table::k_mut) {
+        let e = c.types.operand(t);
+        if (m == 2) {
+            tail = " is a borrowed reference";
+        } else if (c.types.kind(e) == table::k_dyn) {
+            tail = " is an interface reference";
+        } else {
+            var inner = m;
+            if (k == table::k_shared) {
+                inner = 0;
+            }
+            return marker_part(c, e, inner, "its referent ");
+        }
+    } else if (k == table::k_owner) {
+        let e = c.types.operand(t);
+        if (c.types.kind(e) == table::k_dyn) {
+            tail = " owns an interface value";
+        } else {
+            return marker_part(c, e, m, "its element ");
+        }
+    } else if (k == table::k_array || k == table::k_optional) {
+        let e = c.types.operand(t);
+        return marker_part(c, e, m, "its element ");
+    } else if (k == table::k_result) {
+        let e = c.types.operand(t);
+        let r = marker_part(c, e, m, "its value ");
+        if (r != 1) {
+            return r;
+        }
+        let x = c.types.second(t);
+        return marker_part(c, x, m, "its error ");
+    } else {
+        return 2;
+    }
+    if (!shown_type(c, t)) {
+        return 3;
+    }
+    c.f_tmp.extend_from_slice(tail.bytes());
+    return 0;
+}
+
+fn marker_part(c: &mut C, t: u32, m: u8, prefix: StringView): u8 {
+    let at = c.f_tmp.len();
+    c.f_tmp.extend_from_slice(prefix.bytes());
+    let r = marker_leaf(c, t, m);
+    if (r == 1) {
+        c.f_tmp.truncate(at);
+    }
+    return r;
 }
 
 // "`<display_type(t)>`" onto f_tmp.

@@ -3851,6 +3851,74 @@ fn main(): i32 {
 }
 
 # P3.4b (D-P3.140): `ReloadSafe` is a marker bound (a parameter arg meets it by declaring it)
+MARKER_ARG_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct P<T: Plain> { x: i32; }
+
+struct S<T: Share> { x: i32; }
+
+struct X<T: Transfer> { x: i32; }
+
+struct R<T: ReloadSafe> { x: i32; }
+
+fn p1(a: &P<u32>, b: &P<f64>, c: &P<u8[4]>): i32 {
+    return 0;
+}
+
+fn p2(a: &P<bool>): i32 {
+    return 0;
+}
+
+fn p3(a: &P<char[2]>): i32 {
+    return 0;
+}
+
+fn p4(a: &P<i32*>): i32 {
+    return 0;
+}
+
+fn p5(a: &P<i32?>): i32 {
+    return 0;
+}
+
+fn s1(a: &S<u32>, b: &S<i32[3]>, c: &S<Result<u8, i64>>): i32 {
+    return 0;
+}
+
+fn s2(a: &S<u8*>): i32 {
+    return 0;
+}
+
+fn s3(a: &S<&dyn Show>): i32 {
+    return 0;
+}
+
+fn x1(a: &X<(u8*)?>): i32 {
+    return 0;
+}
+
+fn x2(a: &X<Result<u8, i8*>>): i32 {
+    return 0;
+}
+
+fn r1(a: &R<u64>, b: &R<i16[2]>): i32 {
+    return 0;
+}
+
+fn r2(a: &R<u16*>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 RELOAD_SAFE_FILES = {
     "main.cx": """module main;
 
@@ -6776,6 +6844,13 @@ def crux_checker(cruxc, work):
         "type main::B does not implement Conv"])
     types_parity(cruxc, work, "conditional-requests", CONDITIONAL_REQUEST_FILES, [
         "type main::Box<main::No> does not implement Show"])
+    types_parity(cruxc, work, "marker-args", MARKER_ARG_FILES, [
+        "type bool does not implement Plain, required by the bound of 'T' in P: `bool` has only 2",
+        "in P: its element `char` bit patterns",
+        "type u8* does not implement Share, required by the bound of 'T' in S: `u8*` is a raw",
+        "in X: its error `i8*` is a raw pointer",
+        "type u16* does not implement ReloadSafe, required by the bound of 'T' in R: `u16*` is a raw",
+    ])
     types_parity(cruxc, work, "reload-safe", RELOAD_SAFE_FILES, [
         "duplicate bound 'ReloadSafe'",
         "a conditional conformance bound is an interface; marker and closure bounds are not implemented here",
