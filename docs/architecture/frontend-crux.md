@@ -339,7 +339,8 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
 
 - `CXF_ABI_VERSION` 2 (P3.1: `cxf_lex`, `CxfTokens`, `CxfLexStatus`); bump on any `abi.cx` change; startup
   handshake mismatch = E9000.
-- Test dumps `crux-tokens-1`, `crux-ast-1`, `crux-types-1`, `crux-resolve-1` (text, versioned header; bump on change).
+- Test dumps `crux-tokens-1`, `crux-ast-1`, `crux-types-1`, `crux-resolve-1`, `crux-borrow-1` (text, versioned
+  header; bump on change). ABI 7 = `cxf_borrow` (P3.5 B0).
 - Cache formats unchanged: `crux-summary-3`, `crux-cgu-9`, `crux-iface-4`, `crux-deep-14`. Crux must emit the same
   bytes / surface text; a step that must change one bumps per fast-builds-p2.md rules.
 - Timings JSON 0.2 additive (`cx.*`), bench JSON `/1` additive (`frontend`). Compiler minor per phase end; cutover = 0.5.0.
@@ -1259,3 +1260,19 @@ checked bodies: until lane B's body parity (c2-c7) the Crux borrow pass reads th
 Per slice: fixture failing on the base binary, G1 + G7 + frontend_diff `borrow` 0 diffs + ctest
 frontend-cx / -diff + touched borrow tests. Risks: borrow_ssa use (B4 decides port vs equivalent),
 C++ borrow churn (churn policy: port the tip, re-diff per rebase).
+
+B0 built (`p3-4b17` tip, D-P3.153-157). D-P3.153 dump `crux-borrow-1` (src/borrow_dump.cpp): one block
+per full borrow run that finishes (`file <entry> borrow <side>`), `unit <i> <module>`, per checked fn in
+check order `fn <link name>` + `work <units>` + its `diag` lines (no related notes yet: B4 adds them with
+the E02xx texts); root-only (LSP) runs and runs the error limit stops write none. D-P3.154 while the dump
+is on the borrow pass runs serially (like the borrow log), so record order = check order. D-P3.155 seam
+`cxf_borrow` (ABI 7: CxfBorrowInput / CxfBorrowed / CxfBorrowStatus): facts format 1 = unit count, per
+unit module name + the fns the C++ pass checked (link names); the Crux side
+(`compiler/src/borrow/dump.cx`) re-bounds every word / range (trailing words, ranges past the bytes,
+counts past the words = invalid; `borrow` selftest one case per bound) and prints each fn
+`unsupported not-ported`. B1-B5 widen the facts with the checked body view and replace the tails.
+D-P3.156 frontend_diff mode `borrow`: a crux fn `unsupported <reason>` takes the crux line on both sides
+when the fn names agree (counted skip); a missing / extra fn stays a diff; ctest `frontend-diff-borrow`.
+D-P3.157 fixture `borrow_parity` (test_frontend_cx.py): read / bump / conflict (E0202) / loop / branch /
+main, C++ fn list + work + diag lines, Crux same fns unsupported. Corpus: 361 compared, 2205 fns, 0
+checked, 2205 not-ported, 0 new diffs.
