@@ -49,7 +49,7 @@ static void crux_hex(const unsigned char* bytes, size_t size) {
 // Synchronization.lib. An import library adds nothing to a program that never calls them.
 #pragma comment(lib, "synchronization.lib")
 extern IMAGE_DOS_HEADER __ImageBase;
-__attribute__((noinline)) static void crux_trace(void) {
+__attribute__((noinline)) static void crux_trace(unsigned skip) {
     const unsigned char* base = (const unsigned char*)&__ImageBase;
     const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + __ImageBase.e_lfanew);
     const DWORD image = nt->OptionalHeader.SizeOfImage;
@@ -77,7 +77,7 @@ __attribute__((noinline)) static void crux_trace(void) {
     }
     fputc('\n', stderr);
     void* frames[CRUX_TRACE_FRAMES];
-    const USHORT count = RtlCaptureStackBackTrace(2, CRUX_TRACE_FRAMES, frames, NULL);
+    const USHORT count = RtlCaptureStackBackTrace(1 + skip, CRUX_TRACE_FRAMES, frames, NULL);
     unsigned printed = 0;
     for (USHORT i = 0; i < count; ++i) {
         const unsigned char* pc = (const unsigned char*)frames[i];
@@ -150,19 +150,20 @@ static _Unwind_Reason_Code crux_frame(struct _Unwind_Context* context, void* dat
     }
     return _URC_NO_REASON;
 }
-__attribute__((noinline)) static void crux_trace(void) {
+__attribute__((noinline)) static void crux_trace(unsigned skip) {
     CruxImage image = {0, 0, 0, NULL, 0};
     dl_iterate_phdr(crux_image, &image);
     fputs("crux-trace build-id=", stderr);
     crux_hex(image.id, image.id_size);
     fputc('\n', stderr);
-    CruxWalk walk = {&image, 2, 0, 0};
+    CruxWalk walk = {&image, 1 + skip, 0, 0};
     _Unwind_Backtrace(crux_frame, &walk);
 }
 #else
 // H1.6b (D525): other hosts (macOS) print the header only, no frames, until an image walk exists
 // for them (Mach-O LC_UUID + dyld image base).
-static void crux_trace(void) {
+static void crux_trace(unsigned skip) {
+    (void)skip;
     fputs("crux-trace build-id=\n", stderr);
 }
 #endif
@@ -348,10 +349,9 @@ void crux_rt_set_panic_hook(CruxPanicHook hook) {
 // empty literal (the MSVC STL's) onto it, which then reads into the redzone.
 static char crux_no_text[1];
 
-void crux_rt_panic_report(const CruxPanicInfo* info) {
-    if (!info) {
-        return;
-    }
+// `skip` = runtime frames above this one the trace drops, so `crux-frame 0` is the code that
+// panicked (or a panic hook calling crux_rt_panic_report), never the runtime (H1.6 D85).
+__attribute__((noinline)) static void crux_report(const CruxPanicInfo* info, unsigned skip) {
     crux_rt_flush_stdout(); // skips while another thread holds the buffer (R8.5)
     if (info->thread.len > 0 && info->thread.ptr) {
         fprintf(stderr, "thread '%.*s' panicked at %.*s:%llu:%llu: %.*s\n", (int)info->thread.len,
@@ -364,8 +364,14 @@ void crux_rt_panic_report(const CruxPanicInfo* info) {
                 (unsigned long long)info->column, (int)info->message.len,
                 info->message.ptr ? info->message.ptr : crux_no_text);
     }
-    crux_trace();
+    crux_trace(skip + 1);
     fflush(stderr);
+}
+
+void crux_rt_panic_report(const CruxPanicInfo* info) {
+    if (info) {
+        crux_report(info, 1);
+    }
 }
 
 _Noreturn void crux_rt_panic_exit(void) {
@@ -390,7 +396,7 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
         }
         fprintf(stderr, "crux recursive panic: %s at %s:%u:%u\n", category ? category : crux_no_text,
                 file ? file : crux_no_text, line, column);
-        crux_trace();
+        crux_trace(1);
         fflush(stderr);
         crux_panic_exit();
     }
@@ -417,7 +423,7 @@ _Noreturn void crux_panic(const char* category, const char* file, unsigned line,
         crux_panic_hook(&info);
         crux_panic_exit();
     }
-    crux_rt_panic_report(&info);
+    crux_report(&info, 1);
     crux_panic_exit();
 }
 // R5.1a (r5-alloc-collections.md): every block has a power-of-two alignment. Up to
