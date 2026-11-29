@@ -1373,3 +1373,35 @@ blocks x words, no caps (representation only); perf revisit in B7. Fixture `borr
 live refs, hashed set), `$drop.G`; asserts `ref`, `U`, `addressed`, `in #` lines (fail on base). Next
 = B4: port `evaluate()` (borrowing.cpp transfer) incl. places + loans, then the E0201 / E0202 / E0205 /
 E0206 texts.
+
+B4 slice 1 built (`p3-5b3`, D-P3.191-195): `borrow/flow.cx` = borrowing.cpp `analyse()` forward pass
+on the loan-free subset; bodies outside it punt with a counted reason. D-P3.191 the dump prints each
+diagnostic's related notes (`      related s..e "msg"`, both sides; C++ `borrow_dump_diagnostics`), so
+"moved here" is compared too. D-P3.192 frontend_diff `borrow`: a crux section with `    work -` =
+checked; the cxx `    work N` is rewritten to `    work -` and the diag / related lines must match (the
+work-unit meter + budget is B6; stats `checked`). D-P3.193 slice 1 subset = no loans anywhere (no
+param / local / expr type with borrow bits, no call borrow fields, no destructure, Assign place = Name,
+no match arms, no `??`): there the C++ sparse and dense engines agree (D182: a sparse reject replays
+dense), so Crux runs the dense rank-priority worklist only (joined = unite of predecessor outs in edge
+order, loop head `unite(entry, joined)`, skip when joined == entry). Ported: Name read (E0201 Moved /
+E0203 MaybeMoved "place was moved" + "moved here", E0205 noncopyable copy / static copy), Member place
+(E0205 partial move, base must be Ready), Move (E0205 static move, Moved + move site), Assign `=` and
+compound (only `args[1]` is evaluated; E0205 overlapping move/reassignment), `&&` / `||` (constant
+left skips the right, else unite), call operand order rotation, scope close erases declared symbols;
+first error ends the fn (C++ `failed`). Reasons: `param` (a parameter has borrow bits, 49029 = the
+bulk, needs loans), `expr`, `stmt`, `loans`, `place`, `size`. D-P3.194 facts format 4: per fn the
+parameter (symbol, type bits) pairs; type bits 16 = not copyable, 32 = contains an obligation; Expr
+`constant` 1 nonzero / 2 zero, `is_place`, `borrow_source` = call bits (1 borrow_source, 2 more, 4
+store_into, 8 store_result, 16 fresh_loan, 32 carried_view, 64 scoped_spawn, 128
+result_constructor), Binary `op` (1 `&&`, 2 `||`, 3 `??`); Stmt `destructure` bits (1 / 2 / 4 =
+destructure / end / part). `borrow/cfg.cx` adds per-block branch stmt (`f_stmt`), per-step node
+(`s_node`) and predecessor groups (`p_first` / `p_order`). D-P3.195 state = 3 words per local (status,
+move start, move end) x (blocks + edges) slots; over 1 << 24 words = counted `size` skip (a
+representation limit, no hits in the corpus). Corpus: 364 compared, 64746 fns, 8554 checked (work /
+diag lines identical), 56192 counted skips (param 49029, expr 4092, stmt 1815, loans 1110, place 146),
+0 new diffs; all other modes 0 new diffs. Fixture `borrow_move_parity` (twice E0201, maybe / looped /
+short E0203, field E0201 member, reset accepted reinit + compound assign + `||`, main) + `borrow_parity`
+(stop / jumps checked, conflict / bound punt); both fail on base (base prints `unsupported not-ported`). Next
+= B4 slice 2: loans (borrow_place PlaceIndex, `add_loan`, E0202 / E0206, liveness points via a
+step -> instruction map) to cover the `param` bulk, plus `if let` / `null` / optional-wrap returns
+(the `stmt` / `expr` skips), then the sparse engine (B5).
