@@ -129,6 +129,9 @@ pub struct G {
     pub i_kind: ArrayList<u8>;
     pub i_sym: ArrayList<i64>;
     i_arm: ArrayList<u32>;
+    /// B4 slice 2: per instruction its record node (an Evaluate's expr, a Before / After's stmt,
+    /// an Arm's arm; 0 = none, a drop use or a Kill).
+    pub i_node: ArrayList<u32>;
     pub i_first: ArrayList<u32>;
     pub i_order: ArrayList<u32>;
     // Drop levels: (level, symbol) entries, `dr_open` levels open.
@@ -156,6 +159,15 @@ pub struct G {
     gen: ArrayList<u64>;
     kill: ArrayList<u64>;
     pub live_in: ArrayList<u64>;
+    /// B4 slice 2 (borrow_ssa.cpp record points): `pt_node` ascending with `pt_instr` = the
+    /// node's record instruction (the last one a blocks-ascending, instructions-descending walk
+    /// meets: the highest block, its first instruction there); `after` = per instruction its
+    /// live-after row of `words` u64 (empty when `rows_ok` is false: past `row_words`).
+    pub pt_node: ArrayList<i64>;
+    pub pt_instr: ArrayList<u32>;
+    pub after: ArrayList<u64>;
+    pub rows_ok: bool;
+    pt_walk: ArrayList<u32>;
     // `group` / `rank` outputs and scratch.
     pub e_first: ArrayList<u32>;
     pub e_order: ArrayList<u32>;
@@ -211,6 +223,7 @@ pub fn G.new(): G {
         i_kind: ArrayList<u8>.new(),
         i_sym: ArrayList<i64>.new(),
         i_arm: ArrayList<u32>.new(),
+        i_node: ArrayList<u32>.new(),
         i_first: ArrayList<u32>.new(),
         i_order: ArrayList<u32>.new(),
         dr_level: ArrayList<u32>.new(),
@@ -230,6 +243,11 @@ pub fn G.new(): G {
         found: ArrayList<i64>.new(),
         sym_ids: ArrayList<i64>.new(),
         words: 0,
+        pt_node: ArrayList<i64>.new(),
+        pt_instr: ArrayList<u32>.new(),
+        after: ArrayList<u64>.new(),
+        rows_ok: false,
+        pt_walk: ArrayList<u32>.new(),
         gen: ArrayList<u64>.new(),
         kill: ArrayList<u64>.new(),
         live_in: ArrayList<u64>.new(),
@@ -313,7 +331,8 @@ fn child_kind(kind: u8, tag: u32): u8 {
             tag == CxfTag.operands_first.raw() || tag == CxfTag.constant.raw() ||
             tag == CxfTag.borrow_bits.raw() || tag == CxfTag.link_name.raw() ||
             tag == CxfTag.is_place.raw() || tag == CxfTag.borrow_source.raw() ||
-            tag == CxfTag.op.raw()) {
+            tag == CxfTag.op.raw() || tag == CxfTag.mutable_place.raw() ||
+            tag == CxfTag.field_indices.raw()) {
             return 0;
         }
         if (tag == CxfTag.args.raw()) {
@@ -871,6 +890,13 @@ fn l_emit(g: &mut G, kind: u8, sym: i64, arm: u32) {
     g.i_kind.push(kind);
     g.i_sym.push(sym);
     g.i_arm.push(arm);
+    g.i_node.push(arm);
+}
+
+// The record node of the instruction just emitted.
+fn l_node(g: &mut G, node: u32) {
+    let last = g.i_node.len() - 1;
+    g.i_node[last] = node;
 }
 
 fn bits(v: &View, node: u32): u32 {
@@ -1261,6 +1287,7 @@ fn l_expr(g: &mut G, v: &View, e: u32, address: bool) {
         l_expr(g, v, a0, false);
         l_arms(g, v, e, false);
         l_emit(g, in_evaluate, -1, 0);
+        l_node(g, e);
         return;
     }
     // A place under `&` (and the base of a member path under it) is addressed, not read.
@@ -1311,6 +1338,7 @@ fn l_expr(g: &mut G, v: &View, e: u32, address: bool) {
         sym = symbol(v, e);
     }
     l_emit(g, in_evaluate, sym, 0);
+    l_node(g, e);
     if (k == e_try) {
         let next = l_block(g);
         l_edge_out(g, exit_block);
@@ -1352,6 +1380,7 @@ fn l_statement_body(g: &mut G, v: &View, s: u32) {
         return;
     }
     l_emit(g, in_before, -1, 0);
+    l_node(g, s);
     let k = sub(v, s);
     if (k == s_block) {
         d_open(g);
@@ -1517,6 +1546,7 @@ fn l_statement_body(g: &mut G, v: &View, s: u32) {
         return;
     }
     l_emit(g, in_after, -1, 0);
+    l_node(g, s);
 }
 
 fn l_const_for(g: &mut G, v: &View, s: u32) {
@@ -1658,6 +1688,127 @@ fn liveness(g: &mut G, v: &View) {
     }
 }
 
+// The live-after rows past which a body has no rows (`rows_ok` false).
+const row_words: usize = 1 << 24;
+
+// borrow_ssa.cpp record points: the node -> instruction map and each instruction's live-after
+// row (the block's live-out, then its later instructions backwards).
+fn points(g: &mut G, v: &View) {
+    g.pt_node.clear();
+    g.pt_instr.clear();
+    g.after.clear();
+    let blocks = g.l_head.len();
+    // Keys (node << 32 | walk order): the last of a node's run is its record instruction.
+    g.found.clear();
+    g.pt_walk.clear();
+    var order: i64 = 0;
+    for (var b: usize = 0; b < blocks; b += 1) {
+        var k = g.i_first[b + 1] as usize;
+        while (k > g.i_first[b] as usize) {
+            k -= 1;
+            let i = g.i_order[k] as usize;
+            if (g.i_node[i] != 0 && g.i_kind[i] != in_kill && g.i_kind[i] != in_use) {
+                // An After shares its stmt with the Before: key 2 * node + 1.
+                var key = 2 * (g.i_node[i] as i64);
+                if (g.i_kind[i] == in_after) {
+                    key += 1;
+                }
+                g.found.push((key << 32) | order);
+                g.pt_walk.push(i as u32);
+                order += 1;
+            }
+        }
+    }
+    sort_unique(&mut g.found);
+    for (var j: usize = 0; j < g.found.len(); j += 1) {
+        let node = g.found[j] >> 32;
+        if (j + 1 < g.found.len() && (g.found[j + 1] >> 32) == node) {
+            continue;
+        }
+        g.pt_node.push(node);
+        g.pt_instr.push(g.pt_walk[(g.found[j] & 0xffffffff) as usize]);
+    }
+    g.pt_walk.clear();
+    g.found.clear();
+    let words = g.words;
+    let n = g.i_kind.len();
+    g.rows_ok = words == 0 || n <= row_words / words;
+    if (!g.rows_ok || words == 0) {
+        return;
+    }
+    g.after.resize_zeroed(n * words);
+    for (var b: usize = 0; b < blocks; b += 1) {
+        // gen / kill are free after the fixpoint: gen's row b = the walking row.
+        for (var w: usize = 0; w < words; w += 1) {
+            var out: u64 = 0;
+            for (var k = g.l_first[b] as usize; k < g.l_first[b + 1] as usize; k += 1) {
+                let to = g.l_to[g.l_order[k] as usize] as usize;
+                out |= g.live_in[to * words + w];
+            }
+            g.gen[b * words + w] = out;
+        }
+        var k = g.i_first[b + 1] as usize;
+        while (k > g.i_first[b] as usize) {
+            k -= 1;
+            let i = g.i_order[k] as usize;
+            for (var w: usize = 0; w < words; w += 1) {
+                g.after[i * words + w] = g.gen[b * words + w];
+            }
+            let kind = g.i_kind[i];
+            if (kind == in_kill) {
+                let sym = g.i_sym[i];
+                row_clear(g, b, sym);
+            } else if (kind == in_arm) {
+                let arm = g.i_arm[i];
+                let syms = view::count(v, arm, CxfTag.symbols);
+                for (var j: u32 = 0; j < syms; j += 1) {
+                    row_clear(g, b, signed(view::nth(v, arm, CxfTag.symbols, j)));
+                }
+            } else if ((kind == in_evaluate || kind == in_use) && g.i_sym[i] >= 0) {
+                let at = find(g.sym_ids.as_slice(), g.i_sym[i]);
+                g.gen[b * words + at / 64] |= (1 as u64) << ((at % 64) as u64);
+            }
+        }
+    }
+}
+
+fn row_clear(g: &mut G, b: usize, sym: i64) {
+    if (sym < 0) {
+        return;
+    }
+    let at = find(g.sym_ids.as_slice(), sym);
+    if (at != 0xffffffff) {
+        g.gen[b * g.words + at / 64] &= ~((1 as u64) << ((at % 64) as u64));
+    }
+}
+
+/// The record instruction of `node` (borrow_ssa.hpp `after` / `before` / `arm`; `after` = a
+/// stmt's After), or 0xffffffff (none: every holder is dead there).
+pub fn point(g: &G, node: u32, after: bool): u32 {
+    var key = 2 * (node as i64);
+    if (after) {
+        key += 1;
+    }
+    let at = find(g.pt_node.as_slice(), key);
+    if (at == 0xffffffff) {
+        return 0xffffffff;
+    }
+    return g.pt_instr[at];
+}
+
+/// The liveness row bit of `sym` (0xffffffff: never read, so never live).
+pub fn live_bit(g: &G, sym: i64): usize {
+    return find(g.sym_ids.as_slice(), sym);
+}
+
+/// Whether row bit `bit` is live after instruction `instr` (`rows_ok`).
+pub fn live_after(g: &G, instr: u32, bit: usize): bool {
+    if (bit == 0xffffffff || g.words == 0) {
+        return false;
+    }
+    return (g.after[instr as usize * g.words + bit / 64] & ((1 as u64) << ((bit % 64) as u64))) != 0;
+}
+
 // A def of `sym` in block `b`, walking it backwards: killed, no longer upward exposed.
 fn live_def(g: &mut G, b: usize, sym: i64) {
     if (sym < 0) {
@@ -1780,6 +1931,7 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     g.i_kind.clear();
     g.i_sym.clear();
     g.i_arm.clear();
+    g.i_node.clear();
     g.dr_level.clear();
     g.dr_sym.clear();
     g.dr_open = 0;
@@ -1814,6 +1966,7 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     group(g.i_block.as_slice(), g.l_head.len(), &mut g.i_first, &mut g.i_order);
     rank(g);
     liveness(g, v);
+    points(g, v);
     return true;
 }
 

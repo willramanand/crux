@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 4;
+constexpr uint32_t facts_format = 5;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -42,12 +42,13 @@ struct Facts {
 // body, otherwise, init, increment; B4: destructure (1 = a destructure binding, 2 = its end, 4 =
 // a part). Expr (sub = kind): symbol, terminates, operands_first, constant (1 = a constant other
 // than 0, B4: 2 = the constant 0), borrow_bits, link_name (1 = set), args, arms; B4: is_place,
-// borrow_source (a call's special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3).
+// borrow_source (a call's special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3);
+// B4 slice 2 (format 5): mutable_place, field_indices (a Member's, not a union member's).
 // MatchArm: symbols, types (borrow_bits per binding type), terminates, guard, expr, body.
 // borrow_bits (B2): 1 = the type contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its drop
-// reads loans; B4: 16 = not copyable, 32 = contains an obligation (`type_bits`). A parent's id is
-// below its children's (begin before the children), and a node has one parent (the Crux side checks
-// both).
+// reads loans; B4: 16 = not copyable, 32 = contains an obligation, 64 = a reference whose referent
+// contains a borrow (`type_bits`). A parent's id is below its children's (begin before the
+// children), and a node has one parent (the Crux side checks both).
 class BodyWriter {
   public:
     explicit BodyWriter(ast::Arena& out) : a(out) {}
@@ -67,7 +68,8 @@ class BodyWriter {
     static uint32_t type_bits(const Type& t) {
         return (t.contains_borrow() ? 1U : 0U) | (t.reference() ? 2U : 0U) |
                (t.ref_struct() ? 4U : 0U) | (t.drop_reads_loans() ? 8U : 0U) |
-               (t.copyable() ? 0U : 16U) | (t.contains_obligation() ? 32U : 0U);
+               (t.copyable() ? 0U : 16U) | (t.contains_obligation() ? 32U : 0U) |
+               (t.reference() && t.element && t.element->contains_borrow() ? 64U : 0U);
     }
     // B4: a call's special fields (borrowing.cpp `evaluate` Call), 0 = a plain call.
     static uint32_t call_bits(const Expr& e) {
@@ -179,6 +181,14 @@ class BodyWriter {
         }
         if (e.is_place) {
             put(pairs, CxfTag_is_place, 1);
+        }
+        if (e.mutable_place) {
+            put(pairs, CxfTag_mutable_place, 1);
+        }
+        if (e.kind == Expr::Member && !e.union_member) {
+            for (const size_t index : e.field_indices) {
+                put(pairs, CxfTag_field_indices, narrow(index));
+            }
         }
         if (e.kind == Expr::Binary) {
             const uint32_t op = e.text == "&&"   ? 1U
