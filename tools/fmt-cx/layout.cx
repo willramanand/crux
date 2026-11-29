@@ -296,11 +296,24 @@ fn reserved_token(src: StringView, t: lex::Token): bool {
     return false;
 }
 
-// SO.2 D939: `pub` or `pub(std)` before a top-level declaration.
+// SO.2 D939: `pub` or `pub(std)` before a top-level declaration; D1106 `pub(pkg)` there and
+// on struct fields.
 fn visibility(src: StringView, p: &mut Layout) {
     if (eat(src, p, "pub") && at(src, p, "(")) {
         mark_need(src, p, "(", tight);
-        need(src, p, "std");
+        if (at(src, p, "pkg")) {
+            take(src, p);
+        } else {
+            need(src, p, "std");
+        }
+        need(src, p, ")");
+    }
+}
+
+fn field_visibility(src: StringView, p: &mut Layout) {
+    if (eat(src, p, "pub") && at(src, p, "(")) {
+        mark_need(src, p, "(", tight);
+        need(src, p, "pkg");
         need(src, p, ")");
     }
 }
@@ -1691,7 +1704,7 @@ fn struct_declaration(src: StringView, p: &mut Layout, c_record: bool) {
             target |= to_c_field;
         }
         attach(p, target);
-        eat(src, p, "pub");
+        field_visibility(src, p);
         identifier(src, p);
         need(src, p, ":");
         parse_type(src, p);

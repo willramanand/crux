@@ -1513,6 +1513,7 @@ struct Function {
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
     Span span;
     bool public_symbol = false;
+    bool package_only = false; // D1106: declared `pub(pkg)` (public_symbol is set too)
     bool receiver = false;
     // DF.4a (D-DF2): a by-value `self` method of a `linear struct` in its defining module: its
     // success exits end `self` normally (destructor, then fields) instead of requiring a move.
@@ -1727,6 +1728,8 @@ struct Field {
     Type type;
     Span span;
     bool public_symbol = false;
+    // D1106: `pub(pkg)` (public_symbol is set too): other packages see the field as private.
+    bool package_only = false;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     std::vector<BuiltinAnnotation> annotations = {};
     // RF1.a (spec section 9 field defaults): `name: T = const_expr;` -- the parser adds the
@@ -2051,17 +2054,31 @@ struct Module {
     // written `pub(std)`. Other units naming one get E0111; only shipped std may declare one.
     // Sorted by name (a vector keeps Module's move noexcept; std::map's is not on MSVC).
     std::vector<std::pair<std::string, Span>> std_only;
-    bool is_std_only(std::string_view key) const {
-        auto at = std::lower_bound(std_only.begin(), std_only.end(), key,
+    // D1106: top-level names (and methods, `T.m`) declared `pub(pkg)`: public to the modules of
+    // the defining package only (E0111 from any other package). Sorted like std_only.
+    std::vector<std::pair<std::string, Span>> pkg_only;
+    static bool listed(const std::vector<std::pair<std::string, Span>>& names,
+                       std::string_view key) {
+        auto at = std::lower_bound(names.begin(), names.end(), key,
                                    [](const auto& e, std::string_view n) { return e.first < n; });
-        return at != std_only.end() && at->first == key;
+        return at != names.end() && at->first == key;
+    }
+    static void list(std::vector<std::pair<std::string, Span>>& names, const std::string& key,
+                     Span written) {
+        auto at = std::lower_bound(names.begin(), names.end(), key,
+                                   [](const auto& e, const std::string& n) { return e.first < n; });
+        if (at == names.end() || at->first != key) {
+            names.emplace(at, key, written);
+        }
+    }
+    bool is_std_only(std::string_view key) const {
+        return listed(std_only, key);
     }
     void add_std_only(const std::string& key, Span written) {
-        auto at = std::lower_bound(std_only.begin(), std_only.end(), key,
-                                   [](const auto& e, const std::string& n) { return e.first < n; });
-        if (at == std_only.end() || at->first != key) {
-            std_only.emplace(at, key, written);
-        }
+        list(std_only, key, written);
+    }
+    bool is_pkg_only(std::string_view key) const {
+        return !pkg_only.empty() && listed(pkg_only, key);
     }
     std::vector<StatementRecord> statement_records;
     // IS1 A1: conformance list items + statements, and module-scope `type T.Name = X;`.
@@ -2160,6 +2177,11 @@ struct Unit {
     };
     std::vector<EmbeddedFile> embedded;
 };
+// D1106: `pub(pkg)` scope. The shipped std is one package of its own, apart from the package
+// being built (single-file builds give both an empty id).
+inline bool same_package(const Unit& a, const Unit& b) {
+    return a.shipped_std == b.shipped_std && a.package_id == b.package_id;
+}
 struct CompilerPackage {
     std::filesystem::path root, source_root, entry;
     // name/version: optional plan fields; label: the runtime panic path prefix (source_plan.cpp).

@@ -208,7 +208,8 @@ module.exports = grammar({
       ';',
     ),
 
-    visibility_modifier: _ => 'pub',
+    // SO.2 D939 `pub(std)`, D1106 `pub(pkg)`.
+    visibility_modifier: _ => seq('pub', optional(seq('(', choice('pkg', 'std'), ')'))),
 
     // Formatter order: pub, export C/extern C, unsafe, async / gen, inline/noinline, const.
     // The grammar accepts any order; the compiler validates combinations.

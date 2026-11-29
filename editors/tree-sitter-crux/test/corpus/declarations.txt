@@ -842,3 +842,32 @@ fn h(params: i32) {}
         (identifier)
         (type_identifier)))
     (block)))
+
+================================================================================
+Package and std visibility (D939, D1106)
+================================================================================
+
+pub(pkg) fn f() {}
+pub(std) fn g() {}
+struct S { pub(pkg) a: i32; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameter_list)
+    (block))
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameter_list)
+    (block))
+  (struct_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (visibility_modifier)
+        (field_identifier)
+        (type_identifier)))))

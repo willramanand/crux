@@ -5128,6 +5128,72 @@ fn main():i32{
         # Builds never run the lint.
         self.assertNotIn("W0922", self.invoke("check", source).stderr)
 
+    def test_package_visibility(self):
+        # D1106: `pub(pkg)` items, methods and fields reach every module of the defining
+        # package and are E0111 from other packages; a `pub import` cannot re-export one.
+        library = self.fixture("").parent / "dep"
+        library.mkdir()
+        (library / "lib.cx").write_text(
+            "module lib;\nimport helper;\nimport helper::Inner;\n"
+            "pub(pkg) fn secret(): i32 { return helper::twice(2); }\n"
+            "pub struct Cell { pub(pkg) raw: i32; pub v: i32; }\n"
+            "pub(pkg) fn Cell.peek(self: &Cell): i32 { return self.raw; }\n"
+            "pub fn make(): Cell { let i = Inner { n: 5 }; return Cell { raw: i.n, v: 3 }; }\n"
+            "pub fn value(): i32 { let c = make(); return secret() + c.peek(); }\n")
+        (library / "helper.cx").write_text(
+            "module helper;\npub(pkg) fn twice(x: i32): i32 { return x * 2; }\n"
+            "pub struct Inner { pub(pkg) n: i32; }\n")
+
+        def check(body, command="check"):
+            application = self.module_fixture({"main.cx": "module main;\nimport dep;\n" + body})
+            plan = application.parent / "plan.toml"
+            plan.write_text(
+                'schema_version=2\nentry_package="p_main"\n'
+                '[[packages]]\nid="p_main"\nroot=' + json.dumps(application.parent.as_posix()) +
+                '\nsource_root="."\nentry="main.cx"\n[packages.dependencies]\ndep="p_dep"\n'
+                '[[packages]]\nid="p_dep"\nroot=' + json.dumps(library.as_posix()) +
+                '\nsource_root="."\nentry="lib.cx"\n')
+            return application, plan
+
+        application, plan = check("fn main(): i32 { return dep::value() + dep::make().v; }\n")
+        executable = application.parent / ("pkg.exe" if os.name == "nt" else "pkg")
+        result = self.invoke("build", application, "--source-plan", plan, "-o", executable,
+                             "--format", "json")
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)], timeout=10 * SCALE).returncode, 12)
+        cases = (
+            ("import dep::secret;\nfn main(): i32 { return secret(); }\n", "package-internal",
+             "import dep::secret;"),
+            ("fn main(): i32 { return dep::secret(); }\n", "package-internal", "dep::secret"),
+            ("fn main(): i32 { return dep::make().raw; }\n", "private", "raw"),
+            ("fn main(): i32 { let c = dep::make(); return c.peek(); }\n", "private", "peek"),
+        )
+        for body, words, spelled in cases:
+            with self.subTest(body=body):
+                application, plan = check(body)
+                data = self.envelope(self.invoke("check", application, "--source-plan", plan,
+                                                 "--format", "json"))
+                first = data["diagnostics"][0]
+                self.assertEqual(first["code"], "E0111", data)
+                self.assertIn(words, first["message"], data)
+                span = first["primary_span"]
+                text = application.read_bytes().decode()
+                self.assertIn(spelled, text[span["start_byte"]:span["end_byte"]], data)
+        # One package (no plan): every module sees it; a re-export and a payload field are refused.
+        files = {"main.cx": "module main;\nimport util;\nimport util::hidden;\n"
+                            "fn main(): i32 { return hidden() + util::Box { n: 2 }.n; }\n",
+                 "util.cx": "module util;\npub(pkg) fn hidden(): i32 { return 1; }\n"
+                            "pub struct Box { pub(pkg) n: i32; }\n"}
+        self.assertEqual(self.invoke("run", self.module_fixture(files)).returncode, 3)
+        for main, code, words in (
+                ("module main;\npub import util::hidden;\nfn main() {}\n", "E0111", "re-export"),
+                ("module main;\nenum E { a { pub(pkg) x: i32 } }\nfn main() {}\n", "E0003",
+                 "pub(pkg)")):
+            source = self.module_fixture(dict(files, **{"main.cx": main}))
+            data = self.envelope(self.invoke("check", source, "--format", "json"))
+            self.assertEqual(data["diagnostics"][0]["code"], code, data)
+            self.assertIn(words, data["diagnostics"][0]["message"], data)
+
     def test_l1_string_view_slicing(self):
         # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
         # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8

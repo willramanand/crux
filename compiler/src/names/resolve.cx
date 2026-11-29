@@ -720,7 +720,8 @@ fn read_unit(r: &mut R, w: Slice<u32>, cursor: &mut usize, bytes: Slice<u8>): bo
         r.u_decl_count.push(decls as u32);
         for (var d: usize = 0; d < decls; d += 1) {
             let dname = local(r, w[at + 1]);
-            if (w[at] > 6 || dname == 0 || w[at + 2] > 1 || w[at + 3] > w[at + 4]) {
+            // Visibility: 0 private, 1 pub, 2 pub(pkg) (D1106).
+            if (w[at] > 6 || dname == 0 || w[at + 2] > 2 || w[at + 3] > w[at + 4]) {
                 return false;
             }
             r.d_kind.push(w[at] as u8);
@@ -1619,6 +1620,7 @@ fn symbol(r: &mut R, u: u32, i: u32, dep: u32, member: u32, out: &mut Sym): bool
     let first = r.u_decl_first[dep as usize] as usize;
     let count = r.u_decl_count[dep as usize] as usize;
     var found = false;
+    var package = false;
     for (var d = first; d < first + count; d += 1) {
         if (r.d_kind[d] <= d_interface && r.d_name[d] == member) {
             if (r.d_pub[d] == 0) {
@@ -1626,6 +1628,7 @@ fn symbol(r: &mut R, u: u32, i: u32, dep: u32, member: u32, out: &mut Sym): bool
                 return false;
             }
             found = true;
+            package = package || r.d_pub[d] == 2;
             out.kind = r.d_kind[d] as u32;
             out.unit = dep;
             out.name = member;
@@ -1645,6 +1648,27 @@ fn symbol(r: &mut R, u: u32, i: u32, dep: u32, member: u32, out: &mut Sym): bool
                 diag_import(r, u, "E0111", ix);
                 return false;
             }
+        }
+    }
+    // D1106: a `pub(pkg)` item reaches its own package only and is never re-exported.
+    if (found && package) {
+        let us = u as usize;
+        let ds = dep as usize;
+        if (r.u_std[us] != r.u_std[ds] || r.u_pkg[us] != r.u_pkg[ds]) {
+            msg_start(r);
+            msg_text(r, "imported symbol '");
+            msg_import_path(r, ix);
+            msg_text(r, "' is package-internal (pub(pkg)) in another package");
+            diag_import(r, u, "E0111", ix);
+            return false;
+        }
+        if (r.i_pub[ix] == 1) {
+            msg_start(r);
+            msg_text(r, "'");
+            msg_import_path(r, ix);
+            msg_text(r, "' is pub(pkg); a pub import cannot re-export it");
+            diag_import(r, u, "E0111", ix);
+            return false;
         }
     }
     if (!found) {

@@ -268,6 +268,9 @@ class Dumper {
         list("std_only", m.std_only, [&](const auto& label, const auto& entry) {
             line(label + " " + quote(entry.first) + " " + spans(entry.second));
         });
+        list("pkg_only", m.pkg_only, [&](const auto& label, const auto& entry) {
+            line(label + " " + quote(entry.first) + " " + spans(entry.second));
+        });
         list("imports", m.imports, [&](const auto& l, const auto& v) { import_decl(l, v); });
         list("constants", m.constants, [&](const auto& l, const auto& v) { constant(l, v); });
         list("aliases", m.aliases, [&](const auto& l, const auto& v) { alias(l, v); });
@@ -805,6 +808,7 @@ class Dumper {
             numbers("borrow_sources_more", *f.borrow_sources_more);
         }
         flag("public_symbol", f.public_symbol);
+        flag("package_only", f.package_only);
         flag("receiver", f.receiver);
         flag("linear_consumer", f.linear_consumer);
         flag("fresh_loan", f.fresh_loan);
@@ -932,6 +936,7 @@ class Dumper {
         ++depth;
         type("type", f.type);
         flag("public_symbol", f.public_symbol);
+        flag("package_only", f.package_only);
         span("doc", f.doc);
         builtins("annotations", f.annotations);
         flag("has_default", f.has_default);

@@ -130,9 +130,11 @@ pub ref struct G {
     builtins: ArrayList<u32>;
     builtin_bits: ArrayList<u32>;
     fn_notes: ArrayList<u32>;
-    /// The current declaration's `pub(std)` span (`std_end` 0 = none).
+    /// The current declaration's `pub(std)` / `pub(pkg)` span (`std_end` 0 = none);
+    /// `pkg`: it was `pub(pkg)` (D1106).
     std_start: usize;
     std_end: usize;
+    pkg: bool;
     /// A lazy body the full parse would change (C++ `parse_lazy_body` refusal).
     pub refused: bool;
     pub text_literals: bool;
@@ -192,6 +194,7 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         fn_notes: ArrayList<u32>.new(),
         std_start: 0,
         std_end: 0,
+        pkg: false,
         refused: false,
         text_literals: false,
         c_text_literals: false,
@@ -1745,6 +1748,7 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         fn_notes: ArrayList<u32>.new(),
         std_start: 0,
         std_end: 0,
+        pkg: false,
         refused: false,
         text_literals: false,
         c_text_literals: false,
@@ -4179,6 +4183,7 @@ struct Head {
     end: usize;
     name: u32;
     public_symbol: bool;
+    package_only: bool;
     inline_hint: u32;
     destructor_target: u32;
     const_fn: bool;
@@ -4211,7 +4216,7 @@ struct Head {
 
 fn head_new(start: usize): Head {
     return Head {
-        start: start, end: start, name: 0, public_symbol: false, inline_hint: 0, destructor_target: 0,
+        start: start, end: start, name: 0, public_symbol: false, package_only: false, inline_hint: 0, destructor_target: 0,
         const_fn: false, unsafe_function: false, async_function: false, generator: false, c_abi: 0,
         abi: 0, c_variadic: false, builtin: false, has_bounds: false, bounds: ArrayList<u32>.new(), bounds_start: 0, receiver_path: 0, qualifier: 0, result: 0, borrow_from: 0,
         generics_from: 0, generics_to: 0, params_from: 0, params_to: 0, fields_from: 0,
@@ -4439,6 +4444,7 @@ fn function_node(g: &mut G, h: &mut Head, body: u32): u32 {
         add(g, f, CxfTag.borrow_from_more, v);
     }
     add_flag(g, f, CxfTag.public_symbol, h.public_symbol);
+    add_flag(g, f, CxfTag.package_only, h.package_only);
     add_flag(g, f, CxfTag.unsafe_function, h.unsafe_function);
     add_flag(g, f, CxfTag.const_fn, h.const_fn);
     if (h.c_abi != 0) {
@@ -4529,6 +4535,8 @@ struct Lists {
     static_asserts: ArrayList<u32>;
     /// `pub(std)` names: (name, start, end) triples in declaration order.
     std_only: ArrayList<u32>;
+    /// `pub(pkg)` names (D1106), the same way.
+    pkg_only: ArrayList<u32>;
     tests: ArrayList<u32>;
 }
 
@@ -4580,14 +4588,35 @@ fn visibility(g: &mut G): bool fails Stop {
     if (eat(g, "pub") == false) {
         return ok(false);
     }
-    if (at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")")) {
+    let package = at(g, "(") && next_is(g, 1, "pkg") && next_is(g, 2, ")");
+    if (package || (at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")"))) {
         discard take(g);
         discard take(g);
         let close = take(g);
         g.std_start = start;
         g.std_end = end_at(g, close);
+        g.pkg = package;
     }
     return ok(true);
+}
+
+/// A struct field's `pub` / `pub(pkg)` (D1106: `pkg` set); `pub(std)` there is the C++ E0003.
+fn struct_field_visibility(g: &mut G, pkg: &mut bool): bool fails Stop {
+    if (at(g, "public")) {
+        return err(bail(g));
+    }
+    let visible = eat(g, "pub");
+    if (visible && at(g, "(") && next_is(g, 1, "pkg") && next_is(g, 2, ")")) {
+        discard take(g);
+        discard take(g);
+        discard take(g);
+        *pkg = true;
+        return ok(true);
+    }
+    if (visible && at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")")) {
+        return err(bail(g));
+    }
+    return ok(visible);
 }
 
 fn field_visibility(g: &mut G): bool fails Stop {
@@ -4595,7 +4624,8 @@ fn field_visibility(g: &mut G): bool fails Stop {
         return err(bail(g));
     }
     let visible = eat(g, "pub");
-    if (visible && at(g, "(") && next_is(g, 1, "std") && next_is(g, 2, ")")) {
+    if (visible && at(g, "(") && (next_is(g, 1, "std") || next_is(g, 1, "pkg")) &&
+        next_is(g, 2, ")")) {
         return err(bail(g));
     }
     return ok(visible);
@@ -4676,7 +4706,8 @@ fn import_tree(g: &mut G, prefix: u32, items: &mut ArrayList<u32>): bool fails S
 fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool, gpu_record: bool, c_record: bool) fails Stop {
     while (at(g, "}") == false && peek_kind(g) != lex::end) {
         let target = try field_builtins(g, gpu_record, c_record);
-        let visible = try field_visibility(g);
+        var package = false;
+        let visible = try struct_field_visibility(g, &mut package);
         let field = try identifier(g);
         discard try need(g, ":");
         let ty = try type_of(g);
@@ -4695,6 +4726,7 @@ fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool, gpu
         let f = leaf(g, ast::k_field, 0, fs, fe, field_id);
         add(g, f, CxfTag.type_, ty);
         add_flag(g, f, CxfTag.public_symbol, visible);
+        add_flag(g, f, CxfTag.package_only, package);
         try attach_builtins(g, f, target);
         if (default_value != 0) {
             add(g, f, CxfTag.has_default, 1);
@@ -4777,6 +4809,7 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
     var h = head_new(start);
     h.end = peek_end(g);
     h.public_symbol = try visibility(g);
+    h.package_only = g.pkg;
     if (at(g, "inline") || at(g, "noinline")) {
         let word = take(g);
         h.inline_hint = str_at(g, word);
@@ -6338,7 +6371,7 @@ fn str_less(g: &mut G, x: u32, y: u32): bool {
 }
 
 /// C++ `Module::std_only` (sorted by name, the first span per name) as k_std_only children.
-fn std_only_nodes(g: &mut G, root: u32, entries: &ArrayList<u32>) {
+fn std_only_nodes(g: &mut G, root: u32, entries: &ArrayList<u32>, tag: CxfTag) {
     var order = ArrayList<usize>.new();
     for (var i: usize = 0; i < entries.len(); i += 3) {
         let name = entries[i];
@@ -6365,7 +6398,7 @@ fn std_only_nodes(g: &mut G, root: u32, entries: &ArrayList<u32>) {
         let s = entries[i + 1] as usize;
         let e = entries[i + 2] as usize;
         let node = leaf(g, ast::k_std_only, 0, s, e, name);
-        (*g.a).add(root, CxfTag.std_only, node);
+        (*g.a).add(root, tag, node);
     }
 }
 
@@ -6408,6 +6441,7 @@ fn module_file(g: &mut G): u32 fails Stop {
         explicit_owner_args: ArrayList<u32>.new(),
         static_asserts: ArrayList<u32>.new(),
         std_only: ArrayList<u32>.new(),
+        pkg_only: ArrayList<u32>.new(),
         tests: ArrayList<u32>.new(),
     };
     var started = false;
@@ -6428,11 +6462,20 @@ fn module_file(g: &mut G): u32 fails Stop {
             static_asserts: m.static_asserts.len(),
         };
         g.std_end = 0;
+        g.pkg = false;
         try declaration(g, &mut m, name, &mut started);
         if (g.builtins.len() != 0) {
             return err(bail(g));
         }
-        if (g.std_end != 0) {
+        if (g.std_end != 0 && g.pkg) {
+            std_names(g, &mut m.pkg_only, &m.functions, before.functions);
+            std_names(g, &mut m.pkg_only, &m.constants, before.constants);
+            std_names(g, &mut m.pkg_only, &m.aliases, before.aliases);
+            std_names(g, &mut m.pkg_only, &m.structures, before.structures);
+            std_names(g, &mut m.pkg_only, &m.enumerations, before.enumerations);
+            std_names(g, &mut m.pkg_only, &m.globals, before.globals);
+            std_names(g, &mut m.pkg_only, &m.interfaces, before.interfaces);
+        } else if (g.std_end != 0) {
             std_names(g, &mut m.std_only, &m.functions, before.functions);
             std_names(g, &mut m.std_only, &m.constants, before.constants);
             std_names(g, &mut m.std_only, &m.aliases, before.aliases);
@@ -6496,7 +6539,8 @@ fn module_file(g: &mut G): u32 fails Stop {
     add_all(g, root, CxfTag.explicit_owner_args, &m.explicit_owner_args);
     add_all(g, root, CxfTag.static_asserts, &m.static_asserts);
     add_all(g, root, CxfTag.target_conditions, &module_conds);
-    std_only_nodes(g, root, &m.std_only);
+    std_only_nodes(g, root, &m.std_only, CxfTag.std_only);
+    std_only_nodes(g, root, &m.pkg_only, CxfTag.pkg_only);
     let text = g.text_literals;
     let c_text = g.c_text_literals;
     add_flag(g, root, CxfTag.text_literals, text);

@@ -104,9 +104,11 @@ void append_unit(Facts& facts, const Unit& unit, const std::string& name, uint32
         records.push_back(entry_of ? 1 : 0);
         std::vector<uint32_t> decls;
         size_t decl_count = 0;
+        // Visibility word: 0 private, 1 pub, 2 pub(pkg) (D1106).
         auto declare = [&](uint32_t kind, const std::string& name, bool pub, Span span) {
-            decls.insert(decls.end(), {kind, table.id(name), pub ? 1U : 0U, narrow(span.start),
-                                       narrow(span.end)});
+            const uint32_t visibility = !pub ? 0U : module.is_pkg_only(name) ? 2U : 1U;
+            decls.insert(decls.end(),
+                         {kind, table.id(name), visibility, narrow(span.start), narrow(span.end)});
             ++decl_count;
         };
         // Loader::symbol's search order; statics last (HX1.4).

@@ -1,0 +1,22 @@
+// D1106 `pub(pkg)`: package-visible items, methods and struct fields beside `pub` / private.
+module pub_pkg;
+
+pub(pkg) fn helper(): i32 {
+    return 1;
+}
+
+pub struct Cell {
+    pub(pkg) raw: i32;
+    pub v: i32;
+    hidden: i32;
+}
+
+pub(pkg) fn Cell.peek(self: &Cell): i32 {
+    return self.raw + self.hidden;
+}
+
+pub(pkg) struct Inner {
+    n: i32;
+}
+
+pub(pkg) const LIMIT: i32 = 4;

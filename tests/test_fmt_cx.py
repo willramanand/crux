@@ -335,6 +335,9 @@ LAYOUT_SNIPPETS = {
     "reject-import-group-empty": b'module m;\nimport a::{};\n',
     "reject-import-group-glob": b'module m;\nimport a::*;\n',
     "reject-import-group-alias": b'module m;\nimport a::{X} as Y;\n',
+    # D1106 `pub(pkg)` on items and struct fields; refused on enum payload fields.
+    "ok-pub-pkg": b'module m;\npub(pkg) fn f() {}\npub struct S { pub(pkg) a: i32; pub b: i32; }\npub(std) fn g() {}\n',
+    "reject-pub-pkg-payload": b'module m;\nenum E { a { pub(pkg) x: i32 } }\n',
     # H5.1-H5.4b: condition combinators, new predicates, `@build::` conditions, gated block
     # statements / variants / match arms (C++ `condition_term`, `at_condition`, `gated_part`).
     "ok-target-combinators": b'module m;\n@target::any(os("linux"), all(arch("aarch64"), not(family("windows")))) @target::pointer_width("64") fn f() {}\n@target::abi("sysv") @target::env("gnu") @target::endian("little") fn g() {}\n',

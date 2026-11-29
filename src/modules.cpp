@@ -963,6 +963,18 @@ class Loader final : public LoadHost {
                                   "' is std-internal (pub(std)); use the public std API",
                               import.span);
         }
+        if (result && target.is_pkg_only(name) && !same_package(unit, *program.units[dependency])) {
+            unit.source->fail("E0111",
+                              "imported symbol '" + import_spelling(import.path) +
+                                  "' is package-internal (pub(pkg)) in another package",
+                              import.span);
+        } else if (result && import.public_symbol && target.is_pkg_only(name)) {
+            // A re-export would hand the item to other packages.
+            unit.source->fail("E0111",
+                              "'" + import_spelling(import.path) +
+                                  "' is pub(pkg); a pub import cannot re-export it",
+                              import.span);
+        }
         if (!result) {
             // HX1.4 (H4.3): `import m::TICKS;` binds a `static` (not an `extern C` global).
             for (const auto& global : target.globals) {

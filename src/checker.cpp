@@ -377,14 +377,48 @@ std::optional<std::string> spelling_key(Program& program, Unit& unit, const Type
     return name + args; // a primitive or an unknown name
 }
 // SO.2 D939: a `pub(std)` member of `target` named from a unit outside the shipped std.
-static void refuse_std_internal(const Unit& from, const Module& target, std::string_view member,
-                                const std::string& shown, Span span) {
+// D1106: a `pub(pkg)` member of `target` named from a unit of another package.
+static const Unit* unit_of(const Program& program, const Module& module) {
+    for (const auto& unit : program.units) {
+        if (&unit->module == &module) {
+            return unit.get();
+        }
+    }
+    return nullptr;
+}
+static void refuse_package_internal(const Program& program, const Unit& from, const Module& target,
+                                    std::string_view member, const std::string& shown, Span span) {
+    if (&target == &from.module || !target.is_pkg_only(member)) {
+        return;
+    }
+    if (const auto* home = unit_of(program, target); home && !same_package(*home, from)) {
+        from.source->fail("E0111",
+                          "'" + shown + "' is package-internal (pub(pkg)) in module " + target.name,
+                          span);
+    }
+}
+// D1106: a `pub(pkg)` field of a struct declared in another package's module.
+static bool package_hidden(const Program& program, const Unit& from, const Field& field,
+                           const std::string& module_name) {
+    if (!field.package_only || module_name == from.module.name) {
+        return false;
+    }
+    for (const auto& unit : program.units) {
+        if (unit->module.name == module_name) {
+            return !same_package(*unit, from);
+        }
+    }
+    return false;
+}
+static void refuse_std_internal(const Program& program, const Unit& from, const Module& target,
+                                std::string_view member, const std::string& shown, Span span) {
     if (!from.shipped_std && &target != &from.module && target.is_std_only(member)) {
         from.source->fail("E0111",
                           "'" + shown + "' is std-internal (pub(std)) in module " + target.name +
                               "; use the public std API",
                           span);
     }
+    refuse_package_internal(program, from, target, member, shown, span);
 }
 // D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
 // bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
@@ -1726,7 +1760,8 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
                         span);
         }
         if (structure.module_name != unit.module.name &&
-            (!structure.public_symbol || !field->public_symbol)) {
+            (!structure.public_symbol || !field->public_symbol ||
+             package_hidden(program, unit, *field, structure.module_name))) {
             source.fail("E0111",
                         "field '" + name + "' is private to module " + structure.module_name, span);
         }
@@ -2062,7 +2097,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                             "constant '" + e.text + "' is private to module " + target->name,
                             e.span);
             }
-            refuse_std_internal(unit, *target, member, e.text, e.span);
+            refuse_std_internal(program, unit, *target, member, e.text, e.span);
             if (constant.poisoned) {
                 throw Poisoned{};
             }
@@ -3154,7 +3189,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                           span);
     }
     if (const auto selected = module_member(program, unit, type.name.str())) {
-        refuse_std_internal(unit, *target, selected->second, type.name.str(), span);
+        refuse_std_internal(program, unit, *target, selected->second, type.name.str(), span);
     }
     const bool poisoned = structure     ? structure->poisoned
                           : enumeration ? enumeration->poisoned
@@ -3835,8 +3870,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                     };
                     for (const auto& field : structure->fields) {
                         instance.fields.push_back({field.name, map(field.type), field.span,
-                                                   field.public_symbol, field.doc,
-                                                   field.annotations});
+                                                   field.public_symbol, field.package_only,
+                                                   field.doc, field.annotations});
                     }
                     return;
                 }
@@ -3845,7 +3880,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                     auto resolved = resolve_type(program, *structure->generic_unit,
                                                  structure->written_fields.at(i), field.span);
                     instance.fields.push_back({field.name, std::move(resolved), field.span,
-                                               field.public_symbol, field.doc, field.annotations});
+                                               field.public_symbol, field.package_only, field.doc,
+                                               field.annotations});
                 }
             },
             [&] {
@@ -3901,7 +3937,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                         resolve_type(program, *enumeration->generic_unit,
                                      enumeration->written_fields.at(v).at(i), field.span);
                     copy.fields.push_back({field.name, std::move(resolved), field.span,
-                                           field.public_symbol, field.doc});
+                                           field.public_symbol, field.package_only, field.doc});
                 }
                 instance.variants.push_back(std::move(copy));
             }
@@ -4388,7 +4424,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               "type alias '" + type.name + "' is private to module " + target->name,
                               span);
         }
-        refuse_std_internal(unit, *target, member, type.name.str(), span);
+        refuse_std_internal(program, unit, *target, member, type.name.str(), span);
         if (!alias.resolved) {
             // Navigation reads checker state only: resolving here would report into the
             // alias's unit and poison or level it outside checking. Checking that stopped
@@ -4415,7 +4451,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         resolved.spelling = type.name;
         return resolved;
     }
-    refuse_std_internal(unit, *target, member, type.name.str(), span);
+    refuse_std_internal(program, unit, *target, member, type.name.str(), span);
     auto found = program.structures->find(target->name + "." + member);
     auto enumeration = program.enumerations->find(target->name + "." + member);
     if (enumeration != program.enumerations->end()) {
@@ -5828,6 +5864,15 @@ class Checker {
     Program& program;
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
+    // D1106: a `pub(pkg)` method whose module belongs to another package than this unit's.
+    bool foreign_package_only(const Function& f, const Module& home) const {
+        if (!f.package_only) {
+            return false;
+        }
+        const auto* owner = unit_of(program, home);
+        return owner && !same_package(*owner, unit);
+    }
+
     // D1105: a method found in `home` through a module import counts that import as used
     // (W0922), though the source may never spell its name.
     void note_import_use(const Module* home) {
@@ -6368,7 +6413,7 @@ class Checker {
         if (target != &module && !found->second->public_symbol) {
             s.fail("E0111", "enum '" + name + "' is private to module " + target->name, span);
         }
-        refuse_std_internal(unit, *target, member, name, span);
+        refuse_std_internal(program, unit, *target, member, name, span);
         if (found->second->poisoned) {
             throw Poisoned{};
         }
@@ -6670,7 +6715,8 @@ class Checker {
                            entry.span);
                 }
                 const size_t idx = static_cast<size_t>(it - structure.fields.begin());
-                if (foreign && !it->public_symbol) {
+                if (foreign && (!it->public_symbol ||
+                                package_hidden(program, unit, *it, structure.module_name))) {
                     s.fail("E0111",
                            "field '" + entry.key + "' is private to module " +
                                structure.module_name,
@@ -8082,7 +8128,8 @@ class Checker {
         for (size_t i = 0; i < structure.fields.size(); ++i) {
             const auto& f = structure.fields[i];
             if (f.name == name) {
-                if (!f.public_symbol && structure.module_name != module.name) {
+                if ((!f.public_symbol || package_hidden(program, unit, f, structure.module_name)) &&
+                    structure.module_name != module.name) {
                     s.fail("E0111",
                            "field '" + name + "' is private to module " + structure.module_name,
                            span);
@@ -8316,7 +8363,7 @@ class Checker {
                     s.fail("E0111", "function '" + name + "' is private to module " + target->name,
                            span);
                 }
-                refuse_std_internal(unit, *target, f.name, name, span);
+                refuse_std_internal(program, unit, *target, f.name, name, span);
                 return usable(&f);
             }
         }
@@ -9566,7 +9613,8 @@ class Checker {
         if (!match) {
             s.fail("E0102", "type '" + display_type(type) + "' has no method '" + name + "'", span);
         }
-        if (match_home != &module && !match->public_symbol) {
+        if (match_home != &module &&
+            (!match->public_symbol || foreign_package_only(*match, *match_home))) {
             s.fail("E0111", "method '" + display_type(type) + '.' + name + "' is private", span);
         }
         note_import_use(match_home);
@@ -9601,7 +9649,8 @@ class Checker {
                     qualified.push_back(&f);
                     continue;
                 }
-                if (&target->module != &module && !f.public_symbol) {
+                if (&target->module != &module &&
+                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
                     s.fail("E0111", "method '" + qualified_name + "' is private", span);
                 }
                 return usable(&f);
@@ -9647,7 +9696,8 @@ class Checker {
             }
             return nullptr;
         }
-        if (&owner != &module && !distinct[0]->public_symbol) {
+        if (&owner != &module &&
+            (!distinct[0]->public_symbol || foreign_package_only(*distinct[0], owner))) {
             s.fail("E0111", "method '" + type_name + '.' + name + "' is private", span);
         }
         return distinct[0];
@@ -9844,7 +9894,8 @@ class Checker {
                     qualified.push_back(&f);
                     continue;
                 }
-                if (&target->module != &module && !f.public_symbol) {
+                if (&target->module != &module &&
+                    (!f.public_symbol || (f.package_only && !same_package(*target, unit)))) {
                     s.fail("E0111", "method '" + qualified_name + "' is private", span);
                 }
                 return usable(&f);
@@ -9902,7 +9953,7 @@ class Checker {
         }
         {
             auto [f, home] = found->second;
-            if (home != &module && !f->public_symbol) {
+            if (home != &module && (!f->public_symbol || foreign_package_only(*f, *home))) {
                 s.fail("E0111", "method '" + structure->second->name + '.' + name + "' is private",
                        span);
             }
@@ -10526,7 +10577,7 @@ class Checker {
                     s.fail("E0111", "constant '" + name + "' is private to module " + target->name,
                            span);
                 }
-                refuse_std_internal(unit, *target, member, name, span);
+                refuse_std_internal(program, unit, *target, member, name, span);
                 if (c.poisoned) {
                     throw Poisoned{};
                 }
@@ -10545,7 +10596,7 @@ class Checker {
                     s.fail("E0111", "static '" + name + "' is private to module " + target->name,
                            span);
                 }
-                refuse_std_internal(unit, *target, member, name, span);
+                refuse_std_internal(program, unit, *target, member, name, span);
                 if (g.poisoned) {
                     throw Poisoned{};
                 }
@@ -19383,7 +19434,9 @@ class Checker {
                        "struct '" + own.name + "' has no field '" + name + "' to initialize here",
                        init->args[i]->span);
             }
-            if (!record.fields[at].public_symbol && own.module_name != unit.module.name) {
+            if ((!record.fields[at].public_symbol ||
+                 package_hidden(program, unit, record.fields[at], own.module_name)) &&
+                own.module_name != unit.module.name) {
                 s.fail("E0111", "field '" + name + "' of '" + own.name + "' is private",
                        init->args[i]->span);
             }
@@ -25542,6 +25595,9 @@ std::string interface_text(const Module& module) {
         out << " {";
         for (const auto& field : structure.fields) {
             out << field.name << ':' << field.type.name << " public=" << field.public_symbol;
+            if (field.package_only) {
+                out << " pkg"; // D1106: importers' field access depends on it
+            }
             if (field.has_default) {
                 // RF1.a: the hidden `$default$` constant is private, but an importer copies its
                 // folded value, so a changed or removed default must rekey the importers.
@@ -25594,6 +25650,11 @@ std::string interface_text(const Module& module) {
     for (const auto& [name, written] : module.std_only) {
         (void)written;
         out << "std_only " << name << '\n';
+    }
+    // D1106: `pub(pkg)` names refuse importers of other packages (E0111).
+    for (const auto& [name, written] : module.pkg_only) {
+        (void)written;
+        out << "pkg_only " << name << '\n';
     }
     // R4c c2: an impl elsewhere checks against these (unresolved spellings, Self kept); a
     // module without interfaces / impls keeps its text byte for byte (D567).

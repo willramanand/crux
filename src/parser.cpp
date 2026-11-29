@@ -782,7 +782,9 @@ class Parser {
                // borrowed as `&(raw(..))`.
                next.text == "(";
     }
-    bool visibility(std::optional<Span>* std_only = nullptr) {
+    // `std_only` (top level) receives the written `pub(std)` / `pub(pkg)` and `package` which
+    // one it was; a struct field passes only `package`.
+    bool visibility(std::optional<Span>* std_only = nullptr, bool* package = nullptr) {
         if (at("public")) {
             s.fail("E0003", "use 'pub' to expose a declaration; migrate legacy projects explicitly",
                    peek().span);
@@ -790,6 +792,24 @@ class Parser {
         const auto start = peek().span;
         if (!eat("pub")) {
             return false;
+        }
+        // D1106: `pub(pkg)` = public to the modules of the defining package (items, methods,
+        // fields).
+        if (at("(") && pos + 2 < ts.size() && ts[pos + 1].text == "pkg" &&
+            ts[pos + 2].text == ")") {
+            if (!package) {
+                s.fail("E0003", "pub(pkg) applies to declarations and struct fields only", start);
+            }
+            mark(take(), SyntaxLayout::Tight);
+            take();
+            const auto end = take().span.end;
+            if (package) {
+                *package = true;
+            }
+            if (std_only) {
+                *std_only = Span{start.start, end};
+            }
+            return true;
         }
         // SO.2 D939: `pub(std)` = public to shipped std units only (top-level declarations).
         if (at("(") && pos + 2 < ts.size() && ts[pos + 1].text == "std" &&
@@ -812,6 +832,7 @@ class Parser {
     struct StdOnlyNames {
         Module& m;
         std::optional<Span> written;
+        bool package = false; // D1106: `written` is a `pub(pkg)`
         size_t sizes[7];
         explicit StdOnlyNames(Module& module)
             : m(module),
@@ -822,7 +843,7 @@ class Parser {
         StdOnlyNames& operator=(const StdOnlyNames&) = delete;
         template <class T> void add(const std::vector<T>& items, size_t from) {
             for (size_t k = from; k < items.size(); ++k) {
-                m.add_std_only(items[k].name, *written);
+                Module::list(package ? m.pkg_only : m.std_only, items[k].name, *written);
             }
         }
         // Runs on every exit of the declaration branch (many `continue`s); only bad_alloc can
@@ -3994,7 +4015,8 @@ class Parser {
                 f.span.start = declaration_start;
                 f.target_conditions = std::move(conditions);
                 StdOnlyNames std_only(m);
-                f.public_symbol = visibility(&std_only.written);
+                f.public_symbol = visibility(&std_only.written, &std_only.package);
+                f.package_only = std_only.package;
                 pending.visible = f.public_symbol;
                 if (at("inline") || at("noinline")) {
                     f.inline_hint = take().text;
@@ -4323,7 +4345,8 @@ class Parser {
                                     });
                     while (!at("}") && peek().kind != Token::End) {
                         auto field_annotations = field_builtins(gpu_record, c_struct && !c_union);
-                        bool visible = visibility();
+                        bool package = false;
+                        bool visible = visibility(nullptr, &package);
                         auto name = identifier();
                         need(":");
                         auto field_type = type();
@@ -4340,6 +4363,7 @@ class Parser {
                         auto end = need(";");
                         structure.fields.push_back(
                             {name.text, field_type, {name.span.start, end.span.end}, visible});
+                        structure.fields.back().package_only = package;
                         structure.fields.back().annotations = std::move(field_annotations);
                         if (default_value) {
                             structure.fields.back().has_default = true;

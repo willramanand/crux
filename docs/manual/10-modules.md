@@ -144,6 +144,41 @@ fn main(): i32 {
 A private field also means other modules cannot build the struct with `{ ... }` (also `E0111`): they call a
 `pub fn` the owning module provides (`square` here), the way a Rust module hides fields behind a constructor.
 
+### Package visibility
+
+`pub(pkg)` sits between private and `pub`: the item, method or struct field is visible to every module of
+its own package and to no other package (like Rust's `pub(crate)` or C#'s `internal`). Helpers that several
+modules of a library share stay out of its public API without one giant module.
+
+```crux file=shapes/parts.cx
+module shapes::parts;
+
+pub(pkg) fn double(x: i32): i32 {
+    return x * 2;
+}
+
+pub struct Box {
+    pub(pkg) raw: i32;
+}
+```
+
+```crux run expect-exit=6 file=main.cx
+module modules::package_items;
+
+import shapes::parts::double;
+import shapes::parts;
+
+fn main(): i32 {
+    let b = parts::Box { raw: 3 };
+    return double(b.raw);
+}
+```
+
+- From another package, naming a `pub(pkg)` item (import or qualified path), field or method is `E0111`.
+- A `pub import` cannot re-export a `pub(pkg)` item (`E0111`): it would leak it to other packages.
+- `pub(pkg)` works on top-level declarations, methods and struct fields; on an enum payload field it is
+  `E0003`. A program built without a source plan is one package.
+
 ## Re-exports
 
 A plain `import` is private to the importing module: its importers never see the name. `pub import` makes a

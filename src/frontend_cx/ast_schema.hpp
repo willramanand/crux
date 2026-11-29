@@ -351,6 +351,7 @@ template <class V> void schema(V& v, Function& f) {
                     f.partial_moves.empty(),
                 "Function checker state");
     v.flag(CxfTag_public_symbol, f.public_symbol);
+    v.flag(CxfTag_package_only, f.package_only);
     v.flag(CxfTag_receiver, f.receiver);
     v.flag(CxfTag_linear_consumer, f.linear_consumer);
     v.flag(CxfTag_fresh_loan, f.fresh_loan);
@@ -433,6 +434,7 @@ template <class V> void schema(V& v, Field& f) {
     v.text(f.name);
     v.type(CxfTag_type_, f.type);
     v.flag(CxfTag_public_symbol, f.public_symbol);
+    v.flag(CxfTag_package_only, f.package_only);
     v.span_field(CxfTag_doc, CxfTag_doc_end, f.doc);
     v.nodes(CxfTag_annotations, f.annotations);
     v.flag(CxfTag_has_default, f.has_default);
@@ -664,6 +666,7 @@ template <class V> void schema(V& v, Module& m) {
     v.nodes(CxfTag_target_conditions, m.target_conditions);
     v.flag(CxfTag_inactive, m.inactive);
     v.nodes(CxfTag_std_only, m.std_only);
+    v.nodes(CxfTag_pkg_only, m.pkg_only); // D1106: same entries as std_only
     v.nodes(CxfTag_imports, m.imports);
     v.nodes(CxfTag_constants, m.constants);
     v.nodes(CxfTag_aliases, m.aliases);
