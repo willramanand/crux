@@ -55,7 +55,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
 - `std::json` (37 items, `stdlib/std/json.cx`)
-- `std::json::document` (26 items, `stdlib/std/json/document.cx`)
+- `std::json::document` (27 items, `stdlib/std/json/document.cx`)
 - `std::json::error` (13 items, `stdlib/std/json/error.cx`)
 - `std::json::file` (3 items, `stdlib/std/json/file.cx`)
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
@@ -73,7 +73,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::addr` (55 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
-- `std::net::quic::engine` (22 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic::engine` (23 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
@@ -1051,6 +1051,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Members.next` | fn | `pub fn Members.next(self: &mut Self): Member? from self.doc` | Next object member, or `null` at the end. |
 | `Items` | ref struct | `pub ref struct Items impl iter::Iterator` | Iterator over an array value's elements in source order (`Value.items()`). |
 | `Items.next` | fn | `pub fn Items.next(self: &mut Self): Value? from self.doc` | Next array element, or `null` at the end. |
+| `MAX_DOCUMENT_BYTES:` | const | `pub const MAX_DOCUMENT_BYTES: usize = 0xFFFFFFFF` | Largest input a `Document` holds: each tape node packs a byte offset and a length (or a member count) into 32 + 32 bits, so a longer input could not be addressed. |
 | `parse_bytes` | fn | `pub fn parse_bytes(bytes: Slice<u8>, options: &Options): Document fails Error` | Parses UTF-8 JSON bytes into an owned `Document` using `Heap` allocator and `options`. |
 | `parse` | fn | `pub fn parse<ref T: Text>(text: T): Document fails Error` | Parses any `Text` (`StringView`, `&String`) using strict RFC 8259 defaults (`Options.new()`). |
 | `Document.from_bytes` | fn | `pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error` | Builds a `Document` taking ownership of `bytes` directly without copying the input buffer. |
@@ -1136,55 +1137,55 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ByteSink.write` | fn | `pub fn ByteSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends serialized UTF-8 JSON bytes into the buffer. |
 | `Decode` | interface | `pub interface Decode` | Typed JSON decoder. |
 | `Encode` | interface | `pub interface Encode` | Typed JSON encoder. |
-| `bool.default_json` | fn | `pub fn bool.default_json(r: &Reader): bool fails Error` |  |
-| `bool.decode_json` | fn | `pub fn bool.decode_json(r: &mut Reader): bool fails Error` |  |
-| `bool.encode_json` | fn | `pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `i8.default_json` | fn | `pub fn i8.default_json(r: &Reader): i8 fails Error` |  |
-| `i8.decode_json` | fn | `pub fn i8.decode_json(r: &mut Reader): i8 fails Error` |  |
-| `i8.encode_json` | fn | `pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `i16.default_json` | fn | `pub fn i16.default_json(r: &Reader): i16 fails Error` |  |
-| `i16.decode_json` | fn | `pub fn i16.decode_json(r: &mut Reader): i16 fails Error` |  |
-| `i16.encode_json` | fn | `pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `i32.default_json` | fn | `pub fn i32.default_json(r: &Reader): i32 fails Error` |  |
-| `i32.decode_json` | fn | `pub fn i32.decode_json(r: &mut Reader): i32 fails Error` |  |
-| `i32.encode_json` | fn | `pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `i64.default_json` | fn | `pub fn i64.default_json(r: &Reader): i64 fails Error` |  |
-| `i64.decode_json` | fn | `pub fn i64.decode_json(r: &mut Reader): i64 fails Error` |  |
-| `i64.encode_json` | fn | `pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `isize.default_json` | fn | `pub fn isize.default_json(r: &Reader): isize fails Error` |  |
-| `isize.decode_json` | fn | `pub fn isize.decode_json(r: &mut Reader): isize fails Error` |  |
-| `isize.encode_json` | fn | `pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `u8.default_json` | fn | `pub fn u8.default_json(r: &Reader): u8 fails Error` |  |
-| `u8.decode_json` | fn | `pub fn u8.decode_json(r: &mut Reader): u8 fails Error` |  |
-| `u8.encode_json` | fn | `pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `u16.default_json` | fn | `pub fn u16.default_json(r: &Reader): u16 fails Error` |  |
-| `u16.decode_json` | fn | `pub fn u16.decode_json(r: &mut Reader): u16 fails Error` |  |
-| `u16.encode_json` | fn | `pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `u32.default_json` | fn | `pub fn u32.default_json(r: &Reader): u32 fails Error` |  |
-| `u32.decode_json` | fn | `pub fn u32.decode_json(r: &mut Reader): u32 fails Error` |  |
-| `u32.encode_json` | fn | `pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `u64.default_json` | fn | `pub fn u64.default_json(r: &Reader): u64 fails Error` |  |
-| `u64.decode_json` | fn | `pub fn u64.decode_json(r: &mut Reader): u64 fails Error` |  |
-| `u64.encode_json` | fn | `pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `usize.default_json` | fn | `pub fn usize.default_json(r: &Reader): usize fails Error` |  |
-| `usize.decode_json` | fn | `pub fn usize.decode_json(r: &mut Reader): usize fails Error` |  |
-| `usize.encode_json` | fn | `pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `f32.default_json` | fn | `pub fn f32.default_json(r: &Reader): f32 fails Error` |  |
-| `f32.decode_json` | fn | `pub fn f32.decode_json(r: &mut Reader): f32 fails Error` |  |
-| `f32.encode_json` | fn | `pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `f64.default_json` | fn | `pub fn f64.default_json(r: &Reader): f64 fails Error` |  |
-| `f64.decode_json` | fn | `pub fn f64.decode_json(r: &mut Reader): f64 fails Error` |  |
-| `f64.encode_json` | fn | `pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `std::string::String.default_json` | fn | `pub fn std::string::String.default_json(r: &Reader): String fails Error` |  |
-| `std::string::String.decode_json` | fn | `pub fn std::string::String.decode_json(r: &mut Reader): String fails Error` |  |
-| `std::string::String.encode_json` | fn | `pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error` |  |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error` |  |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
-| `Option.is_optional_json` | fn | `pub fn Option<T: Decode>.is_optional_json(): bool` |  |
-| `Option.default_json` | fn | `pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error` |  |
-| `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` |  |
-| `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` |  |
+| `bool.default_json` | fn | `pub fn bool.default_json(r: &Reader): bool fails Error` | Returns the value used when a JSON member is absent. |
+| `bool.decode_json` | fn | `pub fn bool.decode_json(r: &mut Reader): bool fails Error` | Decodes a boolean from the next JSON value. |
+| `bool.encode_json` | fn | `pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a boolean as a JSON value. |
+| `i8.default_json` | fn | `pub fn i8.default_json(r: &Reader): i8 fails Error` | Returns the value used when a JSON member is absent. |
+| `i8.decode_json` | fn | `pub fn i8.decode_json(r: &mut Reader): i8 fails Error` | Decodes an 8-bit signed integer from the next JSON value. |
+| `i8.encode_json` | fn | `pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an 8-bit signed integer as a JSON value. |
+| `i16.default_json` | fn | `pub fn i16.default_json(r: &Reader): i16 fails Error` | Returns the value used when a JSON member is absent. |
+| `i16.decode_json` | fn | `pub fn i16.decode_json(r: &mut Reader): i16 fails Error` | Decodes a 16-bit signed integer from the next JSON value. |
+| `i16.encode_json` | fn | `pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 16-bit signed integer as a JSON value. |
+| `i32.default_json` | fn | `pub fn i32.default_json(r: &Reader): i32 fails Error` | Returns the value used when a JSON member is absent. |
+| `i32.decode_json` | fn | `pub fn i32.decode_json(r: &mut Reader): i32 fails Error` | Decodes a 32-bit signed integer from the next JSON value. |
+| `i32.encode_json` | fn | `pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit signed integer as a JSON value. |
+| `i64.default_json` | fn | `pub fn i64.default_json(r: &Reader): i64 fails Error` | Returns the value used when a JSON member is absent. |
+| `i64.decode_json` | fn | `pub fn i64.decode_json(r: &mut Reader): i64 fails Error` | Decodes a 64-bit signed integer from the next JSON value. |
+| `i64.encode_json` | fn | `pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit signed integer as a JSON value. |
+| `isize.default_json` | fn | `pub fn isize.default_json(r: &Reader): isize fails Error` | Returns the value used when a JSON member is absent. |
+| `isize.decode_json` | fn | `pub fn isize.decode_json(r: &mut Reader): isize fails Error` | Decodes a pointer-sized signed integer from the next JSON value. |
+| `isize.encode_json` | fn | `pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a pointer-sized signed integer as a JSON value. |
+| `u8.default_json` | fn | `pub fn u8.default_json(r: &Reader): u8 fails Error` | Returns the value used when a JSON member is absent. |
+| `u8.decode_json` | fn | `pub fn u8.decode_json(r: &mut Reader): u8 fails Error` | Decodes an 8-bit unsigned integer from the next JSON value. |
+| `u8.encode_json` | fn | `pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an 8-bit unsigned integer as a JSON value. |
+| `u16.default_json` | fn | `pub fn u16.default_json(r: &Reader): u16 fails Error` | Returns the value used when a JSON member is absent. |
+| `u16.decode_json` | fn | `pub fn u16.decode_json(r: &mut Reader): u16 fails Error` | Decodes a 16-bit unsigned integer from the next JSON value. |
+| `u16.encode_json` | fn | `pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 16-bit unsigned integer as a JSON value. |
+| `u32.default_json` | fn | `pub fn u32.default_json(r: &Reader): u32 fails Error` | Returns the value used when a JSON member is absent. |
+| `u32.decode_json` | fn | `pub fn u32.decode_json(r: &mut Reader): u32 fails Error` | Decodes a 32-bit unsigned integer from the next JSON value. |
+| `u32.encode_json` | fn | `pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit unsigned integer as a JSON value. |
+| `u64.default_json` | fn | `pub fn u64.default_json(r: &Reader): u64 fails Error` | Returns the value used when a JSON member is absent. |
+| `u64.decode_json` | fn | `pub fn u64.decode_json(r: &mut Reader): u64 fails Error` | Decodes a 64-bit unsigned integer from the next JSON value. |
+| `u64.encode_json` | fn | `pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit unsigned integer as a JSON value. |
+| `usize.default_json` | fn | `pub fn usize.default_json(r: &Reader): usize fails Error` | Returns the value used when a JSON member is absent. |
+| `usize.decode_json` | fn | `pub fn usize.decode_json(r: &mut Reader): usize fails Error` | Decodes a pointer-sized unsigned integer from the next JSON value. |
+| `usize.encode_json` | fn | `pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a pointer-sized unsigned integer as a JSON value. |
+| `f32.default_json` | fn | `pub fn f32.default_json(r: &Reader): f32 fails Error` | Returns the value used when a JSON member is absent. |
+| `f32.decode_json` | fn | `pub fn f32.decode_json(r: &mut Reader): f32 fails Error` | Decodes a 32-bit float from the next JSON value. |
+| `f32.encode_json` | fn | `pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit float as a JSON value. |
+| `f64.default_json` | fn | `pub fn f64.default_json(r: &Reader): f64 fails Error` | Returns the value used when a JSON member is absent. |
+| `f64.decode_json` | fn | `pub fn f64.decode_json(r: &mut Reader): f64 fails Error` | Decodes a 64-bit float from the next JSON value. |
+| `f64.encode_json` | fn | `pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit float as a JSON value. |
+| `std::string::String.default_json` | fn | `pub fn std::string::String.default_json(r: &Reader): String fails Error` | Returns the value used when a JSON member is absent. |
+| `std::string::String.decode_json` | fn | `pub fn std::string::String.decode_json(r: &mut Reader): String fails Error` | Decodes an owned string from the next JSON value. |
+| `std::string::String.encode_json` | fn | `pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an owned string as a JSON value. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns the value used when a JSON member is absent. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes a list from the next JSON value. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a list as a JSON value. |
+| `Option.is_optional_json` | fn | `pub fn Option<T: Decode>.is_optional_json(): bool` | Reports that this type may be absent in JSON. |
+| `Option.default_json` | fn | `pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns null when a JSON member is absent. |
+| `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes null as absent, otherwise the inner value. |
+| `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes the inner value, or null when absent. |
 | `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member` and... |
 | `decode_value` | fn | `pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error` | Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations). |
 | `decode_bytes` | fn | `pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error` | Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content. |
@@ -1220,7 +1221,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Writer.string_view` | fn | `pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error>` | Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259. |
 | `Writer.value` | fn | `pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error>` | Serializes a parsed DOM `Value` subtree into the writer. |
 | `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails WriteError<W.Error>` | Verifies the JSON root value is complete and all containers are closed. |
-| `ByteListSink.write` | fn | `pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` |  |
+| `ByteListSink.write` | fn | `pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends serialized bytes to the buffer. |
 | `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<AllocError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
 | `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<AllocError>` | Serializes a `Document` into an owned `String` with `format`. |
 | `to_string` | fn | `pub fn to_string(doc: &Document, format: Format): String` | Serializes a `Document` into an owned `String` with `format`; panics if allocation fails. |
@@ -1974,8 +1975,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `CidKey.Eq.eq` | fn | `pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool` |  |
-| `CidKey.Hash.hash` | fn | `pub fn CidKey.Hash.hash(self: &Self, state: &mut SipHash13)` |  |
+| `CidKey.Eq.eq` | fn | `pub fn CidKey.Eq.eq(self: &Self, other: &Self): bool` | Two keys are equal when their lengths and bytes match. |
+| `CidKey.Hash.hash` | fn | `pub fn CidKey.Hash.hash(self: &Self, state: &mut SipHash13)` | Hashes the length and used bytes into the hasher state. |
 | `Engine` | struct | `pub struct Engine impl unsafe Transfer` | Sans-IO QUIC v1 state machine engine driving connections, streams, datagrams, and events. |
 | `Engine.server` | fn | `pub fn Engine.server(config: ServerConfig): Self fails Error` | Creates a sans-IO server QUIC `Engine` configured from `config`. |
 | `Engine.client` | fn | `pub fn Engine.client(config: ClientConfig): Self fails Error` | Creates a sans-IO client QUIC `Engine` configured from `config`. |
@@ -1990,6 +1991,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.write` | fn | `pub fn Engine.write(self: &mut Self, conn: ConnId, stream: StreamId, bytes: Slice<u8>, fin: bool ): usize fails Error` | Queues `bytes` (and optional `fin`) on `stream` for transmission; returns bytes queued. |
 | `Engine.read` | fn | `pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8> ): usize fails Error` | Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows. |
 | `Engine.stream_finished` | fn | `pub fn Engine.stream_finished(self: &Self, conn: ConnId, stream: StreamId): bool fails Error` | Returns `true` when the peer has sent FIN and all buffered stream bytes have been read. |
+| `Engine.tracked_counts` | fn | `pub fn Engine.tracked_counts(self: &Self, conn: ConnId): (usize, usize) fails Error` | Number of streams and connection IDs `conn` currently tracks (diagnostics + bounded-state tests: closed, drained streams and retired CIDs must not accumulate). |
 | `Engine.reset_stream` | fn | `pub fn Engine.reset_stream(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Abruptly resets the send side of `stream` with application `code`. |
 | `Engine.stop_sending` | fn | `pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Requests the peer to stop sending on `stream` with application `code` (`STOP_SENDING`). |
 | `Engine.close` | fn | `pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fails Error` | Initiates an immediate graceful application close with `code` on `conn`. |
@@ -2781,245 +2783,245 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `argon2_error_codes` | type | `pub type argon2_error_codes = Argon2_ErrorCodes` |  |
-| `allocate_fptr` | type | `pub type allocate_fptr = extern C fn(u8**?, c_size): c_int` |  |
-| `deallocate_fptr` | type | `pub type deallocate_fptr = extern C fn(u8*?, c_size)` |  |
-| `Argon2_Context` | c struct | `pub c struct Argon2_Context` |  |
-| `argon2_context` | type | `pub type argon2_context = Argon2_Context` |  |
-| `argon2_type` | type | `pub type argon2_type = Argon2_type` |  |
-| `argon2_version` | type | `pub type argon2_version = Argon2_version` |  |
+| `argon2_error_codes` | type | `pub type argon2_error_codes = Argon2_ErrorCodes` | Binding of the C type `argon2_error_codes`. |
+| `allocate_fptr` | type | `pub type allocate_fptr = extern C fn(u8**?, c_size): c_int` | Binding of the C type `allocate_fptr`. |
+| `deallocate_fptr` | type | `pub type deallocate_fptr = extern C fn(u8*?, c_size)` | Binding of the C type `deallocate_fptr`. |
+| `Argon2_Context` | c struct | `pub c struct Argon2_Context` | Binding of the C type `Argon2_Context`. |
+| `argon2_context` | type | `pub type argon2_context = Argon2_Context` | Binding of the C type `argon2_context`. |
+| `argon2_type` | type | `pub type argon2_type = Argon2_type` | Binding of the C type `argon2_type`. |
+| `argon2_version` | type | `pub type argon2_version = Argon2_version` | Binding of the C type `argon2_version`. |
 
 ## `std::sys::vendor::awslc`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ossl_ssize_t` | type | `pub type ossl_ssize_t = c_ptrdiff` |  |
-| `asn1_string_st` | c struct | `pub c struct asn1_string_st` |  |
-| `ASN1_INTEGER` | type | `pub type ASN1_INTEGER = asn1_string_st` |  |
-| `ASN1_TIME` | type | `pub type ASN1_TIME = asn1_string_st` |  |
-| `bignum_st` | c struct | `pub c struct bignum_st` |  |
-| `X509_NAME` | type | `pub type X509_NAME = X509_name_st` |  |
-| `BIGNUM` | type | `pub type BIGNUM = bignum_st` |  |
-| `blake2b_state_st` | c struct | `pub c struct blake2b_state_st` |  |
-| `BLAKE2B_CTX` | type | `pub type BLAKE2B_CTX = blake2b_state_st` |  |
-| `conf_st` | c struct | `pub c struct conf_st` |  |
-| `CONF` | type | `pub type CONF = conf_st` |  |
-| `env_md_ctx_st` | c struct | `pub c struct env_md_ctx_st` |  |
-| `EVP_MD_CTX` | type | `pub type EVP_MD_CTX = env_md_ctx_st` |  |
-| `EVP_MD` | type | `pub type EVP_MD = env_md_st` |  |
-| `evp_aead_ctx_st` | c struct | `pub c struct evp_aead_ctx_st` |  |
-| `EVP_AEAD_CTX` | type | `pub type EVP_AEAD_CTX = evp_aead_ctx_st` |  |
-| `EVP_PKEY` | type | `pub type EVP_PKEY = evp_pkey_st` |  |
-| `md5_state_st` | c struct | `pub c struct md5_state_st` |  |
-| `sha_state_st` | c struct | `pub c struct sha_state_st` |  |
-| `sha256_state_st` | c struct | `pub c struct sha256_state_st` |  |
-| `sha512_state_st` | c struct | `pub c struct sha512_state_st` |  |
-| `hmac_ctx_st` | c struct | `pub c struct hmac_ctx_st` |  |
-| `HMAC_CTX` | type | `pub type HMAC_CTX = hmac_ctx_st` |  |
-| `SHA256_CTX` | type | `pub type SHA256_CTX = sha256_state_st` |  |
-| `SHA512_CTX` | type | `pub type SHA512_CTX = sha512_state_st` |  |
-| `SSL` | type | `pub type SSL = crux_aws_lc_5_12_ssl_st` |  |
-| `v3_ext_ctx` | c struct | `pub c struct v3_ext_ctx` |  |
-| `X509V3_CTX` | type | `pub type X509V3_CTX = v3_ext_ctx` |  |
-| `X509` | type | `pub type X509 = x509_st` |  |
+| `ossl_ssize_t` | type | `pub type ossl_ssize_t = c_ptrdiff` | Binding of the C type `ossl_ssize_t`. |
+| `asn1_string_st` | c struct | `pub c struct asn1_string_st` | Binding of the C type `asn1_string_st`. |
+| `ASN1_INTEGER` | type | `pub type ASN1_INTEGER = asn1_string_st` | Binding of the C type `ASN1_INTEGER`. |
+| `ASN1_TIME` | type | `pub type ASN1_TIME = asn1_string_st` | Binding of the C type `ASN1_TIME`. |
+| `bignum_st` | c struct | `pub c struct bignum_st` | Binding of the C type `bignum_st`. |
+| `X509_NAME` | type | `pub type X509_NAME = X509_name_st` | Binding of the C type `X509_NAME`. |
+| `BIGNUM` | type | `pub type BIGNUM = bignum_st` | Binding of the C type `BIGNUM`. |
+| `blake2b_state_st` | c struct | `pub c struct blake2b_state_st` | Binding of the C type `blake2b_state_st`. |
+| `BLAKE2B_CTX` | type | `pub type BLAKE2B_CTX = blake2b_state_st` | Binding of the C type `BLAKE2B_CTX`. |
+| `conf_st` | c struct | `pub c struct conf_st` | Binding of the C type `conf_st`. |
+| `CONF` | type | `pub type CONF = conf_st` | Binding of the C type `CONF`. |
+| `env_md_ctx_st` | c struct | `pub c struct env_md_ctx_st` | Binding of the C type `env_md_ctx_st`. |
+| `EVP_MD_CTX` | type | `pub type EVP_MD_CTX = env_md_ctx_st` | Binding of the C type `EVP_MD_CTX`. |
+| `EVP_MD` | type | `pub type EVP_MD = env_md_st` | Binding of the C type `EVP_MD`. |
+| `evp_aead_ctx_st` | c struct | `pub c struct evp_aead_ctx_st` | Binding of the C type `evp_aead_ctx_st`. |
+| `EVP_AEAD_CTX` | type | `pub type EVP_AEAD_CTX = evp_aead_ctx_st` | Binding of the C type `EVP_AEAD_CTX`. |
+| `EVP_PKEY` | type | `pub type EVP_PKEY = evp_pkey_st` | Binding of the C type `EVP_PKEY`. |
+| `md5_state_st` | c struct | `pub c struct md5_state_st` | Binding of the C type `md5_state_st`. |
+| `sha_state_st` | c struct | `pub c struct sha_state_st` | Binding of the C type `sha_state_st`. |
+| `sha256_state_st` | c struct | `pub c struct sha256_state_st` | Binding of the C type `sha256_state_st`. |
+| `sha512_state_st` | c struct | `pub c struct sha512_state_st` | Binding of the C type `sha512_state_st`. |
+| `hmac_ctx_st` | c struct | `pub c struct hmac_ctx_st` | Binding of the C type `hmac_ctx_st`. |
+| `HMAC_CTX` | type | `pub type HMAC_CTX = hmac_ctx_st` | Binding of the C type `HMAC_CTX`. |
+| `SHA256_CTX` | type | `pub type SHA256_CTX = sha256_state_st` | Binding of the C type `SHA256_CTX`. |
+| `SHA512_CTX` | type | `pub type SHA512_CTX = sha512_state_st` | Binding of the C type `SHA512_CTX`. |
+| `SSL` | type | `pub type SSL = crux_aws_lc_5_12_ssl_st` | Binding of the C type `SSL`. |
+| `v3_ext_ctx` | c struct | `pub c struct v3_ext_ctx` | Binding of the C type `v3_ext_ctx`. |
+| `X509V3_CTX` | type | `pub type X509V3_CTX = v3_ext_ctx` | Binding of the C type `X509V3_CTX`. |
+| `X509` | type | `pub type X509 = x509_st` | Binding of the C type `X509`. |
 
 ## `std::sys::vendor::blake3`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `blake3_chunk_state` | c struct | `pub c struct blake3_chunk_state` |  |
-| `blake3_hasher` | c struct | `pub c struct blake3_hasher` |  |
-| `BLAKE3_KEY_LEN:` | const | `pub const BLAKE3_KEY_LEN: c_int = 32` |  |
-| `BLAKE3_OUT_LEN:` | const | `pub const BLAKE3_OUT_LEN: c_int = 32` |  |
-| `BLAKE3_BLOCK_LEN:` | const | `pub const BLAKE3_BLOCK_LEN: c_int = 64` |  |
-| `BLAKE3_CHUNK_LEN:` | const | `pub const BLAKE3_CHUNK_LEN: c_int = 1024` |  |
-| `BLAKE3_MAX_DEPTH:` | const | `pub const BLAKE3_MAX_DEPTH: c_int = 54` |  |
+| `blake3_chunk_state` | c struct | `pub c struct blake3_chunk_state` | Binding of the C type `blake3_chunk_state`. |
+| `blake3_hasher` | c struct | `pub c struct blake3_hasher` | Binding of the C type `blake3_hasher`. |
+| `BLAKE3_KEY_LEN:` | const | `pub const BLAKE3_KEY_LEN: c_int = 32` | Binding of the C constant `BLAKE3_KEY_LEN`. |
+| `BLAKE3_OUT_LEN:` | const | `pub const BLAKE3_OUT_LEN: c_int = 32` | Binding of the C constant `BLAKE3_OUT_LEN`. |
+| `BLAKE3_BLOCK_LEN:` | const | `pub const BLAKE3_BLOCK_LEN: c_int = 64` | Binding of the C constant `BLAKE3_BLOCK_LEN`. |
+| `BLAKE3_CHUNK_LEN:` | const | `pub const BLAKE3_CHUNK_LEN: c_int = 1024` | Binding of the C constant `BLAKE3_CHUNK_LEN`. |
+| `BLAKE3_MAX_DEPTH:` | const | `pub const BLAKE3_MAX_DEPTH: c_int = 54` | Binding of the C constant `BLAKE3_MAX_DEPTH`. |
 
 ## `std::sys::vendor::lz4`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `LZ4_stream_t_internal` | c struct | `pub c struct LZ4_stream_t_internal` |  |
-| `LZ4_stream_t` | type | `pub type LZ4_stream_t = LZ4_stream_u` |  |
-| `LZ4_streamDecode_t_internal` | c struct | `pub c struct LZ4_streamDecode_t_internal` |  |
-| `LZ4_streamDecode_t` | type | `pub type LZ4_streamDecode_t = LZ4_streamDecode_u` |  |
-| `LZ4_i8` | type | `pub type LZ4_i8 = i8` |  |
-| `LZ4_byte` | type | `pub type LZ4_byte = u8` |  |
-| `LZ4_u16` | type | `pub type LZ4_u16 = u16` |  |
-| `LZ4_u32` | type | `pub type LZ4_u32 = u32` |  |
-| `LZ4HC_CCtx_internal` | c struct | `pub c struct LZ4HC_CCtx_internal` |  |
-| `LZ4_streamHC_t` | type | `pub type LZ4_streamHC_t = LZ4_streamHC_u` |  |
-| `LZ4F_errorCode_t` | type | `pub type LZ4F_errorCode_t = c_size` |  |
-| `LZ4F_frameInfo_t` | c struct | `pub c struct LZ4F_frameInfo_t` |  |
-| `LZ4F_preferences_t` | c struct | `pub c struct LZ4F_preferences_t` |  |
-| `LZ4F_compressOptions_t` | c struct | `pub c struct LZ4F_compressOptions_t` |  |
-| `LZ4F_decompressOptions_t` | c struct | `pub c struct LZ4F_decompressOptions_t` |  |
-| `LZ4_VERSION_NUMBER:` | const | `pub const LZ4_VERSION_NUMBER: c_int = 11000` |  |
-| `LZ4_MAX_INPUT_SIZE:` | const | `pub const LZ4_MAX_INPUT_SIZE: c_int = 2113929216` |  |
-| `LZ4HC_CLEVEL_MIN:` | const | `pub const LZ4HC_CLEVEL_MIN: c_int = 2` |  |
-| `LZ4HC_CLEVEL_DEFAULT:` | const | `pub const LZ4HC_CLEVEL_DEFAULT: c_int = 9` |  |
-| `LZ4HC_CLEVEL_OPT_MIN:` | const | `pub const LZ4HC_CLEVEL_OPT_MIN: c_int = 10` |  |
-| `LZ4HC_CLEVEL_MAX:` | const | `pub const LZ4HC_CLEVEL_MAX: c_int = 12` |  |
-| `LZ4F_VERSION:` | const | `pub const LZ4F_VERSION: c_int = 100` |  |
-| `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` |  |
-| `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` |  |
-| `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` |  |
+| `LZ4_stream_t_internal` | c struct | `pub c struct LZ4_stream_t_internal` | Binding of the C type `LZ4_stream_t_internal`. |
+| `LZ4_stream_t` | type | `pub type LZ4_stream_t = LZ4_stream_u` | Binding of the C type `LZ4_stream_t`. |
+| `LZ4_streamDecode_t_internal` | c struct | `pub c struct LZ4_streamDecode_t_internal` | Binding of the C type `LZ4_streamDecode_t_internal`. |
+| `LZ4_streamDecode_t` | type | `pub type LZ4_streamDecode_t = LZ4_streamDecode_u` | Binding of the C type `LZ4_streamDecode_t`. |
+| `LZ4_i8` | type | `pub type LZ4_i8 = i8` | Binding of the C type `LZ4_i8`. |
+| `LZ4_byte` | type | `pub type LZ4_byte = u8` | Binding of the C type `LZ4_byte`. |
+| `LZ4_u16` | type | `pub type LZ4_u16 = u16` | Binding of the C type `LZ4_u16`. |
+| `LZ4_u32` | type | `pub type LZ4_u32 = u32` | Binding of the C type `LZ4_u32`. |
+| `LZ4HC_CCtx_internal` | c struct | `pub c struct LZ4HC_CCtx_internal` | Binding of the C type `LZ4HC_CCtx_internal`. |
+| `LZ4_streamHC_t` | type | `pub type LZ4_streamHC_t = LZ4_streamHC_u` | Binding of the C type `LZ4_streamHC_t`. |
+| `LZ4F_errorCode_t` | type | `pub type LZ4F_errorCode_t = c_size` | Binding of the C type `LZ4F_errorCode_t`. |
+| `LZ4F_frameInfo_t` | c struct | `pub c struct LZ4F_frameInfo_t` | Binding of the C type `LZ4F_frameInfo_t`. |
+| `LZ4F_preferences_t` | c struct | `pub c struct LZ4F_preferences_t` | Binding of the C type `LZ4F_preferences_t`. |
+| `LZ4F_compressOptions_t` | c struct | `pub c struct LZ4F_compressOptions_t` | Binding of the C type `LZ4F_compressOptions_t`. |
+| `LZ4F_decompressOptions_t` | c struct | `pub c struct LZ4F_decompressOptions_t` | Binding of the C type `LZ4F_decompressOptions_t`. |
+| `LZ4_VERSION_NUMBER:` | const | `pub const LZ4_VERSION_NUMBER: c_int = 11000` | Binding of the C constant `LZ4_VERSION_NUMBER`. |
+| `LZ4_MAX_INPUT_SIZE:` | const | `pub const LZ4_MAX_INPUT_SIZE: c_int = 2113929216` | Binding of the C constant `LZ4_MAX_INPUT_SIZE`. |
+| `LZ4HC_CLEVEL_MIN:` | const | `pub const LZ4HC_CLEVEL_MIN: c_int = 2` | Binding of the C constant `LZ4HC_CLEVEL_MIN`. |
+| `LZ4HC_CLEVEL_DEFAULT:` | const | `pub const LZ4HC_CLEVEL_DEFAULT: c_int = 9` | Binding of the C constant `LZ4HC_CLEVEL_DEFAULT`. |
+| `LZ4HC_CLEVEL_OPT_MIN:` | const | `pub const LZ4HC_CLEVEL_OPT_MIN: c_int = 10` | Binding of the C constant `LZ4HC_CLEVEL_OPT_MIN`. |
+| `LZ4HC_CLEVEL_MAX:` | const | `pub const LZ4HC_CLEVEL_MAX: c_int = 12` | Binding of the C constant `LZ4HC_CLEVEL_MAX`. |
+| `LZ4F_VERSION:` | const | `pub const LZ4F_VERSION: c_int = 100` | Binding of the C constant `LZ4F_VERSION`. |
+| `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` | Binding of the C constant `LZ4F_HEADER_SIZE_MIN`. |
+| `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` | Binding of the C constant `LZ4F_HEADER_SIZE_MAX`. |
+| `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` | Binding of the C constant `LZ4F_MAGICNUMBER`. |
 
 ## `std::sys::vendor::ngtcp2`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ngtcp2_ssize` | type | `pub type ngtcp2_ssize = c_ptrdiff` |  |
-| `ngtcp2_malloc` | type | `pub type ngtcp2_malloc = extern C fn(c_size, void*?): void*?` |  |
-| `ngtcp2_free` | type | `pub type ngtcp2_free = extern C fn(void*?, void*?)` |  |
-| `ngtcp2_calloc` | type | `pub type ngtcp2_calloc = extern C fn(c_size, c_size, void*?): void*?` |  |
-| `ngtcp2_realloc` | type | `pub type ngtcp2_realloc = extern C fn(void*?, c_size, void*?): void*?` |  |
-| `ngtcp2_mem` | c struct | `pub c struct ngtcp2_mem` |  |
-| `ngtcp2_pkt_info` | c struct | `pub c struct ngtcp2_pkt_info` |  |
-| `ngtcp2_tstamp` | type | `pub type ngtcp2_tstamp = u64` |  |
-| `ngtcp2_duration` | type | `pub type ngtcp2_duration = u64` |  |
-| `ngtcp2_cid` | c struct | `pub c struct ngtcp2_cid` |  |
-| `ngtcp2_vec` | c struct | `pub c struct ngtcp2_vec` |  |
-| `ngtcp2_pkt_hd` | c struct | `pub c struct ngtcp2_pkt_hd` |  |
-| `ngtcp2_pkt_stateless_reset` | c struct | `pub c struct ngtcp2_pkt_stateless_reset` |  |
-| `ngtcp2_stateless_reset_token` | c struct | `pub c struct ngtcp2_stateless_reset_token` |  |
-| `ngtcp2_pkt_stateless_reset2` | c struct | `pub c struct ngtcp2_pkt_stateless_reset2` |  |
-| `ngtcp2_sa_family` | type | `pub type ngtcp2_sa_family = c_ushort` |  |
-| `ngtcp2_in_port` | type | `pub type ngtcp2_in_port = u16` |  |
-| `ngtcp2_sockaddr` | c struct | `pub c struct ngtcp2_sockaddr` |  |
-| `ngtcp2_in_addr` | c struct | `pub c struct ngtcp2_in_addr` |  |
-| `ngtcp2_sockaddr_in` | c struct | `pub c struct ngtcp2_sockaddr_in` |  |
-| `ngtcp2_in6_addr` | c struct | `pub c struct ngtcp2_in6_addr` |  |
-| `ngtcp2_sockaddr_in6` | c struct | `pub c struct ngtcp2_sockaddr_in6` |  |
-| `ngtcp2_socklen` | type | `pub type ngtcp2_socklen = u32` |  |
-| `ngtcp2_preferred_addr` | c struct | `pub c struct ngtcp2_preferred_addr` |  |
-| `ngtcp2_version_info` | c struct | `pub c struct ngtcp2_version_info` |  |
-| `ngtcp2_transport_params` | c struct | `pub c struct ngtcp2_transport_params` |  |
-| `ngtcp2_conn_info` | c struct | `pub c struct ngtcp2_conn_info` |  |
-| `ngtcp2_log_write` | type | `pub type ngtcp2_log_write = extern C fn(void*?, c_char*?, c_size)` |  |
-| `ngtcp2_rand_ctx` | c struct | `pub c struct ngtcp2_rand_ctx` |  |
-| `ngtcp2_qlog_write` | type | `pub type ngtcp2_qlog_write = extern C fn(void*?, u32, (const void*)?, c_size)` |  |
-| `ngtcp2_settings` | c struct | `pub c struct ngtcp2_settings` |  |
-| `ngtcp2_addr` | c struct | `pub c struct ngtcp2_addr` |  |
-| `ngtcp2_path` | c struct | `pub c struct ngtcp2_path` |  |
-| `ngtcp2_path_storage` | c struct | `pub c struct ngtcp2_path_storage` |  |
-| `ngtcp2_crypto_aead` | c struct | `pub c struct ngtcp2_crypto_aead` |  |
-| `ngtcp2_crypto_cipher` | c struct | `pub c struct ngtcp2_crypto_cipher` |  |
-| `ngtcp2_crypto_aead_ctx` | c struct | `pub c struct ngtcp2_crypto_aead_ctx` |  |
-| `ngtcp2_crypto_cipher_ctx` | c struct | `pub c struct ngtcp2_crypto_cipher_ctx` |  |
-| `ngtcp2_version_cid` | c struct | `pub c struct ngtcp2_version_cid` |  |
-| `ngtcp2_client_initial` | type | `pub type ngtcp2_client_initial = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
-| `ngtcp2_recv_client_initial` | type | `pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` |  |
-| `ngtcp2_recv_crypto_data` | type | `pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*?): c_int` |  |
-| `ngtcp2_handshake_completed` | type | `pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
-| `ngtcp2_handshake_confirmed` | type | `pub type ngtcp2_handshake_confirmed = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
-| `ngtcp2_recv_version_negotiation` | type | `pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*?): c_int` |  |
-| `ngtcp2_recv_retry` | type | `pub type ngtcp2_recv_retry = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, void*?): c_int` |  |
-| `ngtcp2_encrypt` | type | `pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` |  |
-| `ngtcp2_decrypt` | type | `pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` |  |
-| `ngtcp2_hp_mask` | type | `pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)?): c_int` |  |
-| `ngtcp2_recv_stream_data` | type | `pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*?): c_int` |  |
-| `ngtcp2_stream_open` | type | `pub type ngtcp2_stream_open = extern C fn(ngtcp2_conn*?, i64, void*?): c_int` |  |
-| `ngtcp2_stream_close` | type | `pub type ngtcp2_stream_close = extern C fn(ngtcp2_conn*?, u32, i64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_stream_reset` | type | `pub type ngtcp2_stream_reset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_acked_stream_data_offset` | type | `pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_recv_stateless_reset` | type | `pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*?): c_int` |  |
-| `ngtcp2_extend_max_streams` | type | `pub type ngtcp2_extend_max_streams = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
-| `ngtcp2_extend_max_stream_data` | type | `pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_rand` | type | `pub type ngtcp2_rand = extern C fn(u8*?, c_size, (const ngtcp2_rand_ctx*)?)` |  |
-| `ngtcp2_get_new_connection_id` | type | `pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*?): c_int` |  |
-| `ngtcp2_remove_connection_id` | type | `pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` |  |
-| `ngtcp2_update_key` | type | `pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?): c_int` |  |
-| `ngtcp2_begin_path_validation` | type | `pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*?): c_int` |  |
-| `ngtcp2_path_validation` | type | `pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*?): c_int` |  |
-| `ngtcp2_select_preferred_addr` | type | `pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*?): c_int` |  |
-| `ngtcp2_connection_id_status` | type | `pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*?): c_int` |  |
-| `ngtcp2_recv_new_token` | type | `pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*?): c_int` |  |
-| `ngtcp2_delete_crypto_aead_ctx` | type | `pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*?)` |  |
-| `ngtcp2_delete_crypto_cipher_ctx` | type | `pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*?)` |  |
-| `ngtcp2_recv_datagram` | type | `pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*?): c_int` |  |
-| `ngtcp2_ack_datagram` | type | `pub type ngtcp2_ack_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
-| `ngtcp2_lost_datagram` | type | `pub type ngtcp2_lost_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
-| `ngtcp2_get_path_challenge_data` | type | `pub type ngtcp2_get_path_challenge_data = extern C fn(ngtcp2_conn*?, u8*?, void*?): c_int` |  |
-| `ngtcp2_stream_stop_sending` | type | `pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_recv_stop_sending` | type | `pub type ngtcp2_recv_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_version_negotiation` | type | `pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*?): c_int` |  |
-| `ngtcp2_recv_key` | type | `pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, void*?): c_int` |  |
-| `ngtcp2_tls_early_data_rejected` | type | `pub type ngtcp2_tls_early_data_rejected = extern C fn(ngtcp2_conn*?, void*?): c_int` |  |
-| `ngtcp2_recv_stateless_reset2` | type | `pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*?): c_int` |  |
-| `ngtcp2_get_new_connection_id2` | type | `pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*?): c_int` |  |
-| `ngtcp2_connection_id_status2` | type | `pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*?): c_int` |  |
-| `ngtcp2_path_challenge_data` | c struct | `pub c struct ngtcp2_path_challenge_data` |  |
-| `ngtcp2_get_path_challenge_data2` | type | `pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*?): c_int` |  |
-| `ngtcp2_stream_close2` | type | `pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*?): c_int` |  |
-| `ngtcp2_extend_max_data` | type | `pub type ngtcp2_extend_max_data = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` |  |
-| `ngtcp2_callbacks` | c struct | `pub c struct ngtcp2_callbacks` |  |
-| `ngtcp2_ccerr` | c struct | `pub c struct ngtcp2_ccerr` |  |
-| `ngtcp2_info` | c struct | `pub c struct ngtcp2_info` |  |
-| `ngtcp2_crypto_conn_ref` | c struct | `pub c struct ngtcp2_crypto_conn_ref` |  |
-| `ngtcp2_crypto_get_conn` | type | `pub type ngtcp2_crypto_get_conn = extern C fn(ngtcp2_crypto_conn_ref*?): ngtcp2_conn*?` |  |
-| `NGTCP2_VERSION_NUM:` | const | `pub const NGTCP2_VERSION_NUM: c_int = 72192` |  |
-| `NGTCP2_PROTO_VER_V1:` | const | `pub const NGTCP2_PROTO_VER_V1: c_uint = 1` |  |
-| `NGTCP2_PROTO_VER_MAX:` | const | `pub const NGTCP2_PROTO_VER_MAX: c_uint = 1` |  |
-| `NGTCP2_PROTO_VER_MIN:` | const | `pub const NGTCP2_PROTO_VER_MIN: c_uint = 1` |  |
-| `NGTCP2_MAX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_UDP_PAYLOAD_SIZE: c_int = 1200` |  |
-| `NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE: c_int = 65527` |  |
-| `NGTCP2_DEFAULT_INITIAL_RTT:` | const | `pub const NGTCP2_DEFAULT_INITIAL_RTT: u64 = 333000000` |  |
-| `NGTCP2_MAX_CIDLEN:` | const | `pub const NGTCP2_MAX_CIDLEN: c_int = 20` |  |
-| `NGTCP2_MIN_CIDLEN:` | const | `pub const NGTCP2_MIN_CIDLEN: c_int = 1` |  |
-| `NGTCP2_MIN_INITIAL_DCIDLEN:` | const | `pub const NGTCP2_MIN_INITIAL_DCIDLEN: c_int = 8` |  |
-| `NGTCP2_PKT_INFO_VERSION:` | const | `pub const NGTCP2_PKT_INFO_VERSION: c_int = 1` |  |
-| `NGTCP2_ERR_INVALID_ARGUMENT:` | const | `pub const NGTCP2_ERR_INVALID_ARGUMENT: c_int = -201` |  |
-| `NGTCP2_ERR_NOBUF:` | const | `pub const NGTCP2_ERR_NOBUF: c_int = -202` |  |
-| `NGTCP2_ERR_PROTO:` | const | `pub const NGTCP2_ERR_PROTO: c_int = -203` |  |
-| `NGTCP2_ERR_INVALID_STATE:` | const | `pub const NGTCP2_ERR_INVALID_STATE: c_int = -204` |  |
-| `NGTCP2_ERR_STREAM_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_ID_BLOCKED: c_int = -206` |  |
-| `NGTCP2_ERR_STREAM_IN_USE:` | const | `pub const NGTCP2_ERR_STREAM_IN_USE: c_int = -207` |  |
-| `NGTCP2_ERR_STREAM_DATA_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_DATA_BLOCKED: c_int = -208` |  |
-| `NGTCP2_ERR_FLOW_CONTROL:` | const | `pub const NGTCP2_ERR_FLOW_CONTROL: c_int = -209` |  |
-| `NGTCP2_ERR_STREAM_LIMIT:` | const | `pub const NGTCP2_ERR_STREAM_LIMIT: c_int = -211` |  |
-| `NGTCP2_ERR_CRYPTO:` | const | `pub const NGTCP2_ERR_CRYPTO: c_int = -213` |  |
-| `NGTCP2_ERR_STREAM_SHUT_WR:` | const | `pub const NGTCP2_ERR_STREAM_SHUT_WR: c_int = -219` |  |
-| `NGTCP2_ERR_STREAM_NOT_FOUND:` | const | `pub const NGTCP2_ERR_STREAM_NOT_FOUND: c_int = -220` |  |
-| `NGTCP2_ERR_STREAM_STATE:` | const | `pub const NGTCP2_ERR_STREAM_STATE: c_int = -221` |  |
-| `NGTCP2_ERR_CLOSING:` | const | `pub const NGTCP2_ERR_CLOSING: c_int = -223` |  |
-| `NGTCP2_ERR_DRAINING:` | const | `pub const NGTCP2_ERR_DRAINING: c_int = -224` |  |
-| `NGTCP2_ERR_DISCARD_PKT:` | const | `pub const NGTCP2_ERR_DISCARD_PKT: c_int = -226` |  |
-| `NGTCP2_ERR_CONN_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_CONN_ID_BLOCKED: c_int = -227` |  |
-| `NGTCP2_ERR_INTERNAL:` | const | `pub const NGTCP2_ERR_INTERNAL: c_int = -228` |  |
-| `NGTCP2_ERR_WRITE_MORE:` | const | `pub const NGTCP2_ERR_WRITE_MORE: c_int = -230` |  |
-| `NGTCP2_ERR_RETRY:` | const | `pub const NGTCP2_ERR_RETRY: c_int = -231` |  |
-| `NGTCP2_ERR_DROP_CONN:` | const | `pub const NGTCP2_ERR_DROP_CONN: c_int = -232` |  |
-| `NGTCP2_ERR_HANDSHAKE_TIMEOUT:` | const | `pub const NGTCP2_ERR_HANDSHAKE_TIMEOUT: c_int = -236` |  |
-| `NGTCP2_ERR_IDLE_CLOSE:` | const | `pub const NGTCP2_ERR_IDLE_CLOSE: c_int = -238` |  |
-| `NGTCP2_ERR_FATAL:` | const | `pub const NGTCP2_ERR_FATAL: c_int = -500` |  |
-| `NGTCP2_ERR_NOMEM:` | const | `pub const NGTCP2_ERR_NOMEM: c_int = -501` |  |
-| `NGTCP2_ERR_CALLBACK_FAILURE:` | const | `pub const NGTCP2_ERR_CALLBACK_FAILURE: c_int = -502` |  |
-| `NGTCP2_TRANSPORT_PARAMS_VERSION:` | const | `pub const NGTCP2_TRANSPORT_PARAMS_VERSION: c_int = 1` |  |
-| `NGTCP2_CONN_INFO_VERSION:` | const | `pub const NGTCP2_CONN_INFO_VERSION: c_int = 2` |  |
-| `NGTCP2_SETTINGS_VERSION:` | const | `pub const NGTCP2_SETTINGS_VERSION: c_int = 5` |  |
-| `NGTCP2_CALLBACKS_VERSION:` | const | `pub const NGTCP2_CALLBACKS_VERSION: c_int = 6` |  |
-| `NGTCP2_WRITE_STREAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_NONE: c_uint = 0` |  |
-| `NGTCP2_WRITE_STREAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_MORE: c_uint = 1` |  |
-| `NGTCP2_WRITE_STREAM_FLAG_FIN:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_FIN: c_uint = 2` |  |
-| `NGTCP2_WRITE_DATAGRAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_NONE: c_uint = 0` |  |
-| `NGTCP2_WRITE_DATAGRAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_MORE: c_uint = 1` |  |
-| `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2:` | const | `pub const NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2: u64 = 90` |  |
-| `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN:` | const | `pub const NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN: u64 = 41` |  |
+| `ngtcp2_ssize` | type | `pub type ngtcp2_ssize = c_ptrdiff` | Binding of the C type `ngtcp2_ssize`. |
+| `ngtcp2_malloc` | type | `pub type ngtcp2_malloc = extern C fn(c_size, void*?): void*?` | Binding of the C type `ngtcp2_malloc`. |
+| `ngtcp2_free` | type | `pub type ngtcp2_free = extern C fn(void*?, void*?)` | Binding of the C type `ngtcp2_free`. |
+| `ngtcp2_calloc` | type | `pub type ngtcp2_calloc = extern C fn(c_size, c_size, void*?): void*?` | Binding of the C type `ngtcp2_calloc`. |
+| `ngtcp2_realloc` | type | `pub type ngtcp2_realloc = extern C fn(void*?, c_size, void*?): void*?` | Binding of the C type `ngtcp2_realloc`. |
+| `ngtcp2_mem` | c struct | `pub c struct ngtcp2_mem` | Binding of the C type `ngtcp2_mem`. |
+| `ngtcp2_pkt_info` | c struct | `pub c struct ngtcp2_pkt_info` | Binding of the C type `ngtcp2_pkt_info`. |
+| `ngtcp2_tstamp` | type | `pub type ngtcp2_tstamp = u64` | Binding of the C type `ngtcp2_tstamp`. |
+| `ngtcp2_duration` | type | `pub type ngtcp2_duration = u64` | Binding of the C type `ngtcp2_duration`. |
+| `ngtcp2_cid` | c struct | `pub c struct ngtcp2_cid` | Binding of the C type `ngtcp2_cid`. |
+| `ngtcp2_vec` | c struct | `pub c struct ngtcp2_vec` | Binding of the C type `ngtcp2_vec`. |
+| `ngtcp2_pkt_hd` | c struct | `pub c struct ngtcp2_pkt_hd` | Binding of the C type `ngtcp2_pkt_hd`. |
+| `ngtcp2_pkt_stateless_reset` | c struct | `pub c struct ngtcp2_pkt_stateless_reset` | Binding of the C type `ngtcp2_pkt_stateless_reset`. |
+| `ngtcp2_stateless_reset_token` | c struct | `pub c struct ngtcp2_stateless_reset_token` | Binding of the C type `ngtcp2_stateless_reset_token`. |
+| `ngtcp2_pkt_stateless_reset2` | c struct | `pub c struct ngtcp2_pkt_stateless_reset2` | Binding of the C type `ngtcp2_pkt_stateless_reset2`. |
+| `ngtcp2_sa_family` | type | `pub type ngtcp2_sa_family = c_ushort` | Binding of the C type `ngtcp2_sa_family`. |
+| `ngtcp2_in_port` | type | `pub type ngtcp2_in_port = u16` | Binding of the C type `ngtcp2_in_port`. |
+| `ngtcp2_sockaddr` | c struct | `pub c struct ngtcp2_sockaddr` | Binding of the C type `ngtcp2_sockaddr`. |
+| `ngtcp2_in_addr` | c struct | `pub c struct ngtcp2_in_addr` | Binding of the C type `ngtcp2_in_addr`. |
+| `ngtcp2_sockaddr_in` | c struct | `pub c struct ngtcp2_sockaddr_in` | Binding of the C type `ngtcp2_sockaddr_in`. |
+| `ngtcp2_in6_addr` | c struct | `pub c struct ngtcp2_in6_addr` | Binding of the C type `ngtcp2_in6_addr`. |
+| `ngtcp2_sockaddr_in6` | c struct | `pub c struct ngtcp2_sockaddr_in6` | Binding of the C type `ngtcp2_sockaddr_in6`. |
+| `ngtcp2_socklen` | type | `pub type ngtcp2_socklen = u32` | Binding of the C type `ngtcp2_socklen`. |
+| `ngtcp2_preferred_addr` | c struct | `pub c struct ngtcp2_preferred_addr` | Binding of the C type `ngtcp2_preferred_addr`. |
+| `ngtcp2_version_info` | c struct | `pub c struct ngtcp2_version_info` | Binding of the C type `ngtcp2_version_info`. |
+| `ngtcp2_transport_params` | c struct | `pub c struct ngtcp2_transport_params` | Binding of the C type `ngtcp2_transport_params`. |
+| `ngtcp2_conn_info` | c struct | `pub c struct ngtcp2_conn_info` | Binding of the C type `ngtcp2_conn_info`. |
+| `ngtcp2_log_write` | type | `pub type ngtcp2_log_write = extern C fn(void*?, c_char*?, c_size)` | Binding of the C type `ngtcp2_log_write`. |
+| `ngtcp2_rand_ctx` | c struct | `pub c struct ngtcp2_rand_ctx` | Binding of the C type `ngtcp2_rand_ctx`. |
+| `ngtcp2_qlog_write` | type | `pub type ngtcp2_qlog_write = extern C fn(void*?, u32, (const void*)?, c_size)` | Binding of the C type `ngtcp2_qlog_write`. |
+| `ngtcp2_settings` | c struct | `pub c struct ngtcp2_settings` | Binding of the C type `ngtcp2_settings`. |
+| `ngtcp2_addr` | c struct | `pub c struct ngtcp2_addr` | Binding of the C type `ngtcp2_addr`. |
+| `ngtcp2_path` | c struct | `pub c struct ngtcp2_path` | Binding of the C type `ngtcp2_path`. |
+| `ngtcp2_path_storage` | c struct | `pub c struct ngtcp2_path_storage` | Binding of the C type `ngtcp2_path_storage`. |
+| `ngtcp2_crypto_aead` | c struct | `pub c struct ngtcp2_crypto_aead` | Binding of the C type `ngtcp2_crypto_aead`. |
+| `ngtcp2_crypto_cipher` | c struct | `pub c struct ngtcp2_crypto_cipher` | Binding of the C type `ngtcp2_crypto_cipher`. |
+| `ngtcp2_crypto_aead_ctx` | c struct | `pub c struct ngtcp2_crypto_aead_ctx` | Binding of the C type `ngtcp2_crypto_aead_ctx`. |
+| `ngtcp2_crypto_cipher_ctx` | c struct | `pub c struct ngtcp2_crypto_cipher_ctx` | Binding of the C type `ngtcp2_crypto_cipher_ctx`. |
+| `ngtcp2_version_cid` | c struct | `pub c struct ngtcp2_version_cid` | Binding of the C type `ngtcp2_version_cid`. |
+| `ngtcp2_client_initial` | type | `pub type ngtcp2_client_initial = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_client_initial`. |
+| `ngtcp2_recv_client_initial` | type | `pub type ngtcp2_recv_client_initial = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_client_initial`. |
+| `ngtcp2_recv_crypto_data` | type | `pub type ngtcp2_recv_crypto_data = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, u64, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_crypto_data`. |
+| `ngtcp2_handshake_completed` | type | `pub type ngtcp2_handshake_completed = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_handshake_completed`. |
+| `ngtcp2_handshake_confirmed` | type | `pub type ngtcp2_handshake_confirmed = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_handshake_confirmed`. |
+| `ngtcp2_recv_version_negotiation` | type | `pub type ngtcp2_recv_version_negotiation = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, (const u32*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_version_negotiation`. |
+| `ngtcp2_recv_retry` | type | `pub type ngtcp2_recv_retry = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_hd*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_retry`. |
+| `ngtcp2_encrypt` | type | `pub type ngtcp2_encrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` | Binding of the C type `ngtcp2_encrypt`. |
+| `ngtcp2_decrypt` | type | `pub type ngtcp2_decrypt = extern C fn(u8*?, (const ngtcp2_crypto_aead*)?, (const ngtcp2_crypto_aead_ctx*)?, (const u8*)?, c_size, (const u8*)?, c_size, (const u8*)?, c_size): c_int` | Binding of the C type `ngtcp2_decrypt`. |
+| `ngtcp2_hp_mask` | type | `pub type ngtcp2_hp_mask = extern C fn(u8*?, (const ngtcp2_crypto_cipher*)?, (const ngtcp2_crypto_cipher_ctx*)?, (const u8*)?): c_int` | Binding of the C type `ngtcp2_hp_mask`. |
+| `ngtcp2_recv_stream_data` | type | `pub type ngtcp2_recv_stream_data = extern C fn(ngtcp2_conn*?, u32, i64, u64, (const u8*)?, c_size, void*?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stream_data`. |
+| `ngtcp2_stream_open` | type | `pub type ngtcp2_stream_open = extern C fn(ngtcp2_conn*?, i64, void*?): c_int` | Binding of the C type `ngtcp2_stream_open`. |
+| `ngtcp2_stream_close` | type | `pub type ngtcp2_stream_close = extern C fn(ngtcp2_conn*?, u32, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_close`. |
+| `ngtcp2_stream_reset` | type | `pub type ngtcp2_stream_reset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_reset`. |
+| `ngtcp2_acked_stream_data_offset` | type | `pub type ngtcp2_acked_stream_data_offset = extern C fn(ngtcp2_conn*?, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_acked_stream_data_offset`. |
+| `ngtcp2_recv_stateless_reset` | type | `pub type ngtcp2_recv_stateless_reset = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset`. |
+| `ngtcp2_extend_max_streams` | type | `pub type ngtcp2_extend_max_streams = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_streams`. |
+| `ngtcp2_extend_max_stream_data` | type | `pub type ngtcp2_extend_max_stream_data = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_stream_data`. |
+| `ngtcp2_rand` | type | `pub type ngtcp2_rand = extern C fn(u8*?, c_size, (const ngtcp2_rand_ctx*)?)` | Binding of the C type `ngtcp2_rand`. |
+| `ngtcp2_get_new_connection_id` | type | `pub type ngtcp2_get_new_connection_id = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, u8*?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_get_new_connection_id`. |
+| `ngtcp2_remove_connection_id` | type | `pub type ngtcp2_remove_connection_id = extern C fn(ngtcp2_conn*?, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_remove_connection_id`. |
+| `ngtcp2_update_key` | type | `pub type ngtcp2_update_key = extern C fn(ngtcp2_conn*?, u8*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, ngtcp2_crypto_aead_ctx*?, u8*?, (const u8*)?, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_update_key`. |
+| `ngtcp2_begin_path_validation` | type | `pub type ngtcp2_begin_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, void*?): c_int` | Binding of the C type `ngtcp2_begin_path_validation`. |
+| `ngtcp2_path_validation` | type | `pub type ngtcp2_path_validation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_path*)?, (const ngtcp2_path*)?, ngtcp2_path_validation_result, void*?): c_int` | Binding of the C type `ngtcp2_path_validation`. |
+| `ngtcp2_select_preferred_addr` | type | `pub type ngtcp2_select_preferred_addr = extern C fn(ngtcp2_conn*?, ngtcp2_path*?, (const ngtcp2_preferred_addr*)?, void*?): c_int` | Binding of the C type `ngtcp2_select_preferred_addr`. |
+| `ngtcp2_connection_id_status` | type | `pub type ngtcp2_connection_id_status = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const u8*)?, void*?): c_int` | Binding of the C type `ngtcp2_connection_id_status`. |
+| `ngtcp2_recv_new_token` | type | `pub type ngtcp2_recv_new_token = extern C fn(ngtcp2_conn*?, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_new_token`. |
+| `ngtcp2_delete_crypto_aead_ctx` | type | `pub type ngtcp2_delete_crypto_aead_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_aead_ctx*?, void*?)` | Binding of the C type `ngtcp2_delete_crypto_aead_ctx`. |
+| `ngtcp2_delete_crypto_cipher_ctx` | type | `pub type ngtcp2_delete_crypto_cipher_ctx = extern C fn(ngtcp2_conn*?, ngtcp2_crypto_cipher_ctx*?, void*?)` | Binding of the C type `ngtcp2_delete_crypto_cipher_ctx`. |
+| `ngtcp2_recv_datagram` | type | `pub type ngtcp2_recv_datagram = extern C fn(ngtcp2_conn*?, u32, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_recv_datagram`. |
+| `ngtcp2_ack_datagram` | type | `pub type ngtcp2_ack_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_ack_datagram`. |
+| `ngtcp2_lost_datagram` | type | `pub type ngtcp2_lost_datagram = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_lost_datagram`. |
+| `ngtcp2_get_path_challenge_data` | type | `pub type ngtcp2_get_path_challenge_data = extern C fn(ngtcp2_conn*?, u8*?, void*?): c_int` | Binding of the C type `ngtcp2_get_path_challenge_data`. |
+| `ngtcp2_stream_stop_sending` | type | `pub type ngtcp2_stream_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_stop_sending`. |
+| `ngtcp2_recv_stop_sending` | type | `pub type ngtcp2_recv_stop_sending = extern C fn(ngtcp2_conn*?, i64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stop_sending`. |
+| `ngtcp2_version_negotiation` | type | `pub type ngtcp2_version_negotiation = extern C fn(ngtcp2_conn*?, u32, (const ngtcp2_cid*)?, void*?): c_int` | Binding of the C type `ngtcp2_version_negotiation`. |
+| `ngtcp2_recv_key` | type | `pub type ngtcp2_recv_key = extern C fn(ngtcp2_conn*?, ngtcp2_encryption_level, void*?): c_int` | Binding of the C type `ngtcp2_recv_key`. |
+| `ngtcp2_tls_early_data_rejected` | type | `pub type ngtcp2_tls_early_data_rejected = extern C fn(ngtcp2_conn*?, void*?): c_int` | Binding of the C type `ngtcp2_tls_early_data_rejected`. |
+| `ngtcp2_recv_stateless_reset2` | type | `pub type ngtcp2_recv_stateless_reset2 = extern C fn(ngtcp2_conn*?, (const ngtcp2_pkt_stateless_reset2*)?, void*?): c_int` | Binding of the C type `ngtcp2_recv_stateless_reset2`. |
+| `ngtcp2_get_new_connection_id2` | type | `pub type ngtcp2_get_new_connection_id2 = extern C fn(ngtcp2_conn*?, ngtcp2_cid*?, ngtcp2_stateless_reset_token*?, c_size, void*?): c_int` | Binding of the C type `ngtcp2_get_new_connection_id2`. |
+| `ngtcp2_connection_id_status2` | type | `pub type ngtcp2_connection_id_status2 = extern C fn(ngtcp2_conn*?, ngtcp2_connection_id_status_type, u64, (const ngtcp2_cid*)?, (const ngtcp2_stateless_reset_token*)?, void*?): c_int` | Binding of the C type `ngtcp2_connection_id_status2`. |
+| `ngtcp2_path_challenge_data` | c struct | `pub c struct ngtcp2_path_challenge_data` | Binding of the C type `ngtcp2_path_challenge_data`. |
+| `ngtcp2_get_path_challenge_data2` | type | `pub type ngtcp2_get_path_challenge_data2 = extern C fn(ngtcp2_conn*?, ngtcp2_path_challenge_data*?, void*?): c_int` | Binding of the C type `ngtcp2_get_path_challenge_data2`. |
+| `ngtcp2_stream_close2` | type | `pub type ngtcp2_stream_close2 = extern C fn(ngtcp2_conn*?, u32, i64, u64, u64, void*?, void*?): c_int` | Binding of the C type `ngtcp2_stream_close2`. |
+| `ngtcp2_extend_max_data` | type | `pub type ngtcp2_extend_max_data = extern C fn(ngtcp2_conn*?, u64, void*?): c_int` | Binding of the C type `ngtcp2_extend_max_data`. |
+| `ngtcp2_callbacks` | c struct | `pub c struct ngtcp2_callbacks` | Binding of the C type `ngtcp2_callbacks`. |
+| `ngtcp2_ccerr` | c struct | `pub c struct ngtcp2_ccerr` | Binding of the C type `ngtcp2_ccerr`. |
+| `ngtcp2_info` | c struct | `pub c struct ngtcp2_info` | Binding of the C type `ngtcp2_info`. |
+| `ngtcp2_crypto_conn_ref` | c struct | `pub c struct ngtcp2_crypto_conn_ref` | Binding of the C type `ngtcp2_crypto_conn_ref`. |
+| `ngtcp2_crypto_get_conn` | type | `pub type ngtcp2_crypto_get_conn = extern C fn(ngtcp2_crypto_conn_ref*?): ngtcp2_conn*?` | Binding of the C type `ngtcp2_crypto_get_conn`. |
+| `NGTCP2_VERSION_NUM:` | const | `pub const NGTCP2_VERSION_NUM: c_int = 72192` | Binding of the C constant `NGTCP2_VERSION_NUM`. |
+| `NGTCP2_PROTO_VER_V1:` | const | `pub const NGTCP2_PROTO_VER_V1: c_uint = 1` | Binding of the C constant `NGTCP2_PROTO_VER_V1`. |
+| `NGTCP2_PROTO_VER_MAX:` | const | `pub const NGTCP2_PROTO_VER_MAX: c_uint = 1` | Binding of the C constant `NGTCP2_PROTO_VER_MAX`. |
+| `NGTCP2_PROTO_VER_MIN:` | const | `pub const NGTCP2_PROTO_VER_MIN: c_uint = 1` | Binding of the C constant `NGTCP2_PROTO_VER_MIN`. |
+| `NGTCP2_MAX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_UDP_PAYLOAD_SIZE: c_int = 1200` | Binding of the C constant `NGTCP2_MAX_UDP_PAYLOAD_SIZE`. |
+| `NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE:` | const | `pub const NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE: c_int = 65527` | Binding of the C constant `NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE`. |
+| `NGTCP2_DEFAULT_INITIAL_RTT:` | const | `pub const NGTCP2_DEFAULT_INITIAL_RTT: u64 = 333000000` | Binding of the C constant `NGTCP2_DEFAULT_INITIAL_RTT`. |
+| `NGTCP2_MAX_CIDLEN:` | const | `pub const NGTCP2_MAX_CIDLEN: c_int = 20` | Binding of the C constant `NGTCP2_MAX_CIDLEN`. |
+| `NGTCP2_MIN_CIDLEN:` | const | `pub const NGTCP2_MIN_CIDLEN: c_int = 1` | Binding of the C constant `NGTCP2_MIN_CIDLEN`. |
+| `NGTCP2_MIN_INITIAL_DCIDLEN:` | const | `pub const NGTCP2_MIN_INITIAL_DCIDLEN: c_int = 8` | Binding of the C constant `NGTCP2_MIN_INITIAL_DCIDLEN`. |
+| `NGTCP2_PKT_INFO_VERSION:` | const | `pub const NGTCP2_PKT_INFO_VERSION: c_int = 1` | Binding of the C constant `NGTCP2_PKT_INFO_VERSION`. |
+| `NGTCP2_ERR_INVALID_ARGUMENT:` | const | `pub const NGTCP2_ERR_INVALID_ARGUMENT: c_int = -201` | Binding of the C constant `NGTCP2_ERR_INVALID_ARGUMENT`. |
+| `NGTCP2_ERR_NOBUF:` | const | `pub const NGTCP2_ERR_NOBUF: c_int = -202` | Binding of the C constant `NGTCP2_ERR_NOBUF`. |
+| `NGTCP2_ERR_PROTO:` | const | `pub const NGTCP2_ERR_PROTO: c_int = -203` | Binding of the C constant `NGTCP2_ERR_PROTO`. |
+| `NGTCP2_ERR_INVALID_STATE:` | const | `pub const NGTCP2_ERR_INVALID_STATE: c_int = -204` | Binding of the C constant `NGTCP2_ERR_INVALID_STATE`. |
+| `NGTCP2_ERR_STREAM_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_ID_BLOCKED: c_int = -206` | Binding of the C constant `NGTCP2_ERR_STREAM_ID_BLOCKED`. |
+| `NGTCP2_ERR_STREAM_IN_USE:` | const | `pub const NGTCP2_ERR_STREAM_IN_USE: c_int = -207` | Binding of the C constant `NGTCP2_ERR_STREAM_IN_USE`. |
+| `NGTCP2_ERR_STREAM_DATA_BLOCKED:` | const | `pub const NGTCP2_ERR_STREAM_DATA_BLOCKED: c_int = -208` | Binding of the C constant `NGTCP2_ERR_STREAM_DATA_BLOCKED`. |
+| `NGTCP2_ERR_FLOW_CONTROL:` | const | `pub const NGTCP2_ERR_FLOW_CONTROL: c_int = -209` | Binding of the C constant `NGTCP2_ERR_FLOW_CONTROL`. |
+| `NGTCP2_ERR_STREAM_LIMIT:` | const | `pub const NGTCP2_ERR_STREAM_LIMIT: c_int = -211` | Binding of the C constant `NGTCP2_ERR_STREAM_LIMIT`. |
+| `NGTCP2_ERR_CRYPTO:` | const | `pub const NGTCP2_ERR_CRYPTO: c_int = -213` | Binding of the C constant `NGTCP2_ERR_CRYPTO`. |
+| `NGTCP2_ERR_STREAM_SHUT_WR:` | const | `pub const NGTCP2_ERR_STREAM_SHUT_WR: c_int = -219` | Binding of the C constant `NGTCP2_ERR_STREAM_SHUT_WR`. |
+| `NGTCP2_ERR_STREAM_NOT_FOUND:` | const | `pub const NGTCP2_ERR_STREAM_NOT_FOUND: c_int = -220` | Binding of the C constant `NGTCP2_ERR_STREAM_NOT_FOUND`. |
+| `NGTCP2_ERR_STREAM_STATE:` | const | `pub const NGTCP2_ERR_STREAM_STATE: c_int = -221` | Binding of the C constant `NGTCP2_ERR_STREAM_STATE`. |
+| `NGTCP2_ERR_CLOSING:` | const | `pub const NGTCP2_ERR_CLOSING: c_int = -223` | Binding of the C constant `NGTCP2_ERR_CLOSING`. |
+| `NGTCP2_ERR_DRAINING:` | const | `pub const NGTCP2_ERR_DRAINING: c_int = -224` | Binding of the C constant `NGTCP2_ERR_DRAINING`. |
+| `NGTCP2_ERR_DISCARD_PKT:` | const | `pub const NGTCP2_ERR_DISCARD_PKT: c_int = -226` | Binding of the C constant `NGTCP2_ERR_DISCARD_PKT`. |
+| `NGTCP2_ERR_CONN_ID_BLOCKED:` | const | `pub const NGTCP2_ERR_CONN_ID_BLOCKED: c_int = -227` | Binding of the C constant `NGTCP2_ERR_CONN_ID_BLOCKED`. |
+| `NGTCP2_ERR_INTERNAL:` | const | `pub const NGTCP2_ERR_INTERNAL: c_int = -228` | Binding of the C constant `NGTCP2_ERR_INTERNAL`. |
+| `NGTCP2_ERR_WRITE_MORE:` | const | `pub const NGTCP2_ERR_WRITE_MORE: c_int = -230` | Binding of the C constant `NGTCP2_ERR_WRITE_MORE`. |
+| `NGTCP2_ERR_RETRY:` | const | `pub const NGTCP2_ERR_RETRY: c_int = -231` | Binding of the C constant `NGTCP2_ERR_RETRY`. |
+| `NGTCP2_ERR_DROP_CONN:` | const | `pub const NGTCP2_ERR_DROP_CONN: c_int = -232` | Binding of the C constant `NGTCP2_ERR_DROP_CONN`. |
+| `NGTCP2_ERR_HANDSHAKE_TIMEOUT:` | const | `pub const NGTCP2_ERR_HANDSHAKE_TIMEOUT: c_int = -236` | Binding of the C constant `NGTCP2_ERR_HANDSHAKE_TIMEOUT`. |
+| `NGTCP2_ERR_IDLE_CLOSE:` | const | `pub const NGTCP2_ERR_IDLE_CLOSE: c_int = -238` | Binding of the C constant `NGTCP2_ERR_IDLE_CLOSE`. |
+| `NGTCP2_ERR_FATAL:` | const | `pub const NGTCP2_ERR_FATAL: c_int = -500` | Binding of the C constant `NGTCP2_ERR_FATAL`. |
+| `NGTCP2_ERR_NOMEM:` | const | `pub const NGTCP2_ERR_NOMEM: c_int = -501` | Binding of the C constant `NGTCP2_ERR_NOMEM`. |
+| `NGTCP2_ERR_CALLBACK_FAILURE:` | const | `pub const NGTCP2_ERR_CALLBACK_FAILURE: c_int = -502` | Binding of the C constant `NGTCP2_ERR_CALLBACK_FAILURE`. |
+| `NGTCP2_TRANSPORT_PARAMS_VERSION:` | const | `pub const NGTCP2_TRANSPORT_PARAMS_VERSION: c_int = 1` | Binding of the C constant `NGTCP2_TRANSPORT_PARAMS_VERSION`. |
+| `NGTCP2_CONN_INFO_VERSION:` | const | `pub const NGTCP2_CONN_INFO_VERSION: c_int = 2` | Binding of the C constant `NGTCP2_CONN_INFO_VERSION`. |
+| `NGTCP2_SETTINGS_VERSION:` | const | `pub const NGTCP2_SETTINGS_VERSION: c_int = 5` | Binding of the C constant `NGTCP2_SETTINGS_VERSION`. |
+| `NGTCP2_CALLBACKS_VERSION:` | const | `pub const NGTCP2_CALLBACKS_VERSION: c_int = 6` | Binding of the C constant `NGTCP2_CALLBACKS_VERSION`. |
+| `NGTCP2_WRITE_STREAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_NONE: c_uint = 0` | Binding of the C constant `NGTCP2_WRITE_STREAM_FLAG_NONE`. |
+| `NGTCP2_WRITE_STREAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_MORE: c_uint = 1` | Binding of the C constant `NGTCP2_WRITE_STREAM_FLAG_MORE`. |
+| `NGTCP2_WRITE_STREAM_FLAG_FIN:` | const | `pub const NGTCP2_WRITE_STREAM_FLAG_FIN: c_uint = 2` | Binding of the C constant `NGTCP2_WRITE_STREAM_FLAG_FIN`. |
+| `NGTCP2_WRITE_DATAGRAM_FLAG_NONE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_NONE: c_uint = 0` | Binding of the C constant `NGTCP2_WRITE_DATAGRAM_FLAG_NONE`. |
+| `NGTCP2_WRITE_DATAGRAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_MORE: c_uint = 1` | Binding of the C constant `NGTCP2_WRITE_DATAGRAM_FLAG_MORE`. |
+| `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2:` | const | `pub const NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2: u64 = 90` | Binding of the C constant `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2`. |
+| `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN:` | const | `pub const NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN: u64 = 41` | Binding of the C constant `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN`. |
 
 ## `std::sys::vendor::zstd`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ZSTD_inBuffer_s` | c struct | `pub c struct ZSTD_inBuffer_s` |  |
-| `ZSTD_inBuffer` | type | `pub type ZSTD_inBuffer = ZSTD_inBuffer_s` |  |
-| `ZSTD_outBuffer_s` | c struct | `pub c struct ZSTD_outBuffer_s` |  |
-| `ZSTD_outBuffer` | type | `pub type ZSTD_outBuffer = ZSTD_outBuffer_s` |  |
-| `ZSTD_DStream` | type | `pub type ZSTD_DStream = ZSTD_DCtx` |  |
-| `ZSTD_VERSION_NUMBER:` | const | `pub const ZSTD_VERSION_NUMBER: c_int = 10507` |  |
-| `ZSTD_CLEVEL_DEFAULT:` | const | `pub const ZSTD_CLEVEL_DEFAULT: c_int = 3` |  |
-| `ZSTD_CONTENTSIZE_UNKNOWN:` | const | `pub const ZSTD_CONTENTSIZE_UNKNOWN: u64 = 18446744073709551615` |  |
-| `ZSTD_CONTENTSIZE_ERROR:` | const | `pub const ZSTD_CONTENTSIZE_ERROR: u64 = 18446744073709551614` |  |
+| `ZSTD_inBuffer_s` | c struct | `pub c struct ZSTD_inBuffer_s` | Binding of the C type `ZSTD_inBuffer_s`. |
+| `ZSTD_inBuffer` | type | `pub type ZSTD_inBuffer = ZSTD_inBuffer_s` | Binding of the C type `ZSTD_inBuffer`. |
+| `ZSTD_outBuffer_s` | c struct | `pub c struct ZSTD_outBuffer_s` | Binding of the C type `ZSTD_outBuffer_s`. |
+| `ZSTD_outBuffer` | type | `pub type ZSTD_outBuffer = ZSTD_outBuffer_s` | Binding of the C type `ZSTD_outBuffer`. |
+| `ZSTD_DStream` | type | `pub type ZSTD_DStream = ZSTD_DCtx` | Binding of the C type `ZSTD_DStream`. |
+| `ZSTD_VERSION_NUMBER:` | const | `pub const ZSTD_VERSION_NUMBER: c_int = 10507` | Binding of the C constant `ZSTD_VERSION_NUMBER`. |
+| `ZSTD_CLEVEL_DEFAULT:` | const | `pub const ZSTD_CLEVEL_DEFAULT: c_int = 3` | Binding of the C constant `ZSTD_CLEVEL_DEFAULT`. |
+| `ZSTD_CONTENTSIZE_UNKNOWN:` | const | `pub const ZSTD_CONTENTSIZE_UNKNOWN: u64 = 18446744073709551615` | Binding of the C constant `ZSTD_CONTENTSIZE_UNKNOWN`. |
+| `ZSTD_CONTENTSIZE_ERROR:` | const | `pub const ZSTD_CONTENTSIZE_ERROR: u64 = 18446744073709551614` | Binding of the C constant `ZSTD_CONTENTSIZE_ERROR`. |
 
 ## `std::sys::windows::cmdline`
 
