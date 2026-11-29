@@ -1606,15 +1606,23 @@ pub(std) fn timerfd_arm(fd: usize, secs: u64, nanos: u32) fails i32 {
     return ok();
 }
 
-@target::os("linux")
-const MONOTONIC_CLOCK_ID: c_int = 1;
-@target::os("macos")
-const MONOTONIC_CLOCK_ID: c_int = 6;
+/// `CLOCK_MONOTONIC` (Linux 1, macOS 6).
+fn monotonic_clock_id(): c_int {
+    var id: c_int = 1;
+    @target::os("macos") {
+        id = 6;
+    }
+    return id;
+}
 
-@target::os("linux")
-const PROCESS_CPUTIME_CLOCK_ID: c_int = 2;
-@target::os("macos")
-const PROCESS_CPUTIME_CLOCK_ID: c_int = 12;
+/// `CLOCK_PROCESS_CPUTIME_ID` (Linux 2, macOS 12).
+fn process_cputime_clock_id(): c_int {
+    var id: c_int = 2;
+    @target::os("macos") {
+        id = 12;
+    }
+    return id;
+}
 
 fn posix_clock_nanos(clock_id: c_int): u64 {
     // struct timespec { time_t tv_sec; long tv_nsec; } is `{ i64, i64 }` on 64-bit POSIX.
@@ -1632,12 +1640,12 @@ fn posix_clock_nanos(clock_id: c_int): u64 {
 
 /// Monotonic clock timestamp in nanoseconds (`CLOCK_MONOTONIC`).
 pub(std) fn monotonic_nanos(): u64 {
-    return posix_clock_nanos(MONOTONIC_CLOCK_ID);
+    return posix_clock_nanos(monotonic_clock_id());
 }
 
 /// Process CPU time in nanoseconds (`CLOCK_PROCESS_CPUTIME_ID`).
 pub(std) fn process_cpu_nanos(): u64 {
-    return posix_clock_nanos(PROCESS_CPUTIME_CLOCK_ID);
+    return posix_clock_nanos(process_cputime_clock_id());
 }
 
 // ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----
