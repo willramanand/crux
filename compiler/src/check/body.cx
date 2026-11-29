@@ -173,6 +173,9 @@ pub struct B {
     unsafe_depth: u32;
     /// The `*p` a `&raw` operand projects through (no E0830, D-P3.170), else 0.
     raw_deref: u32;
+    /// checker.cpp place_operands (D667): the nodes being checked as places (assignment
+    /// targets, borrow / `&raw` / `*` operands, member / index bases), not read as values.
+    place_ops: ArrayList<u32>;
     /// The fn returns `never` (E0815).
     never: bool;
     /// The fn's parameter types (from its recorded signature, else its scalar nodes).
@@ -286,6 +289,7 @@ pub fn B.new(): B {
         result: t_void,
         unsafe_depth: 0,
         raw_deref: 0,
+        place_ops: ArrayList<u32>.new(),
         never: false,
         p_types: ArrayList<u32>.new(),
         ty_id: ArrayList<u32>.new(),
@@ -642,6 +646,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.frames.push(0);
     b.unsafe_depth = 0;
     b.raw_deref = 0;
+    b.place_ops.clear();
     let params = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
     let want = CxfTag.parameters.raw();
@@ -2261,7 +2266,7 @@ fn is_place(b: &mut B, cx: &mut C, v: &View, node: u32): bool {
 // the base dereferenced (n_over[e]), the field's type, the base's place access.
 fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let a0 = view::nth(v, e, CxfTag.args, 0);
-    expression(b, cx, v, a0, t_none);
+    place_expression(b, cx, v, a0);
     if (b.stop) {
         return;
     }
@@ -2287,13 +2292,14 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
     set_type(b, e, t);
     b.n_mut[e as usize] = b.n_mut[node as usize];
     b.n_thru[e as usize] = b.n_thru[node as usize];
+    raw_value_check(b, cx, v, e);
 }
 
 // checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; owners and arrays (view forms)
 // punt.
 fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let a = arg(b, cx, v, e, 0);
-    expression(b, cx, v, a, t_none);
+    place_expression(b, cx, v, a);
     if (b.stop) {
         return;
     }
@@ -2330,7 +2336,7 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
 // `&mut` unless a shared deref sits below); a raw pointer outside `unsafe` is E0830.
 fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let a = arg(b, cx, v, e, 0);
-    expression(b, cx, v, a, t_none);
+    place_expression(b, cx, v, a);
     if (b.stop) {
         return;
     }
@@ -2341,13 +2347,14 @@ fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
             fail_at(b, cx, v, "E0830".bytes(), e, "dereferencing a raw pointer requires an `unsafe { }` block (the pointer must be valid, aligned and point to a live value)".bytes());
             return;
         }
-        if (b.raw_deref != e) {
-            punt(b, "deref-pointer".bytes());
+        // `*p` (D-P3.206, spec 15 Raw memory rule 3): a place, mutable through `T*`; `&raw *p`
+        // / `&raw (*p).f` (D-P3.170) only computes an address. A c opaque pointee has no
+        // value (E0607 names the structure: punt).
+        let pointee = declare::type_operand(cx, b.ty_id[(at - t_ref) as usize]);
+        if (b.raw_deref != e && declare::nominal_opaque(cx, pointee)) {
+            punt(b, "deref-opaque".bytes());
             return;
         }
-        // `&raw *p` / `&raw (*p).f` (D-P3.170): an address computation, not a read; the
-        // place is mutable through `T*`.
-        let pointee = declare::type_operand(cx, b.ty_id[(at - t_ref) as usize]);
         let pt = code_of(b, cx, pointee);
         if (pt == t_none) {
             punt(b, "deref-type".bytes());
@@ -2357,6 +2364,7 @@ fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
         if (ak == table::k_ptr) {
             b.n_mut[e as usize] = 1;
         }
+        raw_value_check(b, cx, v, e);
         return;
     }
     if (ak == table::k_owner) {
@@ -2386,6 +2394,84 @@ fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
 }
 
+// checker.cpp PlaceMark (D667): check `node` as a place operand, not a value read.
+fn place_expression(b: &mut B, cx: &mut C, v: &View, node: u32) {
+    b.place_ops.push(node);
+    expression(b, cx, v, node, t_none);
+    let top = b.place_ops.len() - 1;
+    b.place_ops.truncate(top);
+}
+
+fn place_operand(b: &mut B, node: u32): bool {
+    for (var i: usize = 0; i < b.place_ops.len(); i += 1) {
+        if (b.place_ops[i] == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// checker.cpp raw_value_check (D667, D-P3.206): a value read of a place rooted at a raw `*p`
+// copies the pointee out with no loan; a type holding a borrow is E0102, whose message
+// names display_type (punt).
+fn raw_value_check(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (!place_operand(b, e)) {
+        raw_borrow_read(b, cx, v, e);
+    }
+}
+
+// The raw `*p` place `e` projects from (through members / indexes of non-reference bases),
+// else 0.
+fn raw_root(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    var root = e;
+    while (true) {
+        let k = kind(b, cx, v, root);
+        if (k != e_member && k != e_index) {
+            break;
+        }
+        let base = arg(b, cx, v, root, 0);
+        let bt = ty(b, base);
+        let bk = ref_kind(b, bt);
+        if (bk == table::k_shared || bk == table::k_mut) {
+            break;
+        }
+        root = base;
+    }
+    if (kind(b, cx, v, root) != e_dereference) {
+        return 0;
+    }
+    let operand = arg(b, cx, v, root, 0);
+    let ot = ty(b, operand);
+    let pk = ref_kind(b, ot);
+    if (pk != table::k_ptr && pk != table::k_cptr) {
+        return 0;
+    }
+    return root;
+}
+
+// checker.cpp Assign: the place writes through a `const T*` (E0104's own message).
+fn const_pointer_root(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
+    let root = raw_root(b, cx, v, place);
+    if (root == 0) {
+        return false;
+    }
+    let operand = arg(b, cx, v, root, 0);
+    let ot = ty(b, operand);
+    return ref_kind(b, ot) == table::k_cptr;
+}
+
+// raw_value_check's test without the place mark (an operator receiver: punt either way).
+fn raw_borrow_read(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (b.stop || raw_root(b, cx, v, e) == 0) {
+        return;
+    }
+    let et = ty(b, e);
+    let id = type_id(b, cx, et);
+    if (declare::type_stores_borrow(cx, id)) {
+        punt(b, "deref-borrow".bytes());
+    }
+}
+
 // checker.cpp RawAddress (spec 15 Raw memory rule 2, D-P3.170): `&raw p` / `&raw mut p` of a
 // place is a `*const T` / `*mut T`, no reference made; a projected `*ptr` is no access.
 fn raw_address(b: &mut B, cx: &mut C, v: &View, e: u32) {
@@ -2399,7 +2485,7 @@ fn raw_address(b: &mut B, cx: &mut C, v: &View, e: u32) {
     if (projected < b.n && v.subs[projected as usize] == e_dereference) {
         b.raw_deref = projected;
     }
-    expression(b, cx, v, a, t_none);
+    place_expression(b, cx, v, a);
     b.raw_deref = saved;
     if (b.stop) {
         return;
@@ -3378,7 +3464,7 @@ fn unit_destructor(cx: &mut C, v: &View, u: u32): bool {
 
 fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let place = view::num(v, s, CxfTag.place, 0);
-    expression(b, cx, v, place, t_none);
+    place_expression(b, cx, v, place);
     if (b.stop) {
         return false;
     }
@@ -3387,6 +3473,13 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         return false;
     }
     if (b.n_mut[place as usize] == 0 && !mutable_index(b, cx, v, place)) {
+        if (b.stop) {
+            return false;
+        }
+        if (const_pointer_root(b, cx, v, place)) {
+            fail_at(b, cx, v, "E0104".bytes(), place, "cannot write through a `const T*`; use a `T*`".bytes());
+            return false;
+        }
         fail_at(b, cx, v, "E0104".bytes(), place, "cannot assign through an immutable place".bytes());
         return false;
     }
@@ -3815,19 +3908,65 @@ fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
         b.n_wrap[e as usize] = target;
         return;
     }
-    if (t >= t_ref || target >= t_ref) {
-        // checker.cpp coerce's reference / pointer / interface / optional forms (c3 later).
-        punt(b, "coerce-type".bytes());
+    let tk = ref_kind(b, t);
+    let gk = ref_kind(b, target);
+    if (tk == table::k_ptr && gk == table::k_cptr) {
+        // `T*` -> `const T*` widens implicitly, one level only (raw-memory.md Types, D-P3.207).
+        let te = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        let ge = declare::type_operand(cx, b.ty_id[(target - t_ref) as usize]);
+        if (te == ge) {
+            set_type(b, e, target);
+            return;
+        }
+    }
+    if (gk == table::k_owner && tk == table::k_owner) {
+        punt(b, "coerce-closure".bytes()); // owned_closure_coercion
         return;
     }
+    if ((gk == table::k_shared || gk == table::k_mut) && (tk == table::k_shared || tk == table::k_mut)) {
+        let ge = declare::type_operand(cx, b.ty_id[(target - t_ref) as usize]);
+        let te = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        if (declare::type_kind(cx, ge) == table::k_dyn || declare::type_kind(cx, te) == table::k_dyn) {
+            punt(b, "coerce-interface".bytes()); // interface / fn interface coercions
+            return;
+        }
+        if (tk == table::k_mut && gk == table::k_shared) {
+            punt(b, "coerce-slice".bytes()); // SliceMut -> Slice reborrow `&*e`
+            return;
+        }
+    }
+    if ((t >= t_ref && declare::type_parametric(cx, b.ty_id[(t - t_ref) as usize])) ||
+        (target >= t_ref && declare::type_parametric(cx, b.ty_id[(target - t_ref) as usize]))) {
+        punt(b, "coerce-generic".bytes()); // generic inference binds what C++ binds: unproven
+        return;
+    }
+    // checker.cpp coerce's mismatch: display() of both types (D-P3.207).
     say(b, "expected ".bytes());
-    say_scalar(b, (target));
+    say_type(b, cx, target);
     say(b, ", found ".bytes());
-    say_scalar(b, (t));
+    say_type(b, cx, t);
     if (numeric(target) && numeric(t)) {
         say(b, "; use an explicit checked 'as' conversion".bytes());
+    } else if (tk == table::k_optional && gk != table::k_optional) {
+        say(b, "; access the optional payload with if let or the null-default operator".bytes());
     }
     fail_node(b, cx, v, "E0102".bytes(), e);
+}
+
+// display_type of type code `t` into the message (marks it `typed`); an unshowable type punts.
+fn say_type(b: &mut B, cx: &mut C, t: u32) {
+    if (t < t_ref) {
+        say_scalar(b, t);
+        return;
+    }
+    b.typed = true;
+    if (b.stop) {
+        return;
+    }
+    if (!declare::display_text(cx, b.ty_id[(t - t_ref) as usize], &mut b.d_msg)) {
+        b.d_msg.clear();
+        punt(b, "display-type".bytes());
+    }
 }
 
 fn integer_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
@@ -5438,7 +5577,7 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
 fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     let a0 = view::nth(v, e, CxfTag.args, 0);
     let a1 = view::nth(v, e, CxfTag.args, 1);
-    expression(b, cx, v, a0, t_none);
+    place_expression(b, cx, v, a0);
     if (b.stop) {
         return;
     }
@@ -5461,6 +5600,10 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     if (ref_kind(b, bt) == table::k_struct) {
+        raw_borrow_read(b, cx, v, a0);
+        if (b.stop) {
+            return;
+        }
         index_operator(b, cx, v, e, a0, bt);
         return;
     }
@@ -5493,6 +5636,7 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     set_type(b, e, t);
     b.n_mut[e as usize] = b.n_mut[node as usize];
+    raw_value_check(b, cx, v, e);
 }
 
 // checker.cpp index_method(Index) for struct `bt` (D-P3.168): `Struct.index` when the struct
@@ -5920,6 +6064,10 @@ const mi_set_bytes: u32 = 11;
 const mi_bitcast: u32 = 12;
 const mi_transmute: u32 = 13;
 const mi_c_zeroed: u32 = 14;
+const mi_zeroed: u32 = 15;
+const mi_read_from: u32 = 16;
+const mi_bytes_of: u32 = 17;
+const mi_bytes_of_mut: u32 = 18;
 
 fn intrinsic_op(name: Slice<u8>): u32 {
     if (slice::eq<u8>(name, "size_of".bytes())) {
@@ -5951,8 +6099,120 @@ fn intrinsic_op(name: Slice<u8>): u32 {
         return mi_transmute;
     } else if (slice::eq<u8>(name, "c_zeroed".bytes())) {
         return mi_c_zeroed;
+    } else if (slice::eq<u8>(name, "zeroed".bytes())) {
+        return mi_zeroed;
+    } else if (slice::eq<u8>(name, "read_from".bytes())) {
+        return mi_read_from;
+    } else if (slice::eq<u8>(name, "bytes_of".bytes())) {
+        return mi_bytes_of;
+    } else if (slice::eq<u8>(name, "bytes_of_mut".bytes())) {
+        return mi_bytes_of_mut;
     }
     return 0;
+}
+
+// checker.cpp byte_operation's zeroed / read_from / bytes_of / bytes_of_mut (D-P3.208): the
+// result type code. Plain = plain_bits (records punt memory-plain); a `bytes_of<T>` whose T is
+// not the pointee names display_type (punt).
+fn byte_view(b: &mut B, cx: &mut C, v: &View, e: u32, op: u32, name: Slice<u8>, argc: u32,
+             shape: u32): u32 {
+    let view = op == mi_bytes_of || op == mi_bytes_of_mut;
+    var want: u32 = 1;
+    if (op == mi_zeroed) {
+        want = 0;
+    } else if (op == mi_read_from) {
+        want = 2;
+    }
+    if (argc != want) {
+        say_spelled(b, name);
+        if (want == 0) {
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+        } else if (want == 1) {
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes one argument".bytes());
+        } else {
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes two arguments: (bytes, offset)".bytes());
+        }
+        return t_none;
+    }
+    if (shape == 2) {
+        say_spelled(b, name);
+        fail_at(b, cx, v, "E0102".bytes(), e, " takes one type argument".bytes());
+        return t_none;
+    }
+    if (shape == 0 && !view) {
+        say_spelled(b, name);
+        say(b, " needs its type argument: ".bytes());
+        say_spelled(b, name);
+        fail_at(b, cx, v, "E0102".bytes(), e, "<T>(..)".bytes());
+        return t_none;
+    }
+    var target: u32 = 0;
+    if (shape == 1) {
+        target = type_arg(b, cx, v, e, 0);
+        if (b.stop) {
+            return t_none;
+        }
+    }
+    let u8_id = declare::scalar_type(cx, "u8".bytes());
+    let bytes = declare::make_type(cx, table::k_array, u8_id, table::unsized);
+    if (view) {
+        let exclusive = op == mi_bytes_of_mut;
+        let a0 = arg(b, cx, v, e, 0);
+        expression(b, cx, v, a0, t_none);
+        if (b.stop) {
+            return t_none;
+        }
+        let rt = ty(b, a0);
+        let rk = ref_kind(b, rt);
+        if ((exclusive && rk != table::k_mut) ||
+            (!exclusive && rk != table::k_shared && rk != table::k_mut)) {
+            say_spelled(b, name);
+            if (exclusive) {
+                say(b, " takes a `&mut` reference: ".bytes());
+                say_spelled(b, name);
+                fail_at(b, cx, v, "E0102".bytes(), a0, "(&mut v)".bytes());
+            } else {
+                say(b, " takes a reference: ".bytes());
+                say_spelled(b, name);
+                fail_at(b, cx, v, "E0102".bytes(), a0, "(&v)".bytes());
+            }
+            return t_none;
+        }
+        let pointee = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+        if (target != 0 && target != pointee) {
+            punt(b, "memory-view-type".bytes());
+            return t_none;
+        }
+        if (!plain_bits(cx, pointee, 0)) {
+            punt(b, "memory-plain".bytes()); // plain_rule over records / E0832
+            return t_none;
+        }
+        var form = table::k_shared;
+        if (exclusive) {
+            form = table::k_mut;
+        }
+        let id = declare::make_type(cx, form, bytes, 0);
+        return code_of(b, cx, id);
+    }
+    if (!plain_bits(cx, target, 0)) {
+        punt(b, "memory-plain".bytes());
+        return t_none;
+    }
+    if (op == mi_read_from) {
+        let sid = declare::make_type(cx, table::k_shared, bytes, 0);
+        let sc = code_of(b, cx, sid);
+        let a0 = arg(b, cx, v, e, 0);
+        expression(b, cx, v, a0, sc);
+        if (b.stop) {
+            return t_none;
+        }
+        let a1 = arg(b, cx, v, e, 1);
+        expression(b, cx, v, a1, t_usize);
+        if (b.stop) {
+            return t_none;
+        }
+    }
+    return code_of(b, cx, target);
 }
 
 // lay results past any real size: no layout here (a type parameter, checker.cpp layout_type
@@ -6150,6 +6410,11 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
         } else {
             let pid = type_id(b, cx, byte_ptr);
             result = pointer_code(b, cx, table::k_optional, pid);
+        }
+    } else if (op == mi_zeroed || op == mi_read_from || op == mi_bytes_of || op == mi_bytes_of_mut) {
+        result = byte_view(b, cx, v, e, op, name, argc, shape);
+        if (b.stop) {
+            return;
         }
     } else if (op == mi_bitcast || op == mi_transmute || op == mi_c_zeroed) {
         if (op == mi_transmute && b.unsafe_depth == 0) {
@@ -7014,6 +7279,49 @@ fn generic_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32): u32 {
     return t_none;
 }
 
+// checker.cpp hint of a `@runtime::builtin` call (D-P3.208): layout queries are usize; a
+// bare-parameter result (`transmute<usize>(f)`) is its written type argument; other generic
+// results bind at the checked call (none). type_name / type_id / black_box punt.
+fn builtin_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32): u32 {
+    let id = declare::fn_name(cx, rec);
+    let name = declare::name_text(cx, id);
+    if (slice::eq<u8>(name, "size_of".bytes()) || slice::eq<u8>(name, "align_of".bytes()) ||
+        slice::eq<u8>(name, "offset_of".bytes())) {
+        return t_usize;
+    }
+    if (slice::eq<u8>(name, "type_name".bytes()) || slice::eq<u8>(name, "type_id".bytes()) ||
+        slice::eq<u8>(name, "black_box".bytes())) {
+        punt(b, "builtin-hint".bytes());
+        return t_none;
+    }
+    let result = declare::sig_result(cx, rec);
+    if (!declare::type_parametric(cx, result)) {
+        return hint_code(b, cx, result);
+    }
+    let count = declare::fn_tparam_count(cx, rec);
+    let written = type_args(b, v, e);
+    if (type_list(b, v, e) != 0 && written == count) {
+        punt(b, "builtin-hint".bytes()); // substitute(f.result, explicit args)
+        return t_none;
+    }
+    if (b.infer_hint || declare::type_kind(cx, result) != table::k_param) {
+        if (!b.infer_hint) {
+            punt(b, "builtin-hint".bytes()); // the unsubstituted parametric result
+        }
+        return t_none;
+    }
+    let tp = declare::fn_tparams(cx, rec);
+    let j = g_index(cx, tp, count, result);
+    if (j != no_record && j < written) {
+        let t = type_arg(b, cx, v, e, j);
+        if (t == 0) {
+            return t_none;
+        }
+        return hint_code(b, cx, t);
+    }
+    return t_none;
+}
+
 // code_of for a hint, punting a type the codes cannot hold.
 fn hint_code(b: &mut B, cx: &mut C, t: u32): u32 {
     let code = code_of(b, cx, t);
@@ -7286,6 +7594,13 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (!logical && !shift && integer_type(ha) && integer_type(hb) &&
         (signed(ha) == signed(hb) || widens(ha, hb)) && bits(hb) > bits(target)) {
         target = hb;
+    }
+    let text_view = string_view(b, cx);
+    if (target >= t_ref && !(is_op(op, "+") && text_view != t_none && target == text_view)) {
+        // checker.cpp user / pointer / optional operands (operator methods pick their own
+        // operand types): never coerce the other side to the hinted one (D-P3.207).
+        punt(b, "operand-type".bytes());
+        return;
     }
     if (!checked_x) {
         expression(b, cx, v, x, target);
@@ -7667,6 +7982,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         if (rec == no_record) {
             return t_none;
+        }
+        if (builtin_record(b, rec)) {
+            return builtin_hint(b, cx, v, e, rec);
         }
         if (generic_record(b, rec) && b.m_inst == 0) {
             return generic_hint(b, cx, v, e, rec);

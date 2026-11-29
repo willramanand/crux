@@ -7566,6 +7566,212 @@ BODY_SPELLED_WANT = ["duplicate initializer field 'a'", "wrong argument count fo
 BODY_SPELLED_BODIES = 5
 BODY_SPELLED_FAILED = 2
 BODY_SPELLED_LINES = []
+BODY_DEREF_FILES = {
+    "main.cx": """module main;
+
+struct Pair {
+    a: u8;
+    b: u32;
+}
+
+ref struct View {
+    r: &u32;
+}
+
+fn take(p: const u8*): usize {
+    return p.addr();
+}
+
+fn read(p: u32*): u32 {
+    unsafe {
+        return *p;
+    }
+}
+
+fn write(p: u32*) {
+    unsafe {
+        *p = 1;
+        *p += 2;
+    }
+}
+
+fn fields(p: Pair*): u32 {
+    unsafe {
+        (*p).b = 2;
+        return (*p).b + (*p).a as u32;
+    }
+}
+
+fn elements(p: u8[4]*, i: usize): u8 {
+    unsafe {
+        (*p)[i] = 3;
+        return (*p)[1];
+    }
+}
+
+fn twice(pp: u32**): u32 {
+    unsafe {
+        return **pp;
+    }
+}
+
+fn reborrow(p: Pair*): u8 {
+    unsafe {
+        let r = &*p;
+        let m = &mut (*p).a;
+        *m = 4;
+        return r.a;
+    }
+}
+
+fn widen(q: u8*): usize {
+    let c: const u8* = q;
+    return take(q) + take(c);
+}
+
+fn const_write(p: const u32*) {
+    unsafe {
+        *p = 1;
+    }
+}
+
+fn const_field(p: const Pair*) {
+    unsafe {
+        (*p).a = 1;
+    }
+}
+
+fn outside(p: u32*): u32 {
+    return *p;
+}
+
+fn narrow(p: u32*): u8 {
+    unsafe {
+        let x: u8 = *p;
+        return x;
+    }
+}
+
+fn mismatch(q: u8*) {
+    let r: const u32* = q;
+}
+
+fn not_ref(p: u32*) {
+    let r: &u32 = p;
+}
+
+fn optional(x: u32*?): u32* {
+    let y: u32* = x;
+    return y;
+}
+
+fn const_to_mut(c: const u8*) {
+    let m: u8* = c;
+}
+
+fn view_copy(p: View*): u32 {
+    unsafe {
+        let r = &(*p).r;
+        return **r;
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.206 / D-P3.207: `*p` over raw pointers (reads, writes, fields, elements, `&*p`,
+# `**pp`, const writes E0104, outside unsafe E0830), `T*` -> `const T*` widening and the E0102
+# mismatch message with its numeric / optional advice.
+BODY_DEREF_WANT = ["cannot write through a `const T*`; use a `T*`",
+                   "dereferencing a raw pointer requires an `unsafe { }` block",
+                   "expected u8, found u32; use an explicit checked 'as' conversion",
+                   "expected const u32*, found u8*", "expected &u32, found u32*",
+                   "found u32*?; access the optional payload with if let",
+                   "expected u8*, found const u8*"]
+BODY_DEREF_BODIES = 18
+BODY_DEREF_FAILED = 8
+BODY_DEREF_LINES = ['e 14 "*" 361..365 "main.Pair"', 'e 14 "*" 488..492 "u8[4]"',
+                    'e 14 "*" 597..600 "u32*"', 's 1 "c" "const u8*"',
+                    'e 14 "*" 1477..1479 "&(u32)"']
+BODY_BYTE_VIEW_FILES = {
+    "main.cx": """module main;
+
+import std::memory;
+
+struct Pair {
+    a: u32;
+    b: u32;
+}
+
+fn zero(): u32 {
+    return memory::zeroed<u32>();
+}
+
+fn view(p: &u32[2]): usize {
+    let s: Slice<u8> = memory::bytes_of(p);
+    return s.len();
+}
+
+fn view_mut(p: &mut u32[2]): usize {
+    let s: SliceMut<u8> = memory::bytes_of_mut(p);
+    return s.len();
+}
+
+fn read(bytes: Slice<u8>): u32 {
+    unsafe {
+        return memory::read_from<u32>(bytes, 0);
+    }
+}
+
+fn zero_args(): u32 {
+    return memory::zeroed<u32>(1);
+}
+
+fn view_value(p: Pair): usize {
+    let s: Slice<u8> = memory::bytes_of(p);
+    return s.len();
+}
+
+fn view_shared(p: &u32[2]): usize {
+    let s: SliceMut<u8> = memory::bytes_of_mut(p);
+    return s.len();
+}
+
+fn read_args(bytes: Slice<u8>): u32 {
+    unsafe {
+        return memory::read_from<u32>(bytes);
+    }
+}
+
+struct V {
+    wake: fn(usize);
+}
+
+fn w(x: usize) {
+}
+
+fn same(a: &V, b: &V): bool {
+    unsafe {
+        return memory::transmute<usize>(a.wake) == memory::transmute<usize>(b.wake);
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.208: memory::zeroed / read_from / bytes_of / bytes_of_mut over plain scalars and
+# arrays, their argument messages, and a builtin call's hint (`transmute<usize>(..) == ..`).
+BODY_BYTE_VIEW_WANT = ["memory::zeroed takes no arguments",
+                       "memory::bytes_of takes a reference: memory::bytes_of(&v)",
+                       "memory::bytes_of_mut takes a `&mut` reference",
+                       "memory::read_from takes two arguments: (bytes, offset)"]
+BODY_BYTE_VIEW_BODIES = 11
+BODY_BYTE_VIEW_FAILED = 4
+BODY_BYTE_VIEW_LINES = []
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -7808,6 +8014,11 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-spelled", BODY_SPELLED_FILES,
                  BODY_SPELLED_BODIES, BODY_SPELLED_FAILED,
                  BODY_SPELLED_WANT, BODY_SPELLED_LINES)
+    body_project(cruxc, work, "bodies-deref", BODY_DEREF_FILES, BODY_DEREF_BODIES,
+                 BODY_DEREF_FAILED, BODY_DEREF_WANT, BODY_DEREF_LINES)
+    body_project(cruxc, work, "bodies-byte-view", BODY_BYTE_VIEW_FILES,
+                 BODY_BYTE_VIEW_BODIES, BODY_BYTE_VIEW_FAILED,
+                 BODY_BYTE_VIEW_WANT, BODY_BYTE_VIEW_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines, punts=()):

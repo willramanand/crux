@@ -10532,6 +10532,18 @@ pub fn type_stores_borrow(c: &mut C, t: u32): bool {
     return stores_borrow(c, t);
 }
 
+/// resolution.cpp display_type of TypeId `t` appended to `out` (lane B body messages,
+/// D-P3.207); false = a spelling display_type cannot show here (`out` unchanged).
+pub fn display_text(c: &mut C, t: u32, out: &mut ArrayList<u8>): bool {
+    let mark = c.msg.len();
+    let shown = display_type(c, t);
+    if (shown) {
+        out.extend_from_slice(c.msg.as_slice()[mark..]);
+    }
+    c.msg.truncate(mark);
+    return shown;
+}
+
 /// Template TypeId `t` (a generic struct / enum itself) declares a `linear` parameter.
 pub fn template_linear(c: &mut C, t: u32): bool {
     let n = nominal_of(c, t);
