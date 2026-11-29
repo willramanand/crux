@@ -3510,6 +3510,86 @@ pub fn main(): i32 {
 }""",
 }
 
+# P3.4b L3: a requirement's bare `Self.Name` the conformance lacks (its definition failed): requirement_matches' E0102 in signature_matches order (result, then parameters up to the first mismatch).
+ASSOC_SELF_FILES = {
+    "main.cx": """module main;
+
+pub interface Src {
+    type Item;
+    fn get(self: &Self): Self.Item;
+}
+
+pub interface Sink {
+    type Item;
+    fn put(self: &Self, v: Self.Item): u32;
+}
+
+pub interface Pair {
+    type Item;
+    fn two(self: &Self, a: u32, b: Self.Item): u32;
+}
+
+pub interface Wrapped {
+    type Item;
+    fn many(self: &Self): Self.Item[2];
+}
+
+pub struct A impl Src {
+    x: u32;
+}
+
+type A.Item = Nope;
+
+pub fn A.get(self: &A): u32 {
+    return self.x;
+}
+
+pub struct B impl Sink {
+    x: u32;
+}
+
+type B.Item = Nope;
+
+pub fn B.put(self: &B, v: u32): u32 {
+    return v;
+}
+
+pub struct C impl Pair {
+    x: u32;
+}
+
+type C.Item = Nope;
+
+pub fn C.two(self: &C, a: i64, b: u32): u32 {
+    return b;
+}
+
+pub struct D impl Pair {
+    x: u32;
+}
+
+type D.Item = Nope;
+
+pub fn D.two(self: &D, a: u32, b: u32): u32 {
+    return b;
+}
+
+pub struct E {
+    x: u32;
+}
+
+E impl Src;
+
+pub fn E.get(self: &E): u32 {
+    return self.x;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5256,6 +5336,11 @@ def crux_checker(cruxc, work):
         "associated type 'Dev' of Rhi is `bool`, which does not implement Device (its bound in the interface)",
         "is `main::Wrap<T>`, which does not implement Device",
         "associated type 'Item' of Far is `i64`, which does not implement Tag"])
+    types_parity(cruxc, work, "assoc-self", ASSOC_SELF_FILES, [
+        "diag E0102 57..88 \\\"interface has no associated type 'Item'\\\"",
+        "diag E0102 157..158 \\\"interface has no associated type 'Item'\\\"",
+        "'two' does not match the signature Pair requires (after Self = main::C)",
+        "diag E0102 253..254"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

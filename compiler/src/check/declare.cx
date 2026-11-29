@@ -451,6 +451,14 @@ struct Conf {
     /// Per requirement: its result names a `ref type` (mentions_ref_associated, lending_fails).
     rq_lend: ArrayList<u8>;
     rq_missing: ArrayList<u8>;
+    /// requirement_matches' E0102 order: per requirement result / parameter part, no_index = no missing
+    /// `Self.Name`, miss_compound = one inside a compound type, else the bare one's name id; its span.
+    rq_res_miss: ArrayList<u32>;
+    rp_miss: ArrayList<u32>;
+    rq_start: ArrayList<u32>;
+    rq_end: ArrayList<u32>;
+    rp_start: ArrayList<u32>;
+    rp_end: ArrayList<u32>;
     rq_from: ArrayList<u32>;
     rq_more_first: ArrayList<u32>;
     rq_more_count: ArrayList<u32>;
@@ -562,6 +570,12 @@ fn Conf.new(): Conf {
         rq_res_borrow: ArrayList<u8>.new(),
         rq_lend: ArrayList<u8>.new(),
         rq_missing: ArrayList<u8>.new(),
+        rq_res_miss: ArrayList<u32>.new(),
+        rp_miss: ArrayList<u32>.new(),
+        rq_start: ArrayList<u32>.new(),
+        rq_end: ArrayList<u32>.new(),
+        rp_start: ArrayList<u32>.new(),
+        rp_end: ArrayList<u32>.new(),
         rq_from: ArrayList<u32>.new(),
         rq_more_first: ArrayList<u32>.new(),
         rq_more_count: ArrayList<u32>.new(),
@@ -7337,12 +7351,15 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         if (rj == no_index) {
             return punt(c, "conform-req");
         }
-        if (c.cf.rq_missing[rj as usize] != 0) {
-            return punt(c, "conform-assoc-self");
-        }
         let rl = conform_lends(c, v, rj as usize, k, f, self_id);
         if (rl != ok) {
             return rl;
+        }
+        if (c.cf.rq_missing[rj as usize] != 0) {
+            let rm = assoc_self(c, v, rj as usize, k, f, home);
+            if (rm != ok) {
+                return rm;
+            }
         }
         if (!conform_matches(c, v, rj as usize, k, f, self_id)) {
             if (c.punt) {
@@ -7575,12 +7592,15 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
                 return rb;
             }
         }
-        if (c.cf.rq_missing[j] != 0) {
-            return punt(c, "conform-assoc-self");
-        }
         let rl = conform_lends(c, v, j, k, f, self_id);
         if (rl != ok) {
             return rl;
+        }
+        if (c.cf.rq_missing[j] != 0) {
+            let rm = assoc_self(c, v, j, k, f, home);
+            if (rm != ok) {
+                return rm;
+            }
         }
         if (!conform_matches(c, v, j, k, f, self_id)) {
             if (c.punt) {
@@ -7650,6 +7670,67 @@ fn conform_lends(c: &mut C, v: &View, j: usize, k: usize, f: u32, self_id: u32):
     if (!receiver || !slice::eq<u8>(from, "self".bytes()) || view::count(v, f, CxfTag.borrow_from_fields) == 0 ||
         view::count(v, f, CxfTag.borrow_from_more) != 0) {
         return sig_span_fail(c, "E0204", "a `ref type` result borrows only the loans `self` holds, not `self` itself (a lending impl); write `from self.field` naming a borrowed field", v.starts[f as usize], v.ends[f as usize]);
+    }
+    return ok;
+}
+
+const miss_compound: u32 = 0xfffffffe;
+
+// Whether the part just resolved (written `t`) met a `Self.Name` the conformance lacks:
+// no_index no, the name id when `t` is that bare `Self.Name`, miss_compound when it sits inside
+// a compound type (rq_res_miss / rp_miss).
+fn missing_part(c: &mut C, v: &View, t: u32): u32 {
+    if (!c.cf.am_missing) {
+        return no_index;
+    }
+    if (t != 0 && v.subs[t as usize] == ast::ty_named && !view::has(v, t, CxfTag.args)) {
+        let name = view::name(v, t);
+        if (has_prefix(name, "Self.")) {
+            return c.names.intern(name[5..name.len()]);
+        }
+    }
+    return miss_compound;
+}
+
+// signature_matches' walk up to requirement `j`'s first `Self.Name` the conformance lacks
+// (requirement_matches' E0102, into the interface's unit `home`): counts, own generics,
+// `unsafe`, then the result, then each parameter, stopping at the first mismatch. A missing
+// name inside a compound part (its walk order) or in another unit's interface punts.
+fn assoc_self(c: &mut C, v: &View, j: usize, k: usize, f: u32, home: u32): u8 {
+    let rfirst = c.cf.rq_first[j] as usize;
+    let rcount = c.cf.rq_count[j] as usize;
+    let ffirst = c.cf.fs_first[k] as usize;
+    let fcount = c.cf.fs_count[k] as usize;
+    if (rcount != fcount || view::count(v, f, CxfTag.generics) != 0 ||
+        (c.cf.rq_unsafe[j] == 1) != flag(v, f, CxfTag.unsafe_function)) {
+        return ok;
+    }
+    for (var i: usize = 0; i <= fcount; i += 1) {
+        var miss = c.cf.rq_res_miss[j];
+        var start = c.cf.rq_start[j];
+        var end = c.cf.rq_end[j];
+        var want = c.cf.rq_res[j];
+        var got = c.cf.fs_res[k];
+        if (i != 0) {
+            miss = c.cf.rp_miss[rfirst + i - 1];
+            start = c.cf.rp_start[rfirst + i - 1];
+            end = c.cf.rp_end[rfirst + i - 1];
+            want = c.cf.rp_type[rfirst + i - 1];
+            got = c.cf.p_type[ffirst + i - 1];
+        }
+        if (miss != no_index && (miss == miss_compound || home != c.unit)) {
+            return punt(c, "conform-assoc-self");
+        }
+        if (miss != no_index) {
+            msg_start(c);
+            msg_text(c, "interface has no associated type '");
+            c.msg.extend_from_slice(c.names.bytes_of(miss));
+            msg_text(c, "'");
+            return fail(c, "E0102", start, end);
+        }
+        if (want != got) {
+            return ok;
+        }
     }
     return ok;
 }
@@ -7778,6 +7859,12 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
     c.cf.rq_res_borrow.clear();
     c.cf.rq_lend.clear();
     c.cf.rq_missing.clear();
+    c.cf.rq_res_miss.clear();
+    c.cf.rp_miss.clear();
+    c.cf.rq_start.clear();
+    c.cf.rq_end.clear();
+    c.cf.rp_start.clear();
+    c.cf.rp_end.clear();
     c.cf.rq_from.clear();
     c.cf.rq_more_first.clear();
     c.cf.rq_more_count.clear();
@@ -7813,10 +7900,17 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
             if (pt == 0) {
                 return punt(c, "conform-req-form");
             }
+            let before = c.cf.am_missing;
+            c.cf.am_missing = false;
             let r = conform_part(c, v, x, pt, v.starts[p as usize], v.ends[p as usize]);
             if (r != ok) {
                 return r;
             }
+            let pm = missing_part(c, v, pt);
+            c.cf.rp_miss.push(pm);
+            c.cf.am_missing = c.cf.am_missing || before;
+            c.cf.rp_start.push(v.starts[p as usize]);
+            c.cf.rp_end.push(v.ends[p as usize]);
             let t = c.rt;
             let borrowed = written_borrow(v, pt) || (!mentions_self(c, v, node, pt) && contains_borrow(c, t));
             c.cf.rp_type.push(t);
@@ -7833,15 +7927,23 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
             slice::eq<u8>(view::name(v, rt), "never".bytes())) {
             never = true;
         }
+        c.cf.rq_start.push(rstart);
+        c.cf.rq_end.push(rend);
         if (never) {
             let vt = void_type(c);
             c.cf.rq_res.push(vt);
             c.cf.rq_res_borrow.push(0);
+            c.cf.rq_res_miss.push(no_index);
         } else {
+            let before = c.cf.am_missing;
+            c.cf.am_missing = false;
             let r = conform_part(c, v, x, rt, rstart, rend);
             if (r != ok) {
                 return r;
             }
+            let rm = missing_part(c, v, rt);
+            c.cf.rq_res_miss.push(rm);
+            c.cf.am_missing = c.cf.am_missing || before;
             let t = c.rt;
             let borrowed = written_borrow(v, rt) || (!mentions_self(c, v, node, rt) && contains_borrow(c, t));
             c.cf.rq_res.push(t);
