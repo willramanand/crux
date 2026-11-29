@@ -39,7 +39,8 @@ defines_windows = ["ZSTD_DISABLE_ASM"]
 noasm_defines = ["ZSTD_DISABLE_ASM"]
 public_root = "lib"
 public_headers = ["lib/zstd.h", "lib/zdict.h", "lib/zstd_errors.h"]
-allowed_undefined = ["clock"]
+# qsort_r: glibc libc symbol (dictBuilder/cover.c on Linux; Windows uses qsort_s).
+allowed_undefined = ["clock", "qsort_r"]
 
 [[generate]]
 input = "lib/common/zstd_common.c"
