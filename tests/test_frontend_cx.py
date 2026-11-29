@@ -7179,6 +7179,89 @@ BODY_WRITTEN_TYPE_LINES = [
     's 1 "p" "main.Pair<u8, u16>"',
     's 1 "w" "u32[4]"',
 ]
+BODY_LAYOUT_FILES = {
+    "main.cx": """module main;
+
+import std::memory::core as memory;
+
+struct Point {
+    x: u8;
+    y: u64;
+    z: u16;
+}
+
+enum Shape {
+    empty,
+    dot { at: Point },
+    line { a: u8, b: u32 },
+}
+
+enum Slot<T> {
+    empty,
+    full { item: T },
+}
+
+fn point(a: u8[24]): u8 {
+    return a[memory::size_of<Point>()];
+}
+
+fn point_fits(a: u8[25]): u8 {
+    return a[memory::size_of<Point>()];
+}
+
+fn shape(a: u8[40]): u8 {
+    return a[memory::size_of<Shape>()];
+}
+
+fn shape_fits(a: u8[41]): u8 {
+    return a[memory::size_of<Shape>()];
+}
+
+fn slot(a: u8[16]): u8 {
+    return a[memory::size_of<Slot<u64>>()];
+}
+
+fn slot_fits(a: u8[17]): u8 {
+    return a[memory::size_of<Slot<u64>>()];
+}
+
+fn result(a: u8[32]): u8 {
+    return a[memory::size_of<Result<u16, Point>>()];
+}
+
+fn result_fits(a: u8[33]): u8 {
+    return a[memory::size_of<Result<u16, Point>>()];
+}
+
+fn optional(a: u8[8]): u8 {
+    return a[memory::size_of<u32?>()];
+}
+
+fn optional_fits(a: u8[9]): u8 {
+    return a[memory::size_of<u32?>()];
+}
+
+fn view(a: u8[16], b: u8[8]): u8 {
+    return a[memory::size_of<Slice<u8>>()] + b[memory::align_of<Point>()];
+}
+
+fn view_fits(a: u8[17], b: u8[9]): u8 {
+    return a[memory::size_of<Slice<u8>>()] + b[memory::align_of<Point>()];
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# Each `x` body indexes one past its laid-out size (E0501), each `x_fits` body exactly at it.
+BODY_LAYOUT_WANT = ["constant index is out of bounds for u8[24]",
+                    "constant index is out of bounds for u8[40]",
+                    "constant index is out of bounds for u8[32]",
+                    "constant index is out of bounds for u8[8]"]
+BODY_LAYOUT_BODIES = 13
+BODY_LAYOUT_FAILED = 6
+BODY_LAYOUT_LINES = ['e 30 "size_of" 676..704 "usize"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7406,6 +7489,8 @@ def body_parity(cruxc, work):
                  BODY_ALIAS_INSTANCE_FAILED, BODY_ALIAS_INSTANCE_WANT, BODY_ALIAS_INSTANCE_LINES)
     body_project(cruxc, work, "bodies-written-type", BODY_WRITTEN_TYPE_FILES, BODY_WRITTEN_TYPE_BODIES,
                  BODY_WRITTEN_TYPE_FAILED, BODY_WRITTEN_TYPE_WANT, BODY_WRITTEN_TYPE_LINES)
+    body_project(cruxc, work, "bodies-layout", BODY_LAYOUT_FILES, BODY_LAYOUT_BODIES,
+                 BODY_LAYOUT_FAILED, BODY_LAYOUT_WANT, BODY_LAYOUT_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

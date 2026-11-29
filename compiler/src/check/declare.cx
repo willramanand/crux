@@ -814,6 +814,10 @@ struct Sig {
     /// variants in order: first into `ne_type` (payload_type).
     ne_at: ArrayList<u32>;
     ne_type: ArrayList<u32>;
+    /// Per enum nominal (parallel to ne_at) its variant shape: first into `ne_vn`, which holds
+    /// the variant count then each variant's payload field count (layout's named_body).
+    ne_vat: ArrayList<u32>;
+    ne_vn: ArrayList<u32>;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -888,6 +892,8 @@ fn Sig.new(): Sig {
         nf_pub: ArrayList<u8>.new(),
         ne_at: ArrayList<u32>.new(),
         ne_type: ArrayList<u32>.new(),
+        ne_vat: ArrayList<u32>.new(),
+        ne_vn: ArrayList<u32>.new(),
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -955,6 +961,8 @@ fn Sig.reset(self: &mut Sig) {
     self.nf_pub.clear();
     self.ne_at.clear();
     self.ne_type.clear();
+    self.ne_vat.clear();
+    self.ne_vn.clear();
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -11965,6 +11973,8 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     }
     var names = ArrayList<u32>.new();
     let ne_first = c.s.ne_type.len() as u32;
+    let vn_first = c.s.ne_vn.len() as u32;
+    c.s.ne_vn.push(variants);
     // The `wraps` variants: name, target, field span (check_wraps).
     var w_var = ArrayList<u32>.new();
     var w_type = ArrayList<u32>.new();
@@ -11996,6 +12006,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
         c.f_tmp.push(b'\n');
         c.seen_names.clear();
         let fields = view::count(v, x, CxfTag.fields);
+        c.s.ne_vn.push(fields);
         for (var j: u32 = 0; j < fields; j += 1) {
             let f = child(c, v, x, CxfTag.fields, j, ast::k_field);
             if (f == 0) {
@@ -12064,6 +12075,10 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
         c.s.ne_at.push(no_index);
     }
     c.s.ne_at[k] = ne_first;
+    while (c.s.ne_vat.len() <= k) {
+        c.s.ne_vat.push(no_index);
+    }
+    c.s.ne_vat[k] = vn_first;
     return check_wraps(c, &w_var, &w_type, &w_start, &w_end);
 }
 
@@ -14865,6 +14880,263 @@ fn plain_size(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): b
     *size = (end + most - 1) / most * most;
     *align = most;
     return true;
+}
+
+/// checker.cpp laid_out (lowering ir_shape + named_body, IrTypes alloc_size / alignment on the
+/// x86_64 / aarch64 datalayouts) of TypeId `t` for the bodies pass (D-P3.201): its alloc size,
+/// or its ABI alignment when `align`; layout_none = laid_out is empty (a type parameter or
+/// `void` inside), layout_unknown = a shape this side does not lay out (SIMD, odd-width
+/// integers, tuples, c / distinct / annotated / opaque records, unrecorded fields).
+pub const layout_none: u64 = 0xffffffffffffffff;
+pub const layout_unknown: u64 = 0xfffffffffffffffe;
+
+pub fn layout(c: &mut C, t: u32, align: bool): u64 {
+    var size: u64 = 0;
+    var most: u64 = 1;
+    let r = lay_part(c, t, &mut size, &mut most, 0);
+    if (r == lay_empty) {
+        return layout_none;
+    }
+    if (r != lay_ok) {
+        return layout_unknown;
+    }
+    if (align) {
+        return most;
+    }
+    return size;
+}
+
+const lay_ok: u8 = 0;
+const lay_empty: u8 = 1;
+const lay_punt: u8 = 2;
+
+// IrTypes alloc_size's struct rule: one more member (size, align) placed at the next multiple
+// of its alignment.
+fn lay_member(end: &mut u64, most: &mut u64, size: u64, align: u64) {
+    *end = (*end + align - 1) / align * align + size;
+    if (align > *most) {
+        *most = align;
+    }
+}
+
+fn lay_set(size: &mut u64, align: &mut u64, s: u64, a: u64): u8 {
+    *size = s;
+    *align = a;
+    return lay_ok;
+}
+
+// ir_shape of `t`: lay_ok with its (alloc size, alignment), lay_empty (nullopt), lay_punt.
+// Parts go in ir_shape's order, so the first empty part wins as laid_out's early return does.
+fn lay_part(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 {
+    if (t == 0 || depth > 64) {
+        return lay_punt;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        return lay_empty;
+    }
+    if (k == table::k_scalar) {
+        let name = c.names.bytes_of(c.types.operand(t));
+        if (slice::eq<u8>(name, "void".bytes())) {
+            return lay_empty;
+        }
+        let b = bits(name);
+        if (b == 0) {
+            return lay_punt; // SIMD vectors, `never`
+        }
+        if (b <= 8) {
+            return lay_set(size, align, 1, 1);
+        }
+        if (b != 16 && b != 32 && b != 64 && b != 128) {
+            return lay_punt;
+        }
+        return lay_set(size, align, (b / 8) as u64, (b / 8) as u64);
+    }
+    if (k == table::k_ptr || k == table::k_cptr || k == table::k_fn) {
+        return lay_set(size, align, 8, 8);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner) {
+        let e = c.types.operand(t);
+        let ek = c.types.kind(e);
+        let slice_view = k != table::k_owner && ek == table::k_array &&
+                         c.types.second(e) == table::unsized;
+        // `&I` / `&mut I` / `&Fn(..)` and `own Fn(..)`: {data, vtable}.
+        let fat = ek == table::k_dyn && (k != table::k_owner || fn_of(c, e) != 0);
+        if (slice_view || fat) {
+            return lay_set(size, align, 16, 8);
+        }
+        return lay_set(size, align, 8, 8);
+    }
+    if (k == table::k_optional) {
+        if (null_niche(c, t)) {
+            return lay_set(size, align, 8, 8);
+        }
+        var es: u64 = 0;
+        var ea: u64 = 1;
+        let e = c.types.operand(t);
+        let r = lay_part(c, e, &mut es, &mut ea, depth + 1);
+        if (r != lay_ok) {
+            return r;
+        }
+        var end: u64 = 1;
+        var most: u64 = 1;
+        lay_member(&mut end, &mut most, es, ea);
+        return lay_set(size, align, (end + most - 1) / most * most, most);
+    }
+    if (k == table::k_array) {
+        let length = c.types.second(t);
+        if (length == table::unsized) {
+            return lay_empty;
+        }
+        var es: u64 = 0;
+        var ea: u64 = 1;
+        let e = c.types.operand(t);
+        let r = lay_part(c, e, &mut es, &mut ea, depth + 1);
+        if (r != lay_ok) {
+            return r;
+        }
+        return lay_set(size, align, es * length as u64, ea);
+    }
+    if (k == table::k_result) {
+        // {i32, {T} (or {} for void), {E}}.
+        var end: u64 = 4;
+        var most: u64 = 4;
+        let value = c.types.operand(t);
+        var vs: u64 = 0;
+        var va: u64 = 1;
+        if (!(c.types.kind(value) == table::k_scalar &&
+              slice::eq<u8>(c.names.bytes_of(c.types.operand(value)), "void".bytes()))) {
+            let r = lay_part(c, value, &mut vs, &mut va, depth + 1);
+            if (r != lay_ok) {
+                return r;
+            }
+            vs = (vs + va - 1) / va * va;
+        }
+        lay_member(&mut end, &mut most, vs, va);
+        var es: u64 = 0;
+        var ea: u64 = 1;
+        let error = c.types.second(t);
+        let r = lay_part(c, error, &mut es, &mut ea, depth + 1);
+        if (r != lay_ok) {
+            return r;
+        }
+        lay_member(&mut end, &mut most, (es + ea - 1) / ea * ea, ea);
+        return lay_set(size, align, (end + most - 1) / most * most, most);
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        return lay_named(c, t, size, align, depth);
+    }
+    return lay_punt; // a bare Interface referent
+}
+
+// named_body of struct / enum `t` (a plain record or a built generic instance): an enum is
+// {i32, {payload}...}, a struct its fields in order (no layout annotation, so every field sits
+// at its natural alignment and the record has no raise).
+fn lay_named(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 {
+    let r = lay_body(c, t, size, align, depth);
+    let i = instance_of(c, t);
+    if (r == lay_ok && i != 0 && c.g.i_params[i - 1] != 0) {
+        return lay_punt; // a parametric instance laid out anyway: whether C++ has its body
+    }
+    return r;
+}
+
+fn lay_body(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 {
+    let i = instance_of(c, t);
+    var n: usize = 0;
+    if (i != 0) {
+        if (c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+            return lay_punt;
+        }
+        n = c.g.i_nom[i - 1] as usize;
+    } else {
+        let m = nominal_of(c, t);
+        if (m == 0) {
+            return lay_punt;
+        }
+        n = m - 1;
+        if (n < c.n_generic.len() && c.n_generic[n] != 0) {
+            return lay_punt;
+        }
+    }
+    if (n >= c.n_kind.len() || c.n_poison[n] != 0 || c.n_opaque[n] != 0) {
+        return lay_punt;
+    }
+    var types = ArrayList<u32>.new();
+    if (i != 0) {
+        let first = c.g.i_field_first[i - 1] as usize;
+        for (var j = first; j < first + c.g.i_field_count[i - 1] as usize; j += 1) {
+            types.push(c.g.i_field_pool[j]);
+        }
+    }
+    if (c.n_kind[n] == 0) {
+        if ((c.n_c[n] != 0 && c.n_c[n] != n_c_struct) || n >= c.s.nf_at.len() ||
+            c.s.nf_at[n] == no_index || c.s.nf_layout[n] != 0) {
+            return lay_punt;
+        }
+        let first = c.s.nf_at[n] as usize;
+        let count = c.s.nf_count[n] as usize;
+        if (i == 0) {
+            for (var j = first; j < first + count; j += 1) {
+                types.push(c.s.nf_type[j]);
+            }
+        } else if (types.len() != count) {
+            return lay_punt;
+        }
+        var end: u64 = 0;
+        var most: u64 = 1;
+        for (var j: usize = 0; j < types.len(); j += 1) {
+            var fs: u64 = 0;
+            var fa: u64 = 1;
+            let r = lay_part(c, types[j], &mut fs, &mut fa, depth + 1);
+            if (r != lay_ok) {
+                return r;
+            }
+            lay_member(&mut end, &mut most, fs, fa);
+        }
+        return lay_set(size, align, (end + most - 1) / most * most, most);
+    }
+    if (c.n_kind[n] != 1 || c.n_c[n] != 0 || n >= c.s.ne_at.len() || c.s.ne_at[n] == no_index ||
+        n >= c.s.ne_vat.len() || c.s.ne_vat[n] == no_index) {
+        return lay_punt;
+    }
+    let vat = c.s.ne_vat[n] as usize;
+    let variants = c.s.ne_vn[vat] as usize;
+    var total: usize = 0;
+    for (var v: usize = 0; v < variants; v += 1) {
+        total += c.s.ne_vn[vat + 1 + v] as usize;
+    }
+    if (i == 0) {
+        let first = c.s.ne_at[n] as usize;
+        if (first + total > c.s.ne_type.len()) {
+            return lay_punt;
+        }
+        for (var j = first; j < first + total; j += 1) {
+            types.push(c.s.ne_type[j]);
+        }
+    } else if (types.len() != total) {
+        return lay_punt;
+    }
+    var end: u64 = 4;
+    var most: u64 = 4;
+    var at: usize = 0;
+    for (var v: usize = 0; v < variants; v += 1) {
+        var pe: u64 = 0;
+        var pm: u64 = 1;
+        let count = c.s.ne_vn[vat + 1 + v] as usize;
+        for (var j = at; j < at + count; j += 1) {
+            var fs: u64 = 0;
+            var fa: u64 = 1;
+            let r = lay_part(c, types[j], &mut fs, &mut fa, depth + 1);
+            if (r != lay_ok) {
+                return r;
+            }
+            lay_member(&mut pe, &mut pm, fs, fa);
+        }
+        at += count;
+        lay_member(&mut end, &mut most, (pe + pm - 1) / pm * pm, pm);
+    }
+    return lay_set(size, align, (end + most - 1) / most * most, most);
 }
 
 fn marker_kind_name(m: u8): Slice<u8> {

@@ -5669,57 +5669,19 @@ fn intrinsic_op(name: Slice<u8>): u32 {
 const lay_none: u64 = 0xffffffffffffffff;
 const lay_unknown: u64 = 0xfffffffffffffffe;
 
-// checker.cpp layout_type's alloc size (or alignment) of TypeId `t` over the shapes the port
-// lays out: scalars, pointers, non-view references, fixed arrays of those (x86_64 / aarch64).
+// checker.cpp layout_type's alloc size (or alignment) of TypeId `t` (declare::layout, D-P3.201).
 fn lay(cx: &mut C, t: u32, align: bool, depth: u32): u64 {
     if (t == 0 || depth > 32) {
         return lay_unknown;
     }
-    let k = declare::type_kind(cx, t);
-    if (k == table::k_scalar) {
-        let op = declare::type_operand(cx, t);
-        let n = declare::name_text(cx, op);
-        if (slice::eq<u8>(n, "bool".bytes()) || slice::eq<u8>(n, "i8".bytes()) ||
-            slice::eq<u8>(n, "u8".bytes())) {
-            return 1;
-        } else if (slice::eq<u8>(n, "i16".bytes()) || slice::eq<u8>(n, "u16".bytes())) {
-            return 2;
-        } else if (slice::eq<u8>(n, "i32".bytes()) || slice::eq<u8>(n, "u32".bytes()) ||
-                   slice::eq<u8>(n, "f32".bytes()) || slice::eq<u8>(n, "char".bytes())) {
-            return 4;
-        } else if (slice::eq<u8>(n, "i64".bytes()) || slice::eq<u8>(n, "u64".bytes()) ||
-                   slice::eq<u8>(n, "f64".bytes()) || slice::eq<u8>(n, "isize".bytes()) ||
-                   slice::eq<u8>(n, "usize".bytes())) {
-            return 8;
-        }
-        return lay_unknown;
-    }
-    if (k == table::k_param) {
+    let r = declare::layout(cx, t, align);
+    if (r == declare::layout_none) {
         return lay_none;
     }
-    if (k == table::k_ptr || k == table::k_cptr) {
-        return 8;
+    if (r == declare::layout_unknown) {
+        return lay_unknown;
     }
-    let element = declare::type_operand(cx, t);
-    if (k == table::k_shared || k == table::k_mut) {
-        if (declare::type_kind(cx, element) == table::k_array &&
-            declare::type_second(cx, element) == table::unsized) {
-            return lay_unknown;
-        }
-        return 8;
-    }
-    if (k == table::k_array) {
-        let length = declare::type_second(cx, t);
-        if (length == table::unsized) {
-            return lay_unknown;
-        }
-        let inner = lay(cx, element, align, depth + 1);
-        if (inner == lay_none || inner == lay_unknown || align) {
-            return inner;
-        }
-        return inner * length as u64;
-    }
-    return lay_unknown;
+    return r;
 }
 
 // A Plain scalar (checker.cpp plain_rule: integers and floats), or a fixed array of them.
@@ -5809,7 +5771,9 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
             return;
         }
         let laid = lay(cx, t, op == mi_align_of, 0);
-        if (laid == lay_unknown) {
+        let unsized_array = declare::type_kind(cx, t) == table::k_array &&
+                            declare::type_second(cx, t) == table::unsized;
+        if (laid == lay_unknown || unsized_array) {
             punt(b, "memory-layout".bytes());
             return;
         }
