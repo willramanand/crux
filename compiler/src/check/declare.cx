@@ -313,6 +313,14 @@ struct Req {
     cond_if: ArrayList<u32>;
     cond_key: ArrayList<u32>;
     cond_on: ArrayList<u8>;
+    /// Each slot's conditions (first + count into `cp_pos` / `cp_if`): template parameter
+    /// position, interface bound; `ct_*` = the conformance being registered (conform_conditions).
+    cond_first: ArrayList<u32>;
+    cond_count: ArrayList<u32>;
+    cp_pos: ArrayList<u32>;
+    cp_if: ArrayList<u32>;
+    ct_pos: ArrayList<u32>;
+    ct_if: ArrayList<u32>;
     /// Per unit its spliced text (`requests` + diagnostics).
     out: ArrayList<u8>;
     u_start: ArrayList<u64>;
@@ -334,6 +342,12 @@ fn Req.new(): Req {
         cond_if: ArrayList<u32>.new(),
         cond_key: ArrayList<u32>.new(),
         cond_on: ArrayList<u8>.new(),
+        cond_first: ArrayList<u32>.new(),
+        cond_count: ArrayList<u32>.new(),
+        cp_pos: ArrayList<u32>.new(),
+        cp_if: ArrayList<u32>.new(),
+        ct_pos: ArrayList<u32>.new(),
+        ct_if: ArrayList<u32>.new(),
         out: ArrayList<u8>.new(),
         u_start: ArrayList<u64>.new(),
         u_end: ArrayList<u64>.new(),
@@ -354,6 +368,12 @@ fn Req.reset(self: &mut Req) {
     self.cond_if.clear();
     self.cond_key.clear();
     self.cond_on.clear();
+    self.cond_first.clear();
+    self.cond_count.clear();
+    self.cp_pos.clear();
+    self.cp_if.clear();
+    self.ct_pos.clear();
+    self.ct_if.clear();
     self.out.clear();
     self.u_start.clear();
     self.u_end.clear();
@@ -5937,6 +5957,8 @@ fn conform_declared(c: &mut C, x: usize, target: u32): bool {
 // instances are checked later), then a marker bound is E0901.
 fn conform_conditions(c: &mut C, v: &View, root: u32, d: u32): u8 {
     let heads = view::count(v, d, CxfTag.statement_generics);
+    c.q.ct_pos.clear();
+    c.q.ct_if.clear();
     for (var j: u32 = 0; j < heads; j += 1) {
         let g = child(c, v, d, CxfTag.statement_generics, j, ast::k_generic);
         if (g == 0) {
@@ -5945,6 +5967,11 @@ fn conform_conditions(c: &mut C, v: &View, root: u32, d: u32): u8 {
         let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false);
         if (r != ok) {
             return r;
+        }
+        for (var b: usize = 0; b < c.bound_ifs.len(); b += 1) {
+            let bx = c.bound_ifs[b];
+            c.q.ct_pos.push(j);
+            c.q.ct_if.push(bx);
         }
     }
     for (var j: u32 = 0; j < heads; j += 1) {
@@ -13142,21 +13169,42 @@ fn cond_slot(c: &mut C, x: u32, key: u32, on: bool) {
     for (var k: usize = 0; k < c.q.cond_if.len(); k += 1) {
         if (c.q.cond_if[k] == x && c.q.cond_key[k] == key) {
             c.q.cond_on[k] = bit(on);
+            cond_keep(c, k);
             return;
         }
     }
     c.q.cond_if.push(x);
     c.q.cond_key.push(key);
     c.q.cond_on.push(bit(on));
+    c.q.cond_first.push(0);
+    c.q.cond_count.push(0);
+    let last = c.q.cond_if.len() - 1;
+    cond_keep(c, last);
 }
 
-fn cond_on(c: &mut C, x: u32, key: u32): bool {
+// Slot `k` takes the registered conformance's conditions (`ct_*`).
+fn cond_keep(c: &mut C, k: usize) {
+    c.q.cond_first[k] = c.q.cp_pos.len() as u32;
+    c.q.cond_count[k] = c.q.ct_pos.len() as u32;
+    for (var i: usize = 0; i < c.q.ct_pos.len(); i += 1) {
+        let p = c.q.ct_pos[i];
+        let b = c.q.ct_if[i];
+        c.q.cp_pos.push(p);
+        c.q.cp_if.push(b);
+    }
+}
+
+// The conditional slot of interface `x` on `key` (no_index when it holds unconditionally).
+fn cond_index(c: &mut C, x: u32, key: u32): usize {
     for (var k: usize = 0; k < c.q.cond_if.len(); k += 1) {
         if (c.q.cond_if[k] == x && c.q.cond_key[k] == key) {
-            return c.q.cond_on[k] == 1;
+            if (c.q.cond_on[k] == 1) {
+                return k;
+            }
+            return no_index as usize;
         }
     }
-    return false;
+    return no_index as usize;
 }
 
 /// The request pass, after every unit's conformances; its text joins each unit's section.
@@ -13699,8 +13747,19 @@ fn request_meets(c: &mut C, t: u32, j: usize): bool {
             return false;
         }
         if (def != 1) {
-            punt(c, "instance-bound-default");
-            return false;
+            // A concrete default resolves where the interface is declared.
+            let home = if_home(c, x);
+            let r = at_unit(c, home, job_default, (x << 32) | a);
+            if (c.punt) {
+                return false;
+            }
+            if (r != ok) {
+                punt(c, "instance-bound-default");
+                return false;
+            }
+            let dt = c.rt;
+            want.push(dt);
+            continue;
         }
         want.push(t);
     }
@@ -13745,9 +13804,32 @@ fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
         if (c.cf.cl_if[k] as usize != x || (c.cf.cl_type[k] != t && c.cf.cl_type[k] != key)) {
             continue;
         }
-        if (c.cf.cl_type[k] == key && key != t && cond_on(c, x as u32, key)) {
-            punt(c, "instance-conditional");
-            return false;
+        if (c.cf.cl_type[k] == key && key != t) {
+            // D-C294: a conditional conformance holds for the instances whose args meet its
+            // head's bounds (satisfies_interface on each).
+            let slot = cond_index(c, x as u32, key);
+            if (slot == no_index as usize) {
+                return true;
+            }
+            let inst = instance_of(c, t);
+            if (inst == 0) {
+                return false;
+            }
+            let nom = c.g.i_nom[inst - 1] as usize;
+            let nargs = c.g.n_tp_count[nom] as usize;
+            let af = c.g.i_arg_first[inst - 1] as usize;
+            let first = c.q.cond_first[slot] as usize;
+            for (var q = first; q < first + c.q.cond_count[slot] as usize; q += 1) {
+                let pos = c.q.cp_pos[q] as usize;
+                if (pos >= nargs) {
+                    return false;
+                }
+                let arg = c.g.i_arg_pool[af + pos];
+                let bx = c.q.cp_if[q] as usize;
+                if (!request_meets_if(c, arg, bx) || c.punt) {
+                    return false;
+                }
+            }
         }
         return true;
     }

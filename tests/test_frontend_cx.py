@@ -3776,6 +3776,80 @@ fn main(): i32 {
 }""",
 }
 
+# P3.4b (D-P3.58): a bound's omitted concrete interface default resolves in the interface's unit
+BOUND_DEFAULT_FILES = {
+    "main.cx": """module main;
+
+interface Conv<T = i64> {
+    fn conv(self: &Self, t: T): i32;
+}
+
+struct A impl Conv { x: i32; }
+
+fn A.conv(self: &A, t: i64): i32 {
+    return 1;
+}
+
+struct B impl Conv<i32> { x: i32; }
+
+fn B.conv(self: &B, t: i32): i32 {
+    return 2;
+}
+
+struct Need<T: Conv> { x: i32; }
+
+fn ok_default(n: &Need<A>): i32 {
+    return 1;
+}
+
+fn bad_default(n: &Need<B>): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
+# P3.4b (D-P3.59): a conditional conformance holds for the instances whose args meet its head's bounds
+CONDITIONAL_REQUEST_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+struct Box<T> { x: i32; }
+
+Box<T: Show> impl Show;
+
+fn Box.show(self: &Self): i32 {
+    return 1;
+}
+
+struct Yes impl Show { x: i32; }
+
+fn Yes.show(self: &Self): i32 {
+    return 2;
+}
+
+struct No { x: i32; }
+
+struct Need<T: Show> { x: i32; }
+
+fn good(n: &Need<Box<Yes>>): i32 {
+    return 1;
+}
+
+fn bad(n: &Need<Box<No>>): i32 {
+    return 2;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5540,6 +5614,10 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "foreign-consts", FOREIGN_CONSTS_FILES, [
         "requires geo::Unit",
         "add `const C.UNIT: Unit = ..;`"])
+    types_parity(cruxc, work, "bound-defaults", BOUND_DEFAULT_FILES, [
+        "type main::B does not implement Conv"])
+    types_parity(cruxc, work, "conditional-requests", CONDITIONAL_REQUEST_FILES, [
+        "type main::Box<main::No> does not implement Show"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
