@@ -17,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 10;
+constexpr uint32_t facts_format = 11;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -478,6 +478,7 @@ class BodyWriter {
     ast::Arena& a;
     const BorrowPaths& paths;
     TypeTables& types;
+    std::unordered_map<std::string, uint32_t> link_names;
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
@@ -593,7 +594,9 @@ class BodyWriter {
             put(pairs, CxfTag_depth, depth);
         }
         if (!e.link_name.empty()) {
-            put(pairs, CxfTag_link_name, 1);
+            const auto [it, inserted] =
+                link_names.try_emplace(e.link_name, narrow(link_names.size() + 1));
+            put(pairs, CxfTag_link_name, it->second);
         }
         if (e.kind == Expr::Integer) {
             const bool lang_text =
@@ -617,6 +620,9 @@ class BodyWriter {
             }
         }
         if (e.kind == Expr::Member && e.union_member) {
+            put(pairs, CxfTag_op, 1);
+        }
+        if (e.kind == Expr::Temporary && e.type.needs_cleanup()) {
             put(pairs, CxfTag_op, 1);
         }
         if (e.is_place) {

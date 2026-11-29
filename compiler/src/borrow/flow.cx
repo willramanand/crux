@@ -59,6 +59,7 @@ const e_optional_test: u8 = 12;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_move: u8 = 15;
+const e_temporary: u8 = 17;
 const e_variant: u8 = 20;
 const e_match: u8 = 21;
 const e_try: u8 = 22;
@@ -172,6 +173,8 @@ pub const m_same_loan_store: u32 = 38;
 pub const m_ob_ref_linear_write: u32 = 39;
 pub const m_carried_unknown: u32 = 40;
 pub const m_member_carried: u32 = 41;
+pub const m_temp_res: u32 = 42;
+pub const m_temp_root: u32 = 43;
 
 // Local status words.
 const absent: u32 = 0;
@@ -291,6 +294,8 @@ pub struct F {
     local_bt: ArrayList<u32>;
     local_ob: ArrayList<u32>;
     local_opt: ArrayList<u32>;
+    local_temp_root: ArrayList<u8>;
+    local_temp_res: ArrayList<u8>;
     w: usize;
     cur: ArrayList<u32>;
     saved: ArrayList<u32>;
@@ -450,6 +455,8 @@ pub fn F.new(): F {
         local_bt: ArrayList<u32>.new(),
         local_ob: ArrayList<u32>.new(),
         local_opt: ArrayList<u32>.new(),
+        local_temp_root: ArrayList<u8>.new(),
+        local_temp_res: ArrayList<u8>.new(),
         w: 0,
         cur: ArrayList<u32>.new(),
         saved: ArrayList<u32>.new(),
@@ -705,6 +712,10 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.local_ob.resize_zeroed(locals);
     f.local_opt.clear();
     f.local_opt.resize_zeroed(locals);
+    f.local_temp_root.clear();
+    f.local_temp_root.resize_zeroed(locals);
+    f.local_temp_res.clear();
+    f.local_temp_res.resize_zeroed(locals);
     for (var i: usize = 0; i < f.sym_raw.len(); i += 1) {
         let slot = find(f, f.sym_raw[i]);
         if (slot != 0xffffffff) {
@@ -1167,6 +1178,9 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
     if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0) {
         return false;
     }
+    if (k == e_temporary) {
+        return flag(v, e, CxfTag.is_place) && symbol(v, e) >= 0;
+    }
     if (k == e_member) {
         return flag(v, e, CxfTag.is_place) &&
                (flag(v, e, CxfTag.op) || view::num(v, e, CxfTag.field_indices, none) != none) &&
@@ -1321,6 +1335,13 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
             f.reason = r_place;
             return;
         }
+    } else if (k == e_temporary) {
+        let sym = symbol(v, e);
+        if (sym < 0 || view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0) {
+            f.reason = r_expr;
+            return;
+        }
+        record_sym(f, sym, b, bt_of(v, e), ob_of(v, e), opt_of(v, e));
     } else if (k == e_initializer && ((b & (tb_borrow | tb_obligation)) != 0)) {
         if (view::count(v, e, CxfTag.field_indices) != view::count(v, e, CxfTag.args)) {
             f.reason = r_expr;
@@ -1355,9 +1376,9 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         let arg = first_arg(v, e);
         // B5: an unanchored `from_raw_parts(p, n)` borrows its pointer place (a chain root:
         // punted); a split view's origin field carries the node id.
-        if (n == 0 || arg == 0 ||
+        if ((op != 0 && (n == 0 || arg == 0)) ||
             (op == pm_raw_parts && n != 3 &&
-             (n != 2 || !flag(v, arg, CxfTag.is_place) || !place_ok(v, arg, false))) ||
+             (n != 2 || !flag(v, arg, CxfTag.is_place) || !place_ok(v, arg, true))) ||
             (op == pm_split && e >= split_field - 2)) {
             f.reason = r_expr;
             return;
@@ -1370,16 +1391,16 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
     } else if (k == e_borrow || k == e_length) {
         let operand = first_arg(v, e);
         if (operand == 0 || view::count(v, e, CxfTag.args) != 1 ||
-            !place_ok(v, operand, k == e_length)) {
+            !place_ok(v, operand, true)) {
             f.reason = r_place;
             return;
         }
     } else if (k == e_subslice) {
-        // B5: `base[a..b]`: a view through a reference (`(*r)[..]`) or of a local place.
+        // B5: `base[a..b]`: a view through a reference (`(*r)[..]`) or of a local/global place.
         let n = view::count(v, e, CxfTag.args);
         let base = first_arg(v, e);
         if ((n != 2 && n != 3) || base == 0 ||
-            (!subslice_inherits(v, subslice_view(v, base)) && !place_ok(v, base, false))) {
+            (!subslice_inherits(v, subslice_view(v, base)) && !place_ok(v, base, true))) {
             f.reason = r_place;
             return;
         }
@@ -2138,7 +2159,16 @@ fn store(f: &mut F, at: usize, val: Val, level: u32, v: &View, s: u32) {
         if (f.ln_kind[id] != root_local) {
             continue;
         }
-        let root = f.root_level[f.ln_root[id] as usize];
+        let slot = f.ln_root[id] as usize;
+        if (f.local_temp_res[slot] != 0) {
+            fail(f, 902, m_temp_res, v.starts[s as usize], v.ends[s as usize]);
+            return;
+        }
+        if (f.local_temp_root[slot] != 0) {
+            fail(f, 204, m_temp_root, v.starts[s as usize], v.ends[s as usize]);
+            return;
+        }
+        let root = f.root_level[slot];
         if (root >= 0 && root > level as i64) {
             fail(f, 204, m_escape, v.starts[s as usize], v.ends[s as usize]);
             return;
@@ -4962,7 +4992,8 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     if (k == e_name) {
         if (flag(v, e, CxfTag.link_name)) {
             let pool = f.pl_pool.len() as u32;
-            push_place(f, root_global, 0, pool, 0, 0, mutable, true);
+            push_place(f, root_global, view::num(v, e, CxfTag.link_name, 0), pool, 0, 0, false,
+                       true);
             return;
         }
         let at = find(f, symbol(v, e));
@@ -4976,6 +5007,30 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
         }
         let pool = f.pl_pool.len() as u32;
         push_place(f, root_local, at as u32, pool, 0, 0, mutable, true);
+        return;
+    }
+    if (k == e_temporary) {
+        let sym = symbol(v, e);
+        let at = find(f, sym);
+        if (at == 0xffffffff) {
+            f.reason = r_local;
+            return;
+        }
+        let val = expression(f, g, v, first_arg(v, e), false);
+        if (!f.reachable || failed(f)) {
+            return;
+        }
+        f.local_temp_root[at] = 1;
+        if (flag(v, e, CxfTag.op)) {
+            f.local_temp_res[at] = 1;
+        }
+        let level = f.scope;
+        store(f, at, val, level, v, e);
+        if (failed(f)) {
+            return;
+        }
+        let pool = f.pl_pool.len() as u32;
+        push_place(f, root_local, at as u32, pool, 0, 0, true, true);
         return;
     }
     if (k == e_member) {
@@ -6776,6 +6831,10 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
     } else if (m == m_member_carried) {
         out.extend_from_slice(
             "the loans this ref struct field carries could not be identified".bytes());
+    } else if (m == m_temp_res) {
+        out.extend_from_slice("bind the owning temporary before retaining a loan into it".bytes());
+    } else if (m == m_temp_root) {
+        out.extend_from_slice("a retained reference cannot borrow a temporary receiver".bytes());
     } else if (m == m_conflict) {
         let mutable = f.ln_mut[f.c_loan as usize] != 0;
         if (f.c_certain) {
