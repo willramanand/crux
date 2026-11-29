@@ -6,6 +6,7 @@
 #include "cxf_abi.h"
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
+#include "summary.hpp"
 
 #include <array>
 #include <cstdint>
@@ -518,6 +519,353 @@ uint32_t bad_record(void*, uint32_t op, const uint32_t*, uint64_t, const uint8_t
     }
     return op == op_probe ? 1 : 0;
 }
+
+// --- P3.3c summary facts in/out (names/summary.cx) -------------------------------------------
+constexpr uint32_t summary_magic_v3 = 0x43585333U;
+constexpr uint32_t summary_no_replaces = 0xffffffffU;
+
+void push_digest(std::vector<uint32_t>& words, const Digest& d) {
+    for (size_t i = 0; i < 8; ++i) {
+        const size_t off = i * 4;
+        words.push_back(static_cast<uint32_t>(d[off]) | (static_cast<uint32_t>(d[off + 1]) << 8) |
+                        (static_cast<uint32_t>(d[off + 2]) << 16) |
+                        (static_cast<uint32_t>(d[off + 3]) << 24));
+    }
+}
+
+Digest read_digest(const uint32_t* words) {
+    Digest d{};
+    for (size_t i = 0; i < 8; ++i) {
+        const uint32_t v = words[i];
+        d[i * 4] = static_cast<uint8_t>(v & 0xffU);
+        d[i * 4 + 1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+        d[i * 4 + 2] = static_cast<uint8_t>((v >> 16) & 0xffU);
+        d[i * 4 + 3] = static_cast<uint8_t>((v >> 24) & 0xffU);
+    }
+    return d;
+}
+
+bool encode_summary_facts(const SummaryFile& file, std::vector<uint32_t>& words,
+                          std::string& bytes) {
+    words.clear();
+    bytes.clear();
+    if (file.units.size() > summary_unit_limit) {
+        return false;
+    }
+    words.push_back(summary_magic_v3);
+    words.push_back(static_cast<uint32_t>(file.units.size()));
+    for (const auto& unit : file.units) {
+        if (unit.functions.size() > summary_function_limit ||
+            unit.deps.size() > summary_unit_limit) {
+            return false;
+        }
+        push_digest(words, unit.predict);
+        push_digest(words, unit.input);
+        push_digest(words, unit.source);
+        words.push_back(static_cast<uint32_t>(unit.functions.size()));
+        words.push_back(static_cast<uint32_t>(unit.deps.size()));
+        for (const auto& f : unit.functions) {
+            if (f.replaces.size() > summary_parameter_limit || f.name.size() > summary_name_limit) {
+                return false;
+            }
+            uint32_t rep_len = summary_no_replaces;
+            uint32_t rep_off = 0;
+            if (!f.replaces.empty()) {
+                rep_len = static_cast<uint32_t>(f.replaces.size());
+                rep_off = narrow(bytes.size());
+                for (const bool bit : f.replaces) {
+                    bytes.push_back(bit ? '1' : '0');
+                }
+            }
+            const uint32_t name_len = static_cast<uint32_t>(f.name.size());
+            const uint32_t name_off = narrow(bytes.size());
+            bytes.append(f.name);
+            words.push_back(f.index);
+            words.push_back(f.body_start);
+            words.push_back(f.body_end);
+            words.push_back(rep_len);
+            words.push_back(rep_off);
+            words.push_back(name_len);
+            words.push_back(name_off);
+        }
+        for (const auto& dep : unit.deps) {
+            push_digest(words, dep);
+        }
+    }
+    return true;
+}
+
+std::optional<SummaryFile> decode_summary_facts(const CxfSummaryFacts& facts) {
+    if (!facts.words || facts.word_count < 2 || facts.word_count > UINT32_MAX ||
+        facts.byte_len > UINT32_MAX || (facts.byte_len != 0 && !facts.bytes)) {
+        return std::nullopt;
+    }
+    const uint32_t* w = facts.words;
+    const size_t n = static_cast<size_t>(facts.word_count);
+    const auto* b = reinterpret_cast<const char*>(facts.bytes);
+    const size_t blen = static_cast<size_t>(facts.byte_len);
+    if (w[0] != summary_magic_v3) {
+        return std::nullopt;
+    }
+    const uint32_t unit_count = w[1];
+    size_t at = 2;
+    if (unit_count > summary_unit_limit || unit_count > (n - at) / 26) {
+        return std::nullopt;
+    }
+    SummaryFile out;
+    out.units.reserve(unit_count);
+    for (uint32_t u = 0; u < unit_count; ++u) {
+        if (n - at < 26) {
+            return std::nullopt;
+        }
+        UnitSummary unit;
+        unit.predict = read_digest(w + at);
+        unit.input = read_digest(w + at + 8);
+        unit.source = read_digest(w + at + 16);
+        const uint32_t fn_count = w[at + 24];
+        const uint32_t dep_count = w[at + 25];
+        at += 26;
+        if (fn_count > summary_function_limit || dep_count > summary_unit_limit ||
+            fn_count > (n - at) / 7) {
+            return std::nullopt;
+        }
+        unit.functions.reserve(fn_count);
+        for (uint32_t k = 0; k < fn_count; ++k) {
+            SummaryFunction fn;
+            fn.index = w[at];
+            fn.body_start = w[at + 1];
+            fn.body_end = w[at + 2];
+            const uint32_t rep_len = w[at + 3];
+            const uint32_t rep_off = w[at + 4];
+            const uint32_t name_len = w[at + 5];
+            const uint32_t name_off = w[at + 6];
+            at += 7;
+            if (rep_len != summary_no_replaces) {
+                if (rep_len > summary_parameter_limit || rep_off > blen ||
+                    rep_len > blen - rep_off) {
+                    return std::nullopt;
+                }
+                fn.replaces.reserve(rep_len);
+                for (uint32_t bi = 0; bi < rep_len; ++bi) {
+                    const char c = b[rep_off + bi];
+                    if (c != '0' && c != '1') {
+                        return std::nullopt;
+                    }
+                    fn.replaces.push_back(c == '1');
+                }
+            }
+            if (name_len > summary_name_limit || name_off > blen || name_len > blen - name_off) {
+                return std::nullopt;
+            }
+            fn.name.assign(b + name_off, name_len);
+            unit.functions.push_back(std::move(fn));
+        }
+        if (dep_count > (n - at) / 8) {
+            return std::nullopt;
+        }
+        unit.deps.reserve(dep_count);
+        for (uint32_t d = 0; d < dep_count; ++d) {
+            unit.deps.push_back(read_digest(w + at));
+            at += 8;
+        }
+        out.units.push_back(std::move(unit));
+    }
+    if (at != n) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<SummaryFile> summary_read_hook(std::string_view payload, size_t max_bytes) {
+    CxfSession* session = thread_session();
+    if (!session || payload.size() > UINT32_MAX) {
+        return std::nullopt;
+    }
+    static const uint8_t empty = 0;
+    CxfSummaryReadInput input{};
+    input.bytes = payload.empty() ? &empty : reinterpret_cast<const uint8_t*>(payload.data());
+    input.byte_len = payload.size();
+    input.max_bytes = max_bytes;
+    CxfSummaryFacts facts{};
+    if (cxf_summaries_read(session, &input, &facts) != CxfSummaryStatus_ok) {
+        return std::nullopt;
+    }
+    return decode_summary_facts(facts);
+}
+
+bool summary_write_hook(const SummaryFile& file, std::string& body_out) {
+    CxfSession* session = thread_session();
+    if (!session) {
+        return false;
+    }
+    std::vector<uint32_t> words;
+    std::string bytes;
+    if (!encode_summary_facts(file, words, bytes)) {
+        return false;
+    }
+    static const uint8_t empty = 0;
+    CxfSummaryWriteInput input{};
+    input.words = words.data();
+    input.word_count = words.size();
+    input.bytes = bytes.empty() ? &empty : reinterpret_cast<const uint8_t*>(bytes.data());
+    input.byte_len = bytes.size();
+    CxfSummaryText out{};
+    if (cxf_summaries_write(session, &input, &out) != CxfSummaryStatus_ok ||
+        (out.text_len != 0 && !out.text)) {
+        return false;
+    }
+    body_out.assign(reinterpret_cast<const char*>(out.text), out.text_len);
+    return true;
+}
+
+bool summaries_selftest() {
+    CxfSession* session = thread_session();
+    if (!session) {
+        return false;
+    }
+    auto make_digest = [](uint8_t seed) {
+        Digest d{};
+        for (size_t i = 0; i < d.size(); ++i) {
+            d[i] = static_cast<uint8_t>(seed * 31U + i);
+        }
+        return d;
+    };
+    SummaryFile sample;
+    UnitSummary u0{make_digest(1), make_digest(2), make_digest(3), {}, {make_digest(4)}};
+    u0.functions.push_back({0, "crux_fn_m$a", {true, false}, 10, 42});
+    u0.functions.push_back({2, "crux_fn_m$b", {}, 0, 0});
+    UnitSummary u1{make_digest(4), make_digest(5), make_digest(6), {}, {}};
+    u1.functions.push_back({1, "crux_fn_n$c", {false}, 100, 120});
+    sample.units.push_back(u0);
+    sample.units.push_back(u1);
+
+    std::string body;
+    if (!summary_write_hook(sample, body)) {
+        return false;
+    }
+    const std::string payload = "crux-summary-3\n" + body;
+    const auto parsed = summary_read_hook(payload, payload.size());
+    if (!parsed || parsed->units.size() != 2 || parsed->units[0].functions.size() != 2 ||
+        parsed->units[0].functions[0].replaces != std::vector<bool>({true, false}) ||
+        parsed->units[0].functions[0].body_start != 10 ||
+        parsed->units[0].functions[0].body_end != 42 ||
+        parsed->units[0].functions[1].name != "crux_fn_m$b" ||
+        parsed->units[0].deps != std::vector<Digest>({make_digest(4)})) {
+        return false;
+    }
+    std::string body_again;
+    if (!summary_write_hook(*parsed, body_again) || body_again != body) {
+        return false;
+    }
+
+    auto read_status = [&](std::string_view text, size_t max_bytes) {
+        static const uint8_t empty = 0;
+        CxfSummaryReadInput in{};
+        in.bytes = text.empty() ? &empty : reinterpret_cast<const uint8_t*>(text.data());
+        in.byte_len = text.size();
+        in.max_bytes = max_bytes;
+        CxfSummaryFacts out{};
+        return cxf_summaries_read(session, &in, &out);
+    };
+    const std::string h64a = std::string(64, 'a');
+    const std::string h64b = std::string(64, 'b');
+    const std::string h64c = std::string(64, 'c');
+    const std::string h64d = std::string(64, 'd');
+    const std::string h64e = std::string(64, 'e');
+    const std::string h64f = std::string(64, 'f');
+    const std::string bad_reads[] = {
+        "",
+        "crux-summary-2\n",
+        "crux-summary-3\nbad\n",
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0", // no trailing newline
+        "crux-summary-3\nunit " + std::string(64, 'A') + " " + h64b + " " + h64c + " 0\n",
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 01\n", // leading zero
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1000000\n", // count > bytes/5
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 2\nfn 1 - - 1:a\nfn 1 - - 1:b\n", // non-ascending fn
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 - 10:10 1:a\n", // start >= end
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 2 - 1:a\n", // bad bit
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 - - 5:a\n", // len mismatch
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64a + " " + h64d + " " + h64e + " 0\n", // dup predict
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64d + " " + h64e + " " + h64c + " 0\n", // dup source
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64a + "\n", // self dep
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64f + "\ndep " + h64d + "\n", // descending dep
+    };
+    for (const auto& bad : bad_reads) {
+        if (read_status(bad, bad.size() + 64) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    if (read_status(payload, payload.size() - 1) != CxfSummaryStatus_invalid) {
+        return false;
+    }
+
+    // Write boundary checks: bad magic, over unit limit, duplicate predict, non-ascending fn,
+    // newline in fn name, trailing word, null pointers.
+    std::vector<uint32_t> base_words;
+    std::string base_bytes;
+    if (!encode_summary_facts(sample, base_words, base_bytes)) {
+        return false;
+    }
+    auto write_status = [&](const std::vector<uint32_t>& w, const std::string& b) {
+        static const uint8_t empty = 0;
+        CxfSummaryWriteInput in{};
+        in.words = w.empty() ? nullptr : w.data();
+        in.word_count = w.size();
+        in.bytes = b.empty() ? &empty : reinterpret_cast<const uint8_t*>(b.data());
+        in.byte_len = b.size();
+        CxfSummaryText out{};
+        return cxf_summaries_write(session, &in, &out);
+    };
+    {
+        auto w = base_words;
+        w[0] = 0x12345678U;
+        if (write_status(w, base_bytes) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    {
+        auto w = base_words;
+        w[1] = summary_unit_limit + 1U;
+        if (write_status(w, base_bytes) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    {
+        auto w = base_words;
+        w.push_back(0);
+        if (write_status(w, base_bytes) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    {
+        SummaryFile dup_pred = sample;
+        dup_pred.units[1].predict = dup_pred.units[0].predict;
+        std::vector<uint32_t> w;
+        std::string b;
+        if (!encode_summary_facts(dup_pred, w, b) ||
+            write_status(w, b) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    {
+        SummaryFile nl_name = sample;
+        nl_name.units[0].functions[0].name = "bad\nname";
+        std::vector<uint32_t> w;
+        std::string b;
+        if (!encode_summary_facts(nl_name, w, b) ||
+            write_status(w, b) != CxfSummaryStatus_invalid) {
+            return false;
+        }
+    }
+    CxfSummaryReadInput null_read{};
+    CxfSummaryFacts facts_out{};
+    CxfSummaryWriteInput null_write{};
+    CxfSummaryText text_out{};
+    return cxf_summaries_read(session, nullptr, &facts_out) == CxfSummaryStatus_invalid &&
+           cxf_summaries_read(session, &null_read, &facts_out) == CxfSummaryStatus_invalid &&
+           cxf_summaries_write(session, nullptr, &text_out) == CxfSummaryStatus_invalid &&
+           cxf_summaries_write(session, &null_write, &text_out) == CxfSummaryStatus_invalid;
+}
 } // namespace
 
 bool load_selftest() {
@@ -636,6 +984,7 @@ bool load_selftest() {
 void install_resolver() {
     set_resolve_hook(&resolve_hook);
     set_load_walk_hook(&load_walk_hook);
+    set_summary_hooks(&summary_read_hook, &summary_write_hook);
 }
 
 bool resolve_selftest() {
@@ -695,6 +1044,7 @@ bool resolve_selftest() {
            resolve_facts(nullptr, sample, &out) == CxfResolveStatus_invalid &&
            cxf_resolve(session, &input, nullptr) == CxfResolveStatus_invalid &&
            cxf_resolve(session, nullptr, &out) == CxfResolveStatus_invalid &&
-           resolve_facts(session, sample, &out) == CxfResolveStatus_resolved;
+           resolve_facts(session, sample, &out) == CxfResolveStatus_resolved &&
+           summaries_selftest();
 }
 } // namespace crux::frontend_cx

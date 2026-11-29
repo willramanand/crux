@@ -21,6 +21,11 @@ import abi::CxfParseStatus;
 import abi::CxfResolved;
 import abi::CxfResolveInput;
 import abi::CxfResolveStatus;
+import abi::CxfSummaryFacts;
+import abi::CxfSummaryReadInput;
+import abi::CxfSummaryStatus;
+import abi::CxfSummaryText;
+import abi::CxfSummaryWriteInput;
 import abi::CxfTag;
 import abi::CxfTokens;
 import borrow::dump;
@@ -35,6 +40,8 @@ import std::memory;
 import std::slice;
 import names::resolve;
 import names::resolve::R;
+import names::summary;
+import names::summary::S;
 import syntax::lex;
 import syntax::lex::Tokens;
 import syntax::parse;
@@ -60,6 +67,8 @@ struct CxfSession {
     lexed_len: u64;
     /// The resolver's tables (`cxf_resolve`; CxfResolved points at `r.out`).
     r: R;
+    /// The summary reader/writer state (`cxf_summaries_read` / `cxf_summaries_write`).
+    s: S;
     /// The checker's tables (`cxf_check`; CxfChecked points at `c.out`).
     c: C;
     /// The bodies pass tables (P3.4a carry (c); appended to `c.out`).
@@ -107,6 +116,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
                 lexed_text: 0,
                 lexed_len: 0,
                 r: R.new(),
+                s: S.new(),
                 c: C.new(),
                 b: B.new(),
                 bo: Bo.new(),
@@ -763,6 +773,73 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
 fn escaped(out: Slice<u8>): bool {
     let tail = "escaped\n".bytes();
     return out.len() >= tail.len() && slice::eq<u8>(out[out.len() - tail.len()..out.len()], tail);
+}
+
+/// Validates and parses an authenticated `crux-summary-3` payload into structured summary facts.
+export C fn cxf_summaries_read(
+    session: CxfSession*?,
+    input: (const CxfSummaryReadInput*)?,
+    out: CxfSummaryFacts*?
+): CxfSummaryStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                unsafe {
+                    let i = given.read();
+                    if (i.byte_len < 0xffffffff && i.byte_len <= i.max_bytes) {
+                        if let b = i.bytes {
+                            let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                            let status = summary::read_body(&mut (*p).s, bytes, i.max_bytes);
+                            table.write(CxfSummaryFacts {
+                                words: (*p).s.words.as_slice().as_ptr(),
+                                word_count: (*p).s.words.len() as u64,
+                                bytes: (*p).s.bytes.as_slice().as_ptr(),
+                                byte_len: (*p).s.bytes.len() as u64,
+                            });
+                            if (status == summary::status_ok) {
+                                return CxfSummaryStatus.ok;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CxfSummaryStatus.invalid;
+}
+
+/// Validates structured summary facts (`summary_magic_v3`) and formats canonical `crux-summary-3` body bytes.
+export C fn cxf_summaries_write(
+    session: CxfSession*?,
+    input: (const CxfSummaryWriteInput*)?,
+    out: CxfSummaryText*?
+): CxfSummaryStatus {
+    if let p = session {
+        if let table = out {
+            if let given = input {
+                unsafe {
+                    let i = given.read();
+                    if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff) {
+                        if let w = i.words {
+                            if let b = i.bytes {
+                                let words = Slice.from_raw_parts(w, i.word_count as usize);
+                                let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                                let status = summary::write_body(&mut (*p).s, words, bytes);
+                                table.write(CxfSummaryText {
+                                    text: (*p).s.text.as_slice().as_ptr(),
+                                    text_len: (*p).s.text.len() as u64,
+                                });
+                                if (status == summary::status_ok) {
+                                    return CxfSummaryStatus.ok;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return CxfSummaryStatus.invalid;
 }
 
 /// Test-only (test_frontend_cx.py): a Crux panic inside the library, which must end cruxc with

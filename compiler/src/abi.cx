@@ -7,7 +7,44 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 8,
+    current = 9,
+}
+
+/// `cxf_summaries_read` / `cxf_summaries_write` results (P3.3c).
+pub c enum CxfSummaryStatus: u32 {
+    ok = 0,
+    invalid = 1,
+}
+
+/// Authenticated summary payload (`"crux-summary-3\n" + body`) passed to `cxf_summaries_read`.
+pub c struct CxfSummaryReadInput {
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+    pub max_bytes: u64;
+}
+
+/// Parsed summary facts from `cxf_summaries_read` (valid until the session's next summary call or
+/// `cxf_close`).
+pub c struct CxfSummaryFacts {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// Structured summary facts passed to `cxf_summaries_write`.
+pub c struct CxfSummaryWriteInput {
+    pub words: (const u32*)?;
+    pub word_count: u64;
+    pub bytes: (const u8*)?;
+    pub byte_len: u64;
+}
+
+/// Formatted `crux-summary-3` body bytes from `cxf_summaries_write` (valid until the session's
+/// next summary call or `cxf_close`).
+pub c struct CxfSummaryText {
+    pub text: (const u8*)?;
+    pub text_len: u64;
 }
 
 /// `cxf_check` results (P3.4a).

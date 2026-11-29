@@ -170,4 +170,19 @@ SummaryCopies summary_copies(const Program& program, const Partition& cgus,
 // index) as each one's input digest.
 SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs,
                               const SummaryCopies* copies = nullptr);
+
+// P3.3c: Crux summary reader/writer hooks (frontend_cx/resolve.cpp installs under --frontend=crux).
+// `payload` passed to SummaryReadHook is `"crux-summary-3\n" + authenticated_body`.
+using SummaryReadHook = std::optional<SummaryFile> (*)(std::string_view payload, size_t max_bytes);
+using SummaryWriteHook = bool (*)(const SummaryFile& file, std::string& body_out);
+void set_summary_hooks(SummaryReadHook read, SummaryWriteHook write);
+bool summary_dump_active();
+void dump_summaries(Program& program, bool crux_frontend);
+
+// P3.6: Crux typed-table rehydration hooks (frontend_cx/check.cpp installs under --frontend=crux).
+using PrepareTablesHook = bool (*)(const Program& program, std::string& error);
+using RehydrateProgramHook = bool (*)(Program& program, std::string& error);
+void set_program_rehydrate_hooks(PrepareTablesHook prepare, RehydrateProgramHook rehydrate);
+bool prepare_program_tables(const Program& program, std::string& error);
+bool rehydrate_program_from_crux(Program& program, std::string& error);
 } // namespace crux

@@ -28,7 +28,9 @@ Modes:
             Crux side from compiler/src/borrow/ over the fns the C++ pass checked (shadow mode).
             A fn the Crux side marks `unsupported <reason>` takes the crux section on both sides
             (a counted skip, printed).
-  summaries the per-stage dump; a stub until P3.3b: prints "not ported" and exits 0.
+  summaries diags plus CRUX_INTERNAL_DUMP=summaries:<file> (P3.3c): the canonical
+            `crux-summary-3` bytes collected after borrow checking, formatted and round-trip
+            parsed through compiler/src/names/summary.cx on the Crux side.
 
 Corpus (stable ids, sorted): every case of docs/{conformance,syntax_adjustment,c_interop}_cases.json
 (`case:<file>/<id>`, materialized under --scratch as first_diag_parity.py does), every .cx under
@@ -54,9 +56,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from first_diag_parity import case_fixtures  # noqa: E402
 
-STUB_MODES = {"summaries": "P3.3b"}
-COMPARE_MODES = ["diags", "tokens", "ast", "resolve", "types", "borrow"]
-DUMP_MODES = ("tokens", "ast", "resolve", "types", "borrow")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
+STUB_MODES = {}
+COMPARE_MODES = ["diags", "tokens", "ast", "resolve", "types", "borrow", "summaries"]
+DUMP_MODES = ("tokens", "ast", "resolve", "types", "borrow", "summaries")  # the modes that also compare a CRUX_INTERNAL_DUMP=<mode>:<file>
 # --frontend=crux parses through the Crux parser (P3.2 hook, parse_hooked()): a crux run whose
 # ast blocks are not headed `crux` shows up as a diff. CRUX_INTERNAL_AST_ROUNDTRIP=1 in the
 # environment makes the crux side export the C++ parse and import it back (the arena-format
