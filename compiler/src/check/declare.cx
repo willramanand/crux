@@ -2452,12 +2452,18 @@ fn statements(c: &mut C, v: &View, root: u32): bool {
 fn marker_override(c: &mut C, v: &View, root: u32, d: u32): bool {
     let interface_type = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
     let path = type_name(v, interface_type);
-    return marker_name(path) && !(interface_type != 0 && view::has(v, interface_type, CxfTag.args)) &&
+    return override_name(path) && !(interface_type != 0 && view::has(v, interface_type, CxfTag.args)) &&
         !scope_item(c, v, root, path);
 }
 
 fn marker_name(path: Slice<u8>): bool {
     return slice::eq<u8>(path, "Share".bytes()) || slice::eq<u8>(path, "Transfer".bytes());
+}
+
+// The markers a type opts in to by `impl unsafe` (RO.7 adds `ReloadSafe`, which is no bound
+// marker_name names: a `T: ReloadSafe` bound is not ported).
+fn override_name(path: Slice<u8>): bool {
+    return marker_name(path) || slice::eq<u8>(path, "ReloadSafe".bytes());
 }
 
 // written_interface results: no interface, one, or a path this pass does not resolve
@@ -2563,6 +2569,11 @@ fn marker_owner(c: &mut C, v: &View, root: u32, name: Slice<u8>): u32 {
 fn marker(c: &mut C, v: &View, root: u32, d: u32): u8 {
     let interface_type = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
     let path = type_name(v, interface_type);
+    let reload = slice::eq<u8>(path, "ReloadSafe".bytes());
+    var code = "E0863";
+    if (reload) {
+        code = "E0864";
+    }
     if (!flag(v, d, CxfTag.unsafe_marker)) {
         msg_start(c);
         msg_text(c, "'");
@@ -2570,9 +2581,14 @@ fn marker(c: &mut C, v: &View, root: u32, d: u32): u8 {
         msg_text(c, "' is inferred from the type's parts; a type whose invariant makes it safe anyway writes `impl unsafe ");
         c.msg.extend_from_slice(path);
         msg_text(c, "` with a `///` comment stating that invariant");
-        return fail(c, "E0863", view::num(v, d, CxfTag.interface_span, 0), view::num(v, d, CxfTag.interface_span_end, 0));
+        return fail(c, code, view::num(v, d, CxfTag.interface_span, 0), view::num(v, d, CxfTag.interface_span_end, 0));
     }
-    let share = slice::eq<u8>(path, "Share".bytes());
+    var kind: u64 = 0;
+    if (slice::eq<u8>(path, "Transfer".bytes())) {
+        kind = 1;
+    } else if (reload) {
+        kind = 2;
+    }
     let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
     let target = type_name(v, t);
     let statement = flag(v, d, CxfTag.statement);
@@ -2607,7 +2623,7 @@ fn marker(c: &mut C, v: &View, root: u32, d: u32): u8 {
         }
         owner_start = v.starts[owner as usize];
     }
-    let key = ((c.names.intern(target) as u64) << 1) | (bit(share) as u64);
+    let key = ((c.names.intern(target) as u64) << 2) | kind;
     var again = false;
     for (var k: usize = 0; k < c.marker_seen.len(); k += 1) {
         again = again || c.marker_seen[k] == key;
@@ -2638,7 +2654,7 @@ fn marker(c: &mut C, v: &View, root: u32, d: u32): u8 {
         }
         msg_text(c, " stating the invariant that makes it ");
         c.msg.extend_from_slice(path);
-        return fail(c, "E0863", v.starts[d as usize], v.ends[d as usize]);
+        return fail(c, code, v.starts[d as usize], v.ends[d as usize]);
     }
     if (statement) {
         return marker_needs(c, v, root, d, owner);
@@ -2669,7 +2685,7 @@ fn marker_needs(c: &mut C, v: &View, root: u32, d: u32, owner: u32): u8 {
             let bounds = view::count(v, p, CxfTag.bounds);
             for (var j: u32 = 0; j < bounds; j += 1) {
                 let bound = view::text(v, view::str_of(v, view::nth(v, p, CxfTag.bounds, j), &mut c.bad));
-                if (!marker_name(bound) || scope_item(c, v, root, bound) || view::has(v, p, CxfTag.const_type)) {
+                if (!override_name(bound) || scope_item(c, v, root, bound) || view::has(v, p, CxfTag.const_type)) {
                     msg_start(c);
                     msg_text(c, "a marker statement bounds its parameters by `Share` / `Transfer` / `ReloadSafe` only; '");
                     c.msg.extend_from_slice(view::name(v, p));
@@ -5783,7 +5799,7 @@ fn resolve_interface(c: &mut C, v: &View, root: u32, it: u32, istart: u32, iend:
             return sig_span_fail(c, "E0832", "'Plain' is inferred from the type's layout and cannot be implemented", istart, iend);
         }
         if (slice::eq<u8>(path, "ReloadSafe".bytes())) {
-            // RO.7 `X<T: ReloadSafe> impl unsafe ReloadSafe;`: the marker is not ported yet.
+            // RO.7: `impl unsafe ReloadSafe` is a marker override; another form is not ported.
             return punt(c, "conform-reload-safe");
         }
         msg_start(c);
