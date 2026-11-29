@@ -871,3 +871,13 @@ module), so a list target whose name matches such a statement's last name punts 
 statements, associated definitions, qualified members, conditional / generic owners, interface args /
 associated types / consts, owner bounds, units not checked here, a requirement whose re-resolve emits a
 diagnostic.
+
+p3-4b12 built s7a (list conformances; test `list-conformances`): corpus 852 -> 489 tail units, 0 diffs.
+Tails left: conform-assoc 194, conform-statement 125, conform-args 71, conform-generic 57,
+conform-qualified 41, conform-claim 1. Carry (in order): s7b check_statements (checker.cpp
+check_statements: E0901 / E0415 coherence / alias E0111 / declared E0418 / claim, statement assoc types
+E0413 / E0101 / E0412 + associated_capability_fails, check_associated_consts, methods by
+conformance_statement / also_implements -> E0413 / lending_fails / E0417 / E0412; new facts: each fn's
+statement index + also list, struct / enum module + pub, conformance_key), s7c module-scope associated
+definitions, s7d interface args + generic / conditional owners + qualified members, instance requests;
+then s8 c6 + c7, `p_` display, the 0-hit punts above. Shrink test_frontend_cx S7_TAILS as each lands.
