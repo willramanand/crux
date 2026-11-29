@@ -3,6 +3,7 @@
 /// Layer: platform.
 module std::sys::vendor::argon2;
 
+/// Binding of the C type `Argon2_ErrorCodes`.
 pub c enum Argon2_ErrorCodes: c_int {
     ARGON2_OK = 0,
     ARGON2_OUTPUT_PTR_NULL = -1,
@@ -42,56 +43,86 @@ pub c enum Argon2_ErrorCodes: c_int {
     ARGON2_VERIFY_MISMATCH = -35
 }
 
+/// Binding of the C type `argon2_error_codes`.
 pub type argon2_error_codes = Argon2_ErrorCodes;
 
+/// Binding of the C type `allocate_fptr`.
 pub type allocate_fptr = extern C fn(u8**?, c_size): c_int;
 
+/// Binding of the C type `deallocate_fptr`.
 pub type deallocate_fptr = extern C fn(u8*?, c_size);
 
+/// Binding of the C type `Argon2_Context`.
 pub c struct Argon2_Context {
+    /// C field `out`.
     pub out: u8*?;
+    /// C field `outlen`.
     pub outlen: u32;
+    /// C field `pwd`.
     pub pwd: u8*?;
+    /// C field `pwdlen`.
     pub pwdlen: u32;
+    /// C field `salt`.
     pub salt: u8*?;
+    /// C field `saltlen`.
     pub saltlen: u32;
+    /// C field `secret`.
     pub secret: u8*?;
+    /// C field `secretlen`.
     pub secretlen: u32;
+    /// C field `ad`.
     pub ad: u8*?;
+    /// C field `adlen`.
     pub adlen: u32;
+    /// C field `t_cost`.
     pub t_cost: u32;
+    /// C field `m_cost`.
     pub m_cost: u32;
+    /// C field `lanes`.
     pub lanes: u32;
+    /// C field `threads`.
     pub threads: u32;
+    /// C field `version`.
     pub version: u32;
+    /// C field `allocate_cbk`.
     pub allocate_cbk: allocate_fptr?;
+    /// C field `free_cbk`.
     pub free_cbk: deallocate_fptr?;
+    /// C field `flags`.
     pub flags: u32;
 }
 
+/// Binding of the C type `argon2_context`.
 pub type argon2_context = Argon2_Context;
 
+/// Binding of the C type `Argon2_type`.
 pub c enum Argon2_type: c_uint {
     Argon2_d = 0,
     Argon2_i = 1,
     Argon2_id = 2
 }
 
+/// Binding of the C type `argon2_type`.
 pub type argon2_type = Argon2_type;
 
+/// Binding of the C type `Argon2_version`.
 pub c enum Argon2_version: c_uint {
     ARGON2_VERSION_10 = 16,
     ARGON2_VERSION_13 = 19,
     ARGON2_VERSION_NUMBER = 19
 }
 
+/// Binding of the C type `argon2_version`.
 pub type argon2_version = Argon2_version;
 
+/// Binding of the C function `argon2_type2string`.
 @link::name("crux_argon2_2019_07_argon2_type2string")
 pub extern C fn argon2_type2string(type_: argon2_type, uppercase: c_int): (const c_char*)?;
 
+/// Binding of the C function `argon2_ctx`.
 @link::name("crux_argon2_2019_07_argon2_ctx")
 pub extern C fn argon2_ctx(context: argon2_context*?, type_: argon2_type): c_int;
 
+/// Binding of the C function `argon2_error_message`.
 @link::name("crux_argon2_2019_07_argon2_error_message")
 pub extern C fn argon2_error_message(error_code: c_int): (const c_char*)?;

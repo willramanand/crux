@@ -3,137 +3,203 @@
 /// Layer: platform.
 module std::sys::vendor::lz4;
 
+/// Binding of the C function `LZ4_versionNumber`.
 @link::name("crux_lz4_1_10_LZ4_versionNumber")
 pub extern C fn LZ4_versionNumber(): c_int;
 
+/// Binding of the C function `LZ4_decompress_safe`.
 @link::name("crux_lz4_1_10_LZ4_decompress_safe")
 pub extern C fn LZ4_decompress_safe(src: (const c_char*)?, dst: c_char*?, compressedSize: c_int, dstCapacity: c_int): c_int;
 
+/// Binding of the C function `LZ4_compressBound`.
 @link::name("crux_lz4_1_10_LZ4_compressBound")
 pub extern C fn LZ4_compressBound(inputSize: c_int): c_int;
 
+/// Binding of the C function `LZ4_compress_fast`.
 @link::name("crux_lz4_1_10_LZ4_compress_fast")
 pub extern C fn LZ4_compress_fast(src: (const c_char*)?, dst: c_char*?, srcSize: c_int, dstCapacity: c_int, acceleration: c_int): c_int;
 
+/// Binding of the C type `LZ4_stream_t_internal`.
 pub c struct LZ4_stream_t_internal {
+    /// C field `hashTable`.
     pub hashTable: c_uint[4096];
+    /// C field `dictionary`.
     pub dictionary: (const c_uchar*)?;
+    /// C field `dictCtx`.
     pub dictCtx: (const LZ4_stream_t_internal*)?;
+    /// C field `currentOffset`.
     pub currentOffset: c_uint;
+    /// C field `tableType`.
     pub tableType: c_uint;
+    /// C field `dictSize`.
     pub dictSize: c_uint;
 }
 
+/// Binding of the C type `LZ4_stream_u`.
 pub c union LZ4_stream_u {
+    /// C field `minStateSize`.
     pub minStateSize: c_char[16416];
+    /// C field `internal_donotuse`.
     pub internal_donotuse: LZ4_stream_t_internal;
 }
 
+/// Binding of the C type `LZ4_stream_t`.
 pub type LZ4_stream_t = LZ4_stream_u;
 
+/// Binding of the C function `LZ4_createStream`.
 @link::name("crux_lz4_1_10_LZ4_createStream")
 pub extern C fn LZ4_createStream(): LZ4_stream_t*?;
 
+/// Binding of the C function `LZ4_freeStream`.
 @link::name("crux_lz4_1_10_LZ4_freeStream")
 pub extern C fn LZ4_freeStream(streamPtr: LZ4_stream_t*?): c_int;
 
+/// Binding of the C function `LZ4_resetStream_fast`.
 @link::name("crux_lz4_1_10_LZ4_resetStream_fast")
 pub extern C fn LZ4_resetStream_fast(streamPtr: LZ4_stream_t*?);
 
+/// Binding of the C function `LZ4_loadDict`.
 @link::name("crux_lz4_1_10_LZ4_loadDict")
 pub extern C fn LZ4_loadDict(streamPtr: LZ4_stream_t*?, dictionary: (const c_char*)?, dictSize: c_int): c_int;
 
+/// Binding of the C function `LZ4_compress_fast_continue`.
 @link::name("crux_lz4_1_10_LZ4_compress_fast_continue")
 pub extern C fn LZ4_compress_fast_continue(streamPtr: LZ4_stream_t*?, src: (const c_char*)?, dst: c_char*?, srcSize: c_int, dstCapacity: c_int, acceleration: c_int): c_int;
 
+/// Binding of the C function `LZ4_saveDict`.
 @link::name("crux_lz4_1_10_LZ4_saveDict")
 pub extern C fn LZ4_saveDict(streamPtr: LZ4_stream_t*?, safeBuffer: c_char*?, maxDictSize: c_int): c_int;
 
+/// Binding of the C type `LZ4_streamDecode_t_internal`.
 pub c struct LZ4_streamDecode_t_internal {
+    /// C field `externalDict`.
     pub externalDict: (const c_uchar*)?;
+    /// C field `prefixEnd`.
     pub prefixEnd: (const c_uchar*)?;
+    /// C field `extDictSize`.
     pub extDictSize: c_size;
+    /// C field `prefixSize`.
     pub prefixSize: c_size;
 }
 
+/// Binding of the C type `LZ4_streamDecode_u`.
 pub c union LZ4_streamDecode_u {
+    /// C field `minStateSize`.
     pub minStateSize: c_char[32];
+    /// C field `internal_donotuse`.
     pub internal_donotuse: LZ4_streamDecode_t_internal;
 }
 
+/// Binding of the C type `LZ4_streamDecode_t`.
 pub type LZ4_streamDecode_t = LZ4_streamDecode_u;
 
+/// Binding of the C function `LZ4_createStreamDecode`.
 @link::name("crux_lz4_1_10_LZ4_createStreamDecode")
 pub extern C fn LZ4_createStreamDecode(): LZ4_streamDecode_t*?;
 
+/// Binding of the C function `LZ4_freeStreamDecode`.
 @link::name("crux_lz4_1_10_LZ4_freeStreamDecode")
 pub extern C fn LZ4_freeStreamDecode(LZ4_stream: LZ4_streamDecode_t*?): c_int;
 
+/// Binding of the C function `LZ4_setStreamDecode`.
 @link::name("crux_lz4_1_10_LZ4_setStreamDecode")
 pub extern C fn LZ4_setStreamDecode(LZ4_streamDecode: LZ4_streamDecode_t*?, dictionary: (const c_char*)?, dictSize: c_int): c_int;
 
+/// Binding of the C function `LZ4_decompress_safe_continue`.
 @link::name("crux_lz4_1_10_LZ4_decompress_safe_continue")
 pub extern C fn LZ4_decompress_safe_continue(LZ4_streamDecode: LZ4_streamDecode_t*?, src: (const c_char*)?, dst: c_char*?, srcSize: c_int, dstCapacity: c_int): c_int;
 
+/// Binding of the C type `LZ4_i8`.
 pub type LZ4_i8 = i8;
 
+/// Binding of the C type `LZ4_byte`.
 pub type LZ4_byte = u8;
 
+/// Binding of the C type `LZ4_u16`.
 pub type LZ4_u16 = u16;
 
+/// Binding of the C type `LZ4_u32`.
 pub type LZ4_u32 = u32;
 
+/// Binding of the C function `LZ4_compress_HC`.
 @link::name("crux_lz4_1_10_LZ4_compress_HC")
 pub extern C fn LZ4_compress_HC(src: (const c_char*)?, dst: c_char*?, srcSize: c_int, dstCapacity: c_int, compressionLevel: c_int): c_int;
 
+/// Binding of the C type `LZ4HC_CCtx_internal`.
 pub c struct LZ4HC_CCtx_internal {
+    /// C field `hashTable`.
     pub hashTable: LZ4_u32[32768];
+    /// C field `chainTable`.
     pub chainTable: LZ4_u16[65536];
+    /// C field `end`.
     pub end: (const LZ4_byte*)?;
+    /// C field `prefixStart`.
     pub prefixStart: (const LZ4_byte*)?;
+    /// C field `dictStart`.
     pub dictStart: (const LZ4_byte*)?;
+    /// C field `dictLimit`.
     pub dictLimit: LZ4_u32;
+    /// C field `lowLimit`.
     pub lowLimit: LZ4_u32;
+    /// C field `nextToUpdate`.
     pub nextToUpdate: LZ4_u32;
+    /// C field `compressionLevel`.
     pub compressionLevel: c_short;
+    /// C field `favorDecSpeed`.
     pub favorDecSpeed: LZ4_i8;
+    /// C field `dirty`.
     pub dirty: LZ4_i8;
+    /// C field `dictCtx`.
     pub dictCtx: (const LZ4HC_CCtx_internal*)?;
 }
 
+/// Binding of the C type `LZ4_streamHC_u`.
 pub c union LZ4_streamHC_u {
+    /// C field `minStateSize`.
     pub minStateSize: c_char[262200];
+    /// C field `internal_donotuse`.
     pub internal_donotuse: LZ4HC_CCtx_internal;
 }
 
+/// Binding of the C type `LZ4_streamHC_t`.
 pub type LZ4_streamHC_t = LZ4_streamHC_u;
 
+/// Binding of the C function `LZ4_createStreamHC`.
 @link::name("crux_lz4_1_10_LZ4_createStreamHC")
 pub extern C fn LZ4_createStreamHC(): LZ4_streamHC_t*?;
 
+/// Binding of the C function `LZ4_freeStreamHC`.
 @link::name("crux_lz4_1_10_LZ4_freeStreamHC")
 pub extern C fn LZ4_freeStreamHC(streamHCPtr: LZ4_streamHC_t*?): c_int;
 
+/// Binding of the C function `LZ4_resetStreamHC_fast`.
 @link::name("crux_lz4_1_10_LZ4_resetStreamHC_fast")
 pub extern C fn LZ4_resetStreamHC_fast(streamHCPtr: LZ4_streamHC_t*?, compressionLevel: c_int);
 
+/// Binding of the C function `LZ4_loadDictHC`.
 @link::name("crux_lz4_1_10_LZ4_loadDictHC")
 pub extern C fn LZ4_loadDictHC(streamHCPtr: LZ4_streamHC_t*?, dictionary: (const c_char*)?, dictSize: c_int): c_int;
 
+/// Binding of the C function `LZ4_compress_HC_continue`.
 @link::name("crux_lz4_1_10_LZ4_compress_HC_continue")
 pub extern C fn LZ4_compress_HC_continue(streamHCPtr: LZ4_streamHC_t*?, src: (const c_char*)?, dst: c_char*?, srcSize: c_int, maxDstSize: c_int): c_int;
 
+/// Binding of the C function `LZ4_saveDictHC`.
 @link::name("crux_lz4_1_10_LZ4_saveDictHC")
 pub extern C fn LZ4_saveDictHC(streamHCPtr: LZ4_streamHC_t*?, safeBuffer: c_char*?, maxDictSize: c_int): c_int;
 
+/// Binding of the C type `LZ4F_errorCode_t`.
 pub type LZ4F_errorCode_t = c_size;
 
+/// Binding of the C function `LZ4F_isError`.
 @link::name("crux_lz4_1_10_LZ4F_isError")
 pub extern C fn LZ4F_isError(code: LZ4F_errorCode_t): c_uint;
 
+/// Binding of the C function `LZ4F_getErrorName`.
 @link::name("crux_lz4_1_10_LZ4F_getErrorName")
 pub extern C fn LZ4F_getErrorName(code: LZ4F_errorCode_t): (const c_char*)?;
 
+/// Binding of the C type `LZ4F_blockSizeID_t`.
 pub c enum LZ4F_blockSizeID_t: c_uint {
     LZ4F_default = 0,
     LZ4F_max64KB = 4,
@@ -142,121 +208,174 @@ pub c enum LZ4F_blockSizeID_t: c_uint {
     LZ4F_max4MB = 7
 }
 
+/// Binding of the C type `LZ4F_blockMode_t`.
 pub c enum LZ4F_blockMode_t: c_uint {
     LZ4F_blockLinked = 0,
     LZ4F_blockIndependent = 1
 }
 
+/// Binding of the C type `LZ4F_contentChecksum_t`.
 pub c enum LZ4F_contentChecksum_t: c_uint {
     LZ4F_noContentChecksum = 0,
     LZ4F_contentChecksumEnabled = 1
 }
 
+/// Binding of the C type `LZ4F_blockChecksum_t`.
 pub c enum LZ4F_blockChecksum_t: c_uint {
     LZ4F_noBlockChecksum = 0,
     LZ4F_blockChecksumEnabled = 1
 }
 
+/// Binding of the C type `LZ4F_frameType_t`.
 pub c enum LZ4F_frameType_t: c_uint {
     LZ4F_frame = 0,
     LZ4F_skippableFrame = 1
 }
 
+/// Binding of the C type `LZ4F_frameInfo_t`.
 pub c struct LZ4F_frameInfo_t {
+    /// C field `blockSizeID`.
     pub blockSizeID: LZ4F_blockSizeID_t;
+    /// C field `blockMode`.
     pub blockMode: LZ4F_blockMode_t;
+    /// C field `contentChecksumFlag`.
     pub contentChecksumFlag: LZ4F_contentChecksum_t;
+    /// C field `frameType`.
     pub frameType: LZ4F_frameType_t;
+    /// C field `contentSize`.
     pub contentSize: c_ulonglong;
+    /// C field `dictID`.
     pub dictID: c_uint;
+    /// C field `blockChecksumFlag`.
     pub blockChecksumFlag: LZ4F_blockChecksum_t;
 }
 
+/// Binding of the C type `LZ4F_preferences_t`.
 pub c struct LZ4F_preferences_t {
+    /// C field `frameInfo`.
     pub frameInfo: LZ4F_frameInfo_t;
+    /// C field `compressionLevel`.
     pub compressionLevel: c_int;
+    /// C field `autoFlush`.
     pub autoFlush: c_uint;
+    /// C field `favorDecSpeed`.
     pub favorDecSpeed: c_uint;
+    /// C field `reserved`.
     pub reserved: c_uint[3];
 }
 
+/// Binding of the C function `LZ4F_compressFrame`.
 @link::name("crux_lz4_1_10_LZ4F_compressFrame")
 pub extern C fn LZ4F_compressFrame(dstBuffer: void*?, dstCapacity: c_size, srcBuffer: (const void*)?, srcSize: c_size, preferencesPtr: (const LZ4F_preferences_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_compressFrameBound`.
 @link::name("crux_lz4_1_10_LZ4F_compressFrameBound")
 pub extern C fn LZ4F_compressFrameBound(srcSize: c_size, preferencesPtr: (const LZ4F_preferences_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_compressionLevel_max`.
 @link::name("crux_lz4_1_10_LZ4F_compressionLevel_max")
 pub extern C fn LZ4F_compressionLevel_max(): c_int;
 
+/// Binding of the C type `LZ4F_cctx`.
 pub c opaque LZ4F_cctx;
 
+/// Binding of the C type `LZ4F_compressOptions_t`.
 pub c struct LZ4F_compressOptions_t {
+    /// C field `stableSrc`.
     pub stableSrc: c_uint;
+    /// C field `reserved`.
     pub reserved: c_uint[3];
 }
 
+/// Binding of the C function `LZ4F_createCompressionContext`.
 @link::name("crux_lz4_1_10_LZ4F_createCompressionContext")
 pub extern C fn LZ4F_createCompressionContext(cctxPtr: LZ4F_cctx**?, version: c_uint): LZ4F_errorCode_t;
 
+/// Binding of the C function `LZ4F_freeCompressionContext`.
 @link::name("crux_lz4_1_10_LZ4F_freeCompressionContext")
 pub extern C fn LZ4F_freeCompressionContext(cctx: LZ4F_cctx*?): LZ4F_errorCode_t;
 
+/// Binding of the C function `LZ4F_compressBegin`.
 @link::name("crux_lz4_1_10_LZ4F_compressBegin")
 pub extern C fn LZ4F_compressBegin(cctx: LZ4F_cctx*?, dstBuffer: void*?, dstCapacity: c_size, prefsPtr: (const LZ4F_preferences_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_compressBound`.
 @link::name("crux_lz4_1_10_LZ4F_compressBound")
 pub extern C fn LZ4F_compressBound(srcSize: c_size, prefsPtr: (const LZ4F_preferences_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_compressUpdate`.
 @link::name("crux_lz4_1_10_LZ4F_compressUpdate")
 pub extern C fn LZ4F_compressUpdate(cctx: LZ4F_cctx*?, dstBuffer: void*?, dstCapacity: c_size, srcBuffer: (const void*)?, srcSize: c_size, cOptPtr: (const LZ4F_compressOptions_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_flush`.
 @link::name("crux_lz4_1_10_LZ4F_flush")
 pub extern C fn LZ4F_flush(cctx: LZ4F_cctx*?, dstBuffer: void*?, dstCapacity: c_size, cOptPtr: (const LZ4F_compressOptions_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_compressEnd`.
 @link::name("crux_lz4_1_10_LZ4F_compressEnd")
 pub extern C fn LZ4F_compressEnd(cctx: LZ4F_cctx*?, dstBuffer: void*?, dstCapacity: c_size, cOptPtr: (const LZ4F_compressOptions_t*)?): c_size;
 
+/// Binding of the C type `LZ4F_dctx`.
 pub c opaque LZ4F_dctx;
 
+/// Binding of the C type `LZ4F_decompressOptions_t`.
 pub c struct LZ4F_decompressOptions_t {
+    /// C field `stableDst`.
     pub stableDst: c_uint;
+    /// C field `skipChecksums`.
     pub skipChecksums: c_uint;
+    /// C field `reserved1`.
     pub reserved1: c_uint;
+    /// C field `reserved0`.
     pub reserved0: c_uint;
 }
 
+/// Binding of the C function `LZ4F_createDecompressionContext`.
 @link::name("crux_lz4_1_10_LZ4F_createDecompressionContext")
 pub extern C fn LZ4F_createDecompressionContext(dctxPtr: LZ4F_dctx**?, version: c_uint): LZ4F_errorCode_t;
 
+/// Binding of the C function `LZ4F_freeDecompressionContext`.
 @link::name("crux_lz4_1_10_LZ4F_freeDecompressionContext")
 pub extern C fn LZ4F_freeDecompressionContext(dctx: LZ4F_dctx*?): LZ4F_errorCode_t;
 
+/// Binding of the C function `LZ4F_getFrameInfo`.
 @link::name("crux_lz4_1_10_LZ4F_getFrameInfo")
 pub extern C fn LZ4F_getFrameInfo(dctx: LZ4F_dctx*?, frameInfoPtr: LZ4F_frameInfo_t*?, srcBuffer: (const void*)?, srcSizePtr: c_size*?): c_size;
 
+/// Binding of the C function `LZ4F_decompress`.
 @link::name("crux_lz4_1_10_LZ4F_decompress")
 pub extern C fn LZ4F_decompress(dctx: LZ4F_dctx*?, dstBuffer: void*?, dstSizePtr: c_size*?, srcBuffer: (const void*)?, srcSizePtr: c_size*?, dOptPtr: (const LZ4F_decompressOptions_t*)?): c_size;
 
+/// Binding of the C function `LZ4F_resetDecompressionContext`.
 @link::name("crux_lz4_1_10_LZ4F_resetDecompressionContext")
 pub extern C fn LZ4F_resetDecompressionContext(dctx: LZ4F_dctx*?);
 
+/// Binding of the C constant `LZ4_VERSION_NUMBER`.
 pub const LZ4_VERSION_NUMBER: c_int = 11000;
 
+/// Binding of the C constant `LZ4_MAX_INPUT_SIZE`.
 pub const LZ4_MAX_INPUT_SIZE: c_int = 2113929216;
 
+/// Binding of the C constant `LZ4HC_CLEVEL_MIN`.
 pub const LZ4HC_CLEVEL_MIN: c_int = 2;
 
+/// Binding of the C constant `LZ4HC_CLEVEL_DEFAULT`.
 pub const LZ4HC_CLEVEL_DEFAULT: c_int = 9;
 
+/// Binding of the C constant `LZ4HC_CLEVEL_OPT_MIN`.
 pub const LZ4HC_CLEVEL_OPT_MIN: c_int = 10;
 
+/// Binding of the C constant `LZ4HC_CLEVEL_MAX`.
 pub const LZ4HC_CLEVEL_MAX: c_int = 12;
 
+/// Binding of the C constant `LZ4F_VERSION`.
 pub const LZ4F_VERSION: c_int = 100;
 
+/// Binding of the C constant `LZ4F_HEADER_SIZE_MIN`.
 pub const LZ4F_HEADER_SIZE_MIN: c_int = 7;
 
+/// Binding of the C constant `LZ4F_HEADER_SIZE_MAX`.
 pub const LZ4F_HEADER_SIZE_MAX: c_int = 19;
 
+/// Binding of the C constant `LZ4F_MAGICNUMBER`.
 pub const LZ4F_MAGICNUMBER: c_uint = 407708164;

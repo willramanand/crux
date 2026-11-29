@@ -3,52 +3,77 @@
 /// Layer: platform.
 module std::sys::vendor::blake3;
 
+/// Binding of the C type `blake3_chunk_state`.
 pub c struct blake3_chunk_state {
+    /// C field `cv`.
     pub cv: u32[8];
+    /// C field `chunk_counter`.
     pub chunk_counter: u64;
+    /// C field `buf`.
     pub buf: u8[64];
+    /// C field `buf_len`.
     pub buf_len: u8;
+    /// C field `blocks_compressed`.
     pub blocks_compressed: u8;
+    /// C field `flags`.
     pub flags: u8;
 }
 
+/// Binding of the C type `blake3_hasher`.
 pub c struct blake3_hasher {
+    /// C field `key`.
     pub key: u32[8];
+    /// C field `chunk`.
     pub chunk: blake3_chunk_state;
+    /// C field `cv_stack_len`.
     pub cv_stack_len: u8;
+    /// C field `cv_stack`.
     pub cv_stack: u8[1760];
 }
 
+/// Binding of the C function `blake3_version`.
 @link::name("crux_blake3_1_8_blake3_version")
 pub extern C fn blake3_version(): (const c_char*)?;
 
+/// Binding of the C function `blake3_hasher_init`.
 @link::name("crux_blake3_1_8_blake3_hasher_init")
 pub extern C fn blake3_hasher_init(self: blake3_hasher*?);
 
+/// Binding of the C function `blake3_hasher_init_keyed`.
 @link::name("crux_blake3_1_8_blake3_hasher_init_keyed")
 pub extern C fn blake3_hasher_init_keyed(self: blake3_hasher*?, key: (const c_uchar*)?);
 
+/// Binding of the C function `blake3_hasher_init_derive_key_raw`.
 @link::name("crux_blake3_1_8_blake3_hasher_init_derive_key_raw")
 pub extern C fn blake3_hasher_init_derive_key_raw(self: blake3_hasher*?, context: (const void*)?, context_len: c_size);
 
+/// Binding of the C function `blake3_hasher_update`.
 @link::name("crux_blake3_1_8_blake3_hasher_update")
 pub extern C fn blake3_hasher_update(self: blake3_hasher*?, input: (const void*)?, input_len: c_size);
 
+/// Binding of the C function `blake3_hasher_finalize`.
 @link::name("crux_blake3_1_8_blake3_hasher_finalize")
 pub extern C fn blake3_hasher_finalize(self: (const blake3_hasher*)?, out: u8*?, out_len: c_size);
 
+/// Binding of the C function `blake3_hasher_finalize_seek`.
 @link::name("crux_blake3_1_8_blake3_hasher_finalize_seek")
 pub extern C fn blake3_hasher_finalize_seek(self: (const blake3_hasher*)?, seek: u64, out: u8*?, out_len: c_size);
 
+/// Binding of the C function `blake3_hasher_reset`.
 @link::name("crux_blake3_1_8_blake3_hasher_reset")
 pub extern C fn blake3_hasher_reset(self: blake3_hasher*?);
 
+/// Binding of the C constant `BLAKE3_KEY_LEN`.
 pub const BLAKE3_KEY_LEN: c_int = 32;
 
+/// Binding of the C constant `BLAKE3_OUT_LEN`.
 pub const BLAKE3_OUT_LEN: c_int = 32;
 
+/// Binding of the C constant `BLAKE3_BLOCK_LEN`.
 pub const BLAKE3_BLOCK_LEN: c_int = 64;
 
+/// Binding of the C constant `BLAKE3_CHUNK_LEN`.
 pub const BLAKE3_CHUNK_LEN: c_int = 1024;
 
+/// Binding of the C constant `BLAKE3_MAX_DEPTH`.
 pub const BLAKE3_MAX_DEPTH: c_int = 54;

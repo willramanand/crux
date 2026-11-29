@@ -85,6 +85,24 @@ def parse_blocks(text):
     return blocks
 
 
+KIND_DOC = {"function": "C function", "type": "C type", "constant": "C constant"}
+FIELD_RE = re.compile(r"^(\s+)pub ([A-Za-z_][A-Za-z0-9_]*)\s*:")
+
+
+def add_docs(kind, item_name, block):
+    """Give a generated block the `///` lines std's doc check requires (W0700 is an error in std):
+    one above the item (above its attributes) and one above each `pub` field without its own."""
+    out = [] if block.startswith("///") else [f"/// Binding of the {KIND_DOC[kind]} `{item_name}`."]
+    prev = ""
+    for line in block.splitlines():
+        m = FIELD_RE.match(line)
+        if m and not prev.strip().startswith("///"):
+            out.append(f"{m.group(1)}/// C field `{m.group(2)}`.")
+        out.append(line)
+        prev = line
+    return "\n".join(out)
+
+
 def render_lib(name, built_dir, crux):
     directory = VENDOR / name
     manifest = vendor_c.read_manifest(directory)
@@ -149,13 +167,13 @@ def render_lib(name, built_dir, crux):
     for kind, item_name, block in parse_blocks(raw_text):
         if kind == "function" and item_name in want_fn:
             seen_fn.add(item_name)
-            kept.append(block)
+            kept.append(add_docs(kind, item_name, block))
         elif kind == "type" and item_name in want_ty:
             seen_ty.add(item_name)
-            kept.append(block)
+            kept.append(add_docs(kind, item_name, block))
         elif kind == "constant" and item_name in want_const:
             seen_const.add(item_name)
-            kept.append(block)
+            kept.append(add_docs(kind, item_name, block))
 
     missing = []
     for label, want, seen in (
