@@ -6882,6 +6882,39 @@ BODY_INSTANCE_LINES = [
     'e 8 "Cell" 163..202 "main.Cell<T>"',
     'e 8 "Pair" 255..283 "main.Pair<i32, u8>"',
 ]
+BODY_C_SCALAR_FILES = {
+    "main.cx": """module main;
+
+fn sizes(n: usize): usize {
+    let a: c_size = n;
+    let b: c_int = 3;
+    let c: c_uint[2] = [1, 2];
+    return a;
+}
+
+fn wide(x: c_int): i64 {
+    let y: c_longlong = 5;
+    return y;
+}
+
+fn bad(): i32 {
+    let z: i32 = 1;
+    return true;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_C_SCALAR_WANT = ["expected i32, found bool"]
+BODY_C_SCALAR_BODIES = 4
+BODY_C_SCALAR_FAILED = 1
+BODY_C_SCALAR_LINES = [
+    's 1 "c" "u32[2]"',
+    's 1 "y" "i64"',
+    's 1 "a" "usize"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7101,6 +7134,8 @@ def body_parity(cruxc, work):
                  BODY_MEMORY_FAILED, BODY_MEMORY_WANT, BODY_MEMORY_LINES)
     body_project(cruxc, work, "bodies-instance", BODY_INSTANCE_FILES, BODY_INSTANCE_BODIES,
                  BODY_INSTANCE_FAILED, BODY_INSTANCE_WANT, BODY_INSTANCE_LINES)
+    body_project(cruxc, work, "bodies-c-scalar", BODY_C_SCALAR_FILES, BODY_C_SCALAR_BODIES,
+                 BODY_C_SCALAR_FAILED, BODY_C_SCALAR_WANT, BODY_C_SCALAR_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

@@ -4176,7 +4176,7 @@ fn bits(n: Slice<u8>): u32 {
 
 // target.cpp c_scalar_type: the fixed-width type C scalar `name` is on the target ("" = not a
 // C scalar, or no target).
-fn c_scalar(target: u32, name: Slice<u8>): Slice<u8> {
+pub fn c_scalar(target: u32, name: Slice<u8>): Slice<u8> {
     if ((target & c_has_target) == 0 || !has_prefix(name, "c_")) {
         return "".bytes();
     }
@@ -4210,6 +4210,12 @@ fn c_scalar(target: u32, name: Slice<u8>): Slice<u8> {
     }
     return "".bytes();
 }
+
+/// The target bits c_scalar reads (lane B body shadow, D-P3.173).
+pub fn c_target(c: &mut C): u32 {
+    return c.c_target;
+}
+
 fn floating(n: Slice<u8>): bool {
     return slice::eq<u8>(n, "f32".bytes()) || slice::eq<u8>(n, "f64".bytes()) ||
         slice::eq<u8>(n, "f16".bytes()) || slice::eq<u8>(n, "bf16".bytes());

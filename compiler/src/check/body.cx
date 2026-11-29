@@ -225,6 +225,9 @@ pub struct B {
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
+    /// A binding's type was written as a C scalar alias (`c_int`): C++ diagnostics show its
+    /// spelling (`c_int (= i32)`), which the port does not track, so a failure punts.
+    spelled: bool;
     reason: ArrayList<u8>;
     d_code: ArrayList<u8>;
     d_start: u32;
@@ -310,6 +313,7 @@ pub fn B.new(): B {
         g_tp_n: 0,
         stop: false,
         punted: false,
+        spelled: false,
         reason: ArrayList<u8>.new(),
         d_code: ArrayList<u8>.new(),
         d_start: 0,
@@ -593,6 +597,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.serial += 1;
     b.stop = false;
     b.punted = false;
+    b.spelled = false;
     b.reason.clear();
     b.d_code.clear();
     b.d_msg.clear();
@@ -858,6 +863,11 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
                 return t_none;
             }
         }
+        let c_fixed = c_scalar_code(cx, name);
+        if (c_fixed != t_none) {
+            b.spelled = true;
+            return c_fixed;
+        }
         let param = param_type(b, cx, name);
         if (param != t_none) {
             return param;
@@ -918,6 +928,17 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     return code_of(b, cx, id);
 }
 
+// resolve's target C scalar rule (R6a.1): `c_int` is its fixed-width scalar (D-P3.173), else
+// t_none.
+fn c_scalar_code(cx: &mut C, name: Slice<u8>): u32 {
+    let fixed = declare::c_scalar(declare::c_target(cx), name);
+    for (var k: u32 = t_bool; k <= t_f64; k += 1) {
+        if (slice::eq<u8>(fixed, type_name(k))) {
+            return k;
+        }
+    }
+    return t_none;
+}
 // An undotted type name naming one of the body's fn's non-const type parameters (resolve_type's
 // scope rule: the first non-const one of that name): the opaque parameter type (D-P3.171), else
 // t_none. Pool shape bit 1 = const, bit 0 = `ref` (declare tp_*).
@@ -1762,6 +1783,11 @@ fn say(b: &mut B, text: Slice<u8>) {
 
 fn fail(b: &mut B, code: Slice<u8>, s: u32, e: u32) {
     if (b.stop) {
+        return;
+    }
+    if (b.spelled) {
+        b.d_msg.clear();
+        punt(b, "spelled-type".bytes());
         return;
     }
     b.stop = true;
