@@ -269,6 +269,23 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   u_claims != 1) tail every unit `instance-unknown`. Punts (all 0 on the corpus): instance-made,
   -plain, -marker (Share / Transfer), -output (output_is_self), -tuple, -ref-bound, -conditional,
   -bound-default (a non-Self default arg), -hint (enum / requirement-less hint).
+- D-P3.46 (P3.4b p3-4b14) Late checks: check_unclaimed_consts runs before end_conformances_unit (its E0413
+  joins the unit's `conform` diags); begin_late_dump after the unit loop keeps check_c_twins E0611 per unit
+  (printed in the instances block). Crux: unclaimed_consts + late_unit twin compare; the cc_const / cc_if
+  claim clear moved to conform_unit start (statements + list share claims). HX1.4 import static bind
+  E0101 not ported (no path reaches it after the globals loop; 0 hits).
+- D-P3.47 (P3.4b p3-4b14) Facts format 6: package spellings after the target word (count, per entry
+  identity global, label global, entry word 0/1; count bounded by remaining words / 5, ids nonzero; one
+  selftest refusal each). display_name = source.cpp: label + `::`, entry package dotted prefix dropped,
+  then `.` -> `::`.
+- D-P3.48 (P3.4b p3-4b14) Fn registry: Phases::constants loop 1 split out (Checker::register_functions);
+  functions_dump appends its diags (duplicate fn E0101, `static_assert` reserved) to the unit's declare
+  section. Crux registry_unit after write_unit reports the same and poisons the fn (sig skipped).
+- D-P3.49 (P3.4b p3-4b14) Foreign associated consts: interface declare records each const (name + scalar
+  type id); conform_consts on another unit's interface checks scalar-typed consts only, a non-scalar or
+  unrecorded type punts `conform-consts`.
+- D-P3.50 (P3.4b p3-4b14) Owner Fn bounds in method sigs: an adopted owner parameter's Fn bound drops its
+  signature as in C++ (fn_sig_dropped) -> E0102 "needs its signature" at the use, replaces `sig-fn-bound`.
 - D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
   query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
   per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
@@ -1018,3 +1035,12 @@ const its resolved type + stage (holds_const_call / holds_layout_query / composi
 spelling walks, lane B ports them with the expression checker).
 Tests: types_parity fixtures per slice (`late-checks`, `package-display`, one per punt), shown failing
 on the 088f2f90 binary; gates G1 + G7 + frontend_diff types 0 diffs + ctest frontend-cx / -diff.
+
+p3-4b14 built (D-P3.46-50): L1 late checks (E0413 + E0611 twins; fixture `late-checks`), L2 `p_` display
+(facts 6; `package-display` via `crux fetch --offline` + `crux check`), L3 foreign scalar consts
+(`foreign-consts`) + owner Fn bounds (`owner-fn-bound`), L4 fn registry (`fn-registry`). Corpus 1616
+checked, 0 unsupported, 0 tails, 293 compared, 0 diffs; bodies 9525 same of 31912. Carry (0-hit punts,
+in order): conform-assoc-bound + sig-assoc-bound (check_associated_bounds E0414 into the `late` diags),
+conform-assoc-self, conform-args-self, conform-qualified-order / -target, conform-conditional,
+conform-consts (non-scalar foreign / placeholder / split modules), instance-* (plain needs a plain_rule
+port; marker, output, tuple, ref-bound, conditional, bound-default, hint, made). Lane B carry = list above.

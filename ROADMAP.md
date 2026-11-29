@@ -1182,9 +1182,12 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         assoc defs, conditional conformances (D-P3.43-44); 418 -> 0 tail units, 0 diffs
   - [x] P3.4b p3-4b13: instance requests (check_instance_bounds, `requests` dump facts, D-P3.45);
         1616 checked / 0 tail units, 0 diffs
-  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` last para): s8 c6 + c7, `p_` display; 0-hit punts
-        (instance-* of D-P3.45, s7d list, const type args,
-        non-scalar bound args, owner Fn bounds, named directive constants, sig-c-target, Output projections)
+  - [x] P3.4b p3-4b14: s8 declaration side (late checks, `p_` display facts 6, fn registry, foreign
+        scalar consts, owner Fn bounds; D-P3.46-50); 1616 checked / 0 tail units, 0 diffs
+  - [ ] P3.4b rest (frontend-crux.md `### P3.4b` p3-4b14 para): 0-hit punts (assoc-bound / -self,
+        args-self, qualified-order / -target, conditional, non-scalar foreign consts, instance-* of
+        D-P3.45, const type args, non-scalar bound args, named directive constants, sig-c-target, Output
+        projections); s8 body side = lane B carry
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
