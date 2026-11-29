@@ -2524,7 +2524,7 @@ fn main(): i32 {
 
 # P3.4b s7 carry: the conformance checks this side does not port yet tail the unit after its
 # signatures (frontend_diff counts them); each port drops its reason here.
-S7_TAILS = ("conform-conditional", "conform-qualified")
+S7_TAILS = ("conform-conditional",)
 
 # P3.4b s7 (check_conformances' list loops): resolve_interface errors, unsafe marker, E0418,
 # then each requirement's `fn T.m`: missing, mismatched (borrow source too), shared names, pub.
@@ -3031,6 +3031,62 @@ pub struct W impl Scale {
 
 pub fn W.scale(self: &Self, by: f64): W {
     return W { x: self.x };
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
+# P3.4b s7d: qualified members `fn T.I<A>.m` of list conformances: each answers its own
+# conformance first, a mismatch is its own E0413 (no E0416), an unused one E0413.
+QUALIFIED_LIST_FILES = {
+    "main.cx": """module main;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+pub interface Into<T> {
+    fn into(self: &Self): T;
+}
+
+pub struct A impl Into<i32>, Into<i64> {
+    x: i32;
+}
+
+pub fn A.Into<i32>.into(self: &Self): i32 {
+    return self.x;
+}
+
+pub fn A.Into<i64>.into(self: &Self): i64 {
+    return 0;
+}
+
+pub struct B impl Show, Into<i32> {
+    x: i32;
+}
+
+pub fn B.Show.show(self: &Self): i64 {
+    return 0;
+}
+
+pub fn B.Into<i32>.into(self: &Self): i32 {
+    return 0;
+}
+
+pub fn B.Into<u8>.into(self: &Self): u8 {
+    return 0;
+}
+
+pub struct H<T> impl Show {
+    x: T;
+}
+
+pub fn H.Show.show(self: &Self): i32 {
+    return 0;
 }
 
 fn main(): i32 {
@@ -3798,6 +3854,10 @@ def crux_checker(cruxc, work):
         "'into' is required by Into and Into with incompatible signatures for main::A",
         "'into' does not match the signature Into requires (after Self = main::B)",
         "'scale' does not match the signature Scale requires (after Self = main::W)"])
+    types_parity(cruxc, work, "qualified-list-members", QUALIFIED_LIST_FILES, [
+        "conform list 0", "conform list 1",
+        "'show' does not match the signature Show requires (after Self = main::B)",
+        "'B.Into<u8>.into' is not a requirement of a conformance of B (qualifier names no listed conformance)"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

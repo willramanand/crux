@@ -379,6 +379,15 @@ struct Conf {
     e_arg_first: ArrayList<u32>;
     e_arg_count: ArrayList<u32>;
     e_args: ArrayList<u32>;
+    /// The unit's qualified members `fn T.I<A>.m` (check_conformances' `qualified`): fn index, owner `T`, interface, arguments (first + count into `qf_args`), method, used.
+    qf_fn: ArrayList<u32>;
+    qf_owner: ArrayList<u32>;
+    qf_if: ArrayList<u32>;
+    qf_arg_first: ArrayList<u32>;
+    qf_arg_count: ArrayList<u32>;
+    qf_args: ArrayList<u32>;
+    qf_method: ArrayList<u32>;
+    qf_used: ArrayList<u8>;
 }
 
 fn Conf.new(): Conf {
@@ -467,6 +476,14 @@ fn Conf.new(): Conf {
         e_arg_first: ArrayList<u32>.new(),
         e_arg_count: ArrayList<u32>.new(),
         e_args: ArrayList<u32>.new(),
+        qf_fn: ArrayList<u32>.new(),
+        qf_owner: ArrayList<u32>.new(),
+        qf_if: ArrayList<u32>.new(),
+        qf_arg_first: ArrayList<u32>.new(),
+        qf_arg_count: ArrayList<u32>.new(),
+        qf_args: ArrayList<u32>.new(),
+        qf_method: ArrayList<u32>.new(),
+        qf_used: ArrayList<u8>.new(),
     };
 }
 
@@ -5186,16 +5203,13 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
         c.cf.ad_rec.push(no_index);
         c.cf.ad_pois.push(0);
     }
-    let fns = view::count(v, root, CxfTag.functions);
-    for (var i: u32 = 0; i < fns; i += 1) {
-        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
-        if (f != 0 && view::has(v, f, CxfTag.conformance_qualifier)) {
-            return punt(c, "conform-qualified");
-        }
-    }
     let sr = conform_statements(c, v, u);
     if (c.punt || sr != ok) {
         return sr;
+    }
+    let qr = conform_qualified(c, v, u);
+    if (c.punt || qr != ok) {
+        return qr;
     }
     let n = view::count(v, root, CxfTag.conformances);
     c.cf.poisoned.clear();
@@ -5287,7 +5301,7 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
             }
         }
     }
-    return ok;
+    return conform_unused(c, v);
 }
 
 // Loop 1 for one list conformance `d` (index `i`): resolve_interface (no type arguments),
@@ -5328,7 +5342,7 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
             return punt(c, "conform-generic");
         }
     }
-    let ri = conform_interface(c, v, root, d, true, scope, 0);
+    let ri = conform_interface(c, v, root, d, self_entry, scope, 0);
     if (ri != ok) {
         // failed_targets: the target's `type T.Name` stays silent.
         let ft = child(c, v, d, CxfTag.target, 0, ast::k_type);
@@ -5452,22 +5466,33 @@ fn entry_target(c: &mut C, v: &View, d: u32, generic: bool): u8 {
     return resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
 }
 
-// resolve_interface (`c.cf.cx` / `chome` / `cpath`, the arguments in `ca_type` / `ca_mods`):
-// E0102 form / unknown / count / value argument, E0832 Plain, E0111 private, Poisoned. A list
-// entry (`list`) resolves its arguments in its generic owner `scope` (registered index + 1,
-// 0 none) and a bare `Self` default as its target; a statement's default is `self_t`.
-fn conform_interface(c: &mut C, v: &View, root: u32, d: u32, list: bool, scope: usize, self_t: u32): u8 {
-    c.cf.ca_type.clear();
-    c.cf.ca_mods.clear();
+// The `Self` default of resolve_interface: a statement's resolved target, a list entry's
+// conformance_target, a qualified member's receiver's.
+const self_statement: u8 = 0;
+const self_entry: u8 = 1;
+const self_receiver: u8 = 2;
+
+// resolve_interface for conformance `d` (its interface type and span).
+fn conform_interface(c: &mut C, v: &View, root: u32, d: u32, mode: u8, scope: usize, self_t: u32): u8 {
     let istart = view::num(v, d, CxfTag.interface_span, 0);
     let iend = view::num(v, d, CxfTag.interface_span_end, 0);
     let it = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
+    return resolve_interface(c, v, root, it, istart, iend, d, mode, scope, self_t);
+}
+
+// resolve_interface of written `it` at `istart..iend` (`c.cf.cx` / `chome` / `cpath`, the
+// arguments in `ca_type` / `ca_mods`): E0102 form / unknown / count / value argument, E0832
+// Plain, E0111 private, Poisoned. The arguments resolve in generic owner `scope` (registered
+// index + 1, 0 none); a bare `Self` default is `self_t` or `src`'s target (`mode`).
+fn resolve_interface(c: &mut C, v: &View, root: u32, it: u32, istart: u32, iend: u32, src: u32, mode: u8, scope: usize, self_t: u32): u8 {
+    c.cf.ca_type.clear();
+    c.cf.ca_mods.clear();
     if (it == 0 || v.subs[it as usize] != ast::ty_named) {
         return sig_span_fail(c, "E0102", "an impl names an interface", istart, iend);
     }
     let path = type_name(v, it);
     let path_id = c.names.intern(path);
-    let found = written_if(c, v, root, d) as usize;
+    let found = written_if_type(c, v, root, it) as usize;
     if (c.punt) {
         return stop;
     }
@@ -5577,8 +5602,13 @@ fn conform_interface(c: &mut C, v: &View, root: u32, d: u32, list: bool, scope: 
             continue;
         }
         var st = self_t;
-        if (list) {
-            let r = entry_target(c, v, d, scope != 0);
+        if (mode != self_statement) {
+            var r = ok;
+            if (mode == self_entry) {
+                r = entry_target(c, v, src, scope != 0);
+            } else {
+                r = receiver_target(c, v, src);
+            }
             if (r != ok) {
                 return r;
             }
@@ -5640,6 +5670,11 @@ fn conform_safety(c: &mut C, v: &View, d: u32, x: usize): u8 {
 // exact_member, else a local interface, else an interface import; interface + 1, 0 = none.
 fn written_if(c: &mut C, v: &View, root: u32, d: u32): u32 {
     let it = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
+    return written_if_type(c, v, root, it);
+}
+
+// written_if of the written interface type `it` (a conformance's or a qualifier).
+fn written_if_type(c: &mut C, v: &View, root: u32, it: u32): u32 {
     if (it == 0 || v.subs[it as usize] != ast::ty_named) {
         return 0;
     }
@@ -5914,6 +5949,242 @@ fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32,
     return ok;
 }
 
+// Whether bytes `a` sort before `b` (std::string's operator<).
+fn bytes_before(a: Slice<u8>, b: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < a.len() && i < b.len()) {
+        if (a[i] != b[i]) {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    return a.len() < b.len();
+}
+
+// conformance_target of qualified member `f`'s receiver into `c.rt` (find_template: a local
+// generic template's parametric shape; another spelling punts).
+fn receiver_target(c: &mut C, v: &View, f: u32): u8 {
+    let t = child(c, v, f, CxfTag.receiver_path, 0, ast::k_type);
+    if (t == 0) {
+        return punt(c, "conform-node");
+    }
+    let id = c.names.intern(type_name(v, t));
+    let unit = c.unit;
+    var n = registered(c, unit, id, 0);
+    if (n == 0) {
+        n = registered(c, unit, id, 1);
+    }
+    if (n == 0 || c.n_generic[n - 1] > 1) {
+        return punt(c, "conform-qualified-target");
+    }
+    if (c.n_generic[n - 1] == 1) {
+        if (view::has(v, t, CxfTag.args)) {
+            return punt(c, "conform-qualified-target");
+        }
+        return self_instance(c, n - 1);
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    return resolve(c, v, t, v.starts[f as usize], v.ends[f as usize]);
+}
+
+// check_conformances' `qualified` map: each qualified member `fn T.I<A>.m` of the unit (not a
+// statement's, not poisoned, a local receiver) resolves its qualifier (failures poison it); a
+// later member of the same (T, I, args, m) replaces an earlier one.
+fn conform_qualified(c: &mut C, v: &View, u: u32): u8 {
+    let root = v.root;
+    c.cf.qf_fn.clear();
+    c.cf.qf_owner.clear();
+    c.cf.qf_if.clear();
+    c.cf.qf_arg_first.clear();
+    c.cf.qf_arg_count.clear();
+    c.cf.qf_args.clear();
+    c.cf.qf_method.clear();
+    c.cf.qf_used.clear();
+    let ffirst = c.s.u_fn_first[u as usize] as usize;
+    let fns = view::count(v, root, CxfTag.functions);
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
+        if (f == 0 || !view::has(v, f, CxfTag.conformance_qualifier)) {
+            continue;
+        }
+        let k = i as usize;
+        if (k >= c.cf.fs_ok.len()) {
+            return punt(c, "conform-node");
+        }
+        if (c.s.fn_member[ffirst + k] != 0 || c.cf.fs_ok[k] == 0) {
+            continue;
+        }
+        if (c.cf.fs_ok[k] != 1) {
+            return punt(c, "conform-method");
+        }
+        let receiver = child(c, v, f, CxfTag.receiver_path, 0, ast::k_type);
+        if (receiver == 0) {
+            return punt(c, "conform-node");
+        }
+        if (last_dot(type_name(v, receiver), type_name(v, receiver).len()) != type_name(v, receiver).len()) {
+            continue;
+        }
+        let q = child(c, v, f, CxfTag.conformance_qualifier, 0, ast::k_type);
+        let r = resolve_interface(c, v, root, q, v.starts[f as usize], v.ends[f as usize], f, self_receiver, 0, 0);
+        if (c.punt) {
+            return stop;
+        }
+        if (r != ok) {
+            if (!recover(c, r)) {
+                return stop;
+            }
+            continue;
+        }
+        let x = c.cf.cx;
+        let name = view::name(v, f);
+        let dot = last_dot(name, name.len());
+        if (dot == name.len()) {
+            return punt(c, "conform-node");
+        }
+        let owner = c.names.intern(name[0..dot]);
+        let method = c.names.intern(name[dot + 1..name.len()]);
+        var args = ArrayList<u32>.new();
+        args.extend_from_slice(c.cf.ca_type.as_slice());
+        var found = no_index;
+        for (var e: usize = 0; e < c.cf.qf_fn.len(); e += 1) {
+            if (c.cf.qf_owner[e] == owner && c.cf.qf_if[e] == x && c.cf.qf_method[e] == method &&
+                qualified_args(c, e, args.as_slice())) {
+                found = e as u32;
+            }
+        }
+        if (found != no_index) {
+            c.cf.qf_fn[found as usize] = i;
+            continue;
+        }
+        c.cf.qf_fn.push(i);
+        c.cf.qf_owner.push(owner);
+        c.cf.qf_if.push(x);
+        c.cf.qf_arg_first.push(c.cf.qf_args.len() as u32);
+        c.cf.qf_arg_count.push(c.cf.ca_type.len() as u32);
+        for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+            let at = c.cf.ca_type[a];
+            c.cf.qf_args.push(at);
+        }
+        c.cf.qf_method.push(method);
+        c.cf.qf_used.push(0);
+    }
+    return ok;
+}
+
+// Whether qualified member `e`'s arguments are `args` (resolved types compare alike).
+fn qualified_args(c: &mut C, e: usize, args: Slice<u32>): bool {
+    let first = c.cf.qf_arg_first[e] as usize;
+    let count = c.cf.qf_arg_count[e] as usize;
+    if (count != args.len()) {
+        return false;
+    }
+    for (var a: usize = 0; a < count; a += 1) {
+        if (c.cf.qf_args[first + a] != args[a]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The qualified member of list entry `e` (interface `x`) for requirement `method`, else
+// no_index.
+fn entry_qualified(c: &mut C, e: usize, x: usize, method: u32): u32 {
+    let afirst = c.cf.e_arg_first[e] as usize;
+    let acount = c.cf.e_arg_count[e] as usize;
+    var args = ArrayList<u32>.new();
+    for (var a = afirst; a < afirst + acount; a += 1) {
+        let at = c.cf.e_args[a];
+        args.push(at);
+    }
+    for (var q: usize = 0; q < c.cf.qf_fn.len(); q += 1) {
+        if (c.cf.qf_owner[q] == c.cf.e_target[e] && c.cf.qf_if[q] as usize == x && c.cf.qf_method[q] == method &&
+            qualified_args(c, q, args.as_slice())) {
+            return q as u32;
+        }
+    }
+    return no_index;
+}
+
+// check_conformances' last loop: each unused qualified member (its target's conformances all
+// resolved) is E0413, in the map's (owner, interface, arguments, method) order.
+fn conform_unused(c: &mut C, v: &View): u8 {
+    let root = v.root;
+    var order = ArrayList<u32>.new();
+    for (var q: usize = 0; q < c.cf.qf_fn.len(); q += 1) {
+        if (c.cf.qf_used[q] != 0 || listed(c.cf.lf_name.as_slice(), c.cf.qf_owner[q])) {
+            continue;
+        }
+        // Insertion by (owner, interface, method); interfaces of other homes or other
+        // argument lists sort by address / display text there: punted.
+        var at = order.len();
+        for (var o: usize = 0; o < order.len(); o += 1) {
+            let p = order[o] as usize;
+            if (c.cf.qf_owner[p] == c.cf.qf_owner[q]) {
+                let px = c.cf.qf_if[p] as usize;
+                let qx = c.cf.qf_if[q] as usize;
+                if (if_home(c, px) != if_home(c, qx)) {
+                    return punt(c, "conform-qualified-order");
+                }
+                if (px == qx) {
+                    let pa = c.cf.qf_arg_first[p] as usize;
+                    let qa = c.cf.qf_arg_first[q] as usize;
+                    let count = c.cf.qf_arg_count[q] as usize;
+                    var same = count == c.cf.qf_arg_count[p] as usize;
+                    for (var a: usize = 0; same && a < count; a += 1) {
+                        same = c.cf.qf_args[pa + a] == c.cf.qf_args[qa + a];
+                    }
+                    if (!same) {
+                        return punt(c, "conform-qualified-order");
+                    }
+                }
+            }
+            if (at == order.len() && qualified_before(c, q, p)) {
+                at = o;
+            }
+        }
+        order.insert(at, q as u32);
+    }
+    for (var o: usize = 0; o < order.len(); o += 1) {
+        let q = order[o] as usize;
+        let fi = c.cf.qf_fn[q];
+        let f = child(c, v, root, CxfTag.functions, fi, ast::k_function);
+        msg_start(c);
+        msg_text(c, "'");
+        if (!qualified_name(c, v, f)) {
+            return punt(c, "qualified-display");
+        }
+        msg_text(c, "' is not a requirement of a conformance of ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.cf.qf_owner[q]));
+        msg_text(c, " (qualifier names no listed conformance)");
+        let r = fail(c, "E0413", v.starts[f as usize], v.ends[f as usize]);
+        if (!recover(c, r)) {
+            return stop;
+        }
+    }
+    return ok;
+}
+
+// The map order of qualified members `q` and `p`: owner bytes, interface, method bytes.
+fn qualified_before(c: &mut C, q: usize, p: usize): bool {
+    var a = ArrayList<u8>.new();
+    a.extend_from_slice(c.names.bytes_of(c.cf.qf_owner[q]));
+    var b = ArrayList<u8>.new();
+    b.extend_from_slice(c.names.bytes_of(c.cf.qf_owner[p]));
+    if (!slice::eq<u8>(a.as_slice(), b.as_slice())) {
+        return bytes_before(a.as_slice(), b.as_slice());
+    }
+    if (c.cf.qf_if[q] != c.cf.qf_if[p]) {
+        return c.cf.qf_if[q] < c.cf.qf_if[p];
+    }
+    a.clear();
+    a.extend_from_slice(c.names.bytes_of(c.cf.qf_method[q]));
+    b.clear();
+    b.extend_from_slice(c.names.bytes_of(c.cf.qf_method[p]));
+    return bytes_before(a.as_slice(), b.as_slice());
+}
+
 // checker.cpp check_statements over the unit's statement records (`conform statement` lines).
 fn conform_statements(c: &mut C, v: &View, u: u32): u8 {
     let root = v.root;
@@ -6072,7 +6343,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     }
     let dstart = v.starts[d as usize];
     let dend = v.ends[d as usize];
-    let ri = conform_interface(c, v, root, d, false, 0, target);
+    let ri = conform_interface(c, v, root, d, self_statement, 0, target);
     if (ri != ok) {
         return ri;
     }
@@ -6379,6 +6650,16 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
     if (home == no_unit) {
         return punt(c, "conform-foreign");
     }
+    // The entry owns its qualified members even when a check below fails first (no
+    // follow-on "not a requirement" E0413).
+    let qfirst = c.cf.if_rq_first[x] as usize;
+    for (var q = qfirst; q < qfirst + c.cf.if_rq_count[x] as usize; q += 1) {
+        let rname = c.cf.rq_all[q];
+        let m = entry_qualified(c, e, x, rname);
+        if (m != no_index) {
+            c.cf.qf_used[m as usize] = 1;
+        }
+    }
     // E0412 for each associated type the entry lacks (a failed definition stays silent).
     c.cf.am_name.clear();
     c.cf.am_type.clear();
@@ -6459,8 +6740,14 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
         spelled.push(b'.');
         spelled.extend_from_slice(c.names.bytes_of(rname));
         let want = c.names.intern(spelled.as_slice());
+        // IS1 A6 (D701): the qualified `fn T.I<A>.m` first, then `fn T.m`.
         var m = no_index;
-        for (var k: usize = 0; k < fcount; k += 1) {
+        let qm = entry_qualified(c, e, x, rname);
+        let qualified_member = qm != no_index;
+        if (qualified_member) {
+            m = c.cf.qf_fn[qm as usize];
+        }
+        for (var k: usize = 0; m == no_index && k < fcount; k += 1) {
             let node = c.s.fn_node[ffirst + k];
             if (c.s.fn_name[ffirst + k] == want && c.s.fn_member[ffirst + k] == 0 && node != 0 &&
                 !view::has(v, node, CxfTag.receiver_path)) {
@@ -6511,8 +6798,9 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             if (c.punt) {
                 return stop;
             }
-            // Another entry of the same target requiring the same name (spec 11, E0416).
-            for (var o: usize = 0; o < c.cf.e_decl.len(); o += 1) {
+            // Another entry of the same target requiring the same name (spec 11, E0416); a
+            // qualified member answers only its own conformance.
+            for (var o: usize = 0; !qualified_member && o < c.cf.e_decl.len(); o += 1) {
                 if (o == e || c.cf.e_target[o] != c.cf.e_target[e]) {
                     continue;
                 }
