@@ -1207,7 +1207,9 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
 - [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
   - [x] P3.5 B0: `cxf_borrow` seam (ABI 7) + `crux-borrow-1` dump + frontend_diff mode `borrow` (D-P3.153-157);
         361 compared, 2205 fns not-ported, 0 new diffs
-  - [ ] P3.5 B1: CFG (`borrow/cfg.cx`, frontend-crux.md "P3.5 plan" B1)
+  - [x] P3.5 B1: CFG (`borrow/cfg.cx`) + body arena (ABI 8) + by-unit dump fix (D-P3.180-186); 363
+        compared, 64677 fns CFG-identical, work / diag not-ported, 0 new diffs
+  - [ ] P3.5 B2: dense places + loans (frontend-crux.md "P3.5 plan" B2)
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
       re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)

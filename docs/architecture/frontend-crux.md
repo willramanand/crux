@@ -340,7 +340,7 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
 - `CXF_ABI_VERSION` 2 (P3.1: `cxf_lex`, `CxfTokens`, `CxfLexStatus`); bump on any `abi.cx` change; startup
   handshake mismatch = E9000.
 - Test dumps `crux-tokens-1`, `crux-ast-1`, `crux-types-1`, `crux-resolve-1`, `crux-borrow-1` (text, versioned
-  header; bump on change). ABI 7 = `cxf_borrow` (P3.5 B0).
+  header; bump on change). ABI 7 = `cxf_borrow` (P3.5 B0); ABI 8 = `CxfBorrowInput.body` (B1 body arena).
 - Cache formats unchanged: `crux-summary-3`, `crux-cgu-9`, `crux-iface-4`, `crux-deep-14`. Crux must emit the same
   bytes / surface text; a step that must change one bumps per fast-builds-p2.md rules.
 - Timings JSON 0.2 additive (`cx.*`), bench JSON `/1` additive (`frontend`). Compiler minor per phase end; cutover = 0.5.0.
@@ -1297,3 +1297,30 @@ when the fn names agree (counted skip); a missing / extra fn stays a diff; ctest
 D-P3.157 fixture `borrow_parity` (test_frontend_cx.py): read / bump / conflict (E0202) / loop / branch /
 main, C++ fn list + work + diag lines, Crux same fns unsupported. Corpus: 361 compared, 2205 fns, 0
 checked, 2205 not-ported, 0 new diffs.
+
+B1 built (`p3-5b1`, D-P3.180-186). D-P3.180 the dump grows per fn (both sides, before `work`) the two
+borrow_cfg graphs: `forward <blocks> <edges>` + per block `b <i> <branch>[@level] [head] succ .. steps
+..` (step = Step::Kind letter `ESCPHAGRN` + level, Close `C<level>:<scope>/<count>`) + `scope <i>
+<symbols>`, `rank` (forward_rank, `-` unreached), `live <blocks> <edges>` + `b <i> [head] succ ..`
+(src/borrow_dump.cpp `cfg_text`; B3 adds the liveness instructions). D-P3.181 ABI 8: CxfBorrowInput
+`body` = one body arena per call (facts format 2; src/frontend_cx/borrow.cpp `BodyWriter`): root
+k_module with a `body` pair per fn (0 = none), Stmt / Expr / MatchArm nodes (sub = C++ kind) with only
+the fields the CFG reads; Expr `constant` = 1 for a nonzero constant condition, new tag `borrow_bits`
+(bit 0 = type contains a borrow: the Index operand order). Not the full ast_export writer: checked
+bodies carry checker fields it cannot encode. D-P3.182 Crux bounds (`borrow/cfg.cx` `bodies_ok`, once per
+call, before any build): view::valid, root = the only k_module with exactly fn-count `body` pairs, node
+0 kind 0, every other node a stmt (sub <= 14) / expr (sub <= 30) / arm (sub 0), only the tags its kind
+carries, every child id above its parent, of its tag's kind, one parent each -> recursion depth <= node
+count, no DAG blowup; a missing required child or a break / continue with no loop (or `loop_depth` past
+the stack) = invalid (the C++ deref it mirrors). Selftest: one tamper per bound. D-P3.183 `borrow/cfg.cx`
+ports ForwardBuilder / forward_rank / Builder block + edge structure exactly: SoA columns in creation
+order, a stable bucket (`group`) gives per-block successors / steps in C++ push order; one `G` per
+pass, cleared per fn (no per-fn heap once warm). D-P3.184 frontend_diff `borrow`: a crux section with a
+`    unsupported <reason>` line takes it in place of the cxx work / diag lines (partial skip `fn:<reason>`;
+CFG lines must match). D-P3.185 fixture `borrow_parity` + match stmt / guard, value match, if let / else,
+labeled break, continue, `try`, `never` call, `defer`, for: every fn's CFG lines equal C++ (fails on
+base). D-P3.186 fix (B0 bug): both dump sides walked the records as one run per unit in unit order,
+but std units are checked first, so every fn after the first out-of-order record was dropped (B0's
+2205 fns); now `borrow_dump_by_unit` lists per unit its records in check order (fixture: a text
+literal loads std.string.view first, the fn lists must agree incl. std). Corpus: 363 compared, 64677
+fns, CFG lines identical in all, work / diag = 64677 `fn:not-ported` partial skips, 0 new diffs.
