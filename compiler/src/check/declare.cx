@@ -866,6 +866,8 @@ struct Sig {
     bm_p_name: ArrayList<u32>;
     bm_if1: u32;
     bm_if2: u32;
+    req_scope: u32;
+    req_scope_n: u32;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -975,6 +977,8 @@ fn Sig.new(): Sig {
         bm_p_name: ArrayList<u32>.new(),
         bm_if1: 0,
         bm_if2: 0,
+        req_scope: no_index,
+        req_scope_n: 0,
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -1076,6 +1080,8 @@ fn Sig.reset(self: &mut Sig) {
     self.bm_p_name.clear();
     self.bm_if1 = 0;
     self.bm_if2 = 0;
+    self.req_scope = no_index;
+    self.req_scope_n = 0;
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -10711,14 +10717,14 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
     if (bounded && k == table::k_param && !scope_bounds_met(c, at, arg, scope, scope_n)) {
         return false;
     }
-    if (bounded && k != table::k_param && !bounds_met(c, at, arg, unit)) {
+    if (bounded && k != table::k_param && !bounds_met(c, at, arg, unit, scope, scope_n)) {
         return false;
     }
     if (k == table::k_param) {
         return (c.types.second(arg) == 0 || (flags & tp_ref) != 0) &&
                (!linear_body || (flags & tp_linear) != 0);
     }
-    if ((k == table::k_dyn || mentions_param(c, arg)) && bounded) {
+    if (k == table::k_dyn && bounded) {
         return false;
     }
     if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
@@ -10761,12 +10767,12 @@ pub fn type_parametric(c: &mut C, t: u32): bool {
 // instance_plain: parameter-free `arg` meets template parameter `p`'s bounds as unit `u` sees
 // them (request_check's Copy / interface tests; Plain / Share / Transfer, a punting test or an
 // output-is-Self bound: false).
-fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32): bool {
+fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32, scope: u32, scope_n: u32): bool {
     let marks = c.g.tp_marks[p];
-    if ((marks & (tpm_plain | tpm_share | tpm_transfer)) != 0) {
+    if ((marks & (tpm_plain | tpm_share | tpm_transfer | tpm_reload)) != 0) {
         return false;
     }
-    if ((marks & tpm_copy) != 0 && !copyable(c, arg)) {
+    if ((marks & tpm_copy) != 0 && (mentions_param(c, arg) || !copyable(c, arg))) {
         return false;
     }
     let ifs = c.g.tp_if_first[p] as usize;
@@ -10777,9 +10783,13 @@ fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32): bool {
     let was_unit = c.unit;
     let was_module = c.module_name;
     let was_punt = c.punt;
+    let was_rscope = c.s.req_scope;
+    let was_rscope_n = c.s.req_scope_n;
     c.unit = u;
     c.module_name = c.u_module[u as usize];
     c.punt = false;
+    c.s.req_scope = scope;
+    c.s.req_scope_n = scope_n;
     var met = true;
     for (var j = ifs; j < ifs + count && met; j += 1) {
         met = request_meets(c, arg, j) && !c.punt;
@@ -10791,19 +10801,21 @@ fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32): bool {
     c.unit = was_unit;
     c.module_name = was_module;
     c.punt = was_punt;
+    c.s.req_scope = was_rscope;
+    c.s.req_scope_n = was_rscope_n;
     return met;
 }
 
 // tparam_plain: parameter TypeId `arg` meets template parameter `p`'s bounds by its own
 // declaration among the scope's `n` pool parameters from `scope` (generic_call's per-parameter
-// loop + satisfies_bound over each_named_parameter): Copy by a Copy / Plain declaration, each
-// interface by a declared bound on the same interface with the same written args. Plain /
-// Share / Transfer, bounds the pool does not keep, output-is-Self and projections: false.
+// loop + satisfies_bound over each_named_parameter): Copy by a Copy / Plain declaration, Plain /
+// Share / Transfer / ReloadSafe by exact mark, each interface by a declared bound on the same
+// interface with the same written args. Output-is-Self and projections: false.
 fn scope_bounds_met(c: &mut C, p: usize, arg: u32, scope: u32, n: u32): bool {
     let marks = c.g.tp_marks[p];
     let ifs = c.g.tp_if_first[p] as usize;
     let count = c.g.tp_if_count[p] as usize;
-    if ((marks & (tpm_plain | tpm_share | tpm_transfer)) != 0 || (marks == 0 && count == 0)) {
+    if (marks == 0 && count == 0) {
         return false;
     }
     if (scope == no_index || n == 0) {
@@ -10821,6 +10833,18 @@ fn scope_bounds_met(c: &mut C, p: usize, arg: u32, scope: u32, n: u32): bool {
     }
     let dm = c.g.tp_marks[declared as usize];
     if ((marks & tpm_copy) != 0 && (dm & (tpm_copy | tpm_plain)) == 0) {
+        return false;
+    }
+    if ((marks & tpm_plain) != 0 && (dm & tpm_plain) == 0) {
+        return false;
+    }
+    if ((marks & tpm_share) != 0 && (dm & tpm_share) == 0) {
+        return false;
+    }
+    if ((marks & tpm_transfer) != 0 && (dm & tpm_transfer) == 0) {
+        return false;
+    }
+    if ((marks & tpm_reload) != 0 && (dm & tpm_reload) == 0) {
         return false;
     }
     for (var j = ifs; j < ifs + count; j += 1) {
@@ -10924,6 +10948,41 @@ pub fn bound_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
         return 0;
     }
     return made_instance(c, t, n, args);
+}
+
+/// Returns the instance of generic template `t` over `args`, creating it via `make_instance` if needed.
+pub fn ensure_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
+    let already = bound_instance(c, t, args);
+    if (already != 0) {
+        return already;
+    }
+    let n = instance_template(c, t) as usize;
+    if (n == 0 || c.g.n_tp_count[n - 1] != args.len() as u32) {
+        return 0;
+    }
+    let saved_punt = c.punt;
+    var saved_reason = ArrayList<u8>.new();
+    saved_reason.extend_from_slice(c.punt_reason.as_slice());
+    let saved_rt = c.rt;
+    let saved_errs = c.errors;
+    let saved_dcount = c.diag_count;
+    let saved_dlen = c.diag_text.len();
+    let base = c.g.args.len();
+    for (var i: usize = 0; i < args.len(); i += 1) {
+        c.g.args.push(args[i]);
+    }
+    c.punt = false;
+    let r = make_instance(c, n - 1, base);
+    let out = if (r == ok && !c.punt) { c.rt } else { 0 };
+    c.g.args.truncate(base);
+    c.errors = saved_errs;
+    c.diag_count = saved_dcount;
+    c.diag_text.truncate(saved_dlen);
+    c.punt = saved_punt;
+    c.punt_reason.clear();
+    c.punt_reason.extend_from_slice(saved_reason.as_slice());
+    c.rt = saved_rt;
+    return out;
 }
 
 /// The already made instance of generic struct / enum template TypeId `t` over `args` (lane B
@@ -11331,10 +11390,13 @@ pub fn dyn_check(c: &mut C, concrete: u32, dyn_target: u32, scope: u32, scope_n:
     if (ck != table::k_struct && ck != table::k_enum) {
         return 2;
     }
-    if (mentions_param(c, concrete)) {
-        return 0;
-    }
+    let was_rscope = c.s.req_scope;
+    let was_rscope_n = c.s.req_scope_n;
+    c.s.req_scope = scope;
+    c.s.req_scope_n = scope_n;
     let ok_if = request_meets_if(c, concrete, found_if);
+    c.s.req_scope = was_rscope;
+    c.s.req_scope_n = was_rscope_n;
     if (c.punt) {
         c.punt = false;
         return 0;
@@ -12004,12 +12066,32 @@ fn iface_req_resolve(c: &mut C, x: usize, target_tid: u32, args: Slice<u32>, met
         return 0;
     }
     let generics = c.if_generics[x] as usize;
-    if (args.len() != generics) {
+    if (args.len() > generics) {
         return 0;
     }
     let home = if_home(c, x);
     if (home == no_unit) {
         return 0;
+    }
+    var full_args = ArrayList<u32>.new();
+    for (var g: usize = 0; g < args.len(); g += 1) {
+        full_args.push(args[g]);
+    }
+    let gf = c.cf.ig_first[x] as usize;
+    for (var a = args.len(); a < generics; a += 1) {
+        let def = c.cf.ig_def[gf + a];
+        if (def == 0) {
+            return 0;
+        }
+        if (def == 1) {
+            full_args.push(target_tid);
+        } else {
+            let dr = at_unit(c, home, job_default, (x << 32) | a);
+            if (dr != ok || c.punt) {
+                return 0;
+            }
+            full_args.push(c.rt);
+        }
     }
     let saved_unit = c.unit;
     let saved_mod = c.module_name;
@@ -12026,8 +12108,8 @@ fn iface_req_resolve(c: &mut C, x: usize, target_tid: u32, args: Slice<u32>, met
     c.punt = false;
     c.cf.target = target_tid;
     c.cf.ca_type.clear();
-    for (var g: usize = 0; g < args.len(); g += 1) {
-        c.cf.ca_type.push(args[g]);
+    for (var g: usize = 0; g < full_args.len(); g += 1) {
+        c.cf.ca_type.push(full_args[g]);
     }
     c.cf.am_name.clear();
     c.cf.am_type.clear();
@@ -12284,6 +12366,84 @@ pub fn bm_result(c: &mut C): u32 { return c.s.bm_res; }
 pub fn bm_iface_name(c: &mut C, x: u32): Slice<u8> from c { return c.names.bytes_of(c.if_name[x as usize]); }
 pub fn bm_iface1(c: &mut C): u32 { return c.s.bm_if1; }
 pub fn bm_iface2(c: &mut C): u32 { return c.s.bm_if2; }
+
+pub fn fn_ptr_params(c: &mut C, t: u32): u32 {
+    let f = fn_of(c, t);
+    if (f == 0) { return 0; }
+    return c.g.f_count[f - 1];
+}
+pub fn fn_ptr_param(c: &mut C, t: u32, i: u32): u32 {
+    let f = fn_of(c, t);
+    if (f == 0) { return 0; }
+    return c.g.f_pool[c.g.f_first[f - 1] as usize + i as usize];
+}
+pub fn fn_ptr_result(c: &mut C, t: u32): u32 {
+    let f = fn_of(c, t);
+    if (f == 0) { return 0; }
+    return c.g.f_result[f - 1];
+}
+pub fn fn_ptr_is_c(c: &mut C, t: u32): bool {
+    return c_fn(c, t);
+}
+pub fn fn_ptr_variadic(c: &mut C, t: u32): bool {
+    let f = fn_of(c, t);
+    return f != 0 && (c.g.f_flags[f - 1] & fn_variadic) != 0;
+}
+pub fn fn_ptr_is_dyn_fn(c: &mut C, t: u32): bool {
+    return c.types.kind(t) == table::k_dyn && fn_of(c, t) != 0;
+}
+pub fn fn_ptr_dyn_kind(c: &mut C, t: u32): u8 {
+    // 0 = Fn, 1 = FnMut, 2 = FnOnce
+    if (c.types.kind(t) != table::k_dyn || fn_of(c, t) == 0) { return 0; }
+    let s = c.names.bytes_of(c.types.operand(t));
+    if (slice::starts_with<u8>(s, "FnMut(".bytes())) { return 1; }
+    if (slice::starts_with<u8>(s, "FnOnce(".bytes())) { return 2; }
+    return 0;
+}
+pub fn make_fn_ptr(c: &mut C, tmpl: u32, params: Slice<u32>, result: u32): u32 {
+    let f = fn_of(c, tmpl);
+    if (f == 0) { return 0; }
+    let flags = c.g.f_flags[f - 1];
+    let cabi = (flags & fn_c) != 0;
+    let variadic = (flags & fn_variadic) != 0;
+    let abi = ((flags >> fn_abi_shift) & 7) as u32;
+    var parametric = mentions_param(c, result);
+    let base = c.g.args.len();
+    for (var i: usize = 0; i < params.len(); i += 1) {
+        c.g.args.push(params[i]);
+        parametric = parametric || mentions_param(c, params[i]);
+    }
+    c.tname.clear();
+    if (cabi) {
+        c.tname.extend_from_slice("extern ".bytes());
+        c.tname.extend_from_slice(abi_name(abi));
+        c.tname.extend_from_slice(" fn(".bytes());
+    } else {
+        c.tname.extend_from_slice("fn(".bytes());
+    }
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        if (i != base) {
+            c.tname.push(b',');
+        }
+        let a = c.g.args[i];
+        type_text(c, a);
+    }
+    if (variadic) {
+        if (c.g.args.len() == base) {
+            c.tname.extend_from_slice("...".bytes());
+        } else {
+            c.tname.extend_from_slice(",...".bytes());
+        }
+    }
+    c.tname.push(b')');
+    if (!is_void(c, result)) {
+        c.tname.push(b':');
+        type_text(c, result);
+    }
+    let tid = intern_fn_tid(c, base, result, cabi, abi, variadic, parametric);
+    c.g.args.truncate(base);
+    return tid;
+}
 
 /// Search conformance methods (`cm_*`) for `target_tid` and `method` (optionally qualified
 /// by interface name `qual`). Returns unique fn record, else `no_index`.
@@ -17688,6 +17848,31 @@ fn bound_want(c: &mut C, t: u32, j: usize, want: &mut ArrayList<u32>): bool {
 
 // checker.cpp satisfies_interface for concrete `t`.
 fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
+    if (c.types.kind(t) == table::k_param) {
+        let scope = c.s.req_scope;
+        let scope_n = c.s.req_scope_n;
+        if (scope == no_index || scope_n == 0) {
+            return false;
+        }
+        let name = c.types.operand(t);
+        var p_idx = no_index as usize;
+        for (var i = scope; i < scope + scope_n; i += 1) {
+            if (c.g.tp_name[i as usize] == name && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                p_idx = i as usize;
+                break;
+            }
+        }
+        if (p_idx == no_index as usize) {
+            return false;
+        }
+        let first = c.g.tp_if_first[p_idx] as usize;
+        for (var q = first; q < first + c.g.tp_if_count[p_idx] as usize; q += 1) {
+            if (c.g.bi_if[q] as usize == x) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (builtin_operator(c, t, x)) {
         return true;
     }
