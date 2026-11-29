@@ -8244,6 +8244,7 @@ def crux_checker(cruxc, work):
     borrow_parity(cruxc, work)
     borrow_move_parity(cruxc, work)
     borrow_loan_parity(cruxc, work)
+    borrow_slice3_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -8673,6 +8674,145 @@ def borrow_loan_parity(cruxc, work):
         check(verdicts.get(name) == "checked" and
               [line[:len("    diag E0000 ")] for line in diags] == want,
               f"borrow loans {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
+# P3.5 B4 slice 3: borrowed returns (verify_return: a `from` input, static text, both E0204s),
+# `if let` (present / null / borrowed scrutinee), `??`, `null` / `Present` wraps, array literals,
+# element reads / writes / borrows, E0205 / E0206 on noncopyable elements, raw addresses and
+# pointer methods.
+BORROW_SLICE3_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: i32;
+}
+
+struct D {
+    value: i32;
+}
+
+drop fn D(self: &mut D) {
+}
+
+fn pick(p: &P): &i32 {
+    return &p.x;
+}
+
+fn first(a: &P, b: &P): &i32 from a, b {
+    return &b.y;
+}
+
+fn wrong(a: &P, b: &P): &i32 from a {
+    return &b.x;
+}
+
+fn stray(): &i32 {
+    let x = 1;
+    return &x;
+}
+
+fn opt(c: bool): i32 {
+    var o: i32? = null;
+    if (c) {
+        o = 3;
+    }
+    if let v = o {
+        return v;
+    }
+    let n = o ?? 4;
+    let none: i32? = null;
+    if let w = none {
+        return w + n;
+    }
+    return n;
+}
+
+fn shared(o: i32?): i32 {
+    var m = o;
+    if let v = &m {
+        return *v;
+    }
+    if let u = &mut m {
+        *u = 2;
+    }
+    return m ?? 0;
+}
+
+fn elems(i: usize): i32 {
+    var a: i32[3] = [1, 2, 3];
+    a[i] = a[0] + 1;
+    let r = &a[1];
+    let z: i32[4] = [0; 4];
+    return *r + a[2] + z[i];
+}
+
+fn copied(i: usize): i32 {
+    var ds: D[2] = [{value: 1}, {value: 2}];
+    let d = ds[i];
+    return d.value;
+}
+
+fn moved(i: usize): i32 {
+    var ds: D[2] = [{value: 1}, {value: 2}];
+    let d = move ds[i];
+    return d.value;
+}
+
+fn raw(): i32 {
+    var x = 1;
+    let p = &raw mut x;
+    unsafe {
+        p.add(0).write(2);
+    }
+    x += 1;
+    return x;
+}
+
+fn main(): i32 {
+    let p: P = {x: 1, y: 2};
+    let n = *pick(&p) + *first(&p, &p) + *wrong(&p, &p);
+    return n + opt(true) + shared(null) + elems(0) + copied(0) + moved(0) + raw();
+}
+""",
+}
+# `main` (calls with a borrow source) is outside the slice.
+BORROW_SLICE3_FNS = {"pick": None, "first": None, "wrong": "E0204", "stray": "E0204",
+                     "opt": None, "shared": None, "elems": None, "copied": "E0205", "moved": "E0206",
+                     "raw": None}
+
+
+def borrow_slice3_parity(cruxc, work):
+    """P3.5 B4 slice 3: borrowed returns, `if let`, `??`, optional wraps, elements: each fn is
+    checked (not a punt) with the C++ first diagnostic."""
+    project = work / "borrow-slice3"
+    project.mkdir()
+    for file, text in BORROW_SLICE3_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-slice3-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-slice3-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0204" in result.stderr,
+              f"borrow slice 3 {side}: the wrong input is E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_SLICE3_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_SLICE3_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow slice 3 {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+    wrong = [line for line in mine.get('  fn "crux_fn_main$wrong"', [])
+             if line.startswith("    diag ")]
+    check(wrong[:1] and wrong[0].endswith("\"returned reference must borrow from input 'a'\""),
+          f"borrow slice 3: the E0204 names the input ({wrong!r})")
 
 
 def borrow_parity(cruxc, work):
