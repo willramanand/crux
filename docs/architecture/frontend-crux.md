@@ -1473,3 +1473,32 @@ Fixture `borrow_loan_parity` (get / bump / twice / local accepted, conflict punt
 fails on base (base punts every reference param `param`). Next = B4 slice 3: borrow-typed returns
 (verify_return), `if let` / `null` / optional wraps, conflicts with line:col (a line table in the
 arena), then B5.
+
+B4 slice 3 notes (`p3-5b5`): returns, `if let`, optionals, elements. Census first (temp reason
+detail, reverted): expr 17639 = PointerMethod 7641, Try 2295, Index 2088, Null 1382, Match expr
+1235, ArrayRepeat 863, RawAddress 822, Subslice 469, OptionalTest 285, ArrayLiteral 248, Present
+195; stmt = IfLet 2535, Match 1891. D-P3.220 facts format 6: per fn the return facts after the
+params (flags 1 fresh_loan / carried_view, 2 borrow_source, 4 `from p.field`, 8 further sources;
+source symbol; the E0204 input name text; further-source symbols) + PointerMethod `op` (1 as_ptr /
+as_mut_ptr, 2 meta_variant_is, 3 view / anchor methods). verify_return ported (no source: static
+text only, else Root::parameter of the source / a further source / static text; both E0204 texts);
+a `from p.field` source punts `return` (verify_split_return, B5). D-P3.221 presence is syntactic:
+`null` = absent only, `Present` = present only, anything else both (store_value keeps borrow-free
+values as unknown(type), Member / Index reads are unknown, so no stored presence exists in the
+subset); `if let` = branch_if (borrowed scrutinee: `&mut` name reborrowed as scrutinee_value, a
+loan per referent at path + optional_payload, both edges; else then-edge iff may be present, else
+iff may be absent; payload at scope + 1, prune at Before(body)); `??` = the C++ Binary (left never
+absent skips the right, never present takes the right state, else union, left `mine`); an `if let`
+scrutinee that is a `??` punts `stmt` (nested-optional presence). D-P3.222 element places: `a[i]`
+needs is_place + a place base; place_paths = the base paths with a shared loan each held while the
+index runs, mut &= mutable_place; reads access the whole base; E0205 copy / E0206 `move a[i]`;
+borrow-typed or non-place elements punt `place`. D-P3.223 pointer methods: op 3 punts `expr`;
+meta_variant_is reads args[0] (inspected iff a `&mut` name), as_ptr / as_mut_ptr inspect, the rest
+read; `&raw` = places() only (move state, no access / loan). D-P3.224 E0202 conflict line:col still
+punts (1 corpus hit; needs a line table + certain / may tracking + notes). Corpus: 364 compared,
+64805 fns (+8 = the new flow.cx fns), 27640 checked identical (17208 before), skips param 14299,
+loans 8329, expr 7535, call 2924, stmt 2576, place 1497, size 4, conflict 1, return 0; 0 new diffs.
+Fixture `borrow_slice3_parity` (pick / first / opt / shared / elems / raw accepted, wrong + stray
+E0204, copied E0205, moved E0206); fails on base (every fn punts). Next = B5: the `loans` bucket
+(Variant of borrow type, ref-struct calls), ref-struct params (`param` 5 / 29), borrow_source calls
+(`call`), Try / Match (obligations), then the sparse engine.

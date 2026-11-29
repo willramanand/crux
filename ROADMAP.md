@@ -1222,8 +1222,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
           facts format 4 (D-P3.191-195); 8554 of 64746 fns checked identical, 0 new diffs
     - [x] B4 slice 2: plain-reference loans, held stack, prune points, E0202 shared loan / E0204 /
           E0902, conflicts punt (D-P3.196-199); 17208 fns checked identical, 0 new diffs
-    - [ ] B4 slice 3: borrow-typed returns (verify_return), `if let` / `null` / optional wraps,
-          conflict line:col (arena line table), E0206
+    - [x] B4 slice 3: borrow-typed returns (verify_return), `if let` / `??` / `null` / optional
+          wraps, element places + E0205 / E0206, `&raw` / pointer methods, facts format 6
+          (D-P3.220-224); 27640 of 64805 fns checked identical, 0 new diffs
+    - [ ] B4 slice 4 (carry): conflict line:col in E0202 (arena line table, certain / may, notes;
+          1 corpus hit), `from p.field` returns (verify_split_return)
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
       re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)
