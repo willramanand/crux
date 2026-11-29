@@ -1224,7 +1224,7 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
           E0902, conflicts punt (D-P3.196-199); 17208 fns checked identical, 0 new diffs
     - [x] B4 slice 3: borrow-typed returns (verify_return), `if let` / `??` / `null` / optional
           wraps, element places + E0205 / E0206, `&raw` / pointer methods, facts format 6
-          (D-P3.220-224); 27640 of 64805 fns checked identical, 0 new diffs
+          (D-P3.220-224); 27647 of 64825 fns checked identical, 0 new diffs
     - [ ] B4 slice 4 (carry): conflict line:col in E0202 (arena line table, certain / may, notes;
           1 corpus hit), `from p.field` returns (verify_split_return)
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path

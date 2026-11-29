@@ -1496,8 +1496,9 @@ borrow-typed or non-place elements punt `place`. D-P3.223 pointer methods: op 3 
 meta_variant_is reads args[0] (inspected iff a `&mut` name), as_ptr / as_mut_ptr inspect, the rest
 read; `&raw` = places() only (move state, no access / loan). D-P3.224 E0202 conflict line:col still
 punts (1 corpus hit; needs a line table + certain / may tracking + notes). Corpus: 364 compared,
-64805 fns (+8 = the new flow.cx fns), 27640 checked identical (17208 before), skips param 14299,
-loans 8329, expr 7535, call 2924, stmt 2576, place 1497, size 4, conflict 1, return 0; 0 new diffs.
+64825 fns on the rebased tip (+8 = the new flow.cx fns, +20 = lane B's c3 part 8), 27647 checked
+identical (17208 before), skips param 14305, loans 8329, expr 7536, call 2930, stmt 2576, place
+1497, size 4, conflict 1, return 0; 0 new diffs.
 Fixture `borrow_slice3_parity` (pick / first / opt / shared / elems / raw accepted, wrong + stray
 E0204, copied E0205, moved E0206); fails on base (every fn punts). Next = B5: the `loans` bucket
 (Variant of borrow type, ref-struct calls), ref-struct params (`param` 5 / 29), borrow_source calls
