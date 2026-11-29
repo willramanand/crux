@@ -687,7 +687,8 @@ Implementation notes (c3 part 1, `p3-2e`, 2026-11-28): 3826 → 5278 bodies equa
 - Carry: c3 rest (method calls + receivers, initializers + field defaults, index, if-let / match / patterns,
   null / optionals, module-qualified calls via other units' records, generics), then c4.
 
-Implementation notes (c3 part 2, `p3-2f`, 2026-11-28, PARTIAL): 5278 → 9683 of 32203 bodies equal, 0 diffs.
+Implementation notes (c3 part 2, `p3-2f`, 2026-11-28, PARTIAL): 5278 → 9683 of 32203 bodies equal, 0 diffs (9520 / 31836 on the
+  rebased corpus, main fdd71698).
 - D-P3.79 method calls: a dotted call rooted at a local rewrites like checker.cpp (synthetic receiver Name,
   `Struct.m` of this unit, by-value deref + coerce / auto `&` / `&mut`, E0102 / E0104, unsafe + arity in C++
   order); `.len()` on arrays / Slice / SliceMut → Length node (usize).
