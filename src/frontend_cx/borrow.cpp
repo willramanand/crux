@@ -17,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 9;
+constexpr uint32_t facts_format = 10;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -781,27 +781,38 @@ void return_facts(const Function* fn, Facts& facts) {
     }
 }
 
-// B5 slice 2 (format 8): what borrowing.cpp `analyse` reads of a ref-struct (4) or carried-referent
-// (64) parameter: its borrow paths, then the referent's (a 64 parameter's carried loans; count 0
-// otherwise, UINT32_MAX when one of them is a reference carrying loans itself: carried_nested).
+// B5 slice 2 (format 10): what borrowing.cpp `analyse` reads of a ref-struct (4) or
+// carried-referent (64) parameter: its borrow paths, then the referent's (a 64 parameter's
+// carried loans; count 0 otherwise), then the nested-carried groups (`carried_nested` for each
+// inner path whose reference referent contains a borrow: group count, then per group the inner
+// path index and its referent's `BorrowPaths::put` list).
 void parameter_paths(const BorrowPaths& paths, const Type& type, std::vector<uint32_t>& words) {
     std::vector<BorrowPath> outer;
     paths.collect(type, {}, outer);
     paths.put(words, outer);
     if (!type.reference() || !type.element || !type.element->contains_borrow()) {
         words.push_back(0);
+        words.push_back(0);
         return;
     }
     std::vector<BorrowPath> inner;
     paths.collect(*type.element, {}, inner);
-    for (const auto& path : inner) {
+    paths.put(words, inner);
+    std::vector<std::pair<uint32_t, std::vector<BorrowPath>>> groups;
+    for (size_t idx = 0; idx < inner.size(); ++idx) {
+        const auto& path = inner[idx];
         if (path.type && path.type->reference() && path.type->element &&
             path.type->element->contains_borrow()) {
-            words.push_back(UINT32_MAX);
-            return;
+            std::vector<BorrowPath> nested;
+            paths.collect(*path.type->element, {}, nested);
+            groups.emplace_back(static_cast<uint32_t>(idx), std::move(nested));
         }
     }
-    paths.put(words, inner);
+    words.push_back(narrow(groups.size()));
+    for (const auto& [idx, nested] : groups) {
+        words.push_back(idx);
+        paths.put(words, nested);
+    }
 }
 
 // Words (compiler/src/borrow/dump.cx `run`): format, unit count, then per unit its module name,
@@ -978,12 +989,12 @@ bool borrow_selftest() {
         copy.words[word] = value;
         return borrow_words(session, copy, &out) == CxfBorrowStatus_invalid;
     };
-    // Format 9: a ref-struct parameter (symbol 0, bits 1 | 4, bt 0, ob 0, opt 0) with one shared
-    // path at field 0 and no carried paths; then a path count, a path length and a carried count
-    // past the words.
+    // Format 10: a ref-struct parameter (symbol 0, bits 1 | 4, bt 0, ob 0, opt 0) with one shared
+    // path at field 0, no carried paths, and no nested groups; then a path count, a path length,
+    // a carried count, and a nested-group count past the words.
     Facts with_paths = sample;
     with_paths.words[9] = 1;
-    with_paths.words.insert(with_paths.words.begin() + 10, {0, 5, 0, 0, 0, 1, 2, 0, 0});
+    with_paths.words.insert(with_paths.words.begin() + 10, {0, 5, 0, 0, 0, 1, 2, 0, 0, 0});
     const auto paths_tampered = [&](size_t word, uint32_t value) {
         Facts copy = with_paths;
         copy.words[word] = value;
@@ -991,7 +1002,7 @@ bool borrow_selftest() {
     };
     if (borrow_words(session, with_paths, &out) != CxfBorrowStatus_checked ||
         !paths_tampered(15, 0x7fffffff) || !paths_tampered(16, 0x7ffffffe) ||
-        !paths_tampered(18, 0x7fffffff)) {
+        !paths_tampered(18, 0x7fffffff) || !paths_tampered(19, 0x7fffffff)) {
         return false;
     }
     Facts trailing = sample;
