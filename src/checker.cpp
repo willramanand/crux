@@ -9204,6 +9204,46 @@ class Checker {
         e.mutable_place = false;
         return true;
     }
+    // D1113: `f32.from_bits(b)` = a static fn a module declares on a scalar type (`pub fn
+    // f32.from_bits(..)` in std::math), found in this module or an imported one (as impl_method
+    // scans); none -> nullptr and the dotted name stays a module path. Two homes = E0101.
+    Function* scalar_static(const std::string& name, Span span) {
+        const auto dot = name.find('.');
+        if (dot == std::string::npos || name.find('.', dot + 1) != std::string::npos ||
+            local_root(name)) {
+            return nullptr;
+        }
+        const Type root{name.substr(0, dot)};
+        if (!root.integer() && !root.floating() && root != Type{"bool"} && !root.character()) {
+            return nullptr;
+        }
+        std::vector<Module*> homes{&module};
+        for (const auto& [alias, index] : unit.imports) {
+            homes.push_back(&program.units[index]->module);
+        }
+        for (const auto& [sym_name, sym] : unit.imported_symbols) {
+            homes.push_back(&program.units[sym.unit]->module);
+        }
+        Function* match = nullptr;
+        const Module* match_home = nullptr;
+        for (auto* home : homes) {
+            for (auto& f : home->functions) {
+                if (f.name != name || f.receiver || &f == match ||
+                    (home != &module && !f.public_symbol)) {
+                    continue;
+                }
+                if (match) {
+                    s.fail("E0101",
+                           "function '" + name + "' is ambiguous: declared in modules " +
+                               match_home->name + " and " + home->name,
+                           span);
+                }
+                match = &f;
+                match_home = home;
+            }
+        }
+        return match;
+    }
     Function* find_function(const std::string& name, Span span) {
         // A type param shadows a same-named global type (like a local `T`): checked first.
         const auto* param = static_bound_param(name);
@@ -9223,6 +9263,9 @@ class Checker {
             if (!symbol || symbol->kind != Unit::ImportedSymbol::Function) {
                 return nullptr;
             }
+        }
+        if (auto* scalar = scalar_static(name, span)) {
+            return usable(scalar);
         }
         auto [target, member] = qualified(name, span);
         // D726: a foreign qualified member by its key (`m::Vec3.Mul<f32>.mul`); the owner
@@ -17375,11 +17418,13 @@ class Checker {
         return cast;
     }
     // `,alignment:format` of one hole (D605 / D611 / D614): alignment = a signed integer
-    // literal, format = one of `D X x B` + optional minimum digits (<= the .NET cap).
+    // literal, format = one of `D X x B` (integers) or `F` (floats, D1116) + optional digits
+    // (<= the .NET cap).
     struct HoleFormat {
         int64_t align = 0;
         char spec = 0;
         uint64_t digits = 0;
+        bool has_digits = false;
     };
     HoleFormat hole_format(const Expr& join) {
         HoleFormat out;
@@ -17420,17 +17465,23 @@ class Checker {
             return out;
         }
         const auto format = text.substr(colon + 1);
-        if (format.empty() || std::string_view("DXxB").find(format[0]) == std::string_view::npos) {
+        if (format.empty() ||
+            std::string_view("DXxBF").find(format[0]) == std::string_view::npos) {
             if (!format.empty() &&
-                std::string_view("FEeG").find(format[0]) != std::string_view::npos) {
-                s.fail("E0901", "float format specifiers `F E e G` land with float holes (R5.9b)",
+                std::string_view("EeG").find(format[0]) != std::string_view::npos) {
+                s.fail("E0901",
+                       "float format specifiers `E e G` are not implemented yet; floats take "
+                       "`F[n]` or no specifier (D1116)",
                        span);
             }
-            s.fail("E0125", "unknown format specifier; integers take `D`, `X`, `x` or `B` (D611)",
+            s.fail("E0125",
+                   "unknown format specifier; integers take `D`, `X`, `x` or `B`, floats `F` "
+                   "(D611)",
                    span);
         }
         out.spec = format[0];
         const auto digits = format.substr(1);
+        out.has_digits = !digits.empty();
         if (!digits.empty()) {
             const auto [end, error] =
                 std::from_chars(digits.data(), digits.data() + digits.size(), out.digits);
@@ -17572,6 +17623,12 @@ class Checker {
                     s.fail("E0901", "128-bit interpolation holes are not implemented yet (R5.9a)",
                            at);
                 }
+                if (format.spec == 'F') {
+                    s.fail("E0125",
+                           "`F` formats float holes; integer holes take `D`, `X`, `x` or `B` "
+                           "(D1116)",
+                           at);
+                }
                 const char spec = format.spec ? format.spec : 'D';
                 // Signed: std prints `X` / `x` / `B` as the two's-complement bits of the
                 // hole's own width (.NET), so the width travels along.
@@ -17587,6 +17644,27 @@ class Checker {
                 finish->args.push_back(std::move(call));
                 continue;
             }
+            // R5.9b (D1115 / D1116): `{v}` = shortest round trip, `{v:F3}` = fixed, `F` alone
+            // = `F2` (.NET); f32 travels as its exact f64 with its width, for its own digits.
+            if (type.form == Type::Named && type.floating()) {
+                if (format.spec != 0 && format.spec != 'F') {
+                    s.fail("E0125",
+                           "float holes take `F[n]` or no specifier; `D`, `X`, `x` and `B` "
+                           "format integers (D1116)",
+                           at);
+                }
+                const bool single = type == Type{"f32"};
+                auto call = step("fmt_float");
+                call->args.push_back(single ? handler_cast(std::move(value), "f64")
+                                            : std::move(value));
+                call->args.push_back(handler_number(single ? 32 : 64, at));
+                align(*call);
+                call->args.push_back(handler_number(static_cast<unsigned char>(format.spec), at));
+                call->args.push_back(handler_number(
+                    format.spec == 'F' && !format.has_digits ? 2 : format.digits, at));
+                finish->args.push_back(std::move(call));
+                continue;
+            }
             // SA.7 (D-C304): a named type conforming to `fmt::Describe` (`String`, `io::Error`,
             // user error types) formats as its `description()` text; no name match. A type
             // parameter bounded by it (`T: fmt::Describe`) qualifies and lowers to the bound call.
@@ -17596,8 +17674,8 @@ class Checker {
             const bool text = type.string_view() || described;
             if (format.spec != 0 && (text || type == Type{"bool"} || type.character())) {
                 s.fail("E0125",
-                       "format specifiers apply to integer holes only; bool, char and text "
-                       "holes take an alignment alone (D614)",
+                       "format specifiers apply to integer and float holes only; bool, char "
+                       "and text holes take an alignment alone (D614)",
                        at);
             }
             if (text) {
@@ -17622,9 +17700,6 @@ class Checker {
                 finish->args.push_back(std::move(call));
                 continue;
             }
-            if (type.floating()) {
-                s.fail("E0901", "float interpolation holes land in R5.9b (D965)", at);
-            }
             if (value->kind == Expr::Name && value->text == "$e") {
                 s.fail("E0107",
                        "main's error type cannot be printed: 'fails E' needs an integer, bool, "
@@ -17632,8 +17707,8 @@ class Checker {
                        at);
             }
             s.fail("E0102",
-                   "this hole type cannot be formatted: holes take integers, bool, char, "
-                   "StringView or a type conforming to 'fmt::Describe' (D603, SA.7)",
+                   "this hole type cannot be formatted: holes take integers, floats, bool, "
+                   "char, StringView or a type conforming to 'fmt::Describe' (D603, SA.7)",
                    at);
         }
         // The steps travel as one `Slice<bool>` view of a caller temp array (the R5.8a pack
