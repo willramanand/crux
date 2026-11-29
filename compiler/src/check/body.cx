@@ -188,6 +188,8 @@ pub struct B {
     rf_prev: ArrayList<u32>;
     /// check_match: the variants an unguarded arm names so far.
     m_covered: ArrayList<u8>;
+    /// method_of's last resolved receiver: the generic instance TypeId, 0 = a plain struct.
+    m_inst: u32;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -258,6 +260,7 @@ pub fn B.new(): B {
         rf_by_name: ArrayList<u32>.new(),
         rf_prev: ArrayList<u32>.new(),
         m_covered: ArrayList<u8>.new(),
+        m_inst: 0,
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -590,7 +593,7 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
                     return punt(b, "result-type".bytes());
                 }
             }
-        } else if (value != 0 && (tag == CxfTag.generics.raw() ||
+        } else if (value != 0 && ((tag == CxfTag.generics.raw() && rec == no_record) ||
                    tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
@@ -2970,7 +2973,7 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return no_record;
     }
     let rec = b.fn_by_name[id] - 1;
-    if (!callable(b, cx, v, rec)) {
+    if (!callable(b, cx, v, rec, 0)) {
         return no_record;
     }
     return rec;
@@ -2979,15 +2982,18 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
 // The callee forms the port calls: a recorded signature and none of the forms checker.cpp's
 // Call path special-cases (generic, variadic, `params`, builtin, async, closure, annotated,
 // target features, qualified members); else punts.
-fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32): bool {
+fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32, instance: u32): bool {
     var code: u32 = 0;
     if ((rec as usize) < b.rf_flags.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0) {
         code = b.rf_code[rec as usize];
     } else {
         code = callable_code(cx, v, rec);
     }
-    if (code == 0) {
+    if (code == 0 || (code == code_owner && instance != 0)) {
         return true;
+    }
+    if (code == code_owner) {
+        return punt(b, "call-owner".bytes()); // an owner-generic fn without an instance
     }
     if (code == code_signature) {
         return punt(b, "call-signature".bytes());
@@ -3006,6 +3012,8 @@ const code_signature: u32 = 1;
 const code_parameter: u32 = 2;
 const code_parameter_tag: u32 = 0x10000;
 const code_fn_tag: u32 = 0x20000;
+// Callable only on a generic instance's receiver (owner generics bound from it, D476).
+const code_owner: u32 = 0x40000;
 
 // callable's shape test over record `rec`'s declaration in its own unit's view `v`.
 fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
@@ -3016,6 +3024,7 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
     }
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
+    var owner = false;
     for (var i: usize = 0; i < pairs; i += 1) {
         let tag = v.extra[first + 2 * i];
         let value = v.extra[first + 2 * i + 1];
@@ -3030,8 +3039,10 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
                     return code_parameter_tag | pt;
                 }
             }
+        } else if (value != 0 && tag == CxfTag.owner_generics.raw()) {
+            owner = true;
         } else if (value != 0 && (tag == CxfTag.generics.raw() ||
-                   tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
+                   tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
                    tag == CxfTag.target_features.raw() ||
@@ -3041,6 +3052,9 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
                    tag == CxfTag.conformance_qualifier.raw())) {
             return code_fn_tag | tag;
         }
+    }
+    if (owner) {
+        return code_owner;
     }
     return 0;
 }
@@ -3097,6 +3111,7 @@ fn method_target(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
 
 // method_target's lookup over receiver type `t` (a path's or a checked receiver's).
 fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method: Slice<u8>): u32 {
+    b.m_inst = 0;
     if (slice::eq<u8>(method, "raw".bytes()) || slice::eq<u8>(method, "repr".bytes())) {
         punt(b, "method-distinct".bytes());
         return no_record;
@@ -3131,13 +3146,19 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     // Structure::name (the short name `Point` of `main.Point`) + '.' + the method.
     let k = (t - t_ref) as usize;
     let from = b.ty_start[k] as usize;
-    let to = b.ty_end[k] as usize;
+    var to = b.ty_end[k] as usize;
     var short = from;
+    var inst: u32 = 0;
     for (var i = from; i < to; i += 1) {
         if (b.ty_text[i] == b'<') {
-            // An instance's methods are its template's generic ones (D476).
-            punt(b, "method-instance".bytes());
-            return no_record;
+            // An instance's methods are its template's owner-generic ones (D476, D-P3.125).
+            if (declare::instance_template(cx, id) == 0) {
+                punt(b, "method-instance".bytes());
+                return no_record;
+            }
+            inst = id;
+            to = i;
+            break;
         }
         if (b.ty_text[i] == b'.') {
             short = i + 1;
@@ -3200,10 +3221,103 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         punt(b, "method-internal".bytes());
         return no_record;
     }
-    if (!callable(b, cx, v, rec)) {
+    if (!callable(b, cx, v, rec, inst)) {
         return no_record;
     }
+    b.m_inst = inst;
     return rec;
+}
+
+// Signature TypeId `t` of a method on instance `inst` (pattern `pat` = its `self` referent,
+// the template's own `Pair<T>`) with the owner parameters bound to the instance's args, else 0
+// (forms not substituted: punt).
+fn subst(cx: &mut C, t: u32, inst: u32, pat: u32): u32 {
+    if (inst == 0) {
+        return t;
+    }
+    if (t == pat) {
+        return inst;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_scalar) {
+        return t;
+    }
+    if (k == table::k_param) {
+        let name = declare::type_operand(cx, t);
+        let n = declare::instance_arity(cx, pat);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let a = declare::instance_arg(cx, pat, j);
+            if (declare::type_kind(cx, a) == table::k_param && declare::type_operand(cx, a) == name &&
+                declare::type_second(cx, a) == declare::type_second(cx, t)) {
+                return declare::instance_arg(cx, inst, j);
+            }
+        }
+        return 0;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        if (!declare::type_instance(cx, t)) {
+            return t;
+        }
+        // Another instance (`List<T>`): its args bound, an instance made already, else 0.
+        let n = declare::instance_arity(cx, t);
+        if (n == 0) {
+            return 0;
+        }
+        var args = ArrayList<u32>.new();
+        var same = true;
+        for (var j: u32 = 0; j < n; j += 1) {
+            let a = declare::instance_arg(cx, t, j);
+            let bound = subst(cx, a, inst, pat);
+            if (bound == 0) {
+                return 0;
+            }
+            same = same && bound == a;
+            args.push(bound);
+        }
+        if (same) {
+            return t;
+        }
+        return declare::bound_instance(cx, t, args.as_slice());
+    }
+    if (k == table::k_result) {
+        let value = declare::type_operand(cx, t);
+        let error = declare::type_second(cx, t);
+        let v = subst(cx, value, inst, pat);
+        let r = subst(cx, error, inst, pat);
+        if (v == 0 || r == 0) {
+            return 0;
+        }
+        return declare::make_type(cx, k, v, r);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        let operand = declare::type_operand(cx, t);
+        let inner = subst(cx, operand, inst, pat);
+        if (inner == 0) {
+            return 0;
+        }
+        let second = declare::type_second(cx, t);
+        return declare::make_type(cx, k, inner, second);
+    }
+    return 0;
+}
+
+// method_rest's `self` pattern for instance `inst`: record `rec`'s param 0 behind references.
+fn self_pattern(cx: &mut C, rec: u32, inst: u32): u32 {
+    if (inst == 0 || declare::sig_params(cx, rec) == 0) {
+        return 0;
+    }
+    var t = declare::sig_param(cx, rec, 0);
+    var k = declare::type_kind(cx, t);
+    while (k == table::k_shared || k == table::k_mut || k == table::k_owner) {
+        t = declare::type_operand(cx, t);
+        k = declare::type_kind(cx, t);
+    }
+    if (declare::instance_template(cx, t) == 0 ||
+        declare::instance_template(cx, t) != declare::instance_template(cx, inst)) {
+        return 0;
+    }
+    return t;
 }
 
 // A method call (checker.cpp Call -> MethodCall, D-P3.79): the receiver `a.b` becomes arg 0
@@ -3272,10 +3386,16 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         length(b, cx, v, e);
         return;
     }
+    let inst = b.m_inst;
     let flags = b.rf_flags[rec as usize];
     if ((flags & rf_self) == 0) {
         fail_at(b, cx, v, "E0102".bytes(), e,
                 "a factory/static method requires a type-qualified call".bytes());
+        return;
+    }
+    let pat = self_pattern(cx, rec, inst);
+    if (inst != 0 && pat == 0) {
+        punt(b, "method-instance-self".bytes());
         return;
     }
     if ((flags & rf_unsafe) != 0 && b.unsafe_depth == 0) {
@@ -3294,7 +3414,7 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         return;
     }
     let p0_id = declare::sig_param(cx, rec, 0);
-    let self_type = code_of(b, cx, p0_id);
+    let self_type = sig_code(b, cx, p0_id, inst, pat);
     if (self_type == t_none) {
         punt(b, "call-type".bytes());
         return;
@@ -3302,7 +3422,7 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
     receiver(b, cx, v, e, self_type);
     for (var i: u32 = 1; i < n && !b.stop; i += 1) {
         let id = declare::sig_param(cx, rec, i);
-        let t = code_of(b, cx, id);
+        let t = sig_code(b, cx, id, inst, pat);
         if (t == t_none) {
             punt(b, "call-type".bytes());
             return;
@@ -3314,13 +3434,25 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         return;
     }
     let rid = declare::sig_result(cx, rec);
-    let t = code_of(b, cx, rid);
+    let t = sig_code(b, cx, rid, inst, pat);
     if (t == t_none) {
         punt(b, "call-type".bytes());
         return;
     }
     set_type(b, e, t);
     b.n_call[e as usize] = rec + 1;
+}
+
+// code_of over signature TypeId `id` bound to instance `inst` (subst), else t_none.
+fn sig_code(b: &mut B, cx: &mut C, id: u32, inst: u32, pat: u32): u32 {
+    if (inst == 0) {
+        return code_of(b, cx, id);
+    }
+    let bound = subst(cx, id, inst, pat);
+    if (bound == 0) {
+        return t_none;
+    }
+    return code_of(b, cx, bound);
 }
 
 // `xs.len()` on an array / view (checker.cpp array_method + array_base): a Length node over
@@ -4080,7 +4212,7 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         punt(b, "module-bodyless".bytes());
         return no_record;
     }
-    if (!callable(b, cx, v, rec)) {
+    if (!callable(b, cx, v, rec, 0)) {
         return no_record;
     }
     return rec;
@@ -4530,6 +4662,21 @@ fn invalid_arithmetic(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e:
     return false;
 }
 
+// hint's call result: record `rec`'s result type, bound to method_of's instance (b.m_inst).
+fn result_code(b: &mut B, cx: &mut C, rec: u32): u32 {
+    let inst = b.m_inst;
+    let pat = self_pattern(cx, rec, inst);
+    let rid = declare::sig_result(cx, rec);
+    var t = t_none;
+    if (inst == 0 || pat != 0) {
+        t = sig_code(b, cx, rid, inst, pat);
+    }
+    if (t == t_none) {
+        punt(b, "call-type".bytes());
+    }
+    return t;
+}
+
 // checker.cpp `hint` for the c2 kinds (t_none = no hint).
 fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (e < b.n && v.subs[e as usize] == e_method_call) {
@@ -4546,12 +4693,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (rec == no_record) {
             return t_none;
         }
-        let rid = declare::sig_result(cx, rec);
-        let t = code_of(b, cx, rid);
-        if (t == t_none) {
-            punt(b, "call-type".bytes());
-        }
-        return t;
+        return result_code(b, cx, rec);
     }
     let k = kind(b, cx, v, e);
     if (k == e_length) {
@@ -4623,6 +4765,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_call) {
         let dot = method_dot(b, v, e);
         var rec = no_record;
+        b.m_inst = 0;
         if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
             rec = module_callee(b, cx, v, e); // checker.cpp hint: validate_qualification + find_function
         } else if (dot != 0) {
@@ -4636,12 +4779,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (rec == no_record) {
             return t_none;
         }
-        let rid = declare::sig_result(cx, rec);
-        let t = code_of(b, cx, rid);
-        if (t == t_none) {
-            punt(b, "call-type".bytes());
-        }
-        return t;
+        return result_code(b, cx, rec);
     }
     if (k == e_borrow || k == e_dereference) {
         let a0 = arg(b, cx, v, e, 0);

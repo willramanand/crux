@@ -5425,6 +5425,62 @@ BODY_RANGE_WANT = [
 BODY_RANGE_BODIES = 8
 BODY_RANGE_FAILED = 3
 BODY_RANGE_LINES = ['e 28 "" 221..233 "SliceMut<i32>"', 's 1 "s" "Slice<i32>"']
+# c3 part 3 (D-P3.125): methods on generic instances bind the owner parameters to the args.
+BODY_GENERIC_FILES = {
+    "main.cx": """module main;
+
+struct Pair<T> {
+    a: T;
+    b: T;
+}
+
+fn Pair.first(self: &Pair<T>): T {
+    return self.a;
+}
+
+fn Pair.put(self: &mut Pair<T>, x: T) {
+    self.a = x;
+}
+
+fn Pair.maybe(self: &Pair<T>): T? {
+    return self.a;
+}
+
+fn Pair.same(self: &Pair<T>): &Pair<T> {
+    return self;
+}
+
+fn store(p: Pair<i32>): i32 {
+    var q = p;
+    q.put(3);
+    return q.first();
+}
+
+fn chain(p: Pair<i64>): i64 {
+    return p.same().first();
+}
+
+fn wrong(p: Pair<i32>): i32 {
+    var q = p;
+    q.put(true);
+    return 0;
+}
+
+fn kept(p: Pair<bool>): bool {
+    let m = p.maybe();
+    return p.first();
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_GENERIC_WANT = ["expected i32, found bool"]
+BODY_GENERIC_BODIES = 9
+BODY_GENERIC_FAILED = 1
+BODY_GENERIC_LINES = ['e 4 "put" 363..371 "void"', 'e 4 "first" 444..460 "i64"',
+                      's 1 "m" "bool?"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5607,6 +5663,8 @@ def body_parity(cruxc, work):
                  BODY_MATCH_FAILED, BODY_MATCH_WANT, BODY_MATCH_LINES)
     body_project(cruxc, work, "bodies-range", BODY_RANGE_FILES, BODY_RANGE_BODIES,
                  BODY_RANGE_FAILED, BODY_RANGE_WANT, BODY_RANGE_LINES)
+    body_project(cruxc, work, "bodies-generic", BODY_GENERIC_FILES, BODY_GENERIC_BODIES,
+                 BODY_GENERIC_FAILED, BODY_GENERIC_WANT, BODY_GENERIC_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
