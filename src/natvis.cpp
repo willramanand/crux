@@ -33,7 +33,13 @@ std::string escape(std::string_view text) {
 std::string natvis_for(const Program& program, std::string_view fixed) {
     std::string entries;
     if (program.enumerations) {
+        std::vector<std::pair<std::string_view, const Enumeration*>> ordered;
+        ordered.reserve(program.enumerations->size());
         for (const auto& [key, enumeration] : *program.enumerations) {
+            ordered.emplace_back(key, enumeration);
+        }
+        std::ranges::sort(ordered, [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [key, enumeration] : ordered) {
             (void)key;
             if (!enumeration || enumeration->poisoned || enumeration->placeholder) {
                 continue;

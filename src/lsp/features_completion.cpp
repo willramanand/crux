@@ -794,7 +794,19 @@ class Collector {
     // Slice / SliceMut ones (one entry per name, as Checker::sealed_method answers), a scalar
     // its own.
     void sealed_members(const std::string& key, bool array) {
+        std::vector<std::string_view> names;
+        names.reserve(program.sealed_methods.size());
         for (const auto& [name, candidates] : program.sealed_methods) {
+            (void)candidates;
+            names.push_back(name);
+        }
+        std::ranges::sort(names);
+        for (const auto name_sv : names) {
+            const auto found = program.sealed_methods.find(name_sv);
+            if (found == program.sealed_methods.end()) {
+                continue;
+            }
+            const auto& [name, candidates] = *found;
             for (const Function* f : candidates) {
                 if (!f->method_type || (array ? f->method_type->form != Type::Array
                                               : f->method_type->form == Type::Array ||

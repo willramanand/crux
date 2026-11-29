@@ -423,7 +423,7 @@ static void refuse_std_internal(const Program& program, const Unit& from, const 
 // D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
 // bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
 static Type lang_item_type(const Program& program, std::string_view name) {
-    if (const auto found = program.structures->find(std::string(name));
+    if (const auto found = program.structures->find(name);
         found != program.structures->end()) {
         return found->second->type;
     }
@@ -5360,11 +5360,18 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
 // (project_associated finds no `Null.Device` yet) and reaches lowering unresolved (E9000). Once
 // every conformance is known, project such fields through the instance's arguments.
 static void reproject_instance_fields(Program& program) {
-    for (auto& [name, structure] : *program.structures) {
-        const Structure* generic = structure->instance_of;
-        if (!generic) {
-            continue;
+    std::vector<Structure*> instances;
+    instances.reserve(program.structure_instances.size());
+    for (const auto& [name, structure] : *program.structures) {
+        if (structure->instance_of) {
+            instances.push_back(structure);
         }
+    }
+    std::ranges::sort(instances, [](const Structure* a, const Structure* b) {
+        return a->type.name.str() < b->type.name.str();
+    });
+    for (Structure* structure : instances) {
+        const Structure* generic = structure->instance_of;
         std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
             if (const auto parts = projection_parts(t)) {
                 for (size_t i = 0;
@@ -6608,8 +6615,8 @@ class Checker {
     Module& module;
     Unit& unit;
     Program& program;
-    std::map<std::string, Function*> functions;
-    std::vector<std::map<std::string, Binding>> scopes{1};
+    StringUnorderedMap<Function*> functions;
+    std::vector<StringUnorderedMap<Binding>> scopes{1};
     // D1106: a `pub(pkg)` method whose module belongs to another package than this unit's.
     bool foreign_package_only(const Function& f, const Module& home) const {
         if (!f.package_only) {
@@ -8752,10 +8759,10 @@ class Checker {
                 e.text == "SliceMut.from_raw_parts_split") &&
                !local_root(e.text);
     }
-    bool local_root(const std::string& name) const {
-        auto root = name.substr(0, name.find('.'));
+    bool local_root(std::string_view name) const {
+        const auto root = name.substr(0, name.find('.'));
         for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
-            if (scope->contains(root)) {
+            if (!scope->empty() && scope->contains(root)) {
                 return true;
             }
         }
@@ -9647,8 +9654,10 @@ class Checker {
     Function* find_function(const std::string& name, Span span) {
         // A type param shadows a same-named global type (like a local `T`): checked first.
         const auto* param = static_bound_param(name);
-        if (!param && functions.contains(name)) {
-            return usable(functions.at(name));
+        if (!param) {
+            if (const auto found = functions.find(name); found != functions.end()) {
+                return usable(found->second);
+            }
         }
         if (param) {
             // R4-1 (D946): a requirement called on the type parameter, static dispatch.
@@ -13323,6 +13332,10 @@ class Checker {
     }
     // The type `MemoryOrder` (std::atomic), loaded whenever Atomic<T> / a fence is in use.
     Type memory_order_type() const {
+        if (const auto found = program.enumerations->find("std.atomic.MemoryOrder");
+            found != program.enumerations->end()) {
+            return found->second->type;
+        }
         for (const auto& [name, enumeration] : *program.enumerations) {
             if (is_atomic_module(enumeration->module_name) && enumeration->name == "MemoryOrder") {
                 return enumeration->type;
@@ -15219,12 +15232,12 @@ class Checker {
         e->text = name;
         if (name == "type_id" || name == "layout_id") {
             const char* want = name == "layout_id" ? "LayoutId" : "TypeId";
+            const std::string_view key =
+                name == "layout_id" ? "std.reflect.LayoutId" : "std.reflect.TypeId";
             Type tid;
-            for (const auto& [sname, st] : *program.structures) {
-                if (st->module_name == "std.reflect" && st->name == want) {
-                    tid = Type{sname};
-                    break;
-                }
+            if (const auto found = program.structures->find(key);
+                found != program.structures->end()) {
+                tid = Type{found->first};
             }
             if (tid.name == "void") {
                 s.fail("E9000",
@@ -15282,11 +15295,9 @@ class Checker {
             }
             const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             const auto* type_template = [&]() -> const Structure* {
-                for (const auto& [sname, st_ptr] : *program.structures) {
-                    if (st_ptr->module_name == "std.meta" && st_ptr->name == "Type" &&
-                        !st_ptr->instance_of) {
-                        return st_ptr;
-                    }
+                if (const auto found = program.structures->find("std.meta.Type");
+                    found != program.structures->end() && !found->second->instance_of) {
+                    return found->second;
                 }
                 return nullptr;
             }();
@@ -16791,18 +16802,44 @@ class Checker {
         expression(e, expected);
         return true;
     }
+    static std::optional<std::pair<std::string_view, std::string_view>>
+    operator_interface_method(std::string_view op, bool is_unary, bool allow_comparison) {
+        if (is_unary) {
+            if (op == "-") {
+                return std::pair<std::string_view, std::string_view>{"Neg", "neg"};
+            }
+            if (op == "~") {
+                return std::pair<std::string_view, std::string_view>{"BitNot", "bitnot"};
+            }
+            return std::nullopt;
+        }
+        static constexpr std::array<
+            std::pair<std::string_view, std::pair<std::string_view, std::string_view>>, 16>
+            table{{{"+", {"Add", "add"}},
+                   {"-", {"Sub", "sub"}},
+                   {"*", {"Mul", "mul"}},
+                   {"/", {"Div", "div"}},
+                   {"%", {"Rem", "rem"}},
+                   {"&", {"BitAnd", "bitand"}},
+                   {"|", {"BitOr", "bitor"}},
+                   {"^", {"BitXor", "bitxor"}},
+                   {"<<", {"Shl", "shl"}},
+                   {">>", {"Shr", "shr"}},
+                   {"==", {"Eq", "eq"}},
+                   {"!=", {"Eq", "eq"}},
+                   {"<", {"Order", "compare"}},
+                   {"<=", {"Order", "compare"}},
+                   {">", {"Order", "compare"}},
+                   {">=", {"Order", "compare"}}}};
+        const size_t limit = allow_comparison ? table.size() : 10;
+        for (size_t i = 0; i < limit; ++i) {
+            if (table[i].first == op) {
+                return table[i].second;
+            }
+        }
+        return std::nullopt;
+    }
     bool operator_call(E& e, const std::optional<Type>& expected) {
-        static const std::map<std::string, std::pair<std::string_view, std::string_view>,
-                              std::less<>>
-            binary = {{"+", {"Add", "add"}},       {"-", {"Sub", "sub"}},
-                      {"*", {"Mul", "mul"}},       {"/", {"Div", "div"}},
-                      {"%", {"Rem", "rem"}},       {"&", {"BitAnd", "bitand"}},
-                      {"|", {"BitOr", "bitor"}},   {"^", {"BitXor", "bitxor"}},
-                      {"<<", {"Shl", "shl"}},      {">>", {"Shr", "shr"}},
-                      {"==", {"Eq", "eq"}},        {"!=", {"Eq", "eq"}},
-                      {"<", {"Order", "compare"}}, {"<=", {"Order", "compare"}},
-                      {">", {"Order", "compare"}}, {">=", {"Order", "compare"}}},
-            unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
         const bool is_unary = e->kind == Expr::Unary;
         // L-6 (D1045): `.a | .b` (or `E.a | E.b`) where a `Flags<E>` is expected: the left
         // variant literal is a one-bit set, so the operator is the set's (no hint: `.a` alone
@@ -16855,15 +16892,14 @@ class Checker {
             return false;
         }
         const std::string op = e->text;
-        const auto& table = is_unary ? unary : binary;
-        const auto entry = table.find(op);
-        if (entry == table.end()) {
+        const auto entry = operator_interface_method(op, is_unary, true);
+        if (!entry) {
             s.fail("E0102",
                    "operator '" + op + "' cannot be overloaded (spec 11 Operators); " +
                        display_type(*left) + " has no built-in '" + op + "'",
                    e->span);
         }
-        const auto [interface_name, method] = entry->second;
+        const auto [interface_name, method] = *entry;
         const Interface* interface = ops_interface(interface_name);
         const auto key = conformance_key(program, *left);
         std::vector<Function*> candidates;
@@ -17190,7 +17226,8 @@ class Checker {
         if (e->kind != Expr::Call || e->type_args || e->text.empty() || local_root(e->text)) {
             return false;
         }
-        const auto* f = functions.contains(e->text) ? functions.at(e->text) : nullptr;
+        const auto fn_it = functions.find(e->text);
+        const auto* f = fn_it != functions.end() ? fn_it->second : nullptr;
         if (!f && e->text.find('.') != std::string::npos) {
             f = find_function(e->text, e->span);
         }
@@ -17312,10 +17349,9 @@ class Checker {
             } else if (query && *query == "type_name") {
                 return string_view_type(program);
             } else if (query && *query == "type_id") {
-                for (const auto& [sname, st] : *program.structures) {
-                    if (st->module_name == "std.reflect" && st->name == "TypeId") {
-                        return Type{sname};
-                    }
+                if (const auto found = program.structures->find("std.reflect.TypeId");
+                    found != program.structures->end()) {
+                    return Type{found->first};
                 }
             } else if (query && *query == "black_box") {
                 if (e->type_args && e->type_args->size() == 1 && !(*e->type_args)[0].value) {
@@ -17594,14 +17630,6 @@ class Checker {
     // user right (`k * v`) takes the statement method's result.
     std::optional<Type> operator_hint(std::string_view op, std::optional<Type> left,
                                       std::optional<Type> right, const E* rhs) {
-        static const std::map<std::string, std::pair<std::string_view, std::string_view>,
-                              std::less<>>
-            binary = {{"+", {"Add", "add"}},     {"-", {"Sub", "sub"}},
-                      {"*", {"Mul", "mul"}},     {"/", {"Div", "div"}},
-                      {"%", {"Rem", "rem"}},     {"&", {"BitAnd", "bitand"}},
-                      {"|", {"BitOr", "bitor"}}, {"^", {"BitXor", "bitxor"}},
-                      {"<<", {"Shl", "shl"}},    {">>", {"Shr", "shr"}}},
-            unary = {{"-", {"Neg", "neg"}}, {"~", {"BitNot", "bitnot"}}};
         const auto strip = [](std::optional<Type>& t) {
             while (t && t->reference()) {
                 t = *t->element;
@@ -17609,12 +17637,11 @@ class Checker {
         };
         strip(left);
         strip(right);
-        const auto& table = rhs ? binary : unary;
-        const auto entry = table.find(op);
-        if (entry == table.end() || !left || distinct_structure(program, *left)) {
+        const auto entry = operator_interface_method(op, rhs == nullptr, false);
+        if (!entry || !left || distinct_structure(program, *left)) {
             return {};
         }
-        const auto [interface_name, method] = entry->second;
+        const auto [interface_name, method] = *entry;
         if (rhs && right && user_operand(*right) && !distinct_structure(program, *right) &&
             left->form == Type::Named && (left->numeric() || left->name == "bool")) {
             auto found =
@@ -20655,11 +20682,9 @@ class Checker {
             }
             if (is_variants) {
                 const auto* variant_template = [&]() -> const Structure* {
-                    for (const auto& [sname, st_ptr] : *program.structures) {
-                        if (st_ptr->module_name == "std.meta" && st_ptr->name == "Variant" &&
-                            !st_ptr->instance_of) {
-                            return st_ptr;
-                        }
+                    if (const auto found = program.structures->find("std.meta.Variant");
+                        found != program.structures->end() && !found->second->instance_of) {
+                        return found->second;
                     }
                     return nullptr;
                 }();
@@ -20776,11 +20801,9 @@ class Checker {
                 }
             }
             const auto* field_template = [&]() -> const Structure* {
-                for (const auto& [sname, st_ptr] : *program.structures) {
-                    if (st_ptr->module_name == "std.meta" && st_ptr->name == "Field" &&
-                        !st_ptr->instance_of) {
-                        return st_ptr;
-                    }
+                if (const auto found = program.structures->find("std.meta.Field");
+                    found != program.structures->end() && !found->second->instance_of) {
+                    return found->second;
                 }
                 return nullptr;
             }();
@@ -21279,16 +21302,23 @@ class Checker {
             std::set<std::string> seen;
             // scopes[0] holds module constants; the editor lists module items itself.
             for (size_t i = scopes.size(); i-- > 1;) {
+                std::vector<std::pair<std::string, std::string>> level;
                 for (const auto& [local, binding] : scopes[i]) {
                     if (!seen.insert(local).second) {
                         continue;
                     }
                     auto declared = binding_declarations.find(binding.id);
-                    probe->locals.push_back(
-                        {local, declared != binding_declarations.end()
-                                    ? declared->second.detail
-                                    : std::string(binding.mut ? "var " : "let ") + local + ": " +
-                                          display_type(binding.type)});
+                    level.emplace_back(
+                        local, declared != binding_declarations.end()
+                                   ? declared->second.detail
+                                   : std::string(binding.mut ? "var " : "let ") + local + ": " +
+                                         display_type(binding.type));
+                }
+                std::ranges::sort(level, [](const auto& a, const auto& b) {
+                    return a.first < b.first;
+                });
+                for (auto& [local, detail] : level) {
+                    probe->locals.push_back({std::move(local), std::move(detail)});
                 }
             }
             return;
@@ -23927,8 +23957,8 @@ class Phases {
             return;
         }
         // Allocate semantic lookup state after loading. Moving a Program remains allocation-free.
-        program.structures = std::make_unique<std::map<std::string, Structure*>>();
-        program.enumerations = std::make_unique<std::map<std::string, Enumeration*>>();
+        program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+        program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
         program.type_name_budget = std::max(
             program.type_name_budget, source_bytes > SIZE_MAX / type_name_bytes_per_source_byte
                                           ? SIZE_MAX
@@ -23941,6 +23971,13 @@ class Phases {
         program.alias_result_budget = std::max(program.alias_result_budget, source_bytes);
     }
     void declare() {
+        size_t struct_count = 0, enum_count = 0;
+        for (const auto& unit : program.units) {
+            struct_count += unit->module.structures.size();
+            enum_count += unit->module.enumerations.size();
+        }
+        program.structures->reserve(program.structures->size() + struct_count);
+        program.enumerations->reserve(program.enumerations->size() + enum_count);
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
@@ -24055,8 +24092,10 @@ class Phases {
                     recover(source, [&] { declare(global.name, global.span, false); });
                 }
             }
-            module.constant_index = std::make_unique<std::map<std::string, size_t>>();
-            module.alias_index = std::make_unique<std::map<std::string, size_t>>();
+            module.constant_index = std::make_unique<StringUnorderedMap<size_t>>();
+            module.alias_index = std::make_unique<StringUnorderedMap<size_t>>();
+            module.constant_index->reserve(module.constants.size());
+            module.alias_index->reserve(module.aliases.size());
             for (size_t i = 0; i < module.constants.size(); ++i) {
                 enter(source, module.constants[i], [&] {
                     declare(module.constants[i].name, module.constants[i].span,
@@ -25950,7 +25989,7 @@ class Phases {
     // check_statements names the statement (non-struct target, alias, self-qualified path).
     // A foreign target (local interface, type elsewhere) registers the method on the struct,
     // one name per type (D566).
-    std::map<std::string, Structure*>::iterator statement_structure(Unit& unit, Function& f,
+    StringUnorderedMap<Structure*>::iterator statement_structure(Unit& unit, Function& f,
                                                                     const std::string& owner,
                                                                     const std::string& method) {
         auto& impl = unit.module.statement_records[*f.conformance_statement];
@@ -28039,8 +28078,13 @@ class Phases {
     void layouts() {
         program.checking_phase = Program::phase_other;
         if (!root_only || !program.nominal_layouts || !program.nominal_depths) {
-            program.nominal_layouts = std::make_unique<std::map<std::string, StorageLayout>>();
-            program.nominal_depths = std::make_unique<std::map<std::string, size_t>>();
+            program.nominal_layouts = std::make_unique<StringUnorderedMap<StorageLayout>>();
+            program.nominal_depths = std::make_unique<StringUnorderedMap<size_t>>();
+            if (program.structures && program.enumerations) {
+                const size_t total = program.structures->size() + program.enumerations->size();
+                program.nominal_layouts->reserve(total);
+                program.nominal_depths->reserve(total);
+            }
         }
         const auto measure = [&](Source& source, auto& declaration) {
             if (!declaration.generics.empty()) {
@@ -28476,7 +28520,11 @@ class Phases {
     }
     void bodies() {
         program.checking_phase = Program::phase_bodies;
-        program.nominal_contains_array = std::make_unique<std::map<std::string, bool>>();
+        program.nominal_contains_array = std::make_unique<StringUnorderedMap<bool>>();
+        if (program.structures && program.enumerations) {
+            program.nominal_contains_array->reserve(program.structures->size() +
+                                                    program.enumerations->size());
+        }
         check_associated_markers();
         const auto order = units_in_order();
         progress::reset_counts(order.size());

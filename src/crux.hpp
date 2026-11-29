@@ -22,6 +22,20 @@
 #include <vector>
 
 namespace crux {
+struct StringHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view sv) const noexcept {
+        return std::hash<std::string_view>{}(sv);
+    }
+    size_t operator()(const std::string& s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+    size_t operator()(const char* s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+};
+template <typename Value>
+using StringUnorderedMap = std::unordered_map<std::string, Value, StringHash, std::equal_to<>>;
 struct Span {
     size_t start = 0, end = 0;
 };
@@ -2165,7 +2179,7 @@ struct Module {
     std::vector<StaticAssertion> static_asserts;
     // Name -> position in `constants` / `aliases`, filled by the checker's declare pass so
     // lookups stay logarithmic on large (untrusted) modules. Boxed: Module moves stay noexcept.
-    std::unique_ptr<std::map<std::string, size_t>> constant_index, alias_index;
+    std::unique_ptr<StringUnorderedMap<size_t>> constant_index, alias_index;
     Span doc = {}; // `///` block directly above (doc::attach_doc_comments); empty = none
     // L4: every `@build::embed` / `@build::embed_text` literal the parser made (embed_pending),
     // in source order; load_program reads each file into its node. `start` = the node's first
@@ -2351,8 +2365,8 @@ struct Program {
     BuildConfig build = {};
     std::vector<std::unique_ptr<Unit>> units;
     std::vector<size_t> order;
-    std::unique_ptr<std::map<std::string, Structure*>> structures;
-    std::unique_ptr<std::map<std::string, Enumeration*>> enumerations;
+    std::unique_ptr<StringUnorderedMap<Structure*>> structures;
+    std::unique_ptr<StringUnorderedMap<Enumeration*>> enumerations;
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     // R4c c5 (D471): generic struct / enum instances (`Pair<u8, u64>`), one per name; each is
     // an ordinary nominal type in `structures` / `enumerations` under its instance name.
@@ -2381,10 +2395,10 @@ struct Program {
     // Per nominal type: exact storage, filled by the checker's layout pass before traits_final,
     // and (after traits_final) whether it holds an array by value. Memoized because nested
     // structs would otherwise be re-walked exponentially.
-    std::unique_ptr<std::map<std::string, StorageLayout>> nominal_layouts;
-    std::unique_ptr<std::map<std::string, bool>> nominal_contains_array;
+    std::unique_ptr<StringUnorderedMap<StorageLayout>> nominal_layouts;
+    std::unique_ptr<StringUnorderedMap<bool>> nominal_contains_array;
     // Aggregate nesting depth per entry of nominal_layouts (the layout pass's memo).
-    std::unique_ptr<std::map<std::string, size_t>> nominal_depths;
+    std::unique_ptr<StringUnorderedMap<size_t>> nominal_depths;
     // The unit a check phase is visiting (null outside the phase loops): an instance made
     // while it is units[0] is the root's, even through another unit's alias (root_made).
     const Unit* checking_unit = nullptr;
@@ -2399,7 +2413,7 @@ struct Program {
                          phase_other = 4, phase_never = 5;
     // R5c.1 (D-R5c.10): the sealed std methods on built-in types by method name, filled by the
     // signature pass (shipped std units only; they live as long as the program).
-    std::map<std::string, std::vector<Function*>> sealed_methods;
+    StringUnorderedMap<std::vector<Function*>> sealed_methods;
     bool phases_complete = false;
     bool borrows_checked = false;
     bool instance_bounds_ready = false; // D478, see instance_bound_checks

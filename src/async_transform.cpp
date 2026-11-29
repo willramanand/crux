@@ -944,6 +944,7 @@ void remeasure_async_frames(Program& program, const std::vector<const Structure*
     for (const auto& [op, source] : frames) {
         stale.insert(op);
     }
+    std::vector<std::pair<std::string_view, const Structure*>> extra_frames;
     for (const auto& [name, s] : *program.structures) {
         if (stale.contains(s) || !s->generics.empty() ||
             (s->type.traits && s->type.traits->parametric)) {
@@ -954,11 +955,17 @@ void remeasure_async_frames(Program& program, const std::vector<const Structure*
             if (std::ranges::any_of(s->fields, [&](const Field& field) {
                     return holds(field.type, *op, open, program);
                 })) {
-                frames.emplace_back(s, fallback);
+                extra_frames.emplace_back(name, s);
                 stale.insert(s);
                 break;
             }
         }
+    }
+    std::ranges::sort(extra_frames,
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [name, s] : extra_frames) {
+        (void)name;
+        frames.emplace_back(s, fallback);
     }
     for (const auto& [op, source] : frames) {
         program.nominal_layouts->erase(op->type.name.str());

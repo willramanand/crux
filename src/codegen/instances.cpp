@@ -2389,6 +2389,7 @@ void place_instances_in(const Program& program, Partition& result) {
             fresh.emplace_back(name, std::move(call));
         }
         // Collected first: instantiating below inserts into program.structures / enumerations.
+        std::ranges::sort(fresh, [](const auto& a, const auto& b) { return a.first < b.first; });
         const size_t before = program.structures->size() + program.enumerations->size();
         for (auto& [name, call] : fresh) {
             instantiator.instance(call, call->generic->span,
