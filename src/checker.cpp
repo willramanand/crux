@@ -6777,6 +6777,7 @@ class Checker {
             }
             checker.constant_initializer = constant;
             checker.allow_unsized = unsized;
+            checker.clear_hint_cache();
         }
     };
     Type result;
@@ -15944,6 +15945,15 @@ class Checker {
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
     bool infer_hint = false;
+    std::array<std::unordered_map<const Expr*, std::optional<Type>>, 2> hint_cache;
+    void invalidate_hint(const Expr* e) {
+        hint_cache[0].erase(e);
+        hint_cache[1].erase(e);
+    }
+    void clear_hint_cache() {
+        hint_cache[0].clear();
+        hint_cache[1].clear();
+    }
     // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
     bool allow_unsized = false;
     void array_base(E& e) {
@@ -17004,6 +17014,7 @@ class Checker {
         if (flag_left) {
             flag_receivers[call.get()] = *left;
         }
+        invalidate_hint(e.get());
         if (op == "!=") {
             e->args.clear();
             e->kind = Expr::Unary;
@@ -17011,11 +17022,9 @@ class Checker {
             e->args.push_back(std::move(call));
         } else if (ordering) {
             // `a < b` = `a.compare(&b).is_lt()` (std::ops Ordering methods).
-            static const std::map<std::string, std::string, std::less<>> test = {
-                {"<", "is_lt"}, {"<=", "is_le"}, {">", "is_gt"}, {">=", "is_ge"}};
             e->args.clear();
             e->kind = Expr::MethodCall;
-            e->text = test.find(op)->second;
+            e->text = op == "<" ? "is_lt" : op == "<=" ? "is_le" : op == ">" ? "is_gt" : "is_ge";
             e->args.push_back(std::move(call));
         } else {
             e = std::move(call);
@@ -17258,6 +17267,15 @@ class Checker {
         return false;
     }
     std::optional<Type> hint(const E& e) {
+        const size_t idx = infer_hint ? 1 : 0;
+        if (const auto hit = hint_cache[idx].find(e.get()); hit != hint_cache[idx].end()) {
+            return hit->second;
+        }
+        auto out = hint_uncached(e);
+        hint_cache[idx].insert_or_assign(e.get(), out);
+        return out;
+    }
+    std::optional<Type> hint_uncached(const E& e) {
         validate_qualification(e);
         if (e->kind == Expr::Try) {
             if (e->args[0]->kind == Expr::New) {
@@ -17422,7 +17440,7 @@ class Checker {
                 object->kind = Expr::Name;
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
-                auto type = hint(object);
+                auto type = hint_uncached(object);
                 const auto method = e->text.substr(dot + 1);
                 if (type && type->pointer() && pointer_method_info(method)) {
                     return pointer_method_type(*type, method, e->type_args.get());
@@ -18171,6 +18189,7 @@ class Checker {
             expression_value(e, std::move(expected));
             return;
         }
+        invalidate_hint(e.get());
         const bool unsized_allowed = allow_unsized;
         allow_unsized = false;
         validate_qualification(e);
@@ -19610,6 +19629,8 @@ class Checker {
                     s.fail("E0102", "null comparison requires an optional value", e->span);
                 }
                 auto value = std::move(e->args[value_index]);
+                invalidate_hint(e->args[0].get());
+                invalidate_hint(e->args[1].get());
                 e->args.clear();
                 e->args.push_back(std::move(value));
                 e->kind = Expr::OptionalTest;
@@ -21471,9 +21492,12 @@ class Checker {
         }
     }
     void check_constant(Constant& c) {
+        clear_hint_cache();
         if (!c.placeholder && (c.poisoned || recover(s, [&] { constant(c); }))) {
+            clear_hint_cache();
             return;
         }
+        clear_hint_cache();
         // Still bound, so uses abort silently instead of reporting an unknown name.
         c.poisoned = true;
         constant_initializer = false;
@@ -22312,7 +22336,11 @@ class Checker {
             });
         }
         for (auto& g : module.globals) {
-            if (g.is_static && !g.poisoned && !recover(s, [&] { static_value(g); })) {
+            if (g.is_static && !g.poisoned &&
+                !recover(s, [&] {
+                    const Unwind restore(*this);
+                    static_value(g);
+                })) {
                 g.poisoned = true;
             }
         }
