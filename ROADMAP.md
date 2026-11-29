@@ -1375,7 +1375,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       Check: .NET-invariant output vectors, 0 allocations for Writer / Buffer, every-hole-evaluated side-effect tests (D608)
       (F2 user `Format` / handler interfaces: after spec §11 interfaces)
       (core done R5.9a: Writer, Buffer.try_write, int / bool / char / text holes, D614 E0125; notes
-      r5-alloc-collections.md `### R5.9a`; next R5.9b floats)
+      r5-alloc-collections.md `### R5.9a`; R5.9b floats + `F[n]` done `float-fmt`; next R5.9c `E e G`)
 - [x] V0 `params` variadics (`docs/architecture/variadics.md` V0, D615-D621, D624): last param `params x: Slice<T>`,
       call site builds stack array, explicit slice pass-through, LSP signature help. Check: variadics.md
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
@@ -2271,6 +2271,11 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 - [x] if expression (user 2026-11-28, Vortex friction) (`if-expr`, D1107-D1111): `let x = if c { a } else { b };`,
       else-if chains, arm values without `;`, never arms; both parsers, fmt + fmt-cx, tree-sitter, spec section 7,
       manual ch 1 (docs/architecture/if-expression.md; carries hardening-debt.md `## if expression`)
+- [x] float formatting + bit casts (user 2026-11-28, Vortex friction) (`float-fmt`, D1112-D1117, = R5.9b + R5.9c `F`):
+      `{x}` shortest round trip (f32 own digits), `{x:F3}` exact half-even fixed, NaN / Infinity, Buffer
+      `write_f64` / `write_f32` / `_fixed`; std::math `cast_unsigned` / `cast_signed` / `to_bits` / `T.from_bits`
+      (scalar static calls, D1113); CPython vectors tests/vectors/fmt_float.json; manual ch 29 + ch 3
+      (string-format.md `## R5.9b`; carries hardening-debt.md `## float holes`)
 
 ## N Rename Crux -> Corax (backlog, user 2026-11-22: name 'Crux' is taken; not urgent)
 

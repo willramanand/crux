@@ -103,6 +103,33 @@ fn main(): i32 {
 A cast of a constant that cannot fit (`300 as u8`) is a compile-time error (`E0501`). `as` only converts
 between numeric types: `true as i32` is rejected (`E0102`); write `if (flag) { ... }` instead.
 
+To keep the bits instead of the value, `std::math` has same-width reinterprets (Rust names, D1112). They
+never fail:
+
+| Call | Result |
+|---|---|
+| `x.cast_unsigned()` on `i8` .. `i128`, `isize` | the two's-complement bits as `u8` .. `u128`, `usize` (`-1` -> max) |
+| `x.cast_signed()` on `u8` .. `u128`, `usize` | the bits read as the signed type of the same width |
+| `x.to_bits()` on `f32` / `f64` | the IEEE 754 bits as `u32` / `u64` (a NaN keeps its payload) |
+| `f32.from_bits(b)` / `f64.from_bits(b)` | the float with those bits |
+
+```crux run expect-exit=42
+module types::bit_casts;
+
+import std::math;
+
+fn main(): i32 {
+    let byte: u8 = 0xFF;
+    let signed = byte.cast_signed();              // -1, where `byte as i8` panics P0004
+    let back = signed.cast_unsigned();            // 255
+    let one = f32.from_bits(0x3F800000);          // 1.0
+    if (signed != -1 || back != 255 || one != 1.0 || (0.5 as f64).to_bits() != 0x3FE0000000000000) {
+        return 1;
+    }
+    return 42;
+}
+```
+
 Not yet: fallible conversion functions that return an error instead of trapping (spec §5; needs the standard
 library, ROADMAP R5).
 
@@ -531,14 +558,16 @@ fails `FormatOverflow` (D842). A hole is `{expr[,alignment][:format]}`:
 | Hole type | Formats | Example |
 |-----------|---------|---------|
 | integers (8 to 64 bits) | `D` decimal (default), `X` / `x` hex, `B` binary, each with optional minimum digits; signed `X` / `x` / `B` print the two's-complement bits of the type's width | `{n:X4}` -> `00FF` |
+| `f32`, `f64` | shortest round-trip text (default), `F` fixed with `n` fraction digits (`F` = `F2`) | `{x:F3}` -> `3.142` |
 | `bool` | `true` / `false` | `{ok}` |
 | `char` | the scalar | `{c}` |
 | `StringView`, `String` | the text | `{name}` |
 
 `,n` pads with spaces to `n` scalars, right-aligned; `,-n` left-aligns; nothing is truncated. The
 format is checked at compile time (`E0125`: unknown specifier, bad digits or alignment, a specifier on
-a non-integer hole). Output is .NET invariant-culture compatible (`tests/vectors/fmt_int.json`).
-Floats, `String.format` and writing into a `String` come in later R5.9 steps.
+a hole of the wrong type). Integer output is .NET invariant-culture compatible
+(`tests/vectors/fmt_int.json`); float holes are covered in [Formatting](29-formatting.md).
+`String.format` and writing into a `String` come in later R5.9 steps.
 
 ```crux run expect-exit=42
 module types::buffer_format;
@@ -576,7 +605,7 @@ import std::fmt::Buffer;
 fn main() {
     var storage: u8[8] = [0; 8];
     var buf = Buffer.over(&mut storage);
-    let r = buf.try_write($"{true:X}");   // E0125: specifiers apply to integer holes only
+    let r = buf.try_write($"{true:X}");   // E0125: specifiers apply to integer and float holes only
 }
 ```
 

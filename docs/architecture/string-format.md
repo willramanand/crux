@@ -132,3 +132,49 @@ semantic tokens / hover; docs/Crux_Language_Spec.md §3 + §10; docs/manual chap
 - F1 core (R5.9a, `r5-9a-fmt-core`, D842 in r5-alloc-collections.md Calls): `std::fmt` Writer / Buffer,
   handler lowering of `buf.try_write($"..")`, int / bool / char / text holes, D614 = E0125. Details:
   r5-alloc-collections.md `### R5.9a`. Not yet: Writer sink handler, floats (R5.9b/c), String.format (R5.9d).
+- R5.9b floats: see `## R5.9b` below.
+
+## R5.9b float holes + scalar bit casts (`float-fmt`, 2026-11-29, Vortex friction)
+
+Problem: Vortex HUD / log code had no way to print a float (`{x}` = E0901) and spelled `u8` <-> `i8`
+reinterprets as checked `as` (P0004 on 0x80..) or `memory::bitcast<..>`.
+
+- **D1112 bit-cast names = Rust's.** `std::math`: `x.cast_unsigned()` / `x.cast_signed()` on every same-width
+  integer pair (8..128 bits, `isize` / `usize`), `f32` / `f64` `.to_bits()` + `T.from_bits(bits)`. Kept Rust
+  names (std endian helpers already mirror Rust `from_le_bytes`); rejected `i8.from_bits(u8)` because
+  `from_bits` already means "from a raw unsigned pattern" (`Flags.from_bits`, `Ipv4Addr.from_bits`, floats).
+  Each is one `bitcast`, safe (Plain -> Plain); `as` stays the value conversion.
+- **D1113 scalar static calls.** `f32.from_bits(b)` was E0110 (the dotted name read as a module path; only the
+  compiler-known `T.from_be` family and `char.from_u32` worked). checker `scalar_static`: a single-dot call
+  whose root is a scalar type name finds a non-receiver fn of that exact name in this module, an imported
+  module or an imported symbol's module (impl_method's home set); two homes = E0101; none -> the old path.
+- **D1114 f32 shortest = generalized d2s.** `format_shortest(neg, mant, exp, mbits, bias)` runs Ryu's d2s with
+  the f64 tables for both widths: the 125-bit table precision covers any mantissa up to 53 bits and the
+  `q <= 21` / `q < 63` trailing-zero tests are exact for smaller inputs (just not minimal work). Checked against
+  a Python search oracle (fewest digits that round back, closest to the exact value) + 20k random f32
+  round trips through `parse_f32`. No f2s tables.
+- **D1115 hole lowering.** `{v}` / `{v:F3}` on an `f32` / `f64` -> `fmt_float(v as f64, bits, align, spec,
+  digits)` on the handler (`Buffer`, `io::Printer`); `f32` travels as its exact f64 plus `bits = 32` so the
+  shortest form uses f32 digits. Default = std `format_f64` / `format_f32` layout (ECMAScript ranges, `.0` on
+  integral values, `1e21`, `-0.0`; same as `std::json`), not .NET `R` (`42`, `1E+21`): a float hole always
+  reads as a float. Fixed = exact `BigInt` (m * 5^n shifted by e + n, round half to even on the dropped bits):
+  C / Rust / Python results, vectors from CPython `format(x, ".Nf")`. Digits past 1074 (the longest exact f64
+  fraction) are zeros the handler writes without storage, so `F999999999` needs no 1 GB scratch; a hole's
+  stack scratch is 1392 bytes for `F`, 32 for shortest.
+- **D1116 specifiers.** Floats take nothing or `F[n]`; `F` alone = `F2` (.NET `NumberDecimalDigits`); `D X x B`
+  on a float and `F` on an integer = E0125 (.NET prints `5.ToString("F2")` = `5.00`; refused: an integer
+  hole asking for fraction digits is more likely a wrong variable). `E e G` stay E0901 (R5.9c).
+- **D1117 non-finite text** = `NaN` / `Infinity` / `-Infinity` (spec D611, .NET invariant) for every float
+  spec; NaN sign / payload ignored. `-0.0` keeps its sign in both forms (`-0.00`), as C / Rust / Python /
+  .NET Core 3+.
+- API: `Buffer.write_f64` / `write_f32` / `write_f64_fixed(v, digits: u32)` / `write_f32_fixed` (whole or
+  nothing, run-time digits); `std::string::float.format_f32`, `format_f64_fixed` / `format_f32_fixed`,
+  `fixed_len_bound`, `FIXED_EXACT_DIGITS`; handler helpers `fmt::special_text` / `shortest_text` / `fixed_text`.
+- Files: stdlib/std/{fmt.cx, io/stdio.cx, math.cx, string/float.cx}, src/checker.cpp (`hole_format`,
+  `interpolation_handler`, `scalar_static`), scripts/gen_fmt_float_vectors.py -> tests/vectors/fmt_float.json
+  (1129 cases), manual ch 29 + ch 3.
+- Verification: test_fmt_float_vectors (O0 + O2), test_fmt_float_round_trip (20k f64 + f32 shortest, 20k
+  `F17` on [1, 2)), test_fmt_float_print (Printer), test_scalar_bit_casts, test_fmt_rejects rows; all fail
+  on the base binary.
+- Not yet: `E e G` (R5.9c); a fast path for small `F` precisions (BigInt each hole, ~2.7 KB zeroed stack);
+  shared Buffer / Printer hole formatter (hardening-debt R6a.4e row).

@@ -449,7 +449,8 @@ Entry format:
   the sign bit back and masks (a branch on every signed hash).
 - Proposal: a std / compiler-known same-width reinterpret (Rust `i32::cast_unsigned` /
   `to_bits`-style, Zig `@bitCast`), e.g. `v.cast_unsigned()` with R5c.1 sealed methods; ROADMAP row.
-- Outcome:
+- Outcome: `float-fmt` (2026-11-29, D1112): std::math `x.cast_unsigned()` / `x.cast_signed()` on every
+  same-width pair + `f32` / `f64` `to_bits` / `from_bits` (string-format.md `## R5.9b`).
 
 ## 2026-11-24 R5.10a severity low: std cannot conform `StringView` / `Slice<u8>` to an interface
 

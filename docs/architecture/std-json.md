@@ -17,7 +17,7 @@ reflect path (old D1121, hooks H2-H4) is dropped. Only H1 (std-declared `@json::
 - std has no `json` or `encoding` module (`stdlib/std/`). std-standards.md:20 says JSON = own code; :105 says RFC 8259 +
   I-JSON + JSONTestSuite.
 - Gaps under it: decimal -> float parse missing (ints only: `string.cx:337` `ParseInt`); shortest float write =
-  R5.9b (D965, unbuilt, ROADMAP:1192); `String` is no `fmt::Writer` yet (`string.cx:27`, R5.9d); `Arena` has no
+  R5.9b (D965, done `float-fmt`: `{x}` holes, `fmt::Buffer.write_f64`); `String` is no `fmt::Writer` yet (`string.cx:27`, R5.9d); `Arena` has no
   byte/slice API (`memory/arena.cx:115` `bump` private); field annotations = E0901 today (UA fixes).
 
 ## Approach

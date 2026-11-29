@@ -119,9 +119,10 @@ crux-fmt-s1.md slice 7. memory-model design doc (H4) not written yet; H4.1 `Inte
   char / text holes, `D X x B` + alignment, D614 checks; E0901 lifted for handler targets (D600 stays). Deps 5a.
   Check: .NET invariant int vectors (`tests/vectors/fmt_int.json`); every hole runs on overflow (D608); Counting 0
   allocs; hole borrowing receiver -> E0202; `$"{i}"` into Buffer within 10% of hand loop.
-- R5.9b [O] B float shortest round-trip (D965). Deps 9a. Check: Ryu vectors + 10^7 random round trips via strtod
+- R5.9b [x] B float shortest round-trip (D965; done `float-fmt` 2026-11-29 together with R5.9c's `F[n]`,
+  string-format.md `## R5.9b`). Deps 9a. Check: Ryu vectors + 10^7 random round trips via strtod
   oracle; `NaN` / `Infinity` / `-Infinity`.
-- R5.9c [O] B `F E e G` precision forms. Deps 9b. Check: committed .NET vectors, precision up to the .NET cap.
+- R5.9c [O] B `E e G` precision forms (`F[n]` done in R5.9b, D1116). Deps 9b. Check: committed .NET vectors, precision up to the .NET cap.
 - R5.9d [O] B `String.format(alloc?, ..)`, `String.append`, `ArrayList<u8>` Writer, lazy `assert` (D609), `{x:?}`
   built-ins (D625). Deps 9a, 5b. Check: holes not run when the assert holds (counter); Failing -> AllocError.
 - R5.9e [S] C grammars, LSP hover on format specs, manual text chapter, conformance. Deps 9a.

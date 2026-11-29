@@ -41,7 +41,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
-- `std::fmt` (19 items, `stdlib/std/fmt.cx`)
+- `std::fmt` (27 items, `stdlib/std/fmt.cx`)
 - `std::fs` (34 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
@@ -50,7 +50,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io` (20 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (10 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
-- `std::io::stdio` (31 items, `stdlib/std/io/stdio.cx`)
+- `std::io::stdio` (32 items, `stdlib/std/io/stdio.cx`)
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (1 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
@@ -61,7 +61,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
 - `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
 - `std::json::writer` (26 items, `stdlib/std/json/writer.cx`)
-- `std::math` (43 items, `stdlib/std/math.cx`)
+- `std::math` (59 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -104,7 +104,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::string` (48 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
-- `std::string::float` (5 items, `stdlib/std/string/float.cx`)
+- `std::string::float` (10 items, `stdlib/std/string/float.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (6 items, `stdlib/std/string/view.cx`)
@@ -775,6 +775,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Buffer.fmt_char` | fn | `pub fn Buffer.fmt_char(self: &mut Self, value: char, align: i64): bool` | A `char` hole: the scalar's UTF-8. |
 | `Buffer.fmt_unsigned` | fn | `pub fn Buffer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole. |
 | `Buffer.fmt_signed` | fn | `pub fn Buffer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole in decimal (`D`). |
+| `Buffer.fmt_float` | fn | `pub fn Buffer.fmt_float(self: &mut Self, value: f64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A float hole (D1115): `spec` 0 = the shortest text that parses back to the same value (`f32` digits when `bits` is 32), `F` = fixed with `digits` fraction digits; see `float_text`. |
+| `Buffer.write_f64` | fn | `pub fn Buffer.write_f64(self: &mut Self, value: f64) fails FormatOverflow` | Appends `value` as its shortest round-trip text (the `{v}` hole): `0.1` -> `"0.1"`, `42.0` -> `"42.0"`, `1e21` -> `"1e21"`, `-0.0` -> `"-0.0"`, `NaN`, `Infinity`, `-Infinity`. |
+| `Buffer.write_f32` | fn | `pub fn Buffer.write_f32(self: &mut Self, value: f32) fails FormatOverflow` | `write_f64` with the fewest digits that parse back to the same `f32`: `0.1f32` -> `"0.1"`. |
+| `Buffer.write_f64_fixed` | fn | `pub fn Buffer.write_f64_fixed(self: &mut Self, value: f64, digits: u32) fails FormatOverflow` | Appends `value` with exactly `digits` fraction digits (the `{v:F3}` hole), rounded half to even on the exact binary value (C `%.3f`, Rust `{:.3}`): `2.675` at 2 -> `"2.67"` (its exact value is 2.67... |
+| `Buffer.write_f32_fixed` | fn | `pub fn Buffer.write_f32_fixed(self: &mut Self, value: f32, digits: u32) fails FormatOverflow` | `write_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`). |
+| `special_text` | fn | `pub fn special_text(value: f64, out: SliceMut<u8>): usize` | The text of a non-finite float hole (`NaN`, `Infinity`, `-Infinity`; .NET invariant, D1117) into `out` (at least 9 bytes); 0 for a finite value. |
+| `shortest_text` | fn | `pub fn shortest_text(value: f64, bits: u64, out: SliceMut<u8>): usize` | The shortest round-trip text of a float hole into `out` (at least 32 bytes): `f32` digits when `bits` is 32. |
+| `fixed_text` | fn | `pub fn fixed_text(value: f64, digits: u64, out: SliceMut<u8>): (usize, u64)` | The fixed text of a finite float hole with `digits` fraction digits into `out` (at least `float::fixed_len_bound(float::FIXED_EXACT_DIGITS)` bytes), and how many zeros follow it: digits past `FIXED... |
 
 ## `std::fs`
 
@@ -961,6 +969,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Printer.fmt_char` | fn | `pub fn Printer.fmt_char(self: &mut Self, value: char, align: i64): bool` | A `char` hole. |
 | `Printer.fmt_unsigned` | fn | `pub fn Printer.fmt_unsigned(self: &mut Self, value: u64, align: i64, spec: u8, digits: u64 ): bool` | An unsigned integer hole (`spec` as in `std::fmt::Buffer.fmt_unsigned`). |
 | `Printer.fmt_signed` | fn | `pub fn Printer.fmt_signed(self: &mut Self, value: i64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A signed integer hole. |
+| `Printer.fmt_float` | fn | `pub fn Printer.fmt_float(self: &mut Self, value: f64, bits: u64, align: i64, spec: u8, digits: u64 ): bool` | A float hole (`spec` as in `std::fmt::Buffer.fmt_float`). |
 | `Stdout.flush` | fn | `pub fn Stdout.flush(self: &mut Self) fails Error` | Writes out what `print` / `println` hold for standard output (R6a.4f). |
 | `Stdout.write_str` | fn | `pub fn Stdout.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938: `out.write_str("..")` without `.bytes()`); see `write_all`. |
 | `Stderr.write_str` | fn | `pub fn Stderr.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938); see `write_all`. |
@@ -1273,6 +1282,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `i64.to_le_bytes` | fn | `pub fn i64.to_le_bytes(self: Self): u8[8]` | The little-endian bytes of `self` (Rust `i64::to_le_bytes`). |
 | `i64.from_be_bytes` | fn | `pub fn i64.from_be_bytes(bytes: u8[8]): i64` | `bytes` read as a big-endian `i64` (Rust `i64::from_be_bytes`). |
 | `i64.to_be_bytes` | fn | `pub fn i64.to_be_bytes(self: Self): u8[8]` | The big-endian bytes of `self` (Rust `i64::to_be_bytes`). |
+| `i8.cast_unsigned` | fn | `pub fn i8.cast_unsigned(self: Self): u8` | The two's-complement bits of `self` as a `u8` (Rust `i8::cast_unsigned`): `-1` -> `u8` max. |
+| `u8.cast_signed` | fn | `pub fn u8.cast_signed(self: Self): i8` | The bits of `self` read as a two's-complement `i8` (Rust `u8::cast_signed`). |
+| `i16.cast_unsigned` | fn | `pub fn i16.cast_unsigned(self: Self): u16` | The two's-complement bits of `self` as a `u16` (Rust `i16::cast_unsigned`): `-1` -> `u16` max. |
+| `u16.cast_signed` | fn | `pub fn u16.cast_signed(self: Self): i16` | The bits of `self` read as a two's-complement `i16` (Rust `u16::cast_signed`). |
+| `i32.cast_unsigned` | fn | `pub fn i32.cast_unsigned(self: Self): u32` | The two's-complement bits of `self` as a `u32` (Rust `i32::cast_unsigned`): `-1` -> `u32` max. |
+| `u32.cast_signed` | fn | `pub fn u32.cast_signed(self: Self): i32` | The bits of `self` read as a two's-complement `i32` (Rust `u32::cast_signed`). |
+| `i64.cast_unsigned` | fn | `pub fn i64.cast_unsigned(self: Self): u64` | The two's-complement bits of `self` as a `u64` (Rust `i64::cast_unsigned`): `-1` -> `u64` max. |
+| `u64.cast_signed` | fn | `pub fn u64.cast_signed(self: Self): i64` | The bits of `self` read as a two's-complement `i64` (Rust `u64::cast_signed`). |
+| `i128.cast_unsigned` | fn | `pub fn i128.cast_unsigned(self: Self): u128` | The two's-complement bits of `self` as a `u128` (Rust `i128::cast_unsigned`): `-1` -> `u128` max. |
+| `u128.cast_signed` | fn | `pub fn u128.cast_signed(self: Self): i128` | The bits of `self` read as a two's-complement `i128` (Rust `u128::cast_signed`). |
+| `isize.cast_unsigned` | fn | `pub fn isize.cast_unsigned(self: Self): usize` | The two's-complement bits of `self` as a `usize` (Rust `isize::cast_unsigned`): `-1` -> `usize` max. |
+| `usize.cast_signed` | fn | `pub fn usize.cast_signed(self: Self): isize` | The bits of `self` read as a two's-complement `isize` (Rust `usize::cast_signed`). |
+| `f32.to_bits` | fn | `pub fn f32.to_bits(self: Self): u32` | The IEEE 754 bits of `self` (Rust `f32::to_bits`); a NaN keeps its sign and payload. |
+| `f32.from_bits` | fn | `pub fn f32.from_bits(bits: u32): f32` | The `f32` with IEEE 754 bits `bits` (Rust `f32::from_bits`); every pattern is a valid `f32`. |
+| `f64.to_bits` | fn | `pub fn f64.to_bits(self: Self): u64` | The IEEE 754 bits of `self` (Rust `f64::to_bits`); a NaN keeps its sign and payload. |
+| `f64.from_bits` | fn | `pub fn f64.from_bits(bits: u64): f64` | The `f64` with IEEE 754 bits `bits` (Rust `f64::from_bits`); every pattern is a valid `f64`. |
 
 ## `std::math::linalg`
 
@@ -2627,6 +2652,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `parse_f64` | fn | `pub fn parse_f64(text: StringView): f64 fails ParseFloatError` | Parses `text` as a decimal `f64` (exact IEEE 754 round-to-nearest-even). |
 | `parse_f32` | fn | `pub fn parse_f32(text: StringView): f32 fails ParseFloatError` | Parses `text` as a decimal `f32` (exact IEEE 754 round-to-nearest-even, no double rounding). |
 | `format_f64` | fn | `pub fn format_f64(value: f64, out: SliceMut<u8>): usize` | Formats finite `value` using ECMAScript / JSON shortest round-trip notation into `out`. |
+| `format_f32` | fn | `pub fn format_f32(value: f32, out: SliceMut<u8>): usize` | Formats finite `value` like `format_f64`, with the fewest digits that parse back to the same `f32` (`parse_f32`): `0.1f32` -> `"0.1"`, not the `f64` digits of its exact value. |
+| `FIXED_EXACT_DIGITS:` | const | `pub const FIXED_EXACT_DIGITS: usize = 1074` | Fraction digits past which every finite `f64` (and `f32`) has only zeros: the smallest subnormal, 2^-1074, has 1074 decimal fraction digits. |
+| `fixed_len_bound` | fn | `pub fn fixed_len_bound(digits: usize): usize` | The most bytes `format_f64_fixed` / `format_f32_fixed` write for `digits` fraction digits: sign, 309 integer digits, point, the fraction. |
+| `format_f64_fixed` | fn | `pub fn format_f64_fixed(value: f64, digits: usize, out: SliceMut<u8>): usize` | Formats finite `value` in fixed notation with exactly `digits` fraction digits (no point when `digits` is 0), rounded half to even on the exact binary value like C `printf("%.*f")`, Rust `{:.N}` an... |
+| `format_f32_fixed` | fn | `pub fn format_f32_fixed(value: f32, digits: usize, out: SliceMut<u8>): usize` | `format_f64_fixed` on the exact value of an `f32` (`0.1f32` at 9 -> `"0.100000001"`). |
 
 ## `std::string::utf16`
 

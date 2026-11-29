@@ -38,6 +38,7 @@ Static site: `python scripts/build_manual.py` (output `build/manual-site/`, offl
 | 26 | [Async: `std::task`, `async fn`, `await`](26-async.md) | started (R9) |
 | 27 | [User annotations and `const for`](27-annotations.md) | written (UA) |
 | 28 | [Networking, cryptography, and compression](28-net-crypto-compress.md) | written (NC) |
+| 29 | [Formatting text: `$".."` holes and `std::fmt`](29-formatting.md) | started (R5.9b) |
 
 ## "Which one" tables (simplicity-review.md D-C222)
 
