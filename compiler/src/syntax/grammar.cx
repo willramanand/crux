@@ -128,7 +128,7 @@ pub ref struct G {
     /// C++ `builtins`: the `@ns::name` stack not attached yet (k_annotation ids) + each one's
     /// registry bits (host predicate mode 2); `fn_notes` = the ones the next fn node takes.
     builtins: ArrayList<u32>;
-    builtin_bits: ArrayList<u32>;
+    builtin_bits: ArrayList<u64>;
     fn_notes: ArrayList<u32>;
     /// The current declaration's `pub(std)` / `pub(pkg)` span (`std_end` 0 = none);
     /// `pkg`: it was `pub(pkg)` (D1106).
@@ -194,7 +194,7 @@ pub fn parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, nesting: us
         closures: ArrayList<u32>.new(),
         enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
-        builtin_bits: ArrayList<u32>.new(),
+        builtin_bits: ArrayList<u64>.new(),
         fn_notes: ArrayList<u32>.new(),
         std_start: 0,
         std_end: 0,
@@ -1750,7 +1750,7 @@ fn hole_parse(src: Slice<u8>, t: &Tokens, a: &mut Ast, host: CxfHost, depth: usi
         closures: ArrayList<u32>.new(),
         enclosing: ArrayList<u32>.new(),
         builtins: ArrayList<u32>.new(),
-        builtin_bits: ArrayList<u32>.new(),
+        builtin_bits: ArrayList<u64>.new(),
         fn_notes: ArrayList<u32>.new(),
         std_start: 0,
         std_end: 0,
@@ -5916,10 +5916,10 @@ const at_function: u32 = 512;
 const at_c_field: u32 = 1024;
 
 /// One host registry query (CxfHost.predicate, modes 2-4).
-fn registry(g: &mut G, name: Slice<u8>, value: Slice<u8>, mode: u32): u32 {
+fn registry(g: &mut G, name: Slice<u8>, value: Slice<u8>, mode: u32): u64 {
     let f = g.host.predicate;
     let context = g.host.context;
-    var r: u32 = 0;
+    var r: u64 = 0;
     unsafe {
         r = f(context, name.as_ptr(), name.len() as u64, value.as_ptr(), value.len() as u64, mode);
     }
@@ -6016,7 +6016,7 @@ fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
             return err(bail(g));
         }
     }
-    let argument = bits & 0xff;
+    let argument = (bits & 0xff) as u32;
     let a_start = start_at(g, start);
     let a = leaf(g, ast::k_annotation, 0, a_start, ne, name_id);
     add(g, a, CxfTag.space, space_id);
@@ -6130,8 +6130,8 @@ fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
 fn attach_builtins(g: &mut G, into: u32, target: u32) fails Stop {
     for (var i: usize = 0; i < g.builtins.len(); i += 1) {
         let bits = g.builtin_bits[i];
-        let targets = (bits >> 8) & 0xfff;
-        let refused = bits >> 20;
+        let targets = ((bits >> 8) & 0xffffff) as u32;
+        let refused = ((bits >> 32) & 0xffffff) as u32;
         if ((targets & target) == 0 || (refused & target) != 0) {
             return err(bail(g));
         }
@@ -6320,7 +6320,7 @@ fn predicate_value(g: &mut G, name: usize, value: u32): bool {
     let name_bytes = g.src[ns..ne];
     let f = g.host.predicate;
     let context = g.host.context;
-    var known: u32 = 0;
+    var known: u64 = 0;
     unsafe {
         known = f(context, name_bytes.as_ptr(), name_bytes.len() as u64, name_bytes.as_ptr(), 0, 0);
     }
@@ -6328,7 +6328,7 @@ fn predicate_value(g: &mut G, name: usize, value: u32): bool {
         return false;
     }
     let value_bytes = (*g.a).string_bytes(value);
-    var valid: u32 = 0;
+    var valid: u64 = 0;
     unsafe {
         valid = f(context, name_bytes.as_ptr(), name_bytes.len() as u64, value_bytes.as_ptr(), value_bytes.len() as u64, 1);
     }

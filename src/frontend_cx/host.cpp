@@ -43,15 +43,20 @@ std::string_view host_bytes(const uint8_t* bytes, uint64_t len) {
 }
 
 // A registry entry for the Crux parser (abi.cx CxfHost.predicate mode 2): bits 0-7 = argument + 1,
-// 8-19 = the targets it attaches to, 20-31 = the targets it is refused on (E0901, not landed).
-uint32_t annotation_bits(const annotations::Entry& entry) {
-    const unsigned refused = entry.lands.empty() ? 0U : (~entry.effective & 0xfffU);
-    return (static_cast<uint32_t>(entry.argument) + 1U) | ((entry.targets & 0xfffU) << 8U) |
-           (refused << 20U);
+// 8-31 = the targets it attaches to, 32-55 = the targets it is refused on (E0901, not landed).
+// 24-bit target fields: annotations::Target already uses bit 12 (Variant).
+uint64_t annotation_bits(const annotations::Entry& entry) {
+    constexpr uint64_t target_mask = 0xffffffU;
+    // UA3: the 12-bit fields of ABI 6 dropped `Variant` (bit 12); the highest Target must fit.
+    static_assert(uint64_t{annotations::Variant} <= target_mask &&
+                  uint64_t{annotations::Enum} <= target_mask);
+    const uint64_t refused = entry.lands.empty() ? 0U : (~uint64_t{entry.effective} & target_mask);
+    return (static_cast<uint64_t>(entry.argument) + 1U) |
+           ((uint64_t{entry.targets} & target_mask) << 8U) | (refused << 32U);
 }
 
 // The target predicate tables (target.hpp) for the Crux parser's `@if` checks.
-uint32_t host_predicate(void* /*context*/, const uint8_t* name, uint64_t name_len,
+uint64_t host_predicate(void* /*context*/, const uint8_t* name, uint64_t name_len,
                         const uint8_t* value, uint64_t value_len, uint32_t mode) {
     if (mode == 0) {
         return condition_predicate(host_bytes(name, name_len)) ? 1 : 0;

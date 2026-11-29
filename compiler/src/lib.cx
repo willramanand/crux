@@ -700,7 +700,7 @@ extern C fn no_clock(context: void*?): u64 {
     return 0;
 }
 
-extern C fn no_predicate(context: void*?, name: (const u8*)?, name_len: u64, value: (const u8*)?, value_len: u64, mode: u32): u32 {
+extern C fn no_predicate(context: void*?, name: (const u8*)?, name_len: u64, value: (const u8*)?, value_len: u64, mode: u32): u64 {
     discard context;
     discard name;
     discard name_len;
