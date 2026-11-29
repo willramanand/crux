@@ -479,7 +479,8 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         let f = declare::fn_node(cx, k);
         b.rf_unit[k as usize] = u;
         let id = declare::fn_name(cx, k) as usize;
-        if (id != 0) {
+        let is_dtor = f != 0 && (f as usize) < v.kinds.len() && is_destructor(v, f);
+        if (id != 0 && !is_dtor) {
             if (b.rf_by_name.len() <= id) {
                 b.rf_by_name.resize_zeroed(id + 1);
             }
@@ -666,7 +667,7 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
             b.fn_rec[node as usize] = k + 1;
         }
         let id = declare::fn_name(cx, k) as usize;
-        if (id != 0) {
+        if (id != 0 && !(node != 0 && (node as usize) < v.kinds.len() && is_destructor(v, node))) {
             if (b.fn_by_name.len() <= id) {
                 b.fn_by_name.resize_zeroed(id + 1);
             }
@@ -820,9 +821,27 @@ fn unsupported(b: &mut B) {
     b.unsupported += 1;
 }
 
+fn is_destructor(v: &View, f: u32): bool {
+    let dt = view::text(v, view::num(v, f, CxfTag.destructor_target, 0));
+    return dt.len() != 0;
+}
+
+fn print_annotation(v: &View, f: u32): u32 {
+    let n = view::count(v, f, CxfTag.annotations);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let a = view::nth(v, f, CxfTag.annotations, i);
+        if (a != 0 && (a as usize) < v.kinds.len() && v.kinds[a as usize] == ast::k_annotation &&
+            slice::eq<u8>(view::text(v, view::num(v, a, CxfTag.space, 0)), "runtime".bytes()) &&
+            slice::eq<u8>(view::name(v, a), "print".bytes())) {
+            return a;
+        }
+    }
+    return 0;
+}
+
 // The fn shapes the port checks: no generics / closures / async / gen / const fns, methods,
-// statement members, annotations, target features or lazy bodies. Parameter + result types
-// come from the declare pass's recorded signature (D-P3.73), else must be scalar nodes.
+// statement members, target features or lazy bodies. Parameter + result types come from the
+// declare pass's recorded signature (D-P3.73), else must be scalar nodes.
 fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
@@ -838,7 +857,8 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
             b.g_linear = true;
         }
     }
-    // A method's owner parameters (`Pair.m` sees `Pair<linear T>`'s T).
+    // A method's or destructor's owner parameters (`Pair.m` / `drop fn Pair` sees `Pair<linear T>`'s T).
+    let dtarget = view::text(v, view::num(v, f, CxfTag.destructor_target, 0));
     let fname = view::name(v, f);
     var dot: usize = 0;
     for (var k: usize = 0; k < fname.len(); k += 1) {
@@ -846,11 +866,17 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
             dot = k;
         }
     }
-    if (dot != 0) {
+    var owner_name = fname[..0];
+    if (dtarget.len() != 0) {
+        owner_name = dtarget;
+    } else if (dot != 0) {
+        owner_name = fname[..dot];
+    }
+    if (owner_name.len() != 0) {
         b.d_scratch.clear();
         b.d_scratch.extend_from_slice(view::name(v, v.root));
         b.d_scratch.push(b'.');
-        b.d_scratch.extend_from_slice(fname[..dot]);
+        b.d_scratch.extend_from_slice(owner_name);
         let nid = declare::find_name(cx, b.d_scratch.as_slice());
         if (nid != 0) {
             let st = declare::make_type(cx, table::k_struct, nid, 0);
@@ -917,10 +943,11 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
         } else if (value != 0 && ((tag == CxfTag.generics.raw() && rec == no_record) ||
                    tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
-                   tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
+                   tag == CxfTag.closure.raw() ||
+                   (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0 &&
+                    !declare::unit_std(cx, b.unit_index)) ||
                    tag == CxfTag.target_features.raw() || tag == CxfTag.lazy_body.raw() ||
                    (tag == CxfTag.never_result.raw() && rec == no_record) ||
-                   tag == CxfTag.destructor_target.raw() ||
                    tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw())) {
             return punt_tag(b, "fn-tag-".bytes(), tag);
         }
@@ -929,9 +956,11 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
         b.result = t_void;
     }
     let name = view::name(v, f);
-    for (var k: usize = 0; k < name.len(); k += 1) {
-        if ((name[k] == b'.' && rec == no_record) || name[k] == b':' || name[k] == b'$') {
-            return punt(b, "method".bytes());
+    if (dtarget.len() == 0 || rec == no_record) {
+        for (var k: usize = 0; k < name.len(); k += 1) {
+            if ((name[k] == b'.' && rec == no_record) || name[k] == b':' || name[k] == b'$') {
+                return punt(b, "method".bytes());
+            }
         }
     }
     return true;
@@ -1597,7 +1626,11 @@ fn cflag(b: &mut B, id: u32): u8 {
 
 fn set_value(b: &mut B, id: u32) {
     let x = b.value;
-    set_const(b, id, c_int, x);
+    if (b.wide) {
+        set_const(b, id, c_wide, x);
+    } else {
+        set_const(b, id, c_int, x);
+    }
 }
 
 fn cvalue(b: &mut B, id: u32): i64 {
@@ -1831,8 +1864,8 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
         if (i == 0 && owner_deref_node(b, v, id)) {
             return b.n_over[id as usize];
         }
-        if (i == 0 && (sub == e_index || sub == e_method_call || sub == e_member) && live(b, id) &&
-            b.n_over[id as usize] != 0) {
+        if (i == 0 && (sub == e_index || sub == e_method_call || sub == e_member || sub == e_borrow) &&
+            live(b, id) && b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
         }
         let given = view::count(v, id, CxfTag.args);
@@ -2490,7 +2523,19 @@ fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool
         return true;
     }
     if (k == e_integer) {
-        return t != t_bool && literal(v, x) == lit_number && literal_value(b, view::name(v, x), t);
+        if (t == t_bool || literal(v, x) != lit_number) {
+            return false;
+        }
+        if (literal_value(b, view::name(v, x), t)) {
+            b.wide = false;
+            return true;
+        }
+        if (wide_literal(b, v, x, t)) {
+            b.wide = true;
+            b.value = u64_bits_i64(b.magnitude);
+            return true;
+        }
+        return false;
     }
     if (k == e_name) {
         let name = view::name(v, x);
@@ -2507,6 +2552,7 @@ fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool
             if (t != t_bool || !const_eval(b, cx, v, a, t, depth + 1)) {
                 return false;
             }
+            b.wide = false;
             b.value = 1 - b.value;
             return true;
         }
@@ -2515,23 +2561,34 @@ fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool
         }
         if (is_op(op, "-") && (a as usize) < v.kinds.len() && v.kinds[a as usize] == ast::k_expr &&
             v.subs[a as usize] == e_integer && literal(v, a) == lit_number) {
+            b.wide = false;
             return negative_literal(b, view::name(v, a), t);
         }
         if (!const_eval(b, cx, v, a, t, depth + 1)) {
             return false;
         }
         let y = b.value;
+        let yw = b.wide;
         if (is_op(op, "-") || is_op(op, "-%")) {
-            return fold_core(b, op, 0, y, t) == fold_ok;
+            var fy = c_int;
+            if (yw) {
+                fy = c_wide;
+            }
+            return fold_wide_core(b, op, c_int, 0, fy, y, t) == fold_ok;
         }
         if (is_op(op, "~")) {
             if (signed(t)) {
+                b.wide = false;
                 b.value = ~y;
                 return true;
             }
             if (bits(t) >= 64) {
-                return false;
+                let r = ~i64_bits_u64(y);
+                b.wide = r > (i64_max as u64);
+                b.value = u64_bits_i64(r);
+                return true;
             }
+            b.wide = false;
             b.value = (~y) & (max_u64(t) as i64);
             return true;
         }
@@ -2556,6 +2613,10 @@ fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool
         return false;
     }
     let lv = b.value;
+    var fl = c_int;
+    if (b.wide) {
+        fl = c_wide;
+    }
     if (is_op(op, "<<") || is_op(op, ">>")) {
         if (!shift_count(b, cx, v, r, depth + 1)) {
             return false;
@@ -2564,7 +2625,11 @@ fn const_eval(b: &mut B, cx: &mut C, v: &View, x: u32, t: u32, depth: u32): bool
         return false;
     }
     let rv = b.value;
-    return fold_core(b, op, lv, rv, t) == fold_ok;
+    var fr = c_int;
+    if (b.wide) {
+        fr = c_wide;
+    }
+    return fold_wide_core(b, op, fl, lv, fr, rv, t) == fold_ok;
 }
 
 // A constant shift count (checked against no hint): a number literal (as i32) or a bare
@@ -2587,6 +2652,7 @@ fn shift_count(b: &mut B, cx: &mut C, v: &View, x: u32, depth: u32): bool {
 // A number literal's value when it is well formed and fits `t` (integer's accepting path, no
 // diagnostics); b.value.
 fn literal_value(b: &mut B, digits: Slice<u8>, t: u32): bool {
+    b.wide = false;
     let m = literal_magnitude(b, digits, max_u64(t));
     if (!m) {
         return false;
@@ -2730,32 +2796,78 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
     raw_value_check(b, cx, v, e);
 }
 
-// checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; owners and arrays (view forms)
-// punt.
-fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
+// checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; `&o` dereferences an owner when
+// a reference to its element is expected; `&arr` produces a Slice / SliceMut when expected.
+fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let a = arg(b, cx, v, e, 0);
     place_expression(b, cx, v, a);
     if (b.stop) {
         return;
     }
-    let at = ty(b, a);
-    let ak = ref_kind(b, at);
-    if (ak == table::k_owner || ak == table::k_array) {
-        punt(b, "borrow-operand".bytes());
-        return;
+    var target_a = a;
+    var at = ty(b, a);
+    var ak = ref_kind(b, at);
+    if (ak == table::k_owner && expected >= t_ref &&
+        (ref_kind(b, expected) == table::k_shared || ref_kind(b, expected) == table::k_mut)) {
+        let owner_el = declare::type_operand(cx, b.ty_id[(at - t_ref) as usize]);
+        let exp_el = declare::type_operand(cx, b.ty_id[(expected - t_ref) as usize]);
+        if (owner_el == exp_el) {
+            if (declare::type_kind(cx, owner_el) == table::k_dyn) {
+                say(b, "an interface reference ".bytes());
+                say_type(b, cx, at);
+                fail_at(b, cx, v, "E0102".bytes(), a,
+                        " has no readable referent; call its methods".bytes());
+                return;
+            }
+            let inner = code_of(b, cx, owner_el);
+            if (inner == t_none) {
+                punt(b, "borrow-type".bytes());
+                return;
+            }
+            let node = place_of(b, cx, v, e, a);
+            var dmut = b.n_mut[a as usize];
+            if (node != a) {
+                dmut = 1;
+                b.n_mut[node as usize] = 1;
+            }
+            let ns = start(b, cx, v, node);
+            let nx = end(b, cx, v, node);
+            let deref = synth(b, e_dereference, e, ns, nx, node, 0, 0, 0);
+            set_type(b, deref, inner);
+            b.n_mut[deref as usize] = dmut;
+            b.n_over[e as usize] = deref;
+            target_a = deref;
+            at = inner;
+            ak = ref_kind(b, at);
+        }
     }
-    if (!is_place(b, cx, v, a)) {
+    if (!is_place(b, cx, v, target_a)) {
         fail_at(b, cx, v, "E0106".bytes(), e, "a borrow requires an addressable place".bytes());
         return;
     }
+    if (foreign_global_root(b, cx, v, target_a)) {
+        fail_at(b, cx, v, "E0601".bytes(), e,
+                "a safe reference to C storage cannot be formed; take `&raw` / `&raw mut` in an `unsafe { }` block".bytes());
+        return;
+    }
     let exclusive = slice::eq<u8>(view::name(v, e), "&mut".bytes());
-    if (exclusive && b.n_mut[a as usize] == 0 && !mutable_index(b, cx, v, a)) {
+    if (exclusive && b.n_mut[target_a as usize] == 0 && !mutable_index(b, cx, v, target_a)) {
         fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive borrow requires a mutable place".bytes());
         return;
     }
     var form = table::k_shared;
     if (exclusive) {
         form = table::k_mut;
+    }
+    if (ak == table::k_array && expected >= t_ref && ref_kind(b, expected) == form) {
+        let exp_el = declare::type_operand(cx, b.ty_id[(expected - t_ref) as usize]);
+        if (declare::type_kind(cx, exp_el) == table::k_array &&
+            declare::type_second(cx, exp_el) == table::unsized &&
+            declare::type_operand(cx, exp_el) ==
+                declare::type_operand(cx, b.ty_id[(at - t_ref) as usize])) {
+            set_type(b, e, expected);
+            return;
+        }
     }
     let element = type_id(b, cx, at);
     let id = declare::make_type(cx, form, element, 0);
@@ -2927,6 +3039,29 @@ fn const_pointer_root(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
     let operand = arg(b, cx, v, root, 0);
     let ot = ty(b, operand);
     return ref_kind(b, ot) == table::k_cptr;
+}
+
+fn foreign_global_root(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
+    var root = place;
+    var rk = kind(b, cx, v, root);
+    while (rk == e_member || rk == e_index) {
+        let base = arg(b, cx, v, root, 0);
+        let bt = ty(b, base);
+        let bk = ref_kind(b, bt);
+        if (bk == table::k_shared || bk == table::k_mut) {
+            break;
+        }
+        root = base;
+        rk = kind(b, cx, v, root);
+    }
+    if (rk != e_name || root >= b.n || lookup(b, cx, v, root) != no_local) {
+        return false;
+    }
+    let name = view::name(v, root);
+    if (dotted(name) || declare::unit_global(cx, b.unit_index, name) == 0) {
+        return false;
+    }
+    return (declare::unit_global_flags(cx) & 1) != 0;
 }
 
 // 0 = `static` (E0862), 1 = `extern C let` (E0602), 255 = neither.
@@ -4819,7 +4954,7 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     } else if (k == e_member) {
         member(b, cx, v, e);
     } else if (k == e_borrow) {
-        borrow(b, cx, v, e);
+        borrow(b, cx, v, e, expected);
     } else if (k == e_dereference) {
         dereference(b, cx, v, e);
     } else if (k == e_raw_address) {
@@ -5271,6 +5406,7 @@ fn integer_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
 // checker.cpp `integer`: the literal's value in `t` (b.value), else E0003 / E0501 (or a punt
 // past i64).
 fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): bool {
+    b.wide = false;
     let digits = view::name(v, e);
     var base: u64 = 10;
     var i: usize = 0;
@@ -5335,7 +5471,9 @@ fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): boo
         return true;
     }
     if (value > top) {
-        return punt(b, "const-wide".bytes());
+        b.wide = true;
+        b.value = u64_bits_i64(value);
+        return true;
     }
     b.value = value as i64;
     return true;
@@ -5411,6 +5549,15 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
         } else {
             let x = cvalue(b, a);
             set_const(b, e, c_int, x);
+        }
+    } else if (flag == c_wide) {
+        if (floating(t)) {
+            set_const(b, e, c_float, 0);
+        } else if (signed(t) || bits(t) < 64) {
+            fail_at(b, cx, v, "E0501".bytes(), e, "constant checked cast is out of range".bytes());
+        } else {
+            let x = cvalue(b, a);
+            set_const(b, e, c_wide, x);
         }
     } else if (flag != c_none) {
         punt(b, "float-cast".bytes());
@@ -5628,7 +5775,8 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
             generic = true;
         } else if (value != 0 && (tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
-                   tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
+                   tag == CxfTag.closure.raw() ||
+                   (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0) ||
                    tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
@@ -7204,12 +7352,10 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     let id = b.ty_id[(bt - t_ref) as usize];
     let length = declare::type_second(cx, id);
-    if (cflag(b, a1) == c_wide && length != table::unsized) {
-        punt(b, "const-wide".bytes()); // checker.cpp: out of bounds (E0501)
-        return;
-    }
-    if (cflag(b, a1) == c_int && length != table::unsized && cvalue(b, a1) >= 0 &&
-        cvalue(b, a1) as u64 >= length as u64) {
+    if (length != table::unsized &&
+        (cflag(b, a1) == c_wide ||
+         (cflag(b, a1) == c_int && cvalue(b, a1) >= 0 &&
+          cvalue(b, a1) as u64 >= length as u64))) {
         say(b, "constant index is out of bounds for ".bytes());
         say_ref(b, bt);
         fail_node(b, cx, v, "E0501".bytes(), a1);
@@ -7489,8 +7635,7 @@ fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, ac
             return;
         }
     }
-    if (cflag(b, a1) == c_unknown || (a2 != 0 && cflag(b, a2) == c_unknown) ||
-        cflag(b, a1) == c_wide || (a2 != 0 && cflag(b, a2) == c_wide)) {
+    if (cflag(b, a1) == c_unknown || (a2 != 0 && cflag(b, a2) == c_unknown)) {
         punt(b, "range-const".bytes());
         return;
     }
@@ -7498,15 +7643,20 @@ fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, ac
     let length = declare::type_second(cx, id);
     if (length != table::unsized) {
         let n = length as i64;
-        let has_start = cflag(b, a1) == c_int;
+        let f1 = cflag(b, a1);
+        let has_start = f1 == c_int || f1 == c_wide;
         let first = cvalue(b, a1);
-        var has_end = true;
+        var f2 = c_int;
         var last = n;
         if (a2 != 0) {
-            has_end = cflag(b, a2) == c_int;
+            f2 = cflag(b, a2);
             last = cvalue(b, a2);
         }
-        if ((has_start && first > n) || (has_end && last > n) || (has_start && has_end && first > last)) {
+        let has_end = f2 == c_int || f2 == c_wide;
+        let bad_start = has_start && (f1 == c_wide || first > n);
+        let bad_end = has_end && (f2 == c_wide || last > n);
+        let bad_order = has_start && has_end && (f1 == c_wide || (f2 != c_wide && first > last));
+        if (bad_start || bad_end || bad_order) {
             say(b, "constant slice range is out of bounds for ".bytes());
             say_ref(b, bt);
             fail_node(b, cx, v, "E0501".bytes(), e);
@@ -8019,7 +8169,7 @@ fn int_static_fold(b: &mut B, cx: &mut C, v: &View, e: u32, a0: u32, t: u32, w: 
         let signed_val = (val | (~mask)) as i64;
         set_const(b, e, c_int, signed_val);
     } else if (!s && val > (i64_max as u64)) {
-        set_const(b, e, c_wide, val as i64);
+        set_const(b, e, c_wide, u64_bits_i64(val));
     } else {
         set_const(b, e, c_int, val as i64);
     }
@@ -10000,17 +10150,14 @@ fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         set_const(b, e, c_float, 0);
     } else if (flag == c_unknown) {
         set_const(b, e, c_unknown, 0);
-    } else if (flag == c_wide) {
-        punt(b, "const-wide".bytes());
-        return;
-    } else if (flag == c_int) {
+    } else if (flag == c_int || flag == c_wide) {
         let x = cvalue(b, a);
         if (slice::eq<u8>(op, "-".bytes()) || wrapping) {
-            if (fold(b, cx, v, op, 0, x, t, e)) {
+            if (fold_wide_val(b, cx, v, op, c_int, 0, flag, x, t, e)) {
                 set_value(b, e);
             }
         } else if (not) {
-            if (x == 0) {
+            if (flag == c_int && x == 0) {
                 set_const(b, e, c_int, 1);
             } else {
                 set_const(b, e, c_int, 0);
@@ -10019,12 +10166,17 @@ fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             if (signed(t)) {
                 set_const(b, e, c_int, ~x);
             } else if (bits(t) >= 64) {
-                punt(b, "const-wide".bytes());
+                let r = ~i64_bits_u64(x);
+                if (r > (i64_max as u64)) {
+                    set_const(b, e, c_wide, u64_bits_i64(r));
+                } else {
+                    set_const(b, e, c_int, u64_bits_i64(r));
+                }
             } else {
                 set_const(b, e, c_int, (~x) & (max_u64(t) as i64));
             }
         } else {
-            set_const(b, e, c_int, x);
+            set_const(b, e, flag, x);
         }
     }
 }
@@ -10376,11 +10528,8 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let fx = cflag(b, x);
     let fy = cflag(b, y);
-    if ((fx == c_wide && fy != c_none) || (fy == c_wide && fx != c_none)) {
-        punt(b, "const-wide".bytes()); // both constant: checker.cpp folds the u64 value
-        return;
-    }
-    if ((fx == c_int || fx == c_unknown) && (fy == c_int || fy == c_unknown)) {
+    if ((fx == c_int || fx == c_wide || fx == c_unknown) &&
+        (fy == c_int || fy == c_wide || fy == c_unknown)) {
         if (fx == c_unknown || fy == c_unknown) {
             if (logical || compare) {
                 set_const(b, e, c_unknown, 0);
@@ -10395,7 +10544,7 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
         let vx = cvalue(b, x);
         let vy = cvalue(b, y);
-        if (fold(b, cx, v, op, vx, vy, t, e)) {
+        if (fold_wide_val(b, cx, v, op, fx, vx, fy, vy, t, e)) {
             set_value(b, e);
         }
     } else if (fx == c_float && fy == c_float) {
@@ -10407,6 +10556,24 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
 }
 
+fn u64_bits_i64(u: u64): i64 {
+    let top: u64 = 9223372036854775807;
+    if (u <= top) {
+        return u as i64;
+    }
+    return (((u - 0x8000000000000000) as i64) - 9223372036854775807) - 1;
+}
+
+fn i64_bits_u64(i: i64): u64 {
+    if (i >= 0) {
+        return i as u64;
+    }
+    if (i == i64_min) {
+        return 0x8000000000000000;
+    }
+    return ((i + 9223372036854775807) as u64) + 1 + 0x8000000000000000;
+}
+
 // |x| as u64.
 fn magnitude(x: i64): u64 {
     if (x >= 0) {
@@ -10415,176 +10582,250 @@ fn magnitude(x: i64): u64 {
     return ((-(x + 1)) as u64) + 1;
 }
 
-// checker.cpp `fold` over i64 (a result past i64 that `t` holds punts const-wide).
-fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, e: u32): bool {
-    let r = fold_core(b, op, x, y, t);
+// checker.cpp `fold` over 64-bit signed (c_int) and unsigned (c_wide) constants.
+fn fold_wide_val(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, fx: u8, x: i64, fy: u8, y: i64,
+                 t: u32, e: u32): bool {
+    let r = fold_wide_core(b, op, fx, x, fy, y, t);
     if (r == fold_ok) {
         return true;
-    } else if (r == fold_up) {
-        return wide(b, cx, v, op, t, e, true);
-    } else if (r == fold_down) {
-        return wide(b, cx, v, op, t, e, false);
-    } else if (r == fold_wide) {
-        return punt(b, "const-wide".bytes());
     } else if (r == fold_op) {
         return punt(b, "const-op".bytes());
     }
     return invalid_arithmetic(b, cx, v, op, t, e);
 }
 
-// fold without diagnostics (D-P3.211: the constants phase reuses it): fold_ok sets
-// b.value; fold_invalid = E0501, fold_up / fold_down = an i64 overflow (wide), fold_wide =
-// past i64, fold_op = an operator the fold does not know.
-fn fold_core(b: &mut B, op: Slice<u8>, x: i64, y: i64, t: u32): u8 {
-    let w = bits(t);
-    let one: i64 = 1;
-    if (is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%")) {
-        var r: i64 = 0;
-        if (is_op(op, "+%")) {
-            r = x +% y;
-        } else if (is_op(op, "-%")) {
-            r = x -% y;
+fn finish_mag(b: &mut B, rneg: bool, rmag: u64, t: u32): u8 {
+    if (rneg) {
+        if (!signed(t) || rmag > neg_limit(t)) {
+            return fold_invalid;
+        }
+        b.wide = false;
+        let top: u64 = 9223372036854775807;
+        if (rmag > top) {
+            b.value = i64_min;
         } else {
-            r = x *% y;
-        }
-        if (w < 64) {
-            r = r & ((one << (w as i64)) - 1);
-            if (signed(t) && r > (one << ((w - 1) as i64)) - 1) {
-                r = r - (one << (w as i64));
-            }
-        } else if (!signed(t) && r < 0) {
-            return fold_wide;
-        }
-        b.value = r;
-        return fold_ok;
-    }
-    var value: i64 = 0;
-    var invalid = false;
-    if (is_op(op, "+")) {
-        if ((y > 0 && x > i64_max - y) || (y < 0 && x < i64_min - y)) {
-            if (y > 0) {
-                return fold_up;
-            }
-            return fold_down;
-        }
-        value = x + y;
-    } else if (is_op(op, "-")) {
-        if ((y < 0 && x > i64_max + y) || (y > 0 && x < i64_min + y)) {
-            if (y < 0) {
-                return fold_up;
-            }
-            return fold_down;
-        }
-        value = x - y;
-    } else if (is_op(op, "*")) {
-        let aa = magnitude(x);
-        let bb = magnitude(y);
-        let neg = (x < 0) != (y < 0);
-        var limit = max_u64(t);
-        if (neg) {
-            limit = neg_limit(t);
-        }
-        if (bb != 0 && aa > limit / bb) {
-            invalid = true;
-        } else {
-            let p = aa * bb;
-            let top: u64 = 9223372036854775807;
-            if (neg) {
-                if (p > top) {
-                    value = i64_min;
-                } else {
-                    value = -(p as i64);
-                }
-            } else if (p > top) {
-                return fold_wide;
-            } else {
-                value = p as i64;
-            }
-        }
-    } else if (is_op(op, "/") || is_op(op, "%")) {
-        var low: i64 = 0;
-        if (signed(t)) {
-            if (w >= 64) {
-                low = i64_min;
-            } else {
-                low = -(one << ((w - 1) as i64));
-            }
-        }
-        if (y == 0 || (x == low && y == -1 && signed(t))) {
-            invalid = true;
-        } else if (is_op(op, "/")) {
-            value = x / y;
-        } else {
-            value = x % y;
-        }
-    } else if (is_op(op, "<<") || is_op(op, ">>")) {
-        if (y < 0 || y >= w as i64) {
-            invalid = true;
-        } else if (is_op(op, ">>")) {
-            value = x >> y;
-        } else if (y == 0) {
-            value = x;
-        } else {
-            // ((x & mask) << y) & mask = (x & (2^(w-y) - 1)) << y; the top bit set at 64 bits
-            // punts (signed: a negative wrap; unsigned: past i64).
-            let keep = (w as i64) - y;
-            let low_bits = x & ((one << keep) - 1);
-            if (w >= 64 && (low_bits >> (keep - 1)) != 0) {
-                return fold_wide;
-            }
-            value = low_bits << y;
-            if (signed(t) && w < 64 && value > (one << ((w - 1) as i64)) - 1) {
-                value = value - (one << (w as i64));
-            }
-        }
-    } else if (is_op(op, "&")) {
-        value = x & y;
-    } else if (is_op(op, "|")) {
-        value = x | y;
-    } else if (is_op(op, "^")) {
-        value = x ^ y;
-    } else {
-        var r = false;
-        if (is_op(op, "==")) {
-            r = x == y;
-        } else if (is_op(op, "!=")) {
-            r = x != y;
-        } else if (is_op(op, "<")) {
-            r = x < y;
-        } else if (is_op(op, "<=")) {
-            r = x <= y;
-        } else if (is_op(op, ">")) {
-            r = x > y;
-        } else if (is_op(op, ">=")) {
-            r = x >= y;
-        } else if (is_op(op, "&&")) {
-            r = x != 0 && y != 0;
-        } else if (is_op(op, "||")) {
-            r = x != 0 || y != 0;
-        } else {
-            return fold_op;
-        }
-        if (r) {
-            b.value = 1;
-        } else {
-            b.value = 0;
+            b.value = -(rmag as i64);
         }
         return fold_ok;
     }
-    if (invalid || !in_range(t, value)) {
+    if (rmag > max_u64(t)) {
         return fold_invalid;
     }
-    b.value = value;
+    let top: u64 = 9223372036854775807;
+    if (rmag > top) {
+        b.wide = true;
+        b.value = u64_bits_i64(rmag);
+    } else {
+        b.wide = false;
+        b.value = rmag as i64;
+    }
     return fold_ok;
 }
 
-// An i64 overflow: past every signed type's range (E0501); an unsigned 64-bit sum may still
-// fit (punt), a negative one never does.
-fn wide(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e: u32, up: bool): bool {
-    if (!signed(t) && bits(t) >= 64 && up) {
-        return punt(b, "const-wide".bytes());
+fn add_mag(b: &mut B, aneg: bool, amag: u64, bneg: bool, bmag: u64, t: u32): u8 {
+    let u64_max: u64 = 0xffffffffffffffff;
+    if (aneg == bneg) {
+        if (amag > u64_max - bmag) {
+            return fold_invalid;
+        }
+        return finish_mag(b, aneg && amag + bmag != 0, amag + bmag, t);
     }
-    return invalid_arithmetic(b, cx, v, op, t, e);
+    if (amag >= bmag) {
+        return finish_mag(b, aneg && amag - bmag != 0, amag - bmag, t);
+    }
+    return finish_mag(b, bneg && bmag - amag != 0, bmag - amag, t);
+}
+
+// fold without diagnostics (D-P3.211: the constants phase reuses it): fold_ok sets
+// b.value / b.wide; fold_invalid = E0501, fold_op = an operator the fold does not know.
+fn fold_wide_core(b: &mut B, op: Slice<u8>, fx: u8, x: i64, fy: u8, y: i64, t: u32): u8 {
+    b.wide = false;
+    let w = bits(t);
+    let top: u64 = 9223372036854775807;
+    if (is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%")) {
+        let x64 = i64_bits_u64(x);
+        let y64 = i64_bits_u64(y);
+        var r64: u64 = 0;
+        if (is_op(op, "+%")) {
+            r64 = x64 +% y64;
+        } else if (is_op(op, "-%")) {
+            r64 = x64 -% y64;
+        } else {
+            r64 = x64 *% y64;
+        }
+        if (w < 64) {
+            let mask = ((1 as u64) << w) - 1;
+            r64 &= mask;
+            if (signed(t) && (r64 >> (w - 1)) != 0) {
+                r64 |= ~mask;
+            }
+        }
+        if (!signed(t) && r64 > top) {
+            b.wide = true;
+        }
+        b.value = u64_bits_i64(r64);
+        return fold_ok;
+    }
+    let aneg = fx == c_int && x < 0;
+    var amag = i64_bits_u64(x);
+    if (aneg) {
+        amag = magnitude(x);
+    }
+    let bneg = fy == c_int && y < 0;
+    var bmag = i64_bits_u64(y);
+    if (bneg) {
+        bmag = magnitude(y);
+    }
+    if (is_op(op, "+")) {
+        return add_mag(b, aneg, amag, bneg, bmag, t);
+    }
+    if (is_op(op, "-")) {
+        return add_mag(b, aneg, amag, !bneg && bmag != 0, bmag, t);
+    }
+    if (is_op(op, "*")) {
+        let u64_max: u64 = 0xffffffffffffffff;
+        if (bmag != 0 && amag > u64_max / bmag) {
+            return fold_invalid;
+        }
+        let rmag = amag * bmag;
+        return finish_mag(b, aneg != bneg && rmag != 0, rmag, t);
+    }
+    if (is_op(op, "/") || is_op(op, "%")) {
+        let low_mag = neg_limit(t);
+        if (bmag == 0 || (signed(t) && aneg && amag == low_mag && bneg && bmag == 1)) {
+            return fold_invalid;
+        }
+        if (is_op(op, "/")) {
+            let rmag = amag / bmag;
+            return finish_mag(b, aneg != bneg && rmag != 0, rmag, t);
+        }
+        let rmag = amag % bmag;
+        return finish_mag(b, aneg && rmag != 0, rmag, t);
+    }
+    if (is_op(op, "<<") || is_op(op, ">>")) {
+        if (fy == c_wide || y < 0 || y >= w as i64) {
+            return fold_invalid;
+        }
+        let sh = y as u32;
+        if (is_op(op, ">>")) {
+            if (fx == c_wide) {
+                let r64 = i64_bits_u64(x) >> sh;
+                return finish_mag(b, false, r64, t);
+            }
+            let r = x >> (sh as i64);
+            if (!in_range(t, r)) {
+                return fold_invalid;
+            }
+            b.value = r;
+            return fold_ok;
+        }
+        var mask: u64 = 0xffffffffffffffff;
+        if (w < 64) {
+            mask = ((1 as u64) << w) - 1;
+        }
+        var r64 = (i64_bits_u64(x) & mask) << sh & mask;
+        if (signed(t)) {
+            if (w < 64 && (r64 >> (w - 1)) != 0) {
+                r64 |= ~mask;
+            }
+            b.value = u64_bits_i64(r64);
+            return fold_ok;
+        }
+        if (r64 > top) {
+            b.wide = true;
+        }
+        b.value = u64_bits_i64(r64);
+        return fold_ok;
+    }
+    if (is_op(op, "&") || is_op(op, "|") || is_op(op, "^")) {
+        var r64: u64 = 0;
+        let x64 = i64_bits_u64(x);
+        let y64 = i64_bits_u64(y);
+        if (is_op(op, "&")) {
+            r64 = x64 & y64;
+            if (aneg && bneg) {
+                let neg_val = u64_bits_i64(r64);
+                if (!in_range(t, neg_val)) {
+                    return fold_invalid;
+                }
+                b.value = neg_val;
+                return fold_ok;
+            }
+            return finish_mag(b, false, r64, t);
+        }
+        if (is_op(op, "|")) {
+            r64 = x64 | y64;
+            if (aneg || bneg) {
+                let neg_val = u64_bits_i64(r64);
+                if (!in_range(t, neg_val)) {
+                    return fold_invalid;
+                }
+                b.value = neg_val;
+                return fold_ok;
+            }
+            return finish_mag(b, false, r64, t);
+        }
+        r64 = x64 ^ y64;
+        if (aneg != bneg) {
+            let neg_val = u64_bits_i64(r64);
+            if (!in_range(t, neg_val)) {
+                return fold_invalid;
+            }
+            b.value = neg_val;
+            return fold_ok;
+        }
+        return finish_mag(b, false, r64, t);
+    }
+    var r = false;
+    if (is_op(op, "==")) {
+        r = fx == fy && x == y;
+    } else if (is_op(op, "!=")) {
+        r = fx != fy || x != y;
+    } else if (is_op(op, "<")) {
+        if (fx == c_wide && fy == c_wide) {
+            r = i64_bits_u64(x) < i64_bits_u64(y);
+        } else if (fx == c_int && fy == c_int) {
+            r = x < y;
+        } else {
+            r = fx == c_int;
+        }
+    } else if (is_op(op, "<=")) {
+        if (fx == c_wide && fy == c_wide) {
+            r = i64_bits_u64(x) <= i64_bits_u64(y);
+        } else if (fx == c_int && fy == c_int) {
+            r = x <= y;
+        } else {
+            r = fx == c_int;
+        }
+    } else if (is_op(op, ">")) {
+        if (fx == c_wide && fy == c_wide) {
+            r = i64_bits_u64(x) > i64_bits_u64(y);
+        } else if (fx == c_int && fy == c_int) {
+            r = x > y;
+        } else {
+            r = fx == c_wide;
+        }
+    } else if (is_op(op, ">=")) {
+        if (fx == c_wide && fy == c_wide) {
+            r = i64_bits_u64(x) >= i64_bits_u64(y);
+        } else if (fx == c_int && fy == c_int) {
+            r = x >= y;
+        } else {
+            r = fx == c_wide;
+        }
+    } else if (is_op(op, "&&")) {
+        r = (fx == c_wide || x != 0) && (fy == c_wide || y != 0);
+    } else if (is_op(op, "||")) {
+        r = (fx == c_wide || x != 0) || (fy == c_wide || y != 0);
+    } else {
+        return fold_op;
+    }
+    if (r) {
+        b.value = 1;
+    } else {
+        b.value = 0;
+    }
+    return fold_ok;
 }
 
 fn invalid_arithmetic(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e: u32): bool {
