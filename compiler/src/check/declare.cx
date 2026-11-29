@@ -376,6 +376,11 @@ struct Conf {
     u_claims: ArrayList<u8>;
     if_unsafe: ArrayList<u8>;
     if_consts: ArrayList<u32>;
+    /// Per interface its associated consts (first into ic_*): name id, the written type's id when
+    /// it is a builtin scalar (resolves the same in every unit), else 0.
+    ic_first: ArrayList<u32>;
+    ic_name: ArrayList<u32>;
+    ic_scalar: ArrayList<u32>;
     if_rq_first: ArrayList<u32>;
     if_rq_count: ArrayList<u32>;
     rq_all: ArrayList<u32>;
@@ -501,6 +506,9 @@ fn Conf.new(): Conf {
         u_claims: ArrayList<u8>.new(),
         if_unsafe: ArrayList<u8>.new(),
         if_consts: ArrayList<u32>.new(),
+        ic_first: ArrayList<u32>.new(),
+        ic_name: ArrayList<u32>.new(),
+        ic_scalar: ArrayList<u32>.new(),
         if_rq_first: ArrayList<u32>.new(),
         if_rq_count: ArrayList<u32>.new(),
         rq_all: ArrayList<u32>.new(),
@@ -602,6 +610,9 @@ fn Conf.reset(self: &mut Conf) {
     self.u_claims.clear();
     self.if_unsafe.clear();
     self.if_consts.clear();
+    self.ic_first.clear();
+    self.ic_name.clear();
+    self.ic_scalar.clear();
     self.if_rq_first.clear();
     self.if_rq_count.clear();
     self.rq_all.clear();
@@ -4063,7 +4074,24 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         c.s.if_typed.push(bit(typed));
         // P3.4b s7: check_conformance_safety, check_associated_consts, E0416's other names.
         c.cf.if_unsafe.push(bit(flag(v, node, CxfTag.unsafe_interface)));
-        c.cf.if_consts.push(view::count(v, node, CxfTag.constants));
+        let iconsts = view::count(v, node, CxfTag.constants);
+        c.cf.if_consts.push(iconsts);
+        c.cf.ic_first.push(c.cf.ic_name.len() as u32);
+        for (var k: u32 = 0; k < iconsts; k += 1) {
+            let r = child(c, v, node, CxfTag.constants, k, ast::k_associated_const);
+            var rn: u32 = 0;
+            var rs: u32 = 0;
+            if (r != 0) {
+                rn = c.names.intern(view::name(v, r));
+                let rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
+                if (rt != 0 && v.subs[rt as usize] == ast::ty_named && !view::has(v, rt, CxfTag.args) &&
+                    bits(type_name(v, rt)) != 0) {
+                    rs = c.names.intern(type_name(v, rt));
+                }
+            }
+            c.cf.ic_name.push(rn);
+            c.cf.ic_scalar.push(rs);
+        }
         c.cf.ig_first.push(c.cf.ig_name.len() as u32);
         for (var g: u32 = 0; g < generics; g += 1) {
             let p = child(c, v, node, CxfTag.generics, g, ast::k_generic);
@@ -7836,16 +7864,15 @@ fn quiet_type(c: &mut C, v: &View, t: u32): u8 {
 
 // check_associated_consts: each `const N: T;` of interface `x` needs the module constant
 // `written.N` (E0412 missing), claimed by one interface only (E0416), of type T (E0413). The
-// interface and its module live in this unit alone (else punted); T is a plain named type
-// (`Self` would be E0901 in the interface's unit: punted).
+// module lives in this unit alone (else punted); T is a plain named type (`Self` would be E0901 in
+// the interface's unit: punted). An interface of another unit reads its declare-time record
+// (ic_*): only a builtin scalar T resolves the same here, any other T punts.
 fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice<u8>, start: u32, end: u32): u8 {
     let n = c.cf.if_consts[x];
     if (n == 0) {
         return ok;
     }
-    if (if_home(c, x) != c.unit) {
-        return punt(c, "conform-consts");
-    }
+    let foreign = if_home(c, x) != c.unit;
     let own_mod = c.u_module[c.unit as usize];
     for (var u: usize = 0; u < c.u_module.len(); u += 1) {
         if (u != c.unit as usize && c.u_module[u] == own_mod) {
@@ -7856,16 +7883,33 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
     let inode = c.s.if_node[x];
     let constants = view::count(v, root, CxfTag.constants);
     for (var i: u32 = 0; i < n; i += 1) {
-        let r = child(c, v, inode, CxfTag.constants, i, ast::k_associated_const);
-        if (r == 0) {
-            return punt(c, "conform-node");
+        var rt: u32 = 0;
+        var scalar: u32 = 0;
+        var rname_text = ArrayList<u8>.new();
+        var rtype_text = ArrayList<u8>.new();
+        if (foreign) {
+            let at = c.cf.ic_first[x] as usize + i as usize;
+            let rn = c.cf.ic_name[at];
+            scalar = c.cf.ic_scalar[at];
+            if (rn == 0 || scalar == 0) {
+                return punt(c, "conform-consts");
+            }
+            rname_text.extend_from_slice(c.names.bytes_of(rn));
+            rtype_text.extend_from_slice(c.names.bytes_of(scalar));
+        } else {
+            let r = child(c, v, inode, CxfTag.constants, i, ast::k_associated_const);
+            if (r == 0) {
+                return punt(c, "conform-node");
+            }
+            rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
+            if (rt == 0 || v.subs[rt as usize] != ast::ty_named || view::has(v, rt, CxfTag.args) ||
+                slice::eq<u8>(type_name(v, rt), "Self".bytes())) {
+                return punt(c, "conform-consts");
+            }
+            rname_text.extend_from_slice(view::name(v, r));
+            rtype_text.extend_from_slice(type_name(v, rt));
         }
-        let rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
-        if (rt == 0 || v.subs[rt as usize] != ast::ty_named || view::has(v, rt, CxfTag.args) ||
-            slice::eq<u8>(type_name(v, rt), "Self".bytes())) {
-            return punt(c, "conform-consts");
-        }
-        let rname = view::name(v, r);
+        let rname = rname_text.as_slice();
         var full = ArrayList<u8>.new();
         full.extend_from_slice(written);
         full.push(b'.');
@@ -7888,7 +7932,7 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
             msg_text(c, "'; add `const ");
             c.msg.extend_from_slice(full.as_slice());
             msg_text(c, ": ");
-            c.msg.extend_from_slice(type_name(v, rt));
+            c.msg.extend_from_slice(rtype_text.as_slice());
             msg_text(c, " = ..;`");
             return fail(c, "E0412", start, end);
         }
@@ -7929,11 +7973,16 @@ fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice
         if (kt == 0) {
             return punt(c, "conform-node");
         }
-        let rw = quiet_type(c, v, rt);
-        if (rw != ok) {
-            return rw;
+        var want: u32 = 0;
+        if (foreign) {
+            want = c.types.make(table::k_scalar, scalar, 0);
+        } else {
+            let rw = quiet_type(c, v, rt);
+            if (rw != ok) {
+                return rw;
+            }
+            want = c.rt;
         }
-        let want = c.rt;
         let rg = quiet_type(c, v, kt);
         if (rg != ok) {
             return rg;

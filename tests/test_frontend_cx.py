@@ -3282,6 +3282,49 @@ pub fn main(): i32 {
 # P3.4b s8 L1 (D-P3.46): the checks after the signatures unit loop: check_unclaimed_consts
 # (E0413, joins the conform diags) and check_c_twins (E0611 on a twin import whose signature
 # differs; raw / nullable pointers are one C word, so `free_it` twins match).
+# P3.4b s8 L3: associated consts of another unit's interface (builtin scalar types, ic_* record).
+FOREIGN_CONSTS_FILES = {
+    "lib.cx": """module lib;
+
+pub interface Sized {
+    const N: u32;
+    const W: u64;
+}
+""",
+    "main.cx": """module main;
+
+import lib;
+
+pub struct A impl lib::Sized {
+    x: u32;
+}
+
+const A.N: u32 = 1;
+
+pub struct B impl lib::Sized {
+    x: u32;
+}
+
+const B.N: u64 = 2;
+
+const B.W: u64 = 3;
+
+pub struct D impl lib::Sized {
+    x: u32;
+}
+
+const D.N: u32 = 4;
+
+const D.W: u64 = 5;
+
+const D.Z: u32 = 6;
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5010,6 +5053,11 @@ def crux_checker(cruxc, work):
         "'M' is not an associated constant of an interface this module's conformances of 'A' declare",
         "'K' is not an associated constant of an interface this module's conformances of 'B' declare",
         "diag E0611 ", "C symbol 'free_it' is declared with a different signature in module main"])
+    types_parity(cruxc, work, "foreign-consts", FOREIGN_CONSTS_FILES, [
+        "conform list 0",
+        "main::A impl lib.Sized is missing associated constant 'W'; add `const A.W: u64 = ..;`",
+        "associated constant 'B.N' has type u64, but main::B impl lib.Sized requires u32",
+        "'Z' is not an associated constant of an interface this module's conformances of 'D' declare"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
