@@ -6188,6 +6188,39 @@ pub fn type_second(c: &mut C, t: u32): u32 {
     return c.types.second(t);
 }
 
+/// TypeId `t` names a plain struct of unit `u` (native layout, not generic, opaque, poisoned or
+/// annotated) whose fields are checked: its first field index + 1 (plain_field_name /
+/// plain_field_type), else 0; plain_count = its field count.
+pub fn plain_fields(c: &mut C, t: u32, u: u32): u32 {
+    if (c.types.kind(t) != table::k_struct || instance_of(c, t) != 0) {
+        return 0;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len() ||
+        n - 1 >= c.s.nf_at.len()) {
+        return 0;
+    }
+    let k = n - 1;
+    if (c.n_kind[k] != 0 || c.n_poison[k] != 0 || c.n_generic[k] != 0 || c.n_opaque[k] != 0 ||
+        c.n_c[k] != 0 || c.g.n_unit[k] != u || c.s.nf_at[k] == no_index || c.s.nf_plain[k] != 1) {
+        return 0;
+    }
+    return c.s.nf_at[k] + 1;
+}
+
+pub fn plain_count(c: &mut C, t: u32): u32 {
+    let n = nominal_of(c, t);
+    return c.s.nf_count[n - 1];
+}
+
+pub fn plain_field_name(c: &mut C, i: u32): u32 {
+    return c.s.nf_name[i as usize];
+}
+
+pub fn plain_field_type(c: &mut C, i: u32): u32 {
+    return c.s.nf_type[i as usize];
+}
+
 /// A program name id's text.
 pub fn name_text(c: &mut C, id: u32): Slice<u8> from c {
     return c.names.bytes_of(id);
