@@ -3661,11 +3661,17 @@ fn c_identifier(link: Slice<u8>): bool {
     return identifier;
 }
 
-fn c_reserved(c: &mut C, link: Slice<u8>): bool {
+// checker.cpp: `crux_rt_*` (std's runtime hooks) and, for an `extern C fn` import in a shipped
+// `std.sys.vendor.*` module, the prefixed vendored C symbols (`crux_<lib>_...`, not `crux_fn_`).
+fn c_reserved(c: &mut C, link: Slice<u8>, import_unit: u32): bool {
     let reserved_prefix = link.len() >= 5 && slice::eq<u8>(link[0..5], "crux_".bytes());
-    let runtime_hook = c.u_std[c.unit as usize] == 1 && link.len() >= 8 &&
-        slice::eq<u8>(link[0..8], "crux_rt_".bytes());
-    return slice::eq<u8>(link, "main".bytes()) || (reserved_prefix && !runtime_hook);
+    let shipped = c.u_std[c.unit as usize] == 1;
+    let runtime_hook = shipped && link.len() >= 8 && slice::eq<u8>(link[0..8], "crux_rt_".bytes());
+    let home = c.names.bytes_of(c.module_name);
+    let vendor_module = home.len() >= 15 && slice::eq<u8>(home[0..15], "std.sys.vendor.".bytes());
+    let fn_prefix = link.len() >= 8 && slice::eq<u8>(link[0..8], "crux_fn_".bytes());
+    let vendor_hook = shipped && import_unit != 0 && vendor_module && reserved_prefix && !fn_prefix;
+    return slice::eq<u8>(link, "main".bytes()) || (reserved_prefix && !runtime_hook && !vendor_hook);
 }
 
 fn c_symbol_slot(c: &mut C, link: Slice<u8>): u32 {
@@ -3689,7 +3695,7 @@ fn c_symbol_name(c: &mut C, link: Slice<u8>, plain: bool, what: StringView, impo
         msg_text(c, "' is not one (no methods, `$`, `.` or non-ASCII)");
         return fail(c, "E0603", start, end);
     }
-    if (c_reserved(c, link)) {
+    if (c_reserved(c, link, import_unit)) {
         msg_start(c);
         msg_text(c, "C symbol '");
         c.msg.extend_from_slice(link);
@@ -4992,7 +4998,7 @@ fn storage_symbols(c: &mut C, v: &View, u: u32) {
             continue;
         }
         let link = link_symbol(c, v, node);
-        if (c_identifier(link) && !c_reserved(c, link)) {
+        if (c_identifier(link) && !c_reserved(c, link, 0)) {
             let id = c_symbol_slot(c, link);
             if (c.sym_module[id as usize] == 0) {
                 c.sym_module[id as usize] = c.module_name;
