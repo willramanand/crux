@@ -901,6 +901,36 @@ Implementation notes (c3 part 6, `p3-2j`, 2026-11-29, PARTIAL): 41253 (index op)
   static calls in generic owner bodies (`Cell<T> { .. }`, `InteriorMut<T>.new(..)`): needs generic instance
   types in bodies. (5) annotation (2793): binding annotations local_type cannot resolve (named / generic types).
 
+Implementation notes (c3 part 7, `p3-2k`, 2026-11-29): 41807 → 47985 of 77185 bodies equal, 0 diffs (types),
+0 new borrow diffs.
+- D-P3.171 memory intrinsics (memory_intrinsic): `@runtime::builtin` std::memory calls show as PointerMethod
+  (30) with the bare name; size_of / align_of of a layout-free type, forget, copy / set_bytes, uninit_value,
+  raw allocation. Layout queries needing struct layouts punt memory-layout; `T.from_le_bytes` on an integer
+  root punts int-static. call-fn-tag-10 3213 → 64.
+- D-P3.172 generic instance initializers (`KeyValue<u32, u64> { .. }`): type args resolve via type_arg →
+  declare::template_instance (already made instances only); missing field = E0103 (no defaults on generic
+  structs). expr-tag-289 3392 → 287 (rest: method calls with type args, names).
+- D-P3.173 C scalar binding types (`let n: c_int`): local_type resolves declare::c_scalar; the binding sets
+  `spelled` and any diagnostic punts spelled-type, since C++ prints `c_int (= i32)` and the port tracks no
+  spellings.
+- D-P3.174 Result matches: check_match over a Result scrutinee runs the enumeration order over the synthetic
+  ok / err shape (E0311, positional E0102, payload count, duplicates, E0310 witness `ok(_)` / `ok()` /
+  `err(_)` / `_`). D-P3.175: named payload bindings check for any type (charge_value_results only spends a
+  budget); `_` / omitted / catch-all need plain_value (non-linear own-unit plain struct / enum).
+  match-scrutinee 2173 → 1, match-payload 1866 → 21.
+- D-P3.176 aliases + generic instance types in annotations: resolved non-generic unit aliases (spelled) and
+  own-unit made instances (`Slot<u8>`). annotation 2798 → 197.
+- Shared declare.cx edits (lane A note): template_instance (struct or enum, made_instance split from
+  bound_instance), c_scalar pub + c_target, nominal_linear, unit_alias.
+- Tests: test_frontend_cx `BODY_MEMORY_*`, `BODY_INSTANCE_*`, `BODY_C_SCALAR_*`, `BODY_RESULT_MATCH_*`,
+  `BODY_ALIAS_INSTANCE_*` (each fails on its base binary).
+- Carry (exact): (1) result-type 28: declare-side sigs + SIMD scalars; opaque wide codes only moved punts.
+  (2) if-expr 1 + return-wrap 1. (3) generic-type-arg 1149: imported generic instances (KeyValue, Uninit,
+  InteriorMut from std), imported / unresolved aliases (HeaderPtr, BytePtr, SlotPtr, WordPtr), pointer
+  compose form 8; body-only instances need declare to make them. (4) memory-layout 374 / memory-size 28 /
+  memory-intrinsic 28 / memory-forget 3 / int-static 6. (5) method-type-args 122 + expr-tag-289 287.
+  (6) spelled-type: diagnostics naming aliases / C scalars need spelling tracking.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
