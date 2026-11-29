@@ -10007,6 +10007,69 @@ pub fn instance_arg(c: &mut C, t: u32, j: u32): u32 {
     return c.g.i_arg_pool[c.g.i_arg_first[i - 1] as usize + j as usize];
 }
 
+/// instance_template TypeId `t` binds its template's parameters with no bound to check
+/// (checker.cpp generic_call's per-parameter loop has nothing to report): no bounds or const
+/// parameters; each arg the template's own parameter, or parameter-free, not a closure view,
+/// not opaque, borrowing only for a `ref` parameter and linear only for a `linear` one.
+pub fn instance_plain(c: &mut C, t: u32, linear_body: bool): bool {
+    let n = instance_template(c, t) as usize;
+    if (n == 0) {
+        return false;
+    }
+    let first = c.g.n_tp_first[n - 1] as usize;
+    let count = c.g.n_tp_count[n - 1] as usize;
+    for (var j: usize = 0; j < count; j += 1) {
+        let flags = c.g.tp_flags[first + j];
+        if ((flags & (tp_const | tp_bounded)) != 0 || c.g.tp_marks[first + j] != 0 ||
+            c.g.tp_if_count[first + j] != 0) {
+            return false;
+        }
+        let arg = instance_arg(c, t, j as u32);
+        let k = c.types.kind(arg);
+        if (k == table::k_param) {
+            // A parameter of the body's: borrowing only for a `ref` parameter, linear (the
+            // body declares a linear parameter: `linear_body`) only for a `linear` one.
+            if ((c.types.second(arg) != 0 && (flags & tp_ref) == 0) ||
+                (linear_body && (flags & tp_linear) == 0)) {
+                return false;
+            }
+            continue;
+        }
+        if (k == table::k_dyn || mentions_param(c, arg)) {
+            return false;
+        }
+        if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
+            let a = nominal_of(c, arg);
+            if (a == 0 || c.n_opaque[a - 1] != 0) {
+                return false;
+            }
+        }
+        if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
+            return false;
+        }
+        if ((flags & tp_linear) == 0 && linear_of(c, arg) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Template TypeId `t` (a generic struct / enum itself) declares a `linear` parameter.
+pub fn template_linear(c: &mut C, t: u32): bool {
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.g.n_tp_first.len()) {
+        return false;
+    }
+    let first = c.g.n_tp_first[n - 1] as usize;
+    let count = c.g.n_tp_count[n - 1] as usize;
+    for (var j: usize = 0; j < count; j += 1) {
+        if ((c.g.tp_flags[first + j] & tp_linear) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// The already made instance of instance_template TypeId `t`'s template over `args`
 /// (make_instance's name, no new instance), else 0.
 pub fn bound_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
