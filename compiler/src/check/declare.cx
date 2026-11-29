@@ -10500,6 +10500,12 @@ pub fn nominal_index(c: &mut C, t: u32): u32 {
     return nominal_of(c, t) as u32;
 }
 
+/// Struct / enum TypeId `t`'s nominal is declared `linear` (lane B body shadow, D-P3.174).
+pub fn nominal_linear(c: &mut C, t: u32): bool {
+    let n = nominal_of(c, t);
+    return n != 0 && n - 1 < c.g.n_linear.len() && c.g.n_linear[n - 1] != 0;
+}
+
 /// Template TypeId `t` (a generic struct / enum itself) declares a `linear` parameter.
 pub fn template_linear(c: &mut C, t: u32): bool {
     let n = nominal_of(c, t);

@@ -6915,6 +6915,159 @@ BODY_C_SCALAR_LINES = [
     's 1 "y" "i64"',
     's 1 "a" "usize"',
 ]
+BODY_RESULT_MATCH_FILES = {
+    "main.cx": """module main;
+
+import std::string::String;
+
+enum Fault {
+    bad,
+    worse,
+}
+
+fn get(x: i32): Result<i32, Fault> {
+    if (x > 0) {
+        return ok(x);
+    }
+    return err(.bad);
+}
+
+fn none(x: i32): Result<void, Fault> {
+    if (x > 0) {
+        return ok();
+    }
+    return err(.worse);
+}
+
+fn value(x: i32): i32 {
+    let r = get(x);
+    return match (r) {
+        ok(v) => v,
+        err(f) => 0,
+    };
+}
+
+fn stmt(x: i32): i32 {
+    match (get(x)) {
+        ok(v) => {
+            return v;
+        }
+        _ => {
+            return 1;
+        }
+    }
+}
+
+fn borrowed(r: &Result<i32, Fault>): i32 {
+    match (r) {
+        ok(v) => {
+            return *v;
+        }
+        err(_) => {
+            return 2;
+        }
+    }
+}
+
+fn empty(x: i32): i32 {
+    match (none(x)) {
+        ok() => {
+            return 0;
+        }
+        err(e) => {
+            return 3;
+        }
+    }
+}
+
+fn missing(x: i32): i32 {
+    match (get(x)) {
+        ok(v) => {
+            return v;
+        }
+    }
+    return 0;
+}
+
+fn missing_ok(x: i32): i32 {
+    match (none(x)) {
+        err(e) => {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+fn dup(x: i32): i32 {
+    match (get(x)) {
+        ok(v) => {
+            return v;
+        }
+        ok(w) => {
+            return w;
+        }
+        err(e) => {
+            return 0;
+        }
+    }
+}
+
+fn count(x: i32): i32 {
+    match (none(x)) {
+        ok(v) => {
+            return 1;
+        }
+        err(e) => {
+            return 0;
+        }
+    }
+}
+
+fn dotted(x: i32): i32 {
+    match (get(x)) {
+        .ok => {
+            return 1;
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+fn mixed(x: i32): i32 {
+    let r = get(x);
+    return match (r) {
+        ok(v) => v,
+        err(f) => true,
+    };
+}
+
+fn text(r: Result<String, Fault>): i32 {
+    match (r) {
+        ok(s) => {
+            let t = s;
+            return 1;
+        }
+        err(e) => {
+            return 0;
+        }
+    }
+}
+
+fn main(): i32 {
+    return value(1) + stmt(2);
+}
+""",
+}
+BODY_RESULT_MATCH_WANT = ['missing `err(_)`', 'missing `ok()`', 'duplicate enum match arm', 'result pattern payload count does not match its variant', 'result patterns use ok(...) / err(...)', 'expected i32, found bool']
+BODY_RESULT_MATCH_BODIES = 14
+BODY_RESULT_MATCH_FAILED = 6
+BODY_RESULT_MATCH_LINES = [
+    'e 21 "" 376..437 "i32"',
+    'e 21 "" 655..783 "void"',
+    'e 21 "" 819..951 "void"',
+    'e 3 "r" 1955..1958 "Result<std.string.String,main.Fault>"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7136,6 +7289,8 @@ def body_parity(cruxc, work):
                  BODY_INSTANCE_FAILED, BODY_INSTANCE_WANT, BODY_INSTANCE_LINES)
     body_project(cruxc, work, "bodies-c-scalar", BODY_C_SCALAR_FILES, BODY_C_SCALAR_BODIES,
                  BODY_C_SCALAR_FAILED, BODY_C_SCALAR_WANT, BODY_C_SCALAR_LINES)
+    body_project(cruxc, work, "bodies-result-match", BODY_RESULT_MATCH_FILES, BODY_RESULT_MATCH_BODIES,
+                 BODY_RESULT_MATCH_FAILED, BODY_RESULT_MATCH_WANT, BODY_RESULT_MATCH_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

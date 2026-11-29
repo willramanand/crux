@@ -2562,6 +2562,9 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 "match requires a tagged enum, tuple, or struct scrutinee".bytes());
         return false;
     }
+    if (rk == table::k_result) {
+        return result_match(b, cx, v, e, t, borrowed, rk_form, expected, statement_context);
+    }
     if (rk != table::k_enum) {
         punt(b, "match-scrutinee".bytes());
         return false;
@@ -2615,7 +2618,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 for (var j: u32 = 0; j < variants; j += 1) {
                     let y = view::nth(v, node, CxfTag.variants, j);
                     let n = view::count(v, y, CxfTag.fields);
-                    if (b.m_covered[base + j as usize] == 0 && !plain_payload(cx, enum_id, at, n)) {
+                    if (b.m_covered[base + j as usize] == 0 && !plain_payload(b, cx, v, enum_id, at, n)) {
                         punt(b, "match-wildcard".bytes());
                         return false;
                     }
@@ -2722,6 +2725,168 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         }
     }
     b.m_covered.truncate(base);
+    if (common_set) {
+        set_type(b, e, common);
+    } else {
+        set_type(b, e, t_void);
+    }
+    return all_return;
+}
+
+// checker.cpp check_match over a Result scrutinee `t` (D-P3.174): its enumeration shape (ok
+// with a `payload` unless the value type is void, err with one) and positional `ok(x)` /
+// `err(e)` / `_` arms, in C++ check order. Owned payloads bind only plain types (the
+// charge_value_results / E0301 / linear checks are not modelled); a missing arm's E0310
+// witness is `ok(_)` / `err(_)` / `ok()`. Its result: every arm returns.
+fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool, form: u8,
+                expected: u32, statement_context: bool): bool {
+    let rid = b.ty_id[(t - t_ref) as usize];
+    let value_t = declare::type_operand(cx, rid);
+    let error_t = declare::type_second(cx, rid);
+    let value_code = code_of(b, cx, value_t);
+    var ok_fields: u32 = 1;
+    if (value_code == t_void) {
+        ok_fields = 0;
+    }
+    let arms = view::count(v, e, CxfTag.arms);
+    var covered_ok = false;
+    var covered_err = false;
+    var wildcard = false;
+    var all_return = true;
+    var rows: u32 = 0;
+    var common = expected;
+    var common_set = expected != t_none;
+    for (var i: u32 = 0; i < arms && !b.stop; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        let s = v.starts[arm as usize];
+        let x = v.ends[arm as usize];
+        if (wildcard) {
+            say(b, "a match arm after the catch-all is unreachable".bytes());
+            fail(b, "E0311".bytes(), s, x);
+            return false;
+        }
+        push_frame(b);
+        if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
+            if (!borrowed && ((!covered_ok && ok_fields != 0 && !plain_value(b, cx, v, value_t, 0)) ||
+                              (!covered_err && !plain_value(b, cx, v, error_t, 0)))) {
+                // E0301 / linear over an uncovered non-plain payload: not modelled.
+                punt(b, "match-wildcard".bytes());
+                return false;
+            }
+            wildcard = true;
+        } else {
+            if (view::num(v, arm, CxfTag.positional, 0) == 0) {
+                say(b, "result patterns use ok(...) / err(...); enum patterns use .variant".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+            let written = view::text(v, view::num(v, arm, CxfTag.variant, 0));
+            let is_ok = slice::eq<u8>(written, ".ok".bytes());
+            if (!is_ok && !slice::eq<u8>(written, ".err".bytes())) {
+                punt(b, "match-variant".bytes());
+                return false;
+            }
+            var want: u32 = 1;
+            var field = error_t;
+            if (is_ok) {
+                want = ok_fields;
+                field = value_t;
+            }
+            let k = view::count(v, arm, CxfTag.fields);
+            if (k != want) {
+                say(b, "result pattern payload count does not match its variant".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+            if ((is_ok && covered_ok) || (!is_ok && covered_err)) {
+                say(b, "duplicate enum match arm".bytes());
+                fail(b, "E0311".bytes(), s, x);
+                return false;
+            }
+            if (is_ok) {
+                covered_ok = true;
+            } else {
+                covered_err = true;
+            }
+            rows += 1;
+            if (k != 0) {
+                if (view::count(v, arm, CxfTag.bindings) != 1) {
+                    punt(b, "match-bindings".bytes());
+                    return false;
+                }
+                let name = view::nth(v, arm, CxfTag.bindings, 0);
+                let ignored = slice::eq<u8>(view::text(v, name), "_".bytes());
+                if (!borrowed && ignored && !plain_value(b, cx, v, field, 0)) {
+                    punt(b, "match-payload".bytes());
+                    return false;
+                }
+                var bound = field;
+                if (borrowed) {
+                    bound = declare::make_type(cx, form, field, 0);
+                }
+                let code = code_of(b, cx, bound);
+                if (code == t_none) {
+                    punt(b, "match-payload-type".bytes());
+                    return false;
+                }
+                if (!ignored) {
+                    bind(b, cx, v, name, code, false, s, x);
+                    if (b.stop) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let body = view::num(v, arm, CxfTag.body, 0);
+        var arm_type = t_void;
+        var terminates = false;
+        if (body != 0) {
+            if (!statement_context) {
+                punt(b, "match-value-block".bytes());
+                return false;
+            }
+            terminates = statement(b, cx, v, body, false);
+        } else {
+            let value = view::num(v, arm, CxfTag.expr, 0);
+            terminates = arm_value(b, cx, v, value, common, statement_context);
+            arm_type = ty(b, value);
+        }
+        pop_frame(b);
+        if (b.stop) {
+            return false;
+        }
+        if (!terminates) {
+            if (!common_set) {
+                common = arm_type;
+                common_set = true;
+            } else if (common != arm_type) {
+                say(b, "match arms must have a common result type".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+        }
+        all_return = all_return && terminates;
+    }
+    if (b.stop) {
+        return false;
+    }
+    if (!wildcard && (!covered_ok || !covered_err)) {
+        say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+        if (rows == 0) {
+            say(b, "_".bytes());
+        } else if (!covered_ok) {
+            if (ok_fields != 0) {
+                say(b, "ok(_)".bytes());
+            } else {
+                say(b, "ok()".bytes());
+            }
+        } else {
+            say(b, "err(_)".bytes());
+        }
+        say(b, "`)".bytes());
+        fail_node(b, cx, v, "E0310".bytes(), e);
+        return false;
+    }
     if (common_set) {
         set_type(b, e, common);
     } else {
@@ -2901,11 +3066,57 @@ fn plain_type(cx: &mut C, t: u32): bool {
         k == table::k_ptr || k == table::k_cptr);
 }
 
-// Payload fields at .. at + n of plain_enum `t` (payload_type) are all plain_type.
-fn plain_payload(cx: &mut C, t: u32, at: u32, n: u32): bool {
+// TypeId `t` holds no result and no linear value, a wider plain_type (D-P3.174): also a
+// non-linear plain struct / plain enum of this unit whose fields / payloads are plain_value.
+fn plain_value(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32): bool {
+    if (plain_type(cx, t)) {
+        return true;
+    }
+    if (depth > 8 || t == 0 || declare::nominal_linear(cx, t)) {
+        return false;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_struct) {
+        let first = declare::plain_fields(cx, t, b.unit_index);
+        if (first == 0) {
+            return false;
+        }
+        let count = declare::plain_count(cx, t);
+        for (var j: u32 = 0; j < count; j += 1) {
+            let f = declare::plain_field_type(cx, first - 1 + j);
+            if (!plain_value(b, cx, v, f, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (k != table::k_enum) {
+        return false;
+    }
+    let node = declare::plain_enum(cx, t, b.unit_index);
+    if (node == 0) {
+        return false;
+    }
+    let variants = view::count(v, node, CxfTag.variants);
+    var at: u32 = 0;
+    for (var i: u32 = 0; i < variants; i += 1) {
+        let n = view::count(v, view::nth(v, node, CxfTag.variants, i), CxfTag.fields);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let f = declare::payload_type(cx, t, at + j);
+            if (!plain_value(b, cx, v, f, depth + 1)) {
+                return false;
+            }
+        }
+        at += n;
+    }
+    return true;
+}
+
+// Payload fields at .. at + n of plain_enum `t` (payload_type) are all plain_value.
+fn plain_payload(b: &mut B, cx: &mut C, v: &View, t: u32, at: u32, n: u32): bool {
     for (var j: u32 = 0; j < n; j += 1) {
         let field = declare::payload_type(cx, t, at + j);
-        if (!plain_type(cx, field)) {
+        if (!plain_value(b, cx, v, field, 0)) {
             return false;
         }
     }
@@ -2944,8 +3155,11 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
             }
         }
         let field = declare::payload_type(cx, t, at + index);
-        if (field == 0 || (!borrowed && !plain_type(cx, field))) {
-            // charge_value_results / the `_` E0301 / linear checks are not modelled.
+        let name = view::nth(v, arm, CxfTag.bindings, i);
+        let ignored = slice::eq<u8>(view::text(v, name), "_".bytes());
+        if (field == 0 || (!borrowed && ignored && !plain_value(b, cx, v, field, 0))) {
+            // The `_` E0301 / linear checks are not modelled (charge_value_results only spends
+            // a budget, D-P3.175).
             punt(b, "match-payload".bytes());
             return false;
         }
@@ -2958,8 +3172,7 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
             punt(b, "match-payload-type".bytes());
             return false;
         }
-        let name = view::nth(v, arm, CxfTag.bindings, i);
-        if (!slice::eq<u8>(view::text(v, name), "_".bytes())) {
+        if (!ignored) {
             bind(b, cx, v, name, code, false, s, x);
             if (b.stop) {
                 return false;
@@ -2975,7 +3188,7 @@ fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t
             named = named || payload_index(v, arm, y, i, n) == f;
         }
         let field = declare::payload_type(cx, t, at + f);
-        if (!named && !plain_type(cx, field)) {
+        if (!named && !plain_value(b, cx, v, field, 0)) {
             punt(b, "match-omitted".bytes());
             return false;
         }
