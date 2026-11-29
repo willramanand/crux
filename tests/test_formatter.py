@@ -63,6 +63,14 @@ class FormatterTests(unittest.TestCase):
         formatted=self.stable(source)
         self.assertIn(b'\nthread_local static COUNT: Cell<u32> = Cell.new(0);\nstatic N: u32 = 3;\n',formatted)
 
+    def test_written_owner_args_are_kept(self):
+        # fmt-cx-fuzz find: `type H<T>.I.Name = X;` (E0419 program) lost its `<T>` (the parser
+        # skipped the owner args without recording layout tokens); `fn H<T>.m` already kept them.
+        source=('module m;\ninterface G<A> { type Out; }\nstruct H<T> impl G<i32> { v: T; }\n'
+                'type  H<T>.G<i32>.Out = T;\ntype H<H<u8>>.G<i32>.Out = u8;\nfn H<T>.m(self: &Self) {}\n')
+        formatted=self.stable(source)
+        self.assertIn(b'\ntype H<T>.G<i32>.Out = T;\ntype H<H<u8>>.G<i32>.Out = u8;\nfn H<T>.m(self: &Self) {}\n',formatted)
+
     def test_params_parameter_round_trips(self):
         # R5.8a (D615): the C++ formatter keeps `params` (layout polish = R5.8b).
         source='module test;fn sum(params   xs:Slice<i64>):i64{return 0;}fn f(){sum();sum(1,2);}'

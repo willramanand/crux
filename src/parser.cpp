@@ -4411,7 +4411,19 @@ class Parser {
                 }
                 if (eat("type")) {
                     auto name = identifier();
-                    auto owner_args = skip_owner_args();
+                    // R5c.1 slice 3 (as `fn Owner<T>.m`): the formatter keeps written owner args
+                    // (E0419 in the checker), so their tokens go through the layout as type args;
+                    // skip_owner_args alone moves past them unrecorded and `crux fmt` dropped them.
+                    auto owner_args_at = [&]() {
+                        const size_t owner_start = pos;
+                        auto args = skip_owner_args();
+                        if (args && layout) {
+                            pos = owner_start;
+                            type_arguments();
+                        }
+                        return args;
+                    };
+                    auto owner_args = owner_args_at();
                     if (at(".") || at("::")) {
                         // IS1 A1 (spec 20 `assoc_def`): `type T.Name = X;`,
                         // `type T.I<A>.Name = X;`, `type q::Sq.Name = X;`.
@@ -4430,7 +4442,7 @@ class Parser {
                             written += "::" + part;
                         }
                         if (!owner_args) {
-                            owner_args = skip_owner_args();
+                            owner_args = owner_args_at();
                         }
                         definition.owner = Type{owner};
                         const size_t tail_start = pos;
