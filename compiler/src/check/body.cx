@@ -51,6 +51,7 @@ const e_initializer: u8 = 8;
 const e_member: u8 = 9;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
+const e_method_call: u8 = 16;
 const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
 const e_index: u8 = 26;
@@ -912,7 +913,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             }
             return view::nth(v, id, CxfTag.args, i - 1);
         }
-        if (i == 0 && v.subs[id as usize] == e_index && live(b, id) && b.n_over[id as usize] != 0) {
+        let sub = v.subs[id as usize];
+        if (i == 0 && (sub == e_index || sub == e_method_call) && live(b, id) &&
+            b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
         }
         let given = view::count(v, id, CxfTag.args);
@@ -953,7 +956,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference) {
         args = 1;
-    } else if (k == e_call || k == e_initializer) {
+    } else if (k == e_call || k == e_initializer || k == e_method_call) {
         args = view::count(v, e, CxfTag.args);
     } else if (k == e_binary || k == e_index) {
         args = 2;
@@ -1677,6 +1680,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         init_literal(b, cx, v, e, expected);
     } else if (k == e_index) {
         subscript(b, cx, v, e);
+    } else if (k == e_method_call) {
+        instance_call(b, cx, v, e);
     } else if (k == e_borrow) {
         borrow(b, cx, v, e);
     } else if (k == e_dereference) {
@@ -2031,6 +2036,16 @@ fn method_target(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
     if (t == t_none) {
         return no_record;
     }
+    return method_of(b, cx, v, t, method);
+}
+
+// method_target's lookup over receiver type `t` (a path's or a checked receiver's).
+fn method_of(b: &mut B, cx: &mut C, v: &View, receiver_type: u32, method: Slice<u8>): u32 {
+    if (slice::eq<u8>(method, "raw".bytes()) || slice::eq<u8>(method, "repr".bytes())) {
+        punt(b, "method-distinct".bytes());
+        return no_record;
+    }
+    var t = receiver_type;
     var rk = ref_kind(b, t);
     while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
         let element = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
@@ -2115,6 +2130,43 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
     }
     b.n_over[e as usize] = r;
     let rec = method_target(b, cx, v, e, dot);
+    method_rest(b, cx, v, e, rec, name[dot + 1..]);
+}
+
+// A parser MethodCall `f().m(..)` / `xs[i].m(..)` (D-P3.83): the receiver (arg 0) checks
+// first, then the method resolves on its type; checked as a Call like method_call.
+fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (view::count(v, e, CxfTag.args) == 0) {
+        punt(b, "method-shape".bytes());
+        return;
+    }
+    let r = view::nth(v, e, CxfTag.args, 0);
+    expression(b, cx, v, r, t_none);
+    if (b.stop) {
+        return;
+    }
+    let rt = ty(b, r);
+    let rk = ref_kind(b, rt);
+    if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
+        punt(b, "method-pointer".bytes());
+        return;
+    }
+    let name = view::name(v, e);
+    if (slice::eq<u8>(name, "as_ptr".bytes()) || slice::eq<u8>(name, "as_mut_ptr".bytes())) {
+        punt(b, "method-view-pointer".bytes());
+        return;
+    }
+    b.n_over[e as usize] = r;
+    let rec = method_of(b, cx, v, rt, name);
+    method_rest(b, cx, v, e, rec, name);
+    if (!b.stop && b.n_as[e as usize] == 0) {
+        b.n_as[e as usize] = e_call + 1;
+    }
+}
+
+// The checks after the method resolves (record `rec`, no_record = punted): static, unsafe,
+// arity, the receiver, the other args, the result.
+fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<u8>) {
     if (rec == no_record) {
         return;
     }
@@ -2131,7 +2183,7 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
     }
     if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
         say(b, "call to unsafe function '".bytes());
-        say(b, name[dot + 1..]);
+        say(b, method);
         say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
         fail_node(b, cx, v, "E0830".bytes(), e);
         return;
@@ -2139,7 +2191,7 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
     let n = declare::sig_params(cx, rec);
     if (arg_count(b, cx, v, e) != n) {
         say(b, "wrong argument count for '".bytes());
-        say(b, name[dot + 1..]);
+        say(b, method);
         say(b, "'".bytes());
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
@@ -2187,10 +2239,11 @@ fn length(b: &mut B, cx: &mut C, v: &View, e: u32) {
         punt(b, "receiver-owner".bytes());
         return;
     }
-    let node = deref_all(b, cx, v, e, r);
+    var node = deref_all(b, cx, v, e, r);
     if (b.stop) {
         return;
     }
+    node = place_of(b, cx, v, e, node);
     b.n_over[e as usize] = node;
     b.n_as[e as usize] = e_length + 1;
     set_type(b, e, t_usize);
@@ -2277,6 +2330,11 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
     if (own_type(b, node) != element) {
         fail_at(b, cx, v, "E0102".bytes(), node, "receiver type does not match its method".bytes());
         return;
+    }
+    if (!place_kind(kind(b, cx, v, node))) {
+        // A call / literal receiver: a mutable Temporary holds it for the borrow.
+        node = place_of(b, cx, v, e, node);
+        b.n_mut[node as usize] = 1;
     }
     var len = amp_text;
     if (wk == table::k_mut) {
@@ -2518,13 +2576,7 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
         punt(b, "index-base".bytes());
         return;
     }
-    let nk = kind(b, cx, v, node);
-    if (nk != e_name && nk != e_dereference && nk != e_index) {
-        let s = start(b, cx, v, node);
-        let x = end(b, cx, v, node);
-        node = synth(b, e_temporary, e, s, x, node, 0, 0, 0);
-        set_type(b, node, bt);
-    }
+    node = place_of(b, cx, v, e, node);
     if (node != a0) {
         b.n_over[e as usize] = node;
     }
@@ -2549,6 +2601,20 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     set_type(b, e, t);
     b.n_mut[e as usize] = b.n_mut[node as usize];
+}
+
+// checker.cpp array_place's Temporary: a non-place array base `node` of `e` held in one.
+fn place_of(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
+    let nk = kind(b, cx, v, node);
+    if (place_kind(nk)) {
+        return node;
+    }
+    let s = start(b, cx, v, node);
+    let x = end(b, cx, v, node);
+    let t = own_type(b, node);
+    let held = synth(b, e_temporary, e, s, x, node, 0, 0, 0);
+    set_type(b, held, t);
+    return held;
 }
 
 // Non-scalar type `t`'s C++ name into the message.
@@ -3009,7 +3075,31 @@ fn invalid_arithmetic(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e:
 
 // checker.cpp `hint` for the c2 kinds (t_none = no hint).
 fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    if (e < b.n && v.subs[e as usize] == e_method_call) {
+        let r = view::nth(v, e, CxfTag.args, 0);
+        let rt = hint(b, cx, v, r);
+        let rk = ref_kind(b, rt);
+        if (rt == t_none || rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
+            return t_none;
+        }
+        let rec = method_of(b, cx, v, rt, view::name(v, e));
+        if (rec == builtin_len) {
+            return t_usize;
+        }
+        if (rec == no_record) {
+            return t_none;
+        }
+        let rid = declare::sig_result(cx, rec);
+        let t = code_of(b, cx, rid);
+        if (t == t_none) {
+            punt(b, "call-type".bytes());
+        }
+        return t;
+    }
     let k = kind(b, cx, v, e);
+    if (k == e_length) {
+        return t_usize;
+    }
     if (k == e_boolean) {
         return t_bool;
     }

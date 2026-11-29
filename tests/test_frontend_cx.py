@@ -3913,6 +3913,83 @@ BODY_CALL_LINES = [
     'e 8 "Point" ', 'e 8 "" ', 'e 3 "$default$Conf$w" ', 'e 3 "$default$Conf$on" ',
     'e 26 "" ', 'e 17 "" ',
 ]
+# c3 rest, later slices (D-P3.83..): its own project, BODY_CALL sits near the diagnostic cap.
+BODY_MORE_FILES = {
+    "main.cx": """module main;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn Point.get(self: &Point, n: i32): i32 {
+    return self.x + n;
+}
+
+fn Point.set(self: &mut Point, n: i32) {
+    self.x = n;
+}
+
+fn Point.val(self: Point): i32 {
+    return self.y;
+}
+
+fn Point.moved(self: Point, d: i32): Point {
+    return Point { x: self.x + d, y: self.y };
+}
+
+fn origin(): Point {
+    return Point { x: 0, y: 0 };
+}
+
+fn pass(xs: i32[4]): i32[4] {
+    return xs;
+}
+
+fn chain(p: Point): i32 {
+    return p.moved(1).moved(2).get(3);
+}
+
+fn on_call(): i32 {
+    return origin().get(1) + origin().val();
+}
+
+fn on_index(ps: Slice<Point>): i32 {
+    return ps[0].get(1);
+}
+
+fn on_index_mut(ps: SliceMut<Point>) {
+    ps[0].set(1);
+}
+
+fn temp_len(xs: i32[4]): usize {
+    return pass(xs).len();
+}
+
+fn literal_recv(): i32 {
+    return Point { x: 1, y: 2 }.get(0);
+}
+
+fn temp_mut() {
+    origin().set(1);
+}
+
+fn bad_arity(): i32 {
+    return origin().get();
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_MORE_WANT = [
+    # D-P3.83: method calls on expression receivers.
+    "wrong argument count for 'get'",
+]
+BODY_MORE_BODIES = 15
+BODY_MORE_FAILED = 1
+BODY_MORE_LINES = ['e 17 "" ', 'e 4 "moved" ', 'e 27 "len" ']
 
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
@@ -4011,6 +4088,25 @@ def body_parity(cruxc, work):
     check(not missing, f"bodies-call: sample covers {missing or BODY_CALL_WANT}")
     for line in BODY_CALL_LINES:
         check(line in main, f"bodies-call: tree holds {line!r}")
+    body_project(cruxc, work, "bodies-more", BODY_MORE_FILES, BODY_MORE_BODIES, BODY_MORE_FAILED,
+                 BODY_MORE_WANT, BODY_MORE_LINES)
+
+
+def body_project(cruxc, work, name, files, bodies, failed, want, lines):
+    """Project `name` checks the same under both frontends, every body in reach (none
+    unsupported), `bodies` bodies of which `failed` fail, and the main unit holds every `want`
+    message and every dump line in `lines`."""
+    result = types_parity(cruxc, work, name, files, [])
+    main = dict(dump_units(result["crux"])).get("main", "")
+    check(main != "" and main == dict(dump_units(result["cxx"])).get("main"),
+          f"{name}: crux unit == cxx unit")
+    check(" unsupported" not in main and main.count("\n  body ") == bodies and
+          main.count(" failed\n") == failed,
+          f"{name}: {bodies} bodies, {failed} failed, none unsupported")
+    missing = [w for w in want if w not in main]
+    check(not missing, f"{name}: sample covers {missing or want}")
+    for line in lines:
+        check(line in main, f"{name}: tree holds {line!r}")
 
 
 def dump_units(text):
