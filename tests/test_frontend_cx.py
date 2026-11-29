@@ -3978,6 +3978,96 @@ fn bad_arity(): i32 {
     return origin().get();
 }
 
+struct Box {
+    xs: i32[4];
+}
+
+fn arr(): i32[4] {
+    return [1, 2, 3, 4];
+}
+
+fn rep(): u8[3] {
+    return [7; 3];
+}
+
+fn boxed(): Box {
+    return Box { xs: [0; 4] };
+}
+
+fn nested(): i32[2][2] {
+    return [[1, 2], [3, 4]];
+}
+
+fn take(xs: i64[2]): i64 {
+    return xs[0];
+}
+
+fn arg(): i64 {
+    return take([5, 6]);
+}
+
+fn empty(): i32[0] {
+    return [];
+}
+
+fn short(): i32[4] {
+    return [1, 2];
+}
+
+fn short_rep(): i32[4] {
+    return [0; 3];
+}
+
+fn no_expected(): i32 {
+    let a = [1, 2];
+    return 0;
+}
+
+fn no_expected_rep(): i32 {
+    let a = [1; 2];
+    return 0;
+}
+
+fn bad_elem(): bool[2] {
+    return [true, 3];
+}
+
+fn scalar_expected(): i32 {
+    return [1];
+}
+
+fn local_write(): i32 {
+    var a: i32[4] = [0; 4];
+    a[2] = 7;
+    a[1] += 1;
+    return a[2];
+}
+
+fn typed(): i32 {
+    let p: Point = Point { x: 1, y: 2 };
+    let q: Point = { x: 3, y: 4 };
+    return p.x + q.y;
+}
+
+fn typed_refs(p: Point, xs: Slice<u8>): i32 {
+    let r: &Point = &p;
+    var m = p;
+    let w: &mut Point = &mut m;
+    w.x = 5;
+    let s: Slice<u8> = xs;
+    return r.y;
+}
+
+fn typed_grid(): i32 {
+    let g: u8[2][3] = [[1, 2], [3, 4], [5, 6]];
+    return g[2][1] as i32;
+}
+
+fn typed_wrong(): i32 {
+    let a: i32[2] = [1, 2, 3];
+    return 0;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -3986,10 +4076,16 @@ fn main(): i32 {
 BODY_MORE_WANT = [
     # D-P3.83: method calls on expression receivers.
     "wrong argument count for 'get'",
+    # D-P3.84: array literals + repeats; D-P3.85: typed bindings.
+    "array literal has 2 elements; expected 4", "repeat literal has 3 elements; expected 4",
+    "an array literal requires an expected fixed array type T[N]",
+    "a repeat literal requires an expected fixed array type T[N]", "expected bool, found i32",
+    "array literal has 3 elements; expected 2",
 ]
-BODY_MORE_BODIES = 15
-BODY_MORE_FAILED = 1
-BODY_MORE_LINES = ['e 17 "" ', 'e 4 "moved" ', 'e 27 "len" ']
+BODY_MORE_BODIES = 33
+BODY_MORE_FAILED = 8
+BODY_MORE_LINES = ['e 17 "" ', 'e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
+                   's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
 
 def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):

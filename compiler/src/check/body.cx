@@ -54,6 +54,8 @@ const e_dereference: u8 = 14;
 const e_method_call: u8 = 16;
 const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
+const e_array_literal: u8 = 24;
+const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
 const e_length: u8 = 27;
 // sy_len of a synthetic node whose text is its op string.
@@ -538,6 +540,80 @@ fn scalar(v: &View, t: u32): u32 {
     return t_none;
 }
 
+// A binding annotation's type code (D-P3.85): a keyword scalar, a plain struct of this unit,
+// `T[N]` of a literal length, `&T` / `&mut T`, `T*` / `const T*` over those; t_none = punt
+// (generic instances, views, optionals, owners, aliases, imports, folded lengths).
+fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool): u32 {
+    if (t == 0 || t as usize >= v.kinds.len() || v.kinds[t as usize] != ast::k_type ||
+        depth > 32) {
+        return t_none;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_named) {
+        let s = scalar(v, t);
+        if (s != t_none || v.lens[t as usize] != 0) {
+            return s;
+        }
+        let name = view::name(v, t);
+        for (var i: usize = 0; i < name.len(); i += 1) {
+            if (name[i] == b'.' || name[i] == b':' || name[i] == b'<') {
+                return t_none;
+            }
+        }
+        b.d_scratch.clear();
+        b.d_scratch.extend_from_slice(view::name(v, v.root));
+        b.d_scratch.push(b'.');
+        b.d_scratch.extend_from_slice(name);
+        let nid = declare::find_name(cx, b.d_scratch.as_slice());
+        if (nid == 0) {
+            return t_none;
+        }
+        let id = declare::make_type(cx, table::k_struct, nid, 0);
+        if (declare::plain_fields(cx, id, b.unit_index) == 0) {
+            return t_none;
+        }
+        return code_of(b, cx, id);
+    }
+    var inner: u32 = 0;
+    var kind: u8 = 0;
+    var length: u32 = 0;
+    let form = view::num(v, t, CxfTag.form, 0);
+    let element = view::num(v, t, CxfTag.element, 0);
+    if (sub == ast::ty_array) {
+        length = view::num(v, t, CxfTag.length, 0);
+        if (length == table::unsized) {
+            // A view's element array (`Slice<T>` = `&T[]`): only under a reference.
+            if (!view_ok) {
+                return t_none;
+            }
+        } else {
+            let n = literal_count(v, view::num(v, t, CxfTag.length_expr, 0));
+            if (n >= table::unsized as u64) {
+                return t_none;
+            }
+            length = n as u32;
+        }
+        kind = table::k_array;
+    } else if (sub == ast::ty_compose && form == 2) {
+        kind = table::k_shared;
+    } else if (sub == ast::ty_compose && form == 3) {
+        kind = table::k_mut;
+    } else if (sub == ast::ty_compose && form == 8) {
+        kind = table::k_ptr;
+    } else if (sub == ast::ty_compose && form == 9) {
+        kind = table::k_cptr;
+    } else {
+        return t_none;
+    }
+    inner = local_type(b, cx, v, element, depth + 1, kind == table::k_shared || kind == table::k_mut);
+    if (inner == t_none || inner == t_void) {
+        return t_none;
+    }
+    let eid = type_id(b, cx, inner);
+    let id = declare::make_type(cx, kind, eid, length);
+    return code_of(b, cx, id);
+}
+
 const no_record: u32 = 0xffffffff;
 // method_target's answer for `xs.len()` on an array / view.
 const builtin_len: u32 = 0xfffffffe;
@@ -956,8 +1032,13 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference) {
         args = 1;
-    } else if (k == e_call || k == e_initializer || k == e_method_call) {
+    } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal) {
         args = view::count(v, e, CxfTag.args);
+    } else if (k == e_array_repeat) {
+        args = 1;
+        if (repeat_count(v, e) == no_count) {
+            return punt(b, "repeat-count".bytes());
+        }
     } else if (k == e_binary || k == e_index) {
         args = 2;
         if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
@@ -984,6 +1065,10 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         } else if (tag == CxfTag.field_names.raw() || tag == CxfTag.rest_defaults.raw()) {
             if (k != e_initializer || value as usize > v.string_ends.len()) {
                 return punt(b, "init-shape".bytes());
+            }
+        } else if (tag == CxfTag.count.raw()) {
+            if (k != e_array_repeat) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
                    tag != CxfTag.tree_depth.raw() && tag != CxfTag.tree_depth_hi.raw()) {
@@ -1025,8 +1110,11 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
                 return false;
             }
         } else if (tag == CxfTag.annotation.raw()) {
-            let t = scalar(v, value);
-            if (t == t_none || k != s_binding) {
+            var t = t_none;
+            if (k == s_binding) {
+                t = local_type(b, cx, v, value, 0, false);
+            }
+            if (t == t_none) {
                 return punt(b, "annotation".bytes());
             }
             b.n_ann[s as usize] = t;
@@ -1680,6 +1768,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         init_literal(b, cx, v, e, expected);
     } else if (k == e_index) {
         subscript(b, cx, v, e);
+    } else if (k == e_array_literal || k == e_array_repeat) {
+        array_literal(b, cx, v, e, expected);
     } else if (k == e_method_call) {
         instance_call(b, cx, v, e);
     } else if (k == e_borrow) {
@@ -2542,6 +2632,92 @@ fn default_ok(b: &mut B, v: &View, c: u32, ft: u32): bool {
         value = value * 10 + (d - b'0') as i64;
     }
     return in_range(ft, value);
+}
+
+const no_count: u64 = 0xffffffffffffffff;
+
+// An ArrayRepeat's count as fold_length takes it: a plain decimal literal (≤ 18 digits), else
+// no_count (named constants and expressions punt).
+fn repeat_count(v: &View, e: u32): u64 {
+    return literal_count(v, view::num(v, e, CxfTag.count, 0));
+}
+
+// A length / count expression `n` that is a plain decimal literal: its value, else no_count.
+fn literal_count(v: &View, n: u32): u64 {
+    if (n == 0 || n as usize >= v.kinds.len() || v.kinds[n as usize] != ast::k_expr ||
+        v.subs[n as usize] != e_integer || literal(v, n) != lit_number) {
+        return no_count;
+    }
+    let digits = view::name(v, n);
+    if (digits.len() == 0 || digits.len() > 18) {
+        return no_count;
+    }
+    var value: u64 = 0;
+    for (var i: usize = 0; i < digits.len(); i += 1) {
+        let d = digits[i];
+        if (d < b'0' || d > b'9') {
+            return no_count;
+        }
+        value = value * 10 + (d - b'0') as u64;
+    }
+    return value;
+}
+
+// checker.cpp ArrayLiteral / ArrayRepeat (D-P3.84): `[a, b]` / `[x; N]` against an expected
+// fixed array T[N], each element checked as T. Simd lanes never reach here (a Simd type has no
+// body type code); a repeat of a non-scalar element punts (copyable / `null` rules).
+fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    let repeat = v.subs[e as usize] == e_array_repeat;
+    var length: u32 = table::unsized;
+    var id: u32 = 0;
+    if (ref_kind(b, expected) == table::k_array) {
+        id = b.ty_id[(expected - t_ref) as usize];
+        length = declare::type_second(cx, id);
+    }
+    if (length == table::unsized) {
+        if (repeat) {
+            say(b, "a repeat literal requires an expected fixed array type T[N]".bytes());
+        } else {
+            say(b, "an array literal requires an expected fixed array type T[N]".bytes());
+        }
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let element = declare::type_operand(cx, id);
+    let et = code_of(b, cx, element);
+    if (et == t_none) {
+        punt(b, "array-type".bytes());
+        return;
+    }
+    let given = view::count(v, e, CxfTag.args);
+    if (repeat) {
+        let count = repeat_count(v, e);
+        if (count != length as u64) {
+            say(b, "repeat literal has ".bytes());
+            number(&mut b.d_msg, count);
+            say(b, " elements; expected ".bytes());
+            number(&mut b.d_msg, length as u64);
+            let n = view::num(v, e, CxfTag.count, 0);
+            fail_node(b, cx, v, "E0102".bytes(), n);
+            return;
+        }
+        if (et >= t_ref) {
+            punt(b, "repeat-element".bytes());
+            return;
+        }
+    } else if (given != length) {
+        say(b, "array literal has ".bytes());
+        number(&mut b.d_msg, given as u64);
+        say(b, " elements; expected ".bytes());
+        number(&mut b.d_msg, length as u64);
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    for (var i: u32 = 0; i < given && !b.stop; i += 1) {
+        let a = view::nth(v, e, CxfTag.args, i);
+        expression(b, cx, v, a, et);
+    }
+    set_type(b, e, expected);
 }
 
 // checker.cpp Index (D-P3.82): `xs[i]` of an array / view base (array_base: dereferenced, a
