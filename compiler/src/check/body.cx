@@ -6154,7 +6154,7 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
         }
         result = code_of(b, cx, target);
         if (op == mi_c_zeroed) {
-            if (result >= t_ref || result == t_void) {
+            if (result == t_void || (result >= t_ref && !declare::zero_valid(cx, target, 0))) {
                 punt(b, "memory-zeroed".bytes()); // zero_valid_failure over records / pointers
                 return;
             }
@@ -6244,8 +6244,11 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
             let ft = ty(b, a0);
             let fk = ref_kind(b, ft);
             if (ft >= t_ref && fk != table::k_ptr && fk != table::k_cptr) {
-                punt(b, "memory-forget".bytes()); // holds_linear / released linear
-                return;
+                let fid = type_id(b, cx, ft);
+                if (!declare::forget_clear(cx, fid, b.g_linear, 0)) {
+                    punt(b, "memory-forget".bytes()); // holds_linear / released linear
+                    return;
+                }
             }
         } else {
             let fill = op == mi_set_bytes;

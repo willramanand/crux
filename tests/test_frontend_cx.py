@@ -7408,6 +7408,111 @@ BODY_POINTER_METHOD_LINES = [
     'e 30 "read" 1302..1329 "u16"',
     'e 30 "add" 1302..1322 "u16*"',
 ]
+BODY_FORGET_ZEROED_FILES = {
+    "main.cx": """module main;
+
+import std::memory::core as memory;
+
+struct Pair {
+    a: u8;
+    b: u32;
+}
+
+struct Wrap<T> {
+    item: T;
+    count: u32;
+}
+
+enum Tag {
+    one,
+    two { x: u16 },
+}
+
+c struct Raw {
+    a: u32;
+    b: u8[4];
+    p: u8*?;
+}
+
+c union Either {
+    a: u32;
+    b: u64;
+}
+
+c enum Mode: u32 {
+    off = 0,
+    on = 1,
+}
+
+struct Plain {
+    r: Raw;
+    m: Mode;
+    flag: bool;
+}
+
+fn forget_pair(p: Pair) {
+    memory::forget(move p);
+}
+
+fn forget_tag(t: Tag) {
+    memory::forget(move t);
+}
+
+fn forget_opt(p: Pair?) {
+    memory::forget(move p);
+}
+
+fn Wrap.leak(self: Self) {
+    memory::forget(move self);
+}
+
+fn forget_wrap(w: Wrap<Pair>) {
+    memory::forget(move w);
+}
+
+fn zero_raw(): Raw {
+    return memory::c_zeroed<Raw>();
+}
+
+fn zero_union(): Either {
+    return memory::c_zeroed<Either>();
+}
+
+fn zero_mode(): Mode {
+    return memory::c_zeroed<Mode>();
+}
+
+fn zero_plain(): Plain {
+    return memory::c_zeroed<Plain>();
+}
+
+fn zero_pair(): Pair {
+    return memory::c_zeroed<Pair>();
+}
+
+fn zero_array(): Pair[3] {
+    return memory::c_zeroed<Pair[3]>();
+}
+
+fn forget_none() {
+    memory::forget();
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.203 / D-P3.204: memory::forget of records / enums / instances holding no linear
+# value, memory::c_zeroed of zero-valid c structs / unions / enums / records / arrays.
+BODY_FORGET_ZEROED_WANT = ["memory::forget takes one argument"]
+BODY_FORGET_ZEROED_BODIES = 13
+BODY_FORGET_ZEROED_FAILED = 1
+BODY_FORGET_ZEROED_LINES = [
+    'e 15 "move" 659..668 "main.Wrap<T>"',
+    'e 15 "move" 729..735 "main.Wrap<main.Pair>"',
+    'e 30 "c_zeroed" 984..1009 "main.Plain"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7640,6 +7745,9 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-pointer-method", BODY_POINTER_METHOD_FILES,
                  BODY_POINTER_METHOD_BODIES, BODY_POINTER_METHOD_FAILED,
                  BODY_POINTER_METHOD_WANT, BODY_POINTER_METHOD_LINES)
+    body_project(cruxc, work, "bodies-forget-zeroed", BODY_FORGET_ZEROED_FILES,
+                 BODY_FORGET_ZEROED_BODIES, BODY_FORGET_ZEROED_FAILED,
+                 BODY_FORGET_ZEROED_WANT, BODY_FORGET_ZEROED_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

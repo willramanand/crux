@@ -15151,6 +15151,153 @@ fn lay_body(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 
     return lay_set(size, align, (end + most - 1) / most * most, most);
 }
 
+/// checker.cpp memory::forget's D584 / D1092 checks have nothing to report for TypeId `t`
+/// (lane B body shadow, D-P3.203): no linear value anywhere in it (so neither holds_linear
+/// nor contains_released_linear), walking element / error chains and struct / enum fields
+/// (an instance's bound ones). `linear_params` = the body's scope declares a `linear`
+/// parameter. False = linear or not proven here (the caller punts).
+pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
+    if (depth > 32 || t == 0) {
+        return false;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_scalar || is_pointer(c, t) || is_reference(c, t)) {
+        return true;
+    }
+    if (k == table::k_param) {
+        return !linear_params;
+    }
+    if (k != table::k_struct && k != table::k_enum) {
+        if (!has_element(c, t)) {
+            return false;
+        }
+        let error = error_of(c, t);
+        let element = c.types.operand(t);
+        return forget_clear(c, element, linear_params, depth + 1) &&
+               (error == 0 || forget_clear(c, error, linear_params, depth + 1));
+    }
+    let i = instance_of(c, t);
+    var n: usize = 0;
+    if (i != 0) {
+        if (c.g.i_nom[i - 1] == tuple_nom || c.g.i_state[i - 1] != 0) {
+            return false;
+        }
+        n = c.g.i_nom[i - 1] as usize;
+        // linear_argument: a `linear` parameter bound to a linear arg.
+        let first = c.g.n_tp_first[n] as usize;
+        let args = c.g.i_arg_first[i - 1] as usize;
+        for (var j: usize = 0; j < c.g.n_tp_count[n] as usize; j += 1) {
+            let arg = c.g.i_arg_pool[args + j];
+            if ((c.g.tp_flags[first + j] & tp_linear) != 0 &&
+                !forget_clear(c, arg, linear_params, depth + 1)) {
+                return false;
+            }
+        }
+    } else {
+        let m = nominal_of(c, t);
+        if (m == 0) {
+            return false;
+        }
+        n = m - 1;
+        if (n < c.n_generic.len() && c.n_generic[n] != 0) {
+            return false;
+        }
+    }
+    if (n >= c.n_kind.len() || n >= c.g.n_linear.len() || c.g.n_linear[n] != 0 ||
+        c.n_poison[n] != 0 || c.n_opaque[n] != 0) {
+        return false;
+    }
+    var types = ArrayList<u32>.new();
+    if (i != 0) {
+        let first = c.g.i_field_first[i - 1] as usize;
+        for (var j = first; j < first + c.g.i_field_count[i - 1] as usize; j += 1) {
+            types.push(c.g.i_field_pool[j]);
+        }
+    } else if (c.n_kind[n] == 0) {
+        if (n >= c.s.nf_at.len() || c.s.nf_at[n] == no_index) {
+            return false;
+        }
+        let first = c.s.nf_at[n] as usize;
+        for (var j = first; j < first + c.s.nf_count[n] as usize; j += 1) {
+            types.push(c.s.nf_type[j]);
+        }
+    } else {
+        if (n >= c.s.ne_at.len() || c.s.ne_at[n] == no_index || n >= c.s.ne_vat.len() ||
+            c.s.ne_vat[n] == no_index) {
+            return false;
+        }
+        let vat = c.s.ne_vat[n] as usize;
+        var total: usize = 0;
+        for (var v: usize = 0; v < c.s.ne_vn[vat] as usize; v += 1) {
+            total += c.s.ne_vn[vat + 1 + v] as usize;
+        }
+        let first = c.s.ne_at[n] as usize;
+        if (first + total > c.s.ne_type.len()) {
+            return false;
+        }
+        for (var j = first; j < first + total; j += 1) {
+            types.push(c.s.ne_type[j]);
+        }
+    }
+    for (var j: usize = 0; j < types.len(); j += 1) {
+        let field = types[j];
+        if (!forget_clear(c, field, linear_params, depth + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// checker.cpp zero_valid_failure is empty for TypeId `t` (lane B body shadow, D-P3.204):
+/// all-zero bytes are a valid value: numbers, bool / char, sized arrays of such, `T*?`,
+/// c enums, and concrete non-generic structs / c unions without a destructor whose fields
+/// are. False = invalid or not proven here (the E0832 reason names display_type; the caller
+/// punts).
+pub fn zero_valid(c: &mut C, t: u32, depth: u32): bool {
+    if (depth > 32 || t == 0) {
+        return false;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_scalar) {
+        let n = c.names.bytes_of(c.types.operand(t));
+        return bits(n) != 0 || slice::eq<u8>(n, "bool".bytes()) ||
+               slice::eq<u8>(n, "char".bytes()) || slice::eq<u8>(n, "f32".bytes()) ||
+               slice::eq<u8>(n, "f64".bytes());
+    }
+    if (k == table::k_array) {
+        let element = c.types.operand(t);
+        return c.types.second(t) != table::unsized && zero_valid(c, element, depth + 1);
+    }
+    if (k == table::k_optional) {
+        let element = c.types.operand(t);
+        return is_pointer(c, element);
+    }
+    if (k != table::k_struct) {
+        return false;
+    }
+    let n = plain_record(c, t);
+    if (n == no_index) {
+        return false;
+    }
+    let m = n as usize;
+    if (c.n_c[m] == n_c_enum) {
+        return true;
+    }
+    if ((c.n_c[m] != 0 && c.n_c[m] != n_c_struct && c.n_c[m] != n_c_union) ||
+        listed(c.dt_nom.as_slice(), n) || m >= c.s.nf_at.len() || c.s.nf_at[m] == no_index) {
+        return false;
+    }
+    let first = c.s.nf_at[m] as usize;
+    let count = c.s.nf_count[m] as usize;
+    for (var j = first; j < first + count; j += 1) {
+        let field = c.s.nf_type[j];
+        if (!zero_valid(c, field, depth + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn marker_kind_name(m: u8): Slice<u8> {
     if (m == 0) {
         return "Share".bytes();
