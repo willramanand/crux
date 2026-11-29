@@ -2736,9 +2736,9 @@ class Parser {
         b->kind = Stmt::Block;
         auto opening = need("{");
         b->span.start = opening.span.start;
-        // Laid out like a match body: always broken, and no line break after its `}`
-        // (`if c { a } else { b } + 1`, `f(if c { a } else { b }, x)`).
-        mark(opening, SyntaxLayout::Match);
+        // One line when the whole chain fits and every arm is just its value, else laid out
+        // like a match body; no line break after its `}` (`if c { a } else { b } + 1`).
+        mark(opening, SyntaxLayout::IfArm);
         const size_t outer_locals = local_names.size();
         const bool outer_tail = tail_allowed; // a nested `if` expression is the outer arm's tail
         bool tail = false;

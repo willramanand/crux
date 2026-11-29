@@ -421,7 +421,8 @@ struct SyntaxLayout {
         Match,
         List,
         Control,
-        Tight
+        Tight,
+        IfArm // an `if` expression arm: one line when the whole chain fits as values only
     };
     // Logical tokens include parser splits such as nested generic closers and '> ='.
     std::vector<Token> tokens;

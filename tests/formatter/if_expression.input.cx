@@ -9,6 +9,10 @@ fn pick(c:bool,n:i32):i32{
     let x=if c{let t=n*2;t+1}else{return 0;};
     let y=if c{x}else{n}+1;
     let z=add(if c{1}else{2},if n>0{match n{1=>10,_=>20,}}else{0});
-    return x+y+z;
+    let o:i32?=if c{n}else{null};
+    let v=if let k=o{k}else{0};
+    let w=if c{if n>1{1}else{2}}else{3};
+    let long=if n>100{add(n,1000000)+add(n,2000000)}else if n>50{add(n,3000000)}else{add(n,4000000)};
+    return x+y+z+v+w+long;
 }
 fn add(a:i32,b:i32):i32{return a+b;}

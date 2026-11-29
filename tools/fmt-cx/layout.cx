@@ -26,6 +26,7 @@ pub const match_role: u32 = 8;
 pub const list: u32 = 9;
 pub const control: u32 = 10;
 pub const tight: u32 = 11;
+pub const if_arm_role: u32 = 12;
 
 /// Tables are growable (S1 slice 7, D-C249): each `ArrayList` is storage reused across parses and
 /// its `*_count` field the live length (`len() >= count`; a reset only zeroes the count, so the
@@ -2534,13 +2535,13 @@ fn match_expression(src: StringView, p: &mut Layout): bool {
     return blocks;
 }
 
-// D1107 (C++ `Parser::if_arm`): `{ statements.. value }`, laid out like a match body; `if` not
-// followed by `(` / `let` starts a nested `if` expression.
+// D1107 (C++ `Parser::if_arm`): `{ statements.. value }` (role IfArm, D1122: one line when the
+// chain fits as values only); `if` not followed by `(` / `let` starts a nested `if` expression.
 fn if_arm(src: StringView, p: &mut Layout) {
     if (p.failed != 0 || enter(p) == false) {
         return;
     }
-    mark_need(src, p, "{", match_role);
+    mark_need(src, p, "{", if_arm_role);
     let outer_locals = p.locals.len();
     let outer_tail = p.tail_allowed;
     while (p.failed == 0 && at(src, p, "}") == false && lex::code(p.tok.kind) != 4) {

@@ -9,6 +9,7 @@ struct Item {
     Role role = SyntaxLayout::None;
     Token::Kind kind = Token::Symbol;
     bool comment = false, line_comment = false, statement_end = false;
+    char arm_layout = 0; // an `if` expression arm (IfArm): 0 undecided, 1 one line, 2 broken
 };
 struct Syntax {
     SyntaxLayout layout;
@@ -340,9 +341,41 @@ class Formatter {
         }
         return length;
     }
+    // D1122: the arms of the `if` expression chain whose first arm opens at `first` (`if c {
+    // a } else if d { b } else { e }`) stay on one line when the chain from that `{` to its
+    // last `}` fits and every arm is just its value; otherwise every arm breaks.
+    void if_chain(size_t first) {
+        std::vector<size_t> arms{first};
+        size_t last = closing[first];
+        while (last + 2 < items.size() && !items[last + 1].comment &&
+               items[last + 1].text == "else") {
+            size_t k = last + 2;
+            while (k < items.size() && !(opening(items[k]) && items[k].role == SyntaxLayout::IfArm)) {
+                k = opening(items[k]) ? closing[k] + 1 : k + 1;
+            }
+            if (k >= items.size()) {
+                break;
+            }
+            arms.push_back(k);
+            last = closing[k];
+        }
+        // A statement in an arm (its `;`) breaks the chain.
+        bool values = true;
+        for (size_t k = first + 1; k < last && values; ++k) {
+            values = items[k].comment || items[k].text != ";";
+        }
+        const auto width = values ? flat_width(first, last) : std::nullopt;
+        const char layout = width && out.fits(*width) ? 1 : 2;
+        for (const size_t arm : arms) {
+            items[arm].arm_layout = layout;
+        }
+    }
     bool multiline(size_t begin, size_t end) const {
         if (end == begin + 1) {
             return false;
+        }
+        if (items[begin].role == SyntaxLayout::IfArm) {
+            return items[begin].arm_layout != 1;
         }
         if (hard(items[begin].role)) {
             return true;
@@ -433,8 +466,12 @@ class Formatter {
             }
             if (opening(item)) {
                 const size_t last = closing[i];
+                if (item.role == SyntaxLayout::IfArm && item.arm_layout == 0) {
+                    if_chain(i);
+                }
                 const bool wrapped = multiline(i, last);
-                if (hard(item.role) && options.braces == FormatOptions::NextLine) {
+                if ((hard(item.role) || (item.role == SyntaxLayout::IfArm && wrapped)) &&
+                    options.braces == FormatOptions::NextLine) {
                     out.line();
                 }
                 out.write(item.text);

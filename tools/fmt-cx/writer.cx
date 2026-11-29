@@ -79,6 +79,9 @@ const is_open: u32 = 4096;
 const is_close: u32 = 8192;
 // `trailing_commas = multiline`: a `,` follows this item (C++ `extra_commas`).
 const is_extra_comma: u32 = 16384;
+// D1122 (C++ `Item.arm_layout`): an `if` expression arm decided one line / broken.
+const is_arm_flat: u32 = 32768;
+const is_arm_broken: u32 = 65536;
 
 /// One item: span [start, end) in the source, matching closer index (`none` unless an opener),
 /// packed role / kind / flags.
@@ -406,11 +409,63 @@ fn flat_width(src: StringView, f: &mut Format, begin: usize, end: usize): usize 
     return length;
 }
 
+// D1122 (C++ `if_chain`): the arms of the `if` expression chain whose first arm opens at `first`
+// stay on one line when the chain from that `{` to its last `}` fits and every arm is just its
+// value; otherwise every arm breaks.
+fn if_arm_open(f: &mut Format, k: usize): bool {
+    let it = f.items[k];
+    return (it.info & is_open) != 0 && role(it) == layout::if_arm_role;
+}
+
+// The arm after the arm closing at `last` (`} else {` / `} else if c {`), `none` at the chain end.
+fn next_arm(src: StringView, f: &mut Format, last: usize): usize {
+    if (last + 2 >= f.item_count || (f.items[last + 1].info & is_comment) != 0 ||
+        is(src, f.items[last + 1], "else") == false) {
+        return none as usize;
+    }
+    var k = last + 2;
+    while (k < f.item_count && if_arm_open(f, k) == false) {
+        if ((f.items[k].info & is_open) != 0) {
+            k = f.items[k].closing as usize + 1;
+        } else {
+            k += 1;
+        }
+    }
+    return if k < f.item_count { k } else { none as usize };
+}
+
+fn if_chain(src: StringView, f: &mut Format, first: usize) {
+    var last = f.items[first].closing as usize;
+    var k = next_arm(src, f, last);
+    while (k != none as usize) {
+        last = f.items[k].closing as usize;
+        k = next_arm(src, f, last);
+    }
+    // A statement in an arm (its `;`) breaks the chain.
+    var values = true;
+    var s = first + 1;
+    while (s < last && values) {
+        values = (f.items[s].info & is_comment) != 0 || is(src, f.items[s], ";") == false;
+        s += 1;
+    }
+    let width = if values { flat_width(src, f, first, last) } else { 0 };
+    let flag = if width != 0 && fits(f, width) { is_arm_flat } else { is_arm_broken };
+    k = first;
+    while (k != none as usize) {
+        f.items[k].info = f.items[k].info | flag;
+        let close = f.items[k].closing as usize;
+        k = next_arm(src, f, close);
+    }
+}
+
 fn multiline(src: StringView, f: &mut Format, begin: usize, end: usize): bool {
     if (end == begin + 1) {
         return false;
     }
     let r = role(f.items[begin]);
+    if (r == layout::if_arm_role) {
+        return (f.items[begin].info & is_arm_flat) == 0;
+    }
     if (hard(r)) {
         return true;
     }
@@ -549,8 +604,13 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
         }
         if ((it.info & is_open) != 0) {
             let last = it.closing as usize;
+            if (role(it) == layout::if_arm_role &&
+                (f.items[i].info & (is_arm_flat | is_arm_broken)) == 0) {
+                if_chain(src, f, i);
+            }
             let wrapped = multiline(src, f, i, last);
-            if (hard(role(it)) && next_line_braces(f)) {
+            if ((hard(role(it)) || (role(it) == layout::if_arm_role && wrapped)) &&
+                next_line_braces(f)) {
                 line(f, 1);
             }
             write_item(src, f, i);

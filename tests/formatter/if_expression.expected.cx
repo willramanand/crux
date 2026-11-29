@@ -4,20 +4,10 @@ enum Shape {
     dot,
 }
 fn sign(n: i32): i32 {
-    return if n < 0 {
-        -1
-    } else if n == 0 {
-        0
-    } else {
-        1
-    };
+    return if n < 0 { -1 } else if n == 0 { 0 } else { 1 };
 }
 fn area(s: Shape): i32 {
-    let a = if let .circle { r } = s {
-        r * r * 3
-    } else {
-        0
-    };
+    let a = if let .circle { r } = s { r * r * 3 } else { 0 };
     return a;
 }
 fn pick(c: bool, n: i32): i32 {
@@ -27,17 +17,9 @@ fn pick(c: bool, n: i32): i32 {
     } else {
         return 0;
     };
-    let y = if c {
-        x
-    } else {
-        n
-    } + 1;
+    let y = if c { x } else { n } + 1;
     let z = add(
-        if c {
-            1
-        } else {
-            2
-        },
+        if c { 1 } else { 2 },
         if n > 0 {
             match n {
                 1 => 10,
@@ -47,7 +29,17 @@ fn pick(c: bool, n: i32): i32 {
             0
         }
     );
-    return x + y + z;
+    let o: i32? = if c { n } else { null };
+    let v = if let k = o { k } else { 0 };
+    let w = if c { if n > 1 { 1 } else { 2 } } else { 3 };
+    let long = if n > 100 {
+        add(n, 1000000) + add(n, 2000000)
+    } else if n > 50 {
+        add(n, 3000000)
+    } else {
+        add(n, 4000000)
+    };
+    return x + y + z + v + w + long;
 }
 fn add(a: i32, b: i32): i32 {
     return a + b;
