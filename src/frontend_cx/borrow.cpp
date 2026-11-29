@@ -43,7 +43,8 @@ struct Facts {
 // a part; B4 slice 4: 8 = a `for` loop's `$s` head binding, borrowing.cpp `for_heads`). Expr (sub =
 // kind): symbol, terminates, operands_first, constant (1 = a constant other than 0, B4: 2 = the
 // constant 0), borrow_bits, link_name (1 = set), args, arms; B4: is_place, borrow_source (a call's
-// special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3); B4 slice 2 (format 5):
+// special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3; a PointerMethod's
+// `pointer_method`; B5: a Cast to `&I` / `own Fn(..)` 1); B4 slice 2 (format 5):
 // mutable_place, field_indices (a Member's, not a union member's). MatchArm: symbols, types
 // (borrow_bits per binding type), terminates, guard, expr, body. borrow_bits (B2): 1 = the type
 // contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its drop reads loans; B4: 16 = not
@@ -231,6 +232,9 @@ class BodyWriter {
             if (op) {
                 put(pairs, CxfTag_op, op);
             }
+        }
+        if (e.kind == Expr::Cast && (e.type.interface_reference() || e.type.owned_closure())) {
+            put(pairs, CxfTag_op, 1); // B5: the cast keeps its operand's loans (R4d d1 / d4)
         }
         if (e.kind == Expr::PointerMethod) {
             if (const uint32_t op = pointer_method(e.text)) {

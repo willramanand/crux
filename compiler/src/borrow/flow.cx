@@ -568,11 +568,6 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         f.reason = r_expr;
         return;
     }
-    if ((k == e_cast || k == e_unary) && (b & tb_borrow) != 0) {
-        // `&T` -> `&I` keeps the operand's loans; the arena has no interface bit yet.
-        f.reason = r_expr;
-        return;
-    }
     if (k == e_member || k == e_dereference || k == e_index) {
         if (!place_ok(v, e, true) || (b & tb_borrow) != 0) {
             f.reason = r_place;
@@ -1228,6 +1223,11 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
     }
     if (k == e_pointer_method) {
         return pointer_method(f, g, v, e);
+    }
+    if (k == e_cast && flag(v, e, CxfTag.op)) {
+        // R4d d1: `&T` -> `&I` (d4: `own Env` -> `own Fn`) keeps the operand's loans; any
+        // other borrow-typed cast / unary reads its operands into a loan-free value.
+        return expression(f, g, v, first_arg(v, e), false);
     }
     if (k == e_borrow) {
         return borrow_expr(f, g, v, e);

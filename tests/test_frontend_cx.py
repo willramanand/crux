@@ -8613,6 +8613,7 @@ def crux_checker(cruxc, work):
     borrow_calls_parity(cruxc, work)
     borrow_views_parity(cruxc, work)
     borrow_raw_views_parity(cruxc, work)
+    borrow_casts_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9663,6 +9664,82 @@ def borrow_raw_views_parity(cruxc, work):
         check(verdicts.get(name) == "checked" and
               [line[:len("    diag E0000 ")] for line in diags] == want,
               f"borrow raw views {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
+# P3.5 B5: a `&T` -> `&I` cast keeps the operand's loans (held: E0202, returned: E0204).
+BORROW_CAST_FILES = {
+    "main.cx": """module main;
+
+interface Shape {
+    fn area(self: &Self): i32;
+}
+
+struct Sq impl Shape {
+    s: i32;
+}
+
+fn Sq.area(self: &Self): i32 {
+    return self.s * self.s;
+}
+
+fn total(s: &Shape): i32 {
+    return s.area();
+}
+
+fn plain(): i32 {
+    let q: Sq = {s: 2};
+    let r: &Shape = &q;
+    return total(r);
+}
+
+fn held(): i32 {
+    var q: Sq = {s: 2};
+    let r: &Shape = &q;
+    q.s = 3;
+    return total(r);
+}
+
+fn escape(): &Shape {
+    let q: Sq = {s: 2};
+    let r: &Shape = &q;
+    return r;
+}
+
+fn main(): i32 {
+    return plain() + held();
+}
+""",
+}
+BORROW_CAST_FNS = {"Sq.area": None, "total": None, "plain": None, "held": "E0202",
+                   "escape": "E0204", "main": None}
+
+
+def borrow_casts_parity(cruxc, work):
+    """P3.5 B5: each interface cast fn is checked (not a punt) with the C++ diagnostic."""
+    project = work / "borrow-casts"
+    project.mkdir()
+    for file, text in BORROW_CAST_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-casts-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-casts-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr and "E0204" in result.stderr,
+              f"borrow casts {side}: the conflict is E0202, the escape E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_CAST_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_CAST_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow casts {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
 
 def borrow_slice4_parity(cruxc, work):
