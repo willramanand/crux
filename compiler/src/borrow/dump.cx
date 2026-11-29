@@ -26,23 +26,26 @@ pub fn Bo.new(): Bo {
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 8;
+const facts_format: u32 = 9;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
 /// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
 /// (format 7) its source text (start, end), fn count and per fn its link name (start, end),
-/// parameter count and per parameter (symbol, borrow_bits; format 8: a ref-struct / carried
-/// parameter's borrow paths, `flow::param_len`), then (format 6) the return facts (flags, source
-/// symbol, input name (start, end), further-source count + symbols); strings index `bytes`. `v`'s root has one
-/// `body` pair per fn in the same order (0 = no body).
+/// parameter count and per parameter (symbol, borrow_bits, bt_id, ob_id, opt_depth; format 8:
+/// a ref-struct / carried parameter's borrow paths, `flow::param_len`), then the return facts
+/// (flags, source symbol, input name (start, end), further-source count + symbols, fn span,
+/// optional borrow_field), followed by the bt_types and ob_types tables; strings index `bytes`.
+/// `v`'s root has one `body` pair per fn in the same order (0 = no body).
 pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
     b.out.clear();
     b.unsupported = 0;
-    let fns = words_ok(w, bytes.len());
+    var types_at: usize = 0;
+    let fns = words_ok(w, bytes.len(), &mut types_at);
     if (fns == 0xffffffff || !cfg::bodies_ok(&mut b.g, v, fns)) {
         return false;
     }
+    flow::load_types(&mut b.f, w[types_at..w.len()], bytes);
     let units = w[1] as usize;
     var at: usize = 2;
     var fn_at: u32 = 0;
@@ -69,7 +72,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 r += flow::param_len(w, r);
             }
             let params = w[at + 3..r];
-            var r_end = r + 5 + w[r + 4] as usize;
+            var r_end = r + 7 + w[r + 4] as usize;
             if ((w[r] & 4) != 0) {
                 r_end += 1 + w[r_end] as usize;
             }
@@ -98,7 +101,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
 }
 
 // The word layout's fn count, or 0xffffffff when a count, range or the length is off.
-fn words_ok(w: Slice<u32>, bytes: usize): usize {
+fn words_ok(w: Slice<u32>, bytes: usize, types_at: &mut usize): usize {
     if (w.len() < 2 || w[0] != facts_format) {
         return 0xffffffff;
     }
@@ -121,7 +124,7 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
             }
             let params = w[at + 2] as usize;
             at += 3;
-            if (params > (w.len() - at) / 2) {
+            if (params > (w.len() - at) / 5) {
                 return 0xffffffff;
             }
             for (var k: usize = 0; k < params; k += 1) {
@@ -131,18 +134,18 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
                 }
                 at += n;
             }
-            // Format 6: flags, source, the input name (start, end), further sources + symbols;
-            // when flags & 4, `borrow_field` count + indices.
+            // Format 9: flags, source, the input name (start, end), further sources + symbols,
+            // fn span (2 words); when flags & 4, `borrow_field` count + indices.
             if (at + 5 > w.len() || !range_ok(w[at + 2], w[at + 3], bytes)) {
                 return 0xffffffff;
             }
             let r_flags = w[at];
             let more = w[at + 4] as usize;
             at += 5;
-            if (more > w.len() - at) {
+            if (more + 2 > w.len() - at) {
                 return 0xffffffff;
             }
-            at += more;
+            at += more + 2;
             if ((r_flags & 4) != 0) {
                 if (at >= w.len()) {
                     return 0xffffffff;
@@ -156,6 +159,66 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
             }
         }
         total += fns;
+    }
+    *types_at = at;
+    if (at >= w.len()) {
+        return 0xffffffff;
+    }
+    let bt_count = w[at] as usize;
+    at += 1;
+    for (var i: usize = 0; i < bt_count; i += 1) {
+        if (at + 4 > w.len()) {
+            return 0xffffffff;
+        }
+        let kind = w[at];
+        let count = w[at + 3] as usize;
+        at += 4;
+        if (kind == 2 || kind == 3 || kind == 4) {
+            if (count > w.len() - at) {
+                return 0xffffffff;
+            }
+            at += count;
+        } else if (kind == 5) {
+            for (var v_idx: usize = 0; v_idx < count; v_idx += 1) {
+                if (at >= w.len()) {
+                    return 0xffffffff;
+                }
+                let fc = w[at] as usize;
+                at += 1;
+                if (fc > (w.len() - at) / 2) {
+                    return 0xffffffff;
+                }
+                at += 2 * fc;
+            }
+        } else if (kind == 6) {
+            if (count > (w.len() - at) / 2) {
+                return 0xffffffff;
+            }
+            at += 2 * count;
+        }
+    }
+    if (at >= w.len()) {
+        return 0xffffffff;
+    }
+    let ob_count = w[at] as usize;
+    at += 1;
+    for (var i: usize = 0; i < ob_count; i += 1) {
+        if (at + 4 > w.len() || !range_ok(w[at + 1], w[at + 2], bytes)) {
+            return 0xffffffff;
+        }
+        let cc = w[at + 3] as usize;
+        at += 4;
+        for (var c: usize = 0; c < cc; c += 1) {
+            if (at >= w.len()) {
+                return 0xffffffff;
+            }
+            let slen = w[at] as usize;
+            at += 1;
+            if (slen + 1 > w.len() - at) {
+                return 0xffffffff;
+            }
+            at += slen + 1;
+        }
     }
     if (at != w.len()) {
         return 0xffffffff;

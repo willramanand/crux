@@ -312,7 +312,9 @@ fn child_kind(kind: u8, tag: u32): u8 {
     if (kind == ast::k_stmt) {
         if (tag == CxfTag.symbol.raw() || tag == CxfTag.loop_depth.raw() ||
             tag == CxfTag.value_first.raw() || tag == CxfTag.borrow_bits.raw() ||
-            tag == CxfTag.op.raw() || tag == CxfTag.destructure.raw()) {
+            tag == CxfTag.op.raw() || tag == CxfTag.destructure.raw() ||
+            tag == CxfTag.type_.raw() || tag == CxfTag.result_positions.raw() ||
+            tag == CxfTag.depth.raw()) {
             return 0;
         }
         if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
@@ -333,7 +335,8 @@ fn child_kind(kind: u8, tag: u32): u8 {
             tag == CxfTag.is_place.raw() || tag == CxfTag.borrow_source.raw() ||
             tag == CxfTag.op.raw() || tag == CxfTag.mutable_place.raw() ||
             tag == CxfTag.field_indices.raw() || tag == CxfTag.fields.raw() ||
-            tag == CxfTag.borrow_field.raw()) {
+            tag == CxfTag.borrow_field.raw() || tag == CxfTag.type_.raw() ||
+            tag == CxfTag.result_positions.raw() || tag == CxfTag.depth.raw()) {
             return 0;
         }
         if (tag == CxfTag.args.raw()) {
@@ -346,7 +349,11 @@ fn child_kind(kind: u8, tag: u32): u8 {
     }
     if (kind == ast::k_arm) {
         if (tag == CxfTag.symbols.raw() || tag == CxfTag.types.raw() ||
-            tag == CxfTag.terminates.raw()) {
+            tag == CxfTag.terminates.raw() || tag == CxfTag.type_.raw() ||
+            tag == CxfTag.result_positions.raw() || tag == CxfTag.depth.raw() ||
+            tag == CxfTag.wildcard.raw() || tag == CxfTag.is_struct_pattern.raw() ||
+            tag == CxfTag.variant_index.raw() || tag == CxfTag.test.raw() ||
+            tag == CxfTag.field_indices.raw() || tag == CxfTag.fields.raw()) {
             return 0;
         }
         if (tag == CxfTag.guard.raw() || tag == CxfTag.expr.raw()) {

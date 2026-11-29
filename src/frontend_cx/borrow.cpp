@@ -12,11 +12,12 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 8;
+constexpr uint32_t facts_format = 9;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -145,11 +146,272 @@ class BorrowPaths {
     const Program& program;
 };
 
+// Format 9: interned borrow-type and obligation-type descriptors for flow.cx (one table per
+// borrow_facts call, appended after the units).
+struct BorrowTypeEntry {
+    uint32_t kind = 0;
+    uint32_t flags = 0;
+    uint32_t referent_ob = 0;
+    std::vector<uint32_t> data;
+};
+
+struct ObChild {
+    std::vector<uint32_t> steps;
+    uint32_t ob_id = 0;
+};
+
+struct ObTypeEntry {
+    uint32_t flags = 0;
+    uint32_t hint_start = 0;
+    uint32_t hint_end = 0;
+    std::vector<ObChild> children;
+};
+
+class TypeTables {
+  public:
+    TypeTables(const Program& p, Facts& f) : program(p), facts(f) {}
+
+    static uint32_t opt_depth(const Type& t) {
+        uint32_t depth = 0;
+        const Type* cur = &t;
+        while (cur && cur->form == Type::Optional && depth < 31) {
+            ++depth;
+            cur = cur->element.get();
+        }
+        return depth;
+    }
+
+    uint32_t bt_id(const Type& t) {
+        if (!t.contains_borrow()) {
+            return 0;
+        }
+        std::string key;
+        type_key(t, key);
+        if (const auto it = bt_map.find(key); it != bt_map.end()) {
+            return it->second;
+        }
+        const uint32_t id = static_cast<uint32_t>(bt_entries.size()) + 1;
+        bt_map.emplace(std::move(key), id);
+        bt_entries.emplace_back();
+
+        BorrowTypeEntry entry;
+        entry.flags = (t.contains_ref_struct() ? 2U : 0U) |
+                      (t.form == Type::MutableReference ? 4U : 0U) |
+                      (t.reference() && t.element && t.element->form == Type::Result ? 8U : 0U);
+        if (t.reference()) {
+            entry.kind = 0;
+            if (t.form == Type::MutableReference) {
+                entry.flags |= 1U;
+            }
+            if (t.element && t.element->contains_obligation()) {
+                entry.referent_ob = ob_id(*t.element);
+            }
+        } else if (t.borrow_parameter()) {
+            entry.kind = 1;
+            if (t.traits && t.traits->mutable_borrows) {
+                entry.flags |= 1U;
+            }
+        } else if (t.form == Type::Array && t.element) {
+            entry.kind = 2;
+            entry.data.push_back(bt_id(*t.element));
+        } else if (t.form == Type::Optional && t.element) {
+            entry.kind = 3;
+            entry.data.push_back(bt_id(*t.element));
+        } else if (t.form == Type::Result && t.element && t.error) {
+            entry.kind = 4;
+            entry.data.push_back(bt_id(*t.element));
+            entry.data.push_back(bt_id(*t.error));
+        } else if (t.ref_struct() && t.traits && t.traits->enumeration) {
+            entry.kind = 5;
+            if (const auto found = program.enumerations->find(t.name);
+                found != program.enumerations->end()) {
+                const auto& variants = found->second->variants;
+                entry.data.push_back(static_cast<uint32_t>(variants.size()));
+                for (size_t v = 0; v < variants.size(); ++v) {
+                    std::vector<uint32_t> pairs;
+                    for (size_t f = 0; f < variants[v].fields.size(); ++f) {
+                        if (const uint32_t child = bt_id(variants[v].fields[f].type)) {
+                            pairs.push_back(static_cast<uint32_t>(f));
+                            pairs.push_back(child);
+                        }
+                    }
+                    entry.data.push_back(static_cast<uint32_t>(pairs.size() / 2));
+                    entry.data.insert(entry.data.end(), pairs.begin(), pairs.end());
+                }
+            } else {
+                entry.data.push_back(0);
+            }
+        } else if (t.ref_struct()) {
+            entry.kind = 6;
+            if (const auto found = program.structures->find(t.name);
+                found != program.structures->end()) {
+                const auto& fields = found->second->fields;
+                std::vector<uint32_t> pairs;
+                for (size_t f = 0; f < fields.size(); ++f) {
+                    if (const uint32_t child = bt_id(fields[f].type)) {
+                        pairs.push_back(static_cast<uint32_t>(f));
+                        pairs.push_back(child);
+                    }
+                }
+                entry.data.push_back(static_cast<uint32_t>(pairs.size() / 2));
+                entry.data.insert(entry.data.end(), pairs.begin(), pairs.end());
+            } else {
+                entry.data.push_back(0);
+            }
+        } else {
+            entry.kind = 7;
+        }
+        bt_entries[id - 1] = std::move(entry);
+        return id;
+    }
+
+    uint32_t ob_id(const Type& t) {
+        if (!t.contains_obligation()) {
+            return 0;
+        }
+        std::string key;
+        type_key(t, key);
+        if (const auto it = ob_map.find(key); it != ob_map.end()) {
+            return it->second;
+        }
+        const uint32_t id = static_cast<uint32_t>(ob_entries.size()) + 1;
+        ob_map.emplace(std::move(key), id);
+        ob_entries.emplace_back();
+
+        ObTypeEntry entry;
+        const bool is_enum = t.form == Type::Named && t.traits && t.traits->enumeration;
+        const bool is_linear_root = t.form == Type::Named && t.traits && t.traits->linear_root;
+        entry.flags = (t.contains_result() ? 1U : 0U) | (t.contains_linear() ? 2U : 0U) |
+                      (t.form == Type::Result ? 4U : 0U) | (is_linear_root ? 8U : 0U) |
+                      (t.form == Type::Optional ? 16U : 0U) | (t.form == Type::Owner ? 32U : 0U) |
+                      (t.form == Type::Named && is_enum ? 64U : 0U) |
+                      (t.form == Type::Named && !is_enum ? 128U : 0U);
+        if (t.contains_linear()) {
+            const std::string hint = linear_consume_hint(program, t);
+            entry.hint_start = static_cast<uint32_t>(facts.bytes.size());
+            facts.bytes += hint;
+            entry.hint_end = static_cast<uint32_t>(facts.bytes.size());
+        }
+        if (t.form == Type::Result && t.element && t.error) {
+            if (const uint32_t c = ob_id(*t.element)) {
+                entry.children.push_back({{0, 0}, c});
+            }
+            if (const uint32_t c = ob_id(*t.error)) {
+                entry.children.push_back({{1, 0}, c});
+            }
+        } else if (t.form == Type::Optional && t.element) {
+            if (const uint32_t c = ob_id(*t.element)) {
+                entry.children.push_back({{0xfffffffeU}, c});
+            }
+        } else if (t.form == Type::Owner && t.element) {
+            if (const uint32_t c = ob_id(*t.element)) {
+                entry.children.push_back({{0xffffffffU}, c});
+            }
+        } else if (t.form == Type::Named && is_enum) {
+            if (const auto found = program.enumerations->find(t.name);
+                found != program.enumerations->end()) {
+                const auto& variants = found->second->variants;
+                for (size_t v = 0; v < variants.size(); ++v) {
+                    for (size_t f = 0; f < variants[v].fields.size(); ++f) {
+                        if (const uint32_t c = ob_id(variants[v].fields[f].type)) {
+                            entry.children.push_back(
+                                {{static_cast<uint32_t>(v), static_cast<uint32_t>(f)}, c});
+                        }
+                    }
+                }
+            }
+        } else if (t.form == Type::Named) {
+            if (const auto found = program.structures->find(t.name);
+                found != program.structures->end()) {
+                const auto& fields = found->second->fields;
+                for (size_t f = 0; f < fields.size(); ++f) {
+                    if (const uint32_t c = ob_id(fields[f].type)) {
+                        entry.children.push_back({{static_cast<uint32_t>(f)}, c});
+                    }
+                }
+            }
+        }
+        ob_entries[id - 1] = std::move(entry);
+        return id;
+    }
+
+    void write(std::vector<uint32_t>& out) const {
+        out.push_back(static_cast<uint32_t>(bt_entries.size()));
+        for (const auto& e : bt_entries) {
+            out.push_back(e.kind);
+            out.push_back(e.flags);
+            out.push_back(e.referent_ob);
+            if (e.kind == 2 || e.kind == 3 || e.kind == 4) {
+                out.push_back(static_cast<uint32_t>(e.data.size()));
+                out.insert(out.end(), e.data.begin(), e.data.end());
+            } else if (e.kind == 5 || e.kind == 6) {
+                out.insert(out.end(), e.data.begin(), e.data.end());
+            } else {
+                out.push_back(0);
+            }
+        }
+        out.push_back(static_cast<uint32_t>(ob_entries.size()));
+        for (const auto& e : ob_entries) {
+            out.push_back(e.flags);
+            out.push_back(e.hint_start);
+            out.push_back(e.hint_end);
+            out.push_back(static_cast<uint32_t>(e.children.size()));
+            for (const auto& c : e.children) {
+                out.push_back(static_cast<uint32_t>(c.steps.size()));
+                out.insert(out.end(), c.steps.begin(), c.steps.end());
+                out.push_back(c.ob_id);
+            }
+        }
+    }
+
+  private:
+    const Program& program;
+    Facts& facts;
+    std::unordered_map<std::string, uint32_t> bt_map;
+    std::vector<BorrowTypeEntry> bt_entries;
+    std::unordered_map<std::string, uint32_t> ob_map;
+    std::vector<ObTypeEntry> ob_entries;
+
+    static void type_key(const Type& t, std::string& out) {
+        out.push_back(static_cast<char>(t.form));
+        uint8_t tb = 0;
+        if (t.traits) {
+            tb = (t.traits->borrows ? 1U : 0U) | (t.traits->mutable_borrows ? 2U : 0U) |
+                 (t.traits->enumeration ? 4U : 0U) | (t.traits->linear_root ? 8U : 0U) |
+                 (t.traits->results ? 16U : 0U) | (t.traits->linear ? 32U : 0U);
+        }
+        out.push_back(static_cast<char>(tb));
+        if (t.form == Type::Named || t.form == Type::Parameter || t.form == Type::Interface ||
+            t.form == Type::FnPointer) {
+            out.append(t.name.str());
+            out.push_back('\0');
+        }
+        if (t.form == Type::Array) {
+            for (int k = 0; k < 8; ++k) {
+                out.push_back(static_cast<char>((t.length >> (8 * k)) & 0xff));
+            }
+        }
+        if (t.element) {
+            out.push_back(1);
+            type_key(*t.element, out);
+        } else {
+            out.push_back(0);
+        }
+        if (t.error) {
+            out.push_back(1);
+            type_key(*t.error, out);
+        } else {
+            out.push_back(0);
+        }
+    }
+};
+
 // Each fn's body as an arena tree. Format 8: Member / Initializer / Variant nodes carry their
 // field_indices, a Call whose ref-struct type has plain borrow paths carries them (`fields`).
 class BodyWriter {
   public:
-    BodyWriter(ast::Arena& out, const BorrowPaths& p) : a(out), paths(p) {}
+    BodyWriter(ast::Arena& out, const BorrowPaths& p, TypeTables& t)
+        : a(out), paths(p), types(t) {}
 
     uint32_t root(const std::vector<const Function*>& fns) {
         const uint32_t id = begin(ast::k_module, 0, Span{});
@@ -215,6 +477,7 @@ class BodyWriter {
   private:
     ast::Arena& a;
     const BorrowPaths& paths;
+    TypeTables& types;
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
@@ -267,6 +530,15 @@ class BodyWriter {
         if (const uint32_t bits = type_bits(s.type)) {
             put(pairs, CxfTag_borrow_bits, bits);
         }
+        if (const uint32_t bt = types.bt_id(s.type)) {
+            put(pairs, CxfTag_type_, bt);
+        }
+        if (const uint32_t ob = types.ob_id(s.type)) {
+            put(pairs, CxfTag_result_positions, ob);
+        }
+        if (const uint32_t depth = TypeTables::opt_depth(s.type)) {
+            put(pairs, CxfTag_depth, depth);
+        }
         if (s.op == "=") {
             put(pairs, CxfTag_op, 1);
         }
@@ -310,6 +582,15 @@ class BodyWriter {
         }
         if (const uint32_t bits = type_bits(e.type)) {
             put(pairs, CxfTag_borrow_bits, bits);
+        }
+        if (const uint32_t bt = types.bt_id(e.type)) {
+            put(pairs, CxfTag_type_, bt);
+        }
+        if (const uint32_t ob = types.ob_id(e.type)) {
+            put(pairs, CxfTag_result_positions, ob);
+        }
+        if (const uint32_t depth = TypeTables::opt_depth(e.type)) {
+            put(pairs, CxfTag_depth, depth);
         }
         if (!e.link_name.empty()) {
             put(pairs, CxfTag_link_name, 1);
@@ -361,6 +642,9 @@ class BodyWriter {
                 put(pairs, CxfTag_op, op);
             }
         }
+        if (e.kind == Expr::Match && e.text.starts_with("if")) {
+            put(pairs, CxfTag_op, 1);
+        }
         if (const uint32_t bits = call_bits(e)) {
             put(pairs, CxfTag_borrow_source, bits);
         }
@@ -381,6 +665,33 @@ class BodyWriter {
         }
         for (const Type& type : m.types) {
             put(pairs, CxfTag_types, type_bits(type));
+            put(pairs, CxfTag_type_, types.bt_id(type));
+            put(pairs, CxfTag_result_positions, types.ob_id(type));
+            put(pairs, CxfTag_depth, TypeTables::opt_depth(type));
+        }
+        if (m.wildcard) {
+            put(pairs, CxfTag_wildcard, 1);
+        }
+        if (m.is_struct_pattern) {
+            put(pairs, CxfTag_is_struct_pattern, 1);
+        }
+        if (m.variant_index != 0) {
+            put(pairs, CxfTag_variant_index, narrow(m.variant_index));
+        }
+        if (!m.field_tests.empty()) {
+            put(pairs, CxfTag_test, 1);
+        }
+        for (const size_t idx : m.field_indices) {
+            put(pairs, CxfTag_field_indices, narrow(idx));
+        }
+        if (!m.field_paths.empty()) {
+            put(pairs, CxfTag_fields, narrow(m.field_paths.size()));
+            for (const auto& path : m.field_paths) {
+                put(pairs, CxfTag_fields, narrow(path.size()));
+                for (const size_t step : path) {
+                    put(pairs, CxfTag_fields, narrow(step & ~MatchArm::match_variant_step));
+                }
+            }
         }
         if (m.terminates) {
             put(pairs, CxfTag_terminates, 1);
@@ -409,12 +720,15 @@ void return_facts(const Function* fn, Facts& facts) {
         facts.words.push_back(UINT32_MAX);
         facts.text("");
         facts.words.push_back(0);
+        facts.words.push_back(0);
+        facts.words.push_back(0);
         return;
     }
     const bool source = fn->borrow_source && *fn->borrow_source < fn->parameters.size();
     const auto* more = fn->borrow_sources_more.get();
     facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
-                          (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U));
+                          (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U) |
+                          (fn->linear_consumer ? 16U : 0U));
     std::string name;
     if (source) {
         const auto& parameter = fn->parameters[*fn->borrow_source];
@@ -441,6 +755,8 @@ void return_facts(const Function* fn, Facts& facts) {
     facts.text(name);
     facts.words.push_back(narrow(symbols.size()));
     facts.words.insert(facts.words.end(), symbols.begin(), symbols.end());
+    facts.words.push_back(narrow(fn->span.start));
+    facts.words.push_back(narrow(fn->span.end < fn->span.start ? fn->span.start : fn->span.end));
     if (!fn->borrow_field.empty()) {
         facts.words.push_back(narrow(fn->borrow_field.size()));
         for (const size_t field : fn->borrow_field) {
@@ -480,7 +796,8 @@ void parameter_paths(const BorrowPaths& paths, const Type& type, std::vector<uin
 // fn in the same order.
 bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns, Facts& facts) {
     const BorrowPaths paths(program);
-    BodyWriter writer(facts.body, paths);
+    TypeTables types(program, facts);
+    BodyWriter writer(facts.body, paths, types);
     facts.words = {facts_format, narrow(program.units.size())};
     // Per unit its fns in check order (borrow_dump.cpp y_unit); body pairs in the same order.
     std::vector<const Function*> bodies;
@@ -500,6 +817,9 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
                     const uint32_t bits = writer.type_bits(parameter.type);
                     facts.words.push_back(static_cast<uint32_t>(parameter.symbol));
                     facts.words.push_back(bits);
+                    facts.words.push_back(types.bt_id(parameter.type));
+                    facts.words.push_back(types.ob_id(parameter.type));
+                    facts.words.push_back(TypeTables::opt_depth(parameter.type));
                     if (bits & (4U | 64U)) {
                         parameter_paths(paths, parameter.type, facts.words);
                     }
@@ -510,6 +830,7 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
         }
     }
     writer.root(bodies);
+    types.write(facts.words);
     return writer.ok;
 }
 
@@ -599,6 +920,8 @@ bool borrow_selftest() {
         facts.text("g");
         facts.words.push_back(0);
         return_facts(nullptr, facts);
+        facts.words.push_back(0);
+        facts.words.push_back(0);
         hand_node(facts.body, ast::k_module, 0, root_pairs);
         hand_node(facts.body, ast::k_stmt, block, {CxfTag_statements, 3});
         hand_node(facts.body, ast::k_stmt, sub3, pairs3);
@@ -639,19 +962,20 @@ bool borrow_selftest() {
         copy.words[word] = value;
         return borrow_words(session, copy, &out) == CxfBorrowStatus_invalid;
     };
-    // Format 8: a ref-struct parameter (symbol 0, bits 1 | 4) with one shared path at field 0 and
-    // no carried paths; then a path count, a path length and a carried count past the words.
+    // Format 9: a ref-struct parameter (symbol 0, bits 1 | 4, bt 0, ob 0, opt 0) with one shared
+    // path at field 0 and no carried paths; then a path count, a path length and a carried count
+    // past the words.
     Facts with_paths = sample;
     with_paths.words[9] = 1;
-    with_paths.words.insert(with_paths.words.begin() + 10, {0, 5, 1, 2, 0, 0});
+    with_paths.words.insert(with_paths.words.begin() + 10, {0, 5, 0, 0, 0, 1, 2, 0, 0});
     const auto paths_tampered = [&](size_t word, uint32_t value) {
         Facts copy = with_paths;
         copy.words[word] = value;
         return borrow_words(session, copy, &out) == CxfBorrowStatus_invalid;
     };
     if (borrow_words(session, with_paths, &out) != CxfBorrowStatus_checked ||
-        !paths_tampered(12, 0x7fffffff) || !paths_tampered(13, 0x7ffffffe) ||
-        !paths_tampered(15, 0x7fffffff)) {
+        !paths_tampered(15, 0x7fffffff) || !paths_tampered(16, 0x7ffffffe) ||
+        !paths_tampered(18, 0x7fffffff)) {
         return false;
     }
     Facts trailing = sample;
