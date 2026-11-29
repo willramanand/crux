@@ -73,8 +73,8 @@ std::string cfg_text(Stmt& body) {
     for (const auto& block : forward.blocks) {
         edges += block.successors.size();
     }
-    out += "    forward " + std::to_string(forward.blocks.size()) + ' ' + std::to_string(edges) +
-           '\n';
+    out +=
+        "    forward " + std::to_string(forward.blocks.size()) + ' ' + std::to_string(edges) + '\n';
     for (size_t i = 0; i < forward.blocks.size(); ++i) {
         const auto& block = forward.blocks[i];
         out += "      b " + std::to_string(i) + ' ' + branches[block.branch];
