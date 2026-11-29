@@ -1688,6 +1688,18 @@ fn cstr_eq_bytes(a: const u8*, b: Slice<u8>): bool {
     return term == b'=';
 }
 
+fn same_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    for (var i: usize = 0; i < a.len(); i += 1) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn nul_terminated(bytes: Slice<u8>, out: &mut ArrayList<u8>): bool {
     out.clear();
     if (!match collection::try_extend_from_slice(out, bytes) { ok() => true, err(_) => false, }) {
@@ -1763,8 +1775,17 @@ pub(std) fn spawn_process(
             }
         }
     }
+    // The ops apply in order: a later `env` / `env_remove` of the same key replaces an earlier
+    // one, so only each key's last op counts (a removed key stays out, a reset key appears once).
     for (var i: usize = 0; i < env_keys.len(); i += 1) {
-        if (env_set[i] != 0) {
+        var last = true;
+        for (var j: usize = i + 1; j < env_keys.len(); j += 1) {
+            if (same_bytes(env_keys[j].as_bytes(), env_keys[i].as_bytes())) {
+                last = false;
+                break;
+            }
+        }
+        if (last && env_set[i] != 0) {
             var kv = ArrayList<u8>.new();
             discard collection::try_extend_from_slice(&mut kv, env_keys[i].as_bytes());
             kv.push(b'=');
