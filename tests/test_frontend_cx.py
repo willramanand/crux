@@ -3851,6 +3851,24 @@ fn main(): i32 {
 }
 
 # P3.4b (D-P3.140): `ReloadSafe` is a marker bound (a parameter arg meets it by declaring it)
+TUPLE_BOUND_FILES = {
+    "main.cx": """module main;
+
+interface Pick<A> {
+    fn pick(self: &Self, a: A): i32;
+}
+
+struct G<T: Pick<i32>> { x: i32; }
+
+fn f(a: &G<(i32, u8)>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 BUILTIN_OUTPUT_FILES = {
     "main.cx": """module main;
 import std::ops;
@@ -6871,6 +6889,10 @@ def crux_checker(cruxc, work):
         "type main::B does not implement Conv"])
     types_parity(cruxc, work, "conditional-requests", CONDITIONAL_REQUEST_FILES, [
         "type main::Box<main::No> does not implement Show"])
+    types_parity(cruxc, work, "tuple-bound", TUPLE_BOUND_FILES, [
+        "type (i32, u8) does not implement Pick<i32>, required by the bound of 'T' in G; add "
+        "`struct (i32, u8) impl main::Pick` and `fn (i32, u8).pick(..)`",
+    ])
     types_parity(cruxc, work, "builtin-output", BUILTIN_OUTPUT_FILES, [
         "type f32 does not implement BitAnd, required by the bound of 'T' in B",
     ])

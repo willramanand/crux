@@ -14470,12 +14470,10 @@ fn request_meets(c: &mut C, t: u32, j: usize): bool {
             return true;
         }
     }
+    // A tuple is no structure instance in checker.cpp: it takes the conformance_homes lookup
+    // below, keyed by the tuple itself (conform_key; D-P3.145).
     let i = instance_of(c, t);
-    if (i != 0) {
-        if (c.g.i_nom[i - 1] == tuple_nom) {
-            punt(c, "instance-tuple");
-            return false;
-        }
+    if (i != 0 && c.g.i_nom[i - 1] != tuple_nom) {
         return request_meets_if(c, t, x);
     }
     // bound_arguments_text: the written args, then each omitted one's default (`Self` = t; a
@@ -14596,17 +14594,37 @@ fn bound_hint(c: &mut C, t: u32, x: usize, out: &mut ArrayList<u8>): bool {
     if (c.cf.if_rq_count[x] == 0) {
         return true;
     }
+    var type_name = ArrayList<u8>.new();
     let i = instance_of(c, t);
-    if (i != 0) {
+    if (i != 0 && c.g.i_nom[i - 1] == tuple_nom) {
+        // checker.cpp keeps a tuple as a plain (non-instance) structure named by its display
+        // (D-P3.145); a part with a module path could split at its '.': punt that.
+        let saved = c.msg.len();
+        if (!display_type(c, t)) {
+            punt(c, "type-display");
+            return false;
+        }
+        type_name.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        c.msg.truncate(saved);
+        for (var b: usize = 0; b < type_name.len(); b += 1) {
+            if (type_name[b] == b'.' || type_name[b] == b':') {
+                punt(c, "instance-hint");
+                return false;
+            }
+        }
+    } else if (i != 0) {
         if (k == table::k_enum) {
             punt(c, "instance-hint");
             return false;
         }
         return true;
-    }
-    let n = nominal_of(c, t);
-    if (n == 0) {
-        return true;
+    } else {
+        let n = nominal_of(c, t);
+        if (n == 0) {
+            return true;
+        }
+        let tid = c.types.operand(t);
+        type_name.extend_from_slice(after_dot(c.names.bytes_of(tid)));
     }
     out.extend_from_slice("; add `".bytes());
     if (k == table::k_struct) {
@@ -14615,9 +14633,6 @@ fn bound_hint(c: &mut C, t: u32, x: usize, out: &mut ArrayList<u8>): bool {
         out.extend_from_slice("enum ".bytes());
     }
     let home = interface_unit(c, x);
-    let tid = c.types.operand(t);
-    var type_name = ArrayList<u8>.new();
-    type_name.extend_from_slice(after_dot(c.names.bytes_of(tid)));
     out.extend_from_slice(type_name.as_slice());
     out.extend_from_slice(" impl ".bytes());
     let hm = c.u_module[home as usize];
