@@ -37990,6 +37990,70 @@ fn main(): i32 {
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def test_ro12_guest_stdout_flushed_before_host(self):
+        # RO review 12: a `--lib reloadable` guest bound to its host (bind_host_runtime) keeps its own
+        # std::io buffer. Its bytes reach the pipe at exit and before a guest panic message,
+        # ahead of the host's flush (the flush used to forward to the host and skip its own).
+        work_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))
+        try:
+            guest_src = work_dir / "guest.cx"
+            dll_out = work_dir / ("guest.dll" if os.name == "nt" else "libguest.so")
+            guest_src.write_text(
+                "module guest;\n"
+                "import std::io;\n"
+                "export C fn speak() {\n"
+                "    discard io::print(\"guest-bytes;\");\n"
+                "}\n"
+                "export C fn speak_and_panic() {\n"
+                "    discard io::print(\"guest-before-panic;\");\n"
+                "    assert(false, \"guest down\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r = self.invoke("build", guest_src, "--lib", "reloadable", "-o", dll_out, "--format", "json")
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            esc = str(dll_out).replace("\\", "\\\\")
+            host_src = work_dir / "host.cx"
+            host_src.write_text(
+                "module main;\n"
+                "import std::dylib::Library;\n"
+                "import std::env;\n"
+                "import std::io;\n"
+                "fn main(): i32 {\n"
+                "    let args = env::args();\n"
+                "    unsafe {\n"
+                f"        let lib = match Library.open(\"{esc}\") {{ ok(v) => move v, err(_) => {{ return 1; }}, }};\n"
+                "        lib.bind_host_runtime();\n"
+                "        discard io::print(\"host-bytes;\");\n"
+                "        if (args.len() > 1) {\n"
+                "            let f = match lib.symbol<extern C fn()>(\"speak_and_panic\") { ok(s) => s, err(_) => { return 2; }, };\n"
+                "            f.get()();\n"
+                "        }\n"
+                "        let g = match lib.symbol<extern C fn()>(\"speak\") { ok(s) => s, err(_) => { return 3; }, };\n"
+                "        g.get()();\n"
+                "        discard move lib;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            host_exe = work_dir / ("host.exe" if os.name == "nt" else "host")
+            hr = self.invoke("build", host_src, "-o", host_exe, "--format", "json")
+            self.assertEqual(hr.returncode, 0, self.envelope(hr))
+            # Normal exit: the guest's buffered bytes are written, not dropped.
+            run = subprocess.run([str(host_exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("host-bytes;", run.stdout)
+            self.assertIn("guest-bytes;", run.stdout)
+            # Guest panic: its bytes are on stdout and the panic message on stderr.
+            run = subprocess.run([str(host_exe), "panic"], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("guest down", run.stderr)
+            self.assertIn("guest-before-panic;", run.stdout, run.stderr)
+            self.assertIn("host-bytes;", run.stdout)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     def test_nc1_compress_lz4(self):
         EXE = ".exe" if os.name == "nt" else ""
         code = (

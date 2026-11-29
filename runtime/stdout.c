@@ -7,18 +7,24 @@
 
 static void (*crux_stdout_flush)(void);
 
-// Writes out whatever std::io holds (no-op before the first buffered write). The hook never
-// blocks: it skips while another thread holds the buffer or this thread is inside a buffer
-// operation (a panic there), so a flush that fails or re-enters is dropped.
-void crux_rt_flush_stdout(void) {
-    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
-    if (host && host->flush_stdout && host->flush_stdout != crux_rt_flush_stdout) {
-        host->flush_stdout();
-        return;
-    }
+// Writes out this image's own std::io buffer (no-op before its first buffered write). A guest
+// image bound to a host (std::dylib bind_host_runtime) still has its own std::io statics, so its
+// buffered bytes go out here, before the host's (RO review 12).
+void crux_rt_flush_stdout_local(void) {
     void (*flush)(void) = __atomic_load_n(&crux_stdout_flush, __ATOMIC_ACQUIRE);
     if (flush != NULL) {
         flush();
+    }
+}
+
+// Writes out whatever std::io holds: this image's buffer first, then the bound host's. The hook
+// never blocks: it skips while another thread holds the buffer or this thread is inside a buffer
+// operation (a panic there), so a flush that fails or re-enters is dropped.
+void crux_rt_flush_stdout(void) {
+    crux_rt_flush_stdout_local();
+    const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
+    if (host && host->flush_stdout && host->flush_stdout != crux_rt_flush_stdout) {
+        host->flush_stdout();
     }
 }
 

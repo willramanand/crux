@@ -166,7 +166,8 @@ static void crux_trace(void) {
     fputs("crux-trace build-id=\n", stderr);
 }
 #endif
-void crux_rt_flush_stdout(void); // runtime/stdout.c (R6a.4f)
+void crux_rt_flush_stdout(void);       // runtime/stdout.c (R6a.4f)
+void crux_rt_flush_stdout_local(void); // runtime/stdout.c: this image's buffer only (RO review 12)
 // R8.1 slice 3 (concurrency.md section 1, D868): std::thread registers these hooks before it
 // starts its first thread; until then no other Crux thread exists and a panic prints exactly
 // as before (no thread label, no extra imports in programs that never start a thread).
@@ -374,6 +375,7 @@ _Noreturn void crux_rt_panic_exit(void) {
 _Noreturn void crux_panic(const char* category, const char* file, unsigned line, unsigned column) {
     const CruxHostRt* host = __atomic_load_n(&crux_host_rt, __ATOMIC_ACQUIRE);
     if (host && host->panic && host->panic != crux_panic) {
+        crux_rt_flush_stdout_local(); // a guest's own std::io bytes; the host flushes its own
         host->panic(category, file, line, column);
         crux_panic_exit();
     }
