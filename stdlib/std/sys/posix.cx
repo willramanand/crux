@@ -1642,7 +1642,7 @@ pub(std) fn process_cpu_nanos(): u64 {
 
 // ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----
 
-extern C fn crux_rt_environ(): (const (const u8*)?)?;
+extern C fn crux_rt_environ(): (const ((const u8*)?)*)?;
 extern C fn crux_rt_posix_spawn(
     prog: const u8*,
     argv: const ((const u8*)?)*,
@@ -1727,7 +1727,9 @@ pub(std) fn spawn_process(
     var env_bufs = ArrayList<ArrayList<u8>>.new();
     var env_ptrs = ArrayList<(const u8*)?>.new();
     if (!env_clear) {
-        if let env_base = unsafe { crux_rt_environ() } {
+        var environ_opt: (const ((const u8*)?)*)? = null;
+        unsafe { environ_opt = crux_rt_environ(); }
+        if let env_base = environ_opt {
             var ei: usize = 0;
             while (true) {
                 var entry: (const u8*)? = null;
@@ -1903,7 +1905,7 @@ pub(std) fn drain_two_pipes(
             return err((0 - pr) as i32);
         }
         if (fd0 >= 0 && r0 != 0) {
-            match read_fd(fd0 as usize, &mut chunk) {
+            match read_handle(fd0 as usize, &mut chunk) {
                 ok(n) => {
                     if (n == 0) {
                         fd0 = -1;
@@ -1915,7 +1917,7 @@ pub(std) fn drain_two_pipes(
             }
         }
         if (fd1 >= 0 && r1 != 0) {
-            match read_fd(fd1 as usize, &mut chunk) {
+            match read_handle(fd1 as usize, &mut chunk) {
                 ok(n) => {
                     if (n == 0) {
                         fd1 = -1;

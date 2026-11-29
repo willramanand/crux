@@ -376,13 +376,16 @@ extern C fn wsa_closesocket(sock: usize): c_int;
 static WSA_ONCE: Once<i32> = Once.new();
 
 @target::os("windows")
+fn wsa_startup_once(): i32 {
+    var data = memory::c_zeroed<WsaData>();
+    unsafe {
+        return wsa_startup(0x0202, &raw mut data);
+    }
+}
+
+@target::os("windows")
 fn ensure_wsa() fails io::Error {
-    let code = *WSA_ONCE.get_or_init(fn(): i32 {
-        var data = memory::c_zeroed<WsaData>();
-        unsafe {
-            return wsa_startup(0x0202, &raw mut data);
-        }
-    });
+    let code = *WSA_ONCE.get_or_init(wsa_startup_once);
     if (code != 0) {
         return err(io::Error.from_os(code));
     }
@@ -490,8 +493,6 @@ const LINUX_UDP_SEGMENT: c_int = 103;
 @target::family("posix")
 const LINUX_UDP_GRO: c_int = 104;
 @target::family("posix")
-const LINUX_POLLIN: i16 = 1;
-@target::family("posix")
 const LINUX_EINVAL: i32 = 22;
 @target::family("posix")
 const LINUX_EOPNOTSUPP: i32 = 95;
@@ -523,13 +524,6 @@ c struct CMsgHdr {
 }
 
 @target::family("posix")
-c struct PollFd {
-    pub fd: c_int;
-    pub events: i16;
-    pub revents: i16;
-}
-
-@target::family("posix")
 @link::name("socket")
 extern C fn sys_socket(domain: c_int, sock_type: c_int, proto: c_int): c_int;
 @target::family("posix")
@@ -557,9 +551,6 @@ extern C fn sys_sendto(
     addr: (const u8*)?,
     alen: u32
 ): c_ptrdiff;
-@target::family("posix")
-@link::name("poll")
-extern C fn sys_poll(fds: PollFd*?, nfds: c_size, timeout: c_int): c_int;
 @target::family("posix")
 extern C fn __errno_location(): i32*?;
 
@@ -1387,15 +1378,11 @@ fn socket_is_readable(sock: &UdpSocket): bool fails io::Error {
         return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
     }
     @target::family("posix") {
-        var pfd = PollFd { fd: sock.fd_handle.as_raw(), events: LINUX_POLLIN, revents: 0 };
-        var rc: c_int = 0;
-        unsafe {
-            rc = sys_poll(&raw mut pfd, 1, 0);
+        // std declares `poll` once (sys::posix); a zero wait is a readiness probe.
+        match posix::fd_wait(sock.fd_handle.as_raw() as usize, 0) {
+            ok(ready) => { return ok(ready); },
+            err(code) => { return err(io::Error.from_os(code)); },
         }
-        if (rc < 0) {
-            return err(io::Error.from_os(posix_errno()));
-        }
-        return ok(rc > 0);
     }
 }
 
