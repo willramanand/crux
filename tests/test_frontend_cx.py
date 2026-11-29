@@ -6745,6 +6745,97 @@ BODY_RAW_FAILED = 1
 BODY_RAW_LINES = ['e 29 "&raw" 118..124 "const i32*"', 'e 29 "&raw mut" 203..215 "u64*"',
                   'e 29 "&raw" 230..236 "const main.P*"',
                   'e 29 "&raw mut" 359..374 "i32*"', 'e 14 "*" 368..372 "main.P"']
+BODY_MEMORY_FILES = {
+    "main.cx": """module main;
+
+import std::memory;
+import std::memory::core;
+
+struct P {
+    x: i32;
+    y: u64;
+}
+
+fn sizes(): usize {
+    let a = memory::size_of<i32>();
+    let b = memory::align_of<u64>();
+    let c = memory::size_of<u8*>() - 9;
+    return a + b;
+}
+
+fn narrow(): u8 {
+    let c: u8 = memory::size_of<i32>();
+    return c;
+}
+
+fn arr(): usize {
+    return memory::size_of<u16[3]>() + memory::align_of<u16[3]>();
+}
+
+fn raw(): i32 {
+    let p = memory::alloc(16, 8);
+    unsafe {
+        let q = memory::with_exposed_provenance<i32>(64);
+        let r = memory::without_provenance<u8>(0);
+        memory::free(r, 16, 8);
+        memory::copy_nonoverlapping(q, q, 1);
+        memory::set_bytes(r, 0, 4);
+    }
+    return 0;
+}
+
+fn bad_align(): i32 {
+    let p = memory::alloc(16, 3);
+    return 0;
+}
+
+fn no_unsafe(): i32 {
+    let r = memory::without_provenance<u8>(0);
+    return 0;
+}
+
+fn casts(x: f32): u32 {
+    memory::forget(x);
+    let z = memory::c_zeroed<u64>();
+    return memory::bitcast<u32>(x);
+}
+
+fn generic<T>(v: T): u64 {
+    let n = memory::size_of<T>();
+    unsafe {
+        let w = memory::transmute<u64>(v);
+        let u = core::uninit_value<T>();
+        return w;
+    }
+}
+
+fn tr(x: i64): u64 {
+    unsafe {
+        return memory::transmute<u64>(x);
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_MEMORY_WANT = ["invalid constant arithmetic: '-' for usize", 'memory::alloc alignment must be a power of two', 'requires an `unsafe { }` block (the address']
+BODY_MEMORY_BODIES = 10
+BODY_MEMORY_FAILED = 4
+BODY_MEMORY_LINES = [
+    'e 30 "align_of" 408..434 "usize"',
+    'e 30 "alloc" 471..491 "u8*?"',
+    'e 30 "with_exposed_provenance" 524..564 "i32*"',
+    'e 30 "free" 627..649 "void"',
+    'e 30 "copy_nonoverlapping" 660..696 "void"',
+    'e 0 "0" 728..729 "u8"',
+    'e 30 "forget" 961..978 "void"',
+    'e 30 "c_zeroed" 993..1016 "u64"',
+    'e 30 "bitcast" 1030..1053 "u32"',
+    'e 30 "transmute" 1154..1179 "u64"',
+    'e 30 "core.uninit_value" 1198..1221 "T"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -6960,6 +7051,8 @@ def body_parity(cruxc, work):
                  BODY_INTERP_FAILED, BODY_INTERP_WANT, BODY_INTERP_LINES)
     body_project(cruxc, work, "bodies-raw", BODY_RAW_FILES, BODY_RAW_BODIES, BODY_RAW_FAILED,
                  BODY_RAW_WANT, BODY_RAW_LINES)
+    body_project(cruxc, work, "bodies-memory", BODY_MEMORY_FILES, BODY_MEMORY_BODIES,
+                 BODY_MEMORY_FAILED, BODY_MEMORY_WANT, BODY_MEMORY_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

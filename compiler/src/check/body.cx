@@ -67,6 +67,7 @@ const e_index: u8 = 26;
 const e_length: u8 = 27;
 const e_subslice: u8 = 28;
 const e_raw_address: u8 = 29;
+const e_pointer_method: u8 = 30;
 // sy_len of a synthetic node whose text is its op string.
 const op_text: u32 = 0xffffffff;
 // sy_len of a synthetic receiver Borrow (`&` / `&mut`, checker.cpp receiver).
@@ -360,6 +361,7 @@ const rf_unsafe: u8 = 4;
 const rf_internal: u8 = 8; // pub(std) / pub(package)
 const rf_bodyless: u8 = 16;
 const rf_self: u8 = 32; // first parameter named `self`
+const rf_builtin: u8 = 64; // `@runtime::builtin` outside std.meta (memory_intrinsic_name)
 
 /// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
 /// shape + flags, so a body of any unit can call it (module calls, other units' methods).
@@ -433,6 +435,10 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         let p0 = view::nth(v, f, CxfTag.parameters, 0);
         if (p0 != 0 && slice::eq<u8>(view::name(v, p0), "self".bytes())) {
             flags |= rf_self;
+        }
+        if (view::num(v, f, CxfTag.builtin, 0) != 0 &&
+            !slice::eq<u8>(view::name(v, v.root), "std.meta".bytes())) {
+            flags |= rf_builtin;
         }
         b.rf_flags[k as usize] = flags;
     }
@@ -849,6 +855,10 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
                 return t_none;
             }
         }
+        let param = param_type(b, cx, name);
+        if (param != t_none) {
+            return param;
+        }
         b.d_scratch.clear();
         b.d_scratch.extend_from_slice(view::name(v, v.root));
         b.d_scratch.push(b'.');
@@ -903,6 +913,31 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
     let eid = type_id(b, cx, inner);
     let id = declare::make_type(cx, kind, eid, length);
     return code_of(b, cx, id);
+}
+
+// An undotted type name naming one of the body's fn's non-const type parameters (resolve_type's
+// scope rule: the first non-const one of that name): the opaque parameter type (D-P3.171), else
+// t_none. Pool shape bit 1 = const, bit 0 = `ref` (declare tp_*).
+fn param_type(b: &mut B, cx: &mut C, name: Slice<u8>): u32 {
+    if (b.g_tp_n == 0) {
+        return t_none;
+    }
+    let nid = declare::find_name(cx, name);
+    if (nid == 0) {
+        return t_none;
+    }
+    for (var i: u32 = 0; i < b.g_tp_n; i += 1) {
+        if (declare::tparam_name(cx, b.g_tp + i) != nid) {
+            continue;
+        }
+        let shape = declare::tparam_shape(cx, b.g_tp + i);
+        if ((shape & 2) != 0) {
+            continue;
+        }
+        let id = declare::make_type(cx, table::k_param, nid, shape & 1);
+        return code_of(b, cx, id);
+    }
+    return t_none;
 }
 
 // A real dotted Name whose first segment is a local (a path, not an `E.v` variant).
@@ -1325,6 +1360,19 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
                 return ".ok".bytes();
             }
             return ".err".bytes();
+        }
+        if (live(b, id) && b.n_as[id as usize] == e_pointer_method + 1 &&
+            v.subs[id as usize] == e_call) {
+            // A memory intrinsic's text is the bare operation (checker.cpp memory_intrinsic),
+            // except uninit_value's, which keeps the written callee.
+            var cut = name.len();
+            while (cut > 0 && name[cut - 1] != b'.') {
+                cut -= 1;
+            }
+            if (slice::eq<u8>(name[cut..], "uninit_value".bytes())) {
+                return name;
+            }
+            return name[cut..];
         }
         if (receiver_of(b, v, id) != 0) {
             // A method call's text is the method (checker.cpp splits `a.m` at the last dot).
@@ -3587,6 +3635,10 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         punt(b, "call-local".bytes());
         return no_record;
     }
+    if (int_static(b, v, e, name)) {
+        punt(b, "int-static".bytes()); // checker.cpp int_static runs before find_function
+        return no_record;
+    }
     let id = declare::find_name(cx, name) as usize;
     if (id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0 ||
         b.fn_by_name[id] == no_record) {
@@ -3598,6 +3650,9 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return no_record;
     }
     let rec = b.fn_by_name[id] - 1;
+    if (builtin_record(b, rec)) {
+        return rec; // std::memory's own bodies name its operations bare (GE.1b)
+    }
     if (!callable(b, cx, v, rec, 0)) {
         return no_record;
     }
@@ -5110,7 +5165,9 @@ fn say_ref(b: &mut B, t: u32) {
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
         let rec = module_callee(b, cx, v, e);
-        if (rec != no_record) {
+        if (rec != no_record && builtin_record(b, rec)) {
+            memory_intrinsic(b, cx, v, e, rec, expected);
+        } else if (rec != no_record) {
             call_rest(b, cx, v, e, rec, expected);
         }
         return;
@@ -5128,7 +5185,513 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (rec == no_record) {
         return;
     }
+    if (builtin_record(b, rec)) {
+        memory_intrinsic(b, cx, v, e, rec, expected);
+        return;
+    }
     call_rest(b, cx, v, e, rec, expected);
+}
+
+// checker.cpp int_static: `T.from_be(..)` / `T.from_le_bytes(..)` .. on an integer type `T`.
+fn int_static(b: &mut B, v: &View, e: u32, name: Slice<u8>): bool {
+    if (type_args(b, v, e) != 0) {
+        return false;
+    }
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    if (dot == name.len() || dotted(name[dot + 1..])) {
+        return false;
+    }
+    let root = name[..dot];
+    var integer = false;
+    for (var k: u32 = t_i8; k <= t_usize; k += 1) {
+        if (slice::eq<u8>(root, type_name(k))) {
+            integer = true;
+        }
+    }
+    let m = name[dot + 1..];
+    return (integer || slice::eq<u8>(root, "i128".bytes()) || slice::eq<u8>(root, "u128".bytes())) &&
+           (slice::eq<u8>(m, "from_be".bytes()) || slice::eq<u8>(m, "from_le".bytes()) ||
+            slice::eq<u8>(m, "from_le_bytes".bytes()) || slice::eq<u8>(m, "from_be_bytes".bytes()) ||
+            slice::eq<u8>(m, "from_ne_bytes".bytes()));
+}
+
+// Record `rec` is a compiler-provided operation (`@runtime::builtin`, not std.meta).
+fn builtin_record(b: &mut B, rec: u32): bool {
+    return (rec as usize) < b.rf_flags.len() && (b.rf_flags[rec as usize] & rf_builtin) != 0;
+}
+
+// memory_intrinsic operations the port checks (others punt `memory-intrinsic`).
+const mi_size_of: u32 = 1;
+const mi_align_of: u32 = 2;
+const mi_uninit: u32 = 3;
+const mi_alloc: u32 = 4;
+const mi_free: u32 = 5;
+const mi_realloc: u32 = 6;
+const mi_exposed: u32 = 7;
+const mi_without: u32 = 8;
+const mi_forget: u32 = 9;
+const mi_copy: u32 = 10;
+const mi_set_bytes: u32 = 11;
+const mi_bitcast: u32 = 12;
+const mi_transmute: u32 = 13;
+const mi_c_zeroed: u32 = 14;
+
+fn intrinsic_op(name: Slice<u8>): u32 {
+    if (slice::eq<u8>(name, "size_of".bytes())) {
+        return mi_size_of;
+    } else if (slice::eq<u8>(name, "align_of".bytes())) {
+        return mi_align_of;
+    } else if (slice::eq<u8>(name, "uninit_value".bytes())) {
+        return mi_uninit;
+    } else if (slice::eq<u8>(name, "alloc".bytes())) {
+        return mi_alloc;
+    } else if (slice::eq<u8>(name, "free".bytes())) {
+        return mi_free;
+    } else if (slice::eq<u8>(name, "realloc".bytes())) {
+        return mi_realloc;
+    } else if (slice::eq<u8>(name, "with_exposed_provenance".bytes())) {
+        return mi_exposed;
+    } else if (slice::eq<u8>(name, "without_provenance".bytes())) {
+        return mi_without;
+    } else if (slice::eq<u8>(name, "forget".bytes())) {
+        return mi_forget;
+    } else if (slice::eq<u8>(name, "copy".bytes()) ||
+               slice::eq<u8>(name, "copy_nonoverlapping".bytes())) {
+        return mi_copy;
+    } else if (slice::eq<u8>(name, "set_bytes".bytes())) {
+        return mi_set_bytes;
+    } else if (slice::eq<u8>(name, "bitcast".bytes())) {
+        return mi_bitcast;
+    } else if (slice::eq<u8>(name, "transmute".bytes())) {
+        return mi_transmute;
+    } else if (slice::eq<u8>(name, "c_zeroed".bytes())) {
+        return mi_c_zeroed;
+    }
+    return 0;
+}
+
+// lay results past any real size: no layout here (a type parameter, checker.cpp layout_type
+// fails) / a shape the port does not lay out (punt).
+const lay_none: u64 = 0xffffffffffffffff;
+const lay_unknown: u64 = 0xfffffffffffffffe;
+
+// checker.cpp layout_type's alloc size (or alignment) of TypeId `t` over the shapes the port
+// lays out: scalars, pointers, non-view references, fixed arrays of those (x86_64 / aarch64).
+fn lay(cx: &mut C, t: u32, align: bool, depth: u32): u64 {
+    if (t == 0 || depth > 32) {
+        return lay_unknown;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_scalar) {
+        let op = declare::type_operand(cx, t);
+        let n = declare::name_text(cx, op);
+        if (slice::eq<u8>(n, "bool".bytes()) || slice::eq<u8>(n, "i8".bytes()) ||
+            slice::eq<u8>(n, "u8".bytes())) {
+            return 1;
+        } else if (slice::eq<u8>(n, "i16".bytes()) || slice::eq<u8>(n, "u16".bytes())) {
+            return 2;
+        } else if (slice::eq<u8>(n, "i32".bytes()) || slice::eq<u8>(n, "u32".bytes()) ||
+                   slice::eq<u8>(n, "f32".bytes()) || slice::eq<u8>(n, "char".bytes())) {
+            return 4;
+        } else if (slice::eq<u8>(n, "i64".bytes()) || slice::eq<u8>(n, "u64".bytes()) ||
+                   slice::eq<u8>(n, "f64".bytes()) || slice::eq<u8>(n, "isize".bytes()) ||
+                   slice::eq<u8>(n, "usize".bytes())) {
+            return 8;
+        }
+        return lay_unknown;
+    }
+    if (k == table::k_param) {
+        return lay_none;
+    }
+    if (k == table::k_ptr || k == table::k_cptr) {
+        return 8;
+    }
+    let element = declare::type_operand(cx, t);
+    if (k == table::k_shared || k == table::k_mut) {
+        if (declare::type_kind(cx, element) == table::k_array &&
+            declare::type_second(cx, element) == table::unsized) {
+            return lay_unknown;
+        }
+        return 8;
+    }
+    if (k == table::k_array) {
+        let length = declare::type_second(cx, t);
+        if (length == table::unsized) {
+            return lay_unknown;
+        }
+        let inner = lay(cx, element, align, depth + 1);
+        if (inner == lay_none || inner == lay_unknown || align) {
+            return inner;
+        }
+        return inner * length as u64;
+    }
+    return lay_unknown;
+}
+
+// A Plain scalar (checker.cpp plain_rule: integers and floats), or a fixed array of them.
+fn plain_bits(cx: &mut C, t: u32, depth: u32): bool {
+    if (t == 0 || depth > 32) {
+        return false;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_array) {
+        let inner = declare::type_operand(cx, t);
+        return declare::type_second(cx, t) != table::unsized && plain_bits(cx, inner, depth + 1);
+    }
+    if (k != table::k_scalar) {
+        return false;
+    }
+    let op = declare::type_operand(cx, t);
+    let n = declare::name_text(cx, op);
+    return !slice::eq<u8>(n, "bool".bytes()) && !slice::eq<u8>(n, "char".bytes()) &&
+           !slice::eq<u8>(n, "void".bytes());
+}
+
+// Call `e`'s written type arguments: 0 = none, 1 = exactly one type, 2 = any other list.
+fn one_type_arg(b: &mut B, v: &View, e: u32): u32 {
+    let list = type_list(b, v, e);
+    if (list == 0) {
+        return 0;
+    }
+    if (view::count(v, list, CxfTag.item) != 1) {
+        return 2;
+    }
+    let a = view::nth(v, list, CxfTag.item, 0);
+    if (a == 0 || a as usize >= v.kinds.len() || v.kinds[a as usize] != ast::k_type_argument ||
+        view::has(v, a, CxfTag.value)) {
+        return 2;
+    }
+    return 1;
+}
+
+fn say_spelled(b: &mut B, name: Slice<u8>) {
+    say(b, "memory::".bytes());
+    say(b, name);
+}
+
+// A pointer code over element TypeId `element` (form k_ptr / k_cptr / k_optional of k_ptr).
+fn pointer_code(b: &mut B, cx: &mut C, form: u8, element: u32): u32 {
+    let id = declare::make_type(cx, form, element, 0);
+    return code_of(b, cx, id);
+}
+
+// checker.cpp memory_intrinsic (D-P3.171): a `@runtime::builtin` std::memory call becomes a
+// PointerMethod named by the bare operation: layout_query (size_of / align_of fold to a
+// constant when laid out), uninit_value, raw_allocation, the provenance makers, forget, copy /
+// set_bytes, bitcast / transmute / c_zeroed. Shapes the port does not lay out / prove Plain punt.
+fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
+    var nm = ArrayList<u8>.new();
+    let nid = declare::fn_name(cx, rec);
+    nm.extend_from_slice(declare::name_text(cx, nid));
+    let name = nm.as_slice();
+    let op = intrinsic_op(name);
+    if (op == 0) {
+        punt(b, "memory-intrinsic".bytes());
+        return;
+    }
+    let argc = arg_count(b, cx, v, e);
+    let shape = one_type_arg(b, v, e);
+    var result = t_void;
+    if (op == mi_size_of || op == mi_align_of) {
+        if (argc != 0) {
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, "<T>() takes no arguments".bytes());
+            return;
+        }
+        if (shape != 1) {
+            say_spelled(b, name);
+            say(b, " takes one type argument: ".bytes());
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, "<T>()".bytes());
+            return;
+        }
+        let t = type_arg(b, cx, v, e, 0);
+        if (b.stop) {
+            return;
+        }
+        if (code_of(b, cx, t) == t_void) {
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, " needs a sized type; `void` has no size".bytes());
+            return;
+        }
+        let laid = lay(cx, t, op == mi_align_of, 0);
+        if (laid == lay_unknown) {
+            punt(b, "memory-layout".bytes());
+            return;
+        }
+        b.n_as[e as usize] = e_pointer_method + 1;
+        set_type(b, e, t_usize);
+        if (laid != lay_none) {
+            set_const(b, e, c_int, laid as i64);
+        }
+        return;
+    }
+    if (op == mi_uninit) {
+        if (argc != 0 || shape != 1) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "uninit_value<T>() takes one type argument".bytes());
+            return;
+        }
+        let t = type_arg(b, cx, v, e, 0);
+        if (b.stop) {
+            return;
+        }
+        result = code_of(b, cx, t);
+    } else if (op == mi_alloc || op == mi_free || op == mi_realloc) {
+        if (op != mi_alloc && b.unsafe_depth == 0) {
+            say(b, "'".bytes());
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0830".bytes(), e, "' requires an `unsafe { }` block (the pointer must come from memory::alloc / realloc with the same size and align)".bytes());
+            return;
+        }
+        if (shape != 0) {
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no type arguments".bytes());
+            return;
+        }
+        var want: u32 = 4;
+        if (op == mi_alloc) {
+            want = 2;
+        } else if (op == mi_free) {
+            want = 3;
+        }
+        if (argc != want) {
+            say_spelled(b, name);
+            say(b, " takes ".bytes());
+            if (want == 2) {
+                say(b, "2".bytes());
+            } else if (want == 3) {
+                say(b, "3".bytes());
+            } else {
+                say(b, "4".bytes());
+            }
+            fail_at(b, cx, v, "E0102".bytes(), e, " arguments".bytes());
+            return;
+        }
+        let u8_id = declare::scalar_type(cx, "u8".bytes());
+        let byte_ptr = pointer_code(b, cx, table::k_ptr, u8_id);
+        var from: u32 = 0;
+        var align_at: u32 = 1;
+        if (op != mi_alloc) {
+            let a0 = arg(b, cx, v, e, 0);
+            expression(b, cx, v, a0, byte_ptr);
+            from = 1;
+            align_at = 2;
+        }
+        for (var i = from; i < want; i += 1) {
+            let a = arg(b, cx, v, e, i);
+            expression(b, cx, v, a, t_usize);
+        }
+        if (b.stop) {
+            return;
+        }
+        let al = arg(b, cx, v, e, align_at);
+        if (cflag(b, al) == c_int) {
+            let value = cvalue(b, al);
+            if (value <= 0 || (value & (value - 1)) != 0) {
+                say_spelled(b, name);
+                fail_at(b, cx, v, "E0844".bytes(), al, " alignment must be a power of two (1, 2, 4, ..)".bytes());
+                return;
+            }
+        } else if (cflag(b, al) != c_none) {
+            punt(b, "memory-align".bytes());
+            return;
+        }
+        if (op == mi_free) {
+            result = t_void;
+        } else {
+            let pid = type_id(b, cx, byte_ptr);
+            result = pointer_code(b, cx, table::k_optional, pid);
+        }
+    } else if (op == mi_bitcast || op == mi_transmute || op == mi_c_zeroed) {
+        if (op == mi_transmute && b.unsafe_depth == 0) {
+            fail_at(b, cx, v, "E0830".bytes(), e, "'memory::transmute' requires an `unsafe { }` block (the bytes must be a valid value of the target type); use memory::bitcast for Plain types".bytes());
+            return;
+        }
+        var want: u32 = 1;
+        if (op == mi_c_zeroed) {
+            want = 0;
+        }
+        if (argc != want) {
+            say_spelled(b, name);
+            if (want == 0) {
+                fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            } else {
+                fail_at(b, cx, v, "E0102".bytes(), e, " takes one argument".bytes());
+            }
+            return;
+        }
+        if (shape == 2) {
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes one type argument".bytes());
+            return;
+        }
+        if (shape == 0) {
+            say_spelled(b, name);
+            say(b, " needs its type argument: ".bytes());
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, "<T>(..)".bytes());
+            return;
+        }
+        let target = type_arg(b, cx, v, e, 0);
+        if (b.stop) {
+            return;
+        }
+        result = code_of(b, cx, target);
+        if (op == mi_c_zeroed) {
+            if (result >= t_ref || result == t_void) {
+                punt(b, "memory-zeroed".bytes()); // zero_valid_failure over records / pointers
+                return;
+            }
+        } else {
+            if (result == t_void) {
+                say_spelled(b, name);
+                fail_at(b, cx, v, "E0102".bytes(), e, " needs a sized target type".bytes());
+                return;
+            }
+            let a0 = arg(b, cx, v, e, 0);
+            expression(b, cx, v, a0, t_none);
+            if (b.stop) {
+                return;
+            }
+            let fc = ty(b, a0);
+            let from = type_id(b, cx, fc);
+            if (op == mi_bitcast && (!plain_bits(cx, from, 0) || !plain_bits(cx, target, 0))) {
+                punt(b, "memory-plain".bytes()); // plain_rule over params / records / E0832
+                return;
+            }
+            let sa = lay(cx, from, false, 0);
+            let sb = lay(cx, target, false, 0);
+            let generic = (sa == lay_none && declare::type_parametric(cx, from)) ||
+                          (sb == lay_none && declare::type_parametric(cx, target));
+            if (!generic && (sa == lay_unknown || sb == lay_unknown || sa == lay_none ||
+                             sb == lay_none || sa != sb)) {
+                punt(b, "memory-size".bytes()); // E0831 (display_type) / unsized shapes
+                return;
+            }
+        }
+    } else {
+        let maker = op == mi_exposed || op == mi_without;
+        if (op != mi_forget && b.unsafe_depth == 0) {
+            say(b, "'".bytes());
+            say_spelled(b, name);
+            if (maker) {
+                fail_at(b, cx, v, "E0830".bytes(), e, "' requires an `unsafe { }` block (the address must belong to an exposed allocation or non-Crux memory)".bytes());
+            } else {
+                fail_at(b, cx, v, "E0830".bytes(), e, "' requires an `unsafe { }` block (both ranges must be live and aligned for count elements)".bytes());
+            }
+            return;
+        }
+        var want: u32 = 3;
+        if (maker || op == mi_forget) {
+            want = 1;
+        }
+        if (argc != want) {
+            say_spelled(b, name);
+            if (want == 1) {
+                fail_at(b, cx, v, "E0102".bytes(), e, " takes one argument".bytes());
+            } else {
+                fail_at(b, cx, v, "E0102".bytes(), e, " takes three arguments".bytes());
+            }
+            return;
+        }
+        var element: u32 = 0;
+        if (shape == 2) {
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes one type argument".bytes());
+            return;
+        }
+        if (shape == 1) {
+            element = type_arg(b, cx, v, e, 0);
+            if (b.stop) {
+                return;
+            }
+        } else if (maker) {
+            say_spelled(b, name);
+            say(b, " needs the pointee type: ".bytes());
+            say_spelled(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, "<T>(address)".bytes());
+            return;
+        }
+        let a0 = arg(b, cx, v, e, 0);
+        if (maker) {
+            expression(b, cx, v, a0, t_usize);
+            result = pointer_code(b, cx, table::k_ptr, element);
+        } else if (op == mi_forget) {
+            var hint = t_none;
+            if (element != 0) {
+                hint = code_of(b, cx, element);
+            }
+            expression(b, cx, v, a0, hint);
+            if (b.stop) {
+                return;
+            }
+            let ft = ty(b, a0);
+            let fk = ref_kind(b, ft);
+            if (ft >= t_ref && fk != table::k_ptr && fk != table::k_cptr) {
+                punt(b, "memory-forget".bytes()); // holds_linear / released linear
+                return;
+            }
+        } else {
+            let fill = op == mi_set_bytes;
+            if (element != 0) {
+                var form = table::k_cptr;
+                if (fill) {
+                    form = table::k_ptr;
+                }
+                let pc = pointer_code(b, cx, form, element);
+                expression(b, cx, v, a0, pc);
+            } else {
+                expression(b, cx, v, a0, t_none);
+                if (b.stop) {
+                    return;
+                }
+                let pt0 = ty(b, a0);
+                let pk = ref_kind(b, pt0);
+                if (pk != table::k_ptr && pk != table::k_cptr) {
+                    say_spelled(b, name);
+                    fail_at(b, cx, v, "E0102".bytes(), a0, " takes a pointer first".bytes());
+                    return;
+                }
+                let pc0 = ty(b, a0);
+                let pid0 = type_id(b, cx, pc0);
+                element = declare::type_operand(cx, pid0);
+            }
+            if (b.stop) {
+                return;
+            }
+            let pt1 = ty(b, a0);
+            if (fill && ref_kind(b, pt1) != table::k_ptr) {
+                fail_at(b, cx, v, "E0102".bytes(), a0, "memory::set_bytes writes; it needs a `T*`, not `const T*`".bytes());
+                return;
+            }
+            if (code_of(b, cx, element) == t_void) {
+                say_spelled(b, name);
+                fail_at(b, cx, v, "E0102".bytes(), e, " needs a sized pointee; cast `void*` with cast<u8>() first".bytes());
+                return;
+            }
+            let a1 = arg(b, cx, v, e, 1);
+            if (fill) {
+                expression(b, cx, v, a1, t_u8);
+            } else {
+                let dest = pointer_code(b, cx, table::k_ptr, element);
+                expression(b, cx, v, a1, dest);
+            }
+            let a2 = arg(b, cx, v, e, 2);
+            expression(b, cx, v, a2, t_usize);
+        }
+    }
+    if (b.stop) {
+        return;
+    }
+    if (result == t_none) {
+        punt(b, "memory-type".bytes());
+        return;
+    }
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, result);
 }
 
 // A real Call's written `f<..>` type argument count (0 = none or a synthetic node).
@@ -5262,6 +5825,10 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             }
         }
     }
+    if (rec == no_record && type_args(b, v, e) != 0) {
+        punt(b, "module-type-args".bytes()); // E0901 explicit type arguments first
+        return no_record;
+    }
     if (rec == no_record) {
         say(b, "unknown function '".bytes());
         say(b, name);
@@ -5272,6 +5839,9 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (rec as usize >= b.rf_flags.len() || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
         punt(b, "module-unindexed".bytes());
         return no_record;
+    }
+    if (builtin_record(b, rec)) {
+        return rec; // memory_intrinsic_name binds by the declaration, before find_function
     }
     let flags = b.rf_flags[rec as usize];
     if (target != u && (flags & rf_public) == 0) {
