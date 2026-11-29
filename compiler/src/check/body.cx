@@ -51,7 +51,9 @@ const e_initializer: u8 = 8;
 const e_member: u8 = 9;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
+const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
+const e_index: u8 = 26;
 const e_length: u8 = 27;
 // sy_len of a synthetic node whose text is its op string.
 const op_text: u32 = 0xffffffff;
@@ -864,7 +866,7 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (k == e_binary) {
         return 2;
     }
-    if (k == e_member || k == e_dereference || k == e_borrow) {
+    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary) {
         return 1;
     }
     return 0;
@@ -910,6 +912,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             }
             return view::nth(v, id, CxfTag.args, i - 1);
         }
+        if (i == 0 && v.subs[id as usize] == e_index && live(b, id) && b.n_over[id as usize] != 0) {
+            return b.n_over[id as usize];
+        }
         let given = view::count(v, id, CxfTag.args);
         if (i >= given && defaults_of(b, v, id) != 0) {
             return b.n_over[id as usize] + (i - given);
@@ -950,7 +955,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         args = 1;
     } else if (k == e_call || k == e_initializer) {
         args = view::count(v, e, CxfTag.args);
-    } else if (k == e_binary) {
+    } else if (k == e_binary || k == e_index) {
         args = 2;
         if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
             return punt(b, "null-default".bytes());
@@ -1269,7 +1274,7 @@ fn type_id(b: &mut B, cx: &mut C, t: u32): u32 {
 }
 
 fn place_kind(k: u8): bool {
-    return k == e_name || k == e_dereference;
+    return k == e_name || k == e_dereference || k == e_index;
 }
 
 // checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; owners and arrays (view forms)
@@ -1670,6 +1675,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         call(b, cx, v, e);
     } else if (k == e_initializer) {
         init_literal(b, cx, v, e, expected);
+    } else if (k == e_index) {
+        subscript(b, cx, v, e);
     } else if (k == e_borrow) {
         borrow(b, cx, v, e);
     } else if (k == e_dereference) {
@@ -2479,6 +2486,71 @@ fn default_ok(b: &mut B, v: &View, c: u32, ft: u32): bool {
     return in_range(ft, value);
 }
 
+// checker.cpp Index (D-P3.82): `xs[i]` of an array / view base (array_base: dereferenced, a
+// Temporary over a non-place), the index checked as usize, a constant one past a fixed length
+// E0501. User ops::Index bases punt.
+fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a0 = view::nth(v, e, CxfTag.args, 0);
+    let a1 = view::nth(v, e, CxfTag.args, 1);
+    expression(b, cx, v, a0, t_none);
+    if (b.stop) {
+        return;
+    }
+    let at = ty(b, a0);
+    let ak = ref_kind(b, at);
+    if (ak == table::k_ptr || ak == table::k_cptr) {
+        fail_at(b, cx, v, "E0830".bytes(), a0, "raw pointers have no operators; note: use `p.add(n)` (unsafe) to offset and `*p` in `unsafe { }` to access".bytes());
+        return;
+    }
+    var node = deref_all(b, cx, v, e, a0);
+    if (b.stop) {
+        return;
+    }
+    let bt = own_type(b, node);
+    if (bt < t_ref) {
+        say(b, "type '".bytes());
+        say(b, type_name(bt));
+        say(b, "' is not an array or slice".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), node);
+        return;
+    }
+    if (ref_kind(b, bt) != table::k_array) {
+        punt(b, "index-base".bytes());
+        return;
+    }
+    let nk = kind(b, cx, v, node);
+    if (nk != e_name && nk != e_dereference && nk != e_index) {
+        let s = start(b, cx, v, node);
+        let x = end(b, cx, v, node);
+        node = synth(b, e_temporary, e, s, x, node, 0, 0, 0);
+        set_type(b, node, bt);
+    }
+    if (node != a0) {
+        b.n_over[e as usize] = node;
+    }
+    expression(b, cx, v, a1, t_usize);
+    if (b.stop) {
+        return;
+    }
+    let id = b.ty_id[(bt - t_ref) as usize];
+    let length = declare::type_second(cx, id);
+    if (cflag(b, a1) == c_int && length != table::unsized && cvalue(b, a1) >= 0 &&
+        cvalue(b, a1) as u64 >= length as u64) {
+        say(b, "constant index is out of bounds for ".bytes());
+        say_ref(b, bt);
+        fail_node(b, cx, v, "E0501".bytes(), a1);
+        return;
+    }
+    let element = declare::type_operand(cx, id);
+    let t = code_of(b, cx, element);
+    if (t == t_none) {
+        punt(b, "index-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
+    b.n_mut[e as usize] = b.n_mut[node as usize];
+}
+
 // Non-scalar type `t`'s C++ name into the message.
 fn say_ref(b: &mut B, t: u32) {
     let k = (t - t_ref) as usize;
@@ -3046,6 +3118,21 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             return a;
         }
         return c;
+    }
+    if (k == e_index) {
+        let a0 = view::nth(v, e, CxfTag.args, 0);
+        var base = hint(b, cx, v, a0);
+        var rk = ref_kind(b, base);
+        while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
+            let element = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
+            base = code_of(b, cx, element);
+            rk = ref_kind(b, base);
+        }
+        if (rk != table::k_array) {
+            return t_none;
+        }
+        let element = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
+        return code_of(b, cx, element);
     }
     return t_none;
 }

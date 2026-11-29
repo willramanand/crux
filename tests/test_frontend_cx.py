@@ -3816,6 +3816,71 @@ fn scalar_expected(): i32 {
     return { x: 1 };
 }
 
+struct Box {
+    xs: i32[4];
+}
+
+fn pass(xs: i32[4]): i32[4] {
+    return xs;
+}
+
+fn read(xs: i32[4], i: usize): i32 {
+    return xs[i] + xs[0];
+}
+
+fn view(xs: Slice<u8>): u8 {
+    return xs[1];
+}
+
+fn view_mut(xs: SliceMut<i32>) {
+    xs[0] = 5;
+}
+
+fn view_shared(xs: Slice<i32>) {
+    xs[0] = 5;
+}
+
+fn frozen(xs: i32[4]) {
+    xs[0] = 1;
+}
+
+fn array_refs(r: &i32[4], m: &mut i32[4]): i32 {
+    m[0] = r[1];
+    return r[0];
+}
+
+fn box_field(b: &Box): i32 {
+    return b.xs[3];
+}
+
+fn grid(g: i32[2][3]): i32 {
+    return g[1][2];
+}
+
+fn temp(xs: i32[4]): i32 {
+    return pass(xs)[1];
+}
+
+fn out_of_bounds(xs: i32[4]): i32 {
+    return xs[4];
+}
+
+fn bad_index(xs: i32[4]): i32 {
+    return xs[true];
+}
+
+fn scalar_base(x: i32): i32 {
+    return x[0];
+}
+
+fn borrow_elem(xs: i32[4]): &i32 {
+    return &xs[0];
+}
+
+fn widen(xs: u8[4]): u32 {
+    return xs[0] + 1;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -3836,11 +3901,17 @@ BODY_CALL_WANT = [
     "expected i32, found i64; use an explicit checked 'as' conversion",
     "unnamed initializer requires an expected nominal struct type",
     "initializer requires a nominal struct type",
+    # D-P3.82: array / view indexing.
+    "cannot assign through an immutable place", "constant index is out of bounds for i32[2]",
+    "constant index is out of bounds for i32[4]", "expected usize, found bool",
+    "type 'i32' is not an array or slice",
 ]
-BODY_CALL_BODIES = 32
+BODY_CALL_BODIES = 47
+BODY_CALL_FAILED = 20
 BODY_CALL_LINES = [
     'e 4 "get" ', 'e 13 "&" ', 'e 13 "&mut" ', 'e 27 "len" ', 'e 4 "val" ',
     'e 8 "Point" ', 'e 8 "" ', 'e 3 "$default$Conf$w" ', 'e 3 "$default$Conf$on" ',
+    'e 26 "" ', 'e 17 "" ',
 ]
 
 
@@ -3934,8 +4005,8 @@ def body_parity(cruxc, work):
     check(main != "" and main == dict(dump_units(calls["cxx"])).get("main"),
           "bodies-call: crux unit == cxx unit")
     check(" unsupported" not in main and main.count("\n  body ") == BODY_CALL_BODIES and
-          main.count(" failed\n") == len(BODY_CALL_WANT),
-          f"bodies-call: {BODY_CALL_BODIES} bodies, {len(BODY_CALL_WANT)} failed, none unsupported")
+          main.count(" failed\n") == BODY_CALL_FAILED,
+          f"bodies-call: {BODY_CALL_BODIES} bodies, {BODY_CALL_FAILED} failed, none unsupported")
     missing = [w for w in BODY_CALL_WANT if w not in main]
     check(not missing, f"bodies-call: sample covers {missing or BODY_CALL_WANT}")
     for line in BODY_CALL_LINES:
