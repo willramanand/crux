@@ -391,6 +391,10 @@ Phase P3b:
 | Crux parser: extern C fn types, `export C const/let/var`, statement `@target {}`, `@build::` conditions | - | 4, 12 | P3.2b | ported (`@build::embed` / `embed_text` too); named fn-type params (E0003), `export C const/let/var` (E0610), `extern C var = init` (E0603) are rejects (D-P3.2b.1) |
 | CX-463 prefix operators bind tighter than `as` (`*p as u64` = `(*p) as u64`; C++ parser `prefix_operand` 13) | fric-fix | 20 | P3.2b | ported (grammar.cx `prefix` 13); frontend-diff-ast 0 diffs |
 | CX-279 `&&T` / `&&mut T` type = `& &T` / `& &mut T` (parser splits the `&&` token; lexer unchanged) | fric-fix | 5 | P3.2b | ported (grammar.cx `type_head`) |
+| UA std::meta builtin bounds + ref generics: `T: Record` / `E: Enum` resolve as builtin bounds (no interface), `<ref A>` annotation params, `reflect_*_annotation` / `*_annotation` builtins | gaps UA `c8f18089`, `976fd20a` | 6, 13.6 | P3.4 checker port | pending: declare.cx prints `std.meta.Record` / `std.meta.Enum` as interfaces and poisons the annotation sigs; 6 types entries in `tests/frontend_diff/pending.txt` |
+| RO.7 `ReloadSafe` bound (`S: ReloadSafe`, E0864) | gaps RO `c98b4087` | 12 | P3.4 checker port | pending: declare.cx E0102 unknown interface, poisons the sig; 3 types entries |
+| Foreign / `Option` conditional conformances (`array_list::ArrayList<T: Decode> impl Decode;`, lifts D-C294) | gaps J `7c4b37ba` | 6 | P3.4 checker port | pending: declare.cx E0102 bounded statement head, poisons the methods; 2 types entries |
+| NC.1 vendor hook: shipped `std.sys.vendor.*` `extern C fn` imports may name `crux_<lib>_*` | gaps NC `796b9635` | 4 | P3.4 | ported (declare.cx `c_reserved`) |
 
 ## Notes
 

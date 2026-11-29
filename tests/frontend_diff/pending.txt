@@ -2,3 +2,14 @@
 #   <mode> <corpus id> <port-queue feature>
 # Each entry is tied to a docs/architecture/frontend-crux.md "Port queue" row. The gate fails on
 # any diff not listed here and on any entry that no longer differs (stale): remove it with the fix.
+types examples/net_codec/chunk.cx UA std::meta builtin bounds + ref generics
+types examples/net_codec/main.cx UA std::meta builtin bounds + ref generics
+types examples/net_codec/net.cx UA std::meta builtin bounds + ref generics
+types stdlib/std/meta.cx UA std::meta builtin bounds + ref generics
+types stdlib/std/reflect.cx UA std::meta builtin bounds + ref generics
+types stdlib/std/dylib.cx UA std::meta builtin bounds + ref generics
+types examples/hot_reload/guest.cx RO.7 ReloadSafe bound
+types examples/hot_reload/host.cx RO.7 ReloadSafe bound
+types stdlib/std/dylib/reload.cx RO.7 ReloadSafe bound
+types stdlib/std/json.cx foreign / Option conditional conformances
+types stdlib/std/json/typed.cx foreign / Option conditional conformances
