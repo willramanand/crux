@@ -10517,6 +10517,24 @@ pub fn bound_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
     if (n == 0) {
         return 0;
     }
+    return made_instance(c, t, n, args);
+}
+
+/// The already made instance of generic struct template TypeId `t` over `args` (lane B body
+/// shadow, D-P3.172: `Cell<T> { .. }`), else 0.
+pub fn template_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
+    if (c.types.kind(t) != table::k_struct || instance_of(c, t) != 0) {
+        return 0;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_generic.len() || c.n_generic[n - 1] == 0 ||
+        c.g.n_tp_count[n - 1] != args.len() as u32) {
+        return 0;
+    }
+    return made_instance(c, t, n, args);
+}
+
+fn made_instance(c: &mut C, t: u32, n: usize, args: Slice<u32>): u32 {
     c.tname.clear();
     c.tname.extend_from_slice(c.names.bytes_of(c.types.operand(c.n_type[n - 1])));
     c.tname.push(b'<');

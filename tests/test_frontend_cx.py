@@ -6836,6 +6836,52 @@ BODY_MEMORY_LINES = [
     'e 30 "transmute" 1154..1179 "u64"',
     'e 30 "core.uninit_value" 1198..1221 "T"',
 ]
+BODY_INSTANCE_FILES = {
+    "main.cx": """module main;
+
+struct Cell<T> {
+    inner: T;
+    count: u32;
+}
+
+struct Pair<A, B> {
+    a: A;
+    b: B;
+}
+
+fn make<T>(value: T): Cell<T> {
+    return Cell<T> { inner: move value, count: 1 };
+}
+
+fn pair(x: i32): Pair<i32, u8> {
+    return Pair<i32, u8> { a: x, b: 2 };
+}
+
+fn bad(x: i32): Cell<i32> {
+    return Cell<i32> { inner: x, count: true };
+}
+
+fn missing(x: i32): Cell<i32> {
+    return Cell<i32> { inner: x };
+}
+
+fn unknown(x: i32): Cell<i32> {
+    return Cell<i32> { inner: x, count: 1, extra: 2 };
+}
+
+fn main(): i32 {
+    let c = pair(3);
+    return c.a;
+}
+""",
+}
+BODY_INSTANCE_WANT = ["missing required initializer field 'count'", "unknown field 'extra' on main.Cell<i32>", 'expected u32, found bool']
+BODY_INSTANCE_BODIES = 6
+BODY_INSTANCE_FAILED = 3
+BODY_INSTANCE_LINES = [
+    'e 8 "Cell" 163..202 "main.Cell<T>"',
+    'e 8 "Pair" 255..283 "main.Pair<i32, u8>"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7053,6 +7099,8 @@ def body_parity(cruxc, work):
                  BODY_RAW_WANT, BODY_RAW_LINES)
     body_project(cruxc, work, "bodies-memory", BODY_MEMORY_FILES, BODY_MEMORY_BODIES,
                  BODY_MEMORY_FAILED, BODY_MEMORY_WANT, BODY_MEMORY_LINES)
+    body_project(cruxc, work, "bodies-instance", BODY_INSTANCE_FILES, BODY_INSTANCE_BODIES,
+                 BODY_INSTANCE_FAILED, BODY_INSTANCE_WANT, BODY_INSTANCE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

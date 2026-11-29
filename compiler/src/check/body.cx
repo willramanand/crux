@@ -234,6 +234,8 @@ pub struct B {
     d_scratch: ArrayList<u8>;
     /// Initializer fields given so far (a stack: nested literals push past their parent's).
     i_seen: ArrayList<u8>;
+    /// An initializer's resolved type arguments (a stack, like i_seen).
+    i_args: ArrayList<u32>;
     /// Literal / fold results.
     value: i64;
     pub checked: u32;
@@ -315,6 +317,7 @@ pub fn B.new(): B {
         d_msg: ArrayList<u8>.new(),
         d_scratch: ArrayList<u8>.new(),
         i_seen: ArrayList<u8>.new(),
+        i_args: ArrayList<u32>.new(),
         value: 0,
         checked: 0,
         unsupported: 0,
@@ -1579,8 +1582,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.type_args.raw()) {
-            if (k != e_call || value == 0 || value as usize >= v.kinds.len() ||
+            if (value == 0 || value as usize >= v.kinds.len() ||
                 v.kinds[value as usize] != ast::k_list) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+            // `Cell<T> { .. }` (D-P3.172): init_literal resolves the instance.
+            if (k != e_call && (k != e_initializer || view::has(v, e, CxfTag.type_args_on_type))) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.type_args_on_type.raw()) {
@@ -4474,6 +4481,16 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
 // the expected type when unnamed). Each given field checks to its type; each missing one with a
 // default becomes a synthetic Name of the hidden `$default$S$f` constant at the literal's span
 // (field_default), else E0103.
+// TypeId `id` is a built generic struct instance of this unit's module whose fields are checked
+// (member_fields; field privacy cannot fail from its own module).
+fn own_instance(b: &mut B, cx: &mut C, id: u32): bool {
+    if (!declare::type_instance(cx, id) || declare::member_fields(cx, id) == 0) {
+        return false;
+    }
+    let here = declare::unit_module(cx, b.unit_index);
+    return declare::member_module(cx, id) == here;
+}
+
 fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let name = view::name(v, e);
     let xk = ref_kind(b, expected);
@@ -4505,7 +4522,27 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             punt(b, "init-type".bytes());
             return;
         }
-        let tid = declare::make_type(cx, table::k_struct, nid, 0);
+        var tid = declare::make_type(cx, table::k_struct, nid, 0);
+        let n_args = type_args(b, v, e);
+        if (n_args != 0) {
+            // literal_type: `Cell<T> { .. }` names the template's instance (D-P3.172).
+            let base = b.i_args.len();
+            for (var i: u32 = 0; i < n_args; i += 1) {
+                let a = type_arg(b, cx, v, e, i);
+                if (a == 0) {
+                    b.i_args.truncate(base);
+                    return;
+                }
+                b.i_args.push(a);
+            }
+            let inst = declare::template_instance(cx, tid, b.i_args.as_slice()[base..]);
+            b.i_args.truncate(base);
+            if (inst == 0) {
+                punt(b, "init-instance".bytes());
+                return;
+            }
+            tid = inst;
+        }
         t = code_of(b, cx, tid);
     }
     let tk = ref_kind(b, t);
@@ -4515,13 +4552,20 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let id = b.ty_id[(t - t_ref) as usize];
-    let first = declare::plain_fields(cx, id, b.unit_index);
+    var first = declare::plain_fields(cx, id, b.unit_index);
+    var count: u32 = 0;
+    let inst = first == 0 && own_instance(b, cx, id);
+    if (inst) {
+        first = declare::member_fields(cx, id);
+        count = declare::member_count(cx, id);
+    } else if (first != 0) {
+        count = declare::plain_count(cx, id);
+    }
     if (first == 0) {
         punt(b, "init-base".bytes());
         return;
     }
     set_type(b, e, t);
-    let count = declare::plain_count(cx, id);
     let base = b.i_seen.len();
     for (var j: u32 = 0; j < count; j += 1) {
         b.i_seen.push(0);
@@ -4554,7 +4598,12 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             break;
         }
         b.i_seen[base + j as usize] = 1;
-        let fid = declare::plain_field_type(cx, first - 1 + j);
+        var fid: u32 = 0;
+        if (inst) {
+            fid = declare::member_field_type(cx, id, j);
+        } else {
+            fid = declare::plain_field_type(cx, first - 1 + j);
+        }
         let ft = code_of(b, cx, fid);
         if (ft == t_none) {
             punt(b, "init-field-type".bytes());
@@ -4570,7 +4619,11 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
         let fnid = declare::plain_field_name(cx, first - 1 + j);
         let fname = declare::name_text(cx, fnid);
-        let c = default_constant(b, v, t, fname);
+        var c: u32 = 0;
+        if (!inst) {
+            // A generic struct has no field defaults (E0901 at its declaration).
+            c = default_constant(b, v, t, fname);
+        }
         if (c == 0) {
             say(b, "missing required initializer field '".bytes());
             say(b, fname);
