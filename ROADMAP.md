@@ -1148,7 +1148,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         facts format 2 (D-P3.34); 1563 / 1564 units checked, 0 diffs
   - [x] P3.4a carry (c) c2: scalar bodies (`compiler/src/check/body.cx`, D-P3.70-72), crux-bodies-1 dump; 3826 /
         32108 bodies equal, 0 diffs
-  - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, c3-c4 body slices + c2 punts
+  - [x] P3.4a carry (c) c3 part 1: recorded sigs, calls, field paths, borrows / derefs / unsafe, static calls
+        (D-P3.73-78); 5278 bodies equal, 0 diffs
+  - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, c3 rest (method calls,
+        initializers, index, if-let / match, null, module calls, generics) + c4 body slices
         (frontend-crux.md `### P3.4a` Carry (c) notes)
   - [x] P3.4b slice 1: c5 template bounds (D478 `resolve_bounds`) + cross-module `exact_member`, dump
         `crux-types-2` / facts format 3 (D-P3.35); 1563 / 1564 units checked, 0 diffs

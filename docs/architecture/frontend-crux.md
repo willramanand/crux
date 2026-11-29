@@ -656,6 +656,29 @@ Implementation notes (c2 landed, 2026-11-28):
   requires bool". E0106 (non-place assign) and E0815 (never fns punt) are ported but untested.
 - Carry: c3 / c4 as above; constant values past i64 (u64 top half) punt instead of folding in u128.
 
+Implementation notes (c3 part 1, `p3-2e`, 2026-11-28): 3826 → 5278 bodies equal, 0 diffs.
+- D-P3.73 recorded sigs: declare.cx keeps each fn's param / result TypeIds; body.cx codes a non-scalar
+  type as `t_ref` + index into its `ty_*` table (TypeId, kind, display text), so refs / pointers / structs
+  flow through let / assign / return / args. Methods (`Point.keep`) and `never` fns check (E0815 ported).
+- D-P3.74 punts stay per reason; new ones: call-* (callee shapes), member-*, borrow-* / deref-*.
+- D-P3.75 plain calls: fn_by_name (interned name → record) per unit; arity E0102, args coerce to the
+  recorded param types, `never` call ends the path. Callees with generics, async, closures, annotations,
+  variadics etc. punt (call-fn-tag-N).
+- D-P3.76 field paths: dotted local names expand to synthetic Name / Dereference / Member nodes (expand_name),
+  plain structs of this unit only (declare `plain_fields`); E0100 unknown field, E0102 fields on scalars.
+- D-P3.77 borrows / derefs / unsafe: `&` / `&mut` (E0106, E0104), `*r` place + mutability via
+  through_shared (column `n_thru`), E0102 non-reference, E0830 raw deref / unsafe call outside `unsafe { }`
+  (`unsafe_depth` per block). declare accessors `make_type` / `scalar_type`.
+- D-P3.78 static calls `T.f(..)` of this unit resolve like plain calls; dotted calls rooted at a local punt
+  (call-path-local).
+- Tests: test_frontend_cx `BODY_SIG_FILES` (own project: `BODY_FILES` sits at the error cap).
+- Top punts left: call-path-local 3158 (method-call paths), expr-kind-8 initializers 2968, fn-tag-113
+  generics 2476, expr-kind-26 index 1930, stmt-kind-5 if-let 1744, expr-kind-16 method calls 1670,
+  expr-kind-22 try 1493, expr-tag-169 module paths 1177, member-base 942, expr-tag-288 938, expr-kind-10
+  null 922, annotation 857, stmt-kind-12 match 833, text-literal 784.
+- Carry: c3 rest (method calls + receivers, initializers + field defaults, index, if-let / match / patterns,
+  null / optionals, module-qualified calls via other units' records, generics), then c4.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
