@@ -526,6 +526,19 @@ struct Conf {
     /// check_associated_consts' claimed_consts in this unit: the `const X.N` index, its interface.
     cc_const: ArrayList<u32>;
     cc_if: ArrayList<u32>;
+    /// program.associated_types (D-P3.146): per checked conformance (check order; the last
+    /// match wins, as the C++ map's last write) its interface, conformance_key target,
+    /// interface arguments (first + count into `as_args`) and associated types (first + count
+    /// into `as_name` / `as_type`).
+    as_if: ArrayList<u32>;
+    as_key: ArrayList<u32>;
+    as_arg_first: ArrayList<u32>;
+    as_arg_count: ArrayList<u32>;
+    as_args: ArrayList<u32>;
+    as_first: ArrayList<u32>;
+    as_count: ArrayList<u32>;
+    as_name: ArrayList<u32>;
+    as_type: ArrayList<u32>;
 }
 
 fn Conf.new(): Conf {
@@ -636,6 +649,15 @@ fn Conf.new(): Conf {
         qf_used: ArrayList<u8>.new(),
         cc_const: ArrayList<u32>.new(),
         cc_if: ArrayList<u32>.new(),
+        as_if: ArrayList<u32>.new(),
+        as_key: ArrayList<u32>.new(),
+        as_arg_first: ArrayList<u32>.new(),
+        as_arg_count: ArrayList<u32>.new(),
+        as_args: ArrayList<u32>.new(),
+        as_first: ArrayList<u32>.new(),
+        as_count: ArrayList<u32>.new(),
+        as_name: ArrayList<u32>.new(),
+        as_type: ArrayList<u32>.new(),
     };
 }
 
@@ -663,6 +685,15 @@ fn Conf.reset(self: &mut Conf) {
     self.cl_arg_first.clear();
     self.cl_arg_count.clear();
     self.cl_args.clear();
+    self.as_if.clear();
+    self.as_key.clear();
+    self.as_arg_first.clear();
+    self.as_arg_count.clear();
+    self.as_args.clear();
+    self.as_first.clear();
+    self.as_count.clear();
+    self.as_name.clear();
+    self.as_type.clear();
     self.res = 0;
 }
 
@@ -7384,6 +7415,11 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         return rc;
     }
     conform_declare(c, x, target);
+    var cargs = ArrayList<u32>.new();
+    for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+        let at = c.cf.ca_type[a];
+        cargs.push(at);
+    }
     // impl.types: the definitions desugar_statements gave this record, E0413 for a name the
     // interface does not declare; then E0412 for each one missing.
     c.cf.am_name.clear();
@@ -7430,6 +7466,8 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     if (rk != ok) {
         return rk;
     }
+    let skey = conform_key(c, target);
+    assoc_record(c, x, skey, cargs.as_slice());
     // The methods: every fn whose owners hold statement j, in fn order.
     let exposed = c.if_public[x] == 1 && type_public;
     let ops = slice::eq<u8>(c.names.bytes_of(hmod), "std.ops".bytes());
@@ -7649,6 +7687,13 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
         let at = c.cf.e_args[a];
         c.cf.ca_type.push(at);
     }
+    var eargs = ArrayList<u32>.new();
+    for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+        let at = c.cf.ca_type[a];
+        eargs.push(at);
+    }
+    let ekey = conform_key(c, target);
+    assoc_record(c, x, ekey, eargs.as_slice());
     c.cf.target = target;
     c.cf.am_on = true;
     let r = at_unit(c, home, job_requirements, x);
@@ -14100,7 +14145,10 @@ fn request_check(c: &mut C, k: usize): u8 {
                 return request_unmet(c, k, arg, shown.as_slice(), p, "E0414", hint.as_slice());
             }
             if (output_is_self(c, x) && !builtin_output(c, arg, j)) {
-                return punt(c, "instance-output");
+                let ro = output_check(c, k, arg, p, j);
+                if (ro != ok) {
+                    return ro;
+                }
             }
         }
     }
@@ -14407,7 +14455,7 @@ fn output_is_self(c: &mut C, x: usize): bool {
 
 // checker.cpp project_associated's first rule (D735, D-P3.144): a builtin scalar's operator
 // Output is the scalar itself when every written arg of bound `j` is it, so
-// check_output_is_self holds. Conformance-declared Outputs still punt instance-output.
+// check_output_is_self holds. Conformance-declared Outputs: output_check.
 fn builtin_output(c: &mut C, t: u32, j: usize): bool {
     let x = c.g.bi_if[j] as usize;
     if (!builtin_operator(c, t, x)) {
@@ -14420,6 +14468,144 @@ fn builtin_output(c: &mut C, t: u32, j: usize): bool {
         }
     }
     return true;
+}
+
+// program.associated_types[{interface, key}] = c.types (D-P3.146): the checked conformance's
+// associated types (`am_*`) for interface `x`, target key `key`, interface arguments `args`.
+fn assoc_record(c: &mut C, x: usize, key: u32, args: Slice<u32>) {
+    c.cf.as_if.push(x as u32);
+    c.cf.as_key.push(key);
+    c.cf.as_arg_first.push(c.cf.as_args.len() as u32);
+    c.cf.as_arg_count.push(args.len() as u32);
+    for (var a: usize = 0; a < args.len(); a += 1) {
+        c.cf.as_args.push(args[a]);
+    }
+    c.cf.as_first.push(c.cf.as_name.len() as u32);
+    c.cf.as_count.push(c.cf.am_name.len() as u32);
+    for (var q: usize = 0; q < c.cf.am_name.len(); q += 1) {
+        let n = c.cf.am_name[q];
+        let t = c.cf.am_type[q];
+        c.cf.as_name.push(n);
+        c.cf.as_type.push(t);
+    }
+}
+
+// The last associated_types record for interface `x` and `key` (with `args` when `match_args`):
+// its index, no_index = none.
+fn assoc_find(c: &mut C, x: usize, key: u32, match_args: bool, args: Slice<u32>): u32 {
+    var k = c.cf.as_if.len();
+    while (k > 0) {
+        k -= 1;
+        if (c.cf.as_if[k] as usize != x || c.cf.as_key[k] != key) {
+            continue;
+        }
+        if (match_args) {
+            let af = c.cf.as_arg_first[k] as usize;
+            var same = c.cf.as_arg_count[k] as usize == args.len();
+            for (var a: usize = 0; same && a < args.len(); a += 1) {
+                same = c.cf.as_args[af + a] == args[a];
+            }
+            if (!same) {
+                continue;
+            }
+        }
+        return k as u32;
+    }
+    return no_index;
+}
+
+// checker.cpp check_output_is_self for request `k`'s concrete `arg` meeting bound `j` of
+// parameter `p` through a conformance (project_associated's lookups: the with-args key for a
+// non-instance argument of a generic interface, the argument's own key, the template's key).
+// E0420 when the conformance's Output is another type; a template-keyed Output naming the
+// template's parameters (is1-a7 mapping) punts instance-output.
+fn output_check(c: &mut C, k: usize, arg: u32, p: usize, j: usize): u8 {
+    let x = c.g.bi_if[j] as usize;
+    let inst = instance_of(c, arg);
+    let template = inst != 0 && c.g.i_nom[inst - 1] != tuple_nom;
+    var found = no_index;
+    if (c.if_generics[x] != 0 && !template) {
+        var want = ArrayList<u32>.new();
+        if (bound_want(c, arg, j, &mut want)) {
+            found = assoc_find(c, x, arg, true, want.as_slice());
+        }
+        if (c.punt) {
+            return stop;
+        }
+    }
+    var none = ArrayList<u32>.new();
+    if (found == no_index) {
+        found = assoc_find(c, x, arg, false, none.as_slice());
+    }
+    if (found == no_index && template) {
+        let key = conform_key(c, arg);
+        found = assoc_find(c, x, key, false, none.as_slice());
+    }
+    if (found == no_index) {
+        return ok;
+    }
+    let output_id = c.names.intern("Output".bytes());
+    var output: u32 = 0;
+    let first = c.cf.as_first[found as usize] as usize;
+    for (var q = first; q < first + c.cf.as_count[found as usize] as usize; q += 1) {
+        if (c.cf.as_name[q] == output_id) {
+            output = c.cf.as_type[q];
+        }
+    }
+    if (output == 0 || output == arg) {
+        return ok;
+    }
+    if (template && mentions_param(c, output)) {
+        return punt(c, "instance-output");
+    }
+    if (c.types.kind(output) == table::k_param) {
+        return ok;
+    }
+    var bound = ArrayList<u8>.new();
+    bound.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+    let af = c.g.bi_arg_first[j] as usize;
+    for (var a = af; a < af + c.g.bi_arg_count[j] as usize; a += 1) {
+        if (a == af) {
+            bound.push(b'<');
+        } else {
+            bound.extend_from_slice(", ".bytes());
+        }
+        let saved = c.msg.len();
+        let ba = c.g.bi_args[a];
+        if (!display_type(c, ba)) {
+            return punt(c, "type-display");
+        }
+        bound.extend_from_slice(c.msg.as_slice()[saved..c.msg.len()]);
+        c.msg.truncate(saved);
+    }
+    if (c.g.bi_arg_count[j] != 0) {
+        bound.push(b'>');
+    }
+    msg_start(c);
+    msg_text(c, "type ");
+    if (!display_type(c, arg)) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, " cannot stand for '");
+    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+    msg_text(c, "' in ");
+    c.msg.extend_from_slice(c.names.bytes_of(c.q.name[k]));
+    msg_text(c, ": its ");
+    c.msg.extend_from_slice(bound.as_slice());
+    msg_text(c, ".Output is ");
+    if (!display_type(c, output)) {
+        return punt(c, "type-display");
+    }
+    msg_text(c, ", but the bound `");
+    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+    msg_text(c, ": ops::");
+    c.msg.extend_from_slice(bound.as_slice());
+    msg_text(c, "` means Output = ");
+    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+    msg_text(c, " in the generic body; use a type whose Output is itself");
+    let qs = c.q.start[k];
+    let qe = c.q.end[k];
+    return fail(c, "E0420", qs, qe);
 }
 
 // checker.cpp builtin_operator_conformance.
@@ -14476,10 +14662,36 @@ fn request_meets(c: &mut C, t: u32, j: usize): bool {
     if (i != 0 && c.g.i_nom[i - 1] != tuple_nom) {
         return request_meets_if(c, t, x);
     }
-    // bound_arguments_text: the written args, then each omitted one's default (`Self` = t; a
-    // parameter without a default never matches a claim's resolved argument).
     let total = c.if_generics[x] as usize;
     var want = ArrayList<u32>.new();
+    if (!bound_want(c, t, j, &mut want)) {
+        return false;
+    }
+    let key = conform_key(c, t);
+    for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
+        if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != key || c.cf.cl_arg_count[k] as usize != total) {
+            continue;
+        }
+        let cf = c.cf.cl_arg_first[k] as usize;
+        var same = true;
+        for (var a: usize = 0; a < total; a += 1) {
+            same = same && c.cf.cl_args[cf + a] == want[a];
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// bound_arguments_text for bound `j` on `t` into `want`: the written args, then each omitted
+// one's default (`Self` = t). False = a parameter without a default (it never matches a
+// claim's resolved argument) or a punt.
+fn bound_want(c: &mut C, t: u32, j: usize, want: &mut ArrayList<u32>): bool {
+    let x = c.g.bi_if[j] as usize;
+    let af = c.g.bi_arg_first[j] as usize;
+    let an = c.g.bi_arg_count[j] as usize;
+    let total = c.if_generics[x] as usize;
     for (var a = af; a < af + an; a += 1) {
         let w = c.g.bi_args[a];
         want.push(w);
@@ -14507,21 +14719,7 @@ fn request_meets(c: &mut C, t: u32, j: usize): bool {
         }
         want.push(t);
     }
-    let key = conform_key(c, t);
-    for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
-        if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != key || c.cf.cl_arg_count[k] as usize != total) {
-            continue;
-        }
-        let cf = c.cf.cl_arg_first[k] as usize;
-        var same = true;
-        for (var a: usize = 0; a < total; a += 1) {
-            same = same && c.cf.cl_args[cf + a] == want[a];
-        }
-        if (same) {
-            return true;
-        }
-    }
-    return false;
+    return true;
 }
 
 // checker.cpp satisfies_interface for concrete `t`.

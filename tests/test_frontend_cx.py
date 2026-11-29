@@ -3896,6 +3896,85 @@ fn main(): i32 {
 }""",
 }
 
+# P3.4b (D-P3.146): a conformance-declared Output other than the argument is E0420 at the
+# request (program.associated_types: the with-args key first, the argument's own, the template's)
+CONFORM_OUTPUT_FILES = {
+    "main.cx": """module main;
+import std::ops;
+
+struct W { x: f32; }
+
+struct V impl ops::Mul<f32>, ops::Neg { x: f32; }
+
+type V.ops::Mul<f32>.Output = W;
+
+type V.ops::Neg.Output = W;
+
+fn V.ops::Mul<f32>.mul(self: V, rhs: f32): W {
+    return W { x: self.x * rhs };
+}
+
+fn V.neg(self: V): W {
+    return W { x: -self.x };
+}
+
+struct S impl ops::Neg { x: f32; }
+
+type S.Output = S;
+
+fn S.neg(self: S): S {
+    return S { x: -self.x };
+}
+
+struct G<T> impl ops::Neg { x: f32; }
+
+type G.Output = W;
+
+fn G.neg(self: G<T>): W {
+    return W { x: -self.x };
+}
+
+struct Y impl ops::Mul, ops::Mul<f32> { x: f32; }
+
+type Y.ops::Mul.Output = Y;
+
+type Y.ops::Mul<f32>.Output = W;
+
+fn Y.ops::Mul.mul(self: Y, rhs: Y): Y {
+    return Y { x: self.x * rhs.x };
+}
+
+fn Y.ops::Mul<f32>.mul(self: Y, rhs: f32): W {
+    return W { x: self.x * rhs };
+}
+
+struct P<T: ops::Mul> { x: i32; }
+
+fn k(a: &P<Y>, b: &M<Y>): i32 {
+    return 0;
+}
+
+struct N<T: ops::Neg> { x: i32; }
+
+struct M<T: ops::Mul<f32>> { x: i32; }
+
+fn f(a: &N<V>): i32 {
+    return 0;
+}
+
+fn g(a: &M<V>, b: &N<S>): i32 {
+    return 0;
+}
+
+fn h(a: &N<G<i32>>, b: &M<f32>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 MARKER_ARG_FILES = {
     "main.cx": """module main;
 
@@ -6895,6 +6974,11 @@ def crux_checker(cruxc, work):
     ])
     types_parity(cruxc, work, "builtin-output", BUILTIN_OUTPUT_FILES, [
         "type f32 does not implement BitAnd, required by the bound of 'T' in B",
+    ])
+    types_parity(cruxc, work, "conform-output", CONFORM_OUTPUT_FILES, [
+        "type main::Y cannot stand for 'T' in M: its Mul<f32>.Output is main::W",
+        "type main::V cannot stand for 'T' in N: its Neg.Output is main::W",
+        "type main::G<i32> cannot stand for 'T' in N: its Neg.Output is main::W",
     ])
     types_parity(cruxc, work, "marker-args", MARKER_ARG_FILES, [
         "type bool does not implement Plain, required by the bound of 'T' in P: `bool` has only 2",
