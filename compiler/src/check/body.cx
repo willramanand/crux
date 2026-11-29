@@ -81,6 +81,7 @@ const index_mut_text: u32 = 0xfffffffb;
 const move_text: u32 = 0xfffffffa;
 const local_name_text: u32 = 0xfffffff9;
 const if_name_text: u32 = 0xfffffff8;
+const ok_variant_text: u32 = 0xfffffff7;
 // Synthetic statement id tag (bit 31 set, lower bits index ss_*).
 const ss_bit: u32 = 0x80000000;
 // ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
@@ -215,8 +216,10 @@ pub struct B {
     rf_code: ArrayList<u32>;
     rf_flags: ArrayList<u8>;
     rf_unit: ArrayList<u32>;
-    /// A code_generic record's type parameter count (its own generics, no owner ones).
+    /// A generic record's total type parameter count (owner + own).
     rf_gen: ArrayList<u32>;
+    /// Owner parameter count leading `fn_tparams` (for owner-generic methods).
+    rf_owner_gen: ArrayList<u32>;
     /// checker.cpp infer_hint: hint runs for an outer generic call's inference.
     infer_hint: bool;
     /// Records by interned name over every unit: name id -> last record + 1, rf_prev = the
@@ -344,6 +347,7 @@ pub fn B.new(): B {
         rf_flags: ArrayList<u8>.new(),
         rf_unit: ArrayList<u32>.new(),
         rf_gen: ArrayList<u32>.new(),
+        rf_owner_gen: ArrayList<u32>.new(),
         infer_hint: false,
         rf_by_name: ArrayList<u32>.new(),
         rf_prev: ArrayList<u32>.new(),
@@ -413,6 +417,7 @@ pub fn begin(b: &mut B) {
     b.rf_flags.clear();
     b.rf_unit.clear();
     b.rf_gen.clear();
+    b.rf_owner_gen.clear();
     b.infer_hint = false;
     b.rf_by_name.clear();
     b.rf_prev.clear();
@@ -454,6 +459,7 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_flags.resize_zeroed(need);
         b.rf_unit.resize_zeroed(need);
         b.rf_gen.resize_zeroed(need);
+        b.rf_owner_gen.resize_zeroed(need);
         b.rf_prev.resize_zeroed(need);
     }
     for (var k = first; k < first + count; k += 1) {
@@ -470,23 +476,38 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_code[k as usize] = callable_code(cx, v, k);
         // Adopted owner params (D476: `fn Cell.new(v: T)` of `Cell<T>`, no owner_generics tag)
         // lead the fn's own in the pool.
+        var gn: u32 = 0;
+        var all: u32 = 0;
         if (f != 0 && (f as usize) < v.kinds.len() && v.kinds[f as usize] == ast::k_function) {
-            let gn = view::count(v, f, CxfTag.generics);
-            let all = declare::fn_tparam_count(cx, k);
+            gn = view::count(v, f, CxfTag.generics);
+            all = declare::fn_tparam_count(cx, k);
             if (all > gn && b.rf_code[k as usize] == 0) {
                 b.rf_code[k as usize] = code_owner;
             } else if (all > gn && b.rf_code[k as usize] == code_generic) {
-                b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
+                b.rf_code[k as usize] = code_owner_generic;
             }
         }
         if (b.rf_code[k as usize] == code_generic) {
-            let gen = generic_fits(cx, v, k, f);
+            let gen = generic_fits(cx, v, k, f, 0, gn);
+            if (gen == 0) {
+                b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
+            }
+            b.rf_gen[k as usize] = gen;
+        } else if (b.rf_code[k as usize] == code_owner_generic) {
+            var gen: u32 = 0;
+            if (all >= gn && gn > 0) {
+                let og = all - gn;
+                gen = generic_fits(cx, v, k, f, og, gn);
+                b.rf_owner_gen[k as usize] = og;
+            }
             if (gen == 0) {
                 b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
             }
             b.rf_gen[k as usize] = gen;
         } else if (b.rf_code[k as usize] == code_owner) {
-            b.rf_gen[k as usize] = owner_fits(cx, k); // static calls bind the owner's params
+            let og = owner_fits(cx, k); // static calls bind the owner's params
+            b.rf_gen[k as usize] = og;
+            b.rf_owner_gen[k as usize] = og;
         }
         if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
             b.rf_flags[k as usize] = rf_indexed;
@@ -1606,6 +1627,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
         }
         if (live(b, id) && b.n_as[id as usize] == e_pointer_method + 1 &&
             v.subs[id as usize] == e_call) {
+            if (int_static(b, v, id, name)) {
+                return int_static_text(name);
+            }
             // A memory intrinsic's text is the bare operation (checker.cpp memory_intrinsic),
             // except uninit_value's, which keeps the written callee.
             var cut = name.len();
@@ -1650,6 +1674,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == move_text) {
         return "move".bytes();
     }
+    if (len == ok_variant_text) {
+        return ".ok".bytes();
+    }
     if (len == local_name_text) {
         return view::text(v, op);
     }
@@ -1688,8 +1715,15 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (k == e_binary || k == e_call) {
         return 2;
     }
-    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary || k == e_move) {
+    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary || k == e_move ||
+        k == e_try) {
         return 1;
+    }
+    if (k == e_variant) {
+        if (b.sy_a0[(id - b.n) as usize] != 0) {
+            return 1;
+        }
+        return 0;
     }
     return 0;
 }
@@ -3026,23 +3060,8 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         let rk = ref_kind(b, result);
         if (rk == table::k_result && e != 0 &&
             !(kind(b, cx, v, e) == e_call && result_name(view::name(v, e)))) {
-            // checker.cpp wrap_return: a Result of the same value type but another error
-            // returns through `ok(try r)` (the error-enum wrap; punts).
-            let given = hint(b, cx, v, e);
-            if (b.stop) {
+            if (wrap_return(b, cx, v, s, e)) {
                 return true;
-            }
-            if (ref_kind(b, given) == table::k_result) {
-                let gid = b.ty_id[(given - t_ref) as usize];
-                let rid = b.ty_id[(result - t_ref) as usize];
-                let ge = declare::type_operand(cx, gid);
-                let re = declare::type_operand(cx, rid);
-                let gr = declare::type_second(cx, gid);
-                let rr = declare::type_second(cx, rid);
-                if (ge == re && gr != rr) {
-                    punt(b, "return-wrap".bytes());
-                    return true;
-                }
             }
         }
         if (e != 0) {
@@ -4689,7 +4708,7 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     } else if (k == e_array_literal || k == e_array_repeat) {
         array_literal(b, cx, v, e, expected);
     } else if (k == e_method_call) {
-        instance_call(b, cx, v, e);
+        instance_call(b, cx, v, e, expected);
     } else if (k == e_member) {
         member(b, cx, v, e);
     } else if (k == e_borrow) {
@@ -4850,43 +4869,123 @@ fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     set_type(b, e, t);
 }
 
-// checker.cpp wrap_variant for `try` (D-P3.167): the fn's error enum `outer` has a `wraps`
-// variant whose payload is the operand's error `inner`; true = found. A non-enum error fails
-// E0302; an enum of another unit, a gated variant or a two-step wrap (E0305) punts.
-fn try_wrap(b: &mut B, cx: &mut C, v: &View, e: u32, outer: u32, inner: u32): bool {
-    if (declare::type_kind(cx, outer) == table::k_enum) {
-        let node = declare::plain_enum(cx, outer, b.unit_index);
-        if (node == 0) {
+// checker.cpp wrap_variant for `try` and `wrap_return` (D-P3.167, D-C211): returns 1 if
+// `outer` is a same-unit plain enum with a `wraps` variant matching `inner`, 0 if not found,
+// or 2 if punted (reason recorded in b.reason when `fail_wrap` is false, or punted directly).
+fn find_wrap_variant(b: &mut B, cx: &mut C, v: &View, outer: u32, inner: u32,
+                     fail_missing: bool): u8 {
+    if (declare::type_kind(cx, outer) != table::k_enum) {
+        return 0;
+    }
+    let node = declare::plain_enum(cx, outer, b.unit_index);
+    if (node == 0) {
+        if (fail_missing) {
             punt(b, "try-wrap".bytes());
-            return false;
+        } else {
+            punt(b, "return-wrap".bytes());
         }
-        let variants = view::count(v, node, CxfTag.variants);
-        var at: u32 = 0;
-        var middle = false;
-        for (var i: u32 = 0; i < variants; i += 1) {
-            let x = view::nth(v, node, CxfTag.variants, i);
-            if (view::num(v, x, CxfTag.inactive, 0) != 0 || view::count(v, x, CxfTag.target_conditions) != 0) {
+        return 2;
+    }
+    let variants = view::count(v, node, CxfTag.variants);
+    var at: u32 = 0;
+    var middle = false;
+    for (var i: u32 = 0; i < variants; i += 1) {
+        let x = view::nth(v, node, CxfTag.variants, i);
+        if (view::num(v, x, CxfTag.inactive, 0) != 0 ||
+            view::count(v, x, CxfTag.target_conditions) != 0) {
+            if (fail_missing) {
                 punt(b, "try-wrap".bytes());
-                return false;
+            } else {
+                punt(b, "return-wrap".bytes());
             }
-            if (view::num(v, x, CxfTag.wraps, 0) != 0) {
-                let field = declare::payload_type(cx, outer, at);
-                if (field == inner) {
-                    return true;
-                }
-                middle = middle || declare::type_kind(cx, field) == table::k_enum;
+            return 2;
+        }
+        if (view::num(v, x, CxfTag.wraps, 0) != 0) {
+            let field = declare::payload_type(cx, outer, at);
+            if (field == inner) {
+                return 1;
             }
-            at += view::count(v, x, CxfTag.fields);
+            middle = middle || declare::type_kind(cx, field) == table::k_enum;
         }
-        if (middle) {
-            // A wrapped enum may wrap `inner` itself (E0305 one step only).
-            punt(b, "try-wrap-step".bytes());
-            return false;
-        }
+        at += view::count(v, x, CxfTag.fields);
+    }
+    if (middle) {
+        // A wrapped enum may wrap `inner` itself (E0305 one step only).
+        punt(b, "try-wrap-step".bytes());
+        return 2;
+    }
+    return 0;
+}
+
+fn try_wrap(b: &mut B, cx: &mut C, v: &View, e: u32, outer: u32, inner: u32): bool {
+    let found = find_wrap_variant(b, cx, v, outer, inner, true);
+    if (found == 1) {
+        return true;
+    }
+    if (found == 2) {
+        return false;
     }
     fail_at(b, cx, v, "E0302".bytes(), e,
             "try requires the enclosing function's error type or an error enum variant that wraps it".bytes());
     return false;
+}
+
+// checker.cpp wrap_return (D-C211): `return r;` / `=> r` with `r: Result<T, Inner>` in a
+// `fails Outer` fn whose `Outer` wraps `Inner` becomes `return ok(try r);` (void T:
+// `{ try r; return ok(); }`). True when handled (wrapped or stopped).
+fn wrap_return(b: &mut B, cx: &mut C, v: &View, s: u32, e: u32): bool {
+    let result = b.result;
+    let given = hint(b, cx, v, e);
+    if (b.stop) {
+        return true;
+    }
+    if (ref_kind(b, given) != table::k_result) {
+        return false;
+    }
+    let gid = b.ty_id[(given - t_ref) as usize];
+    let rid = b.ty_id[(result - t_ref) as usize];
+    let ge = declare::type_operand(cx, gid);
+    let re = declare::type_operand(cx, rid);
+    let gr = declare::type_second(cx, gid);
+    let rr = declare::type_second(cx, rid);
+    if (ge != re || gr == rr) {
+        return false;
+    }
+    let found = find_wrap_variant(b, cx, v, rr, gr, false);
+    if (found == 2) {
+        return true;
+    }
+    if (found == 0) {
+        return false;
+    }
+    let elem = code_of(b, cx, re);
+    if (elem == t_none) {
+        punt(b, "result-type".bytes());
+        return true;
+    }
+    let es = start(b, cx, v, e);
+    let ee = end(b, cx, v, e);
+    let att = synth(b, e_try, 0, es, ee, e, 0, 0, 0);
+    expression(b, cx, v, att, t_none);
+    if (b.stop) {
+        return true;
+    }
+    if (elem != t_void) {
+        let made = synth(b, e_variant, 0, es, ee, att, 0, 0, ok_variant_text);
+        set_type(b, made, result);
+        touch(b, s);
+        b.n_over[s as usize] = made;
+        return true;
+    }
+    let se = synth_stmt(b, s_expression, 0, 0, t_void, 0, 0, att, 0, 0, 0, 0);
+    let made = synth(b, e_variant, 0, es, ee, 0, 0, 0, ok_variant_text);
+    set_type(b, made, result);
+    let sr = synth_stmt(b, s_return, 0, 0, t_void, 0, 0, made, 0, 0, 0, 0);
+    var pair: u32[2] = [se, sr];
+    let blk = synth_block(b, pair[..]);
+    touch(b, s);
+    b.n_over[s as usize] = blk;
+    return true;
 }
 
 // checker.cpp Move: the operand's type + constant; a non-place operand must be copyable
@@ -5290,13 +5389,14 @@ fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32, instance: u32): bool {
             code = code_fn_tag | CxfTag.generics.raw(); // generic_fits runs at index only
         }
     }
-    if (code == 0 || (code == code_owner && instance != 0) || (code == code_generic && instance == 0)) {
+    if (code == 0 || (code == code_owner && instance != 0) || code == code_generic) {
         return true;
     }
-    if (code == code_owner && owner_record(b, rec)) {
-        return true; // a static call binds the owner's params (generic_call, D476)
+    if ((code == code_owner || code == code_owner_generic) &&
+        (rec as usize) < b.rf_gen.len() && b.rf_gen[rec as usize] != 0) {
+        return true; // a static call or instance method with owner + own generics (D476)
     }
-    if (code == code_generic) {
+    if (code == code_owner_generic) {
         return punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw());
     }
     if (code == code_owner) {
@@ -5323,6 +5423,8 @@ const code_fn_tag: u32 = 0x20000;
 const code_owner: u32 = 0x40000;
 // A free generic fn (own generics, no owner ones): plain calls bind it (generic_call).
 const code_generic: u32 = 0x80000;
+// A method on a generic owner with its own generics too (`Pair<T>.m<U>(..)`).
+const code_owner_generic: u32 = 0x100000;
 
 // callable's shape test over record `rec`'s declaration in its own unit's view `v`.
 fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
@@ -5365,7 +5467,7 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
         }
     }
     if (generic && owner) {
-        return code_fn_tag | CxfTag.generics.raw();
+        return code_owner_generic;
     }
     if (generic) {
         return code_generic;
@@ -5376,27 +5478,32 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
     return 0;
 }
 
-// index's test of a code_generic record `k` (fn node `f`): every type parameter one generic_call
-// binds and checks here (no const or closure bound, each bound kept as a marker or interface)
-// and signature types unify / substitute over; its parameter count, else 0.
-fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32): u32 {
+// index's test of a code_generic / code_owner_generic record `k` (fn node `f`): `og` owner
+// parameters followed by `gn` own parameters; every parameter binds / unifies / substitutes in
+// generic_call; total parameter count, else 0.
+fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32, og: u32, gn: u32): u32 {
     let tp = declare::fn_tparams(cx, k);
     let count = view::count(v, f, CxfTag.generics);
-    if (tp == no_record || count == 0) {
+    if (tp == no_record || gn == 0 || count != gn) {
         return 0;
     }
-    for (var i: u32 = 0; i < count; i += 1) {
+    for (var i: u32 = 0; i < og; i += 1) {
+        if ((declare::tparam_shape(cx, tp + i) & 2) != 0) {
+            return 0;
+        }
+    }
+    for (var i: u32 = 0; i < gn; i += 1) {
         let g = view::nth(v, f, CxfTag.generics, i);
         if (g == 0 || g as usize >= v.kinds.len() || v.kinds[g as usize] != ast::k_generic ||
             view::has(v, g, CxfTag.const_type) || view::has(v, g, CxfTag.fn_bound)) {
             return 0;
         }
-        let shape = declare::tparam_shape(cx, tp + i);
+        let shape = declare::tparam_shape(cx, tp + og + i);
         var kept = shape >> 16;
         for (var m: u32 = 8; m < 16; m += 1) {
             kept += (shape >> m) & 1;
         }
-        let pname = declare::tparam_name(cx, tp + i);
+        let pname = declare::tparam_name(cx, tp + og + i);
         if (kept != view::count(v, g, CxfTag.bounds) ||
             !slice::eq<u8>(declare::name_text(cx, pname), view::name(v, g))) {
             return 0;
@@ -5413,7 +5520,7 @@ fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32): u32 {
     if (!generic_type_ok(cx, r, 0)) {
         return 0;
     }
-    return count;
+    return og + gn;
 }
 
 // index's test of a code_owner record `k` for static calls (`Pair.make(3)`, `Pair<u8>.make()`):
@@ -5448,6 +5555,12 @@ fn owner_fits(cx: &mut C, k: u32): u32 {
 fn owner_record(b: &mut B, rec: u32): bool {
     return (rec as usize) < b.rf_code.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
            b.rf_code[rec as usize] == code_owner && b.rf_gen[rec as usize] != 0;
+}
+
+// Record `rec` is an owner-generic method with its own generics too.
+fn owner_generic_record(b: &mut B, rec: u32): bool {
+    return (rec as usize) < b.rf_code.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
+           b.rf_code[rec as usize] == code_owner_generic && b.rf_gen[rec as usize] != 0;
 }
 
 // A signature TypeId generic_call unifies and substitutes: parameters (no `T.Name`
@@ -5666,10 +5779,6 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         punt(b, "method-internal".bytes());
         return no_record;
     }
-    if (generic_record(b, rec)) {
-        punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw()); // generic methods: not yet
-        return no_record;
-    }
     if (!callable(b, cx, v, rec, inst)) {
         return no_record;
     }
@@ -5706,10 +5815,6 @@ fn sealed_text_method(b: &mut B, cx: &mut C, v: &View): u32 {
     let flags = b.rf_flags[rec as usize];
     if ((flags & rf_self) == 0 || (flags & rf_public) == 0 || (flags & rf_internal) != 0) {
         punt(b, "method-sealed-form".bytes());
-        return no_record;
-    }
-    if (generic_record(b, rec)) {
-        punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw());
         return no_record;
     }
     if (!callable(b, cx, v, rec, 0)) {
@@ -6026,7 +6131,7 @@ fn pointer_result(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, name: Slice<
     return t_none;
 }
 
-fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
+fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u32) {
     let s = v.starts[e as usize];
     let x = v.ends[e as usize];
     let r = synth(b, e_name, e, s, x, 0, 0, 0, dot as u32);
@@ -6056,17 +6161,13 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
         view_pointer(b, cx, v, e, vp, name[dot + 1..], generic);
         return;
     }
-    if (type_args(b, v, e) != 0) {
-        punt(b, "method-type-args".bytes());
-        return;
-    }
     let rec = method_target(b, cx, v, e, dot);
-    method_rest(b, cx, v, e, rec, name[dot + 1..]);
+    method_rest(b, cx, v, e, rec, name[dot + 1..], expected);
 }
 
 // A parser MethodCall `f().m(..)` / `xs[i].m(..)` (D-P3.83): the receiver (arg 0) checks
 // first, then the method resolves on its type; checked as a Call like method_call.
-fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (view::count(v, e, CxfTag.args) == 0) {
         punt(b, "method-shape".bytes());
         return;
@@ -6091,10 +6192,6 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
         view_pointer(b, cx, v, e, vp, name, generic);
         return;
     }
-    if (type_list(b, v, e) != 0) {
-        punt(b, "method-type-args".bytes());
-        return;
-    }
     if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
         punt(b, "method-pointer".bytes());
         return;
@@ -6105,19 +6202,24 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     b.n_over[e as usize] = r;
     let rec = method_of(b, cx, v, e, rt, name);
-    method_rest(b, cx, v, e, rec, name);
+    method_rest(b, cx, v, e, rec, name, expected);
     if (!b.stop && b.n_as[e as usize] == 0) {
         b.n_as[e as usize] = e_call + 1;
     }
 }
 
 // The checks after the method resolves (record `rec`, no_record = punted): static, unsafe,
-// arity, the receiver, the other args, the result.
-fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<u8>) {
+// arity, generics / receiver / args / result.
+fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<u8>,
+               expected: u32) {
     if (rec == no_record) {
         return;
     }
     if (rec == builtin_len) {
+        if (type_args(b, v, e) != 0) {
+            punt(b, "method-type-args".bytes());
+            return;
+        }
         length(b, cx, v, e);
         return;
     }
@@ -6145,6 +6247,21 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         say(b, "wrong argument count for '".bytes());
         say(b, method);
         say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    if (generic_record(b, rec) || owner_generic_record(b, rec)) {
+        generic_call(b, cx, v, e, rec, expected, true, method);
+        return;
+    }
+    if (type_args(b, v, e) != 0) {
+        if (owner_record(b, rec)) {
+            generic_call(b, cx, v, e, rec, expected, true, method);
+            return;
+        }
+        say(b, "'".bytes());
+        say(b, method);
+        say(b, "' is not generic; drop the type arguments".bytes());
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
@@ -6836,7 +6953,7 @@ fn index_operator(b: &mut B, cx: &mut C, v: &View, e: u32, a0: u32, bt: u32) {
     touch(b, m);
     b.n_over[m as usize] = a0;
     b.m_inst = inst;
-    method_rest(b, cx, v, m, rec, "index".bytes());
+    method_rest(b, cx, v, m, rec, "index".bytes(), t_none);
     if (b.stop) {
         return;
     }
@@ -7393,12 +7510,16 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let dot = method_dot(b, v, e);
     if (dot != 0) {
-        method_call(b, cx, v, e, dot);
+        method_call(b, cx, v, e, dot, expected);
         return;
     }
     if (e < b.n && slice::eq<u8>(view::name(v, e), "assert".bytes()) &&
         lookup(b, cx, v, e) == no_local) {
         assertion(b, cx, v, e);
+        return;
+    }
+    if (e < b.n && int_static(b, v, e, view::name(v, e))) {
+        int_static_call(b, cx, v, e, view::name(v, e));
         return;
     }
     if (e < b.n && builtin_static(b, cx, v, e)) {
@@ -7428,6 +7549,9 @@ fn int_static(b: &mut B, v: &View, e: u32, name: Slice<u8>): bool {
         return false;
     }
     let root = name[..dot];
+    if (lookup_text(b, v, root) != no_local) {
+        return false;
+    }
     var integer = false;
     for (var k: u32 = t_i8; k <= t_usize; k += 1) {
         if (slice::eq<u8>(root, type_name(k))) {
@@ -7439,6 +7563,164 @@ fn int_static(b: &mut B, v: &View, e: u32, name: Slice<u8>): bool {
            (slice::eq<u8>(m, "from_be".bytes()) || slice::eq<u8>(m, "from_le".bytes()) ||
             slice::eq<u8>(m, "from_le_bytes".bytes()) || slice::eq<u8>(m, "from_be_bytes".bytes()) ||
             slice::eq<u8>(m, "from_ne_bytes".bytes()));
+}
+
+fn int_static_text(name: Slice<u8>): Slice<u8> {
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    let m = name[dot + 1..];
+    if (slice::eq<u8>(m, "from_be".bytes())) {
+        return "int.from_be".bytes();
+    }
+    if (slice::eq<u8>(m, "from_le".bytes())) {
+        return "int.from_le".bytes();
+    }
+    if (slice::eq<u8>(m, "from_le_bytes".bytes())) {
+        return "int.from_le_bytes".bytes();
+    }
+    if (slice::eq<u8>(m, "from_be_bytes".bytes())) {
+        return "int.from_be_bytes".bytes();
+    }
+    return "int.from_ne_bytes".bytes();
+}
+
+fn int_static_code(b: &mut B, cx: &mut C, name: Slice<u8>): u32 {
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    let root = name[..dot];
+    for (var k: u32 = t_i8; k <= t_usize; k += 1) {
+        if (slice::eq<u8>(root, type_name(k))) {
+            return k;
+        }
+    }
+    let tid = declare::scalar_type(cx, root);
+    if (tid == 0) {
+        return t_none;
+    }
+    return code_of(b, cx, tid);
+}
+
+fn int_static_bits(root: Slice<u8>): u32 {
+    if (slice::eq<u8>(root, "i128".bytes()) || slice::eq<u8>(root, "u128".bytes())) {
+        return 128;
+    }
+    for (var k: u32 = t_i8; k <= t_usize; k += 1) {
+        if (slice::eq<u8>(root, type_name(k))) {
+            return bits(k);
+        }
+    }
+    return 0;
+}
+
+fn int_static_fold(b: &mut B, cx: &mut C, v: &View, e: u32, a0: u32, t: u32, w: u32,
+                   op: Slice<u8>) {
+    if (w == 0 || w > 64) {
+        return;
+    }
+    let s = signed(t);
+    var mask: u64 = 0xffffffffffffffff;
+    if (w < 64) {
+        mask = ((1 as u64) << w) - 1;
+    }
+    var val: u64 = 0;
+    var ok = false;
+    if (slice::eq<u8>(op, "from_le".bytes())) {
+        let f = cflag(b, a0);
+        if (f == c_int || f == c_wide) {
+            let cv = cvalue(b, a0);
+            set_const(b, e, f, cv);
+        }
+        return;
+    } else if (slice::eq<u8>(op, "from_be".bytes())) {
+        let f = cflag(b, a0);
+        if (f == c_int || f == c_wide) {
+            let x = (cvalue(b, a0) as u64) & mask;
+            let nbytes = (w / 8) as usize;
+            for (var i: usize = 0; i < nbytes; i += 1) {
+                val |= ((x >> (8 * i)) & 0xff) << (w - 8 - 8 * i as u32);
+            }
+            ok = true;
+        }
+    } else if (a0 < b.n && kind(b, cx, v, a0) == e_array_literal &&
+               arg_count(b, cx, v, a0) == w / 8) {
+        let big = slice::eq<u8>(op, "from_be_bytes".bytes());
+        let nbytes = (w / 8) as usize;
+        ok = true;
+        for (var i: usize = 0; i < nbytes; i += 1) {
+            var idx = i as u32;
+            if (big) {
+                idx = (nbytes - 1 - i) as u32;
+            }
+            let item = arg(b, cx, v, a0, idx);
+            let f = cflag(b, item);
+            if (f != c_int && f != c_wide) {
+                ok = false;
+                break;
+            }
+            val |= ((cvalue(b, item) as u64) & 0xff) << (8 * i);
+        }
+    }
+    if (!ok) {
+        return;
+    }
+    val &= mask;
+    if (s && w < 64 && ((val >> (w - 1)) & 1) != 0) {
+        let signed_val = (val | (~mask)) as i64;
+        set_const(b, e, c_int, signed_val);
+    } else if (!s && val > (i64_max as u64)) {
+        set_const(b, e, c_wide, val as i64);
+    } else {
+        set_const(b, e, c_int, val as i64);
+    }
+}
+
+fn int_static_call(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>) {
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    let root = name[..dot];
+    let op = name[dot + 1..];
+    let t = int_static_code(b, cx, name);
+    let w = int_static_bits(root);
+    if (t == t_none || w == 0) {
+        punt(b, "int-static".bytes());
+        return;
+    }
+    let bytes_op = slice::ends_with<u8>(op, "_bytes".bytes());
+    var want = t;
+    if (bytes_op) {
+        let u8_id = type_id(b, cx, t_u8);
+        let arr_id = declare::make_type(cx, table::k_array, u8_id, w / 8);
+        want = code_of(b, cx, arr_id);
+        if (want == t_none) {
+            punt(b, "int-static".bytes());
+            return;
+        }
+    }
+    if (arg_count(b, cx, v, e) != 1) {
+        say(b, name);
+        say(b, " takes one ".bytes());
+        if (want >= t_ref) {
+            say_ref(b, want);
+        } else {
+            say_scalar(b, want);
+        }
+        fail_at(b, cx, v, "E0102".bytes(), e, " value".bytes());
+        return;
+    }
+    let a0 = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a0, want);
+    if (b.stop) {
+        return;
+    }
+    int_static_fold(b, cx, v, e, a0, t, w, op);
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, t);
 }
 
 // Record `rec` is a compiler-provided operation (`@runtime::builtin`, not std.meta).
@@ -8241,8 +8523,8 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
-    let generic = generic_record(b, rec) || owner_record(b, rec);
-    if (on_type(b, v, e) && !owner_record(b, rec)) {
+    let generic = generic_record(b, rec) || owner_record(b, rec) || owner_generic_record(b, rec);
+    if (on_type(b, v, e) && !owner_record(b, rec) && !owner_generic_record(b, rec)) {
         // E0901 (args on a type without owner params) / a free generic fn: not ported.
         punt_tag(b, "expr-tag-".bytes(), CxfTag.type_args_on_type.raw());
         return;
@@ -8255,7 +8537,7 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
         return;
     }
     if (generic) {
-        generic_call(b, cx, v, e, rec, expected);
+        generic_call(b, cx, v, e, rec, expected, false, view::name(v, e));
         return;
     }
     plain_args(b, cx, v, e, rec, n);
@@ -8285,13 +8567,28 @@ fn plain_args(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, n: u32) {
     set_type(b, e, t);
 }
 
-// checker.cpp generic_call for a free generic fn (D115, D459-D461): each type parameter binds
-// from the written `f<..>` args, else the expected result, else the args left to right (a bare
-// generic call arg waits); each binding meets its bounds (unmet ones punt); the args check
-// against the substituted parameters, the call takes the substituted result.
-fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
+fn strip_ref_id(cx: &mut C, id: u32): u32 {
+    var cur = id;
+    while (cur != 0) {
+        let k = declare::type_kind(cx, cur);
+        if (k != table::k_shared && k != table::k_mut && k != table::k_owner) {
+            break;
+        }
+        cur = declare::type_operand(cx, cur);
+    }
+    return cur;
+}
+
+// checker.cpp generic_call (D115, D459-D461, D476): binds owner parameters from receiver or
+// `on_type`, method/free parameters from `f<..>`, else expected / args (bare generic call args
+// wait); checks bounds; checks receiver & args against substituted parameters; sets substituted
+// result.
+fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32,
+                instance: bool, call_name: Slice<u8>) {
+    b.n_call[e as usize] = rec + 1;
     let tp = declare::fn_tparams(cx, rec);
     let count = b.rf_gen[rec as usize];
+    let og = b.rf_owner_gen[rec as usize];
     let home_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
     let home = declare::name_text(cx, home_name);
     if (slice::starts_with<u8>(home, "std.reflect".bytes()) ||
@@ -8300,19 +8597,25 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
         punt(b, "generic-std-query".bytes()); // reflect / meta / foreign symbol checks
         return;
     }
+    if (instance && on_type(b, v, e)) {
+        punt_tag(b, "expr-tag-".bytes(), CxfTag.type_args_on_type.raw());
+        return;
+    }
     var bound = ArrayList<u32>.new();
     bound.resize_zeroed(count as usize);
     if (type_list(b, v, e) != 0) {
         let written = type_args(b, v, e);
-        // D476: args on the type bind the owner's params, on an owner method its own (none).
+        // D476: args on the type bind the owner's params, on a method/fn its own.
         let typed = on_type(b, v, e);
-        var want = count;
-        if (owner_record(b, rec) && !typed) {
-            want = 0;
+        var first = og;
+        var want = count - og;
+        if (typed) {
+            first = 0;
+            want = og;
         }
         if (written != want) {
             say(b, "'".bytes());
-            say(b, view::name(v, e));
+            say(b, call_name);
             say(b, "' takes ".bytes());
             number(&mut b.d_msg, want as u64);
             say(b, " type argument".bytes());
@@ -8332,7 +8635,20 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
             if (t == 0) {
                 return;
             }
-            bound[i as usize] = t;
+            bound[(first + i) as usize] = t;
+        }
+    }
+    let n = declare::sig_params(cx, rec);
+    if (instance && og > 0 && n > 0) {
+        let p0_raw = declare::sig_param(cx, rec, 0);
+        let p0 = strip_ref_id(cx, p0_raw);
+        let r0 = arg(b, cx, v, e, 0);
+        let r0t = ty(b, r0);
+        let a0_raw = type_id(b, cx, r0t);
+        let a0 = strip_ref_id(cx, a0_raw);
+        if (!g_unify(cx, tp, count, p0, a0, &mut bound)) {
+            punt(b, "method-instance".bytes());
+            return;
         }
     }
     let result = declare::sig_result(cx, rec);
@@ -8346,11 +8662,13 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
             bound.extend_from_slice(trial.as_slice());
         }
     }
-    let n = declare::sig_params(cx, rec);
     var checked = ArrayList<u8>.new();
     checked.resize_zeroed(n as usize);
     var deferred = ArrayList<u32>.new();
     for (var i: u32 = 0; i < n && !b.stop; i += 1) {
+        if (instance && i == 0) {
+            continue;
+        }
         if (infer_from(b, cx, v, e, rec, i, true, &mut bound, &mut checked)) {
             deferred.push(i);
         }
@@ -8368,9 +8686,9 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
             let pname = declare::tparam_name(cx, tp + i);
             say(b, declare::name_text(cx, pname));
             say(b, "' of '".bytes());
-            say(b, view::name(v, e));
+            say(b, call_name);
             say(b, "'; write it explicitly: ".bytes());
-            say(b, view::name(v, e));
+            say(b, call_name);
             say(b, "<..>(..)".bytes());
             fail_node(b, cx, v, "E0102".bytes(), e);
             return;
@@ -8396,6 +8714,8 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
         let a = arg(b, cx, v, e, i);
         if (checked[i as usize] != 0) {
             coerce(b, cx, v, a, t);
+        } else if (instance && i == 0) {
+            receiver(b, cx, v, e, t);
         } else {
             expression(b, cx, v, a, t);
         }
@@ -8711,6 +9031,72 @@ fn generic_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32): u32 {
         return hint_code(b, cx, t);
     }
     return t_none;
+}
+
+// checker.cpp method_hint (D468, D476): substitutes owner parameters from receiver `rt` and
+// explicit method type arguments when every method parameter is given.
+fn method_hint_of(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, rt: u32): u32 {
+    let result = declare::sig_result(cx, rec);
+    if (!declare::type_parametric(cx, result)) {
+        return hint_code(b, cx, result);
+    }
+    if (rt == t_none || declare::sig_params(cx, rec) == 0) {
+        return t_none;
+    }
+    let tp = declare::fn_tparams(cx, rec);
+    let count = b.rf_gen[rec as usize];
+    let og = b.rf_owner_gen[rec as usize];
+    let method_params = count - og;
+    let written = type_args(b, v, e);
+    let explicit_method_args = type_list(b, v, e) != 0 && written == method_params && method_params > 0;
+    if (method_params != 0 && !explicit_method_args) {
+        return t_none;
+    }
+    var bound = ArrayList<u32>.new();
+    bound.resize_zeroed(count as usize);
+    let p0_raw = declare::sig_param(cx, rec, 0);
+    let p0 = strip_ref_id(cx, p0_raw);
+    let a0_raw = type_id(b, cx, rt);
+    let actual0 = strip_ref_id(cx, a0_raw);
+    if (!g_unify(cx, tp, count, p0, actual0, &mut bound)) {
+        return t_none;
+    }
+    if (explicit_method_args) {
+        for (var i: u32 = 0; i < method_params; i += 1) {
+            let t = type_arg(b, cx, v, e, i);
+            if (t == 0) {
+                return t_none;
+            }
+            bound[(og + i) as usize] = t;
+        }
+    }
+    if (g_unbound(cx, tp, count, result, bound.as_slice())) {
+        return t_none;
+    }
+    let made = g_subst(cx, tp, count, result, bound.as_slice(), 0);
+    if (made == 0) {
+        return t_none;
+    }
+    return hint_code(b, cx, made);
+}
+
+fn call_result_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, rt: u32): u32 {
+    if (rec == builtin_len) {
+        return t_usize;
+    }
+    if (rec == no_record) {
+        return t_none;
+    }
+    if (builtin_record(b, rec)) {
+        return builtin_hint(b, cx, v, e, rec);
+    }
+    if (rt != t_none && (generic_record(b, rec) || owner_record(b, rec) || owner_generic_record(b, rec))) {
+        return method_hint_of(b, cx, v, e, rec, rt);
+    }
+    if (generic_record(b, rec) && b.m_inst == 0) {
+        return generic_hint(b, cx, v, e, rec);
+    }
+    return result_code(b, cx, rec);
 }
 
 // checker.cpp hint of a `@runtime::builtin` call (D-P3.208): layout queries are usize; a
@@ -9480,6 +9866,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_call && e < b.n && method_dot(b, v, e) == 0 &&
         view::num(v, e, CxfTag.module_segments, 0) == 0) {
         let name = view::name(v, e);
+        if (int_static(b, v, e, name)) {
+            return int_static_code(b, cx, name);
+        }
         if (slice::eq<u8>(name, "char.from_u32".bytes())) {
             let ch = type_id(b, cx, t_char);
             let id = declare::make_type(cx, table::k_optional, ch, 0);
@@ -9492,44 +9881,63 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_call) {
         let dot = method_dot(b, v, e);
         var rec = no_record;
+        var rt = t_none;
         b.m_inst = 0;
         if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
             rec = module_callee(b, cx, v, e); // checker.cpp hint: validate_qualification + find_function
         } else if (dot != 0) {
             let name = view::name(v, e);
             let method = name[dot + 1..];
-            if (pointer_op(method) != 0) {
-                let rt = path_receiver(b, cx, v, e, dot);
-                let rk = ref_kind(b, rt);
-                if (rk == table::k_ptr || rk == table::k_cptr) {
-                    return pointer_result(b, cx, v, e, rt, method);
-                }
+            rt = path_receiver(b, cx, v, e, dot);
+            if (b.stop || rt == t_none) {
+                return t_none;
+            }
+            let rk = ref_kind(b, rt);
+            if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(method) != 0) {
+                return pointer_result(b, cx, v, e, rt, method);
             }
             if (slice::eq<u8>(method, "as_ptr".bytes()) ||
                 slice::eq<u8>(method, "as_mut_ptr".bytes())) {
-                let rt = path_receiver(b, cx, v, e, dot);
                 let vp = view_pointer_type(b, cx, rt, method);
                 if (vp != t_none) {
                     return vp;
                 }
             }
-            rec = method_target(b, cx, v, e, dot);
+            rec = method_of(b, cx, v, e, rt, method);
         } else {
             rec = callee(b, cx, v, e);
         }
-        if (rec == builtin_len) {
-            return t_usize;
-        }
-        if (rec == no_record) {
+        return call_result_hint(b, cx, v, e, rec, rt);
+    }
+    if (k == e_method_call) {
+        if (view::count(v, e, CxfTag.args) == 0) {
             return t_none;
         }
-        if (builtin_record(b, rec)) {
-            return builtin_hint(b, cx, v, e, rec);
+        let a0 = view::nth(v, e, CxfTag.args, 0);
+        let rt = hint(b, cx, v, a0);
+        if (rt == t_none || b.stop) {
+            return t_none;
         }
-        if (generic_record(b, rec) && b.m_inst == 0) {
-            return generic_hint(b, cx, v, e, rec);
+        let rk = ref_kind(b, rt);
+        let name = view::name(v, e);
+        if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name) != 0) {
+            return pointer_result(b, cx, v, e, rt, name);
         }
-        return result_code(b, cx, rec);
+        let vp = view_pointer_type(b, cx, rt, name);
+        if (vp != t_none) {
+            return vp;
+        }
+        if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
+            punt(b, "method-pointer".bytes());
+            return t_none;
+        }
+        if (slice::eq<u8>(name, "as_ptr".bytes()) || slice::eq<u8>(name, "as_mut_ptr".bytes())) {
+            punt(b, "method-view-pointer".bytes());
+            return t_none;
+        }
+        b.m_inst = 0;
+        let rec = method_of(b, cx, v, e, rt, name);
+        return call_result_hint(b, cx, v, e, rec, rt);
     }
     if (k == e_borrow || k == e_dereference || k == e_raw_address) {
         let a0 = arg(b, cx, v, e, 0);
@@ -9779,7 +10187,7 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
         }
         return;
     }
-    if (v.subs[s as usize] == s_block && live(b, s) && (b.n_over[s as usize] & ss_bit) != 0) {
+    if (live(b, s) && (b.n_over[s as usize] & ss_bit) != 0) {
         dump_stmt(b, cx, v, b.n_over[s as usize], depth);
         return;
     }
