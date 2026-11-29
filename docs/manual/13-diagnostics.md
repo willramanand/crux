@@ -515,6 +515,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0921` | `await` on a value that is not an operation (an `async fn` call or a `std::task::Operation`) | [26](26-async.md) |
 | `W0920` | lint (`--lint`, editor): counting C-style `for` that a range `for (i in a..b)` says the same way | [11](11-arrays-views.md) |
 | `W0921` | lint (`--lint`, editor): `x as T` passed to a `T` parameter or returned as `T` when `x` already is `T` or widens to it losslessly; the fix drops `as T` | [3](03-types.md) |
+| `W0922` | lint (`--lint`, editor): an `import` whose name the module never uses (not `pub import`; an import a method resolves through counts as used); the fix removes a flat import | [10](10-modules.md) |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |

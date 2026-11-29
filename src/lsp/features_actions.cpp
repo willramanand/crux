@@ -976,6 +976,19 @@ Json Server::code_actions(Document& document, const Json& params) {
         }
         if (warning.code == "W0920" && warning.fix) {
             action("Rewrite as a range `for`", source.path, text, {{span, *warning.fix}}, true);
+        } else if (warning.code == "W0922" && warning.fix) {
+            // D1105: a flat unused import goes with its line when it stands alone on it.
+            auto removed = span;
+            const auto start = line_start(span.start);
+            auto end = span.end;
+            while (end < text.size() &&
+                   (text[end] == ' ' || text[end] == '\t' || text[end] == '\r')) {
+                ++end;
+            }
+            if (first_non_blank(start) == span.start && (end == text.size() || text[end] == '\n')) {
+                removed = {start, end == text.size() ? end : end + 1};
+            }
+            action("Remove unused import", source.path, text, {{removed, *warning.fix}}, true);
         } else if (warning.code == "W0701") {
             std::vector<std::pair<Span, std::string>> edits;
             for (auto at = span.start; at < span.end;) {

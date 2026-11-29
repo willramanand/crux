@@ -5085,6 +5085,49 @@ fn main():i32{
             self.assertEqual(source.read_text()[span["start_byte"]:span["end_byte"]], spelled,
                              body)
 
+    def test_unused_import_lint(self):
+        # D1105: W0922 (lint only) on an import whose name the module never uses. Not on a
+        # `pub import`, a name used only in an inactive `@target` block or a comment, nor an
+        # import a method call resolves through (a `T impl I;` statement in that module).
+        other = "linux" if sys.platform == "win32" else "windows"
+        files = {
+            "main.cx": "module app;\n"
+                       "import std::collection::ArrayList;\n"
+                       "import std::collection::hash_map::Map;\n"
+                       "import std::string::{StringView, String};\n"
+                       "import std::time::Duration;\n"
+                       "import std::memory::Uninit;\n"
+                       "import ext;\n"
+                       "import shapes::Point;\n"
+                       "pub import shapes::Point as Exported;\n"
+                       "// Uninit is named in a comment.\n"
+                       "fn main(): i32 {\n"
+                       "    var xs = ArrayList<i32>.new(); xs.push(1);\n"
+                       "    let s: StringView = \"ab\"; let p = Point { x: 2 };\n"
+                       "    @target::os(\"" + other + "\") { let d = Duration.zero(); }\n"
+                       "    return p.twice() + (xs.len() + s.byte_len()) as i32 - 7;\n}\n",
+            "shapes.cx": "module shapes;\npub struct Point { pub x: i32; }\n",
+            "ext.cx": "module ext;\nimport shapes;\n"
+                      "pub interface Twice { fn twice(self: &Self): i32; }\n"
+                      "shapes::Point impl Twice;\n"
+                      "pub fn shapes::Point.twice(self: &shapes::Point): i32 { return self.x * 2; }\n",
+        }
+        source = self.module_fixture(files)
+        result = self.invoke("check", source, "--lint", "--format", "json")
+        data = self.envelope(result)
+        self.assertEqual((result.returncode, data["status"]), (0, "success"), data)
+        text = source.read_bytes().decode()
+        got = [(d["code"], d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]])
+               for d in data["diagnostics"]]
+        self.assertEqual(got, [
+            ("W0922", 3, "import std::collection::hash_map::Map;"),
+            ("W0922", 4, "String")], data)
+        self.assertEqual(data["diagnostics"][0]["message"],
+                         "unused import `std::collection::hash_map::Map`")
+        # Builds never run the lint.
+        self.assertNotIn("W0922", self.invoke("check", source).stderr)
+
     def test_l1_string_view_slicing(self):
         # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
         # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8

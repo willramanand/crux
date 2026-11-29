@@ -2120,6 +2120,10 @@ struct Unit {
     Module module;
     std::map<std::string, size_t> imports;
     std::map<std::string, size_t> import_paths;
+    // D1105 (W0922): imported modules a method resolved through without the source naming
+    // them (an impl / conformance statement found via a module import, D569). Written by the
+    // unit's own checker only; the unused-import lint reads it after the check.
+    std::vector<const Module*> implicit_import_uses;
     struct ImportedSymbol {
         enum Kind { Structure, Enumeration, Function, Constant, Alias, Interface, Static } kind;
         size_t unit; // the defining unit, also through `pub import` re-exports (R5.3d)

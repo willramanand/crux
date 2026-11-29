@@ -5828,6 +5828,14 @@ class Checker {
     Program& program;
     std::map<std::string, Function*> functions;
     std::vector<std::map<std::string, Binding>> scopes{1};
+    // D1105: a method found in `home` through a module import counts that import as used
+    // (W0922), though the source may never spell its name.
+    void note_import_use(const Module* home) {
+        if (home && home != &module &&
+            std::ranges::find(unit.implicit_import_uses, home) == unit.implicit_import_uses.end()) {
+            unit.implicit_import_uses.push_back(home);
+        }
+    }
     int next_id = 0;
     // Local symbol ids are per module (one Checker per unit) and stored as int: checked, so a
     // module can never wrap them (a module of at most source_size_limit() bytes stays far below).
@@ -9551,6 +9559,7 @@ class Checker {
         if (!match && !qualified.empty() && qualified_home) {
             if (auto* f = qualified_candidate(qualified, *qualified_home, display_type(type), name,
                                               span)) {
+                note_import_use(qualified_home);
                 return usable(f);
             }
         }
@@ -9560,6 +9569,7 @@ class Checker {
         if (match_home != &module && !match->public_symbol) {
             s.fail("E0111", "method '" + display_type(type) + '.' + name + "' is private", span);
         }
+        note_import_use(match_home);
         return usable(match);
     }
     // c5 slice 4: an inherent `fn Opt.m` of an enum (an instance's = its template's), in the
@@ -9909,6 +9919,7 @@ class Checker {
                            home->name + " to call it",
                        span);
             }
+            note_import_use(home);
             return usable(f);
         }
         return nullptr;
@@ -14779,6 +14790,7 @@ class Checker {
                         s.fail("E0111",
                                "method '" + g.name + "' is private to module " + home->name, span);
                     }
+                    note_import_use(home);
                     found.push_back(usable(&g));
                 }
             }

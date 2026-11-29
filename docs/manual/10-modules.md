@@ -97,6 +97,18 @@ fn main(): i32 {
   imports binding one name.
 - `crux fmt` keeps the group as written (no sorting): on one line when it fits, else one item per line.
 
+### Unused imports
+
+`cruxc check --lint` and the editor warn `W0922` on an `import` whose name the module never uses; the
+editor's quick fix deletes a flat one (for one name of a group, delete that name). Builds never run the
+lint, so it costs nothing there.
+
+- A `pub import` is a re-export, never unused.
+- An import counts as used when its name appears anywhere after the imports, including comments, doc links
+  and inactive `@target` blocks, so code for another target keeps its imports.
+- An import that a method call resolves through (a `T impl I;` statement and its methods in that module)
+  counts as used, and so does a module import of a module with `export` functions (the import links them).
+
 ## Visibility
 
 `pub` works per item and per field. Without it, a function, type, constant or field is private to its module.

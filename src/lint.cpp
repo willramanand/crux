@@ -4,7 +4,10 @@
 
 #include "crux.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <string_view>
+#include <unordered_set>
 
 namespace crux {
 namespace {
@@ -265,6 +268,94 @@ struct Linter {
 
 } // namespace
 
+namespace {
+bool word_byte(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+// D1105: W0922, an explicit `import` whose binding the module never names. Conservative (no
+// false positives): a binding counts as used when its name appears as a word anywhere after
+// the import header (bodies, types, comments and doc links, string and interpolation text,
+// and every inactive `@target` block, which the check never saw), except right after a `.`
+// (a member), or when a method resolved through the imported module (an impl or conformance
+// statement there, `Unit::implicit_import_uses`). `pub import` re-exports are never flagged.
+// The scan runs only when linting, so builds pay nothing.
+void unused_imports(const Program& program, const Unit& unit, std::vector<Diagnostic>& out) {
+    const auto& text = unit.source->text;
+    const auto& imports = unit.module.imports;
+    // Written imports only: the parser's own (`$io`, `$Range`) and the CLI's test-module
+    // imports carry no or borrowed spans.
+    const auto written = [&](const Import& import) {
+        return !import.alias.empty() && import.alias.front() != '$' &&
+               !import.alias.starts_with("__crux") && import.span.start < import.span.end &&
+               import.span.end <= text.size();
+    };
+    size_t header = 0;
+    for (const auto& import : imports) {
+        if (written(import)) {
+            header = std::max(header, import.span.end);
+        }
+    }
+    if (header == 0) {
+        return;
+    }
+    std::unordered_set<std::string_view> named;
+    const std::string_view all(text);
+    for (size_t i = header; i < all.size();) {
+        if (!word_byte(all[i])) {
+            ++i;
+            continue;
+        }
+        const size_t start = i;
+        while (i < all.size() && word_byte(all[i])) {
+            ++i;
+        }
+        if (std::isdigit(static_cast<unsigned char>(all[start])) || all[start - 1] == '.') {
+            continue;
+        }
+        named.insert(all.substr(start, i - start));
+    }
+    const auto implicit = [&](size_t dependency) {
+        return std::ranges::find(unit.implicit_import_uses, &program.units[dependency]->module) !=
+               unit.implicit_import_uses.end();
+    };
+    for (const auto& import : imports) {
+        if (import.public_symbol || !written(import) || named.contains(import.alias)) {
+            continue;
+        }
+        if (const auto module = unit.imports.find(import.alias);
+            module != unit.imports.end() &&
+            (implicit(module->second) ||
+             // The import may be what links the module's C exports into the program.
+             std::ranges::any_of(
+                 program.units[module->second]->module.functions,
+                 [](const Function& f) { return f.c_abi == Function::CAbi::Export; }))) {
+            continue;
+        }
+        if (const auto symbol = unit.imported_symbols.find(import.alias);
+            symbol != unit.imported_symbols.end() && implicit(symbol->second.unit)) {
+            continue;
+        }
+        std::string spelled;
+        for (const char c : import.path) {
+            spelled += c == '.' ? std::string("::") : std::string(1, c);
+        }
+        Diagnostic d;
+        d.code = "W0922";
+        d.message = "unused import `" + spelled + "`";
+        if (import.alias != spelled.substr(spelled.rfind(':') + 1)) {
+            d.message += " (as `" + import.alias + "`)";
+        }
+        d.span = import.span;
+        d.location = unit.source->locate(d.span);
+        // A flat import declaration goes whole; one name of a group has no fix (D1105).
+        // (A flat import's span is its whole declaration, through the `;`.)
+        if (all[import.span.end - 1] == ';') {
+            d.fix = std::string{};
+        }
+        out.push_back(std::move(d));
+    }
+}
+} // namespace
 std::vector<Diagnostic> lint(const Program& program, const Source* only) {
     std::vector<Diagnostic> out;
     if (program.units.empty()) {
@@ -280,6 +371,10 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
             if (!f.instance && !f.poisoned && !f.partial_body) {
                 linter.stmt(f.body.get());
             }
+        }
+        // The shipped std is linted only when it is the package being checked.
+        if (!unit->shipped_std || program.units[0]->shipped_std) {
+            unused_imports(program, *unit, out);
         }
     }
     return out;

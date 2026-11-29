@@ -4752,7 +4752,7 @@ class LspTests(unittest.TestCase):
         # W0700 missing docs stays a CI lint; the imported module's doc problems stay its own.
         self.write('docs9/util.cx','module util;\n/// U.\n/// @bogus x\npub fn u() {}\n')
         text=('module main;\nimport util;\n/// F.\n/// @param y none\nfn f(x: i32) {}\n'
-              'pub fn bare() {}\n/// G.\n/// @bogus z\nfn g() {}\nfn main() {}\n')
+              'pub fn bare() {}\n/// G.\n/// @bogus z\nfn g() {}\nfn main() { util::u(); }\n')
         main=self.write('docs9/main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -4981,6 +4981,23 @@ class LspTests(unittest.TestCase):
         self.assertEqual(list(got),['Rewrite as a range `for`'])
         fixed=self.applied(text,got['Rewrite as a range `for`'][0])
         self.assertIn('    for (i in 0..10) { t += i; }\n',fixed)
+        self.change(client,main,2,fixed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_remove_unused_import(self):
+        # D1105: W0922 on an unused flat import; the quick fix deletes its whole line.
+        text=('module main;\nimport std::collection::ArrayList;\nimport std::time::Duration;\n'
+              'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    return xs.len() as i32;\n}\n')
+        main=self.write('unusedimport/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        got_diags=client.diagnostics(main)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in got_diags],[('W0922',2)])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),['Remove unused import'])
+        fixed=self.applied(text,got['Remove unused import'][0])
+        self.assertEqual(fixed,text.replace('import std::time::Duration;\n',''))
         self.change(client,main,2,fixed)
         self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
         self.assertEqual(client.stop(),0)
