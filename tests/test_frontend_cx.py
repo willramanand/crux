@@ -4014,6 +4014,51 @@ pub struct Rx<ref T: Show> { x: T[2]; }
 """,
 }
 
+# D-P3.152: a missing Self.Name inside a compound requirement part (requirement_matches' walk).
+COMPOUND_SELF_FILES = {
+    "main.cx": """module main;
+
+interface Box {
+    type Item;
+    fn get(self: &Self): Self.Item?;
+}
+
+interface Pair {
+    type Item;
+    fn two(self: &Self, a: i32, b: (i32, Self.Item)): i32;
+}
+
+interface Wrong {
+    type Item;
+    fn bad(self: &Self): Self.Item*;
+}
+
+struct A impl Box { x: i32; }
+type A.Item = Nope;
+
+fn A.get(self: &A): i32? {
+    return null;
+}
+
+struct B impl Pair { x: i32; }
+type B.Item = Nope;
+
+fn B.two(self: &B, a: i32, b: (i32, i32)): i32 {
+    return 0;
+}
+
+struct W impl Wrong { x: i32; }
+type W.Item = Nope;
+
+fn W.bad(self: &W): i32? {
+    return null;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 # D-P3.148: missing_bound_hint on an enum instance (the text after the instance name's last '.').
 ENUM_HINT_FILES = {
     "main.cx": """module main;
@@ -7164,6 +7209,11 @@ def crux_checker(cruxc, work):
         "type u8* does not implement Share, required by the bound of 'T' in S: `u8*` is a raw",
         "in X: its error `i8*` is a raw pointer",
         "type u16* does not implement ReloadSafe, required by the bound of 'T' in R: `u16*` is a raw",
+    ])
+    types_parity(cruxc, work, "compound-self", COMPOUND_SELF_FILES, [
+        "diag E0102 53..85 \"interface has no associated type 'Item'\"",
+        "diag E0102 158..159 \"interface has no associated type 'Item'\"",
+        "'bad' does not match the signature Wrong requires (after Self = main::W)",
     ])
     types_parity(cruxc, work, "later-poison", LATER_POISON_FILES, [
         'sig "f" 1', 'sig "g" 1', 'sig "h" 1',

@@ -7946,6 +7946,114 @@ fn conform_lends(c: &mut C, v: &View, j: usize, k: usize, f: u32, self_id: u32):
 
 const miss_compound: u32 = 0xfffffffe;
 
+// A missing `Self.Name` stand-in (resolve under am_on): a `Self.`-named parameter.
+fn assoc_standin(c: &mut C, t: u32): bool {
+    return c.types.kind(t) == table::k_param && has_prefix(c.names.bytes_of(c.types.operand(t)), "Self.");
+}
+
+// Whether `t` holds a stand-in anywhere (its parts, tuple elements, instance args).
+fn holds_standin(c: &mut C, t: u32, depth: u32): bool {
+    if (depth > 64) {
+        return true;
+    }
+    if (assoc_standin(c, t)) {
+        return true;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, t);
+        if (i == 0) {
+            return false;
+        }
+        let first = c.g.i_arg_first[i - 1] as usize;
+        var count = c.g.i_field_count[i - 1] as usize;
+        if (c.g.i_nom[i - 1] != tuple_nom) {
+            count = c.g.n_tp_count[c.g.i_nom[i - 1] as usize] as usize;
+        }
+        for (var a = first; a < first + count; a += 1) {
+            let arg = c.g.i_arg_pool[a];
+            if (holds_standin(c, arg, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (k == table::k_scalar || k == table::k_param || k == table::k_fn || k == table::k_dyn) {
+        return false;
+    }
+    let e = c.types.operand(t);
+    if (holds_standin(c, e, depth + 1)) {
+        return true;
+    }
+    if (k == table::k_result) {
+        let x = c.types.second(t);
+        return holds_standin(c, x, depth + 1);
+    }
+    return false;
+}
+
+// checker.cpp requirement_matches over resolved `want` (stand-ins for missing names) and the
+// impl's `got`: 0 match, 1 mismatch, 2 a form this side does not walk (punt), 3 a stand-in met
+// first (into `hit`). Parts without a stand-in compare whole, as C++'s resolved parts do.
+fn assoc_walk(c: &mut C, want: u32, got: u32, depth: u32, hit: &mut u32): u8 {
+    if (depth > 64) {
+        return 2;
+    }
+    if (assoc_standin(c, want)) {
+        *hit = want;
+        return 3;
+    }
+    if (!holds_standin(c, want, 0)) {
+        if (want == got) {
+            return 0;
+        }
+        return 1;
+    }
+    let k = c.types.kind(want);
+    if (k == table::k_struct || k == table::k_enum) {
+        let i = instance_of(c, want);
+        if (i == 0 || c.g.i_nom[i - 1] != tuple_nom) {
+            // `Poll<Self.Name>`: the map keeps the missing name, so it never matches.
+            return 1;
+        }
+        let g = instance_of(c, got);
+        if (g == 0 || c.g.i_nom[g - 1] != tuple_nom || c.g.i_field_count[g - 1] != c.g.i_field_count[i - 1]) {
+            return 1;
+        }
+        let wf = c.g.i_arg_first[i - 1] as usize;
+        let gf = c.g.i_arg_first[g - 1] as usize;
+        for (var a: usize = 0; a < c.g.i_field_count[i - 1] as usize; a += 1) {
+            let we = c.g.i_arg_pool[wf + a];
+            let ge = c.g.i_arg_pool[gf + a];
+            let r = assoc_walk(c, we, ge, depth + 1, hit);
+            if (r != 0) {
+                return r;
+            }
+        }
+        return 0;
+    }
+    if (k == table::k_fn || k == table::k_dyn) {
+        return 1;
+    }
+    if (c.types.kind(got) != k) {
+        return 1;
+    }
+    if (k == table::k_array && c.types.second(got) != c.types.second(want)) {
+        return 1;
+    }
+    if (k == table::k_result) {
+        let wx = c.types.second(want);
+        let gx = c.types.second(got);
+        let r = assoc_walk(c, wx, gx, depth + 1, hit);
+        if (r != 0) {
+            return r;
+        }
+    }
+    let we = c.types.operand(want);
+    let ge = c.types.operand(got);
+    return assoc_walk(c, we, ge, depth + 1, hit);
+}
+
 // Whether the part just resolved (written `t`) met a `Self.Name` the conformance lacks:
 // no_index no, the name id when `t` is that bare `Self.Name`, miss_compound when it sits inside
 // a compound type (rq_res_miss / rp_miss).
@@ -7988,8 +8096,29 @@ fn assoc_self(c: &mut C, v: &View, j: usize, k: usize, f: u32, home: u32): u8 {
             want = c.cf.rp_type[rfirst + i - 1];
             got = c.cf.p_type[ffirst + i - 1];
         }
-        if (miss != no_index && (miss == miss_compound || home != c.unit)) {
+        if (miss != no_index && home != c.unit) {
             return punt(c, "conform-assoc-self");
+        }
+        if (miss == miss_compound) {
+            // requirement_matches' structural walk: the first stand-in it meets fails.
+            var hit: u32 = 0;
+            let w = assoc_walk(c, want, got, 0, &mut hit);
+            if (w == 1) {
+                return ok;
+            }
+            if (w == 2) {
+                return punt(c, "conform-assoc-self");
+            }
+            if (w == 3) {
+                let hid = c.types.operand(hit);
+                let hlen = c.names.bytes_of(hid).len();
+                msg_start(c);
+                msg_text(c, "interface has no associated type '");
+                c.msg.extend_from_slice(c.names.bytes_of(hid)[5..hlen]);
+                msg_text(c, "'");
+                return fail(c, "E0102", start, end);
+            }
+            continue;
         }
         if (miss != no_index) {
             msg_start(c);
@@ -12856,8 +12985,9 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
                     return ok;
                 }
             }
+            // A stand-in only assoc_walk reads: a `Self.Name` parameter no other type spells.
             c.cf.am_missing = true;
-            c.rt = void_type(c);
+            c.rt = c.types.make(table::k_param, c.names.intern(name), 0);
             return ok;
         }
         if (spelled || has_prefix(name, "Self.")) {
