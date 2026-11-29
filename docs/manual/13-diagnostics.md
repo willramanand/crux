@@ -481,6 +481,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0805` | invalid `const for` iterable, non-compile-time `std::meta` query, or `meta::Field` / `meta::Variant` handle escaping `const for` | [27](27-annotations.md) |
 | `E0806` | field type misses a `const for` header bound (names the field, aggregate type, and loop or conformance) | [27](27-annotations.md) |
 | `E0807` | invalid `@meta::annotation` struct declaration (non-`Copy`, non-const-representable field, or unsupported record kind) | [27](27-annotations.md) |
+| `E0810` | invalid `@runtime::panic` declaration: allowed at most once per executable program (never in libraries) on a plain non-generic free function with signature `fn(&std::panic::PanicInfo): never` | 13 |
 | `E0815` | a `never` function can reach its end or a `return` | [1](01-tour.md) |
 | `E0816` | sanitizer set not available for this compiler or target | [2](02-toolchain.md) |
 | `E0830` | call to an `unsafe fn` (or unsafe operation) outside an `unsafe { }` block | [14](14-unsafe-raw-memory.md) |
@@ -500,10 +501,12 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0861` | invalid memory order for the operation (load releasing, store acquiring, compare_exchange failure order releasing, relaxed fence) or an order that is not a `MemoryOrder` case written at the call | [22](22-atomics.md) |
 | `E0862` | `static` type not `Share`, its initializer not constant, or an assignment to a static | [22](22-atomics.md) |
 | `E0863` | `Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share` | [15](15-interior-mutability.md) |
+| `E0864` | `ReloadSafe` bound not met (the text names the failing field path; required for hot-reload state across `std::dylib::reload`) | [17](17-c-interop.md) |
 | `E0870` | argument to a C variadic (`...`) not of a C default-promoted type: `f32` (`as f64`), `bool` / 8 / 16-bit integers (`as c_int`), aggregates, `c enum` / `distinct` (`.repr()`), slices / `StringView` / references, untyped `null`, an integer literal over `c_int` | [17](17-c-interop.md) |
 | `E0871` | `...` outside an `extern C fn` import or an `extern C fn(..)` pointer type (a Crux definition or `export C fn`), or not the last parameter | [17](17-c-interop.md) |
 | `E0872` | `std::dylib` `Library.symbol<F>` with an `F` that is not an `extern C fn(..)` pointer type or a raw pointer; `load_table<T>` / `resolve_table<T>` with a `T` that is not a `reflect c struct` of `pub` such fields (or their optionals), naming the field | [17](17-c-interop.md) |
 | `E0880` | bad `test` declaration: empty name or control characters in it, duplicate name in the module, malformed `panics` code | [2](02-toolchain.md) |
+| `E0881` | an `extern` or `export C` function cannot take `std::source::Caller` | [17](17-c-interop.md) |
 | `E0890` | `@build::embed` path refused: absolute, `\`, `:`, device name, or it resolves outside the package root (`..`, symlink, junction) | [11](11-arrays-views.md) |
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
@@ -540,6 +543,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `P0004` | runtime: conversion out of range | [3](03-types.md) |
 | `P0005` | runtime: allocation failed | [5](05-ownership.md) |
 | `P0006` | runtime: index out of bounds | [11](11-arrays-views.md), [19](19-collections.md) |
+| `P0007` | runtime: stack overflow (`std::crash` guard / alternate signal stack) | [2](02-toolchain.md) |
 | `P0008` | runtime: unsafe precondition violated (`--unsafe-checks`: alignment, zero address, address overflow, overlap, slice length) | [14](14-unsafe-raw-memory.md) |
 | `P0009` | runtime: assertion failed (`assert`; also a failed `ArrayList` / `String` allocation, a full `push_within_capacity`, an index past the end of `insert` / `remove`) | [2](02-toolchain.md), [19](19-collections.md), [3](03-types.md) |
 | `P0010` | runtime: allocation alignment is not a power of two (`memory::alloc` / `free` / `realloc` with a runtime align) | [14](14-unsafe-raw-memory.md) |

@@ -140,7 +140,7 @@ fn main(): i32 fails json::Error {
 - `benchmarks/json/{c,crux,rust,cpp}/` (twin pattern of `benchmarks/collections/map/`) + `scripts/bench_json.py`
   (data fetched by sha256 into the vendor cache, not committed).
 - `tests/fuzz/json/` seeds; `CMakeLists.txt` `fuzz-replay-json` (pattern :519).
-- Docs: `docs/manual/27-json.md`, `docs/std-index.md` (`gen_std_index.py`), std-standards.md:105 row -> this doc,
+- Docs: manual JSON chapter (deferred), `docs/std-index.md` (`gen_std_index.py`), std-standards.md:105 row -> this doc,
   `docs/PERFORMANCE.md` J section, `docs/audits/<date>-json-security.md`; `src/main.cpp:157` capabilities + `json`.
 
 ## Steps (one session each; every step adds its manual "common tasks" section, doctested: Crux + Rust + Go, Crux <= 1.2x Rust lines)
@@ -165,7 +165,7 @@ fn main(): i32 fails json::Error {
    primitive/`String`/`ArrayList<T>`/`Option<T>` conformances (with foreign + `Option` D-C294 lift), `encode_enum`,
    arbitrary field count bitset, duplicate-key policy, `max_depth` skip bound, and `"json_typed"` capability.
 8. [ ] J.8 [O] Full fuzz/differential/audit/manual — Velocity Mode partial: `"json"` capability + `std-index`
-   updated; libFuzzer `fuzz-replay-json`, `yyjson` diff, and `docs/manual/27-json.md` logged to Debt.
+   updated; libFuzzer `fuzz-replay-json`, `yyjson` diff, and manual JSON chapter logged to Debt.
 
 Typed hooks needed from UA: H1 std-declared field annotations `@json::Member`, `@json::Skip`, `@json::Default`
 + struct-level `@json::DenyUnknown` (UA step 1 + struct target). H5 (hand-written `Decode` path and generic list
