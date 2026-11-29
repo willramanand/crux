@@ -784,6 +784,42 @@ Implementation notes (c3 part 2, `p3-2f`, 2026-11-28, PARTIAL): 5278 → 9683 of
   (intrinsics) + builtins (`target::os`) punt. (2) member-base on annotated / other-unit structs. (3) match +
   patterns (stmt 12 / expr 21). (4) range index. (5) generics (113 / 287 / 288). Then c4.
 
+Implementation notes (c3 part 3, `p3-2g`, 2026-11-29, PARTIAL): 9520 → 13278 of 31945 bodies equal, 0 diffs (main
+  088f2f90 corpus).
+- D-P3.121 module calls `m::f(..)`: declare module-member accessors resolve the prefix (exact_unit / re-exports);
+  a per-unit index pass records callable facts for every fn record (`rf_*`), so calls reach other units. C++
+  order: local root E0003, unknown path E0110, unknown fn E0100, private E0111, unsafe E0830, arity E0102;
+  body-less targets (intrinsics) + builtins punt.
+- D-P3.122 members / methods of other units' structs and of built generic instances: field paths + `Struct.m`
+  lookup in the struct's module (by-name chain over all units' records); E0111 for private type / field / method.
+- D-P3.123 enum match (stmt + expr): plain enums, payload bindings (declare `ne_at` / `ne_type`, payload_type),
+  borrowed scrutinees bind `&` / `&mut` fields; E0100 unknown payload field, E0101 duplicate; wildcard over plain
+  payloads; arm common type starts at Type{} = void (C++ default). Non-plain payloads / omitted fields punt.
+- D-P3.124 range index `xs[a..b]` / `&xs[..]` / `&mut xs[a..=b]` (tag 213 range_index): Subslice (kind 28)
+  over a deref'd array place, Slice / SliceMut by expected form or access; E0102 scalar base, E0104 `&mut` of
+  a frozen place, E0501 constant range past a fixed length; pointer bases punt.
+- D-P3.125 instance methods (`q.put(3)` on `Pair<i32>`): method_of strips `<..>`, finds the template's method,
+  binds owner params through the `self` pattern (subst over refs / optionals / pointers / arrays / results /
+  other instances via bound_instance = already made instance only), as generic_call(instance) does. Generic
+  bodies with a recorded signature are checked.
+- D-P3.126 instance bound checks: generic_call's per-param checks have no port yet, so a call passes only when
+  instance_plain has nothing to report: concrete args meeting Copy / interface bounds (request_check's tests
+  run under the caller's unit), the owner template's own params in its methods, borrowing args only for `ref`,
+  linear args / a linear body (own or owner params) only for `linear`; Plain / Share / Transfer / const punt
+  method-instance-bound.
+- Tests: test_frontend_cx `BODY_MODULE_*`, `BODY_MEMBER_*`, `BODY_MATCH_*`, `BODY_RANGE_*`, `BODY_GENERIC_*`.
+- Top punts left: expr-tag-289 type args 3526, expr-tag-290 type args on type 1696, name 1392, expr-kind-9
+  1098, call-path-target 1082, method-instance-bound 1011, method-receiver-3 888, expr-kind-29 786,
+  match-scrutinee 643, method-sealed 577, method-receiver-9 571, call-assert 571, annotation 491, fn-tag-78
+  469, call-fn-tag-113 398, expr-tag-169 388.
+- Carry (exact): (1) generic_call for free generic fns (call-fn-tag-113) + explicit type args (289 on the fn,
+  290 on the type `Pair<u8>.make()`): resolve written args with local_type (extend it to instances), bind
+  generics in C++ order (written args, receiver, expected result, args via hint then expression + unify, E0102
+  "cannot infer type parameter"), then the per-param bound loop (port it instead of instance_plain's punts:
+  Copy / Plain / Share / Transfer / interfaces E0414 / E0204 / E0102 linear / E0607), subst by (name, arg)
+  lists not a `self` pattern so static calls bind too; new instances need a declare make_instance accessor.
+  (2) c4 body slices: fails, try-wrap, text, bytes, arrays, views, interpolation.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
