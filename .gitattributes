@@ -21,6 +21,8 @@ docs/archive/spec/*.md -text
 third_party/llvm/** -text
 # Vendored BLAKE3 C sources: bytes must match MANIFEST (fast-builds P1c 14a, D39).
 third_party/blake3/** -text
+# JSONTestSuite parsing cases: raw bytes are the test (BOMs, CR, invalid UTF-8), see MANIFEST.
+third_party/JSONTestSuite/** -text
 # Manifest fuzz seeds (P1c 14c): MAC'd bytes, CR / CRLF cases included; never rewrite them.
 tests/fuzz/manifest/** -text
 # Module summary fuzz seeds (P2 b4 slice 2): same rule (MAC'd bytes, a CRLF case).

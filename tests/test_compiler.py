@@ -44170,6 +44170,106 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, f'rc={run.returncode}\n{run.stdout}\n{run.stderr}')
 
+    # J5: JSONTestSuite `i_` (implementation-defined) cases std::json accepts under
+    # Options.new(): out-of-range numbers parse (as_f64 / as_i64 decide later) and a UTF-8 BOM
+    # is skipped; every other `i_` case (lone surrogates, invalid UTF-8, UTF-16 input, 500
+    # nested arrays > max_depth 128) is refused.
+    JSON_SUITE_I_ACCEPTED = frozenset({
+        'i_number_double_huge_neg_exp.json', 'i_number_huge_exp.json',
+        'i_number_neg_int_huge_exp.json', 'i_number_pos_double_huge_exp.json',
+        'i_number_real_neg_overflow.json', 'i_number_real_pos_overflow.json',
+        'i_number_real_underflow.json', 'i_number_too_big_neg_int.json',
+        'i_number_too_big_pos_int.json', 'i_number_very_big_negative_int.json',
+        'i_structure_UTF-8_BOM_empty_object.json',
+    })
+    # `y_` cases the strict default refuses on purpose: duplicate keys (Duplicates.reject,
+    # RFC 7493); `.keep_last` accepts them.
+    JSON_SUITE_STRICT_REFUSED = frozenset({
+        'y_object_duplicated_key.json', 'y_object_duplicated_key_and_value.json',
+    })
+
+    def test_json_test_suite_conformance(self):
+        # J5: every JSONTestSuite test_parsing case (third_party/JSONTestSuite, MIT) through
+        # json::parse_bytes under Options.new() and under `.keep_last` duplicates: y_ accepted,
+        # n_ refused, i_ pinned (JSON_SUITE_I_ACCEPTED).
+        suite = ROOT / 'third_party' / 'JSONTestSuite'
+        manifest = {}
+        for line in (suite / 'MANIFEST').read_text(encoding='utf-8').splitlines():
+            digest, name = line.split('  ', 1)
+            manifest[name] = digest
+        cases = sorted(p for p in (suite / 'test_parsing').iterdir() if p.suffix == '.json')
+        self.assertEqual(len(cases), 318)
+        blob = bytearray(struct.pack('<I', len(cases)))
+        for p in cases:
+            data = p.read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), manifest[f'test_parsing/{p.name}'],
+                             p.name)
+            blob += struct.pack('<I', len(data)) + data
+        WORK.mkdir(parents=True, exist_ok=True)
+        blob_path = WORK / 'j5_suite.bin'
+        out_path = WORK / 'j5_suite.out'
+        blob_path.write_bytes(bytes(blob))
+        if out_path.exists():
+            out_path.unlink()
+        source = self.fixture(
+            'module main;\n'
+            'import std::collection::ArrayList;\n'
+            'import std::fs;\n'
+            'import std::json as json;\n'
+            'import std::memory::AllocRef;\n'
+            'fn read_u32(bytes: Slice<u8>, at: usize): u32 {\n'
+            '    return (bytes[at] as u32) | ((bytes[at + 1] as u32) << 8) |\n'
+            '        ((bytes[at + 2] as u32) << 16) | ((bytes[at + 3] as u32) << 24);\n'
+            '}\n'
+            'fn verdict(input: Slice<u8>, options: &json::Options): u8 {\n'
+            '    return match json::parse_bytes(input, options) { ok(_) => b\'1\', err(_) => b\'0\', };\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            f'    let blob = match fs::read_file("{blob_path.as_posix()}", AllocRef.heap()) {{\n'
+            '        ok(b) => move b,\n'
+            '        err(_) => { return 2; },\n'
+            '    };\n'
+            '    let bytes = blob.as_slice();\n'
+            '    let strict = json::Options.new();\n'
+            '    var lenient = json::Options.new();\n'
+            '    lenient.duplicates = .keep_last;\n'
+            '    let count = read_u32(bytes, 0) as usize;\n'
+            '    var at: usize = 4;\n'
+            '    var out = ArrayList<u8>.new();\n'
+            '    for (var i: usize = 0; i < count; i += 1) {\n'
+            '        let len = read_u32(bytes, at) as usize;\n'
+            '        at += 4;\n'
+            '        let input = bytes[at..at + len];\n'
+            '        at += len;\n'
+            '        out.push(verdict(input, &strict));\n'
+            '        out.push(verdict(input, &lenient));\n'
+            '    }\n'
+            f'    return match fs::write_file("{out_path.as_posix()}", out.as_slice()) {{\n'
+            '        ok() => 0,\n'
+            '        err(_) => 3,\n'
+            '    };\n'
+            '}\n')
+        exe = WORK / ('j5_suite.exe' if os.name == 'nt' else 'j5_suite')
+        res = self.invoke('build', source, '--release', '-o', exe, '--format', 'json')
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120 * SCALE)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        verdicts = out_path.read_text(encoding='ascii')
+        self.assertEqual(len(verdicts), 2 * len(cases))
+        wrong = []
+        for index, p in enumerate(cases):
+            strict, lenient = verdicts[2 * index] == '1', verdicts[2 * index + 1] == '1'
+            kind = p.name[0]
+            if kind == 'y':
+                want_strict, want_lenient = p.name not in self.JSON_SUITE_STRICT_REFUSED, True
+            elif kind == 'n':
+                want_strict = want_lenient = False
+            else:
+                want_strict = want_lenient = p.name in self.JSON_SUITE_I_ACCEPTED
+            if (strict, lenient) != (want_strict, want_lenient):
+                wrong.append(f'{p.name}: strict={strict} keep_last={lenient}')
+        self.assertEqual(wrong, [])
+
     def test_float_format_parse_round_trip_sweep(self):
         # J5: 1e6 deterministic f64 bit patterns (splitmix64; uniform, subnormal, short
         # mantissa) -> format_f64 -> parse_f64 must give the same bits; the first 200k plus any
