@@ -1296,7 +1296,7 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             return view::nth(v, id, CxfTag.args, i - 1);
         }
         let sub = v.subs[id as usize];
-        if (i == 0 && (sub == e_index || sub == e_method_call) && live(b, id) &&
+        if (i == 0 && (sub == e_index || sub == e_method_call || sub == e_member) && live(b, id) &&
             b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
         }
@@ -1340,7 +1340,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference ||
-               k == e_move || k == e_try) {
+               k == e_move || k == e_try || k == e_member) {
         args = 1;
     } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal ||
                k == e_variant) {
@@ -1694,73 +1694,8 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
             }
             rk = ref_kind(b, t);
         }
-        let field = name[begin..dot];
-        if (t < t_ref) {
-            say(b, "type '".bytes());
-            say(b, type_name(t));
-            say(b, "' has no fields".bytes());
-            fail(b, "E0102".bytes(), s, x);
-            return t_none;
-        }
-        let id = b.ty_id[(t - t_ref) as usize];
-        let first = declare::member_fields(cx, id);
-        if (first == 0) {
-            punt(b, "member-base".bytes());
-            return t_none;
-        }
-        let home = declare::member_module(cx, id);
-        let here = declare::unit_module(cx, b.unit_index);
-        if (home != here && !declare::member_public(cx, id)) {
-            say(b, "containing type is private to module ".bytes());
-            say(b, declare::name_text(cx, home));
-            fail(b, "E0111".bytes(), s, x);
-            return t_none;
-        }
-        let count = declare::member_count(cx, id);
-        let want = declare::find_name(cx, field);
-        var found = no_record;
-        var slot: u32 = 0;
-        for (var i: u32 = 0; i < count && want != 0; i += 1) {
-            if (declare::plain_field_name(cx, first - 1 + i) == want) {
-                found = first - 1 + i;
-                slot = i;
-                break;
-            }
-        }
-        if (found != no_record && home != here) {
-            let flags = declare::member_field_flags(cx, found);
-            if ((flags & declare::field_public) == 0) {
-                say(b, "field '".bytes());
-                say(b, field);
-                say(b, "' is private to module ".bytes());
-                say(b, declare::name_text(cx, home));
-                fail(b, "E0111".bytes(), s, x);
-                return t_none;
-            }
-            if ((flags & declare::field_package) != 0) {
-                // package_hidden (same_package over the program's units) is not ported.
-                punt(b, "member-package".bytes());
-                return t_none;
-            }
-        }
-        if (found == no_record) {
-            say(b, "unknown field '".bytes());
-            say(b, field);
-            say(b, "' on ".bytes());
-            let k = (t - t_ref) as usize;
-            let from = b.ty_start[k] as usize;
-            let to = b.ty_end[k] as usize;
-            for (var i = from; i < to && !b.stop; i += 1) {
-                let c = b.ty_text[i];
-                b.d_msg.push(c);
-            }
-            fail(b, "E0100".bytes(), s, x);
-            return t_none;
-        }
-        let ft = declare::member_field_type(cx, id, slot);
-        t = code_of(b, cx, ft);
+        t = field_of(b, cx, t, name[begin..dot], s, x);
         if (t == t_none) {
-            punt(b, "member-type".bytes());
             return t_none;
         }
         if (build) {
@@ -1780,6 +1715,149 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
     return t;
 }
 
+// checker.cpp `field`: field `field` of non-reference type `t` (diagnosed at s..x) -> its
+// type code; t_none after a fail / punt.
+fn field_of(b: &mut B, cx: &mut C, t: u32, field: Slice<u8>, s: u32, x: u32): u32 {
+    if (t < t_ref) {
+        say(b, "type '".bytes());
+        say(b, type_name(t));
+        say(b, "' has no fields".bytes());
+        fail(b, "E0102".bytes(), s, x);
+        return t_none;
+    }
+    let id = b.ty_id[(t - t_ref) as usize];
+    let first = declare::member_fields(cx, id);
+    if (first == 0) {
+        punt(b, "member-base".bytes());
+        return t_none;
+    }
+    let home = declare::member_module(cx, id);
+    let here = declare::unit_module(cx, b.unit_index);
+    if (home != here && !declare::member_public(cx, id)) {
+        say(b, "containing type is private to module ".bytes());
+        say(b, declare::name_text(cx, home));
+        fail(b, "E0111".bytes(), s, x);
+        return t_none;
+    }
+    let count = declare::member_count(cx, id);
+    let want = declare::find_name(cx, field);
+    var found = no_record;
+    var slot: u32 = 0;
+    for (var i: u32 = 0; i < count && want != 0; i += 1) {
+        if (declare::plain_field_name(cx, first - 1 + i) == want) {
+            found = first - 1 + i;
+            slot = i;
+            break;
+        }
+    }
+    if (found != no_record && home != here) {
+        let flags = declare::member_field_flags(cx, found);
+        if ((flags & declare::field_public) == 0) {
+            say(b, "field '".bytes());
+            say(b, field);
+            say(b, "' is private to module ".bytes());
+            say(b, declare::name_text(cx, home));
+            fail(b, "E0111".bytes(), s, x);
+            return t_none;
+        }
+        if ((flags & declare::field_package) != 0) {
+            // package_hidden (same_package over the program's units) is not ported.
+            punt(b, "member-package".bytes());
+            return t_none;
+        }
+    }
+    if (found == no_record) {
+        say(b, "unknown field '".bytes());
+        say(b, field);
+        say(b, "' on ".bytes());
+        let k = (t - t_ref) as usize;
+        let from = b.ty_start[k] as usize;
+        let to = b.ty_end[k] as usize;
+        for (var i = from; i < to && !b.stop; i += 1) {
+            let c = b.ty_text[i];
+            b.d_msg.push(c);
+        }
+        fail(b, "E0100".bytes(), s, x);
+        return t_none;
+    }
+    let ft = declare::member_field_type(cx, id, slot);
+    let out = code_of(b, cx, ft);
+    if (out == t_none) {
+        punt(b, "member-type".bytes());
+    }
+    return out;
+}
+
+// checker.cpp Name -> lookup's module binding (expr `name`, D-P3.162): bare name `e` naming
+// one constant of this unit, no other item of the unit and no import, typed by a scalar
+// integer / bool annotation and initialized by a bool or decimal literal in range (so the
+// constants phase folded it to that value and poisoned nothing); its node, else 0.
+fn module_constant(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let name = view::name(v, e);
+    if (declare::has_symbol(cx, b.unit_index, name)) {
+        return 0;
+    }
+    var found: u32 = 0;
+    let n = view::count(v, v.root, CxfTag.constants);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let c = view::nth(v, v.root, CxfTag.constants, i);
+        if (c == 0 || c as usize >= v.kinds.len()) {
+            return 0;
+        }
+        if (slice::eq<u8>(view::name(v, c), name)) {
+            if (found != 0) {
+                return 0;
+            }
+            found = c;
+        }
+    }
+    if (found == 0 || view::has(v, found, CxfTag.placeholder) ||
+        item_named(v, CxfTag.functions, name) || item_named(v, CxfTag.globals, name) ||
+        item_named(v, CxfTag.structures, name) || item_named(v, CxfTag.enumerations, name) ||
+        item_named(v, CxfTag.aliases, name) || item_named(v, CxfTag.interfaces, name)) {
+        return 0;
+    }
+    let ct = constant_type(v, found);
+    if (ct == t_none || (ct != t_bool && !integer_type(ct)) || !default_ok(b, v, found, ct)) {
+        return 0;
+    }
+    return found;
+}
+
+// Some root item under `tag` is named `name`.
+fn item_named(v: &View, tag: CxfTag, name: Slice<u8>): bool {
+    let n = view::count(v, v.root, tag);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let k = view::nth(v, v.root, tag, i);
+        if (k != 0 && (k as usize) < v.kinds.len() && slice::eq<u8>(view::name(v, k), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Constant node `c`'s scalar annotation, t_none for any other.
+fn constant_type(v: &View, c: u32): u32 {
+    return scalar(v, view::num(v, c, CxfTag.type_, 0));
+}
+
+// module_constant's literal value (bool 0 / 1, else the decimal digits).
+fn constant_value(v: &View, c: u32, ct: u32): i64 {
+    let x = view::num(v, c, CxfTag.expr, 0);
+    let text = view::name(v, x);
+    if (ct == t_bool) {
+        if (slice::eq<u8>(text, "true".bytes())) {
+            return 1;
+        }
+        return 0;
+    }
+    var value: i64 = 0;
+    for (var i: usize = 0; i < text.len(); i += 1) {
+        value = value * 10 + (text[i] - b'0') as i64;
+    }
+    return value;
+}
+
 // A type code's TypeId.
 fn type_id(b: &mut B, cx: &mut C, t: u32): u32 {
     if (t >= t_ref) {
@@ -1790,6 +1868,47 @@ fn type_id(b: &mut B, cx: &mut C, t: u32): u32 {
 
 fn place_kind(k: u8): bool {
     return k == e_name || k == e_dereference || k == e_index;
+}
+
+// checker.cpp `is_place`: a Name / Dereference / Index, or a Member of a place.
+fn is_place(b: &mut B, cx: &mut C, v: &View, node: u32): bool {
+    var at = node;
+    while (kind(b, cx, v, at) == e_member) {
+        at = arg(b, cx, v, at, 0);
+    }
+    return place_kind(kind(b, cx, v, at));
+}
+
+// checker.cpp Member (expr-kind 9): `base.field` over a non-path base (`f().x`, `xs[i].y`):
+// the base dereferenced (n_over[e]), the field's type, the base's place access.
+fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a0 = view::nth(v, e, CxfTag.args, 0);
+    expression(b, cx, v, a0, t_none);
+    if (b.stop) {
+        return;
+    }
+    let at = ty(b, a0);
+    let ak = ref_kind(b, at);
+    if (ak == table::k_owner || ak == table::k_ptr || ak == table::k_cptr) {
+        punt(b, "member-base".bytes());
+        return;
+    }
+    let node = deref_all(b, cx, v, e, a0);
+    if (b.stop) {
+        return;
+    }
+    if (node != a0) {
+        b.n_over[e as usize] = node;
+    }
+    let bt = own_type(b, node);
+    let t = field_of(b, cx, bt, view::name(v, e), v.starts[e as usize],
+                     v.ends[e as usize]);
+    if (t == t_none) {
+        return;
+    }
+    set_type(b, e, t);
+    b.n_mut[e as usize] = b.n_mut[node as usize];
+    b.n_thru[e as usize] = b.n_thru[node as usize];
 }
 
 // checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; owners and arrays (view forms)
@@ -1806,7 +1925,7 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
         punt(b, "borrow-operand".bytes());
         return;
     }
-    if (!place_kind(kind(b, cx, v, a))) {
+    if (!is_place(b, cx, v, a)) {
         fail_at(b, cx, v, "E0106".bytes(), e, "a borrow requires an addressable place".bytes());
         return;
     }
@@ -2426,7 +2545,7 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     if (b.stop) {
         return false;
     }
-    if (!place_kind(kind(b, cx, v, place))) {
+    if (!is_place(b, cx, v, place)) {
         fail_at(b, cx, v, "E0106".bytes(), place, "assignment requires an addressable place".bytes());
         return false;
     }
@@ -2590,12 +2709,19 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         // A bare name is never variant_named / c_enum_member (both take a dotted one).
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
-            punt(b, "name".bytes());
-            return;
+            let c = module_constant(b, cx, v, e);
+            if (c == 0) {
+                punt(b, "name".bytes());
+                return;
+            }
+            let ct = constant_type(v, c);
+            set_type(b, e, ct);
+            set_const(b, e, c_int, constant_value(v, c, ct));
+        } else {
+            let t = b.sc_type[at];
+            set_type(b, e, t);
+            b.n_mut[e as usize] = b.sc_mut[at];
         }
-        let t = b.sc_type[at];
-        set_type(b, e, t);
-        b.n_mut[e as usize] = b.sc_mut[at];
     } else if (k == e_cast) {
         cast(b, cx, v, e);
     } else if (k == e_call && constructor(b, cx, v, e, expected)) {
@@ -2625,6 +2751,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         array_literal(b, cx, v, e, expected);
     } else if (k == e_method_call) {
         instance_call(b, cx, v, e);
+    } else if (k == e_member) {
+        member(b, cx, v, e);
     } else if (k == e_borrow) {
         borrow(b, cx, v, e);
     } else if (k == e_dereference) {
@@ -2790,7 +2918,7 @@ fn move_value(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     let t = ty(b, a);
-    if (!place_kind(kind(b, cx, v, a)) && t >= t_ref) {
+    if (!is_place(b, cx, v, a) && t >= t_ref) {
         punt(b, "move-value".bytes());
         return;
     }
@@ -3731,7 +3859,7 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
         fail_at(b, cx, v, "E0102".bytes(), node, "receiver type does not match its method".bytes());
         return;
     }
-    if (!place_kind(kind(b, cx, v, node))) {
+    if (!is_place(b, cx, v, node)) {
         // A call / literal receiver: a mutable Temporary holds it for the borrow.
         node = place_of(b, cx, v, e, node);
         b.n_mut[node as usize] = 1;
@@ -4229,8 +4357,7 @@ fn slice_form(b: &mut B, cx: &mut C, t: u32): u8 {
 
 // checker.cpp array_place's Temporary: a non-place array base `node` of `e` held in one.
 fn place_of(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
-    let nk = kind(b, cx, v, node);
-    if (place_kind(nk)) {
+    if (is_place(b, cx, v, node)) {
         return node;
     }
     let s = start(b, cx, v, node);
@@ -5393,8 +5520,12 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_name) {
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
-            punt(b, "name".bytes());
-            return t_none;
+            let c = module_constant(b, cx, v, e);
+            if (c == 0) {
+                punt(b, "name".bytes());
+                return t_none;
+            }
+            return constant_type(v, c);
         }
         return b.sc_type[at];
     }

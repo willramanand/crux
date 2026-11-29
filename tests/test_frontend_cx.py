@@ -5513,6 +5513,144 @@ BODY_GENERIC_BODIES = 12
 BODY_GENERIC_FAILED = 1
 BODY_GENERIC_LINES = ['e 4 "put" 363..371 "void"', 'e 4 "first" 444..460 "i64"',
                       's 1 "m" "bool?"', 'e 4 "get" 783..793 "T"', 'e 4 "get" 840..847 "u8"']
+# c3 part 4 (D-P3.161): members of non-path bases (`f().x`, `xs[i].y`, `get(q).n`), the
+# base dereferenced; a place when the base is.
+BODY_MEMBER_EXPR_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: i64;
+}
+
+struct Q {
+    p: P;
+    n: u8;
+}
+
+fn mk(): P {
+    return P { x: 1, y: 2 };
+}
+
+fn mq(): Q {
+    return Q { p: mk(), n: 3 };
+}
+
+fn get(q: &Q): &Q {
+    return q;
+}
+
+fn a1(): i32 {
+    return mk().x;
+}
+
+fn a2(): i32 {
+    return mq().p.x;
+}
+
+fn a3(ps: P[3]): i64 {
+    return ps[1].y;
+}
+
+fn a4(q: &Q): u8 {
+    return get(q).n;
+}
+
+fn a5(qs: &mut Q[2]): i32 {
+    qs[0].p.x = 4;
+    let r = &qs[1].p;
+    let m = &mut qs[0].n;
+    return qs[1].p.x;
+}
+
+fn a6(qs: Q[2]): i32 {
+    let p = qs[0].p;
+    return p.x;
+}
+
+fn a7(q: &Q): &P {
+    return &get(q).p;
+}
+
+fn bad1(): i32 {
+    let r = &mk().x;
+    return 0;
+}
+
+fn bad2(): i32 {
+    return mk().z;
+}
+
+fn bad3(ps: P[2]): i32 {
+    ps[0].x = 1;
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_MEMBER_EXPR_WANT = ["a borrow requires an addressable place", "unknown field 'z' on main.P",
+                         "cannot assign through an immutable place"]
+BODY_MEMBER_EXPR_BODIES = 14
+BODY_MEMBER_EXPR_FAILED = 3
+BODY_MEMBER_EXPR_LINES = ['e 9 "x" 268..274 "i32"', 'e 9 "p" 309..315 "main.P"',
+                          'e 9 "y" 360..367 "i64"', 'e 14 "" 406..412 "main.Q"',
+                          'e 9 "n" 511..518 "u8"', 'e 9 "p" 585..592 "main.P"']
+# c3 part 4 (D-P3.162): bare names of this unit's literal scalar constants (type + value).
+BODY_CONSTANT_FILES = {
+    "main.cx": """module main;
+
+const K: i32 = 5;
+const BIG: u64 = 255;
+const ON: bool = true;
+const W: i32 = 300;
+
+fn a1(): i32 {
+    return K;
+}
+
+fn a2(): u64 {
+    let x = BIG;
+    return x + 1;
+}
+
+fn a3(): bool {
+    return ON;
+}
+
+fn a4(): i64 {
+    return K;
+}
+
+fn a5(): i32 {
+    let K = 2;
+    return K;
+}
+
+fn a6(): i32 {
+    return K * 2;
+}
+
+fn bad1(): u8 {
+    return W;
+}
+
+fn bad2(): i32 {
+    return W + 2147483647;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_CONSTANT_WANT = ["expected u8, found i32", "invalid constant arithmetic: '+' for i32"]
+BODY_CONSTANT_BODIES = 9
+BODY_CONSTANT_FAILED = 2
+BODY_CONSTANT_LINES = ['e 3 "K" 132..133 "i32"', 'e 3 "BIG" 169..172 "u64"',
+                       'e 3 "ON" 227..229 "bool"', 'e 7 "" 264..265 "i64"']
 # c3 part 4 (D-P3.160): calls of free generic fns bind each parameter from `f<..>`, the expected
 # result or the args (a bare generic call arg waits), then check the args substituted.
 BODY_GENERIC_FN_FILES = {
@@ -5821,6 +5959,11 @@ def body_parity(cruxc, work):
                  BODY_GENERIC_FAILED, BODY_GENERIC_WANT, BODY_GENERIC_LINES)
     body_project(cruxc, work, "bodies-generic-fn", BODY_GENERIC_FN_FILES, BODY_GENERIC_FN_BODIES,
                  BODY_GENERIC_FN_FAILED, BODY_GENERIC_FN_WANT, BODY_GENERIC_FN_LINES)
+    body_project(cruxc, work, "bodies-member-expr", BODY_MEMBER_EXPR_FILES,
+                 BODY_MEMBER_EXPR_BODIES, BODY_MEMBER_EXPR_FAILED, BODY_MEMBER_EXPR_WANT,
+                 BODY_MEMBER_EXPR_LINES)
+    body_project(cruxc, work, "bodies-constant", BODY_CONSTANT_FILES, BODY_CONSTANT_BODIES,
+                 BODY_CONSTANT_FAILED, BODY_CONSTANT_WANT, BODY_CONSTANT_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
