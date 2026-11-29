@@ -831,6 +831,13 @@ struct Sig {
     fs_pool: ArrayList<u32>;
     fs_last: u32;
     fs_last_never: bool;
+    fs_abi: ArrayList<u8>;
+    /// Checked `extern C` / `static` storage items across units (unit, name id, TypeId, flags).
+    gl_unit: ArrayList<u32>;
+    gl_name: ArrayList<u32>;
+    gl_type: ArrayList<u32>;
+    gl_flags: ArrayList<u8>;
+    gl_last_flags: u8;
 }
 
 fn Sig.new(): Sig {
@@ -904,6 +911,12 @@ fn Sig.new(): Sig {
         fs_pool: ArrayList<u32>.new(),
         fs_last: 0,
         fs_last_never: false,
+        fs_abi: ArrayList<u8>.new(),
+        gl_unit: ArrayList<u32>.new(),
+        gl_name: ArrayList<u32>.new(),
+        gl_type: ArrayList<u32>.new(),
+        gl_flags: ArrayList<u8>.new(),
+        gl_last_flags: 0,
     };
 }
 
@@ -973,6 +986,12 @@ fn Sig.reset(self: &mut Sig) {
     self.fs_pool.clear();
     self.fs_last = 0;
     self.fs_last_never = false;
+    self.fs_abi.clear();
+    self.gl_unit.clear();
+    self.gl_name.clear();
+    self.gl_type.clear();
+    self.gl_flags.clear();
+    self.gl_last_flags = 0;
 }
 
 /// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
@@ -5742,6 +5761,7 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         c.s.fs_count.push(0);
         c.s.fs_result.push(0);
         c.s.fs_never.push(0);
+        c.s.fs_abi.push(0);
     }
     c.cf.fs_ok.clear();
     c.cf.fs_first.clear();
@@ -5773,6 +5793,22 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         }
         if (c.s.fn_poison[k] == 0 && r == ok) {
             record_sig(c, k, node);
+            var fbits: u8 = 0;
+            let cabi_val = view::num(v, node, CxfTag.c_abi, 0);
+            if (cabi_val != 0) {
+                fbits |= 1;
+            }
+            if (flag(v, node, CxfTag.c_variadic)) {
+                fbits |= 2;
+            }
+            let abi_val = view::num(v, node, CxfTag.abi, 0);
+            fbits |= ((abi_val & 7) as u8) << 2;
+            if (flag(v, node, CxfTag.test) ||
+                view::has(v, node, CxfTag.borrow_from) ||
+                (flag(v, node, CxfTag.unsafe_function) && cabi_val != 1 && cabi_val != 3)) {
+                fbits |= 32;
+            }
+            c.s.fs_abi[k] = fbits;
         }
         // P3.4b s7: the checked signature (signature_matches reads it).
         let fn_ok = c.s.fn_poison[k] == 0 && r == ok && c.cf.lined;
@@ -5824,6 +5860,23 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
             sig_tail(c, diags_before);
             return;
         }
+        var gflags: u8 = 0;
+        if (extern_c) {
+            gflags |= 1;
+        }
+        if (flag(v, node, CxfTag.mutable_binding)) {
+            gflags |= 2;
+        }
+        var gtype: u32 = 0;
+        if (r != ok) {
+            gflags |= 4;
+        } else {
+            gtype = c.rt;
+        }
+        c.s.gl_unit.push(u);
+        c.s.gl_name.push(c.names.intern(view::name(v, node)));
+        c.s.gl_type.push(gtype);
+        c.s.gl_flags.push(gflags);
         c.s.g_next += 1;
         c.f_out.extend_from_slice("  storage ".bytes());
         quote(&mut c.f_out, view::name(v, node));
@@ -8864,7 +8917,8 @@ fn storage(c: &mut C, v: &View, node: u32, extern_c: bool): u8 {
             return fail(c, "E0101", start, end);
         }
     }
-    c.s.g_bound.push(id);
+        c.s.g_bound.push(id);
+    c.rt = t;
     c.f_tmp.push(b' ');
     c.tname.clear();
     type_text(c, t);
@@ -10903,6 +10957,224 @@ pub fn type_name_text(c: &mut C, t: u32): Slice<u8> from c {
     return c.tname.as_slice();
 }
 
+/// Resolved TypeId of a `static` / `extern C` global named `name` in unit `u` (0 = none or
+/// poisoned; `unit_global_flags` gives extern bit 0 | mutable bit 1).
+pub fn unit_global(c: &mut C, u: u32, name: Slice<u8>): u32 {
+    c.s.gl_last_flags = 0;
+    let id = c.names.find(name);
+    if (id == 0) {
+        return 0;
+    }
+    for (var i: usize = 0; i < c.s.gl_unit.len(); i += 1) {
+        if (c.s.gl_unit[i] == u && c.s.gl_name[i] == id) {
+            let flags = c.s.gl_flags[i];
+            if ((flags & 4) != 0) {
+                return 0;
+            }
+            c.s.gl_last_flags = flags;
+            return c.s.gl_type[i];
+        }
+    }
+    return 0;
+}
+
+pub fn unit_global_flags(c: &mut C): u8 {
+    return c.s.gl_last_flags;
+}
+
+/// True when any checked unit has module name `mod_name` (e.g. `"std.string"`).
+pub fn has_module(c: &mut C, mod_name: Slice<u8>): bool {
+    let id = c.names.find(mod_name);
+    if (id == 0) {
+        return false;
+    }
+    for (var i: usize = 0; i < c.u_module.len(); i += 1) {
+        if (c.u_module[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Function pointer TypeId (`k_fn`) for non-generic fn record `k`, else 0 (unsupported / refused).
+pub fn fn_pointer_type(c: &mut C, k: u32): u32 {
+    let idx = k as usize;
+    if (idx >= c.s.fs_first.len() || c.s.fs_first[idx] == no_index ||
+        c.s.fn_poison[idx] != 0 || c.s.fn_tp_n[idx] != 0) {
+        return 0;
+    }
+    let fbits = c.s.fs_abi[idx];
+    if ((fbits & 32) != 0) {
+        return 0;
+    }
+    let result = c.s.fs_result[idx];
+    if (result == 0 || contains_borrow(c, result)) {
+        return 0;
+    }
+    let first = c.s.fs_first[idx] as usize;
+    let count = c.s.fs_count[idx] as usize;
+    let cabi = (fbits & 1) != 0;
+    let variadic = (fbits & 2) != 0;
+    let abi = ((fbits >> 2) & 7) as u32;
+    let base = c.g.args.len();
+    for (var i: usize = 0; i < count; i += 1) {
+        c.g.args.push(c.s.fs_pool[first + i]);
+    }
+    c.tname.clear();
+    if (cabi) {
+        c.tname.extend_from_slice("extern ".bytes());
+        c.tname.extend_from_slice(abi_name(abi));
+        c.tname.extend_from_slice(" fn(".bytes());
+    } else {
+        c.tname.extend_from_slice("fn(".bytes());
+    }
+    var parametric = mentions_param(c, result);
+    for (var i = base; i < c.g.args.len(); i += 1) {
+        if (i != base) {
+            c.tname.push(b',');
+        }
+        let arg = c.g.args[i];
+        type_text(c, arg);
+        parametric = parametric || mentions_param(c, arg);
+    }
+    if (variadic) {
+        if (c.g.args.len() == base) {
+            c.tname.extend_from_slice("...".bytes());
+        } else {
+            c.tname.extend_from_slice(",...".bytes());
+        }
+    }
+    c.tname.push(b')');
+    if (!is_void(c, result)) {
+        c.tname.push(b':');
+        type_text(c, result);
+    }
+    let tid = intern_fn_tid(c, base, result, cabi, abi, variadic, parametric);
+    c.g.args.truncate(base);
+    return tid;
+}
+
+/// True when `im_*` is complete and `t` has no interface method named `method`.
+pub fn sealed_no_interface(c: &mut C, t: u32, method: Slice<u8>): bool {
+    if (c.s.im_unknown) {
+        return false;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0) {
+        return false;
+    }
+    let mid = c.names.find(method);
+    if (mid == 0) {
+        return true;
+    }
+    let nom = n - 1;
+    for (var i: usize = 0; i < c.s.im_nom.len(); i += 1) {
+        if (c.s.im_nom[i] == nom && c.s.im_method[i] == mid) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Checks `&concrete` -> `&dyn_target`: 0 = punt, 1 = ok, 2 = E0102 does not implement,
+/// 3 = E0423 extern C fn to Fn, 4 = E0423 fn signature differs.
+pub fn dyn_check(c: &mut C, concrete: u32, dyn_target: u32, scope: u32, scope_n: u32): u8 {
+    let fd = fn_of(c, dyn_target);
+    if (fd != 0) {
+        if (c.types.kind(concrete) != table::k_fn) {
+            return 0;
+        }
+        if (c_fn(c, concrete)) {
+            return 3;
+        }
+        let fc = fn_of(c, concrete);
+        if (fc == 0) {
+            return 0;
+        }
+        let da = fd - 1;
+        let ca = fc - 1;
+        let dc = c.g.f_count[da] as usize;
+        if (dc != c.g.f_count[ca] as usize || c.g.f_result[da] != c.g.f_result[ca]) {
+            return 4;
+        }
+        let df = c.g.f_first[da] as usize;
+        let cf = c.g.f_first[ca] as usize;
+        for (var i: usize = 0; i < dc; i += 1) {
+            if (c.g.f_pool[df + i] != c.g.f_pool[cf + i]) {
+                return 4;
+            }
+        }
+        return 1;
+    }
+    let target_id = c.types.operand(dyn_target);
+    var found_if = no_index as usize;
+    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
+        let home = if_home(c, x);
+        if (home == no_unit) {
+            continue;
+        }
+        c.tname.clear();
+        c.tname.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+        c.tname.push(b'.');
+        c.tname.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+        if (c.names.find(c.tname.as_slice()) == target_id) {
+            found_if = x;
+            break;
+        }
+    }
+    if (found_if == no_index as usize) {
+        return 0;
+    }
+    let ck = c.types.kind(concrete);
+    if (ck == table::k_param) {
+        if (scope == no_index || scope_n == 0) {
+            return 2;
+        }
+        let pname = c.types.operand(concrete);
+        var p_idx = no_index as usize;
+        for (var i = scope; i < scope + scope_n; i += 1) {
+            if (c.g.tp_name[i as usize] == pname && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                p_idx = i as usize;
+            }
+        }
+        if (p_idx == no_index as usize) {
+            return 2;
+        }
+        let first = c.g.tp_if_first[p_idx] as usize;
+        for (var q = first; q < first + c.g.tp_if_count[p_idx] as usize; q += 1) {
+            if (c.g.bi_if[q] as usize == found_if) {
+                return 1;
+            }
+        }
+        return 2;
+    }
+    if (ck == table::k_scalar) {
+        if (request_meets_if(c, concrete, found_if)) {
+            return 0;
+        }
+        if (c.punt) {
+            c.punt = false;
+            return 0;
+        }
+        return 2;
+    }
+    if (ck != table::k_struct && ck != table::k_enum) {
+        return 2;
+    }
+    if (mentions_param(c, concrete)) {
+        return 0;
+    }
+    let ok_if = request_meets_if(c, concrete, found_if);
+    if (c.punt) {
+        c.punt = false;
+        return 0;
+    }
+    if (!ok_if) {
+        return 2;
+    }
+    return 1;
+}
+
 // Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum
 // of this module, the one parameter `self: &mut Target` (a generic target's parametric
 // instance, its own params in order), and a c struct / union takes none (E0609).
@@ -12715,15 +12987,26 @@ fn fn_pointer(c: &mut C, v: &View, t: u32, start: u32, end: u32, base: usize): u
         msg_text(c, "a function pointer returning a borrow is not implemented (R4d d3 closures)");
         return fail(c, "E0901", start, end);
     }
+    let tid = intern_fn_tid(c, base, result, cabi, abi, variadic, parametric);
+    if (tid == 0) {
+        return punt(c, "instance-budget");
+    }
+    c.rt = tid;
+    return ok;
+}
+
+// Interns a `k_fn` TypeId from `c.tname` (already formatted by fn_type_text) and registers
+// its parameters in `c.g.f_*`, returning 0 when `type_name_budget` is exceeded.
+fn intern_fn_tid(c: &mut C, base: usize, result: u32, cabi: bool, abi: u32, variadic: bool,
+                 parametric: bool): u32 {
     let id = c.names.intern(c.tname.as_slice());
     let tid = c.types.make(table::k_fn, id, 0);
     if (fn_of(c, tid) != 0) {
-        c.rt = tid;
-        return ok;
+        return tid;
     }
     c.g.name_bytes = saturating_add(c.g.name_bytes, c.tname.len() as u64);
     if (c.g.name_bytes > c.type_name_budget) {
-        return punt(c, "instance-budget");
+        return 0;
     }
     let k = c.g.f_first.len();
     c.g.f_first.push(c.g.f_pool.len() as u32);
@@ -12749,8 +13032,7 @@ fn fn_pointer(c: &mut C, v: &View, t: u32, start: u32, end: u32, base: usize): u
         c.g.ty_fn.push(0);
     }
     c.g.ty_fn[tid as usize] = (k + 1) as u32;
-    c.rt = tid;
-    return ok;
+    return tid;
 }
 
 // A fn pointer TypeId's index + 1 into the Generic.f_* tables (0 = not a fn pointer).

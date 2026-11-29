@@ -438,10 +438,11 @@ pub fn skip(b: &mut B) {
 const rf_indexed: u8 = 1;
 const rf_public: u8 = 2;
 const rf_unsafe: u8 = 4;
-const rf_internal: u8 = 8; // pub(std) / pub(package)
+const rf_internal: u8 = 8; // pub(package) / pub(pkg)
 const rf_bodyless: u8 = 16;
 const rf_self: u8 = 32; // first parameter named `self`
 const rf_builtin: u8 = 64; // `@runtime::builtin` outside std.meta (memory_intrinsic_name)
+const rf_std_only: u8 = 128; // pub(std) / @std::internal
 
 /// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
 /// shape + flags, so a body of any unit can call it (module calls, other units' methods).
@@ -520,8 +521,10 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         if (view::num(v, f, CxfTag.unsafe_function, 0) != 0) {
             flags |= rf_unsafe;
         }
-        if (view::num(v, f, CxfTag.std_only, 0) != 0 ||
-            view::num(v, f, CxfTag.package_only, 0) != 0 ||
+        if (view::num(v, f, CxfTag.std_only, 0) != 0) {
+            flags |= rf_std_only;
+        }
+        if (view::num(v, f, CxfTag.package_only, 0) != 0 ||
             view::num(v, f, CxfTag.pkg_only, 0) != 0) {
             flags |= rf_internal;
         }
@@ -1204,6 +1207,19 @@ fn local_root(b: &mut B, v: &View, e: u32): bool {
         dot += 1;
     }
     return lookup_text(b, v, name[0..dot]) != no_local;
+}
+
+// A real dotted Name whose first segment is a local or a module global.
+fn value_root(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    if (local_root(b, v, e)) {
+        return true;
+    }
+    let name = view::name(v, e);
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    return declare::unit_global(cx, b.unit_index, name[0..dot]) != 0;
 }
 
 // A string literal's type: the StringView lang item (checker.cpp string_view_type, D-P3.120).
@@ -2194,13 +2210,34 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
     while (name[dot] != b'.') {
         dot += 1;
     }
-    let at = lookup_text(b, v, name[0..dot]);
-    if (at == no_local) {
-        punt(b, "name-path".bytes());
-        return t_none;
+    var t: u32 = t_none;
+    var mutable: u8 = 0;
+    let root = name[0..dot];
+    let at = lookup_text(b, v, root);
+    if (at != no_local) {
+        t = b.sc_type[at];
+        mutable = b.sc_mut[at];
+    } else {
+        let gid = declare::unit_global(cx, b.unit_index, root);
+        if (gid == 0) {
+            punt(b, "name-path".bytes());
+            return t_none;
+        }
+        let gflags = declare::unit_global_flags(cx);
+        if (build && (gflags & 1) != 0 && b.unsafe_depth == 0) {
+            say(b, "access to C storage '".bytes());
+            say(b, root);
+            say(b, "' requires an `unsafe { }` block".bytes());
+            fail_node(b, cx, v, "E0601".bytes(), e);
+            return t_none;
+        }
+        t = code_of(b, cx, gid);
+        if (t == t_none) {
+            punt(b, "name-path".bytes());
+            return t_none;
+        }
+        mutable = (gflags >> 1) & 1;
     }
-    var t = b.sc_type[at];
-    var mutable = b.sc_mut[at];
     var shared = false;
     let s = v.starts[e as usize];
     let x = v.ends[e as usize];
@@ -2369,10 +2406,19 @@ fn constant_named(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>, depth: u32):
         return 0;
     }
     let ct = constant_type(v, found);
-    if (ct == t_none || (ct != t_bool && !integer_type(ct))) {
+    if (ct == t_none || (ct != t_bool && !integer_type(ct) && !floating(ct))) {
         return 0;
     }
     let init = view::num(v, found, CxfTag.expr, 0);
+    if (floating(ct)) {
+        if (init == 0 || init as usize >= v.kinds.len() || v.kinds[init as usize] != ast::k_expr) {
+            return 0;
+        }
+        if (v.subs[init as usize] == e_float && float_text(b, cx, v, init)) {
+            return found;
+        }
+        return 0;
+    }
     if (!const_eval(b, cx, v, init, ct, depth + 1)) {
         if (depth == 0 && wide_literal(b, v, init, ct)) {
             b.wide = true;
@@ -4654,27 +4700,15 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         } else {
             set_const(b, e, c_int, 0);
         }
-    } else if (k == e_variant || (k == e_name && dotted(view::name(v, e)) && !local_root(b, v, e))) {
+    } else if (k == e_variant || (k == e_name && dotted(view::name(v, e)) && !value_root(b, cx, v, e))) {
         enum_variant(b, cx, v, e, expected);
     } else if (k == e_name && dotted(view::name(v, e))) {
         path(b, cx, v, e, true);
     } else if (k == e_name) {
-        // A bare name is never variant_named / c_enum_member (both take a dotted one).
+        // A bare name is never c_enum_member (that takes a dotted one).
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
-            let c = module_constant(b, cx, v, e);
-            if (c == 0) {
-                punt(b, "name".bytes());
-                return;
-            }
-            let cv = b.value;
-            let ct = constant_type(v, c);
-            set_type(b, e, ct);
-            if (b.wide) {
-                set_const(b, e, c_wide, cv);
-            } else {
-                set_const(b, e, c_int, cv);
-            }
+            discard bare_name(b, cx, v, e, expected, false);
         } else {
             let t = b.sc_type[at];
             set_type(b, e, t);
@@ -5033,11 +5067,66 @@ fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
     if ((gk == table::k_shared || gk == table::k_mut) && (tk == table::k_shared || tk == table::k_mut)) {
         let ge = declare::type_operand(cx, b.ty_id[(target - t_ref) as usize]);
         let te = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
-        if (declare::type_kind(cx, ge) == table::k_dyn || declare::type_kind(cx, te) == table::k_dyn) {
-            punt(b, "coerce-interface".bytes()); // interface / fn interface coercions
+        let ge_dyn = declare::type_kind(cx, ge) == table::k_dyn;
+        let te_dyn = declare::type_kind(cx, te) == table::k_dyn;
+        let te_slice = declare::type_kind(cx, te) == table::k_array &&
+                       declare::type_second(cx, te) == table::unsized;
+        if (ge_dyn && !te_dyn && !te_slice) {
+            let dc = declare::dyn_check(cx, te, ge, b.g_tp, b.g_tp_n);
+            if (dc == 0) {
+                punt(b, "coerce-interface".bytes());
+                return;
+            }
+            if (dc == 3) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0423".bytes(), e,
+                        ": an `extern C fn(..)` pointer does not conform to `Fn`; call it in `unsafe`".bytes());
+                return;
+            }
+            if (dc == 4) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0423".bytes(), e, ": the signature differs".bytes());
+                return;
+            }
+            if (gk == table::k_mut && tk != table::k_mut) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0102".bytes(), e,
+                        ": a shared reference cannot give exclusive access".bytes());
+                return;
+            }
+            if (dc == 2) {
+                let tc = code_of(b, cx, te);
+                let gc = code_of(b, cx, ge);
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                say(b, ": ".bytes());
+                say_type(b, cx, tc);
+                say(b, " does not implement ".bytes());
+                say_type(b, cx, gc);
+                fail_node(b, cx, v, "E0102".bytes(), e);
+                return;
+            }
+            if (tk == table::k_mut && declare::type_kind(cx, te) == table::k_fn &&
+                (kind(b, cx, v, e) == e_name ||
+                 (kind(b, cx, v, e) == e_member && is_place(b, cx, v, e)))) {
+                punt(b, "coerce-interface".bytes());
+                return;
+            }
+            b.n_wrap[e as usize] = target;
             return;
         }
-        if (tk == table::k_mut && gk == table::k_shared) {
+        if (tk == table::k_mut && gk == table::k_shared && !ge_dyn && !te_dyn) {
             punt(b, "coerce-slice".bytes()); // SliceMut -> Slice reborrow `&*e`
             return;
         }
@@ -5366,6 +5455,15 @@ fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 
         fail_node(b, cx, v, "E0111".bytes(), e);
         return no_record;
     }
+    if ((flags & rf_std_only) != 0 && target != u && !declare::unit_std(cx, u)) {
+        say(b, "'".bytes());
+        say(b, name);
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        let module_name = declare::unit_module(cx, target);
+        say(b, declare::name_text(cx, module_name));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
+        return no_record;
+    }
     if ((flags & (rf_internal | rf_bodyless)) != 0) {
         punt(b, "call-path-target".bytes());
         return no_record;
@@ -5602,9 +5700,102 @@ fn generic_type_ok(cx: &mut C, t: u32, depth: u32): bool {
     return false;
 }
 
-// `a.m(..)` / `a.b.m(..)` rooted at a local: the last dot's index (checker.cpp rewrites the
-// Call into a MethodCall on receiver `a.b`), else 0.
-fn method_dot(b: &mut B, v: &View, e: u32): usize {
+// Non-local bare name resolution (`e_name` in expression & hint): scalar / float constants,
+// module `static` / `extern C` globals, non-generic function pointer values, or unknown
+// identifier (`E0100`).
+fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: bool): u32 {
+    let c = module_constant(b, cx, v, e);
+    if (c != 0) {
+        let ct = constant_type(v, c);
+        if (!for_hint) {
+            let cv = b.value;
+            set_type(b, e, ct);
+            if (floating(ct)) {
+                set_const(b, e, c_float, 0);
+            } else if (b.wide) {
+                set_const(b, e, c_wide, cv);
+            } else {
+                set_const(b, e, c_int, cv);
+            }
+        }
+        return ct;
+    }
+    let name = view::name(v, e);
+    let gid = declare::unit_global(cx, b.unit_index, name);
+    if (gid != 0) {
+        let gflags = declare::unit_global_flags(cx);
+        if (!for_hint && (gflags & 1) != 0 && b.unsafe_depth == 0) {
+            say(b, "access to C storage '".bytes());
+            say(b, name);
+            fail_at(b, cx, v, "E0601".bytes(), e, "' requires an `unsafe { }` block".bytes());
+            return t_none;
+        }
+        let gt = code_of(b, cx, gid);
+        if (gt == t_none) {
+            punt(b, "name".bytes());
+            return t_none;
+        }
+        if (!for_hint) {
+            set_type(b, e, gt);
+            b.n_mut[e as usize] = (gflags >> 1) & 1;
+        }
+        return gt;
+    }
+    var rec = no_record;
+    let id = declare::find_name(cx, name) as usize;
+    if (id != 0 && id < b.fn_by_name.len() && b.fn_by_name[id] != 0 &&
+        b.fn_by_name[id] != no_record) {
+        rec = b.fn_by_name[id] - 1;
+    } else {
+        let sym = declare::symbol_target(cx, b.unit_index, name);
+        let skind = (sym >> 56) as u32;
+        let target = ((sym >> 32) & 0xffffff) as u32;
+        if (sym != 0xffffffffffffffff && skind == 2 && target != 0xffffff) {
+            let mid = (sym & 0xffffffff) as u32;
+            let first = declare::fn_first(cx, target);
+            let count = declare::fn_count(cx, target);
+            for (var k = first; k < first + count; k += 1) {
+                if (declare::fn_name(cx, k) == mid) {
+                    rec = k;
+                    break;
+                }
+            }
+        }
+    }
+    if (rec != no_record && !builtin_record(b, rec) &&
+        (b.rf_flags[rec as usize] & rf_indexed) != 0 && b.rf_code[rec as usize] == 0 &&
+        !(e < b.n && type_args(b, v, e) != 0)) {
+        let fid = declare::fn_pointer_type(cx, rec);
+        if (fid != 0) {
+            let ft = code_of(b, cx, fid);
+            if (ft != t_none) {
+                if (!for_hint) {
+                    set_type(b, e, ft);
+                }
+                return ft;
+            }
+        }
+    }
+    if (!item_named(v, CxfTag.constants, name) && !item_named(v, CxfTag.globals, name) &&
+        !item_named(v, CxfTag.functions, name) && !item_named(v, CxfTag.structures, name) &&
+        !item_named(v, CxfTag.enumerations, name) && !item_named(v, CxfTag.aliases, name) &&
+        !item_named(v, CxfTag.interfaces, name) && !declare::has_symbol(cx, b.unit_index, name)) {
+        if (for_hint) {
+            return t_none;
+        }
+        if (ref_kind(b, expected) != table::k_enum && !slice::starts_with<u8>(name, "$closure_".bytes())) {
+            say(b, "unknown identifier '".bytes());
+            say(b, name);
+            fail_at(b, cx, v, "E0100".bytes(), e, "'".bytes());
+            return t_none;
+        }
+    }
+    punt(b, "name".bytes());
+    return t_none;
+}
+
+// `a.m(..)` / `a.b.m(..)` rooted at a local or module global: the last dot's index, else 0.
+fn method_dot(b: &mut B, cx: &mut C, v: &View, e: u32): usize {
     if (e >= b.n) {
         return 0;
     }
@@ -5622,7 +5813,9 @@ fn method_dot(b: &mut B, v: &View, e: u32): usize {
             last = k;
         }
     }
-    if (first == 0 || lookup_text(b, v, name[..first]) == no_local) {
+    if (first == 0 ||
+        (lookup_text(b, v, name[..first]) == no_local &&
+         declare::unit_global(cx, b.unit_index, name[..first]) == 0)) {
         return 0;
     }
     return last;
@@ -5652,8 +5845,16 @@ fn path_receiver(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
     if (dotted(name[..dot])) {
         return path_of(b, cx, v, e, dot, e, false);
     }
-    let at = lookup_text(b, v, name[..dot]);
-    return b.sc_type[at];
+    let root = name[..dot];
+    let at = lookup_text(b, v, root);
+    if (at != no_local) {
+        return b.sc_type[at];
+    }
+    let gid = declare::unit_global(cx, b.unit_index, root);
+    if (gid == 0) {
+        return t_none;
+    }
+    return code_of(b, cx, gid);
 }
 
 // method_target's lookup over receiver type `t` (a path's or a checked receiver's).
@@ -5736,7 +5937,7 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     b.d_scratch.push(b'.');
     b.d_scratch.extend_from_slice(method);
     if (text) {
-        return sealed_text_method(b, cx, v);
+        return sealed_text_method(b, cx, v, e, id, method);
     }
     // find_method: `Struct.m` among the fns of the struct's module's units (one match, else punt).
     let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
@@ -5756,7 +5957,14 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         }
     }
     if (rec == no_record && sealed) {
-        // checker.cpp: interface methods, then the CStr / WStr "has no method" diagnostic.
+        if (declare::sealed_no_interface(cx, id, method)) {
+            say(b, "type '".bytes());
+            say_type(b, cx, t);
+            say(b, "' has no method '".bytes());
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, "'".bytes());
+            return no_record;
+        }
         punt(b, "method-sealed".bytes());
         return no_record;
     }
@@ -5775,6 +5983,17 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         fail_node(b, cx, v, "E0111".bytes(), e);
         return no_record;
     }
+    if (home != here && (flags & rf_std_only) != 0 && !declare::unit_std(cx, b.unit_index)) {
+        say(b, "'".bytes());
+        for (var i: usize = 0; i < b.d_scratch.len(); i += 1) {
+            let c = b.d_scratch[i];
+            b.d_msg.push(c);
+        }
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        say(b, declare::name_text(cx, home));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
+        return no_record;
+    }
     if (home != here && (flags & rf_internal) != 0) {
         punt(b, "method-internal".bytes());
         return no_record;
@@ -5787,11 +6006,9 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
 }
 
 // checker.cpp find_method -> sealed_method for a StringView receiver (R5c.1, D-P3.212): the
-// shipped std fns named `StringView.<m>` (program.sealed_methods: any loaded std unit, the
-// view's leaf and std::string alike) answer before the struct's own; b.d_scratch holds the
-// name. None punts method-sealed (sealed_missing_method's import hint), two punt (C++ takes
-// the first in its index order); a static, private, internal or generic one punts.
-fn sealed_text_method(b: &mut B, cx: &mut C, v: &View): u32 {
+// shipped std fns named `StringView.<m>` (program.sealed_methods: first loaded std unit in
+// program order); b.d_scratch holds the name. None checks interface / `std.string` loaded -> E0102.
+fn sealed_text_method(b: &mut B, cx: &mut C, v: &View, e: u32, id: u32, method: Slice<u8>): u32 {
     let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
     var rec = no_record;
     if (fid != 0 && fid < b.rf_by_name.len()) {
@@ -5799,22 +6016,43 @@ fn sealed_text_method(b: &mut B, cx: &mut C, v: &View): u32 {
         while (at != 0) {
             let r = at - 1;
             if (declare::unit_std(cx, b.rf_unit[r as usize])) {
-                if (rec != no_record) {
-                    punt(b, "method-sealed-order".bytes());
-                    return no_record;
-                }
+                // rf_by_name walks newest-indexed unit first; keep the lowest unit index.
                 rec = r;
             }
             at = b.rf_prev[r as usize];
         }
     }
-    if (rec == no_record || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+    if (rec == no_record) {
+        if (declare::has_module(cx, "std.string".bytes()) &&
+            declare::sealed_no_interface(cx, id, method)) {
+            say(b, "type 'StringView' has no method '".bytes());
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, "'".bytes());
+            return no_record;
+        }
+        punt(b, "method-sealed".bytes());
+        return no_record;
+    }
+    if ((b.rf_flags[rec as usize] & rf_indexed) == 0) {
         punt(b, "method-sealed".bytes());
         return no_record;
     }
     let flags = b.rf_flags[rec as usize];
     if ((flags & rf_self) == 0 || (flags & rf_public) == 0 || (flags & rf_internal) != 0) {
         punt(b, "method-sealed-form".bytes());
+        return no_record;
+    }
+    if ((flags & rf_std_only) != 0 && b.rf_unit[rec as usize] != b.unit_index &&
+        !declare::unit_std(cx, b.unit_index)) {
+        say(b, "'".bytes());
+        for (var i: usize = 0; i < b.d_scratch.len(); i += 1) {
+            let c = b.d_scratch[i];
+            b.d_msg.push(c);
+        }
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        let mod_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
+        say(b, declare::name_text(cx, mod_name));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
         return no_record;
     }
     if (!callable(b, cx, v, rec, 0)) {
@@ -6140,10 +6378,33 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u3
     if (dotted(name[..dot])) {
         path_of(b, cx, v, e, dot, r, true);
     } else {
-        let at = lookup_text(b, v, name[..dot]);
-        let t = b.sc_type[at];
-        set_type(b, r, t);
-        b.n_mut[r as usize] = b.sc_mut[at];
+        let root = name[..dot];
+        let at = lookup_text(b, v, root);
+        if (at != no_local) {
+            let t = b.sc_type[at];
+            set_type(b, r, t);
+            b.n_mut[r as usize] = b.sc_mut[at];
+        } else {
+            let gid = declare::unit_global(cx, b.unit_index, root);
+            if (gid == 0) {
+                punt(b, "name-path".bytes());
+                return;
+            }
+            let gflags = declare::unit_global_flags(cx);
+            if ((gflags & 1) != 0 && b.unsafe_depth == 0) {
+                say(b, "access to C storage '".bytes());
+                say(b, root);
+                fail_at(b, cx, v, "E0601".bytes(), e, "' requires an `unsafe { }` block".bytes());
+                return;
+            }
+            let t = code_of(b, cx, gid);
+            if (t == t_none) {
+                punt(b, "name-path".bytes());
+                return;
+            }
+            set_type(b, r, t);
+            b.n_mut[r as usize] = (gflags >> 1) & 1;
+        }
     }
     if (b.stop) {
         return;
@@ -7508,7 +7769,7 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
         return;
     }
-    let dot = method_dot(b, v, e);
+    let dot = method_dot(b, cx, v, e);
     if (dot != 0) {
         method_call(b, cx, v, e, dot, expected);
         return;
@@ -8481,6 +8742,14 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         say(b, "' is private to module ".bytes());
         say(b, shown);
         fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
+    }
+    if (target != u && (flags & rf_std_only) != 0 && !declare::unit_std(cx, u)) {
+        say(b, "'".bytes());
+        say(b, name);
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        say(b, declare::name_text(cx, module_name));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
         return no_record;
     }
     if (target != u && (flags & rf_internal) != 0) {
@@ -9769,29 +10038,6 @@ fn result_code(b: &mut B, cx: &mut C, rec: u32): u32 {
 
 // checker.cpp `hint` for the c2 kinds (t_none = no hint).
 fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
-    if (e < b.n && v.subs[e as usize] == e_method_call) {
-        let r = view::nth(v, e, CxfTag.args, 0);
-        let rt = hint(b, cx, v, r);
-        let rk = ref_kind(b, rt);
-        if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(view::name(v, e)) != 0) {
-            return pointer_result(b, cx, v, e, rt, view::name(v, e));
-        }
-        if (rt == t_none || rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
-            return t_none;
-        }
-        let vp = view_pointer_type(b, cx, rt, view::name(v, e));
-        if (vp != t_none) {
-            return vp;
-        }
-        let rec = method_of(b, cx, v, e, rt, view::name(v, e));
-        if (rec == builtin_len) {
-            return t_usize;
-        }
-        if (rec == no_record) {
-            return t_none;
-        }
-        return result_code(b, cx, rec);
-    }
     let k = kind(b, cx, v, e);
     if (k == e_length) {
         return t_usize;
@@ -9818,7 +10064,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return t_none;
     }
     if ((k == e_name || k == e_variant) && e < b.n && dotted(view::name(v, e)) &&
-        !local_root(b, v, e)) {
+        !value_root(b, cx, v, e)) {
         return variant_of(b, cx, v, e, t_none);
     }
     if (k == e_name && e < b.n && dotted(view::name(v, e))) {
@@ -9827,12 +10073,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_name) {
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
-            let c = module_constant(b, cx, v, e);
-            if (c == 0) {
-                punt(b, "name".bytes());
-                return t_none;
-            }
-            return constant_type(v, c);
+            return bare_name(b, cx, v, e, t_none, true);
         }
         return b.sc_type[at];
     }
@@ -9863,7 +10104,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_call && constructor(b, cx, v, e, t_none)) {
         return t_none;
     }
-    if (k == e_call && e < b.n && method_dot(b, v, e) == 0 &&
+    if (k == e_call && e < b.n && method_dot(b, cx, v, e) == 0 &&
         view::num(v, e, CxfTag.module_segments, 0) == 0) {
         let name = view::name(v, e);
         if (int_static(b, v, e, name)) {
@@ -9879,7 +10120,7 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
     }
     if (k == e_call) {
-        let dot = method_dot(b, v, e);
+        let dot = method_dot(b, cx, v, e);
         var rec = no_record;
         var rt = t_none;
         b.m_inst = 0;
