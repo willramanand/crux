@@ -80,6 +80,9 @@ pub fn fill(out: SliceMut<u8>) {
         }
         return;
     }
+    // VG review VG6: a target with no OS random source (os none / uefi) must never hand back
+    // `out` unfilled as if it were random.
+    assert(false, "std::random::os::fill: this target has no OS random source");
 }
 
 fn decode_le_u64(bytes: Slice<u8>): u64 {
