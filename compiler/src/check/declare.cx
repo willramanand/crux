@@ -31,7 +31,7 @@ pub const checked: u32 = 0;
 pub const invalid: u32 = 1;
 
 /// The facts format this pass reads (word 0).
-pub const facts_format: u32 = 5;
+pub const facts_format: u32 = 6;
 /// Format 4 target word bits (target.cpp c_scalar_type: Windows is LLP64, plain char is
 /// unsigned on AArch64 Linux; none = the program has no target, C scalars do not resolve).
 const c_long_32: u32 = 1;
@@ -73,6 +73,10 @@ pub struct C {
     error_limit: u64;
     /// The target word (c_long_32 | c_char_unsigned | c_has_target | c_x86_64 | c_aarch64).
     c_target: u32;
+    /// Facts format 6: the package spellings (identity name id, label name id, entry 0 / 1).
+    pk_id: ArrayList<u32>;
+    pk_label: ArrayList<u32>;
+    pk_entry: ArrayList<u8>;
     type_name_budget: u64;
     alias_result_budget: u64;
     unit_count: u32;
@@ -1026,6 +1030,9 @@ pub fn C.new(): C {
         types: Table.new(),
         error_limit: 0,
         c_target: 0,
+        pk_id: ArrayList<u32>.new(),
+        pk_label: ArrayList<u32>.new(),
+        pk_entry: ArrayList<u8>.new(),
         type_name_budget: 0,
         alias_result_budget: 0,
         unit_count: 0,
@@ -1190,6 +1197,9 @@ fn C.reset(self: &mut C) {
     self.types.reset();
     self.error_limit = 0;
     self.c_target = 0;
+    self.pk_id.clear();
+    self.pk_label.clear();
+    self.pk_entry.clear();
     self.type_name_budget = 0;
     self.alias_result_budget = 0;
     self.unit_count = 0;
@@ -1321,6 +1331,7 @@ pub fn set_units(c: &mut C, units: (const CxfAst*)?, count: u64) {
 ///        (start, end, target unit < U)
 ///   format 4: the target word (c_long_32 | c_char_unsigned | c_has_target, format 5 adds
 ///        c_x86_64 | c_aarch64: at most 31)
+///   format 6: package spelling count K, K x (identity start, end, label start, end, entry 0 / 1)
 pub fn begin(c: &mut C, w: Slice<u32>, bytes: Slice<u8>, units: u64): bool {
     c.reset();
     if (!read(c, w, bytes) || units != c.unit_count as u64) {
@@ -1529,6 +1540,22 @@ fn read(c: &mut C, w: Slice<u32>, bytes: Slice<u8>): bool {
     }
     c.c_target = w[at];
     at += 1;
+    if (n - at < 1 || w[at] as usize > (n - at - 1) / 5) {
+        return false;
+    }
+    let spellings = w[at] as usize;
+    at += 1;
+    for (var k: usize = 0; k < spellings; k += 1) {
+        let id = global(c, bytes, w[at], w[at + 1]);
+        let label = global(c, bytes, w[at + 2], w[at + 3]);
+        if (id == 0 || label == 0 || w[at + 4] > 1) {
+            return false;
+        }
+        c.pk_id.push(id);
+        c.pk_label.push(label);
+        c.pk_entry.push(w[at + 4] as u8);
+        at += 5;
+    }
     if (at == n) {
         c.source.extend_from_slice(bytes);
     }
@@ -3278,14 +3305,11 @@ fn plain_display(c: &mut C, v: &View, t: u32): bool {
     return display_name(c, type_name(v, t));
 }
 
-// source.cpp display_name of a written path into `msg`: each `.` -> `::`. False = a spelling
-// this pass cannot show: a leading package identity (`p_..`, relabelled by the host's package
-// spellings), a `:` already in the name, or a lang item's internal name (display_type's
-// StringView / CStr / WStr short names).
+// source.cpp display_name of a written path into `msg`: a leading registered package identity
+// (`p_<id>`, facts format 6) -> its label + `::` (nothing for the entry package's dotted names),
+// then each `.` -> `::`. False = a spelling this pass cannot show: a `:` already in the name, or
+// a lang item's internal name (display_type's StringView / CStr / WStr short names).
 fn display_name(c: &mut C, name: Slice<u8>): bool {
-    if (name.len() >= 2 && name[0] == b'p' && name[1] == b'_') {
-        return false;
-    }
     if (slice::eq<u8>(name, "std.string.view.StringView".bytes()) ||
         slice::eq<u8>(name, "std.ffi.cstr.CStr".bytes()) ||
         slice::eq<u8>(name, "std.ffi.cstr.WStr".bytes())) {
@@ -3296,7 +3320,27 @@ fn display_name(c: &mut C, name: Slice<u8>): bool {
             return false;
         }
     }
-    for (var i: usize = 0; i < name.len(); i += 1) {
+    var at: usize = 0;
+    let found = package_spelling(c, name);
+    if (found != no_index) {
+        var end: usize = 2;
+        while (end < name.len() && name_char(name[end])) {
+            end += 1;
+        }
+        let dotted = end < name.len() && name[end] == b'.';
+        if (!(c.pk_entry[found as usize] != 0 && dotted)) {
+            let label = c.pk_label[found as usize];
+            c.msg.extend_from_slice(c.names.bytes_of(label));
+            if (dotted) {
+                msg_text(c, "::");
+            }
+        }
+        at = end;
+        if (dotted) {
+            at = end + 1;
+        }
+    }
+    for (var i: usize = at; i < name.len(); i += 1) {
         if (name[i] == b'.') {
             msg_text(c, "::");
         } else {
@@ -3304,6 +3348,29 @@ fn display_name(c: &mut C, name: Slice<u8>): bool {
         }
     }
     return true;
+}
+
+// registered_identity at 0: the spelling of the identifier `name` starts with when it is a
+// `p_..` package identity the facts list; no_index = none.
+fn package_spelling(c: &mut C, name: Slice<u8>): u32 {
+    if (name.len() < 2 || name[0] != b'p' || name[1] != b'_') {
+        return no_index;
+    }
+    var end: usize = 2;
+    while (end < name.len() && name_char(name[end])) {
+        end += 1;
+    }
+    for (var k: usize = 0; k < c.pk_id.len(); k += 1) {
+        if (slice::eq<u8>(c.names.bytes_of(c.pk_id[k]), name[0..end])) {
+            return k as u32;
+        }
+    }
+    return no_index;
+}
+
+fn name_char(b: u8): bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') ||
+           b == b'_';
 }
 
 // A Type node's name: the default Type is `void`; a compound one has none here.
@@ -3926,7 +3993,7 @@ fn fail(c: &mut C, code: StringView, start: u32, end: u32): u8 {
 // It needs every unit's interfaces, so it runs as a second pass (`bounds_unit`) after all units
 // declared; `record_unit` keeps what it reads. Written interface arguments need resolve_type
 // (P3.4a carry (b)), a punt, and so is an interface of a unit this side did not declare or a
-// path display_name relabels (a package identity). `finish` splices each unit's bounds text
+// path display_name cannot show. `finish` splices each unit's bounds text
 // after its declare section (a punted unit's section becomes `unsupported`).
 
 // After `declare_one`: the unit's section and, when it was declared in full, its tables.

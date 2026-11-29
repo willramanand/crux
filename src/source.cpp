@@ -150,6 +150,9 @@ void register_package_names(const SourcePlan& plan) {
 void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings) {
     bound_spellings() = std::move(spellings);
 }
+std::shared_ptr<const PackageSpellings> current_package_spellings() {
+    return active_spellings();
+}
 PackageSpellingScope::PackageSpellingScope(std::shared_ptr<const PackageSpellings> spellings)
     : previous(bound_spellings()) {
     bound_spellings() = std::move(spellings);

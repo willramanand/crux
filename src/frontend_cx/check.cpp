@@ -17,7 +17,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 5;
+constexpr uint32_t facts_format = 6;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -121,6 +121,17 @@ Facts program_facts(const Program& program, const std::vector<Exported>& arenas)
                  (arch == "x86_64" ? 8U : 0U) | (arch == "aarch64" ? 16U : 0U);
     }
     facts.words.push_back(target);
+    // Format 6 (display_name of a `p_<id>` name): the package spellings, identity order:
+    // identity, label, 1 = the entry package.
+    const auto spellings = current_package_spellings();
+    facts.words.push_back(spellings ? narrow(spellings->size()) : 0);
+    if (spellings) {
+        for (const auto& [identity, spelling] : *spellings) {
+            facts.global(identity);
+            facts.global(spelling.label);
+            facts.words.push_back(spelling.entry ? 1 : 0);
+        }
+    }
     return facts;
 }
 
@@ -217,6 +228,10 @@ Facts sample_facts() {
     facts.global("lib");                                 // 35, 36 (25..28)
     facts.words.push_back(0);                            // 37: path target unit
     facts.words.push_back(4);                            // 38: target (format 4)
+    facts.words.push_back(1);                            // 39: package spellings
+    facts.global("p_a");                                 // 40, 41: identity (28..31)
+    facts.global("dep");                                 // 42, 43: label (31..34)
+    facts.words.push_back(0);                            // 44: not the entry
     return facts;
 }
 
@@ -305,6 +320,12 @@ bool check_selftest() {
         {35, 28},         // an empty import path (28..28)
         {37, 1},          // an import path target past the units
         {38, 32},         // target bits past 31
+        {39, 0x7fffffff}, // a spelling count past the words left
+        {41, 200},        // a package identity past the bytes
+        {40, 31},         // an empty package identity (31..31)
+        {43, 200},        // a package label past the bytes
+        {42, 34},         // an empty package label (34..34)
+        {44, 2},          // the entry flag past 1
     };
     for (const auto& bad : cases) {
         auto facts = sample;

@@ -4527,6 +4527,74 @@ def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     return bodies_of
 
 
+PACKAGE_LIB = """module lib;
+
+pub struct Thing {
+    x: i32;
+}
+
+pub interface Named {
+    fn name(self: &Self): i32;
+}
+"""
+
+PACKAGE_MAIN = """module main;
+
+import common;
+
+pub interface Show {
+    fn show(self: &Self): i32;
+}
+
+common::Thing impl Show;
+
+pub struct Local impl common::Named {
+    x: i32;
+}
+
+fn main(): i32 {
+    return 0;
+}
+"""
+
+
+def package_display(crux, work):
+    """P3.4b s8 L2 (D-P3.47): a two-package project checks the same under both frontends; the
+    facts carry the package spellings, so a dependency's `p_<id>.lib.Thing` reads
+    `common::lib::Thing` and the entry package's `p_<id>.main.Local` reads `main::Local`."""
+    root = work / "package-display"
+    for name, entry, text in (("common", "src/lib.cx", PACKAGE_LIB),
+                              ("app", "src/main.cx", PACKAGE_MAIN)):
+        (root / name / "src").mkdir(parents=True)
+        (root / name / entry).write_text(text, encoding="utf-8")
+        deps = '\n[dependencies]\ncommon = { path = "../common" }\n' if name == "app" else ""
+        (root / name / "crux.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\nentry = "{entry}"\n{deps}',
+            encoding="utf-8")
+    manifest = root / "app" / "crux.toml"
+    fetched = run([crux, "fetch", "--manifest-path", manifest, "--offline"], root)
+    check(fetched.returncode == 0, "package-display: fetch", fetched)
+    texts, results = {}, {}
+    for side in ("cxx", "crux"):
+        dump = work / f"types-package-display-{side}.dump"
+        dump.unlink(missing_ok=True)
+        results[side] = run([crux, "check", "--manifest-path", manifest], root,
+                            CRUX_FRONTEND=side, CRUX_INTERNAL_DUMP=f"types:{dump}")
+        (bodies, heads), _ = types_text(dump)
+        texts[side] = "".join(bodies)
+    check(results["cxx"].returncode == 1 and
+          results["cxx"].stdout + results["cxx"].stderr ==
+          results["crux"].stdout + results["crux"].stderr,
+          "package-display: same diagnostics both sides", results["crux"])
+    crux_text = texts["crux"]
+    want = ["\"common::lib::Thing impl Show is missing method 'show'\"",
+            "\"main::Local impl common.Named is missing method 'name'"]
+    missing = [w for w in want if w not in crux_text]
+    check(crux_text != "" and crux_text == texts["cxx"] and not missing and
+          "unsupported" not in crux_text,
+          f"package-display: crux dump == cxx dump, covers {missing or want}")
+
+
 def types_text(dump):
     """A types dump as resolve_text reads it, its `bodies` blocks (P3.4a carry (c)) split off:
     (([block], [frontend]), bodies text)."""
@@ -5029,6 +5097,7 @@ def main():
     check(result.returncode != 0 and "refused the handshake" in result.stdout + result.stderr,
           "crux passes CRUX_FRONTEND to cruxc", result)
 
+    package_display(crux, work)
     lexer(cruxc, work)
     ast_dump(cruxc, work)
     ast_import(cruxc, work)

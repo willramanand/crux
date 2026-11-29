@@ -2304,6 +2304,9 @@ class PackageSpellingScope {
 };
 // Switches the binding inside a scope (a request that re-analyzes its document).
 void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings);
+// The spellings display_name reads on this thread (bound, else the process default; null = none):
+// the Crux checker's facts carry them (frontend_cx/check.cpp, facts format 6).
+std::shared_ptr<const PackageSpellings> current_package_spellings();
 // `text` with every registered identity spelled for users: `<id>.` -> `` (entry) or `label::`,
 // a bare identity -> its label. Diagnostics pass through it on the way out (CLI text + JSON, LSP).
 std::string user_text(std::string_view text);
