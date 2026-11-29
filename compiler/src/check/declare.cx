@@ -827,16 +827,37 @@ struct Sig {
     nf_layout: ArrayList<u8>;
     nf_name: ArrayList<u32>;
     nf_type: ArrayList<u32>;
-    /// Per field: field_public | field_package.
+    /// Per field: field_public | field_package, and bitfield width (0 = none).
     nf_pub: ArrayList<u8>;
+    nf_bits: ArrayList<u8>;
+    bf_last: u8;
     /// Per enum nominal (index; no_index = not recorded) its checked payload field types, all
     /// variants in order: first into `ne_type` (payload_type).
     ne_at: ArrayList<u32>;
     ne_type: ArrayList<u32>;
+    ne_fname: ArrayList<u32>;
+    ne_fpub: ArrayList<u8>;
     /// Per enum nominal (parallel to ne_at) its variant shape: first into `ne_vn`, which holds
     /// the variant count then each variant's payload field count (layout's named_body).
     ne_vat: ArrayList<u32>;
     ne_vn: ArrayList<u32>;
+    ne_vvat: ArrayList<u32>;
+    ne_vname: ArrayList<u32>;
+    /// Per c_enum nominal (index; no_index = not a c_enum): members (first, count) in ce_name / ce_val.
+    ce_at: ArrayList<u32>;
+    ce_count: ArrayList<u32>;
+    ce_name: ArrayList<u32>;
+    ce_val: ArrayList<u32>;
+    /// Cross-unit constant query state (job_const) and resolve_type_path status.
+    fc_name: u32;
+    fc_caller: u32;
+    fc_status: u8;
+    fc_type: u32;
+    fc_kind: u8;
+    fc_neg: bool;
+    fc_val: u64;
+    rt_status: u8;
+    rt_unit: u32;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -916,10 +937,29 @@ fn Sig.new(): Sig {
         nf_name: ArrayList<u32>.new(),
         nf_type: ArrayList<u32>.new(),
         nf_pub: ArrayList<u8>.new(),
+        nf_bits: ArrayList<u8>.new(),
+        bf_last: 0,
         ne_at: ArrayList<u32>.new(),
         ne_type: ArrayList<u32>.new(),
+        ne_fname: ArrayList<u32>.new(),
+        ne_fpub: ArrayList<u8>.new(),
         ne_vat: ArrayList<u32>.new(),
         ne_vn: ArrayList<u32>.new(),
+        ne_vvat: ArrayList<u32>.new(),
+        ne_vname: ArrayList<u32>.new(),
+        ce_at: ArrayList<u32>.new(),
+        ce_count: ArrayList<u32>.new(),
+        ce_name: ArrayList<u32>.new(),
+        ce_val: ArrayList<u32>.new(),
+        fc_name: 0,
+        fc_caller: 0,
+        fc_status: 0,
+        fc_type: 0,
+        fc_kind: 0,
+        fc_neg: false,
+        fc_val: 0,
+        rt_status: 0,
+        rt_unit: 0,
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -991,10 +1031,29 @@ fn Sig.reset(self: &mut Sig) {
     self.nf_name.clear();
     self.nf_type.clear();
     self.nf_pub.clear();
+    self.nf_bits.clear();
+    self.bf_last = 0;
     self.ne_at.clear();
     self.ne_type.clear();
+    self.ne_fname.clear();
+    self.ne_fpub.clear();
     self.ne_vat.clear();
     self.ne_vn.clear();
+    self.ne_vvat.clear();
+    self.ne_vname.clear();
+    self.ce_at.clear();
+    self.ce_count.clear();
+    self.ce_name.clear();
+    self.ce_val.clear();
+    self.fc_name = 0;
+    self.fc_caller = 0;
+    self.fc_status = 0;
+    self.fc_type = 0;
+    self.fc_kind = 0;
+    self.fc_neg = false;
+    self.fc_val = 0;
+    self.rt_status = 0;
+    self.rt_unit = 0;
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -5883,6 +5942,9 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         if (flag(v, node, CxfTag.mutable_binding)) {
             gflags |= 2;
         }
+        if (flag(v, node, CxfTag.public_symbol)) {
+            gflags |= 8;
+        }
         var gtype: u32 = 0;
         if (r != ok) {
             gflags |= 4;
@@ -10768,6 +10830,25 @@ pub fn nominal_index(c: &mut C, t: u32): u32 {
     return nominal_of(c, t) as u32;
 }
 
+/// Defining unit index of nominal or generic instance TypeId `t`, else `no_unit`.
+pub fn nominal_unit(c: &mut C, t: u32): u32 {
+    var n = member_nominal(c, t);
+    if (n == 0) {
+        n = enum_nominal_of(c, t);
+    }
+    if (n == 0) {
+        n = nominal_of(c, t);
+    }
+    if (n == 0 || n - 1 >= c.g.n_unit.len()) {
+        return no_unit;
+    }
+    return c.g.n_unit[n - 1];
+}
+
+pub fn intern_name(c: &mut C, text: Slice<u8>): u32 {
+    return c.names.intern(text);
+}
+
 /// Struct / enum TypeId `t`'s nominal is declared `linear` (lane B body shadow, D-P3.174).
 pub fn nominal_linear(c: &mut C, t: u32): bool {
     let n = nominal_of(c, t);
@@ -11370,6 +11451,507 @@ pub fn ops_method(c: &mut C, left_tid: u32, if_name: Slice<u8>, method: Slice<u8
 pub fn ops_status(c: &mut C): u8 {
     return c.cf.cm_status;
 }
+
+fn is_std_internal(c: &mut C, caller: u32, target: u32, member: u32): bool {
+    let cu = caller as usize;
+    let tu = target as usize;
+    if (cu >= c.u_std.len() || c.u_std[cu] != 0 || target == caller || tu >= c.u_so_first.len()) {
+        return false;
+    }
+    let sfirst = c.u_so_first[tu] as usize;
+    for (var k = sfirst; k < sfirst + c.u_so_count[tu] as usize; k += 1) {
+        if (c.so_name[k] == member) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Resolve a nominal struct / enum / alias path (local, imported, or module-qualified) in unit `u`
+/// with optional pre-resolved `args`, without emitting diagnostics; `resolve_type_status` returns
+/// 1=ok, 2=private, 3=pub(std), 4=generic-needs-args, 5=unknown-module-qual, 6=bad-arity, 0=punt.
+pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): u32 {
+    c.s.rt_status = 0;
+    c.s.rt_unit = no_unit;
+    if (u as usize >= c.u_module.len() || name.len() == 0) {
+        return 0;
+    }
+    let saved_unit = c.unit;
+    let saved_mod = c.module_name;
+    let saved_errors = c.errors;
+    let saved_count = c.diag_count;
+    let saved_len = c.diag_text.len();
+    let saved_punt = c.punt;
+    let saved_args = c.g.args.len();
+    let saved_reqs = c.q.unit.len();
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.punt = false;
+
+    let id = c.names.intern(name);
+    var target = u;
+    var member = id;
+    let selected = module_member(c, name);
+    var result: u32 = 0;
+    if (c.punt) {
+        c.s.rt_status = 0;
+    } else if (!selected && last_dot(name, name.len()) != name.len()) {
+        c.s.rt_status = 5;
+    } else {
+        if (selected) {
+            target = c.m_unit;
+            member = c.m_member;
+        }
+        let tu = target as usize;
+        if (tu < c.u_n_count.len() && c.u_n_count[tu] != no_index) {
+            if (is_std_internal(c, u, target, member)) {
+                c.s.rt_status = 3;
+                c.s.rt_unit = target;
+            } else {
+                let a = find_alias(c, target, member);
+                if (a != 0) {
+                    let ai = a - 1;
+                    if (target != u && c.g.al_public[ai] == 0) {
+                        c.s.rt_status = 2;
+                        c.s.rt_unit = target;
+                    } else if (c.g.al_state[ai] != al_poisoned && c.g.al_state[ai] != al_unknown) {
+                        let tp_n = c.g.al_tp_count[ai] as usize;
+                        if (tp_n == 0) {
+                            if (args.len() != 0) {
+                                c.s.rt_status = 6;
+                            } else if (settle_alias(c, ai) == ok) {
+                                c.s.rt_status = 1;
+                                result = c.g.al_type[ai];
+                            }
+                        } else if (args.len() == 0) {
+                            c.s.rt_status = 4;
+                        } else if (args.len() != tp_n) {
+                            c.s.rt_status = 6;
+                        } else {
+                            let first = c.g.al_tp_first[ai] as usize;
+                            var can_expand = settle_alias(c, ai) == ok;
+                            for (var j: usize = 0; j < tp_n && can_expand; j += 1) {
+                                let flags = c.g.tp_flags[first + j];
+                                let arg = args[j];
+                                if ((flags & (tp_const | tp_bounded)) != 0 || is_void(c, arg) ||
+                                    ((flags & tp_ref) == 0 && stores_borrow(c, arg)) ||
+                                    ((flags & tp_linear) == 0 && linear_of(c, arg) != 0)) {
+                                    can_expand = false;
+                                }
+                            }
+                            if (can_expand) {
+                                let base = c.g.args.len();
+                                for (var j: usize = 0; j < tp_n; j += 1) {
+                                    c.g.args.push(args[j]);
+                                }
+                                c.g.job_base = base;
+                                let r = at_unit(c, c.g.al_unit[ai], job_expand, ai);
+                                if (r == ok && !c.punt) {
+                                    c.s.rt_status = 1;
+                                    result = c.rt;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    var n = registered(c, target, member, 1);
+                    if (n == 0) {
+                        n = registered(c, target, member, 0);
+                    }
+                    if (n != 0) {
+                        let ni = n - 1;
+                        if (target != u && c.n_public[ni] == 0) {
+                            c.s.rt_status = 2;
+                            c.s.rt_unit = target;
+                        } else if (c.n_poison[ni] == 0) {
+                            if (c.n_generic[ni] == 0) {
+                                if (args.len() != 0) {
+                                    c.s.rt_status = 6;
+                                } else {
+                                    c.s.rt_status = 1;
+                                    result = c.n_type[ni];
+                                }
+                            } else if (args.len() == 0) {
+                                c.s.rt_status = 4;
+                            } else {
+                                let tp_n = c.g.n_tp_count[ni] as usize;
+                                if (args.len() != tp_n) {
+                                    c.s.rt_status = 6;
+                                } else {
+                                    let first = c.g.n_tp_first[ni] as usize;
+                                    var self_args = true;
+                                    for (var j: usize = 0; j < tp_n; j += 1) {
+                                        let arg = args[j];
+                                        if (c.types.kind(arg) != table::k_param ||
+                                            c.types.operand(arg) != c.g.tp_name[first + j]) {
+                                            self_args = false;
+                                        }
+                                    }
+                                    var can_inst = true;
+                                    for (var j: usize = 0; j < tp_n && can_inst; j += 1) {
+                                        let flags = c.g.tp_flags[first + j];
+                                        let arg = args[j];
+                                        if ((flags & tp_const) != 0 || is_void(c, arg) ||
+                                            ((flags & tp_bounded) != 0 && !self_args) ||
+                                            ((flags & tp_ref) == 0 && stores_borrow(c, arg)) ||
+                                            ((flags & tp_linear) == 0 && linear_of(c, arg) != 0)) {
+                                            can_inst = false;
+                                        }
+                                    }
+                                    if (can_inst) {
+                                        let base = c.g.args.len();
+                                        for (var j: usize = 0; j < tp_n; j += 1) {
+                                            c.g.args.push(args[j]);
+                                        }
+                                        let r = make_instance(c, ni, base);
+                                        if (r == ok && !c.punt) {
+                                            c.s.rt_status = 1;
+                                            result = c.rt;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    c.g.args.truncate(saved_args);
+    c.errors = saved_errors;
+    c.diag_count = saved_count;
+    c.diag_text.truncate(saved_len);
+    c.punt = saved_punt;
+    if (!saved_punt) {
+        c.punt_reason.clear();
+    }
+    if (c.q.unit.len() != saved_reqs) {
+        let first = c.q.arg_first[saved_reqs] as usize;
+        c.q.unit.truncate(saved_reqs);
+        c.q.alias.truncate(saved_reqs);
+        c.q.tp_first.truncate(saved_reqs);
+        c.q.tp_count.truncate(saved_reqs);
+        c.q.name.truncate(saved_reqs);
+        c.q.arg_first.truncate(saved_reqs);
+        c.q.args.truncate(first);
+        c.q.start.truncate(saved_reqs);
+        c.q.end.truncate(saved_reqs);
+        c.q.made.truncate(saved_reqs);
+    }
+    c.unit = saved_unit;
+    c.module_name = saved_mod;
+    return result;
+}
+
+pub fn resolve_type_status(c: &mut C): u8 {
+    return c.s.rt_status;
+}
+
+pub fn resolve_type_unit(c: &mut C): u32 {
+    return c.s.rt_unit;
+}
+
+/// Struct TypeId `t` constructible via struct literal (struct, c struct, c union, including
+/// layout-annotated and generic instances): first field index + 1 in `nf_*`, else 0.
+pub fn struct_init_fields(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len() || n - 1 >= c.s.nf_at.len()) {
+        return 0;
+    }
+    let k = n - 1;
+    let nc = c.n_c[k];
+    if (c.n_kind[k] != 0 || c.n_poison[k] != 0 || c.n_opaque[k] != 0 ||
+        (nc != 0 && nc != n_c_struct && nc != n_c_union) || c.s.nf_at[k] == no_index) {
+        return 0;
+    }
+    let i = instance_of(c, t);
+    if (i == 0 && c.n_generic[k] != 0) {
+        return 0;
+    }
+    if (i != 0 && c.g.i_field_count[i - 1] != c.s.nf_count[k]) {
+        return 0;
+    }
+    return c.s.nf_at[k] + 1;
+}
+
+pub fn field_bits(c: &mut C, i: u32): u8 {
+    return c.s.nf_bits[i as usize];
+}
+
+pub fn is_c_union(c: &mut C, t: u32): bool {
+    let n = member_nominal(c, t);
+    return n != 0 && c.n_c[n - 1] == n_c_union;
+}
+
+pub fn is_distinct(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_struct) {
+        return false;
+    }
+    let n = member_nominal(c, t);
+    return n != 0 && c.n_c[n - 1] == n_distinct;
+}
+
+pub fn is_c_enum(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_struct) {
+        return false;
+    }
+    let n = member_nominal(c, t);
+    return n != 0 && c.n_c[n - 1] == n_c_enum;
+}
+
+/// Underlying repr type of a `distinct` or `c enum` struct `t`, else 0.
+pub fn distinct_repr(c: &mut C, t: u32): u32 {
+    if (c.types.kind(t) != table::k_struct) {
+        return 0;
+    }
+    let n = member_nominal(c, t);
+    if (n == 0) {
+        return 0;
+    }
+    let k = n - 1;
+    if ((c.n_c[k] != n_distinct && c.n_c[k] != n_c_enum) ||
+        k >= c.s.nf_at.len() || c.s.nf_at[k] == no_index || c.s.nf_count[k] == 0) {
+        return 0;
+    }
+    let i = instance_of(c, t);
+    if (i != 0) {
+        if (c.g.i_field_count[i - 1] == 0) {
+            return 0;
+        }
+        return c.g.i_field_pool[c.g.i_field_first[i - 1] as usize];
+    }
+    return c.s.nf_type[c.s.nf_at[k] as usize];
+}
+
+pub fn is_tuple_type(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_struct) {
+        return false;
+    }
+    let i = instance_of(c, t);
+    return i != 0 && c.g.i_nom[i - 1] == tuple_nom;
+}
+
+pub fn tuple_elem_count(c: &mut C, t: u32): u32 {
+    let i = instance_of(c, t);
+    return c.g.i_field_count[i - 1];
+}
+
+pub fn tuple_elem_type(c: &mut C, t: u32, j: u32): u32 {
+    let i = instance_of(c, t);
+    return c.g.i_field_pool[c.g.i_field_first[i - 1] as usize + j as usize];
+}
+
+/// Make or look up canonical tuple `(elems[0], elems[1], ...)` TypeId, else 0.
+pub fn make_tuple_type(c: &mut C, elems: Slice<u32>): u32 {
+    c.tname.clear();
+    c.tname.push(b'(');
+    var depth: u32 = 0;
+    var parametric = false;
+    var borrows = false;
+    for (var i: usize = 0; i < elems.len(); i += 1) {
+        if (i != 0) {
+            c.tname.extend_from_slice(", ".bytes());
+        }
+        let arg = elems[i];
+        if (is_void(c, arg)) {
+            return 0;
+        }
+        type_text(c, arg);
+        let d = instance_nesting(c, arg);
+        if (d > depth) {
+            depth = d;
+        }
+        parametric = parametric || mentions_param(c, arg);
+        borrows = borrows || contains_borrow(c, arg);
+    }
+    c.tname.push(b')');
+    let id = c.names.intern(c.tname.as_slice());
+    let tid = c.types.make(table::k_struct, id, 0);
+    if (instance_of(c, tid) != 0) {
+        return tid;
+    }
+    depth += 1;
+    if (depth > instance_depth_limit) {
+        return 0;
+    }
+    let k = c.g.i_nom.len();
+    c.g.i_nom.push(tuple_nom);
+    c.g.i_state.push(0);
+    c.g.i_depth.push(depth);
+    c.g.i_params.push(bit(parametric));
+    c.g.i_arg_first.push(c.g.i_arg_pool.len() as u32);
+    c.g.i_field_first.push(c.g.i_field_pool.len() as u32);
+    var linear: u8 = 0;
+    for (var i: usize = 0; i < elems.len(); i += 1) {
+        let arg = elems[i];
+        c.g.i_arg_pool.push(arg);
+        c.g.i_field_pool.push(arg);
+        if (!parametric) {
+            linear = linear_join(linear, linear_of(c, arg));
+        }
+    }
+    c.g.i_linear.push(linear);
+    c.g.i_field_count.push(elems.len() as u32);
+    c.g.i_visit.push(0);
+    c.g.i_borrows.push(bit(borrows));
+    while (c.g.ty_inst.len() <= tid as usize) {
+        c.g.ty_inst.push(0);
+    }
+    c.g.ty_inst[tid as usize] = (k + 1) as u32;
+    return tid;
+}
+
+/// Enum TypeId `t` (plain or generic instance, any unit) has checked variants & payload metadata.
+pub fn enum_info_ok(c: &mut C, t: u32): bool {
+    let n = enum_nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len()) {
+        return false;
+    }
+    let k = n - 1;
+    if (c.n_kind[k] != 1 || c.n_poison[k] != 0 || c.n_c[k] != 0 ||
+        k >= c.s.ne_at.len() || c.s.ne_at[k] == no_index ||
+        k >= c.s.ne_vat.len() || c.s.ne_vat[k] == no_index ||
+        k >= c.s.ne_vvat.len() || c.s.ne_vvat[k] == no_index) {
+        return false;
+    }
+    let i = instance_of(c, t);
+    if (i == 0) {
+        return c.n_generic[k] == 0;
+    }
+    let vat = c.s.ne_vat[k] as usize;
+    let vcount = c.s.ne_vn[vat] as usize;
+    var total: u32 = 0;
+    for (var v: usize = 0; v < vcount; v += 1) {
+        total += c.s.ne_vn[vat + 1 + v];
+    }
+    return c.g.i_field_count[i - 1] == total;
+}
+
+pub fn enum_variant_count(c: &mut C, t: u32): u32 {
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_vn[c.s.ne_vat[k] as usize];
+}
+
+pub fn enum_variant_name(c: &mut C, t: u32, vi: u32): u32 {
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_vname[(c.s.ne_vvat[k] + vi) as usize];
+}
+
+pub fn enum_variant_find(c: &mut C, t: u32, tag: Slice<u8>): u32 {
+    let id = c.names.find(tag);
+    if (id == 0) {
+        return 0;
+    }
+    let k = enum_nominal_of(c, t) - 1;
+    let count = c.s.ne_vn[c.s.ne_vat[k] as usize];
+    let first = c.s.ne_vvat[k] as usize;
+    for (var vi: u32 = 0; vi < count; vi += 1) {
+        if (c.s.ne_vname[first + vi as usize] == id) {
+            return vi + 1;
+        }
+    }
+    return 0;
+}
+
+pub fn enum_variant_fields(c: &mut C, t: u32, vi: u32): u32 {
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_vn[(c.s.ne_vat[k] + 1 + vi) as usize];
+}
+
+pub fn enum_variant_offset(c: &mut C, t: u32, vi: u32): u32 {
+    let k = enum_nominal_of(c, t) - 1;
+    let vat = c.s.ne_vat[k] as usize;
+    var off: u32 = 0;
+    for (var i: u32 = 0; i < vi; i += 1) {
+        off += c.s.ne_vn[vat + 1 + i as usize];
+    }
+    return off;
+}
+
+pub fn enum_variant_field_name(c: &mut C, t: u32, offset: u32, j: u32): u32 {
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_fname[(c.s.ne_at[k] + offset + j) as usize];
+}
+
+pub fn enum_variant_field_pub(c: &mut C, t: u32, offset: u32, j: u32): u8 {
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_fpub[(c.s.ne_at[k] + offset + j) as usize];
+}
+
+pub fn enum_variant_field_type(c: &mut C, t: u32, offset: u32, j: u32): u32 {
+    let i = instance_of(c, t);
+    if (i != 0) {
+        return c.g.i_field_pool[(c.g.i_field_first[i - 1] + offset + j) as usize];
+    }
+    let k = enum_nominal_of(c, t) - 1;
+    return c.s.ne_type[(c.s.ne_at[k] + offset + j) as usize];
+}
+
+pub fn c_enum_member_count(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.s.ce_count.len() || c.n_c[n - 1] != n_c_enum) {
+        return 0;
+    }
+    return c.s.ce_count[n - 1];
+}
+
+pub fn c_enum_member_find(c: &mut C, t: u32, name: Slice<u8>): u32 {
+    let id = c.names.find(name);
+    if (id == 0) {
+        return 0;
+    }
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.s.ce_at.len() || c.n_c[n - 1] != n_c_enum ||
+        c.s.ce_at[n - 1] == no_index) {
+        return 0;
+    }
+    let first = c.s.ce_at[n - 1] as usize;
+    let count = c.s.ce_count[n - 1];
+    for (var i: u32 = 0; i < count; i += 1) {
+        if (c.s.ce_name[first + i as usize] == id) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+pub fn c_enum_member_val(c: &mut C, t: u32, idx: u32): u32 {
+    let n = member_nominal(c, t);
+    return c.s.ce_val[(c.s.ce_at[n - 1] + idx) as usize];
+}
+
+/// Query a constant `name` in unit `target` from `caller`: populates `unit_const_status`
+/// (0=not-found, 1=ok, 2=private, 3=punt-unfolded, 4=poisoned).
+pub fn unit_const_query(c: &mut C, caller: u32, target: u32, name: Slice<u8>) {
+    c.s.fc_status = 0;
+    c.s.fc_type = 0;
+    c.s.fc_kind = 0;
+    c.s.fc_neg = false;
+    c.s.fc_val = 0;
+    let id = c.names.find(name);
+    if (id == 0 || target as usize >= c.u_module.len()) {
+        return;
+    }
+    c.s.fc_name = id;
+    c.s.fc_caller = caller;
+    let saved_punt = c.punt;
+    c.punt = false;
+    let _r = at_unit(c, target, job_const, 0);
+    if (c.punt && c.s.fc_status == 0) {
+        c.s.fc_status = 3;
+    }
+    c.punt = saved_punt;
+    if (!saved_punt) {
+        c.punt_reason.clear();
+    }
+}
+
+pub fn unit_const_status(c: &mut C): u8 { return c.s.fc_status; }
+pub fn unit_const_type(c: &mut C): u32 { return c.s.fc_type; }
+pub fn unit_const_kind(c: &mut C): u8 { return c.s.fc_kind; }
+pub fn unit_const_neg(c: &mut C): bool { return c.s.fc_neg; }
+pub fn unit_const_val(c: &mut C): u64 { return c.s.fc_val; }
 
 // Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum
 // of this module, the one parameter `self: &mut Target` (a generic target's parametric
@@ -12224,6 +12806,7 @@ fn repeated(c: &mut C, id: u32): bool {
 // type and 1 <= W <= its width (E0842); `@layout::align` beside it is not modelled (E0901).
 // A spelling other than a built-in scalar name punts (the alias display is not ported).
 fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool): u8 {
+    c.s.bf_last = 0;
     var at: u32 = 0;
     var align = false;
     let count = view::count(v, f, CxfTag.annotations);
@@ -12295,6 +12878,7 @@ fn bitfield(c: &mut C, v: &View, f: u32, name: Slice<u8>, t: u32, c_union: bool)
         number(&mut c.msg, limit);
         return fail(c, "E0842", start, end);
     }
+    c.s.bf_last = width as u8;
     return ok;
 }
 
@@ -12619,6 +13203,7 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
             visible = visible | field_package;
         }
         c.s.nf_pub.push(visible);
+        c.s.nf_bits.push(c.s.bf_last);
     }
     while (c.s.nf_at.len() <= k) {
         c.s.nf_at.push(no_index);
@@ -12630,6 +13215,26 @@ fn struct_fields(c: &mut C, v: &View, k: usize): u8 {
     c.s.nf_count[k] = fields;
     c.s.nf_plain[k] = plain;
     c.s.nf_layout[k] = layout;
+    if (c_enum) {
+        while (c.s.ce_at.len() <= k) {
+            c.s.ce_at.push(no_index);
+            c.s.ce_count.push(0);
+        }
+        let ce_first = c.s.ce_name.len() as u32;
+        let members = view::count(v, node, CxfTag.c_enum_members);
+        for (var mi: u32 = 0; mi < members; mi += 1) {
+            let m = child(c, v, node, CxfTag.c_enum_members, mi, ast::k_c_enum_member);
+            if (m != 0) {
+                let mn = c.names.intern(view::name(v, m));
+                let str_id = string(c, v, m, CxfTag.value);
+                let mv = c.names.intern(view::text(v, str_id));
+                c.s.ce_name.push(mn);
+                c.s.ce_val.push(mv);
+            }
+        }
+        c.s.ce_at[k] = ce_first;
+        c.s.ce_count[k] = c.s.ce_name.len() as u32 - ce_first;
+    }
     return ok;
 }
 
@@ -12664,6 +13269,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     var names = ArrayList<u32>.new();
     let ne_first = c.s.ne_type.len() as u32;
     let vn_first = c.s.ne_vn.len() as u32;
+    let vvn_first = c.s.ne_vname.len() as u32;
     c.s.ne_vn.push(variants);
     // The `wraps` variants: name, target, field span (check_wraps).
     var w_var = ArrayList<u32>.new();
@@ -12691,6 +13297,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
             }
         }
         names.push(vid);
+        c.s.ne_vname.push(vid);
         c.f_tmp.extend_from_slice("    variant ".bytes());
         quote(&mut c.f_tmp, vname);
         c.f_tmp.push(b'\n');
@@ -12759,6 +13366,8 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
             }
             field_line(c, "      field ", name, t);
             c.s.ne_type.push(t);
+            c.s.ne_fname.push(fid);
+            c.s.ne_fpub.push(bit(flag(v, f, CxfTag.public_symbol)));
         }
     }
     while (c.s.ne_at.len() <= k) {
@@ -12767,8 +13376,10 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     c.s.ne_at[k] = ne_first;
     while (c.s.ne_vat.len() <= k) {
         c.s.ne_vat.push(no_index);
+        c.s.ne_vvat.push(no_index);
     }
     c.s.ne_vat[k] = vn_first;
+    c.s.ne_vvat[k] = vvn_first;
     return check_wraps(c, &w_var, &w_type, &w_start, &w_end);
 }
 
@@ -14220,6 +14831,7 @@ const job_field: u8 = 3;
 const job_requirements: u8 = 4;
 const job_default: u8 = 5;
 const job_consts: u8 = 6;
+const job_const: u8 = 7;
 
 fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
     let asts = c.g.asts;
@@ -14295,12 +14907,242 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
         r = interface_default(c, v, x);
     } else if (job == job_consts) {
         r = interface_consts(c, v, x);
+    } else if (job == job_const) {
+        r = find_unit_const(c, v);
     } else {
         r = build_instance(c, v, x);
     }
     c.unit = unit;
     c.module_name = module_name;
     return r;
+}
+
+const k_expr_null: u8 = 10;
+
+fn parse_const_int(text: Slice<u8>, out: &mut u64): bool {
+    var base: u64 = 10;
+    var at: usize = 0;
+    if (has_prefix(text, "0x") || has_prefix(text, "0b")) {
+        base = 2;
+        if (text[1] == b'x') {
+            base = 16;
+        }
+        at = 2;
+    }
+    if (at >= text.len()) {
+        return false;
+    }
+    var value: u64 = 0;
+    var previous = false;
+    let max: u64 = 0xffffffffffffffff;
+    while (at < text.len()) {
+        let ch = text[at];
+        if (ch == b'_') {
+            if (!previous || at + 1 == text.len()) {
+                return false;
+            }
+            previous = false;
+            at += 1;
+            continue;
+        }
+        var digit: u64 = 99;
+        if (ch >= b'0' && ch <= b'9') {
+            digit = (ch - b'0') as u64;
+        } else if (ch >= b'a' && ch <= b'f') {
+            digit = (ch - b'a') as u64 + 10;
+        } else if (ch >= b'A' && ch <= b'F') {
+            digit = (ch - b'A') as u64 + 10;
+        }
+        if (digit >= base || value > (max - digit) / base) {
+            return false;
+        }
+        value = value * base + digit;
+        previous = true;
+        at += 1;
+    }
+    *out = value;
+    return true;
+}
+
+fn fold_unit_const_expr(c: &mut C, v: &View, x: u32, depth: u32): bool {
+    if (x == 0 || depth > 8) {
+        return false;
+    }
+    let sub = v.subs[x as usize];
+    if (sub == e_boolean) {
+        c.s.fc_kind = 2;
+        c.s.fc_neg = false;
+        c.s.fc_val = if (slice::eq<u8>(view::name(v, x), "true".bytes())) { 1 } else { 0 };
+        return true;
+    }
+    if (sub == k_expr_null) {
+        c.s.fc_kind = 4;
+        c.s.fc_neg = false;
+        c.s.fc_val = 0;
+        return true;
+    }
+    if (sub == e_float) {
+        c.s.fc_kind = 3;
+        c.s.fc_neg = false;
+        c.s.fc_val = c.names.intern(view::name(v, x)) as u64;
+        return true;
+    }
+    if (sub == e_integer) {
+        let lit = view::num(v, x, CxfTag.literal, 0);
+        if (lit == 0) {
+            var val: u64 = 0;
+            if (!parse_const_int(view::name(v, x), &mut val)) {
+                return false;
+            }
+            c.s.fc_kind = 1;
+            c.s.fc_neg = false;
+            c.s.fc_val = val;
+            return true;
+        }
+        if (lit >= 1 && lit <= 6 && !flag(v, x, CxfTag.embed_pending)) {
+            c.s.fc_kind = 5 + lit as u8;
+            c.s.fc_neg = false;
+            c.s.fc_val = c.names.intern(view::name(v, x)) as u64;
+            return true;
+        }
+        return false;
+    }
+    if (sub == e_unary) {
+        let op = view::name(v, x);
+        if (slice::eq<u8>(op, "-".bytes())) {
+            let a = child(c, v, x, CxfTag.args, 0, ast::k_expr);
+            if (!fold_unit_const_expr(c, v, a, depth + 1)) {
+                return false;
+            }
+            if (c.s.fc_kind == 1 || c.s.fc_kind == 3) {
+                if (c.s.fc_kind == 1 && c.s.fc_val == 0) {
+                    c.s.fc_neg = false;
+                } else {
+                    c.s.fc_neg = !c.s.fc_neg;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == e_name) {
+        let cname = view::name(v, x);
+        if (last_dot(cname, cname.len()) != cname.len()) {
+            return false;
+        }
+        let cid = c.names.find(cname);
+        if (cid == 0) {
+            return false;
+        }
+        let constants = view::count(v, v.root, CxfTag.constants);
+        for (var i: u32 = 0; i < constants; i += 1) {
+            let k = child(c, v, v.root, CxfTag.constants, i, ast::k_constant);
+            if (k != 0 && slice::eq<u8>(view::name(v, k), cname) && !flag(v, k, CxfTag.placeholder)) {
+                let ex = child(c, v, k, CxfTag.expr, 0, ast::k_expr);
+                return fold_unit_const_expr(c, v, ex, depth + 1);
+            }
+        }
+        return false;
+    }
+    if (sub == e_binary) {
+        let op = view::name(v, x);
+        let a = child(c, v, x, CxfTag.args, 0, ast::k_expr);
+        let b = child(c, v, x, CxfTag.args, 1, ast::k_expr);
+        if (!fold_unit_const_expr(c, v, a, depth + 1) || c.s.fc_kind != 1 || c.s.fc_neg) {
+            return false;
+        }
+        let lv = c.s.fc_val;
+        if (!fold_unit_const_expr(c, v, b, depth + 1) || c.s.fc_kind != 1 || c.s.fc_neg) {
+            return false;
+        }
+        let rv = c.s.fc_val;
+        let max: u64 = 0xffffffffffffffff;
+        var out: u64 = 0;
+        if (slice::eq<u8>(op, "+".bytes())) {
+            if (lv > max - rv) { return false; }
+            out = lv + rv;
+        } else if (slice::eq<u8>(op, "-".bytes())) {
+            if (lv < rv) { return false; }
+            out = lv - rv;
+        } else if (slice::eq<u8>(op, "*".bytes())) {
+            if (rv != 0 && lv > max / rv) { return false; }
+            out = lv * rv;
+        } else if (slice::eq<u8>(op, "/".bytes())) {
+            if (rv == 0) { return false; }
+            out = lv / rv;
+        } else if (slice::eq<u8>(op, "%".bytes())) {
+            if (rv == 0) { return false; }
+            out = lv % rv;
+        } else if (slice::eq<u8>(op, "|".bytes())) {
+            out = lv | rv;
+        } else if (slice::eq<u8>(op, "&".bytes())) {
+            out = lv & rv;
+        } else if (slice::eq<u8>(op, "^".bytes())) {
+            out = lv ^ rv;
+        } else if (slice::eq<u8>(op, "<<".bytes())) {
+            if (rv >= 64) { return false; }
+            out = lv << rv;
+        } else if (slice::eq<u8>(op, ">>".bytes())) {
+            if (rv >= 64) { return false; }
+            out = lv >> rv;
+        } else {
+            return false;
+        }
+        c.s.fc_kind = 1;
+        c.s.fc_neg = false;
+        c.s.fc_val = out;
+        return true;
+    }
+    return false;
+}
+
+fn find_unit_const(c: &mut C, v: &View): u8 {
+    var target_name = ArrayList<u8>.new();
+    target_name.extend_from_slice(c.names.bytes_of(c.s.fc_name));
+    let constants = view::count(v, v.root, CxfTag.constants);
+    var found: u32 = 0;
+    for (var i: u32 = 0; i < constants; i += 1) {
+        let k = child(c, v, v.root, CxfTag.constants, i, ast::k_constant);
+        if (k != 0 && slice::eq<u8>(view::name(v, k), target_name.as_slice())) {
+            if (found != 0) {
+                c.s.fc_status = 3;
+                return ok;
+            }
+            found = k;
+        }
+    }
+    if (found == 0) {
+        return ok;
+    }
+    if (c.unit != c.s.fc_caller && !has_prefix(target_name.as_slice(), "$default$")) {
+        if (!flag(v, found, CxfTag.public_symbol) ||
+            is_std_internal(c, c.s.fc_caller, c.unit, c.s.fc_name)) {
+            c.s.fc_status = 2;
+            return ok;
+        }
+    }
+    if (flag(v, found, CxfTag.placeholder)) {
+        c.s.fc_status = 3;
+        return ok;
+    }
+    let tn = child(c, v, found, CxfTag.type_, 0, ast::k_type);
+    let ex = child(c, v, found, CxfTag.expr, 0, ast::k_expr);
+    if (tn == 0 || ex == 0) {
+        c.s.fc_status = 3;
+        return ok;
+    }
+    let ty = body_type(c, v, c.unit, 0, 0, tn, false);
+    if (ty == 0) {
+        c.s.fc_status = 3;
+        return ok;
+    }
+    c.s.fc_type = ty;
+    if (fold_unit_const_expr(c, v, ex, 0)) {
+        c.s.fc_status = 1;
+    } else {
+        c.s.fc_status = 3;
+    }
+    return ok;
 }
 
 fn alias_target(c: &mut C, v: &View, a: usize): u8 {
