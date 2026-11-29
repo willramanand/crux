@@ -3189,7 +3189,7 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
                 punt(b, "method-instance".bytes());
                 return no_record;
             }
-            if (!declare::instance_plain(cx, id, b.g_linear)) {
+            if (!declare::instance_plain(cx, id, b.g_linear, b.unit_index, 0)) {
                 punt(b, "method-instance-bound".bytes());
                 return no_record;
             }
