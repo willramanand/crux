@@ -69,7 +69,11 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 r += flow::param_len(w, r);
             }
             let params = w[at + 3..r];
-            let ret = w[r..r + 5 + w[r + 4] as usize];
+            var r_end = r + 5 + w[r + 4] as usize;
+            if ((w[r] & 4) != 0) {
+                r_end += 1 + w[r_end] as usize;
+            }
+            let ret = w[r..r_end];
             if (body != 0) {
                 if (!cfg::build(&mut b.g, v, body)) {
                     b.out.clear();
@@ -87,7 +91,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 b.out.extend_from_slice("    work -\n".bytes());
             }
             fn_at += 1;
-            at = r + 5 + w[r + 4] as usize;
+            at = r_end;
         }
     }
     return true;
@@ -127,16 +131,29 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
                 }
                 at += n;
             }
-            // Format 6: flags, source, the input name (start, end), further sources + symbols.
+            // Format 6: flags, source, the input name (start, end), further sources + symbols;
+            // when flags & 4, `borrow_field` count + indices.
             if (at + 5 > w.len() || !range_ok(w[at + 2], w[at + 3], bytes)) {
                 return 0xffffffff;
             }
+            let r_flags = w[at];
             let more = w[at + 4] as usize;
             at += 5;
             if (more > w.len() - at) {
                 return 0xffffffff;
             }
             at += more;
+            if ((r_flags & 4) != 0) {
+                if (at >= w.len()) {
+                    return 0xffffffff;
+                }
+                let fields = w[at] as usize;
+                at += 1;
+                if (fields > w.len() - at) {
+                    return 0xffffffff;
+                }
+                at += fields;
+            }
         }
         total += fns;
     }

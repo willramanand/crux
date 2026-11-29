@@ -327,6 +327,12 @@ class BodyWriter {
                 put(pairs, CxfTag_field_indices, narrow(index));
             }
         }
+        // B5 slice 2 part 2: `from p.field` call field path (tag 29).
+        if (e.kind == Expr::Call && !e.borrow_field.empty()) {
+            for (const size_t field : e.borrow_field) {
+                put(pairs, CxfTag_borrow_field, narrow(field));
+            }
+        }
         // B5 slice 2 (format 8): a call's ref-struct result's borrow paths (`BorrowPaths::put`
         // words), one `fields` pair per word.
         if (e.kind == Expr::Call && e.type.ref_struct() && paths.plain(e.type)) {
@@ -435,6 +441,12 @@ void return_facts(const Function* fn, Facts& facts) {
     facts.text(name);
     facts.words.push_back(narrow(symbols.size()));
     facts.words.insert(facts.words.end(), symbols.begin(), symbols.end());
+    if (!fn->borrow_field.empty()) {
+        facts.words.push_back(narrow(fn->borrow_field.size()));
+        for (const size_t field : fn->borrow_field) {
+            facts.words.push_back(narrow(field));
+        }
+    }
 }
 
 // B5 slice 2 (format 8): what borrowing.cpp `analyse` reads of a ref-struct (4) or carried-referent
