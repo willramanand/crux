@@ -142,8 +142,12 @@ fn drain_rx(sock: &udp::UdpSocket, eng: &mut Engine, rx: &mut ArrayList<u8>): bo
                 match e.kind {
                     .interrupted => { continue; },
                     .would_block => { break; },
-                    .connection_reset => { break; },
-                    _ => { return err(Error.from_io(e)); },
+                    // A broken socket / buffer: nothing later can be received either.
+                    .invalid_input => { return err(Error.from_io(e)); },
+                    // NC review NC5: per-datagram trouble (ICMP-driven resets / refusals, an
+                    // oversized or truncated datagram, ...) drops that datagram only, so one
+                    // remote peer can never stop the pump for every connection.
+                    _ => { n += 1; },
                 }
             },
         }

@@ -229,6 +229,8 @@ const WIN_UDP_COALESCED_INFO: c_int = 3;
 const WIN_FIONBIO: u32 = 0x8004667E;
 @target::os("windows")
 const WIN_SIO_UDP_CONNRESET: u32 = 0x9800000C;
+/// `_WSAIOW(IOC_VENDOR, 15)`: off = a TTL-expired ICMP never surfaces as WSAENETRESET on recv.
+const WIN_SIO_UDP_NETRESET: u32 = 0x9800000F;
 @target::os("windows")
 const WIN_SIO_GET_EXT_FN: u32 = 0xC8000006;
 @target::os("windows")
@@ -649,6 +651,18 @@ fn win_configure_socket(sock: usize, is_v6: bool, options: UdpOptions): SockCap 
             sock,
             WIN_SIO_UDP_CONNRESET,
             (&raw mut connreset).cast<void>(),
+            4,
+            null,
+            0,
+            &raw mut ignored,
+            null,
+            null
+        );
+        var netreset: u32 = 0;
+        discard wsa_ioctl(
+            sock,
+            WIN_SIO_UDP_NETRESET,
+            (&raw mut netreset).cast<void>(),
             4,
             null,
             0,
