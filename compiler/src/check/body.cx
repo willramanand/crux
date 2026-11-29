@@ -2857,7 +2857,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     touch(b, e);
     let k = kind(b, cx, v, e);
-    if (ref_kind(b, expected) == table::k_optional && k != e_null && present(b, cx, v, e, expected)) {
+    if (ref_kind(b, expected) == table::k_optional && k != e_null && k != e_match &&
+        present(b, cx, v, e, expected)) {
         return;
     }
     if (k == e_integer && literal(v, e) == lit_text) {
@@ -3088,8 +3089,8 @@ fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let aid = b.ty_id[(at - t_ref) as usize];
-    if (declare::type_second(cx, aid) != error) {
-        punt(b, "try-wrap".bytes());
+    let inner = declare::type_second(cx, aid);
+    if (inner != error && !try_wrap(b, cx, v, e, error, inner)) {
         return;
     }
     let payload = declare::type_operand(cx, aid);
@@ -3099,6 +3100,45 @@ fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     set_type(b, e, t);
+}
+
+// checker.cpp wrap_variant for `try` (D-P3.167): the fn's error enum `outer` has a `wraps`
+// variant whose payload is the operand's error `inner`; true = found. A non-enum error fails
+// E0302; an enum of another unit, a gated variant or a two-step wrap (E0305) punts.
+fn try_wrap(b: &mut B, cx: &mut C, v: &View, e: u32, outer: u32, inner: u32): bool {
+    if (declare::type_kind(cx, outer) == table::k_enum) {
+        let node = declare::plain_enum(cx, outer, b.unit_index);
+        if (node == 0) {
+            punt(b, "try-wrap".bytes());
+            return false;
+        }
+        let variants = view::count(v, node, CxfTag.variants);
+        var at: u32 = 0;
+        var middle = false;
+        for (var i: u32 = 0; i < variants; i += 1) {
+            let x = view::nth(v, node, CxfTag.variants, i);
+            if (view::num(v, x, CxfTag.inactive, 0) != 0 || view::count(v, x, CxfTag.target_conditions) != 0) {
+                punt(b, "try-wrap".bytes());
+                return false;
+            }
+            if (view::num(v, x, CxfTag.wraps, 0) != 0) {
+                let field = declare::payload_type(cx, outer, at);
+                if (field == inner) {
+                    return true;
+                }
+                middle = middle || declare::type_kind(cx, field) == table::k_enum;
+            }
+            at += view::count(v, x, CxfTag.fields);
+        }
+        if (middle) {
+            // A wrapped enum may wrap `inner` itself (E0305 one step only).
+            punt(b, "try-wrap-step".bytes());
+            return false;
+        }
+    }
+    fail_at(b, cx, v, "E0302".bytes(), e,
+            "try requires the enclosing function's error type or an error enum variant that wraps it".bytes());
+    return false;
 }
 
 // checker.cpp Move: the operand's type + constant; a non-place operand must be copyable

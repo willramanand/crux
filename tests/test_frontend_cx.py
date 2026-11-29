@@ -6014,6 +6014,48 @@ fn main(): i32 {
 }
 """,
 }
+BODY_TRY_WRAP_FILES = {
+    "main.cx": """module main;
+
+enum ParseError { bad, empty, }
+
+enum IoError { closed, }
+
+enum AppError { parse wraps ParseError, io wraps IoError, other, }
+
+enum Lone { only, }
+
+fn parse(n: i32): i32 fails ParseError {
+    if (n < 0) {
+        return err(.bad);
+    }
+    return ok(n);
+}
+
+fn run(n: i32): i32 fails AppError {
+    let x = try parse(n);
+    return ok(x + 1);
+}
+
+fn bad(n: i32): i32 fails Lone {
+    let x = try parse(n);
+    return ok(x);
+}
+
+fn maybe(c: bool): i32? {
+    return if c { 1 } else { null };
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_TRY_WRAP_WANT = ["try requires the enclosing function's error type or an error enum variant "
+                      "that wraps it"]
+BODY_TRY_WRAP_BODIES = 5
+BODY_TRY_WRAP_FAILED = 1
+BODY_TRY_WRAP_LINES = ['e 22 "" 340..352 "i32"', 'e 21 "if" 506..530 "i32?"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -6221,6 +6263,8 @@ def body_parity(cruxc, work):
                  BODY_ON_TYPE_FAILED, BODY_ON_TYPE_WANT, BODY_ON_TYPE_LINES)
     body_project(cruxc, work, "bodies-if-expr", BODY_IF_EXPR_FILES, BODY_IF_EXPR_BODIES,
                  BODY_IF_EXPR_FAILED, BODY_IF_EXPR_WANT, BODY_IF_EXPR_LINES)
+    body_project(cruxc, work, "bodies-try-wrap", BODY_TRY_WRAP_FILES, BODY_TRY_WRAP_BODIES,
+                 BODY_TRY_WRAP_FAILED, BODY_TRY_WRAP_WANT, BODY_TRY_WRAP_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
