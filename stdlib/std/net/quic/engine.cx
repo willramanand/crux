@@ -509,6 +509,16 @@ extern C fn cb_remove_cid(
         if let c_in = cid {
             if let ud = user_data {
                 let slot = ud.cast<ConnSlot>();
+                // NC review NC2: CID churn must not grow the slot's list without bound.
+                let key = cid_key_from_ng(&*c_in);
+                var ci: usize = 0;
+                while (ci < (*slot).cids.len()) {
+                    if ((*slot).cids[ci] == key) {
+                        discard (*slot).cids.swap_remove(ci);
+                    } else {
+                        ci += 1;
+                    }
+                }
                 if let eng = (*slot).engine_raw {
                     let st = eng.cast<EngineState>();
                     unregister_cid(&mut *st, &*c_in);
