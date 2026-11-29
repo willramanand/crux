@@ -6701,6 +6701,50 @@ BODY_INTERP_FAILED = 1
 BODY_INTERP_LINES = ['e 0 "abc" 123..133 "std.string.view.StringView"',
                      'e 0 "xyz" 177..192 "std.string.view.StringView"',
                      'e 0 "pqrst" 238..269 "std.string.view.StringView"']
+# D-P3.170: `&raw p` / `&raw mut p` of a place; a projected `*ptr` is no access (no E0830).
+BODY_RAW_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: u64;
+}
+
+fn addr(): const (i32)* {
+    let a: i32 = 4;
+    return &raw a;
+}
+
+fn addr_mut(): u64 {
+    var p = P { x: 1, y: 2 };
+    let q: u64* = &raw mut p.y;
+    let r = &raw p;
+    var xs: i32[3] = [1, 2, 3];
+    let s = &raw mut xs[1];
+    return 0;
+}
+
+fn through(p: P*): i32* {
+    return &raw mut (*p).x;
+}
+
+fn bad(): i32 {
+    let a: i32 = 1;
+    let q = &raw mut a;
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_RAW_WANT = ["`&raw mut` requires a mutable place"]
+BODY_RAW_BODIES = 5
+BODY_RAW_FAILED = 1
+BODY_RAW_LINES = ['e 29 "&raw" 118..124 "const i32*"', 'e 29 "&raw mut" 203..215 "u64*"',
+                  'e 29 "&raw" 230..236 "const main.P*"',
+                  'e 29 "&raw mut" 359..374 "i32*"', 'e 14 "*" 368..372 "main.P"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -6914,6 +6958,8 @@ def body_parity(cruxc, work):
                  BODY_INDEX_OP_FAILED, BODY_INDEX_OP_WANT, BODY_INDEX_OP_LINES)
     body_project(cruxc, work, "bodies-interp", BODY_INTERP_FILES, BODY_INTERP_BODIES,
                  BODY_INTERP_FAILED, BODY_INTERP_WANT, BODY_INTERP_LINES)
+    body_project(cruxc, work, "bodies-raw", BODY_RAW_FILES, BODY_RAW_BODIES, BODY_RAW_FAILED,
+                 BODY_RAW_WANT, BODY_RAW_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
