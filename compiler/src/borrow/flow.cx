@@ -60,6 +60,7 @@ const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
 const e_length: u8 = 27;
+const e_subslice: u8 = 28;
 const e_raw_address: u8 = 29;
 const e_pointer_method: u8 = 30;
 // A PointerMethod's `op` (borrow.cpp `pointer_method`): 1 = `as_ptr` / `as_mut_ptr`, 2 =
@@ -598,6 +599,15 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         if ((bits(v, operand) & tb_borrow) != 0) {
             // carried_references (`&r` of a reference): a later slice.
             f.reason = r_type;
+            return;
+        }
+    } else if (k == e_subslice) {
+        // B5: `base[a..b]`: a view through a reference (`(*r)[..]`) or of a local place.
+        let n = view::count(v, e, CxfTag.args);
+        let base = first_arg(v, e);
+        if ((n != 2 && n != 3) || base == 0 ||
+            (!subslice_inherits(v, subslice_view(v, base)) && !place_ok(v, base, false))) {
+            f.reason = r_place;
             return;
         }
     } else if (k == e_move) {
@@ -1209,6 +1219,9 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
     if (k == e_borrow) {
         return borrow_expr(f, g, v, e);
     }
+    if (k == e_subslice) {
+        return subslice(f, g, v, e);
+    }
     if (k == e_move) {
         let operand = first_arg(v, e);
         let refs = expression(f, g, v, operand, true);
@@ -1284,6 +1297,86 @@ fn places_access(f: &mut F, g: &G, v: &View, e: u32, write: bool, site: u32) {
         access(f, p, write, none, none, none, v.starts[site as usize], v.ends[site as usize]);
     }
     pop_places(f, lo, pool);
+}
+
+// The reference a subslice base `*r` views (borrowing.cpp `subslice`), else 0.
+fn subslice_view(v: &View, base: u32): u32 {
+    if (v.subs[base as usize] != e_dereference || view::count(v, base, CxfTag.args) != 1) {
+        return 0;
+    }
+    let r = first_arg(v, base);
+    if (r == 0 || (bits(v, r) & tb_reference) == 0) {
+        return 0;
+    }
+    return r;
+}
+
+// A shared view is freely copyable and a consumed one (not a place) has no other user: the
+// subview carries the operand's loans instead of a new reborrow.
+fn subslice_inherits(v: &View, r: u32): bool {
+    return r != 0 && ((bits(v, r) & tb_noncopyable) == 0 || !flag(v, r, CxfTag.is_place));
+}
+
+// borrowing.cpp `subslice`: a shared view or a consumed one (not a place) carries the operand's
+// loans; else a shared reservation per base path is held while the bounds run, then the view
+// borrows each path (`&mut` for a mutable view).
+fn subslice(f: &mut F, g: &G, v: &View, e: u32): u64 {
+    let base = first_arg(v, e);
+    let r = subslice_view(v, base);
+    let inherit = subslice_inherits(v, r);
+    let lo = f.pl_kind.len();
+    let pool = f.pl_pool.len();
+    let before = f.held.len();
+    var operand: u64 = 0;
+    if (inherit) {
+        operand = expression(f, g, v, r, true);
+        if (failed(f)) {
+            return 0;
+        }
+        retain(f, operand);
+    } else {
+        place_paths(f, g, v, base, false);
+        if (failed(f)) {
+            return 0;
+        }
+        var reserved = ArrayList<u32>.new();
+        for (var p = lo; p < f.pl_kind.len(); p += 1) {
+            let id = borrow(f, v, e, p, false, none, none);
+            if (failed(f)) {
+                return 0;
+            }
+            var certain: u32 = 0;
+            if (f.pl_certain[p] != 0) {
+                certain = held_certain;
+            }
+            reserved.push(id | certain);
+        }
+        for (var i: usize = 0; i < reserved.len(); i += 1) {
+            f.held.push(reserved[i]);
+        }
+    }
+    let n = view::count(v, e, CxfTag.args);
+    for (var i: u32 = 1; i < n; i += 1) {
+        expression(f, g, v, view::nth(v, e, CxfTag.args, i), false);
+        if (failed(f)) {
+            return 0;
+        }
+    }
+    f.held.truncate(before);
+    if (inherit) {
+        return operand;
+    }
+    let mutable = (bits(v, e) & tb_noncopyable) != 0;
+    var refs: u64 = 0;
+    for (var p = lo; p < f.pl_kind.len(); p += 1) {
+        let id = borrow(f, v, e, p, mutable, none, none);
+        if (failed(f)) {
+            return 0;
+        }
+        refs |= bit(id as usize);
+    }
+    pop_places(f, lo, pool);
+    return refs;
 }
 
 // `&place` / `&mut place`: a loan per place path (borrowing.cpp Borrow).

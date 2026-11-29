@@ -8611,6 +8611,7 @@ def crux_checker(cruxc, work):
     borrow_slice3_parity(cruxc, work)
     borrow_slice4_parity(cruxc, work)
     borrow_calls_parity(cruxc, work)
+    borrow_views_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9394,6 +9395,137 @@ def borrow_calls_parity(cruxc, work):
         check(verdicts.get(name) == "checked" and
               [line[:len("    diag E0000 ")] for line in diags] == want,
               f"borrow calls {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
+# P3.5 B5: subslice views (`a[i..j]`): a shared / `&mut` view of a local, a view through a
+# reference (inherited loans) or a `&mut` one (a reborrow), the shared reservation while the
+# bounds run, and the `for` heads (a view of the sequence) with their note.
+BORROW_VIEW_FILES = {
+    "main.cx": """module main;
+
+fn heads(): i32 {
+    var a: i32[3] = [1, 2, 3];
+    var t = 0;
+    for (v in a) {
+        a[0] = *v;
+        t = t + *v;
+    }
+    return t;
+}
+
+fn heads_view(): i32 {
+    var a: i32[3] = [1, 2, 3];
+    var t = 0;
+    for (v in &a) {
+        a[0] = *v;
+        t = t + *v;
+    }
+    return t;
+}
+
+fn shared_view(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    let s = a[1..3];
+    return s[0];
+}
+
+fn view_held(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    let s = &a[1..3];
+    a[0] = 9;
+    return s[0];
+}
+
+fn mut_view(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    let s = &mut a[1..3];
+    s[0] = 7;
+    return a[1];
+}
+
+fn mut_view_held(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    let s = &mut a[1..3];
+    let n = a[0];
+    s[0] = n;
+    return a[1];
+}
+
+fn through(r: &i32[4]): i32 {
+    let s = (*r)[1..2];
+    return s[0];
+}
+
+fn through_mut(r: &mut i32[4]): i32 {
+    let s = &mut (*r)[1..2];
+    s[0] = 3;
+    return r[0];
+}
+
+fn through_mut_held(r: &mut i32[4]): i32 {
+    let s = &mut (*r)[1..2];
+    r[0] = 4;
+    s[0] = 3;
+    return r[0];
+}
+
+fn bump(a: &mut i32[4]): usize {
+    a[0] = 1;
+    return 2;
+}
+
+fn bound_conflict(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    let s = &a[0..bump(&mut a)];
+    return s[0];
+}
+
+fn main(): i32 {
+    var a: i32[4] = [1, 2, 3, 4];
+    return heads() + heads_view() + shared_view() + view_held() + mut_view() + mut_view_held() +
+           through(&a) + through_mut(&mut a) + through_mut_held(&mut a) +
+           bound_conflict();
+}
+""",
+}
+BORROW_VIEW_FNS = {"heads": "E0202", "heads_view": "E0202", "shared_view": None,
+                   "view_held": "E0202", "mut_view": None, "mut_view_held": "E0202",
+                   "through": None, "through_mut": None, "through_mut_held": "E0202",
+                   "bump": None, "bound_conflict": "E0202", "main": None}
+BORROW_VIEW_TEXT = {"heads": "access conflicts with shared loan at 6:15",
+                    "mut_view_held": "access conflicts with exclusive loan at 45:13",
+                    "bound_conflict": "access conflicts with shared loan at 76:13"}
+
+
+def borrow_views_parity(cruxc, work):
+    """P3.5 B5: each subslice / `for` head fn is checked (not a punt) with the C++ diagnostic."""
+    project = work / "borrow-views"
+    project.mkdir()
+    for file, text in BORROW_VIEW_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-views-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-views-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr,
+              f"borrow views {side}: the conflicts are E0202", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_VIEW_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_VIEW_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow views {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+        if fn in BORROW_VIEW_TEXT:
+            check(diags[:1] and diags[0].endswith(f'"{BORROW_VIEW_TEXT[fn]}"'),
+                  f"borrow views {fn}: {BORROW_VIEW_TEXT[fn]!r} ({diags!r})")
 
 
 def borrow_slice4_parity(cruxc, work):
