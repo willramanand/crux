@@ -17465,8 +17465,7 @@ class Checker {
             return out;
         }
         const auto format = text.substr(colon + 1);
-        if (format.empty() ||
-            std::string_view("DXxBF").find(format[0]) == std::string_view::npos) {
+        if (format.empty() || std::string_view("DXxBF").find(format[0]) == std::string_view::npos) {
             if (!format.empty() &&
                 std::string_view("EeG").find(format[0]) != std::string_view::npos) {
                 s.fail("E0901",
