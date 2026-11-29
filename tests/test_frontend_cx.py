@@ -7797,6 +7797,7 @@ def crux_checker(cruxc, work):
           "selftest check (cxf_check facts + arena bounds)", result)
     borrow_parity(cruxc, work)
     borrow_move_parity(cruxc, work)
+    borrow_loan_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -8133,6 +8134,99 @@ def borrow_move_parity(cruxc, work):
               [line[:len("    diag E0000 ")] for line in diags] == want and
               (code is None or related[-1:] and related[-1].endswith(' "moved here"')),
               f"borrow moves {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
+# P3.5 B4 slice 2: plain-reference loans: a reference param's member read / write, a `&mut`
+# argument reborrowed twice, a local loan dead before the write, a live loan's conflict (punted:
+# its E0202 names the loan's line:col), a reference stored past its source's scope (E0204).
+BORROW_LOAN_FILES = {
+    "main.cx": """module main;
+
+struct P {
+    x: i32;
+    y: i32;
+}
+
+fn get(p: &P): i32 {
+    return p.x;
+}
+
+fn bump(p: &mut P) {
+    p.x += 1;
+}
+
+fn twice(p: &mut P) {
+    bump(p);
+    bump(p);
+}
+
+fn local(): i32 {
+    var q: P = {x: 1, y: 2};
+    let r = &q;
+    let n = get(r);
+    q.x = 3;
+    return n + q.x;
+}
+
+fn conflict(): i32 {
+    var q: P = {x: 1, y: 2};
+    let r = &q;
+    q.x = 2;
+    return get(r);
+}
+
+fn escape(c: bool): i32 {
+    let a = 1;
+    var r = &a;
+    if (c) {
+        let b = 2;
+        r = &b;
+    }
+    return *r;
+}
+
+fn main(): i32 {
+    var p: P = {x: 1, y: 2};
+    twice(&mut p);
+    return get(&p) + local() + conflict() + escape(false);
+}
+""",
+}
+BORROW_LOAN_FNS = {"get": None, "bump": None, "twice": None, "local": None, "conflict": "punt",
+                   "escape": "E0204", "main": None}
+
+
+def borrow_loan_parity(cruxc, work):
+    """P3.5 B4 slice 2: the Crux forward pass with loans: each fn is checked with the C++ first
+    diagnostic, or (a conflict) punts `unsupported conflict`."""
+    project = work / "borrow-loans"
+    project.mkdir()
+    for file, text in BORROW_LOAN_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-loans-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-loans-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0202" in result.stderr and "E0204" in result.stderr,
+              f"borrow loans {side}: the conflict is E0202, the escape E0204", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_LOAN_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_LOAN_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        if code == "punt":
+            check(mine.get(name, [])[-1:] == ["    unsupported conflict"],
+                  f"borrow loans {fn}: punts the conflict ({mine.get(name)!r})")
+            continue
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow loans {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
 
 
 def borrow_parity(cruxc, work):
