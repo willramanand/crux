@@ -9127,6 +9127,24 @@ pub fn plain_field_type(c: &mut C, i: u32): u32 {
     return c.s.nf_type[i as usize];
 }
 
+/// TypeId `t` names a plain enum of unit `u` (not generic, poisoned or a c enum): its
+/// declaration node in unit `u`'s view, else 0.
+pub fn plain_enum(c: &mut C, t: u32, u: u32): u32 {
+    if (c.types.kind(t) != table::k_enum || instance_of(c, t) != 0) {
+        return 0;
+    }
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.n_kind.len() || n - 1 >= c.g.n_unit.len()) {
+        return 0;
+    }
+    let k = n - 1;
+    if (c.n_kind[k] != 1 || c.n_poison[k] != 0 || c.n_generic[k] != 0 || c.n_c[k] != 0 ||
+        c.g.n_unit[k] != u) {
+        return 0;
+    }
+    return c.n_node[k];
+}
+
 /// A program name id's text.
 pub fn name_text(c: &mut C, id: u32): Slice<u8> from c {
     return c.names.bytes_of(id);
