@@ -315,10 +315,19 @@ class Builder {
             }
             expression(*e.args[0], false);
             arms(e.arms, false, [&](MatchArm& arm) {
-                if (arm.body) { // RF2.d.2 (D1068): a leaving block arm
+                if (arm.body && arm.expr) {
+                    // D1107: an `if` arm's statements, in the arm's drop level, then its value.
+                    for (auto& inner : arm.body->statements) {
+                        statement(*inner);
+                    }
+                } else if (arm.body) { // RF2.d.2 (D1068): a leaving block arm
                     statement(*arm.body);
-                } else {
+                }
+                if (arm.expr) {
                     expression(*arm.expr, false);
+                    if (arm.terminates) { // D1107: a `never` call value leaves
+                        jump(exit_block);
+                    }
                 }
             });
             emit({Instruction::Evaluate, -1, &e});
@@ -642,11 +651,9 @@ class ForwardBuilder {
             if (arm->guard) {
                 temporaries(*arm->guard);
             }
-            if (arm->expr) {
-                temporaries(*arm->expr);
-            }
             // RF2.d.2 (D1068): a leaving block arm of a value match (straight-line statements
-            // ending in `return` / panic): its bindings and temporaries join this scope.
+            // ending in `return` / panic): its bindings and temporaries join this scope. D1107:
+            // an `if` arm's statements run before its value.
             if (arm->body) {
                 for (const auto& st : arm->body->statements) {
                     if (!st) {
@@ -658,6 +665,9 @@ class ForwardBuilder {
                         declare(st->symbol);
                     }
                 }
+            }
+            if (arm->expr) {
+                temporaries(*arm->expr);
             }
         }
         if (e.kind == Expr::Temporary) {

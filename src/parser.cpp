@@ -573,6 +573,12 @@ class Parser {
     size_t hidden_destructures = 0;
     // R4-4: statements a destructuring `let` adds after itself; block() splices them in.
     std::vector<S> spliced;
+    // D1107: inside an `if` expression arm block, a last expression statement without `;`
+    // (`{ let t = f(); t + 1 }`) is the arm's value. if_arm sets `tail_allowed` around each of
+    // its direct statements (block() clears it for nested blocks); simple() / stmt() set
+    // `tail_found` when they took such a tail.
+    bool tail_allowed = false;
+    bool tail_found = false;
     // L1 slice 5 (D628): a range value names `std::ops::Range` / `RangeInclusive` through a
     // hidden import (`$Range` / `$RangeInclusive`), added once per module that writes one.
     bool range_value_used = false;
@@ -2718,6 +2724,113 @@ class Parser {
         st->span.end = ts[pos - 1].span.end;
         return st;
     }
+    // D1107: an `if` expression arm `{ statements.. value }`: the last statement, an expression
+    // without `;`, is the arm's value (arm.expr); the statements before it stay arm.body, a
+    // Block (absent when the arm is just `{ value }`). An arm without a value keeps its body
+    // only, which must leave (`return` / panic) like a value match's block arm (D1068). Inside
+    // the arm, `if` not followed by `(` / `let` starts a nested `if` expression.
+    void if_arm(MatchArm& arm) {
+        Guard guard(*this);
+        auto b = std::make_unique<Stmt>();
+        b->kind = Stmt::Block;
+        auto opening = need("{");
+        b->span.start = opening.span.start;
+        // Laid out like a match body: always broken, and no line break after its `}`
+        // (`if c { a } else { b } + 1`, `f(if c { a } else { b }, x)`).
+        mark(opening, SyntaxLayout::Match);
+        const size_t outer_locals = local_names.size();
+        const bool outer_tail = tail_allowed; // a nested `if` expression is the outer arm's tail
+        bool tail = false;
+        while (!at("}") && peek().kind != Token::End) {
+            auto origin = pos;
+            try {
+                tail_allowed = true;
+                tail_found = false;
+                const bool nested_if = at("if") && pos + 1 < ts.size() && ts[pos + 1].text != "(" &&
+                                       ts[pos + 1].text != "let";
+                b->statements.push_back(nested_if ? simple() : stmt());
+                tail_allowed = false;
+                for (auto& part : spliced) {
+                    b->statements.push_back(std::move(part));
+                }
+                spliced.clear();
+                if (tail_found) {
+                    tail = true;
+                    break;
+                }
+            } catch (const Stop&) {
+                tail_allowed = false;
+                spliced.clear();
+                recover(origin, false);
+                ++resyncs;
+            }
+        }
+        tail_allowed = outer_tail;
+        tail_found = false;
+        local_names.resize(std::min(local_names.size(), outer_locals));
+        b->span.end = need("}").span.end;
+        arm.span.end = b->span.end;
+        if (tail) {
+            arm.expr = std::move(b->statements.back()->expr);
+            b->statements.pop_back();
+        }
+        if (!tail || !b->statements.empty()) {
+            arm.body = std::move(b);
+        }
+    }
+    // D1107: `if c { a } else { b }` in expression position (`t` = the taken `if`) is the value
+    // match `Expr::Match` with text "if": args = {c}, arms = {then, else (wildcard)}; the checker
+    // types c as bool and dispatches on it. `else if` nests another such expression as the else
+    // arm's value; `if let PATTERN = v { a } else { b }` is text "if let" with the pattern arm
+    // (the `if let` statement's D-C221 form). `else` is required: the expression needs a value
+    // either way.
+    E if_expression(const Token& t) {
+        Guard guard(*this);
+        auto match = std::make_unique<Expr>();
+        match->kind = Expr::Match;
+        match->text = "if";
+        match->span.start = t.span.start;
+        auto then = std::make_unique<MatchArm>();
+        const size_t outer_locals = local_names.size();
+        if (eat("let")) {
+            then->span.start = peek().span.start;
+            if (let_name_form()) {
+                fail_note("E0901", "`if let name = optional` is not an expression yet", peek().span,
+                          "use `optional ?? fallback`, a `match`, or the `if let` statement");
+            }
+            match->text = "if let";
+            match_pattern(*then);
+            need("=");
+            match->args.push_back(expr(1, false));
+            local_names.insert(local_names.end(), then->bindings.begin(), then->bindings.end());
+        } else {
+            match->args.push_back(expr(1, false));
+            then->span.start = peek().span.start;
+        }
+        if_arm(*then);
+        local_names.resize(outer_locals);
+        auto otherwise = std::make_unique<MatchArm>();
+        otherwise->wildcard = true;
+        if (!at("else")) {
+            fail_note("E0003", "an `if` expression needs an `else` arm", peek().span,
+                      "its value is needed whichever way the condition goes: `if c { a } else "
+                      "{ b }`; a statement `if (c) { .. }` (at the start of a statement) needs "
+                      "no `else`");
+        }
+        otherwise->span.start = take().span.start;
+        if (at("if")) {
+            const auto word = take();
+            otherwise->expr = if_expression(word);
+            tree_limit(*otherwise->expr);
+            otherwise->span.end = otherwise->expr->span.end;
+        } else {
+            if_arm(*otherwise);
+        }
+        match->arms.push_back(std::move(then));
+        match->arms.push_back(std::move(otherwise));
+        match->span.end = ts[pos - 1].span.end;
+        return match;
+    }
     // `ok(` / `err(`: the positional result variant form (a bare `ok` stays an identifier).
     bool result_pattern_follows() const {
         return (at("ok") || at("err")) && pos + 1 < ts.size() && ts[pos + 1].text == "(";
@@ -3141,7 +3254,9 @@ class Parser {
             s.fail("E0122", "target annotations attach to top-level imports and declarations",
                    t.span);
         }
-        if (t.text == "match") {
+        if (t.text == "if") {
+            left = if_expression(t); // D1107
+        } else if (t.text == "match") {
             left = std::make_unique<Expr>();
             left->kind = Expr::Match;
             left->args.push_back(expr(1, false));
@@ -3573,6 +3688,7 @@ class Parser {
         b->span.start = opening.span.start;
         mark(opening, SyntaxLayout::Block);
         const size_t outer_locals = local_names.size();
+        const bool outer_tail = std::exchange(tail_allowed, false); // D1107: nested block
         while (!at("}") && peek().kind != Token::End) {
             auto origin = pos;
             try {
@@ -3588,6 +3704,7 @@ class Parser {
             }
         }
         local_names.resize(std::min(local_names.size(), outer_locals)); // names end with the block
+        tail_allowed = outer_tail;
         b->span.end = need("}").span.end;
         return b;
     }
@@ -3908,7 +4025,9 @@ class Parser {
                 st->expr = value_expr();
             }
         }
-        if (semicolon) {
+        if (semicolon && tail_allowed && st->kind == Stmt::Expression && at("}")) {
+            tail_found = true; // D1107: an `if` expression arm's value
+        } else if (semicolon) {
             if (st->kind == Stmt::Expression && at("}")) {
                 fail_note("E0003", "expected ';', found '}'", peek().span,
                           "a block never yields its last expression: end it with `;`, or write "
@@ -3984,7 +4103,10 @@ class Parser {
         }
         if (at("match")) {
             st->expr = expr(1, true, true);
-            if (st->expr->kind == Expr::Match) {
+            if (tail_allowed && at("}")) {
+                st->kind = Stmt::Expression; // D1107: a match as an `if` expression arm's value
+                tail_found = true;
+            } else if (st->expr->kind == Expr::Match) {
                 st->kind = Stmt::Match;
                 eat(";");
             } else {

@@ -11119,6 +11119,84 @@ fn main(): i32 {
                 "        n += v;\n    }\n    return n;\n}\n")
         self.reject(loop, "E0901", status="unsupported")
 
+    def test_if_expression_values(self):
+        # D1107 (user 2026-11-28, Vortex friction): `if c { a } else { b }` in expression position
+        # (a value match on bool): else-if chains, arms ending in their value after straight-line
+        # statements, leaving arms, never-call arms, moves, nesting, args / fields / returns.
+        source = (
+            "module main;\nimport std::process;\nstruct Item { n: i32; }\n"
+            "struct P { a: i32; b: i32; }\nenum Shape { circle { r: i32 }, dot, }\n"
+            "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+            "fn sign(n: i32): i32 { return if n < 0 { -1 } else if n == 0 { 0 } else { 1 }; }\n"
+            "fn take(it: own Item): i32 { return it.n; }\n"
+            "fn pick(c: bool, a: own Item, b: own Item): own Item {\n"
+            "    let r = if c { move a } else { move b };\n    return move r;\n}\n"
+            "fn blocky(c: bool): i32 {\n"
+            "    let x = if c {\n        let t = 20;\n        let u = t * 2;\n        u + 2\n"
+            "    } else {\n        let k = new Item { n: 7 };\n        k.n\n    };\n    return x;\n}\n"
+            "fn leave(c: bool): i32 { let x = if c { 5 } else { return 9; }; return x + 1; }\n"
+            "fn never(c: bool): i32 { let x = if c { 3 } else { process::exit(4) }; return x; }\n"
+            "fn nested(a: bool, b: bool): i32 { return if a { if b { 1 } else { 2 } } else { 3 }; }\n"
+            "fn area(s: Shape): i32 { return if let .circle { r } = s { r * r } else { 0 }; }\n"
+            "fn choose<T>(c: bool, a: T, b: T): T { return if c { move a } else { move b }; }\n"
+            "const fn k(c: bool): i32 { return if c { let t = 2; t * 3 } else { 1 }; }\n"
+            "const K: i32 = k(true);\n"
+            "fn main(): i32 {\n"
+            "    var total = sign(-5) + sign(0) + sign(9);\n"  # 0
+            "    let p = P { a: if true { 4 } else { 5 }, b: add(if false { 1 } else { 2 }, 3) };\n"
+            "    total += p.a + p.b;\n"  # 9
+            "    total += take(pick(false, new Item { n: 1 }, new Item { n: 2 }));\n"  # 11
+            "    total += blocky(true) + blocky(false);\n"  # 60
+            "    total += leave(true) + leave(false);\n"  # 75
+            "    total += never(true);\n"  # 78
+            "    total += nested(true, true) + nested(true, false) + nested(false, true);\n"  # 84
+            "    let m = match total { 84 => if total > 0 { 1 } else { 2 }, _ => 50, };\n"  # 85
+            "    var n = 1;\n    let q = if n == 1 { n = 5; n * 2 } else { 0 };\n"  # q 10, n 5
+            "    let o: i32? = if total > 0 { 3 } else { null };\n"
+            "    let s = if total > 0 { \"ab\" } else { \"c\" };\n"
+            "    let y: i32 = if total > 80 { 1 } else { 0 } + 1;\n"  # 2
+            "    let own_item = choose<own Item>(true, new Item { n: 5 }, new Item { n: 6 });\n"
+            "    let shapes = area(.circle { r: 3 }) + area(.dot);\n"  # 9
+            "    discard s;\n"
+            "    return total + m + q + n + (o ?? 0) + 2 + y + own_item.n\n"
+            "        + choose<i32>(false, 1, 2) + shapes + K - 85 - 2;\n}\n")
+        # 84 + 1 + 10 + 5 + 3 + 2 + 2 + 5 + 2 + 9 + 6 - 87 = 42
+        self.native(source, exit_code=42)
+        self.native(source, exit_code=42, mode="release")
+        # The statement `if (c) { .. }` keeps its meaning (no else, no value).
+        self.native("module main;\nfn main(): i32 {\n    var n = 0;\n    if (n == 0) { n = 42; }\n"
+                    "    return n;\n}\n", exit_code=42)
+
+    def test_if_expression_rejects(self):
+        # D1107: the value rules of `if` expressions, and the moves / borrows through its arms.
+        head = ("module main;\nstruct Item { n: i32; }\nfn take(it: own Item): i32 { return it.n; }\n"
+                "fn main(): i32 {\n")
+        for body, code, text in (
+                ("let x = if true { 1 };", "E0003", "needs an `else` arm"),
+                ("let x = if true { 1 } else { false };", "E0102", ""),
+                ("let x = if 1 { 1 } else { 2 };", "E0102", "expected bool"),
+                ("let x = if true { 1 } else { let y = 2; };", "E0102", "must end in its value"),
+                ("let x = if true { 1; } else { 2 };", "E0102", "must end in its value"),
+                ("var n = 0; let x = if true { if (n == 0) { n = 1; } n } else { 2 };", "E0901",
+                 "straight-line statements"),
+                ("let a = new Item { n: 1 }; let x = if true { take(move a) } else { 0 }; "
+                 "return a.n + x;", "E0203", ""),
+                ("var a = 1; let r = &mut a; let x = if true { a } else { 0 }; *r = 2; return x;",
+                 "E0202", ""),
+                ("let o = 5; let r = if true { let t = 1; &t } else { &o }; return *r;", "E0204",
+                 "cannot borrow a local of its arm"),
+                ("let o: i32? = 1; let x = if let v = o { v } else { 0 }; return x;", "E0901",
+                 "not an expression yet"),
+        ):
+            with self.subTest(body=body):
+                tail = "" if "return" in body else "\n    return 0;"
+                data = self.reject(head + "    " + body + tail + "\n}\n", code,
+                                   status="unsupported" if code == "E0901" else "error")
+                if text:
+                    messages = " ".join(d["message"] for d in data["diagnostics"]
+                                        if d["code"] == code)
+                    self.assertIn(text, messages)
+
     def test_bounded_fn_alias_and_fn_leaf_instances(self):
         # RF2.d.6 (Rhift F-035 reopened): `type PassFn<T: Tag> = ..` was E0901 "bounds on
         # generic alias parameters are not checked yet"; `ArenaList<&Fn(&mut Pass<T>)>` in a

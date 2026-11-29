@@ -559,6 +559,13 @@ struct Machine {
         }
         case Expr::Match:
             if (const MatchArm* arm = select(e); arm && arm->expr) {
+                if (arm->body) { // D1107: an `if` arm's straight-line statements first
+                    for (const auto& st : arm->body->statements) {
+                        if (statement(*st) != Flow::Normal) {
+                            fail("this `if` arm leaves in const fn evaluation", st->span);
+                        }
+                    }
+                }
                 return eval(*arm->expr);
             }
             fail("this match arm has no value in const fn evaluation", e.span);
@@ -1066,13 +1073,14 @@ struct Subset {
                     return;
                 }
                 locals.insert(arm->symbols.begin(), arm->symbols.end());
-                for (const E* part : {&arm->guard, &arm->expr}) {
-                    if (*part) {
-                        expression(**part);
-                    }
+                if (arm->guard) {
+                    expression(*arm->guard);
                 }
-                if (arm->body) {
+                if (arm->body) { // D1107: an `if` arm's statements come before its value
                     statement(*arm->body);
+                }
+                if (arm->expr) {
+                    expression(*arm->expr);
                 }
             }
             break;

@@ -1551,11 +1551,11 @@ class MayDefs {
                 if (arm->guard) {
                     value(*arm->guard);
                 }
+                if (arm->body) { // D1107: an `if` arm's statements run before its value
+                    statement(*arm->body);
+                }
                 if (arm->expr) {
                     joined = unify(joined, value(*arm->expr));
-                }
-                if (arm->body) {
-                    statement(*arm->body);
                 }
             }
             return joined;
@@ -5638,7 +5638,7 @@ class BorrowChecker {
                 if (arm->guard) { // D649: reads / borrows only (E0313 refuses moves)
                     guard_expression(*arm, branch);
                 }
-                if (arm->body) { // RF2.d.2 (D1068): a leaving block arm (never joins)
+                if (arm->body && !arm->expr) { // RF2.d.2 (D1068): a leaving block arm
                     leaving_arm(*arm->body, branch);
                     close(branch, scope, arm->symbols.data(), arm->symbols.size());
                     --scope;
@@ -5647,7 +5647,24 @@ class BorrowChecker {
                     joined = joined ? unite(std::move(*joined), branch) : std::move(branch);
                     continue;
                 }
+                // D1107: an `if` arm's straight-line statements run before its value, their
+                // bindings in the arm scope (closed with the payload bindings below).
+                std::vector<int> arm_locals = arm->symbols;
+                if (arm->body) {
+                    for (const auto& st : arm->body->statements) {
+                        if (!st || !branch.reachable()) {
+                            continue;
+                        }
+                        simple(*st, branch);
+                        if (st->kind == Stmt::Binding && st->symbol >= 0) {
+                            arm_locals.push_back(st->symbol);
+                        }
+                    }
+                }
                 auto result = expression(*arm->expr, branch);
+                if (arm->terminates) { // D1107: a `never` call value leaves
+                    branch.set_reachable(false);
+                }
                 // sp6f2: under the sparse engine the escape summary decides; a hit replays the
                 // per-reference scan below (raising nothing = E9000).
                 const bool scan = region_checks && branch.reachable() &&
@@ -5656,7 +5673,11 @@ class BorrowChecker {
                     auto origin =
                         root_scopes.find(loans.at(static_cast<size_t>(reference.loan)).path.root);
                     if (origin != root_scopes.end() && origin->second >= scope) {
-                        source.fail("E0204", "a match result cannot borrow an arm-local payload",
+                        source.fail("E0204",
+                                    e.text.starts_with("if")
+                                        ? "an `if` expression value cannot borrow a local of its "
+                                          "arm"
+                                        : "a match result cannot borrow an arm-local payload",
                                     arm->span);
                     }
                 }
@@ -5664,7 +5685,7 @@ class BorrowChecker {
                     throw std::logic_error(
                         "internal error: the replay of a match result check raised nothing");
                 }
-                close(branch, scope, arm->symbols.data(), arm->symbols.size());
+                close(branch, scope, arm_locals.data(), arm_locals.size());
                 --scope;
                 branch.set_held(held);
                 branch.set_held_results(held_results);

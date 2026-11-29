@@ -2225,6 +2225,28 @@ const Backend::MatchSlot& Backend::match_slot(const Expr& e, const Enumeration& 
 }
 // Integer / char match (R2.2): literals -> one `switch`, ranges -> `v - low <=u high - low`
 // tests on the default edge. The checker rejects overlaps, so test order is free.
+// D1107: an `if` expression arm `{ statements.. value }` runs its statements in the arm's
+// scope (the caller's scopes.back()), so the value sees their bindings and they drop with the
+// arm after the value is taken; a body without a value is a leaving block arm (D1068).
+void Backend::arm_statements(const MatchArm& arm) {
+    if (!arm.expr) {
+        statement(*arm.body);
+        return;
+    }
+    for (const auto& inner : arm.body->statements) {
+        if (fn.ended()) {
+            break;
+        }
+        statement(*inner);
+    }
+}
+// D1107: a value arm that calls a `never` fn (a panic) leaves like the `never` call statement.
+void Backend::never_arm(const Expr& value) {
+    discard(value);
+    pending_temporaries.clear();
+    fn.unreachable();
+    fn.set_ended(true);
+}
 Value Backend::matching_values(const Expr& e, const Addr& dest) {
     const auto& type = e.args[0]->type;
     auto value = expression(*e.args[0]);
@@ -2312,13 +2334,18 @@ Value Backend::matching_values(const Expr& e, const Addr& dest) {
         }
         Value result;
         if (arm.body) {
-            statement(*arm.body);
-        } else if (dest) {
-            into(*arm.expr, dest);
-            consume(*arm.expr);
-        } else {
-            result = expression(*arm.expr);
-            consume(*arm.expr);
+            arm_statements(arm);
+        }
+        if (arm.expr && !fn.ended()) {
+            if (arm.terminates) {
+                never_arm(*arm.expr);
+            } else if (dest) {
+                into(*arm.expr, dest);
+                consume(*arm.expr);
+            } else {
+                result = expression(*arm.expr);
+                consume(*arm.expr);
+            }
         }
         if (!fn.ended()) {
             while (pending_temporaries.size() > outer_temporaries.size()) {
@@ -2509,13 +2536,18 @@ Value Backend::matching_struct(const Expr& e, const Addr& dest) {
         }
         Value result;
         if (arm.body) {
-            statement(*arm.body);
-        } else if (dest) {
-            into(*arm.expr, dest);
-            consume(*arm.expr);
-        } else {
-            result = expression(*arm.expr);
-            consume(*arm.expr);
+            arm_statements(arm);
+        }
+        if (arm.expr && !fn.ended()) {
+            if (arm.terminates) {
+                never_arm(*arm.expr);
+            } else if (dest) {
+                into(*arm.expr, dest);
+                consume(*arm.expr);
+            } else {
+                result = expression(*arm.expr);
+                consume(*arm.expr);
+            }
         }
         if (!fn.ended()) {
             while (pending_temporaries.size() > outer_temporaries.size()) {
@@ -2553,7 +2585,9 @@ Value Backend::matching_struct(const Expr& e, const Addr& dest) {
     return result;
 }
 Value Backend::matching(const Expr& e, const Addr& dest) {
-    if (e.args[0]->type.integer() || e.args[0]->type.character()) {
+    // D1107: an `if` expression is a value match on its bool condition.
+    if (e.args[0]->type.integer() || e.args[0]->type.character() ||
+        e.args[0]->type == Type{"bool"}) {
         return matching_values(e, dest);
     }
     if (!e.arms.empty() && std::any_of(e.arms.begin(), e.arms.end(),
@@ -2710,13 +2744,18 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         }
         Value result;
         if (arm.body) {
-            statement(*arm.body);
-        } else if (dest) {
-            into(*arm.expr, dest);
-            consume(*arm.expr);
-        } else {
-            result = expression(*arm.expr);
-            consume(*arm.expr);
+            arm_statements(arm);
+        }
+        if (arm.expr && !fn.ended()) {
+            if (arm.terminates) {
+                never_arm(*arm.expr);
+            } else if (dest) {
+                into(*arm.expr, dest);
+                consume(*arm.expr);
+            } else {
+                result = expression(*arm.expr);
+                consume(*arm.expr);
+            }
         }
         if (!fn.ended()) {
             while (pending_temporaries.size() > outer_temporaries.size()) {

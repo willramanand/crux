@@ -554,6 +554,8 @@ class Backend {
     Value matching(const Expr& e, const Addr& dest = {});
     Value matching_struct(const Expr& e, const Addr& dest = {});
     Value matching_values(const Expr& e, const Addr& dest = {});
+    void arm_statements(const MatchArm& arm);
+    void never_arm(const Expr& value);
     Addr match_field_path(Addr base, const std::vector<size_t>& path, size_t from = 0);
     void test_match_fields(const MatchArm& arm, const Addr& base, bool variant_payload,
                            const std::string& pass_label, const std::string& fail_label);

@@ -7702,7 +7702,7 @@ class Checker {
                        arm->span);
             }
             match_guard(*arm);
-            match_arm_body(*arm, common, statement_context, all_return);
+            match_arm_body(*arm, common, statement_context, all_return, e.text == "if let");
             scopes.pop_back();
         }
         if (!covered) {
@@ -7716,7 +7716,46 @@ class Checker {
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
     }
+    // D1107: `if c { a } else { b }` (parser if_expression, text "if") is a value match on the
+    // bool c: the then arm matches 1 (true), the else arm is the catch-all. Arms follow the value
+    // match rules (match_arm_body): one common type, `never` / leaving arms join any type.
+    void check_if_expression(Expr& e, std::optional<Type> expected) {
+        e.statement_match = false;
+        expression(e.args[0], Type{"bool"});
+        if (e.args[0]->type != Type{"bool"}) {
+            s.fail("E0102",
+                   "an `if` condition must be 'bool', found '" + display_type(e.args[0]->type) +
+                       "'",
+                   e.args[0]->span);
+        }
+        auto& then = *e.arms[0];
+        then.values.clear(); // a generic instance re-checks a clone that has it
+        {
+            MatchArm::ValuePattern truth;
+            truth.span = then.span;
+            truth.low = std::make_unique<Expr>();
+            truth.low->kind = Expr::Integer;
+            truth.low->text = "1";
+            truth.low->span = then.span;
+            truth.low->type = Type{"bool"};
+            truth.low->constant = Wide{1};
+            then.values.push_back(std::move(truth));
+        }
+        bool all_return = true;
+        std::optional<Type> common = std::move(expected);
+        for (auto& arm : e.arms) {
+            scopes.emplace_back();
+            match_arm_body(*arm, common, false, all_return, true);
+            scopes.pop_back();
+        }
+        e.type = common.value_or(Type{"void"});
+        e.terminates = all_return;
+    }
     void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
+        if (e.text == "if") {
+            check_if_expression(e, std::move(expected));
+            return;
+        }
         e.statement_match = statement_context;
         expression(e.args[0]);
         const bool borrowed = e.args[0]->type.reference();
@@ -7960,7 +7999,7 @@ class Checker {
                 }
             }
             match_guard(*arm);
-            match_arm_body(*arm, common, statement_context, all_return);
+            match_arm_body(*arm, common, statement_context, all_return, e.text == "if let");
             scopes.pop_back();
         }
         // H5.4b: exhaustive per configuration: inactive variants need no arm. Payload
@@ -8008,7 +8047,9 @@ class Checker {
     // a block arm of a value-producing match must leave: it ends in `return` or a `never` call
     // (panic) on its one straight-line path. `break` / `continue` and nested control flow in
     // such an arm stay E0901 for now (the borrow checker walks the arm inside the expression).
-    void value_match_block_arm(const MatchArm& arm) {
+    // D1107: an `if` expression arm `{ statements.. value }` (arm.expr after arm.body) takes the
+    // same straight-line statements, and none may leave (the value would be unreachable).
+    void value_match_block_arm(const MatchArm& arm, bool if_arm) {
         const Stmt& body = *arm.body;
         bool straight = body.kind == Stmt::Block;
         bool loop_exit = false;
@@ -8035,40 +8076,77 @@ class Checker {
                 }
             }
         }
+        if (arm.expr) { // D1107: statements before an `if` arm's value
+            if (!straight || arm.terminates) {
+                s.fail("E0901",
+                       "an `if` expression arm supports only straight-line statements (`let`, "
+                       "assignments, calls, `discard`) before its value for now (`return` / "
+                       "`break` / nested control flow: use an `if` statement)",
+                       arm.span);
+            }
+            return;
+        }
         if (arm.terminates && straight) {
             return;
         }
         if (!arm.terminates && !loop_exit) {
             s.fail("E0102",
-                   "a block arm of a value-producing match must leave with `return` or a panic "
-                   "(blocks yield no value); give the value as an expression arm "
-                   "`pattern => value,`",
+                   if_arm ? "an `if` expression arm must end in its value (an expression without "
+                            "`;`: `{ a }`) or leave with `return` or a panic"
+                          : "a block arm of a value-producing match must leave with `return` or "
+                            "a panic (blocks yield no value); give the value as an expression "
+                            "arm `pattern => value,`",
                    arm.span);
             return;
         }
         s.fail("E0901",
-               "a block arm of a value-producing match supports only straight-line statements "
-               "ending in `return` or a panic for now (`break` / `continue` / nested control "
-               "flow: use a match statement)",
+               std::string(if_arm ? "an `if` expression arm"
+                                  : "a block arm of a value-producing "
+                                    "match") +
+                   " supports only straight-line statements ending in `return` or a panic for "
+                   "now (`break` / `continue` / nested control flow: use " +
+                   (if_arm ? "an `if`" : "a match") + " statement)",
                arm.span);
     }
+    // D1107: an expression arm (or an `if` arm's value) that calls a `never` fn (a panic,
+    // `process::exit`) leaves: it joins any arm type, like a leaving block arm. Such a call's
+    // natural type is void (Function::never_result), so a void call is checked without the
+    // arms' expected type and leaves when the checked call terminates.
+    bool void_call_value(const E& value) {
+        if (value->kind != Expr::Call && value->kind != Expr::MethodCall) {
+            return false;
+        }
+        const auto natural = hint(value);
+        return natural && *natural == Type{"void"};
+    }
     void match_arm_body(MatchArm& arm, std::optional<Type>& common, bool statement_context,
-                        bool& all_return) {
+                        bool& all_return, bool if_arm = false) {
         Type arm_type;
         if (arm.body) {
             arm.terminates = statement(*arm.body, false);
             if (!statement_context) {
-                value_match_block_arm(arm);
+                value_match_block_arm(arm, if_arm);
             }
-        } else {
-            expression(arm.expr, common);
-            arm_type = arm.expr->type;
+        }
+        if (arm.expr) {
+            if (!statement_context && void_call_value(arm.expr)) {
+                expression(arm.expr);
+                arm.terminates = arm.expr->terminates;
+                arm_type = arm.expr->type;
+            } else {
+                expression(arm.expr, common);
+                arm_type = arm.expr->type;
+            }
         }
         if (!arm.terminates) {
             if (!common) {
                 common = arm_type;
             } else if (*common != arm_type) {
-                s.fail("E0102", "match arms must have a common result type", arm.span);
+                s.fail("E0102",
+                       if_arm ? "`if` expression arms must have a common type: found '" +
+                                    display_type(*common) + "' and '" + display_type(arm_type) + "'"
+                              : "match arms must have a common result type",
+                       arm.span);
             }
         }
         all_return = all_return && arm.terminates;
@@ -8142,7 +8220,7 @@ class Checker {
             }
             scopes.emplace_back();
             match_guard(*arm);
-            match_arm_body(*arm, common, statement_context, all_return);
+            match_arm_body(*arm, common, statement_context, all_return, e.text == "if let");
             scopes.pop_back();
         }
         std::sort(intervals.begin(), intervals.end(),

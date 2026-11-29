@@ -175,7 +175,9 @@ class Transform {
         }
         for (const auto& arm : e->arms) {
             if (arm_awaits(*arm)) {
-                refuse("an `await` inside a `match` expression arm", arm->span);
+                refuse(e->text.starts_with("if") ? "an `await` inside an `if` expression arm"
+                                                 : "an `await` inside a `match` expression arm",
+                       arm->span);
             }
         }
         const bool short_circuit =
