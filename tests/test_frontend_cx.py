@@ -3091,6 +3091,80 @@ pub fn main(): i32 {
 """,
 }
 
+ASSOC_QUALIFIED_FILES = {
+    "main.cx": """module main;
+
+pub interface Source<T> {
+    type Item;
+    fn get(self: &Self): Self.Item;
+}
+
+pub interface Plain2 {
+    fn id(self: &Self): i32;
+}
+
+pub struct A impl Source<i32>, Source<i64> {
+    x: i32;
+}
+
+type A.Source<i32>.Item = i32;
+type A.Source<i64>.Item = i64;
+
+pub fn A.Source<i32>.get(self: &Self): i32 {
+    return self.x;
+}
+
+pub fn A.Source<i64>.get(self: &Self): i32 {
+    return 0;
+}
+
+pub struct B impl Source<i32> {
+    x: i32;
+}
+
+type B.Source<u8>.Item = u8;
+type B.Item = i32;
+
+pub fn B.get(self: &Self): i32 {
+    return 0;
+}
+
+pub struct C impl Source<i32>, Source<u8> {
+    x: i32;
+}
+
+type C.Item = i32;
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+INDEX_PAIR_FILES = {
+    "main.cx": """module main;
+import std::ops;
+
+pub struct V impl ops::Index, ops::IndexMut {
+    x: i32;
+}
+
+type V.Output = i32;
+
+pub fn V.index(self: &Self, i: usize): &i32 from self {
+    return &self.x;
+}
+
+pub fn V.index_mut(self: &mut Self, i: usize): &mut i64 from self {
+    return &mut self.x;
+}
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 QUALIFIED_LIST_FILES = {
     "main.cx": """module main;
 
@@ -3913,6 +3987,15 @@ def crux_checker(cruxc, work):
         "main::A impl Sized is missing associated constant 'N'; add `const A.N: u32 = ..;`",
         "associated constant 'N' is declared by both Sized and Wide, which B implements",
         "associated constant 'C.K' has type u32, but main::C impl Typed requires u64"])
+    types_parity(cruxc, work, "qualified-associated-types", ASSOC_QUALIFIED_FILES, [
+        "conform list 0", "assoc 0",
+        "'Item' is not an associated type of interface Source as declared for B",
+        "associated type 'Item' is declared by several conformances of C; qualify: type C.I<A>.Item",
+        "'get' does not match the signature Source requires (after Self = main::A)",
+        "main::C impl Source is missing method 'get'; define `fn C.get`"])
+    types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
+        "conform list 0",
+        "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
