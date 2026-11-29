@@ -687,6 +687,43 @@ Implementation notes (c3 part 1, `p3-2e`, 2026-11-28): 3826 → 5278 bodies equa
 - Carry: c3 rest (method calls + receivers, initializers + field defaults, index, if-let / match / patterns,
   null / optionals, module-qualified calls via other units' records, generics), then c4.
 
+Implementation notes (c3 part 2, `p3-2f`, 2026-11-28, PARTIAL): 5278 → 9683 of 32203 bodies equal, 0 diffs.
+- D-P3.79 method calls: a dotted call rooted at a local rewrites like checker.cpp (synthetic receiver Name,
+  `Struct.m` of this unit, by-value deref + coerce / auto `&` / `&mut`, E0102 / E0104, unsafe + arity in C++
+  order); `.len()` on arrays / Slice / SliceMut → Length node (usize).
+- D-P3.80 initializers: plain structs of this unit (named or expected type); unknown / duplicate / missing field
+  errors in C++ order; a missing field with a default = synthetic Name of `$default$S$f`. Defaults other than
+  bool / in-range decimal literals punt (constants phase may have poisoned them); tuple / path / generic punt.
+- D-P3.81 index: array / Slice / SliceMut base derefed through refs (Temporary over a non-place base), index as
+  usize, constant past fixed length E0501, raw pointer E0830, scalar base E0102. D-P3.82: Index nodes are places
+  (assign, borrow). User `ops::Index`, owners, range index (tag 211) punt.
+- D-P3.83 parser MethodCall nodes: receiver expression checked, method via receiver type, call tail shared;
+  non-place receiver gets a Temporary before its borrow.
+- D-P3.84 array literals / repeats vs expected `T[N]` (count + expected-type errors). D-P3.85 binding
+  annotations resolve in the body pass (scalars, plain structs, literal-length arrays, views, refs / raw
+  pointers over those), so no declare resolve side effects reach other units' dumps.
+- D-P3.86 optionals: expression_value presence wrapping (Present nodes), `null` vs expected optional, `move`,
+  optional returns. D-P3.87 `if let` on optional / borrowed-optional scrutinees.
+- D-P3.88 results: `ok(..)` / `err(..)` rewrite to Variant `.ok` / `.err` (column `n_as`), E0102 no expected
+  Result / payload count; `try` needs the enclosing fn's exact error type (E0302), wrap_return no-wrap path;
+  try-wrap / try-new / non-Result punt.
+- D-P3.89 enum variants: `E.v` / contextual `.v` payloadless variants (E0100 unknown, E0102 no expected enum,
+  E0103 missing payload); declare accessor `plain_enum` (same unit, non-generic, non-c enum).
+- D-P3.120 text literals: type = StringView lang item (`std.string.view.StringView`), in checks + hints.
+- Tests: test_frontend_cx `BODY_CALL_*`, `BODY_MORE_*`, `BODY_OPT_*`, `BODY_RESULT_*` projects.
+- Top punts left: member-base 3666 (generic instances; annotated structs 456; other units 426 need declare
+  `n_public` + per-field public), expr-tag-169 module calls 2604, fn-tag-113 generics 2476, method-base 1814,
+  expr-tag-288 1696 / 287 1476 (type args), name 1079, expr-kind-9 1035, stmt-kind-12 match 972, expr-tag-211
+  range index 897, call-path-target 698, expr-kind-29 647, expr-kind-21 601, annotation 508, fn-tag-78 466.
+- Carry (exact): (1) module calls `m::f(..)` (Call text `m.f`, tag 169 = 1): declare accessors to resolve the
+  prefix to a unit (exact_unit with explicit unit; re-exports via exact_member), find the fn record in that
+  unit, record fn visibility (not recorded today) for E0111 "function 'm.f' is private to module m", and give
+  body.cx the target unit's View (at_unit pattern; FRICTION P3.4-1: fn cannot return a View) so `callable`
+  runs there; messages: E0102 arity, E0100 "unknown function 'm.f'", E0110 "unknown or unimported module path
+  'x'", E0830 unsafe, E0003 local root "use '.' for value members; '::' qualifies modules"; body-less targets
+  (intrinsics) + builtins (`target::os`) punt. (2) member-base on annotated / other-unit structs. (3) match +
+  patterns (stmt 12 / expr 21). (4) range index. (5) generics (113 / 287 / 288). Then c4.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
