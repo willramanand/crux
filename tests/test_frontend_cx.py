@@ -7772,6 +7772,82 @@ BODY_BYTE_VIEW_WANT = ["memory::zeroed takes no arguments",
 BODY_BYTE_VIEW_BODIES = 11
 BODY_BYTE_VIEW_FAILED = 4
 BODY_BYTE_VIEW_LINES = []
+BODY_REFLECT_FILES = {
+    "main.cx": """module main;
+
+import std::reflect;
+
+struct Pair {
+    a: u32;
+    b: u64;
+}
+
+fn id_of<T>(): reflect::LayoutId {
+    return reflect::layout_id<T>();
+}
+
+fn pair_id(): reflect::LayoutId {
+    return reflect::layout_id<Pair>();
+}
+
+fn same(): bool {
+    let a = reflect::layout_id<Pair>();
+    let b = id_of<Pair>();
+    return a.hi == b.hi;
+}
+
+fn extra(): reflect::LayoutId {
+    return reflect::layout_id<Pair>(1);
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.209: std::reflect layout_id<T> / reflect_kind<T> / reflect_descriptor<T> (a type
+# parameter) check as pointer methods; a wrong shape is E0102.
+BODY_REFLECT_WANT = ['layout_id<T>() takes one type argument']
+BODY_REFLECT_BODIES = 5
+BODY_REFLECT_FAILED = 1
+BODY_REFLECT_STD = [("std.reflect", "accepts")]
+BODY_ASSERT_FILES = {
+    "main.cx": """module main;
+
+fn positive(x: i32): i32 {
+    assert(x > 0);
+    assert(x < 100, "x stays small");
+    return x;
+}
+
+fn none() {
+    assert();
+}
+
+fn three(x: i32) {
+    assert(x > 0, "a", "b");
+}
+
+fn not_text(x: i32) {
+    assert(x > 0, x);
+}
+
+fn not_bool(x: i32) {
+    assert(x);
+}
+
+fn main(): i32 {
+    return positive(1) - 1;
+}
+""",
+}
+# D-P3.210: `assert(cond)` / `assert(cond, "message")` checks as PointerMethod "assert" over
+# the bool condition (the message drops); a wrong shape is E0102.
+BODY_ASSERT_WANT = ['assert takes a condition and an optional string literal message',
+                    'expected bool, found i32']
+BODY_ASSERT_BODIES = 6
+BODY_ASSERT_FAILED = 4
+BODY_ASSERT_LINES = ['e 30 "assert" 68..100 "void"', 'e 6 "<" 75..82 "bool"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8019,6 +8095,46 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-byte-view", BODY_BYTE_VIEW_FILES,
                  BODY_BYTE_VIEW_BODIES, BODY_BYTE_VIEW_FAILED,
                  BODY_BYTE_VIEW_WANT, BODY_BYTE_VIEW_LINES)
+    std_body_project(cruxc, work, "bodies-reflect", BODY_REFLECT_FILES, BODY_REFLECT_BODIES,
+                     BODY_REFLECT_FAILED, BODY_REFLECT_WANT, BODY_REFLECT_STD)
+    body_project(cruxc, work, "bodies-assert", BODY_ASSERT_FILES, BODY_ASSERT_BODIES,
+                 BODY_ASSERT_FAILED, BODY_ASSERT_WANT, BODY_ASSERT_LINES)
+
+
+def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):
+    """body_project for a project whose std imports' signature dumps still differ (std.reflect):
+    only the bodies blocks compare. The main unit checks as body_project's does, and each
+    `(unit, fn)` of `std_bodies` checks (not unsupported) with the C++ body's lines."""
+    project = work / name
+    project.mkdir()
+    for file, text in files.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts, results = {}, {}
+    for side in ("cxx", "crux"):
+        dump = work / f"types-{name}-{side}.dump"
+        dump.unlink(missing_ok=True)
+        results[side] = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                             "--cache-root", work / (f"cache-{name}-" + side)], project,
+                            CRUX_INTERNAL_DUMP=f"types:{dump}")
+        texts[side] = dict(dump_units(types_text(dump)[1]))
+    check(results["cxx"].returncode == 1 and results["crux"].stderr == results["cxx"].stderr,
+          f"{name}: same diagnostics both sides", results["crux"])
+    main = texts["crux"].get("main", "")
+    check(main != "" and main == texts["cxx"].get("main"), f"{name}: crux unit == cxx unit")
+    check(" unsupported" not in main and main.count("\n  body ") == bodies and
+          main.count(" failed\n") == failed,
+          f"{name}: {bodies} bodies, {failed} failed, none unsupported")
+    missing = [w for w in want if w not in main]
+    check(not missing, f"{name}: sample covers {missing or want}")
+    for unit, fn in std_bodies:
+        blocks = []
+        for side in ("crux", "cxx"):
+            text = texts[side].get(unit, "")
+            at = text.find(f'\n  body "{fn}"')
+            end = text.find("\n  body ", at + 1) if at >= 0 else -1
+            blocks.append(text[at:end if end >= 0 else len(text)] if at >= 0 else "")
+        check(blocks[0] != "" and blocks[0] == blocks[1] and "unsupported" not in blocks[0],
+              f"{name}: {unit} body {fn} checks as the C++ one")
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines, punts=()):

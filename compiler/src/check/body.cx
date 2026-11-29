@@ -5992,6 +5992,40 @@ fn say_ref(b: &mut B, t: u32) {
     }
 }
 
+// checker.cpp assertion (L3, D638; D-P3.210): `assert(cond)` / `assert(cond, "message")`
+// with no fn named `assert` in reach becomes PointerMethod "assert" over the bool condition
+// (the message drops: dump_expr prints arg 0 only).
+fn assertion(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let id = declare::find_name(cx, "assert".bytes()) as usize;
+    if (id != 0 && id < b.fn_by_name.len() && b.fn_by_name[id] != 0) {
+        punt(b, "call-assert".bytes()); // a user fn named assert: find_function
+        return;
+    }
+    let argc = arg_count(b, cx, v, e);
+    var bad = argc == 0 || argc > 2;
+    if (argc == 2) {
+        let m = arg(b, cx, v, e, 1);
+        bad = kind(b, cx, v, m) != e_integer || literal(v, m) != lit_text;
+    }
+    if (bad) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "assert takes a condition and an optional string literal message".bytes());
+        return;
+    }
+    let c = arg(b, cx, v, e, 0);
+    expression(b, cx, v, c, t_bool);
+    if (b.stop) {
+        return;
+    }
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, t_void);
+}
+
+// A checked `assert` call (assertion): its PointerMethod keeps the condition only.
+fn assert_node(b: &mut B, cx: &mut C, v: &View, e: u32, k: u8): bool {
+    return k == e_pointer_method && e < b.n && v.subs[e as usize] == e_call &&
+           slice::eq<u8>(view::name(v, e), "assert".bytes());
+}
+
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
         let rec = module_callee(b, cx, v, e);
@@ -6005,6 +6039,11 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let dot = method_dot(b, v, e);
     if (dot != 0) {
         method_call(b, cx, v, e, dot);
+        return;
+    }
+    if (e < b.n && slice::eq<u8>(view::name(v, e), "assert".bytes()) &&
+        lookup(b, cx, v, e) == no_local) {
+        assertion(b, cx, v, e);
         return;
     }
     let rec = callee(b, cx, v, e);
@@ -6068,6 +6107,9 @@ const mi_zeroed: u32 = 15;
 const mi_read_from: u32 = 16;
 const mi_bytes_of: u32 = 17;
 const mi_bytes_of_mut: u32 = 18;
+const mi_descriptor: u32 = 19;
+const mi_reflect_kind: u32 = 20;
+const mi_layout_id: u32 = 21;
 
 fn intrinsic_op(name: Slice<u8>): u32 {
     if (slice::eq<u8>(name, "size_of".bytes())) {
@@ -6107,6 +6149,12 @@ fn intrinsic_op(name: Slice<u8>): u32 {
         return mi_bytes_of;
     } else if (slice::eq<u8>(name, "bytes_of_mut".bytes())) {
         return mi_bytes_of_mut;
+    } else if (slice::eq<u8>(name, "reflect_descriptor".bytes())) {
+        return mi_descriptor;
+    } else if (slice::eq<u8>(name, "reflect_kind".bytes())) {
+        return mi_reflect_kind;
+    } else if (slice::eq<u8>(name, "layout_id".bytes())) {
+        return mi_layout_id;
     }
     return 0;
 }
@@ -6410,6 +6458,34 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
         } else {
             let pid = type_id(b, cx, byte_ptr);
             result = pointer_code(b, cx, table::k_optional, pid);
+        }
+    } else if (op == mi_descriptor || op == mi_reflect_kind || op == mi_layout_id) {
+        // checker.cpp reflect_builtin's one-type-argument queries (D-P3.209): a concrete
+        // reflect_descriptor<T> runs reflect_check (punt reflect-descriptor).
+        if (argc != 0 || shape != 1) {
+            say(b, name);
+            fail_at(b, cx, v, "E0102".bytes(), e, "<T>() takes one type argument".bytes());
+            return;
+        }
+        let t = type_arg(b, cx, v, e, 0);
+        if (b.stop) {
+            return;
+        }
+        if (op == mi_descriptor && declare::type_kind(cx, t) != table::k_param) {
+            punt(b, "reflect-descriptor".bytes());
+            return;
+        }
+        if (op == mi_reflect_kind) {
+            result = t_u32;
+        } else if (op == mi_descriptor) {
+            result = string_view(b, cx);
+        } else {
+            result = t_none;
+            let nid = declare::find_name(cx, "std.reflect.LayoutId".bytes());
+            if (nid != 0) {
+                let id = declare::make_type(cx, table::k_struct, nid, 0);
+                result = code_of(b, cx, id);
+            }
         }
     } else if (op == mi_zeroed || op == mi_read_from || op == mi_bytes_of || op == mi_bytes_of_mut) {
         result = byte_view(b, cx, v, e, op, name, argc, shape);
@@ -8255,7 +8331,10 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     let t = text(b, cx, v, e);
     let et = own_type(b, e);
     expr_line(b, cx, v, e, d, k, t, et);
-    let n = arg_count(b, cx, v, e);
+    var n = arg_count(b, cx, v, e);
+    if (n > 1 && assert_node(b, cx, v, e, k)) {
+        n = 1;
+    }
     for (var i: u32 = 0; i < n; i += 1) {
         let child = arg(b, cx, v, e, i);
         dump_expr(b, cx, v, child, d + 1);
