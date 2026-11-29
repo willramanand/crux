@@ -88,6 +88,7 @@ const exit_block: u32 = 1;
 /// One body's graphs plus the builders' scratch.
 pub struct G {
     pub bad: bool;
+    pub work: u64;
     // Forward graph: per block.
     pub f_branch: ArrayList<u8>;
     pub f_level: ArrayList<u32>;
@@ -190,6 +191,7 @@ pub struct G {
 pub fn G.new(): G {
     return G {
         bad: false,
+        work: 0,
         f_branch: ArrayList<u8>.new(),
         f_level: ArrayList<u32>.new(),
         f_head: ArrayList<u8>.new(),
@@ -1653,8 +1655,10 @@ fn liveness(g: &mut G, v: &View) {
     g.live_in.clear();
     g.live_in.resize_zeroed(blocks * words);
     if (words == 0) {
+        g.work += g.i_kind.len() as u64;
         return;
     }
+    g.work += g.i_kind.len() as u64;
     for (var b: usize = 0; b < blocks; b += 1) {
         var k = g.i_first[b + 1] as usize;
         while (k > g.i_first[b] as usize) {
@@ -1682,6 +1686,7 @@ fn liveness(g: &mut G, v: &View) {
         var b = blocks;
         while (b > 0) {
             b -= 1;
+            g.work += 1 + (g.l_first[b + 1] - g.l_first[b]) as u64;
             for (var w: usize = 0; w < words; w += 1) {
                 var out: u64 = 0;
                 for (var k = g.l_first[b] as usize; k < g.l_first[b + 1] as usize; k += 1) {
@@ -1743,6 +1748,7 @@ fn points(g: &mut G, v: &View) {
     g.found.clear();
     let words = g.words;
     let n = g.i_kind.len();
+    g.work += g.pt_node.len() as u64 + (n * words) as u64;
     g.rows_ok = words == 0 || n <= row_words / words;
     if (!g.rows_ok || words == 0) {
         return;
@@ -1911,6 +1917,7 @@ fn sift(items: &mut ArrayList<i64>, root: usize, n: usize) {
 /// False (`bad`) when a required child is missing or a jump has no loop.
 pub fn build(g: &mut G, v: &View, body: u32): bool {
     g.bad = false;
+    g.work = 0;
     g.f_branch.clear();
     g.f_level.clear();
     g.f_head.clear();

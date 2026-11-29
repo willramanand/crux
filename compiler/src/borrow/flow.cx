@@ -205,6 +205,13 @@ pub const m_spawn_param: u32 = 65;
 pub const m_defer_temp_res: u32 = 66;
 pub const m_defer_temp_root: u32 = 67;
 pub const m_defer_result_ref: u32 = 68;
+pub const m_budget: u32 = 69;
+
+// B6 work budget constants matching src/borrowing.cpp (`borrow_work_floor`, `borrow_work_per_byte`,
+// `borrow_work_ceiling`).
+const borrow_work_floor: u64 = 5200000;
+const borrow_work_per_byte: u64 = 32;
+const borrow_work_ceiling: u64 = 8000000;
 
 // Local status words.
 const absent: u32 = 0;
@@ -271,6 +278,11 @@ pub struct F {
     pub code: u32;
     pub d_start: u32;
     pub d_end: u32;
+    /// B6 metered work units spent on the last checked body and its budget cutoff.
+    pub work: u64;
+    work_limit: u64;
+    work_bytes: u64;
+    fn_name: ArrayList<u8>;
     /// The related notes in report order: (start, end, text start, text end) per note, the
     /// texts in `note_text`.
     pub notes: ArrayList<u32>;
@@ -489,6 +501,10 @@ pub fn F.new(): F {
         code: 0,
         d_start: 0,
         d_end: 0,
+        work: 0,
+        work_limit: 0,
+        work_bytes: 0,
+        fn_name: ArrayList<u8>.new(),
         notes: ArrayList<u32>.new(),
         note_text: ArrayList<u8>.new(),
         c_loan: 0,
@@ -770,9 +786,12 @@ fn record_sym(f: &mut F, sym: i64, borrow_bits: u32, bt: u32, ob: u32, opt: u32)
 /// (E0202's line:col and notes). Sets `f.reason` (unsupported) or `f.diag` (rejected; m_none =
 /// accepted).
 pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Slice<u32>,
-             from: Slice<u8>, text: Slice<u8>, unit_bytes: Slice<u8>) {
+             from: Slice<u8>, text: Slice<u8>, unit_bytes: Slice<u8>, fn_name: Slice<u8>) {
     f.reason = r_none;
     f.diag = m_none;
+    f.work = g.work;
+    f.fn_name.clear();
+    f.fn_name.extend_from_slice(fn_name);
     f.drop_use = false;
     f.c_drop_use = false;
     f.notes.clear();
@@ -808,6 +827,16 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     }
     f.fn_start = ret[more_end];
     f.fn_end = ret[more_end + 1];
+    var bytes: u64 = 0;
+    if (f.fn_end > f.fn_start) {
+        bytes = (f.fn_end - f.fn_start) as u64;
+    }
+    f.work_bytes = bytes;
+    f.work_limit = work_budget(bytes, 1);
+    charge(f, 0);
+    if (failed(f)) {
+        return;
+    }
     f.ret_fields.clear();
     f.ret_relaxed_dest.clear();
     f.ret_relaxed_src.clear();
@@ -2763,6 +2792,7 @@ fn filter_results(f: &mut F, v: &mut Val) {
 }
 
 fn unknown(f: &mut F, ob: u32, opt: u32): Val {
+    charge(f, 1);
     var abs: u32 = 0;
     if (opt != 0) {
         abs = (((1 as u64) << (opt as u64)) - 1) as u32;
@@ -2836,6 +2866,7 @@ fn store_value(f: &mut F, at: usize, val: Val, level: u32) {
 fn store(f: &mut F, at: usize, val: Val, level: u32, v: &View, s: u32) {
     for (var r = bs_next_bit(f, val.refs, no_ref); r != no_ref;
          r = bs_next_bit(f, val.refs, r)) {
+        charge(f, 1);
         let id = f.rf_loan[r] as usize;
         if (f.ln_kind[id] != root_local) {
             continue;
@@ -2940,6 +2971,10 @@ fn check_results(f: &mut F, v: &View, start: u32, end: u32, error_exit: bool) {
         return;
     }
     let locals = f.syms.len();
+    charge(f, 1 + locals as u64);
+    if (failed(f)) {
+        return;
+    }
     var linear: usize = no_ref;
     for (var slot: usize = 0; slot < locals; slot += 1) {
         if (f.cur[k_w * slot] == absent) {
@@ -3063,6 +3098,9 @@ fn forward(f: &mut F, g: &G, v: &View) {
     enqueue(f, g, 0);
     var initial = true;
     while (f.heap.len() > 0) {
+        if (failed(f)) {
+            return;
+        }
         let at = pop(f) as usize;
         f.queued[at] = 0;
         var have = false;
@@ -3075,6 +3113,9 @@ fn forward(f: &mut F, g: &G, v: &View) {
             initial = false;
         }
         for (var p = g.p_first[at] as usize; p < g.p_first[at + 1] as usize; p += 1) {
+            if (failed(f)) {
+                return;
+            }
             let edge = g.p_order[p] as usize;
             if (f.has_out[edge] == 0) {
                 continue;
@@ -3097,6 +3138,9 @@ fn forward(f: &mut F, g: &G, v: &View) {
         }
         if (g.f_head[at] != 0 && f.has_entry[at] != 0) {
             // unite(*entry[at], *joined): the entry is `mine`.
+            let jdef0 = f.joined_def;
+            let dc0 = def_entry_count(f, jdef0);
+            charge(f, 1 + dc0);
             for (var l: usize = 0; l < w / k_w; l += 1) {
                 let base = at * w + k_w * l;
                 let j = k_w * l;
@@ -3111,6 +3155,9 @@ fn forward(f: &mut F, g: &G, v: &View) {
         }
         if (f.has_entry[at] != 0 && f.entry_def[at] == f.joined_def) {
             // State equality: a move site is display only (borrowing.cpp MoveSite ==).
+            let jdef1 = f.joined_def;
+            let dc1 = def_entry_count(f, jdef1);
+            charge(f, 1 + f.held.len() as u64 + dc1);
             var same = true;
             for (var i: usize = 0; i < w; i += 1) {
                 let word = i % k_w;
@@ -3126,6 +3173,9 @@ fn forward(f: &mut F, g: &G, v: &View) {
                 continue;
             }
         }
+        let jdef2 = f.joined_def;
+        let dc2 = def_entry_count(f, jdef2);
+        charge(f, 1 + f.held.len() as u64 + dc2);
         for (var i: usize = 0; i < w; i += 1) {
             f.entry[at * w + i] = f.joined[i];
         }
@@ -3189,6 +3239,9 @@ fn set_slot_word(f: &mut F, kind: u8, at: usize, val: u32) {
 // joined = unite(joined, outs[edge]) (Dense::unite, join_local per local).
 fn unite_out(f: &mut F, edge: usize) {
     let w = f.w;
+    let odef = f.outs_def[edge];
+    let dc = def_entry_count(f, odef);
+    charge(f, 1 + f.held.len() as u64 + dc);
     for (var l: usize = 0; l < w / k_w; l += 1) {
         let base = edge * w + k_w * l;
         let j = k_w * l;
@@ -3293,6 +3346,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
     f.held_results = 0;
     for (var t = g.t_first[at] as usize; t < g.t_first[at + 1] as usize; t += 1) {
         if (!f.reachable || failed(f)) {
+            return;
+        }
+        charge(f, 1);
+        if (failed(f)) {
             return;
         }
         let step = g.t_order[t] as usize;
@@ -3419,6 +3476,10 @@ fn transfer(f: &mut F, g: &G, v: &View, at: usize) {
 
 // borrowing.cpp `simple`, then clear_held and the prune at the statement's After point.
 fn simple(f: &mut F, g: &G, v: &View, s: u32) {
+    charge(f, 1);
+    if (failed(f)) {
+        return;
+    }
     let k = v.subs[s as usize];
     if (k == s_binding) {
         let dest = view::num(v, s, CxfTag.destructure, 0);
@@ -3794,7 +3855,11 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
 }
 
 fn close_sym_list(f: &mut F, level: u32, syms: Slice<i64>) {
-    if (!f.reachable) {
+    if (!f.reachable || failed(f)) {
+        return;
+    }
+    charge(f, syms.len() as u64);
+    if (failed(f)) {
         return;
     }
     drop_def(f, level);
@@ -3882,6 +3947,10 @@ fn prune(f: &mut F, g: &G, instr: u32) {
 // references held (retain), the prune at the expression's point. Returns Val.
 fn expression(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): Val {
     if (!f.reachable || failed(f)) {
+        return empty_val();
+    }
+    charge(f, 1);
+    if (failed(f)) {
         return empty_val();
     }
     let mark = f.held.len();
@@ -6918,6 +6987,10 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
         return;
     }
     for (var id = bs_next_bit(f, live, no_ref); id != no_ref; id = bs_next_bit(f, live, id)) {
+        charge(f, 1);
+        if (failed(f)) {
+            return;
+        }
         if (!write && f.ln_mut[id] == 0) {
             continue;
         }
@@ -6964,6 +7037,13 @@ fn access(f: &mut F, p: usize, write: bool, ignore: u32, limit: u32, site: u32, 
 // of the first `limit` held entries holds; `f.live_certain` = those of a Ready holder's only
 // reference and of the certain held entries.
 fn active(f: &mut F, ignore: u32, limit: u32): u32 {
+    var n = f.held.len();
+    if (limit != none && (limit as usize) < n) {
+        n = limit as usize;
+    }
+    let cdef = f.cur_def;
+    let dc = def_entry_count(f, cdef);
+    charge(f, 1 + f.holders.len() as u64 + dc + n as u64);
     var live: u32 = 0;
     var certain: u32 = 0;
     for (var h: usize = 0; h < f.holders.len(); h += 1) {
@@ -7017,10 +7097,6 @@ fn active(f: &mut F, ignore: u32, limit: u32): u32 {
                 }
             }
         }
-    }
-    var n = f.held.len();
-    if (limit != none && (limit as usize) < n) {
-        n = limit as usize;
     }
     for (var i: usize = 0; i < n; i += 1) {
         let entry = f.held[i];
@@ -8736,6 +8812,17 @@ pub fn message_text(out: &mut ArrayList<u8>, f: &F) {
     } else if (m == m_defer_result_ref) {
         out.extend_from_slice(
             "a deferred call cannot take '&mut' to result-bearing storage".bytes());
+    } else if (m == m_budget) {
+        out.extend_from_slice("borrow analysis of '".bytes());
+        out.extend_from_slice(f.fn_name.as_slice());
+        out.extend_from_slice("' exceeds its work budget (".bytes());
+        decimal64(out, f.work);
+        out.extend_from_slice(" > ".bytes());
+        decimal64(out, f.work_limit);
+        out.extend_from_slice(" for ".bytes());
+        decimal64(out, f.work_bytes);
+        out.extend_from_slice(
+            " source bytes); split the function or pass --borrow-work-scale 0".bytes());
     }
 }
 
@@ -9587,4 +9674,63 @@ fn join_def(f: &mut F, a: u32, b: u32): u32 {
     return intern_def(f, sites.as_slice(), scopes.as_slice(), certs.as_slice(),
                       arg_firsts.as_slice(), arg_lens.as_slice(), a_refs.as_slice(),
                       a_tags.as_slice(), a_abs.as_slice(), a_term.as_slice());
+}
+
+fn sat_mul(a: u64, b: u64): u64 {
+    let max: u64 = 0xffffffffffffffff;
+    if (b != 0 && a > max / b) {
+        return max;
+    }
+    return a * b;
+}
+
+fn work_budget(source_bytes: u64, scale: u64): u64 {
+    if (scale == 0) {
+        return 0xffffffffffffffff;
+    }
+    var base = sat_mul(borrow_work_per_byte, source_bytes);
+    if (base < borrow_work_floor) {
+        base = borrow_work_floor;
+    }
+    if (base > borrow_work_ceiling) {
+        base = borrow_work_ceiling;
+    }
+    return sat_mul(base, scale);
+}
+
+fn charge(f: &mut F, units: u64) {
+    let max: u64 = 0xffffffffffffffff;
+    if (units > max - f.work) {
+        f.work = max;
+    } else {
+        f.work += units;
+    }
+    if (!failed(f) && f.work > f.work_limit) {
+        fail(f, 2, m_budget, f.fn_start, f.fn_end);
+    }
+}
+
+fn def_entry_count(f: &mut F, id: u32): u64 {
+    if (id == 0) {
+        return 0;
+    }
+    return f.df_len[id as usize] as u64;
+}
+
+fn decimal64(out: &mut ArrayList<u8>, value: u64) {
+    var buf: u8[20] = [0; 20];
+    var n: usize = 0;
+    var v = value;
+    while (true) {
+        buf[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    while (n > 0) {
+        n -= 1;
+        out.push(buf[n]);
+    }
 }

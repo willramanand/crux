@@ -91,7 +91,8 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                 }
                 graphs(&mut b.out, &b.g);
                 flow::check(&mut b.f, &b.g, v, body, params, ret,
-                            bytes[w[r + 2] as usize..w[r + 3] as usize], text, bytes);
+                            bytes[w[r + 2] as usize..w[r + 3] as usize], text, bytes,
+                            bytes[w[at] as usize..w[at + 1] as usize]);
                 verdict(&mut b.out, &b.f);
                 if (b.f.reason != flow::r_none) {
                     b.unsupported += 1;
@@ -271,7 +272,13 @@ fn verdict(out: &mut ArrayList<u8>, f: &F) {
     if (f.diag == flow::m_none) {
         return;
     }
-    out.extend_from_slice("    diag E0".bytes());
+    if (f.code < 10) {
+        out.extend_from_slice("    diag E000".bytes());
+    } else if (f.code < 100) {
+        out.extend_from_slice("    diag E00".bytes());
+    } else {
+        out.extend_from_slice("    diag E0".bytes());
+    }
     number(out, f.code as u64);
     out.push(b' ');
     number(out, f.d_start as u64);
