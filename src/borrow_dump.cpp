@@ -239,6 +239,11 @@ std::string borrow_dump_diagnostics(const Source& source, size_t first) {
         const auto& d = source.diagnostics[k];
         out += "    diag " + d.code + ' ' + std::to_string(d.span.start) + ".." +
                std::to_string(d.span.end) + ' ' + quote_text(d.message) + '\n';
+        // P3.5 B4 (D-P3.191): the related notes in report order, at their byte spans.
+        for (const auto& [location, message] : d.related) {
+            out += "      related " + std::to_string(location.bytes.start) + ".." +
+                   std::to_string(location.bytes.end) + ' ' + quote_text(message) + '\n';
+        }
     }
     return out;
 }

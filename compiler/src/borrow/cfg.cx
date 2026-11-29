@@ -92,6 +92,8 @@ pub struct G {
     pub f_branch: ArrayList<u8>;
     pub f_level: ArrayList<u32>;
     pub f_head: ArrayList<u8>;
+    /// B4: per block the stmt node its If / Loop / Match branch evaluates (0 = a goto).
+    pub f_stmt: ArrayList<u32>;
     // Forward edges, steps and declarations in creation order.
     pub f_from: ArrayList<u32>;
     pub f_to: ArrayList<u32>;
@@ -100,6 +102,11 @@ pub struct G {
     pub s_level: ArrayList<u32>;
     pub s_scope: ArrayList<u32>;
     pub s_count: ArrayList<u32>;
+    /// B4: per step its stmt node (Enter / Simple / Return / Prune) or arm node (ArmExpr /
+    /// ArmGuard); 0 = none (Close / ClearHeld / End).
+    pub s_node: ArrayList<u32>;
+    // The stmt (or arm) node whose steps are being emitted.
+    node: u32;
     pub sc_size: ArrayList<u32>;
     pub d_scope: ArrayList<u32>;
     pub d_symbol: ArrayList<u32>;
@@ -152,6 +159,9 @@ pub struct G {
     // `group` / `rank` outputs and scratch.
     pub e_first: ArrayList<u32>;
     pub e_order: ArrayList<u32>;
+    /// B4: per block its predecessor edges in creation order.
+    pub p_first: ArrayList<u32>;
+    pub p_order: ArrayList<u32>;
     pub t_first: ArrayList<u32>;
     pub t_order: ArrayList<u32>;
     pub c_first: ArrayList<u32>;
@@ -171,6 +181,7 @@ pub fn G.new(): G {
         f_branch: ArrayList<u8>.new(),
         f_level: ArrayList<u32>.new(),
         f_head: ArrayList<u8>.new(),
+        f_stmt: ArrayList<u32>.new(),
         f_from: ArrayList<u32>.new(),
         f_to: ArrayList<u32>.new(),
         s_block: ArrayList<u32>.new(),
@@ -178,6 +189,8 @@ pub fn G.new(): G {
         s_level: ArrayList<u32>.new(),
         s_scope: ArrayList<u32>.new(),
         s_count: ArrayList<u32>.new(),
+        s_node: ArrayList<u32>.new(),
+        node: 0,
         sc_size: ArrayList<u32>.new(),
         d_scope: ArrayList<u32>.new(),
         d_symbol: ArrayList<u32>.new(),
@@ -222,6 +235,8 @@ pub fn G.new(): G {
         live_in: ArrayList<u64>.new(),
         e_first: ArrayList<u32>.new(),
         e_order: ArrayList<u32>.new(),
+        p_first: ArrayList<u32>.new(),
+        p_order: ArrayList<u32>.new(),
         t_first: ArrayList<u32>.new(),
         t_order: ArrayList<u32>.new(),
         c_first: ArrayList<u32>.new(),
@@ -279,7 +294,7 @@ fn child_kind(kind: u8, tag: u32): u8 {
     if (kind == ast::k_stmt) {
         if (tag == CxfTag.symbol.raw() || tag == CxfTag.loop_depth.raw() ||
             tag == CxfTag.value_first.raw() || tag == CxfTag.borrow_bits.raw() ||
-            tag == CxfTag.op.raw()) {
+            tag == CxfTag.op.raw() || tag == CxfTag.destructure.raw()) {
             return 0;
         }
         if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
@@ -296,7 +311,9 @@ fn child_kind(kind: u8, tag: u32): u8 {
     if (kind == ast::k_expr) {
         if (tag == CxfTag.symbol.raw() || tag == CxfTag.terminates.raw() ||
             tag == CxfTag.operands_first.raw() || tag == CxfTag.constant.raw() ||
-            tag == CxfTag.borrow_bits.raw() || tag == CxfTag.link_name.raw()) {
+            tag == CxfTag.borrow_bits.raw() || tag == CxfTag.link_name.raw() ||
+            tag == CxfTag.is_place.raw() || tag == CxfTag.borrow_source.raw() ||
+            tag == CxfTag.op.raw()) {
             return 0;
         }
         if (tag == CxfTag.args.raw()) {
@@ -390,6 +407,7 @@ fn f_block(g: &mut G): u32 {
     g.f_branch.push(br_goto);
     g.f_level.push(0);
     g.f_head.push(0);
+    g.f_stmt.push(0);
     return (g.f_branch.len() - 1) as u32;
 }
 
@@ -414,6 +432,11 @@ fn f_step(g: &mut G, kind: u8, level: i64, scope: u32, count: u32) {
     g.s_level.push(level as u32);
     g.s_scope.push(scope);
     g.s_count.push(count);
+    var node: u32 = 0;
+    if (kind != st_close && kind != st_clear_held && kind != st_end) {
+        node = g.node;
+    }
+    g.s_node.push(node);
 }
 
 fn emit(g: &mut G, kind: u8) {
@@ -458,6 +481,7 @@ fn close(g: &mut G) {
 fn branch(g: &mut G, kind: u8) {
     g.f_branch[g.cur as usize] = kind;
     g.f_level[g.cur as usize] = g.level as u32;
+    g.f_stmt[g.cur as usize] = g.node;
 }
 
 fn f_jump(g: &mut G, target: u32, target_level: i64) {
@@ -568,6 +592,13 @@ fn f_statement(g: &mut G, v: &View, s: u32) {
         g.bad = true;
         return;
     }
+    let outer = g.node;
+    g.node = s;
+    f_statement_at(g, v, s);
+    g.node = outer;
+}
+
+fn f_statement_at(g: &mut G, v: &View, s: u32) {
     emit(g, st_enter);
     let k = sub(v, s);
     if (k == s_block) {
@@ -680,14 +711,18 @@ fn f_match(g: &mut G, v: &View, s: u32) {
         }
         let guard = child(v, arm, CxfTag.guard);
         if (guard != 0) {
+            g.node = arm;
             emit(g, st_arm_guard);
+            g.node = s;
             temps(g, v, guard);
         }
         let body = child(v, arm, CxfTag.body);
         if (body != 0) {
             f_statements(g, v, body);
         } else {
+            g.node = arm;
             emit(g, st_arm_expr);
+            g.node = s;
             temps(g, v, child(v, arm, CxfTag.expr));
         }
         close(g);
@@ -718,7 +753,7 @@ fn f_while(g: &mut G, v: &View, s: u32) {
         next = f_block(g);
     }
     f_edge(g, head, body);
-    if (cond != 0 && !flag(v, cond, CxfTag.constant)) {
+    if (cond != 0 && view::num(v, cond, CxfTag.constant, 0) != 1) {
         f_edge(g, head, exit);
     }
     f_loop_push(g, exit, next);
@@ -1658,8 +1693,8 @@ fn find(items: Slice<i64>, value: i64): usize {
     return 0xffffffff;
 }
 
-// Heap sort ascending, then drops repeats.
-fn sort_unique(items: &mut ArrayList<i64>) {
+/// Heap sort ascending, then drops repeats.
+pub fn sort_unique(items: &mut ArrayList<i64>) {
     let n = items.len();
     var start = n / 2;
     while (start > 0) {
@@ -1724,6 +1759,9 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     g.s_level.clear();
     g.s_scope.clear();
     g.s_count.clear();
+    g.s_node.clear();
+    g.node = 0;
+    g.f_stmt.clear();
     g.sc_size.clear();
     g.d_scope.clear();
     g.d_symbol.clear();
@@ -1769,6 +1807,7 @@ pub fn build(g: &mut G, v: &View, body: u32): bool {
     }
     sort_unique(&mut g.addressed);
     group(g.f_from.as_slice(), g.f_branch.len(), &mut g.e_first, &mut g.e_order);
+    group(g.f_to.as_slice(), g.f_branch.len(), &mut g.p_first, &mut g.p_order);
     group(g.s_block.as_slice(), g.f_branch.len(), &mut g.t_first, &mut g.t_order);
     group(g.d_scope.as_slice(), g.sc_size.len(), &mut g.c_first, &mut g.c_order);
     group(g.l_from.as_slice(), g.l_head.len(), &mut g.l_first, &mut g.l_order);

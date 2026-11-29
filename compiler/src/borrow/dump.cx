@@ -1,12 +1,15 @@
 // The borrow checker port's dump (P3.5, docs/architecture/frontend-crux.md "P3.5 plan";
 // src/borrow_dump.cpp has the `crux-borrow-1` format). The host passes the fns its borrow pass
 // checked, in check order, plus their bodies (the body arena). B1 prints each body's two CFGs
-// (borrow::cfg); the work / diag lines stay `unsupported not-ported` (a counted partial skip in
-// frontend_diff.py's `borrow` mode) until B2-B5 port the analysis.
+// (borrow::cfg); B4 checks the bodies borrow::flow supports: `work -` (the budget meter is B6)
+// plus the first diagnostic and its related notes, else `unsupported <reason>` (a counted partial
+// skip in frontend_diff.py's `borrow` mode).
 module borrow::dump;
 
 import borrow::cfg;
 import borrow::cfg::G;
+import borrow::flow;
+import borrow::flow::F;
 import check::view::View;
 import std::collection::ArrayList;
 
@@ -15,19 +18,21 @@ pub struct Bo {
     pub out: ArrayList<u8>;
     pub unsupported: u32;
     g: G;
+    f: F;
 }
 
 pub fn Bo.new(): Bo {
-    return Bo { out: ArrayList<u8>.new(), unsupported: 0, g: G.new() };
+    return Bo { out: ArrayList<u8>.new(), unsupported: 0, g: G.new(), f: F.new() };
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 3;
+const facts_format: u32 = 4;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
 /// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
 /// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
-/// fn count and per fn its link name (start, end); strings index `bytes`. `v`'s root has one
+/// fn count and per fn its link name (start, end), parameter count and per parameter (symbol,
+/// borrow_bits); strings index `bytes`. `v`'s root has one
 /// `body` pair per fn in the same order (0 = no body).
 pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
     b.out.clear();
@@ -56,6 +61,7 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
             b.out.push(b'\n');
             // bodies_ok: the root holds only its fns' `body` pairs, in order.
             let body = v.extra[v.firsts[v.root as usize] as usize + 2 * fn_at as usize + 1];
+            let params = w[at + 3..at + 3 + 2 * w[at + 2] as usize];
             if (body != 0) {
                 if (!cfg::build(&mut b.g, v, body)) {
                     b.out.clear();
@@ -63,11 +69,16 @@ pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
                     return false;
                 }
                 graphs(&mut b.out, &b.g);
+                flow::check(&mut b.f, &b.g, v, body, params);
+                verdict(&mut b.out, &b.f);
+                if (b.f.reason != flow::r_none) {
+                    b.unsupported += 1;
+                }
+            } else {
+                b.out.extend_from_slice("    work -\n".bytes());
             }
-            b.out.extend_from_slice("    unsupported not-ported\n".bytes());
-            b.unsupported += 1;
             fn_at += 1;
-            at += 2;
+            at += 3 + 2 * w[at + 2] as usize;
         }
     }
     return true;
@@ -87,14 +98,19 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
         }
         let fns = w[at + 2] as usize;
         at += 3;
-        if (fns > (w.len() - at) / 2) {
+        if (fns > (w.len() - at) / 3) {
             return 0xffffffff;
         }
         for (var f: usize = 0; f < fns; f += 1) {
-            if (!range_ok(w[at], w[at + 1], bytes)) {
+            if (at + 3 > w.len() || !range_ok(w[at], w[at + 1], bytes)) {
                 return 0xffffffff;
             }
-            at += 2;
+            let params = w[at + 2] as usize;
+            at += 3;
+            if (params > (w.len() - at) / 2) {
+                return 0xffffffff;
+            }
+            at += 2 * params;
         }
         total += fns;
     }
@@ -102,6 +118,38 @@ fn words_ok(w: Slice<u32>, bytes: usize): usize {
         return 0xffffffff;
     }
     return total;
+}
+
+// borrow_dump.cpp `cxx_body` / `borrow_dump_diagnostics`: the fn's work / diag / related lines.
+fn verdict(out: &mut ArrayList<u8>, f: &F) {
+    if (f.reason != flow::r_none) {
+        out.extend_from_slice("    unsupported ".bytes());
+        flow::reason_text(out, f.reason);
+        out.push(b'\n');
+        return;
+    }
+    out.extend_from_slice("    work -\n".bytes());
+    if (f.diag == flow::m_none) {
+        return;
+    }
+    out.extend_from_slice("    diag E0".bytes());
+    number(out, f.code as u64);
+    out.push(b' ');
+    number(out, f.d_start as u64);
+    out.extend_from_slice("..".bytes());
+    number(out, f.d_end as u64);
+    out.push(b' ');
+    var text = ArrayList<u8>.new();
+    flow::message_text(&mut text, f.diag);
+    quote(out, text.as_slice());
+    out.push(b'\n');
+    if (f.related) {
+        out.extend_from_slice("      related ".bytes());
+        number(out, f.r_start as u64);
+        out.extend_from_slice("..".bytes());
+        number(out, f.r_end as u64);
+        out.extend_from_slice(" \"moved here\"\n".bytes());
+    }
 }
 
 // borrow_dump.cpp `cfg_text`.

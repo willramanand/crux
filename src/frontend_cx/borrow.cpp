@@ -16,7 +16,7 @@
 
 namespace crux::frontend_cx {
 namespace {
-constexpr uint32_t facts_format = 3;
+constexpr uint32_t facts_format = 4;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -39,12 +39,15 @@ struct Facts {
 // ast_schema.hpp node columns, with only the fields the borrow port reads. Root = a k_module node
 // with one `body` pair per fn (0 = none). Stmt (sub = kind): symbol, loop_depth, value_first,
 // borrow_bits (of its type), op (1 = `=`), then the children expr, condition, place, statements,
-// body, otherwise, init, increment. Expr (sub = kind): symbol, terminates, operands_first,
-// constant (1 = a constant other than 0), borrow_bits, link_name (1 = set), args, arms.
+// body, otherwise, init, increment; B4: destructure (1 = a destructure binding, 2 = its end, 4 =
+// a part). Expr (sub = kind): symbol, terminates, operands_first, constant (1 = a constant other
+// than 0, B4: 2 = the constant 0), borrow_bits, link_name (1 = set), args, arms; B4: is_place,
+// borrow_source (a call's special fields, `call_bits`), op (a Binary `&&` 1, `||` 2, `??` 3).
 // MatchArm: symbols, types (borrow_bits per binding type), terminates, guard, expr, body.
-// borrow_bits (B2): 1 = the type contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its
-// drop reads loans (`type_bits`). A parent's id is below its children's (begin before the
-// children), and a node has one parent (the Crux side checks both).
+// borrow_bits (B2): 1 = the type contains a borrow, 2 = a reference, 4 = a ref struct, 8 = its drop
+// reads loans; B4: 16 = not copyable, 32 = contains an obligation (`type_bits`). A parent's id is
+// below its children's (begin before the children), and a node has one parent (the Crux side checks
+// both).
 class BodyWriter {
   public:
     explicit BodyWriter(ast::Arena& out) : a(out) {}
@@ -61,15 +64,24 @@ class BodyWriter {
     }
     bool ok = true;
 
+    static uint32_t type_bits(const Type& t) {
+        return (t.contains_borrow() ? 1U : 0U) | (t.reference() ? 2U : 0U) |
+               (t.ref_struct() ? 4U : 0U) | (t.drop_reads_loans() ? 8U : 0U) |
+               (t.copyable() ? 0U : 16U) | (t.contains_obligation() ? 32U : 0U);
+    }
+    // B4: a call's special fields (borrowing.cpp `evaluate` Call), 0 = a plain call.
+    static uint32_t call_bits(const Expr& e) {
+        return (e.borrow_source ? 1U : 0U) | (e.borrow_sources_more ? 2U : 0U) |
+               (e.store_into ? 4U : 0U) | (e.store_result ? 8U : 0U) | (e.fresh_loan ? 16U : 0U) |
+               (e.carried_view ? 32U : 0U) | (e.scoped_spawn ? 64U : 0U) |
+               (e.result_constructor ? 128U : 0U);
+    }
+
   private:
     ast::Arena& a;
 
     static uint32_t word(int value) {
         return static_cast<uint32_t>(value);
-    }
-    static uint32_t type_bits(const Type& t) {
-        return (t.contains_borrow() ? 1U : 0U) | (t.reference() ? 2U : 0U) |
-               (t.ref_struct() ? 4U : 0U) | (t.drop_reads_loans() ? 8U : 0U);
     }
     void put(std::vector<uint32_t>& pairs, uint32_t tag, uint32_t value) {
         pairs.push_back(tag);
@@ -122,6 +134,10 @@ class BodyWriter {
         if (s.op == "=") {
             put(pairs, CxfTag_op, 1);
         }
+        if (const uint32_t bits = (s.destructure ? 1U : 0U) | (s.destructure_end ? 2U : 0U) |
+                                  (s.destructure_part ? 4U : 0U)) {
+            put(pairs, CxfTag_destructure, bits);
+        }
         const auto child = [&](uint32_t tag, uint32_t value) {
             if (value) {
                 put(pairs, tag, value);
@@ -152,14 +168,29 @@ class BodyWriter {
         if (e.operands_first) {
             put(pairs, CxfTag_operands_first, 1);
         }
-        if (e.constant && *e.constant != 0) {
-            put(pairs, CxfTag_constant, 1);
+        if (e.constant) {
+            put(pairs, CxfTag_constant, *e.constant != 0 ? 1 : 2);
         }
         if (const uint32_t bits = type_bits(e.type)) {
             put(pairs, CxfTag_borrow_bits, bits);
         }
         if (!e.link_name.empty()) {
             put(pairs, CxfTag_link_name, 1);
+        }
+        if (e.is_place) {
+            put(pairs, CxfTag_is_place, 1);
+        }
+        if (e.kind == Expr::Binary) {
+            const uint32_t op = e.text == "&&"   ? 1U
+                                : e.text == "||" ? 2U
+                                : e.text == "??" ? 3U
+                                                 : 0U;
+            if (op) {
+                put(pairs, CxfTag_op, op);
+            }
+        }
+        if (const uint32_t bits = call_bits(e)) {
+            put(pairs, CxfTag_borrow_source, bits);
         }
         for (const auto& arg : e.args) {
             put(pairs, CxfTag_args, expr_or_none(arg));
@@ -197,8 +228,9 @@ class BodyWriter {
 };
 
 // Words (compiler/src/borrow/dump.cx `run`): format, unit count, then per unit its module name,
-// fn count and each fn's link name, strings as (start, end) byte ranges; the body arena has one
-// root `body` pair per fn in the same order.
+// fn count and per fn its link name, then (B4) its parameter count and per parameter (symbol,
+// borrow_bits); strings as (start, end) byte ranges. The body arena has one root `body` pair per
+// fn in the same order.
 bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns, Facts& facts) {
     facts.words = {facts_format, narrow(program.units.size())};
     // Per unit its fns in check order (borrow_dump.cpp y_unit); body pairs in the same order.
@@ -210,7 +242,15 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
         facts.words.push_back(narrow(units[i].size()));
         for (const size_t k : units[i]) {
             facts.text(fns[k].name);
-            bodies.push_back(fns[k].function);
+            const Function* fn = fns[k].function;
+            facts.words.push_back(fn ? narrow(fn->parameters.size()) : 0);
+            if (fn) {
+                for (const auto& parameter : fn->parameters) {
+                    facts.words.push_back(static_cast<uint32_t>(parameter.symbol));
+                    facts.words.push_back(BodyWriter::type_bits(parameter.type));
+                }
+            }
+            bodies.push_back(fn);
         }
     }
     BodyWriter writer(facts.body);
@@ -298,7 +338,9 @@ bool borrow_selftest() {
         facts.text("m");
         facts.words.push_back(2);
         facts.text("f");
+        facts.words.push_back(0);
         facts.text("g");
+        facts.words.push_back(0);
         hand_node(facts.body, ast::k_module, 0, root_pairs);
         hand_node(facts.body, ast::k_stmt, block, {CxfTag_statements, 3});
         hand_node(facts.body, ast::k_stmt, sub3, pairs3);
@@ -308,7 +350,7 @@ bool borrow_selftest() {
     const std::vector<uint32_t> two_fns = {CxfTag_body, 2, CxfTag_body, 0};
     const Facts sample = make(ret, {}, two_fns);
     CxfBorrowed out{};
-    if (borrow_words(session, sample, &out) != CxfBorrowStatus_checked || out.unsupported != 2) {
+    if (borrow_words(session, sample, &out) != CxfBorrowStatus_checked || out.unsupported != 0) {
         return false;
     }
     const std::string_view want =
@@ -316,7 +358,7 @@ bool borrow_selftest() {
         "      b 0 goto succ steps E0 R0\n      b 1 goto succ steps N0\n      scope 0\n"
         "    rank 0 -\n    live 3 2\n      b 0 succ 1 ins B B in\n      b 1 succ ins in\n"
         "      b 2 succ 1 ins A A in\n    addressed\n"
-        "    unsupported not-ported\n  fn \"g\"\n    unsupported not-ported\n";
+        "    work -\n  fn \"g\"\n    work -\n";
     if (std::string_view(reinterpret_cast<const char*>(out.dump), out.dump_len) != want) {
         return false;
     }
@@ -331,7 +373,8 @@ bool borrow_selftest() {
         return false;
     }
     // One tampered copy per bound: format, unit count past the words, fn count past the words,
-    // a string past the bytes, a reversed range, trailing words.
+    // a string past the bytes, a reversed range, a parameter count past the words (B4), trailing
+    // words.
     auto tampered = [&](size_t word, uint32_t value) {
         Facts copy = sample;
         copy.words[word] = value;
@@ -343,7 +386,7 @@ bool borrow_selftest() {
     empty.words = {facts_format};
     const bool refused =
         tampered(0, 1) && tampered(1, 2) && tampered(4, 3) && tampered(4, 0x7fffffff) &&
-        tampered(6, 99) && tampered(5, 3) &&
+        tampered(6, 99) && tampered(5, 3) && tampered(7, 5) && tampered(7, 0x7fffffff) &&
         borrow_words(session, trailing, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, empty, &out) == CxfBorrowStatus_invalid &&
         borrow_words(session, sample, &out, true) == CxfBorrowStatus_invalid &&

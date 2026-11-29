@@ -7796,6 +7796,7 @@ def crux_checker(cruxc, work):
     check(result.returncode == 0 and "cxfront selftest check: ok" in result.stderr,
           "selftest check (cxf_check facts + arena bounds)", result)
     borrow_parity(cruxc, work)
+    borrow_move_parity(cruxc, work)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -7999,11 +8000,146 @@ def borrow_sections(text):
     return out
 
 
+def borrow_verdicts(names, mine, theirs):
+    """P3.5 B1-B4: per fn its CFG lines match C++; then either a `    unsupported <reason>` punt
+    for the work / diag lines, or (B4, a checked body) `    work -` plus the C++ diag / related
+    lines. {name: "checked" | "unsupported"}."""
+    tail = ("    work ", "    diag ", "      related ", "    unsupported ")
+    out = {}
+    for name in names:
+        want = [line for line in theirs.get(name, []) if not line.startswith(tail)]
+        cfg = [line for line in mine.get(name, []) if not line.startswith(tail)]
+        check(cfg == want and len(cfg) > 3 and cfg[0].startswith("    forward "),
+              f"borrow {name}: the CFG lines match C++ (crux {cfg!r} cxx {want!r})")
+        rest = [line for line in mine.get(name, []) if line.startswith(tail)]
+        if len(rest) == 1 and rest[0].startswith("    unsupported ") and \
+                rest[0] != "    unsupported not-ported":
+            out[name] = "unsupported"
+            continue
+        cxx = ["    work -" if line.startswith("    work ") else line
+               for line in theirs.get(name, []) if line.startswith(tail)]
+        check(rest == cxx and rest[:1] == ["    work -"],
+              f"borrow {name}: checked, the work / diag lines match C++ (crux {rest!r} cxx {cxx!r})")
+        out[name] = "checked"
+    return out
+
+
+# P3.5 B4: one loan-free fn per move verdict (E0201 + "moved here", E0203 on an incoming path,
+# a loop back edge, a member place, a short-circuit right operand), and accepted reinit / copy.
+BORROW_MOVE_FILES = {
+    "main.cx": """module main;
+
+struct D {
+    value: i32;
+}
+
+drop fn D(self: &mut D) {}
+
+fn take(d: D) {}
+
+fn keep(d: D): bool {
+    return true;
+}
+
+fn twice() {
+    let d: D = {value: 1};
+    take(move d);
+    take(move d);
+}
+
+fn maybe(c: bool) {
+    let d: D = {value: 1};
+    if (c) {
+        take(move d);
+    }
+    take(move d);
+}
+
+fn looped(n: i32) {
+    let d: D = {value: 1};
+    var i = 0;
+    while (i < n) {
+        take(move d);
+        i += 1;
+    }
+}
+
+fn field() {
+    let d: D = {value: 1};
+    take(move d);
+    let v = d.value;
+}
+
+fn short(c: bool) {
+    let d: D = {value: 1};
+    if (c && keep(move d)) {
+        return;
+    }
+    take(move d);
+}
+
+fn reset(c: bool): i32 {
+    var d: D = {value: 1};
+    take(move d);
+    d = {value: 2};
+    var n = d.value;
+    if (c || n > 1) {
+        n += 1;
+    }
+    take(move d);
+    return n;
+}
+
+fn main(): i32 {
+    twice();
+    maybe(true);
+    looped(2);
+    field();
+    short(false);
+    return reset(true);
+}
+""",
+}
+BORROW_MOVE_FNS = {"twice": "E0201", "maybe": "E0203", "looped": "E0203", "field": "E0201",
+                   "short": "E0203", "reset": None, "main": None}
+
+
+def borrow_move_parity(cruxc, work):
+    """P3.5 B4: the Crux forward pass on loan-free bodies: each fn is checked (not a punt) and its
+    first diagnostic, related note included, is the C++ one."""
+    project = work / "borrow-moves"
+    project.mkdir()
+    for file, text in BORROW_MOVE_FILES.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-moves-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-moves-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == 1 and "E0201" in result.stderr,
+              f"borrow moves {side}: the use after move is E0201", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_MOVE_FNS]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in BORROW_MOVE_FNS.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        related = [line for line in mine.get(name, []) if line.startswith("      related ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want and
+              (code is None or related[-1:] and related[-1].endswith(' "moved here"')),
+              f"borrow moves {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
 def borrow_parity(cruxc, work):
     """P3.5 B0-B1: CRUX_INTERNAL_DUMP=borrow:<file> under both frontends: the C++ side lists every
     checked fn with its CFGs, work units and diagnostics, the Crux side (cxf_borrow) the same fns
-    with the same CFGs and an `unsupported not-ported` work / diag punt, and the cxf_borrow
-    bounds selftest passes."""
+    with the same CFGs and either an `unsupported <reason>` work / diag punt or (B4) the same
+    diagnostics, and the cxf_borrow bounds selftest passes."""
     project = work / "borrow"
     project.mkdir()
     for file, text in BORROW_FILES.items():
@@ -8032,14 +8168,13 @@ def borrow_parity(cruxc, work):
     mine, theirs = borrow_sections(crux), borrow_sections(cxx)
     check(list(mine) == list(theirs) and any("std.string.view$" in n for n in theirs),
           f"borrow: the same fn list on both sides, std units included ({list(mine)!r})")
-    for name in names:
-        want = [line for line in theirs.get(name, [])
-                if not line.startswith(("    work ", "    diag "))]
-        cfg = [line for line in mine.get(name, []) if line != "    unsupported not-ported"]
-        check(cfg == want and len(cfg) > 3 and cfg[0].startswith("    forward "),
-              f"borrow {name}: the CFG lines match C++ (crux {cfg!r} cxx {want!r})")
-        check(mine.get(name, [])[-1:] == ["    unsupported not-ported"],
-              f"borrow {name}: the work / diag lines are an unsupported punt")
+    verdicts = borrow_verdicts(names, mine, theirs)
+    # P3.5 B4: the loan-free bodies are checked (stop, jumps), the rest punt with a reason (bound:
+    # `if let` is outside slice 1).
+    check(verdicts['  fn "crux_fn_main$stop"'] == "checked" and
+          verdicts['  fn "crux_fn_main$jumps"'] == "checked" and
+          verdicts['  fn "crux_fn_main$conflict"'] == "unsupported",
+          f"borrow: the checked / unsupported split ({verdicts!r})")
     # P3.5 B2 / B3: the instruction, A, referent and live-in lines are present (and matched
     # above): a referent use (`U`), a D769 `ref` row, a projected / borrowed root in A, a
     # hashed wide live set, a drop-reading binding's use.

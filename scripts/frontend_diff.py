@@ -311,13 +311,20 @@ def splice_borrow(cxx_blocks, crux_blocks, stats):
                 stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
                 kept, placed = [], False
                 for line in fns[n]:
-                    if line.startswith((b"    work ", b"    diag ")):
+                    if line.startswith((b"    work ", b"    diag ", b"      related ")):
                         if not placed:
                             kept.append(punt)
                             placed = True
                         continue
                     kept.append(line)
                 fns[n] = kept
+                continue
+            # P3.5 B4 (D-P3.192): a checked fn; `    work -` stands for the cxx work count (the
+            # budget meter is B6), its diag / related lines are compared as they are.
+            if b"    work -" in mine and n < len(fns) and fns[n][0] == mine[0]:
+                stats["checked"] = stats.get("checked", 0) + 1
+                fns[n] = [b"    work -" if line.startswith(b"    work ") else line
+                          for line in fns[n]]
         out.append(b"\n".join(head + [line for section in fns for line in section]))
     return out
 
@@ -403,7 +410,8 @@ def mode_compare(args, items, scratch, pending):
               ", ".join(f"{k} {v}" for k, v in sorted(bodies.items())) + ")")
     if args.mode == "borrow":
         skipped = sum(stats["reasons"].values())
-        print(f"frontend_diff: borrow fns: {stats.get('fns', 0) - skipped} checked, {skipped} "
+        print(f"frontend_diff: borrow fns: {stats.get('fns', 0) - skipped} checked "
+              f"({stats.get('checked', 0)} with work / diags), {skipped} "
               f"unsupported (counted skips: " +
               ", ".join(f"{k} {v}" for k, v in sorted(stats["reasons"].items())) + ")")
     new, still = [], set()
