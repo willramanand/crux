@@ -2724,6 +2724,53 @@ fn main(): i32 {
 """,
 }
 
+# c3 (D-P3.73) sample, its own project: BODY_FILES sits one diagnostic under the error cap.
+BODY_SIG_FILES = {
+    "main.cx": """module main;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn Point.keep(self: &Point, n: i32): i32 {
+    let s = self;
+    var t = s;
+    t = self;
+    return n + 1;
+}
+
+fn pick(a: u8*, b: u8*, first: bool): u8* {
+    var r = a;
+    if (first) {
+        r = b;
+    }
+    return r;
+}
+
+fn spin(): never {
+    while (true) {
+    }
+}
+
+fn halt(): never {
+    let a = 1;
+}
+
+fn early(): never {
+    return;
+}
+
+fn place(a: i32) {
+    a + 1 = 2;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 BODY_WANT = [
     "numeric separators must occur between digits", "invalid digit in integer literal",
     "integer literal requires digits", "integer literal is outside the range of u8",
@@ -2740,6 +2787,10 @@ BODY_WANT = [
     "non-void function must return on every path", "return requires a i32 value",
     "no enclosing loop is labeled 'missing'", "label 'outer' shadows the label of an enclosing loop",
     "label 'spare' is never used", "a range `for` needs integer bounds, found f64",
+]
+
+BODY_SIG_WANT = [
+    "a `never` function can reach the end of its body", "a `never` function cannot return",
 ]
 
 
@@ -2808,6 +2859,19 @@ def body_parity(cruxc, work):
     check(not missing, f"bodies: sample covers {missing or BODY_WANT}")
     for line in ('e 7 "" ', 'e 18 "" ', 's 3 "" "i64"', 'e 6 "<<" ', 'e 5 "-" '):
         check(line in main, f"bodies: tree holds {line!r}")
+    # c3: recorded non-scalar signatures (refs, pointers), methods, `never` fns.
+    sig = types_parity(cruxc, work, "bodies-sig", BODY_SIG_FILES, [])
+    main = dict(dump_units(sig["crux"])).get("main", "")
+    check(main != "" and main == dict(dump_units(sig["cxx"])).get("main"),
+          "bodies-sig: crux unit == cxx unit")
+    # `place` (E0106 `a + 1 = 2`) is a parse error, so both sides skip its body.
+    check(" unsupported" not in main and main.count("\n  body ") == 7 and
+          main.count(" failed\n") == 2 and 'body "place" skipped' in main,
+          "bodies-sig: 7 bodies, 2 failed, place skipped, none unsupported")
+    missing = [w for w in BODY_SIG_WANT if w not in main]
+    check(not missing, f"bodies-sig: sample covers {missing or BODY_SIG_WANT}")
+    for line in ('s 1 "t" "&(main.Point)"', 's 1 "r" "u8*"', 'body "Point.keep"'):
+        check(line in main, f"bodies-sig: tree holds {line!r}")
 
 
 def dump_units(text):

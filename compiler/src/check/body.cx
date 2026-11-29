@@ -8,30 +8,35 @@
 module check::body;
 
 import abi::CxfTag;
+import check::declare;
+import check::declare::C;
 import check::view;
 import check::view::View;
 import std::collection::ArrayList;
 import std::slice;
 import std::string::StringView;
 import syntax::ast;
+import types::table;
 
 // Scalar type codes (c2 types: keyword scalars only; t_none = no type / no hint).
-const t_void: u8 = 0;
-const t_bool: u8 = 1;
-const t_char: u8 = 2;
-const t_i8: u8 = 3;
-const t_i16: u8 = 4;
-const t_i32: u8 = 5;
-const t_i64: u8 = 6;
-const t_isize: u8 = 7;
-const t_u8: u8 = 8;
-const t_u16: u8 = 9;
-const t_u32: u8 = 10;
-const t_u64: u8 = 11;
-const t_usize: u8 = 12;
-const t_f32: u8 = 13;
-const t_f64: u8 = 14;
-const t_none: u8 = 255;
+const t_void: u32 = 0;
+const t_bool: u32 = 1;
+const t_char: u32 = 2;
+const t_i8: u32 = 3;
+const t_i16: u32 = 4;
+const t_i32: u32 = 5;
+const t_i64: u32 = 6;
+const t_isize: u32 = 7;
+const t_u8: u32 = 8;
+const t_u16: u32 = 9;
+const t_u32: u32 = 10;
+const t_u64: u32 = 11;
+const t_usize: u32 = 12;
+const t_f32: u32 = 13;
+const t_f64: u32 = 14;
+const t_none: u32 = 255;
+// A non-scalar type (c3): t_ref + its index in B.ty_* (a types/table.cx TypeId + its C++ name).
+const t_ref: u32 = 0x100;
 
 // Expr::Kind numbers (crux.hpp).
 const e_integer: u8 = 0;
@@ -84,13 +89,13 @@ pub struct B {
     /// The unit arena's node count: ids >= n are synthetic (compound-assign Binary + PlaceValue).
     n: u32;
     n_mark: ArrayList<u32>;
-    n_type: ArrayList<u8>;
+    n_type: ArrayList<u32>;
     /// An inserted widening Cast's target (coerce), t_none = none.
-    n_wrap: ArrayList<u8>;
+    n_wrap: ArrayList<u32>;
     n_cflag: ArrayList<u8>;
     n_const: ArrayList<i64>;
     /// A Binding's annotation (pre-scan, or a range `for`'s second bound), t_none = none.
-    n_ann: ArrayList<u8>;
+    n_ann: ArrayList<u32>;
     /// A compound Assign's synthetic Binary (0 = none).
     n_over: ArrayList<u32>;
     /// A Name's mutable place.
@@ -105,14 +110,28 @@ pub struct B {
     sy_a1: ArrayList<u32>;
     /// Scopes: (name string id, type, mutable) + frame starts.
     sc_name: ArrayList<u32>;
-    sc_type: ArrayList<u8>;
+    sc_type: ArrayList<u32>;
     sc_mut: ArrayList<u8>;
     frames: ArrayList<u32>;
     /// Enclosing loops: label string id (0 = none), broke, label used.
     lp_label: ArrayList<u32>;
     lp_broke: ArrayList<u8>;
     lp_used: ArrayList<u8>;
-    result: u8;
+    result: u32;
+    /// The fn returns `never` (E0815).
+    never: bool;
+    /// The fn's parameter types (from its recorded signature, else its scalar nodes).
+    p_types: ArrayList<u32>;
+    /// Non-scalar types seen this call (code t_ref + index): TypeId, kind, C++ Type name (a range
+    /// of ty_text); ty_code = TypeId -> code (0 = not seen).
+    ty_id: ArrayList<u32>;
+    ty_kind: ArrayList<u8>;
+    ty_start: ArrayList<u32>;
+    ty_end: ArrayList<u32>;
+    ty_text: ArrayList<u8>;
+    ty_code: ArrayList<u32>;
+    /// The unit's fn records by arena node (record + 1, 0 = none).
+    fn_rec: ArrayList<u32>;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -134,11 +153,11 @@ pub fn B.new(): B {
         serial: 0,
         n: 0,
         n_mark: ArrayList<u32>.new(),
-        n_type: ArrayList<u8>.new(),
-        n_wrap: ArrayList<u8>.new(),
+        n_type: ArrayList<u32>.new(),
+        n_wrap: ArrayList<u32>.new(),
         n_cflag: ArrayList<u8>.new(),
         n_const: ArrayList<i64>.new(),
-        n_ann: ArrayList<u8>.new(),
+        n_ann: ArrayList<u32>.new(),
         n_over: ArrayList<u32>.new(),
         n_mut: ArrayList<u8>.new(),
         sy_kind: ArrayList<u8>.new(),
@@ -148,13 +167,22 @@ pub fn B.new(): B {
         sy_a0: ArrayList<u32>.new(),
         sy_a1: ArrayList<u32>.new(),
         sc_name: ArrayList<u32>.new(),
-        sc_type: ArrayList<u8>.new(),
+        sc_type: ArrayList<u32>.new(),
         sc_mut: ArrayList<u8>.new(),
         frames: ArrayList<u32>.new(),
         lp_label: ArrayList<u32>.new(),
         lp_broke: ArrayList<u8>.new(),
         lp_used: ArrayList<u8>.new(),
         result: t_void,
+        never: false,
+        p_types: ArrayList<u32>.new(),
+        ty_id: ArrayList<u32>.new(),
+        ty_kind: ArrayList<u8>.new(),
+        ty_start: ArrayList<u32>.new(),
+        ty_end: ArrayList<u32>.new(),
+        ty_text: ArrayList<u8>.new(),
+        ty_code: ArrayList<u32>.new(),
+        fn_rec: ArrayList<u32>.new(),
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -175,6 +203,12 @@ pub fn begin(b: &mut B) {
     b.next_unit = 0;
     b.checked = 0;
     b.unsupported = 0;
+    b.ty_id.clear();
+    b.ty_kind.clear();
+    b.ty_start.clear();
+    b.ty_end.clear();
+    b.ty_text.clear();
+    b.ty_code.clear();
 }
 
 /// A unit the host passed no arena for.
@@ -186,7 +220,7 @@ pub fn skip(b: &mut B) {
 }
 
 /// One unit: `unit <i> <module>`, then a section per module fn (types_dump.cpp bodies_text).
-pub fn unit(b: &mut B, v: &View) {
+pub fn unit(b: &mut B, cx: &mut C, v: &View) {
     if (!view::valid(v)) {
         skip(b);
         return;
@@ -196,8 +230,20 @@ pub fn unit(b: &mut B, v: &View) {
     b.out.push(b' ');
     quote(&mut b.out, view::name(v, v.root));
     b.out.push(b'\n');
+    let u = b.next_unit;
     b.next_unit += 1;
     b.n = v.kinds.len() as u32;
+    if (b.fn_rec.len() < v.kinds.len()) {
+        b.fn_rec.resize_zeroed(v.kinds.len());
+    }
+    let rec_first = declare::fn_first(cx, u);
+    let rec_count = declare::fn_count(cx, u);
+    for (var k = rec_first; k < rec_first + rec_count; k += 1) {
+        let node = declare::fn_node(cx, k);
+        if (node != 0 && (node as usize) < v.kinds.len()) {
+            b.fn_rec[node as usize] = k + 1;
+        }
+    }
     let root = v.root as usize;
     let first = v.firsts[root] as usize;
     let count = v.lens[root] as usize;
@@ -208,14 +254,20 @@ pub fn unit(b: &mut B, v: &View) {
             if (f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
                 continue;
             }
-            function(b, v, f);
+            function(b, cx, v, f);
+        }
+    }
+    for (var k = rec_first; k < rec_first + rec_count; k += 1) {
+        let node = declare::fn_node(cx, k);
+        if (node != 0 && (node as usize) < v.kinds.len()) {
+            b.fn_rec[node as usize] = 0;
         }
     }
 }
 
 // --- one fn ---
 
-fn function(b: &mut B, v: &View, f: u32) {
+fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.out.extend_from_slice("  body ".bytes());
     quote(&mut b.out, view::name(v, f));
     b.serial += 1;
@@ -245,7 +297,7 @@ fn function(b: &mut B, v: &View, f: u32) {
         b.out.extend_from_slice(" skipped\n".bytes());
         return;
     }
-    if (!signature(b, v, f) || !scan_stmt(b, v, body)) {
+    if (!signature(b, cx, v, f) || !scan_stmt(b, cx, v, body)) {
         unsupported(b);
         return;
     }
@@ -253,17 +305,23 @@ fn function(b: &mut B, v: &View, f: u32) {
     let params = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
     let want = CxfTag.parameters.raw();
+    var index: usize = 0;
     for (var i: usize = 0; i < pairs && !b.stop; i += 1) {
         if (v.extra[params + 2 * i] == want) {
             let p = v.extra[params + 2 * i + 1];
-            let t = scalar(v, view::num(v, p, CxfTag.type_, 0));
-            bind(b, v, v.texts[p as usize], t, view::num(v, p, CxfTag.mutable_binding, 0) != 0,
+            let t = b.p_types[index];
+            index += 1;
+            bind(b, cx, v, v.texts[p as usize], t, view::num(v, p, CxfTag.mutable_binding, 0) != 0,
                 v.starts[p as usize], v.ends[p as usize]);
         }
     }
     var returns = false;
     if (!b.stop) {
-        returns = statement(b, v, body, false);
+        returns = statement(b, cx, v, body, false);
+    }
+    if (!b.stop && b.never && !returns) {
+        say(b, "a `never` function can reach the end of its body; end every path in a call to a `never` function or a literal while (true) without break".bytes());
+        fail(b, "E0815".bytes(), v.starts[f as usize], v.ends[f as usize]);
     }
     if (!b.stop && b.result != t_void && !returns) {
         say(b, "non-void function must return on every path (only a literal while (true) without break never completes)".bytes());
@@ -287,7 +345,7 @@ fn function(b: &mut B, v: &View, f: u32) {
         return;
     }
     b.out.push(b'\n');
-    dump_stmt(b, v, body, 2);
+    dump_stmt(b, cx, v, body, 2);
     b.checked += 1;
 }
 
@@ -298,11 +356,38 @@ fn unsupported(b: &mut B) {
     b.unsupported += 1;
 }
 
-// The fn shapes c2 checks: no generics / closures / async / gen / const / never fns, methods,
-// statement members, annotations, target features or lazy bodies; scalar parameters + result.
-fn signature(b: &mut B, v: &View, f: u32): bool {
+// The fn shapes the port checks: no generics / closures / async / gen / const fns, methods,
+// statement members, annotations, target features or lazy bodies. Parameter + result types
+// come from the declare pass's recorded signature (D-P3.73), else must be scalar nodes.
+fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
+    b.p_types.clear();
+    b.never = false;
+    var rec = no_record;
+    if ((f as usize) < b.fn_rec.len() && b.fn_rec[f as usize] != 0) {
+        rec = b.fn_rec[f as usize] - 1;
+        if (declare::sig_params(cx, rec) != view::count(v, f, CxfTag.parameters)) {
+            rec = no_record;
+        }
+    }
+    if (rec != no_record) {
+        let n = declare::sig_params(cx, rec);
+        for (var i: u32 = 0; i < n; i += 1) {
+            let id = declare::sig_param(cx, rec, i);
+            let t = code_of(b, cx, id);
+            if (t == t_none) {
+                return punt(b, "parameter-type".bytes());
+            }
+            b.p_types.push(t);
+        }
+        let rid = declare::sig_result(cx, rec);
+        b.result = code_of(b, cx, rid);
+        if (b.result == t_none) {
+            return punt(b, "result-type".bytes());
+        }
+        b.never = declare::sig_never(cx, rec);
+    }
     for (var i: usize = 0; i < pairs; i += 1) {
         let tag = v.extra[first + 2 * i];
         let value = v.extra[first + 2 * i + 1];
@@ -310,9 +395,12 @@ fn signature(b: &mut B, v: &View, f: u32): bool {
             if (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_parameter) {
                 return punt(b, "parameter".bytes());
             }
-            let t = scalar(v, view::num(v, value, CxfTag.type_, 0));
-            if (t == t_none) {
-                return punt(b, "parameter-type".bytes());
+            if (rec == no_record) {
+                let t = scalar(v, view::num(v, value, CxfTag.type_, 0));
+                if (t == t_none) {
+                    return punt(b, "parameter-type".bytes());
+                }
+                b.p_types.push(t);
             }
             let pf = v.firsts[value as usize] as usize;
             for (var k: usize = 0; k < v.lens[value as usize] as usize; k += 1) {
@@ -322,26 +410,29 @@ fn signature(b: &mut B, v: &View, f: u32): bool {
                 }
             }
         } else if (tag == CxfTag.result.raw()) {
-            b.result = scalar(v, value);
-            if (b.result == t_none) {
-                return punt(b, "result-type".bytes());
+            if (rec == no_record) {
+                b.result = scalar(v, value);
+                if (b.result == t_none) {
+                    return punt(b, "result-type".bytes());
+                }
             }
         } else if (value != 0 && (tag == CxfTag.generics.raw() ||
                    tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
                    tag == CxfTag.target_features.raw() || tag == CxfTag.lazy_body.raw() ||
-                   tag == CxfTag.never_result.raw() || tag == CxfTag.destructor_target.raw() ||
+                   (tag == CxfTag.never_result.raw() && rec == no_record) ||
+                   tag == CxfTag.destructor_target.raw() ||
                    tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw())) {
             return punt_tag(b, "fn-tag-".bytes(), tag);
         }
     }
-    if (!view::has(v, f, CxfTag.result)) {
+    if (rec == no_record && !view::has(v, f, CxfTag.result)) {
         b.result = t_void;
     }
     let name = view::name(v, f);
     for (var k: usize = 0; k < name.len(); k += 1) {
-        if (name[k] == b'.' || name[k] == b':' || name[k] == b'$') {
+        if ((name[k] == b'.' && rec == no_record) || name[k] == b':' || name[k] == b'$') {
             return punt(b, "method".bytes());
         }
     }
@@ -371,13 +462,13 @@ fn punt_tag(b: &mut B, prefix: Slice<u8>, tag: u32): bool {
 
 // A keyword scalar type node (Type{text}, no other field), else t_none (half / 128-bit
 // floats and integers punt too).
-fn scalar(v: &View, t: u32): u8 {
+fn scalar(v: &View, t: u32): u32 {
     if (t == 0 || t as usize >= v.kinds.len() || v.kinds[t as usize] != ast::k_type ||
         v.subs[t as usize] != ast::ty_named || v.lens[t as usize] != 0) {
         return t_none;
     }
     let n = view::name(v, t);
-    for (var k: u8 = t_void; k <= t_f64; k += 1) {
+    for (var k: u32 = t_void; k <= t_f64; k += 1) {
         if (slice::eq<u8>(n, type_name(k))) {
             return k;
         }
@@ -385,7 +476,67 @@ fn scalar(v: &View, t: u32): u8 {
     return t_none;
 }
 
-fn type_name(t: u8): Slice<u8> {
+const no_record: u32 = 0xffffffff;
+
+// A declare TypeId as a type code: a keyword scalar's code (t_none for the half / 128-bit
+// ones), else t_ref + its ty_* index (made on first sight, with its C++ Type name).
+fn code_of(b: &mut B, cx: &mut C, t: u32): u32 {
+    if (t == 0) {
+        return t_none;
+    }
+    let k = declare::type_kind(cx, t);
+    if (k == table::k_scalar) {
+        let name = declare::type_operand(cx, t);
+        let n = declare::name_text(cx, name);
+        for (var s: u32 = t_void; s <= t_f64; s += 1) {
+            if (slice::eq<u8>(n, type_name(s))) {
+                return s;
+            }
+        }
+        return t_none;
+    }
+    if (b.ty_code.len() <= t as usize) {
+        b.ty_code.resize_zeroed(t as usize + 1);
+    }
+    if (b.ty_code[t as usize] != 0) {
+        return b.ty_code[t as usize];
+    }
+    let code = t_ref + b.ty_id.len() as u32;
+    b.ty_id.push(t);
+    b.ty_kind.push(k);
+    b.ty_start.push(b.ty_text.len() as u32);
+    b.ty_text.extend_from_slice(declare::type_name_text(cx, t));
+    b.ty_end.push(b.ty_text.len() as u32);
+    b.ty_code[t as usize] = code;
+    return code;
+}
+
+// A non-scalar code's types/table.cx kind (0 for a scalar / none).
+fn ref_kind(b: &mut B, t: u32): u8 {
+    if (t < t_ref) {
+        return 0;
+    }
+    return b.ty_kind[(t - t_ref) as usize];
+}
+
+// Writes type `t`'s C++ Type name quoted (types_dump.cpp quote_text(type.name.str())).
+fn put_type(b: &mut B, t: u32) {
+    if (t < t_ref) {
+        quote(&mut b.out, type_name(t));
+        return;
+    }
+    let i = (t - t_ref) as usize;
+    let s = b.ty_start[i] as usize;
+    let e = b.ty_end[i] as usize;
+    b.out.push(b'"');
+    for (var k = s; k < e; k += 1) {
+        let c = b.ty_text[k];
+        quote_byte(&mut b.out, c);
+    }
+    b.out.push(b'"');
+}
+
+fn type_name(t: u32): Slice<u8> {
     if (t == t_void) {
         return "void".bytes();
     } else if (t == t_bool) {
@@ -420,23 +571,23 @@ fn type_name(t: u8): Slice<u8> {
     return "".bytes();
 }
 
-fn integer_type(t: u8): bool {
+fn integer_type(t: u32): bool {
     return t >= t_i8 && t <= t_usize;
 }
 
-fn signed(t: u8): bool {
+fn signed(t: u32): bool {
     return t >= t_i8 && t <= t_isize;
 }
 
-fn floating(t: u8): bool {
+fn floating(t: u32): bool {
     return t == t_f32 || t == t_f64;
 }
 
-fn numeric(t: u8): bool {
+fn numeric(t: u32): bool {
     return integer_type(t) || floating(t);
 }
 
-fn bits(t: u8): u32 {
+fn bits(t: u32): u32 {
     if (t == t_i8 || t == t_u8) {
         return 8;
     } else if (t == t_i16 || t == t_u16) {
@@ -452,13 +603,13 @@ fn bits(t: u8): u32 {
 }
 
 // checker.cpp widens: lossless integer widening (same signedness, or unsigned into wider signed).
-fn widens(from: u8, to: u8): bool {
+fn widens(from: u32, to: u32): bool {
     return integer_type(from) && integer_type(to) && bits(from) < bits(to) &&
            (signed(from) == signed(to) || signed(to));
 }
 
 // maximum(t) as u64 (integer types).
-fn max_u64(t: u8): u64 {
+fn max_u64(t: u32): u64 {
     let one: u64 = 1;
     let w = bits(t) as u64;
     if (signed(t)) {
@@ -471,7 +622,7 @@ fn max_u64(t: u8): u64 {
 }
 
 // -minimum(t) as u64.
-fn neg_limit(t: u8): u64 {
+fn neg_limit(t: u32): u64 {
     let one: u64 = 1;
     if (signed(t)) {
         return one << ((bits(t) as u64) - 1);
@@ -479,7 +630,7 @@ fn neg_limit(t: u8): u64 {
     return 0;
 }
 
-fn in_range(t: u8, x: i64): bool {
+fn in_range(t: u32, x: i64): bool {
     let w = bits(t);
     let one: i64 = 1;
     if (signed(t)) {
@@ -526,7 +677,7 @@ fn live(b: &mut B, id: u32): bool {
 }
 
 /// The type the parent sees (an inserted Cast's, else the node's own).
-fn ty(b: &mut B, id: u32): u8 {
+fn ty(b: &mut B, id: u32): u32 {
     if (!live(b, id)) {
         return t_void;
     }
@@ -536,14 +687,14 @@ fn ty(b: &mut B, id: u32): u8 {
     return b.n_type[id as usize];
 }
 
-fn own_type(b: &mut B, id: u32): u8 {
+fn own_type(b: &mut B, id: u32): u32 {
     if (!live(b, id)) {
         return t_void;
     }
     return b.n_type[id as usize];
 }
 
-fn set_type(b: &mut B, id: u32, t: u8) {
+fn set_type(b: &mut B, id: u32, t: u32) {
     touch(b, id);
     b.n_type[id as usize] = t;
 }
@@ -570,7 +721,7 @@ fn set_const(b: &mut B, id: u32, flag: u8, value: i64) {
     b.n_const[id as usize] = value;
 }
 
-fn ann(b: &mut B, id: u32): u8 {
+fn ann(b: &mut B, id: u32): u32 {
     if (!live(b, id)) {
         return t_none;
     }
@@ -578,28 +729,28 @@ fn ann(b: &mut B, id: u32): u8 {
 }
 
 // Node accessors over the arena + the synthetic nodes.
-fn kind(b: &mut B, v: &View, id: u32): u8 {
+fn kind(b: &mut B, cx: &mut C, v: &View, id: u32): u8 {
     if (id < b.n) {
         return v.subs[id as usize];
     }
     return b.sy_kind[(id - b.n) as usize];
 }
 
-fn start(b: &mut B, v: &View, id: u32): u32 {
+fn start(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
         return v.starts[id as usize];
     }
     return b.sy_start[(id - b.n) as usize];
 }
 
-fn end(b: &mut B, v: &View, id: u32): u32 {
+fn end(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
         return v.ends[id as usize];
     }
     return b.sy_end[(id - b.n) as usize];
 }
 
-fn text(b: &mut B, v: &View, id: u32): Slice<u8> from v {
+fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (id < b.n) {
         return view::name(v, id);
     }
@@ -611,7 +762,7 @@ fn text(b: &mut B, v: &View, id: u32): Slice<u8> from v {
     return t[0..t.len() - 1];
 }
 
-fn arg_count(b: &mut B, v: &View, id: u32): u32 {
+fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
         return view::count(v, id, CxfTag.args);
     }
@@ -621,7 +772,7 @@ fn arg_count(b: &mut B, v: &View, id: u32): u32 {
     return 0;
 }
 
-fn arg(b: &mut B, v: &View, id: u32, i: u32): u32 {
+fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
     if (id < b.n) {
         return view::nth(v, id, CxfTag.args, i);
     }
@@ -637,7 +788,7 @@ fn literal(v: &View, id: u32): u32 {
 
 // --- pre-scan (D-P3.72): every node the fn holds is one c2 ports ---
 
-fn scan_expr(b: &mut B, v: &View, e: u32): bool {
+fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     if (e == 0 || e as usize >= v.kinds.len() || v.kinds[e as usize] != ast::k_expr) {
         return punt(b, "expr-node".bytes());
     }
@@ -673,7 +824,7 @@ fn scan_expr(b: &mut B, v: &View, e: u32): bool {
         let value = v.extra[first + 2 * i + 1];
         if (tag == CxfTag.args.raw()) {
             seen += 1;
-            if (!scan_expr(b, v, value)) {
+            if (!scan_expr(b, cx, v, value)) {
                 return false;
             }
         } else if (tag == CxfTag.cast_type.raw()) {
@@ -691,7 +842,7 @@ fn scan_expr(b: &mut B, v: &View, e: u32): bool {
     return true;
 }
 
-fn scan_stmt(b: &mut B, v: &View, s: u32): bool {
+fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     if (s == 0 || s as usize >= v.kinds.len() || v.kinds[s as usize] != ast::k_stmt) {
         return punt(b, "stmt-node".bytes());
     }
@@ -709,13 +860,13 @@ fn scan_stmt(b: &mut B, v: &View, s: u32): bool {
         let value = v.extra[first + 2 * i + 1];
         if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
             tag == CxfTag.place.raw()) {
-            if (!scan_expr(b, v, value)) {
+            if (!scan_expr(b, cx, v, value)) {
                 return false;
             }
         } else if (tag == CxfTag.statements.raw() || tag == CxfTag.body.raw() ||
                    tag == CxfTag.otherwise.raw() || tag == CxfTag.init.raw() ||
                    tag == CxfTag.increment.raw()) {
-            if (!scan_stmt(b, v, value)) {
+            if (!scan_stmt(b, cx, v, value)) {
                 return false;
             }
         } else if (tag == CxfTag.annotation.raw()) {
@@ -766,20 +917,20 @@ fn fail(b: &mut B, code: Slice<u8>, s: u32, e: u32) {
     b.d_end = e;
 }
 
-fn fail_node(b: &mut B, v: &View, code: Slice<u8>, id: u32) {
-    let s = start(b, v, id);
-    let e = end(b, v, id);
+fn fail_node(b: &mut B, cx: &mut C, v: &View, code: Slice<u8>, id: u32) {
+    let s = start(b, cx, v, id);
+    let e = end(b, cx, v, id);
     fail(b, code, s, e);
 }
 
-fn fail_at(b: &mut B, v: &View, code: Slice<u8>, id: u32, message: Slice<u8>) {
+fn fail_at(b: &mut B, cx: &mut C, v: &View, code: Slice<u8>, id: u32, message: Slice<u8>) {
     say(b, message);
-    fail_node(b, v, code, id);
+    fail_node(b, cx, v, code, id);
 }
 
 // --- scopes ---
 
-fn bind(b: &mut B, v: &View, name: u32, t: u8, mutable: bool, s: u32, e: u32) {
+fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u32, e: u32) {
     if (t == t_void) {
         say(b, "void cannot be used as a value type".bytes());
         fail(b, "E0102".bytes(), s, e);
@@ -808,7 +959,7 @@ fn bind(b: &mut B, v: &View, name: u32, t: u8, mutable: bool, s: u32, e: u32) {
 // The innermost local named like node `id`, else none (no_local).
 const no_local: usize = 0xffffffffffffffff;
 
-fn lookup(b: &mut B, v: &View, id: u32): usize {
+fn lookup(b: &mut B, cx: &mut C, v: &View, id: u32): usize {
     let name = view::name(v, id);
     var k = b.sc_name.len();
     while (k > 0) {
@@ -834,7 +985,7 @@ fn pop_frame(b: &mut B) {
 
 // --- statements (checker.cpp `statement`) ---
 
-fn statement(b: &mut B, v: &View, s: u32, own_scope: bool): bool {
+fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if (b.stop) {
         return false;
     }
@@ -854,7 +1005,7 @@ fn statement(b: &mut B, v: &View, s: u32, own_scope: bool): bool {
                 continue;
             }
             let child = v.extra[first + 2 * i + 1];
-            let r = statement(b, v, child, true);
+            let r = statement(b, cx, v, child, true);
             if (b.stop) {
                 return false;
             }
@@ -863,6 +1014,10 @@ fn statement(b: &mut B, v: &View, s: u32, own_scope: bool): bool {
                 let second = view::nth(v, s, CxfTag.statements, 1);
                 if (second != 0 && v.subs[second as usize] == s_binding) {
                     let t = own_type(b, child);
+                    if (t >= t_ref) {
+                        punt(b, "range-type".bytes());
+                        return false;
+                    }
                     if (!integer_type(t)) {
                         say(b, "a range `for` needs integer bounds, found ".bytes());
                         say(b, type_name(t));
@@ -885,28 +1040,43 @@ fn statement(b: &mut B, v: &View, s: u32, own_scope: bool): bool {
     if (k == s_binding) {
         let e = view::num(v, s, CxfTag.expr, 0);
         let want = ann(b, s);
-        expression(b, v, e, want);
+        expression(b, cx, v, e, want);
         if (b.stop) {
             return false;
         }
         let t = ty(b, e);
         set_type(b, s, t);
-        bind(b, v, v.texts[s as usize], t, view::num(v, s, CxfTag.mutable_binding, 0) != 0,
+        bind(b, cx, v, v.texts[s as usize], t, view::num(v, s, CxfTag.mutable_binding, 0) != 0,
             v.starts[s as usize], v.ends[s as usize]);
         return false;
     }
     if (k == s_expression || k == s_discard) {
-        expression(b, v, view::num(v, s, CxfTag.expr, 0), t_none);
+        let e = view::num(v, s, CxfTag.expr, 0);
+        expression(b, cx, v, e, t_none);
+        if (!b.stop && ty(b, e) >= t_ref) {
+            // checker.cpp contains_result / contains_linear (c3 later).
+            punt(b, "stmt-value".bytes());
+        }
         return false;
     }
     if (k == s_assign) {
-        return assign(b, v, s);
+        return assign(b, cx, v, s);
     }
     if (k == s_return) {
         let e = view::num(v, s, CxfTag.expr, 0);
         let result = b.result;
+        if (b.never) {
+            fail_at(b, cx, v, "E0815".bytes(), s, "a `never` function cannot return".bytes());
+            return true;
+        }
+        let rk = ref_kind(b, result);
+        if (rk == table::k_optional || rk == table::k_result || (e == 0 && result >= t_ref)) {
+            // checker.cpp wrap_return (c3 later).
+            punt(b, "return-wrap".bytes());
+            return true;
+        }
         if (e != 0) {
-            expression(b, v, e, result);
+            expression(b, cx, v, e, result);
         } else if (result != t_void) {
             say(b, "return requires a ".bytes());
             say(b, type_name(result));
@@ -916,37 +1086,37 @@ fn statement(b: &mut B, v: &View, s: u32, own_scope: bool): bool {
         return true;
     }
     if (k == s_if) {
-        expression(b, v, view::num(v, s, CxfTag.condition, 0), t_bool);
-        let a = statement(b, v, view::num(v, s, CxfTag.body, 0), true);
+        expression(b, cx, v, view::num(v, s, CxfTag.condition, 0), t_bool);
+        let a = statement(b, cx, v, view::num(v, s, CxfTag.body, 0), true);
         var c = false;
         let other = view::num(v, s, CxfTag.otherwise, 0);
         if (other != 0) {
-            c = statement(b, v, other, true);
+            c = statement(b, cx, v, other, true);
         }
         return a && c;
     }
     if (k == s_while || k == s_for) {
-        return looping(b, v, s);
+        return looping(b, cx, v, s);
     }
     if (k == s_break || k == s_continue) {
-        jump(b, v, s);
+        jump(b, cx, v, s);
         return false;
     }
     return false;
 }
 
-fn assign(b: &mut B, v: &View, s: u32): bool {
+fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let place = view::num(v, s, CxfTag.place, 0);
-    expression(b, v, place, t_none);
+    expression(b, cx, v, place, t_none);
     if (b.stop) {
         return false;
     }
-    if (kind(b, v, place) != e_name) {
-        fail_at(b, v, "E0106".bytes(), place, "assignment requires an addressable place".bytes());
+    if (kind(b, cx, v, place) != e_name) {
+        fail_at(b, cx, v, "E0106".bytes(), place, "assignment requires an addressable place".bytes());
         return false;
     }
     if (b.n_mut[place as usize] == 0) {
-        fail_at(b, v, "E0104".bytes(), place, "cannot assign through an immutable place".bytes());
+        fail_at(b, cx, v, "E0104".bytes(), place, "cannot assign through an immutable place".bytes());
         return false;
     }
     let t = ty(b, place);
@@ -973,19 +1143,19 @@ fn assign(b: &mut B, v: &View, s: u32): bool {
         b.n_over[s as usize] = bin;
         e = bin;
     }
-    expression(b, v, e, t);
+    expression(b, cx, v, e, t);
     return false;
 }
 
-fn looping(b: &mut B, v: &View, s: u32): bool {
+fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     push_frame(b);
     let init = view::num(v, s, CxfTag.init, 0);
     if (init != 0) {
-        statement(b, v, init, true);
+        statement(b, cx, v, init, true);
     }
     let cond = view::num(v, s, CxfTag.condition, 0);
     if (cond != 0 && !b.stop) {
-        expression(b, v, cond, t_bool);
+        expression(b, cx, v, cond, t_bool);
     }
     if (b.stop) {
         return false;
@@ -1006,10 +1176,10 @@ fn looping(b: &mut B, v: &View, s: u32): bool {
     b.lp_label.push(label);
     b.lp_broke.push(0);
     b.lp_used.push(0);
-    statement(b, v, view::num(v, s, CxfTag.body, 0), true);
+    statement(b, cx, v, view::num(v, s, CxfTag.body, 0), true);
     let inc = view::num(v, s, CxfTag.increment, 0);
     if (inc != 0) {
-        statement(b, v, inc, true);
+        statement(b, cx, v, inc, true);
     }
     if (b.stop) {
         return false;
@@ -1028,11 +1198,11 @@ fn looping(b: &mut B, v: &View, s: u32): bool {
         return false;
     }
     pop_frame(b);
-    return v.subs[s as usize] == s_while && cond != 0 && kind(b, v, cond) == e_boolean &&
+    return v.subs[s as usize] == s_while && cond != 0 && kind(b, cx, v, cond) == e_boolean &&
            slice::eq<u8>(view::name(v, cond), "true".bytes()) && !broke;
 }
 
-fn jump(b: &mut B, v: &View, s: u32) {
+fn jump(b: &mut B, cx: &mut C, v: &View, s: u32) {
     if (b.lp_label.len() == 0) {
         say(b, "break/continue requires an enclosing loop".bytes());
         fail(b, "E0105".bytes(), v.starts[s as usize], v.ends[s as usize]);
@@ -1065,21 +1235,21 @@ fn jump(b: &mut B, v: &View, s: u32) {
 
 // --- expressions (checker.cpp `expression`) ---
 
-fn expression(b: &mut B, v: &View, e: u32, expected: u8) {
+fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (b.stop) {
         return;
     }
     touch(b, e);
-    let k = kind(b, v, e);
+    let k = kind(b, cx, v, e);
     if (k == e_integer) {
-        integer_literal(b, v, e, expected);
+        integer_literal(b, cx, v, e, expected);
     } else if (k == e_float) {
         var t = t_f64;
         if (floating(expected)) {
             t = expected;
         }
         set_type(b, e, t);
-        if (float_text(b, v, e)) {
+        if (float_text(b, cx, v, e)) {
             set_const(b, e, c_float, 0);
         }
     } else if (k == e_boolean) {
@@ -1090,7 +1260,13 @@ fn expression(b: &mut B, v: &View, e: u32, expected: u8) {
             set_const(b, e, c_int, 0);
         }
     } else if (k == e_name) {
-        let at = lookup(b, v, e);
+        let ek = ref_kind(b, expected);
+        if (ek == table::k_enum || ek == table::k_optional || ek == table::k_result) {
+            // checker.cpp variant_named: a bare name may be a variant of the expected type.
+            punt(b, "name-variant".bytes());
+            return;
+        }
+        let at = lookup(b, cx, v, e);
         if (at == no_local) {
             punt(b, "name".bytes());
             return;
@@ -1099,11 +1275,11 @@ fn expression(b: &mut B, v: &View, e: u32, expected: u8) {
         set_type(b, e, t);
         b.n_mut[e as usize] = b.sc_mut[at];
     } else if (k == e_cast) {
-        cast(b, v, e);
+        cast(b, cx, v, e);
     } else if (k == e_unary) {
-        unary(b, v, e, expected);
+        unary(b, cx, v, e, expected);
     } else if (k == e_binary) {
-        binary(b, v, e, expected);
+        binary(b, cx, v, e, expected);
     } else if (k != e_place_value) {
         punt_tag(b, "expr-kind-".bytes(), k as u32);
     }
@@ -1111,17 +1287,22 @@ fn expression(b: &mut B, v: &View, e: u32, expected: u8) {
         return;
     }
     if (expected != t_none) {
-        coerce(b, v, e, expected);
+        coerce(b, cx, v, e, expected);
     }
 }
 
-fn coerce(b: &mut B, v: &View, e: u32, target: u8) {
+fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
     let t = own_type(b, e);
     if (t == target) {
         return;
     }
     if (widens(t, target)) {
         b.n_wrap[e as usize] = target;
+        return;
+    }
+    if (t >= t_ref || target >= t_ref) {
+        // checker.cpp coerce's reference / pointer / interface / optional forms (c3 later).
+        punt(b, "coerce-type".bytes());
         return;
     }
     say(b, "expected ".bytes());
@@ -1131,10 +1312,10 @@ fn coerce(b: &mut B, v: &View, e: u32, target: u8) {
     if (numeric(target) && numeric(t)) {
         say(b, "; use an explicit checked 'as' conversion".bytes());
     }
-    fail_node(b, v, "E0102".bytes(), e);
+    fail_node(b, cx, v, "E0102".bytes(), e);
 }
 
-fn integer_literal(b: &mut B, v: &View, e: u32, expected: u8) {
+fn integer_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let l = literal(v, e);
     if (l != lit_number) {
         if (l == lit_char) {
@@ -1142,14 +1323,14 @@ fn integer_literal(b: &mut B, v: &View, e: u32, expected: u8) {
         } else {
             set_type(b, e, t_u8);
         }
-        if (integer(b, v, e, t_u32, false)) {
+        if (integer(b, cx, v, e, t_u32, false)) {
             set_value(b, e);
         }
         return;
     }
     if (floating(expected)) {
         set_type(b, e, expected);
-        if (float_text(b, v, e)) {
+        if (float_text(b, cx, v, e)) {
             set_const(b, e, c_float, 0);
         }
         return;
@@ -1159,14 +1340,14 @@ fn integer_literal(b: &mut B, v: &View, e: u32, expected: u8) {
         t = expected;
     }
     set_type(b, e, t);
-    if (integer(b, v, e, t, false)) {
+    if (integer(b, cx, v, e, t, false)) {
         set_value(b, e);
     }
 }
 
 // checker.cpp `integer`: the literal's value in `t` (b.value), else E0003 / E0501 (or a punt
 // past i64).
-fn integer(b: &mut B, v: &View, e: u32, t: u8, negative: bool): bool {
+fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): bool {
     let digits = view::name(v, e);
     var base: u64 = 10;
     var i: usize = 0;
@@ -1178,7 +1359,7 @@ fn integer(b: &mut B, v: &View, e: u32, t: u8, negative: bool): bool {
         i = 2;
     }
     if (i == digits.len()) {
-        fail_at(b, v, "E0003".bytes(), e, "integer literal requires digits".bytes());
+        fail_at(b, cx, v, "E0003".bytes(), e, "integer literal requires digits".bytes());
         return false;
     }
     var limit = max_u64(t);
@@ -1191,7 +1372,7 @@ fn integer(b: &mut B, v: &View, e: u32, t: u8, negative: bool): bool {
         let c = digits[i];
         if (c == b'_') {
             if (!previous || i + 1 == digits.len()) {
-                fail_at(b, v, "E0003".bytes(), e,
+                fail_at(b, cx, v, "E0003".bytes(), e,
                         "numeric separators must occur between digits".bytes());
                 return false;
             }
@@ -1208,13 +1389,13 @@ fn integer(b: &mut B, v: &View, e: u32, t: u8, negative: bool): bool {
             d = (c - b'A') as u64 + 10;
         }
         if (d >= base) {
-            fail_at(b, v, "E0003".bytes(), e, "invalid digit in integer literal".bytes());
+            fail_at(b, cx, v, "E0003".bytes(), e, "invalid digit in integer literal".bytes());
             return false;
         }
         if (d > limit || value > (limit - d) / base) {
             say(b, "integer literal is outside the range of ".bytes());
             say(b, type_name(t));
-            fail_node(b, v, "E0501".bytes(), e);
+            fail_node(b, cx, v, "E0501".bytes(), e);
             return false;
         }
         value = value * base + d;
@@ -1239,7 +1420,7 @@ fn integer(b: &mut B, v: &View, e: u32, t: u8, negative: bool): bool {
 
 // checker.cpp `floating`'s decimal path, checked (E0003 separators) but not valued: c2 keeps
 // only that a float constant exists. An exponent, a 0x / 0b form or more than 30 digits punts.
-fn float_text(b: &mut B, v: &View, e: u32): bool {
+fn float_text(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     let t = view::name(v, e);
     if (t.len() >= 2 && t[0] == b'0' && (t[1] == b'x' || t[1] == b'b')) {
         return punt(b, "float-literal".bytes());
@@ -1252,7 +1433,7 @@ fn float_text(b: &mut B, v: &View, e: u32): bool {
         if (c == b'_') {
             if (i == 0 || i + 1 == t.len() || t[i - 1] < b'0' || t[i - 1] > b'9' ||
                 t[i + 1] < b'0' || t[i + 1] > b'9') {
-                fail_at(b, v, "E0003".bytes(), e,
+                fail_at(b, cx, v, "E0003".bytes(), e,
                         "numeric separators must occur between digits".bytes());
                 return false;
             }
@@ -1272,26 +1453,30 @@ fn float_text(b: &mut B, v: &View, e: u32): bool {
     return true;
 }
 
-fn cast(b: &mut B, v: &View, e: u32) {
-    let a = arg(b, v, e, 0);
-    expression(b, v, a, t_none);
+fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, t_none);
     if (b.stop) {
         return;
     }
     let t = scalar(v, view::num(v, e, CxfTag.cast_type, 0));
     set_type(b, e, t);
     let from = ty(b, a);
+    if (from >= t_ref) {
+        punt(b, "cast-from".bytes());
+        return;
+    }
     if (t == t_char) {
-        fail_at(b, v, "E0102".bytes(), e,
+        fail_at(b, cx, v, "E0102".bytes(), e,
                 "'as char' is not a conversion; use char.from_u32(x): char? (D535)".bytes());
         return;
     }
     if (from == t_char && !integer_type(t)) {
-        fail_at(b, v, "E0102".bytes(), e, "a char converts only to integer types with 'as'".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "a char converts only to integer types with 'as'".bytes());
         return;
     }
     if (!numeric(t) || !(numeric(from) || from == t_char)) {
-        fail_at(b, v, "E0102".bytes(), e, "'as' requires numeric types".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "'as' requires numeric types".bytes());
         return;
     }
     let flag = cflag(b, a);
@@ -1299,7 +1484,7 @@ fn cast(b: &mut B, v: &View, e: u32) {
         if (floating(t)) {
             set_const(b, e, c_float, 0);
         } else if (!in_range(t, cvalue(b, a))) {
-            fail_at(b, v, "E0501".bytes(), e, "constant checked cast is out of range".bytes());
+            fail_at(b, cx, v, "E0501".bytes(), e, "constant checked cast is out of range".bytes());
         } else {
             let x = cvalue(b, a);
             set_const(b, e, c_int, x);
@@ -1309,21 +1494,21 @@ fn cast(b: &mut B, v: &View, e: u32) {
     }
 }
 
-fn unary(b: &mut B, v: &View, e: u32, expected: u8) {
+fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = view::name(v, e);
-    let a = arg(b, v, e, 0);
+    let a = arg(b, cx, v, e, 0);
     let not = slice::eq<u8>(op, "!".bytes());
     var target = t_bool;
     if (!not) {
         if (numeric(expected)) {
             target = expected;
         } else {
-            target = hint(b, v, a);
+            target = hint(b, cx, v, a);
             if (b.stop) {
                 return;
             }
             if (target == t_none) {
-                if (floating_literal(b, v, a)) {
+                if (floating_literal(b, cx, v, a)) {
                     target = t_f64;
                 } else {
                     target = t_i32;
@@ -1331,36 +1516,40 @@ fn unary(b: &mut B, v: &View, e: u32, expected: u8) {
             }
         }
     }
-    if (slice::eq<u8>(op, "-".bytes()) && kind(b, v, a) == e_integer &&
+    if (slice::eq<u8>(op, "-".bytes()) && kind(b, cx, v, a) == e_integer &&
         literal(v, a) == lit_number && integer_type(target)) {
         set_type(b, e, target);
-        if (integer(b, v, a, target, true)) {
+        if (integer(b, cx, v, a, target, true)) {
             set_value(b, e);
         }
         set_type(b, a, target);
         return;
     }
-    expression(b, v, a, target);
+    expression(b, cx, v, a, target);
     if (b.stop) {
         return;
     }
     let t = ty(b, a);
     set_type(b, e, t);
+    if (t >= t_ref) {
+        punt(b, "operand-type".bytes());
+        return;
+    }
     if (not && t != t_bool) {
-        fail_at(b, v, "E0102".bytes(), e, "logical negation requires bool".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "logical negation requires bool".bytes());
         return;
     }
     let wrapping = slice::eq<u8>(op, "-%".bytes());
     if (!not && !wrapping && !numeric(t)) {
-        fail_at(b, v, "E0102".bytes(), e, "numeric unary operator requires a number".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "numeric unary operator requires a number".bytes());
         return;
     }
     if (slice::eq<u8>(op, "~".bytes()) && !integer_type(t)) {
-        fail_at(b, v, "E0102".bytes(), e, "bitwise complement requires an integer".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "bitwise complement requires an integer".bytes());
         return;
     }
     if (wrapping && !integer_type(t)) {
-        fail_at(b, v, "E0102".bytes(), e, "wrapping operator requires integers".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "wrapping operator requires integers".bytes());
         return;
     }
     let flag = cflag(b, a);
@@ -1371,7 +1560,7 @@ fn unary(b: &mut B, v: &View, e: u32, expected: u8) {
     } else if (flag == c_int) {
         let x = cvalue(b, a);
         if (slice::eq<u8>(op, "-".bytes()) || wrapping) {
-            if (fold(b, v, op, 0, x, t, e)) {
+            if (fold(b, cx, v, op, 0, x, t, e)) {
                 set_value(b, e);
             }
         } else if (not) {
@@ -1398,35 +1587,35 @@ fn is_op(op: Slice<u8>, text: StringView): bool {
     return slice::eq<u8>(op, text.bytes());
 }
 
-fn binary(b: &mut B, v: &View, e: u32, expected: u8) {
-    let op = text(b, v, e);
+fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    let op = text(b, cx, v, e);
     let logical = is_op(op, "&&") || is_op(op, "||");
     let compare = is_op(op, "==") || is_op(op, "!=") || is_op(op, "<") || is_op(op, "<=") ||
                   is_op(op, ">") || is_op(op, ">=");
     let shift = is_op(op, "<<") || is_op(op, ">>");
-    let x = arg(b, v, e, 0);
-    let y = arg(b, v, e, 1);
-    var ha = hint(b, v, x);
-    var hb = hint(b, v, y);
+    let x = arg(b, cx, v, e, 0);
+    let y = arg(b, cx, v, e, 1);
+    var ha = hint(b, cx, v, x);
+    var hb = hint(b, cx, v, y);
     if (b.stop) {
         return;
     }
     var fallback = t_i32;
-    if (floating_literal(b, v, x) || floating_literal(b, v, y)) {
+    if (floating_literal(b, cx, v, x) || floating_literal(b, cx, v, y)) {
         fallback = t_f64;
     }
     var checked_x = false;
     var checked_y = false;
     if (!logical && ha == t_none && hb == t_none && !(!compare && numeric(expected))) {
-        let first = number_literal(b, v, x);
-        let second = number_literal(b, v, y);
+        let first = number_literal(b, cx, v, x);
+        let second = number_literal(b, cx, v, y);
         if (first != second) {
             var other = x;
             if (first) {
                 other = y;
             }
-            if (!has_untyped_number(b, v, other)) {
-                expression(b, v, other, t_none);
+            if (!has_untyped_number(b, cx, v, other)) {
+                expression(b, cx, v, other, t_none);
                 if (b.stop) {
                     return;
                 }
@@ -1460,43 +1649,47 @@ fn binary(b: &mut B, v: &View, e: u32, expected: u8) {
         target = hb;
     }
     if (!checked_x) {
-        expression(b, v, x, target);
+        expression(b, cx, v, x, target);
     }
     if (!checked_y) {
         if (shift) {
-            expression(b, v, y, t_none);
+            expression(b, cx, v, y, t_none);
         } else {
-            expression(b, v, y, target);
+            expression(b, cx, v, y, target);
         }
     }
     if (b.stop) {
         return;
     }
+    if (ty(b, x) >= t_ref || ty(b, y) >= t_ref || target >= t_ref) {
+        punt(b, "operand-type".bytes());
+        return;
+    }
     if (shift && !integer_type(ty(b, y))) {
-        fail_at(b, v, "E0102".bytes(), y, "shift count must be an integer".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), y, "shift count must be an integer".bytes());
         return;
     }
     if (logical && target != t_bool) {
-        fail_at(b, v, "E0102".bytes(), e, "logical operators require bool".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "logical operators require bool".bytes());
         return;
     }
     let wrapping = is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%");
     if (target == t_char && !logical) {
         if (!compare) {
-            fail_at(b, v, "E0102".bytes(), e,
+            fail_at(b, cx, v, "E0102".bytes(), e,
                     "char has no arithmetic; convert with 'as u32' (D534)".bytes());
             return;
         }
     } else if (wrapping && !integer_type(target)) {
-        fail_at(b, v, "E0102".bytes(), e, "wrapping operator requires integers".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "wrapping operator requires integers".bytes());
         return;
     } else if (!logical && !(compare && (is_op(op, "==") || is_op(op, "!=")) && target == t_bool) &&
                !numeric(target)) {
-        fail_at(b, v, "E0102".bytes(), e, "operator requires numeric operands".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "operator requires numeric operands".bytes());
         return;
     } else if (floating(target) && !compare && !is_op(op, "+") && !is_op(op, "-") &&
                !is_op(op, "*") && !is_op(op, "/")) {
-        fail_at(b, v, "E0102".bytes(), e, "operator requires integers".bytes());
+        fail_at(b, cx, v, "E0102".bytes(), e, "operator requires integers".bytes());
         return;
     }
     if (logical || compare) {
@@ -1519,9 +1712,9 @@ fn binary(b: &mut B, v: &View, e: u32, expected: u8) {
         if (t == t_char) {
             t = t_u32;
         }
-        let cx = cvalue(b, x);
-        let cy = cvalue(b, y);
-        if (fold(b, v, op, cx, cy, t, e)) {
+        let vx = cvalue(b, x);
+        let vy = cvalue(b, y);
+        if (fold(b, cx, v, op, vx, vy, t, e)) {
             set_value(b, e);
         }
     } else if (fx == c_float && fy == c_float) {
@@ -1542,7 +1735,7 @@ fn magnitude(x: i64): u64 {
 }
 
 // checker.cpp `fold` over i64 (a result past i64 that `t` holds punts const-wide).
-fn fold(b: &mut B, v: &View, op: Slice<u8>, x: i64, y: i64, t: u8, e: u32): bool {
+fn fold(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, x: i64, y: i64, t: u32, e: u32): bool {
     let w = bits(t);
     let one: i64 = 1;
     if (is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%")) {
@@ -1569,12 +1762,12 @@ fn fold(b: &mut B, v: &View, op: Slice<u8>, x: i64, y: i64, t: u8, e: u32): bool
     var invalid = false;
     if (is_op(op, "+")) {
         if ((y > 0 && x > i64_max - y) || (y < 0 && x < i64_min - y)) {
-            return wide(b, v, op, t, e, y > 0);
+            return wide(b, cx, v, op, t, e, y > 0);
         }
         value = x + y;
     } else if (is_op(op, "-")) {
         if ((y < 0 && x > i64_max + y) || (y > 0 && x < i64_min + y)) {
-            return wide(b, v, op, t, e, y < 0);
+            return wide(b, cx, v, op, t, e, y < 0);
         }
         value = x - y;
     } else if (is_op(op, "*")) {
@@ -1673,7 +1866,7 @@ fn fold(b: &mut B, v: &View, op: Slice<u8>, x: i64, y: i64, t: u8, e: u32): bool
         return true;
     }
     if (invalid || !in_range(t, value)) {
-        return invalid_arithmetic(b, v, op, t, e);
+        return invalid_arithmetic(b, cx, v, op, t, e);
     }
     b.value = value;
     return true;
@@ -1681,25 +1874,25 @@ fn fold(b: &mut B, v: &View, op: Slice<u8>, x: i64, y: i64, t: u8, e: u32): bool
 
 // An i64 overflow: past every signed type's range (E0501); an unsigned 64-bit sum may still
 // fit (punt), a negative one never does.
-fn wide(b: &mut B, v: &View, op: Slice<u8>, t: u8, e: u32, up: bool): bool {
+fn wide(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e: u32, up: bool): bool {
     if (!signed(t) && bits(t) >= 64 && up) {
         return punt(b, "const-wide".bytes());
     }
-    return invalid_arithmetic(b, v, op, t, e);
+    return invalid_arithmetic(b, cx, v, op, t, e);
 }
 
-fn invalid_arithmetic(b: &mut B, v: &View, op: Slice<u8>, t: u8, e: u32): bool {
+fn invalid_arithmetic(b: &mut B, cx: &mut C, v: &View, op: Slice<u8>, t: u32, e: u32): bool {
     say(b, "invalid constant arithmetic: '".bytes());
     say(b, op);
     say(b, "' for ".bytes());
     say(b, type_name(t));
-    fail_node(b, v, "E0501".bytes(), e);
+    fail_node(b, cx, v, "E0501".bytes(), e);
     return false;
 }
 
 // checker.cpp `hint` for the c2 kinds (t_none = no hint).
-fn hint(b: &mut B, v: &View, e: u32): u8 {
-    let k = kind(b, v, e);
+fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let k = kind(b, cx, v, e);
     if (k == e_boolean) {
         return t_bool;
     }
@@ -1713,7 +1906,7 @@ fn hint(b: &mut B, v: &View, e: u32): u8 {
         return t_none;
     }
     if (k == e_name) {
-        let at = lookup(b, v, e);
+        let at = lookup(b, cx, v, e);
         if (at == no_local) {
             punt(b, "name".bytes());
             return t_none;
@@ -1730,19 +1923,19 @@ fn hint(b: &mut B, v: &View, e: u32): u8 {
         if (slice::eq<u8>(view::name(v, e), "!".bytes())) {
             return t_bool;
         }
-        let a0 = arg(b, v, e, 0);
-        return hint(b, v, a0);
+        let a0 = arg(b, cx, v, e, 0);
+        return hint(b, cx, v, a0);
     }
     if (k == e_binary) {
-        let op = text(b, v, e);
+        let op = text(b, cx, v, e);
         if (is_op(op, "==") || is_op(op, "!=") || is_op(op, "<") || is_op(op, "<=") ||
             is_op(op, ">") || is_op(op, ">=") || is_op(op, "&&") || is_op(op, "||")) {
             return t_bool;
         }
-        let a0 = arg(b, v, e, 0);
-        let a1 = arg(b, v, e, 1);
-        let a = hint(b, v, a0);
-        let c = hint(b, v, a1);
+        let a0 = arg(b, cx, v, e, 0);
+        let a1 = arg(b, cx, v, e, 1);
+        let a = hint(b, cx, v, a0);
+        let c = hint(b, cx, v, a1);
         if (a != t_none && c != t_none && (widens(a, c) || widens(c, a))) {
             if (widens(a, c)) {
                 return c;
@@ -1757,35 +1950,35 @@ fn hint(b: &mut B, v: &View, e: u32): u8 {
     return t_none;
 }
 
-fn floating_literal(b: &mut B, v: &View, e: u32): bool {
-    let k = kind(b, v, e);
+fn floating_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let k = kind(b, cx, v, e);
     if (k == e_float) {
         return true;
     }
     if (k != e_unary) {
         return false;
     }
-    let a0 = arg(b, v, e, 0);
-    return floating_literal(b, v, a0);
+    let a0 = arg(b, cx, v, e, 0);
+    return floating_literal(b, cx, v, a0);
 }
 
-fn number_literal(b: &mut B, v: &View, e: u32): bool {
-    return floating_literal(b, v, e) ||
-           (kind(b, v, e) == e_integer && literal(v, e) == lit_number);
+fn number_literal(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    return floating_literal(b, cx, v, e) ||
+           (kind(b, cx, v, e) == e_integer && literal(v, e) == lit_number);
 }
 
-fn has_untyped_number(b: &mut B, v: &View, e: u32): bool {
-    let k = kind(b, v, e);
+fn has_untyped_number(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let k = kind(b, cx, v, e);
     if (k == e_float || (k == e_integer && literal(v, e) == lit_number)) {
         return true;
     }
     if (k == e_cast) {
         return false;
     }
-    let n = arg_count(b, v, e);
+    let n = arg_count(b, cx, v, e);
     for (var i: u32 = 0; i < n; i += 1) {
-        let child = arg(b, v, e, i);
-        if (has_untyped_number(b, v, child)) {
+        let child = arg(b, cx, v, e, i);
+        if (has_untyped_number(b, cx, v, child)) {
             return true;
         }
     }
@@ -1801,7 +1994,7 @@ fn indent(out: &mut ArrayList<u8>, depth: u32) {
     }
 }
 
-fn dump_stmt(b: &mut B, v: &View, s: u32, depth: u32) {
+fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
     indent(&mut b.out, depth);
     b.out.extend_from_slice("s ".bytes());
     number(&mut b.out, v.subs[s as usize] as u64);
@@ -1809,81 +2002,81 @@ fn dump_stmt(b: &mut B, v: &View, s: u32, depth: u32) {
     quote(&mut b.out, view::name(v, s));
     b.out.push(b' ');
     let st = own_type(b, s);
-    quote(&mut b.out, type_name(st));
+    put_type(b, st);
     b.out.push(b'\n');
     let init = view::num(v, s, CxfTag.init, 0);
     if (init != 0) {
-        dump_stmt(b, v, init, depth + 1);
+        dump_stmt(b, cx, v, init, depth + 1);
     }
     let cond = view::num(v, s, CxfTag.condition, 0);
     if (cond != 0) {
-        dump_expr(b, v, cond, depth + 1);
+        dump_expr(b, cx, v, cond, depth + 1);
     }
     let place = view::num(v, s, CxfTag.place, 0);
     if (place != 0) {
-        dump_expr(b, v, place, depth + 1);
+        dump_expr(b, cx, v, place, depth + 1);
     }
     var e = view::num(v, s, CxfTag.expr, 0);
     if (live(b, s) && b.n_over[s as usize] != 0) {
         e = b.n_over[s as usize];
     }
     if (e != 0) {
-        dump_expr(b, v, e, depth + 1);
+        dump_expr(b, cx, v, e, depth + 1);
     }
     let first = v.firsts[s as usize] as usize;
     let pairs = v.lens[s as usize] as usize;
     let want = CxfTag.statements.raw();
     for (var i: usize = 0; i < pairs; i += 1) {
         if (v.extra[first + 2 * i] == want) {
-            dump_stmt(b, v, v.extra[first + 2 * i + 1], depth + 1);
+            dump_stmt(b, cx, v, v.extra[first + 2 * i + 1], depth + 1);
         }
     }
     let body = view::num(v, s, CxfTag.body, 0);
     if (body != 0) {
-        dump_stmt(b, v, body, depth + 1);
+        dump_stmt(b, cx, v, body, depth + 1);
     }
     let other = view::num(v, s, CxfTag.otherwise, 0);
     if (other != 0) {
-        dump_stmt(b, v, other, depth + 1);
+        dump_stmt(b, cx, v, other, depth + 1);
     }
     let inc = view::num(v, s, CxfTag.increment, 0);
     if (inc != 0) {
-        dump_stmt(b, v, inc, depth + 1);
+        dump_stmt(b, cx, v, inc, depth + 1);
     }
 }
 
-fn dump_expr(b: &mut B, v: &View, e: u32, depth: u32) {
+fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     var d = depth;
     if (live(b, e) && b.n_wrap[e as usize] != t_none) {
         let w = b.n_wrap[e as usize];
-        expr_line(b, v, e, d, e_cast, "".bytes(), w);
+        expr_line(b, cx, v, e, d, e_cast, "".bytes(), w);
         d += 1;
     }
-    let k = kind(b, v, e);
-    let t = text(b, v, e);
+    let k = kind(b, cx, v, e);
+    let t = text(b, cx, v, e);
     let et = own_type(b, e);
-    expr_line(b, v, e, d, k, t, et);
-    let n = arg_count(b, v, e);
+    expr_line(b, cx, v, e, d, k, t, et);
+    let n = arg_count(b, cx, v, e);
     for (var i: u32 = 0; i < n; i += 1) {
-        let child = arg(b, v, e, i);
-        dump_expr(b, v, child, d + 1);
+        let child = arg(b, cx, v, e, i);
+        dump_expr(b, cx, v, child, d + 1);
     }
 }
 
-fn expr_line(b: &mut B, v: &View, e: u32, depth: u32, k: u8, t: Slice<u8>, type_code: u8) {
+fn expr_line(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32, k: u8, t: Slice<u8>, type_code: u32) {
     indent(&mut b.out, depth);
     b.out.extend_from_slice("e ".bytes());
     number(&mut b.out, k as u64);
     b.out.push(b' ');
     quote(&mut b.out, t);
     b.out.push(b' ');
-    let s = start(b, v, e);
-    let x = end(b, v, e);
+    let s = start(b, cx, v, e);
+    let x = end(b, cx, v, e);
     number(&mut b.out, s as u64);
     b.out.extend_from_slice("..".bytes());
     number(&mut b.out, x as u64);
     b.out.push(b' ');
-    quote(&mut b.out, type_name(type_code));
+    put_type(b, type_code);
     b.out.push(b'\n');
 }
 
@@ -1907,18 +2100,21 @@ fn number(out: &mut ArrayList<u8>, value: u64) {
 
 // frontend_dump.cpp `quote`: printable ASCII except `"` `\` as is, every other byte \xNN.
 fn quote(out: &mut ArrayList<u8>, text: Slice<u8>) {
-    let hex = "0123456789abcdef".bytes();
     out.push(b'"');
     for (var k: usize = 0; k < text.len(); k += 1) {
-        let c = text[k];
-        if (c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\') {
-            out.push(c);
-        } else {
-            out.push(b'\\');
-            out.push(b'x');
-            out.push(hex[(c >> 4) as usize]);
-            out.push(hex[(c & 15) as usize]);
-        }
+        quote_byte(out, text[k]);
     }
     out.push(b'"');
+}
+
+fn quote_byte(out: &mut ArrayList<u8>, c: u8) {
+    if (c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\') {
+        out.push(c);
+        return;
+    }
+    let hex = "0123456789abcdef".bytes();
+    out.push(b'\\');
+    out.push(b'x');
+    out.push(hex[(c >> 4) as usize]);
+    out.push(hex[(c & 15) as usize]);
 }

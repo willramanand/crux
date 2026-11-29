@@ -604,7 +604,7 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
                                                     root: a.root,
                                                 };
                                                 if (pass == 4) {
-                                                    body::unit(b, &v);
+                                                    body::unit(b, c, &v);
                                                 } else if (pass == 0) {
                                                     declare::index_unit(c, &v);
                                                 } else if (pass == 2) {
