@@ -13682,7 +13682,9 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         return r;
     }
     let made = make_instance(c, n - 1, base);
-    if (made != ok && request != no_index as usize) {
+    // A poisoned instance stays in C++'s table (instance_of set): its pending bound check
+    // still runs (D-P3.151); one never made (a punt) is skipped there.
+    if (made != ok && made != poison && request != no_index as usize) {
         c.q.made[request] = 0;
     }
     return made;
@@ -14138,7 +14140,8 @@ fn request_unit(c: &mut C, u: u32) {
 // checker.cpp check_instance_bounds for request `k` (every arg concrete).
 fn request_check(c: &mut C, k: usize): u8 {
     if (c.q.made[k] == 0) {
-        return punt(c, "instance-made");
+        // checker.cpp: "the instance failed to make (already reported)".
+        return ok;
     }
     let first = c.q.tp_first[k] as usize;
     let base = c.q.arg_first[k] as usize;
