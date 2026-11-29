@@ -4801,14 +4801,16 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         let c = b.ty_text[i];
         b.d_scratch.push(c);
     }
-    if (slice::eq<u8>(b.d_scratch.as_slice(), "StringView".bytes()) ||
+    let view_type = string_view(b, cx);
+    let text = view_type != t_none && t == view_type;
+    let sealed = text || slice::eq<u8>(b.d_scratch.as_slice(), "StringView".bytes()) ||
         slice::eq<u8>(b.d_scratch.as_slice(), "CStr".bytes()) ||
-        slice::eq<u8>(b.d_scratch.as_slice(), "WStr".bytes())) {
-        punt(b, "method-sealed".bytes());
-        return no_record;
-    }
+        slice::eq<u8>(b.d_scratch.as_slice(), "WStr".bytes());
     b.d_scratch.push(b'.');
     b.d_scratch.extend_from_slice(method);
+    if (text) {
+        return sealed_text_method(b, cx, v);
+    }
     // find_method: `Struct.m` among the fns of the struct's module's units (one match, else punt).
     let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
     var rec = no_record;
@@ -4825,6 +4827,11 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
             }
             at = b.rf_prev[r as usize];
         }
+    }
+    if (rec == no_record && sealed) {
+        // checker.cpp: interface methods, then the CStr / WStr "has no method" diagnostic.
+        punt(b, "method-sealed".bytes());
+        return no_record;
     }
     if (rec == no_record || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
         punt(b, "method-target".bytes());
@@ -4853,6 +4860,47 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         return no_record;
     }
     b.m_inst = inst;
+    return rec;
+}
+
+// checker.cpp find_method -> sealed_method for a StringView receiver (R5c.1, D-P3.212): the
+// shipped std fns named `StringView.<m>` (program.sealed_methods: any loaded std unit, the
+// view's leaf and std::string alike) answer before the struct's own; b.d_scratch holds the
+// name. None punts method-sealed (sealed_missing_method's import hint), two punt (C++ takes
+// the first in its index order); a static, private, internal or generic one punts.
+fn sealed_text_method(b: &mut B, cx: &mut C, v: &View): u32 {
+    let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
+    var rec = no_record;
+    if (fid != 0 && fid < b.rf_by_name.len()) {
+        var at = b.rf_by_name[fid];
+        while (at != 0) {
+            let r = at - 1;
+            if (declare::unit_std(cx, b.rf_unit[r as usize])) {
+                if (rec != no_record) {
+                    punt(b, "method-sealed-order".bytes());
+                    return no_record;
+                }
+                rec = r;
+            }
+            at = b.rf_prev[r as usize];
+        }
+    }
+    if (rec == no_record || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        punt(b, "method-sealed".bytes());
+        return no_record;
+    }
+    let flags = b.rf_flags[rec as usize];
+    if ((flags & rf_self) == 0 || (flags & rf_public) == 0 || (flags & rf_internal) != 0) {
+        punt(b, "method-sealed-form".bytes());
+        return no_record;
+    }
+    if (generic_record(b, rec)) {
+        punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw());
+        return no_record;
+    }
+    if (!callable(b, cx, v, rec, 0)) {
+        return no_record;
+    }
     return rec;
 }
 

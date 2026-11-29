@@ -10701,6 +10701,11 @@ pub fn unit_module(c: &mut C, u: u32): u32 {
     return c.u_module[u as usize];
 }
 
+/// Unit `u` is shipped std (`SourceUnit::shipped_std`).
+pub fn unit_std(c: &mut C, u: u32): bool {
+    return (u as usize) < c.u_std.len() && c.u_std[u as usize] == 1;
+}
+
 /// TypeId `t`'s C++ Type name (what `type.name.str()` dumps).
 pub fn type_name_text(c: &mut C, t: u32): Slice<u8> from c {
     c.tname.clear();

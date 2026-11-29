@@ -7887,6 +7887,40 @@ BODY_CONST_WANT = ["invalid constant arithmetic: '*' for u32"]
 BODY_CONST_BODIES = 5
 BODY_CONST_FAILED = 1
 BODY_CONST_LINES = ['e 3 "BIG" ', 'e 3 "FLIP" ', 'e 3 "WRAP" ']
+BODY_SEALED_FILES = {
+    "main.cx": """module main;
+
+import std::string::StringView;
+
+fn count(s: StringView): usize {
+    return s.byte_len() + s.bytes().len();
+}
+
+fn first(s: StringView): u8 {
+    return s.byte(0);
+}
+
+fn narrow(s: StringView): u32 {
+    let n: u32 = s.byte_len();
+    return n;
+}
+
+fn missing(s: StringView): usize {
+    return s.nope();
+}
+
+fn main(): i32 {
+    return count("ab") as i32 - 2;
+}
+""",
+}
+# D-P3.212: StringView methods are std's sealed `fn StringView.m` (any loaded std unit); a
+# missing one keeps punting (sealed_missing_method's import hint).
+BODY_SEALED_WANT = ["expected u32, found usize"]
+BODY_SEALED_BODIES = 5
+BODY_SEALED_FAILED = 1
+BODY_SEALED_PUNTS = [("missing", "method-sealed")]
+BODY_SEALED_LINES = ['e 4 "byte_len" ', 'e 4 "bytes" ', 'e 4 "byte" ']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8140,6 +8174,8 @@ def body_parity(cruxc, work):
                  BODY_ASSERT_FAILED, BODY_ASSERT_WANT, BODY_ASSERT_LINES)
     body_project(cruxc, work, "bodies-const", BODY_CONST_FILES, BODY_CONST_BODIES,
                  BODY_CONST_FAILED, BODY_CONST_WANT, BODY_CONST_LINES)
+    body_project(cruxc, work, "bodies-sealed", BODY_SEALED_FILES, BODY_SEALED_BODIES,
+                 BODY_SEALED_FAILED, BODY_SEALED_WANT, BODY_SEALED_LINES, BODY_SEALED_PUNTS)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):
