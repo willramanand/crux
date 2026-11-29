@@ -47,7 +47,11 @@ const e_call: u8 = 4;
 const e_unary: u8 = 5;
 const e_binary: u8 = 6;
 const e_cast: u8 = 7;
+const e_member: u8 = 9;
+const e_dereference: u8 = 14;
 const e_place_value: u8 = 18;
+// sy_len of a synthetic node whose text is its op string.
+const op_text: u32 = 0xffffffff;
 
 // Stmt::Kind numbers.
 const s_block: u8 = 0;
@@ -109,6 +113,11 @@ pub struct B {
     sy_end: ArrayList<u32>;
     sy_a0: ArrayList<u32>;
     sy_a1: ArrayList<u32>;
+    /// A path node's text: bytes [off, off + len) of node sy_op's name (len op_text = the op).
+    sy_off: ArrayList<u32>;
+    sy_len: ArrayList<u32>;
+    /// The unit being checked (declare's unit index).
+    unit_index: u32;
     /// Scopes: (name string id, type, mutable) + frame starts.
     sc_name: ArrayList<u32>;
     sc_type: ArrayList<u32>;
@@ -169,6 +178,9 @@ pub fn B.new(): B {
         sy_end: ArrayList<u32>.new(),
         sy_a0: ArrayList<u32>.new(),
         sy_a1: ArrayList<u32>.new(),
+        sy_off: ArrayList<u32>.new(),
+        sy_len: ArrayList<u32>.new(),
+        unit_index: 0,
         sc_name: ArrayList<u32>.new(),
         sc_type: ArrayList<u32>.new(),
         sc_mut: ArrayList<u8>.new(),
@@ -235,6 +247,7 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
     quote(&mut b.out, view::name(v, v.root));
     b.out.push(b'\n');
     let u = b.next_unit;
+    b.unit_index = u;
     b.next_unit += 1;
     b.n = v.kinds.len() as u32;
     if (b.fn_rec.len() < v.kinds.len()) {
@@ -301,6 +314,8 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_end.clear();
     b.sy_a0.clear();
     b.sy_a1.clear();
+    b.sy_off.clear();
+    b.sy_len.clear();
     b.sc_name.clear();
     b.sc_type.clear();
     b.sc_mut.clear();
@@ -774,6 +789,11 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
         return view::name(v, id);
     }
     let op = b.sy_op[(id - b.n) as usize];
+    let len = b.sy_len[(id - b.n) as usize];
+    if (len != op_text) {
+        let off = b.sy_off[(id - b.n) as usize] as usize;
+        return view::name(v, op)[off..off + len as usize];
+    }
     let t = view::text(v, op);
     if (op == 0 || t.len() == 0) {
         return t;
@@ -785,10 +805,29 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (id < b.n) {
         return view::count(v, id, CxfTag.args);
     }
-    if (b.sy_kind[(id - b.n) as usize] == e_binary) {
+    let k = b.sy_kind[(id - b.n) as usize];
+    if (k == e_binary) {
         return 2;
     }
+    if (k == e_member || k == e_dereference) {
+        return 1;
+    }
     return 0;
+}
+
+// A synthetic node (id n + index): compound-assign Binary / PlaceValue, path Name / Member /
+// Dereference.
+fn synth(b: &mut B, k: u8, op: u32, s: u32, e: u32, a0: u32, a1: u32, off: u32, len: u32): u32 {
+    let id = b.n + b.sy_kind.len() as u32;
+    b.sy_kind.push(k);
+    b.sy_op.push(op);
+    b.sy_start.push(s);
+    b.sy_end.push(e);
+    b.sy_a0.push(a0);
+    b.sy_a1.push(a1);
+    b.sy_off.push(off);
+    b.sy_len.push(len);
+    return id;
 }
 
 fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
@@ -821,7 +860,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     } else if (k == e_name) {
         let name = view::name(v, e);
         for (var i: usize = 0; i < name.len(); i += 1) {
-            if (name[i] == b'.' || name[i] == b':') {
+            if (name[i] == b':') {
                 return punt(b, "name-path".bytes());
             }
         }
@@ -992,6 +1031,137 @@ fn lookup(b: &mut B, cx: &mut C, v: &View, id: u32): usize {
     return no_local;
 }
 
+fn lookup_text(b: &mut B, v: &View, name: Slice<u8>): usize {
+    var k = b.sc_name.len();
+    while (k > 0) {
+        k -= 1;
+        if (slice::eq<u8>(view::text(v, b.sc_name[k]), name)) {
+            return k;
+        }
+    }
+    return no_local;
+}
+
+fn dotted(name: Slice<u8>): bool {
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// checker.cpp expand_name + Member (dereference, field) / lookup's dotted walk (D-P3.76):
+// `a.b.c` on a local `a`, each base a plain struct of this unit behind any references. With
+// `build`, the synthetic Name / Dereference / Member chain (n_over[e] = its top) and e's type +
+// place mutability. Its type, t_none = punted / failed.
+fn path(b: &mut B, cx: &mut C, v: &View, e: u32, build: bool): u32 {
+    let name = view::name(v, e);
+    var dot: usize = 0;
+    while (name[dot] != b'.') {
+        dot += 1;
+    }
+    let at = lookup_text(b, v, name[0..dot]);
+    if (at == no_local) {
+        punt(b, "name-path".bytes());
+        return t_none;
+    }
+    var t = b.sc_type[at];
+    var mutable = b.sc_mut[at];
+    var shared = false;
+    let s = v.starts[e as usize];
+    let x = v.ends[e as usize];
+    var node: u32 = 0;
+    if (build) {
+        node = synth(b, e_name, e, s, x, 0, 0, 0, dot as u32);
+        set_type(b, node, t);
+        b.n_mut[node as usize] = mutable;
+    }
+    while (dot < name.len()) {
+        let begin = dot + 1;
+        dot = begin;
+        while (dot < name.len() && name[dot] != b'.') {
+            dot += 1;
+        }
+        var rk = ref_kind(b, t);
+        while (rk == table::k_shared || rk == table::k_mut) {
+            let id = b.ty_id[(t - t_ref) as usize];
+            let element = declare::type_operand(cx, id);
+            let inner = code_of(b, cx, element);
+            if (inner == t_none) {
+                punt(b, "member-type".bytes());
+                return t_none;
+            }
+            mutable = 0;
+            if (rk == table::k_mut && !shared) {
+                mutable = 1;
+            }
+            shared = rk == table::k_shared;
+            t = inner;
+            if (build) {
+                node = synth(b, e_dereference, e, s, x, node, 0, 0, 0);
+                set_type(b, node, t);
+                b.n_mut[node as usize] = mutable;
+            }
+            rk = ref_kind(b, t);
+        }
+        let field = name[begin..dot];
+        if (t < t_ref) {
+            say(b, "type '".bytes());
+            say(b, type_name(t));
+            say(b, "' has no fields".bytes());
+            fail(b, "E0102".bytes(), s, x);
+            return t_none;
+        }
+        let id = b.ty_id[(t - t_ref) as usize];
+        let first = declare::plain_fields(cx, id, b.unit_index);
+        if (first == 0) {
+            punt(b, "member-base".bytes());
+            return t_none;
+        }
+        let count = declare::plain_count(cx, id);
+        let want = declare::find_name(cx, field);
+        var found = no_record;
+        for (var i: u32 = 0; i < count && want != 0; i += 1) {
+            if (declare::plain_field_name(cx, first - 1 + i) == want) {
+                found = first - 1 + i;
+                break;
+            }
+        }
+        if (found == no_record) {
+            say(b, "unknown field '".bytes());
+            say(b, field);
+            say(b, "' on ".bytes());
+            let k = (t - t_ref) as usize;
+            let from = b.ty_start[k] as usize;
+            let to = b.ty_end[k] as usize;
+            for (var i = from; i < to && !b.stop; i += 1) {
+                let c = b.ty_text[i];
+                b.d_msg.push(c);
+            }
+            fail(b, "E0100".bytes(), s, x);
+            return t_none;
+        }
+        let ft = declare::plain_field_type(cx, found);
+        t = code_of(b, cx, ft);
+        if (t == t_none) {
+            punt(b, "member-type".bytes());
+            return t_none;
+        }
+        if (build) {
+            node = synth(b, e_member, e, s, x, node, 0, begin as u32, (dot - begin) as u32);
+            set_type(b, node, t);
+            b.n_mut[node as usize] = mutable;
+        }
+    }
+    if (build) {
+        set_type(b, e, t);
+        b.n_mut[e as usize] = mutable;
+        b.n_over[e as usize] = node;
+    }
+    return t;
+}
+
 fn push_frame(b: &mut B) {
     b.frames.push(b.sc_name.len() as u32);
 }
@@ -1152,18 +1322,8 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     if (!slice::eq<u8>(view::text(v, op), "=".bytes())) {
         let bin = b.n + b.sy_kind.len() as u32;
         let pv = bin + 1;
-        b.sy_kind.push(e_binary);
-        b.sy_op.push(op);
-        b.sy_start.push(v.starts[s as usize]);
-        b.sy_end.push(v.ends[s as usize]);
-        b.sy_a0.push(pv);
-        b.sy_a1.push(e);
-        b.sy_kind.push(e_place_value);
-        b.sy_op.push(0);
-        b.sy_start.push(v.starts[s as usize]);
-        b.sy_end.push(v.ends[s as usize]);
-        b.sy_a0.push(0);
-        b.sy_a1.push(0);
+        synth(b, e_binary, op, v.starts[s as usize], v.ends[s as usize], pv, e, 0, op_text);
+        synth(b, e_place_value, 0, v.starts[s as usize], v.ends[s as usize], 0, 0, 0, op_text);
         touch(b, bin);
         set_type(b, pv, t);
         b.n_over[s as usize] = bin;
@@ -1285,6 +1445,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         } else {
             set_const(b, e, c_int, 0);
         }
+    } else if (k == e_name && dotted(view::name(v, e))) {
+        path(b, cx, v, e, true);
     } else if (k == e_name) {
         let ek = ref_kind(b, expected);
         if (ek == table::k_enum || ek == table::k_optional || ek == table::k_result) {
@@ -2038,6 +2200,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         return t_none;
     }
+    if (k == e_name && e < b.n && dotted(view::name(v, e))) {
+        return path(b, cx, v, e, false);
+    }
     if (k == e_name) {
         let at = lookup(b, cx, v, e);
         if (at == no_local) {
@@ -2198,6 +2363,11 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
         d += 1;
     }
     let k = kind(b, cx, v, e);
+    if (k == e_name && live(b, e) && b.n_over[e as usize] != 0) {
+        let top = b.n_over[e as usize];
+        dump_expr(b, cx, v, top, d);
+        return;
+    }
     let t = text(b, cx, v, e);
     let et = own_type(b, e);
     expr_line(b, cx, v, e, d, k, t, et);

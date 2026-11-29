@@ -2792,6 +2792,29 @@ fn wrong_arg(): i32 {
     return twice(true);
 }
 
+struct Pair {
+    a: Point;
+    n: i64;
+}
+
+fn fields(p: &mut Pair, q: Pair): i64 {
+    p.a.x = q.a.y + 1;
+    p.n += q.n;
+    return p.n;
+}
+
+fn no_field(p: Point): i32 {
+    return p.z;
+}
+
+fn scalar_field(n: i32): i32 {
+    return n.x;
+}
+
+fn frozen(p: &Point) {
+    p.x = 1;
+}
+
 fn main(): i32 {
     return 0;
 }
@@ -2820,6 +2843,9 @@ BODY_SIG_WANT = [
     "a `never` function can reach the end of its body", "a `never` function cannot return",
     # D-P3.75: plain calls of this unit's fns.
     "wrong argument count for 'twice'", "expected i32, found bool",
+    # D-P3.76: field paths on locals.
+    "unknown field 'z' on main.Point", "type 'i32' has no fields",
+    "cannot assign through an immutable place",
 ]
 
 
@@ -2894,14 +2920,14 @@ def body_parity(cruxc, work):
     check(main != "" and main == dict(dump_units(sig["cxx"])).get("main"),
           "bodies-sig: crux unit == cxx unit")
     # `place` (E0106 `a + 1 = 2`) is a parse error, so both sides skip its body.
-    check(" unsupported" not in main and main.count("\n  body ") == 13 and
-          main.count(" failed\n") == 4 and 'body "place" skipped' in main and
-          'body "ends"\n' in main,
-          "bodies-sig: 13 bodies, 4 failed, place skipped, none unsupported")
+    check(" unsupported" not in main and main.count("\n  body ") == 17 and
+          main.count(" failed\n") == 7 and 'body "place" skipped' in main and
+          'body "ends"\n' in main and 'body "fields"\n' in main,
+          "bodies-sig: 17 bodies, 7 failed, place skipped, none unsupported")
     missing = [w for w in BODY_SIG_WANT if w not in main]
     check(not missing, f"bodies-sig: sample covers {missing or BODY_SIG_WANT}")
     for line in ('s 1 "t" "&(main.Point)"', 's 1 "r" "u8*"', 'body "Point.keep"',
-                 'e 4 "twice" ', 'e 4 "quit" '):
+                 'e 4 "twice" ', 'e 4 "quit" ', 'e 9 "x" ', 'e 14 "" ', 'e 3 "q" '):
         check(line in main, f"bodies-sig: tree holds {line!r}")
 
 
