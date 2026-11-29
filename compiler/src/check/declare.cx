@@ -360,6 +360,25 @@ struct Conf {
     more_a: ArrayList<u32>;
     more_b: ArrayList<u32>;
     f_fields: ArrayList<u32>;
+    /// Per interface its generic parameters (first into `ig_name` / `ig_def`): name id, default (0 none, 1 bare `Self`, 2 another type).
+    ig_first: ArrayList<u32>;
+    ig_name: ArrayList<u32>;
+    ig_def: ArrayList<u8>;
+    /// Each claim's interface arguments (first + count into `cl_args`).
+    cl_arg_first: ArrayList<u32>;
+    cl_arg_count: ArrayList<u32>;
+    cl_args: ArrayList<u32>;
+    /// conform_interface's resolved interface arguments (instance_arguments) and the modules of their nominals (coherence, claims).
+    ca_type: ArrayList<u32>;
+    ca_mods: ArrayList<u32>;
+    /// Each `declared` entry's interface arguments (first + count into `dc_args`).
+    dc_arg_first: ArrayList<u32>;
+    dc_arg_count: ArrayList<u32>;
+    dc_args: ArrayList<u32>;
+    /// Each list entry's interface arguments (first + count into `e_args`).
+    e_arg_first: ArrayList<u32>;
+    e_arg_count: ArrayList<u32>;
+    e_args: ArrayList<u32>;
 }
 
 fn Conf.new(): Conf {
@@ -434,6 +453,20 @@ fn Conf.new(): Conf {
         more_a: ArrayList<u32>.new(),
         more_b: ArrayList<u32>.new(),
         f_fields: ArrayList<u32>.new(),
+        ig_first: ArrayList<u32>.new(),
+        ig_name: ArrayList<u32>.new(),
+        ig_def: ArrayList<u8>.new(),
+        cl_arg_first: ArrayList<u32>.new(),
+        cl_arg_count: ArrayList<u32>.new(),
+        cl_args: ArrayList<u32>.new(),
+        ca_type: ArrayList<u32>.new(),
+        ca_mods: ArrayList<u32>.new(),
+        dc_arg_first: ArrayList<u32>.new(),
+        dc_arg_count: ArrayList<u32>.new(),
+        dc_args: ArrayList<u32>.new(),
+        e_arg_first: ArrayList<u32>.new(),
+        e_arg_count: ArrayList<u32>.new(),
+        e_args: ArrayList<u32>.new(),
     };
 }
 
@@ -451,6 +484,12 @@ fn Conf.reset(self: &mut Conf) {
     self.if_rq_first.clear();
     self.if_rq_count.clear();
     self.rq_all.clear();
+    self.ig_first.clear();
+    self.ig_name.clear();
+    self.ig_def.clear();
+    self.cl_arg_first.clear();
+    self.cl_arg_count.clear();
+    self.cl_args.clear();
     self.res = 0;
 }
 
@@ -3743,6 +3782,25 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         // P3.4b s7: check_conformance_safety, check_associated_consts, E0416's other names.
         c.cf.if_unsafe.push(bit(flag(v, node, CxfTag.unsafe_interface)));
         c.cf.if_consts.push(view::count(v, node, CxfTag.constants));
+        c.cf.ig_first.push(c.cf.ig_name.len() as u32);
+        for (var g: u32 = 0; g < generics; g += 1) {
+            let p = child(c, v, node, CxfTag.generics, g, ast::k_generic);
+            var def: u8 = 0;
+            var name: u32 = 0;
+            if (p != 0) {
+                name = c.names.intern(view::name(v, p));
+                let dt = child(c, v, p, CxfTag.default_type, 0, ast::k_type);
+                if (dt != 0) {
+                    def = 2;
+                    if (v.subs[dt as usize] == ast::ty_named && !view::has(v, dt, CxfTag.args) &&
+                        slice::eq<u8>(view::name(v, dt), "Self".bytes())) {
+                        def = 1;
+                    }
+                }
+            }
+            c.cf.ig_name.push(name);
+            c.cf.ig_def.push(def);
+        }
         c.cf.if_rq_first.push(c.cf.rq_all.len() as u32);
         let reqs = view::count(v, node, CxfTag.requirements);
         for (var j: u32 = 0; j < reqs; j += 1) {
@@ -5111,6 +5169,9 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.st_pois.clear();
     c.cf.dc_if.clear();
     c.cf.dc_type.clear();
+    c.cf.dc_arg_first.clear();
+    c.cf.dc_arg_count.clear();
+    c.cf.dc_args.clear();
     c.cf.ad_rec.clear();
     c.cf.ad_pois.clear();
     c.cf.ft_name.clear();
@@ -5143,6 +5204,9 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.e_type.clear();
     c.cf.e_target.clear();
     c.cf.e_path.clear();
+    c.cf.e_arg_first.clear();
+    c.cf.e_arg_count.clear();
+    c.cf.e_args.clear();
     if (n != 0 && c.cf.u_count[u as usize] != n) {
         return punt(c, "conform-poison");
     }
@@ -5246,7 +5310,25 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
         return punt(c, "conform-node");
     }
     let generic = view::count(v, owner, CxfTag.generics) != 0;
-    let ri = conform_interface(c, v, root, d);
+    let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return punt(c, "conform-node");
+    }
+    // is1-c3b: the interface arguments resolve in a generic owner's own parameters.
+    var scope: usize = 0;
+    if (generic) {
+        var kind: u8 = 0;
+        if (flag(v, d, CxfTag.owner_enumeration)) {
+            kind = 1;
+        }
+        let unit = c.unit;
+        let oid = c.names.intern(type_name(v, t));
+        scope = registered(c, unit, oid, kind) as usize;
+        if (scope == 0 || c.n_generic[scope - 1] != 1) {
+            return punt(c, "conform-generic");
+        }
+    }
+    let ri = conform_interface(c, v, root, d, true, scope, 0);
     if (ri != ok) {
         // failed_targets: the target's `type T.Name` stays silent.
         let ft = child(c, v, d, CxfTag.target, 0, ast::k_type);
@@ -5263,52 +5345,70 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     if (rs != ok) {
         return rs;
     }
-    // conformance_target: the owner's own type; a generic local owner's is its parametric
-    // shape `Holder<T>` (D479, the template's params implicit).
-    let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
-    if (t == 0) {
-        return punt(c, "conform-node");
-    }
-    if (generic) {
-        let r = generic_target(c, v, t, flag(v, d, CxfTag.owner_enumeration));
-        if (r != ok) {
-            return r;
-        }
-    } else {
-        clear_scope(c);
-        c.depth = 0;
-        c.pointee = false;
-        let r = resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
-        if (r != ok) {
-            return r;
-        }
+    let tr = entry_target(c, v, d, generic);
+    if (tr != ok) {
+        return tr;
     }
     let target = c.rt;
-    for (var e: usize = 0; e < c.cf.dc_if.len(); e += 1) {
-        if (c.cf.dc_if[e] as usize == x && c.cf.dc_type[e] == target) {
-            msg_start(c);
-            msg_text(c, "interface ");
-            c.msg.extend_from_slice(c.names.bytes_of(path_id));
-            msg_text(c, " is already declared for ");
-            if (!display_type(c, target)) {
-                return punt(c, "conform-display");
-            }
-            return fail(c, "E0418", dstart, dend);
+    if (conform_declared(c, x, target)) {
+        msg_start(c);
+        msg_text(c, "interface ");
+        c.msg.extend_from_slice(c.names.bytes_of(path_id));
+        msg_text(c, " is already declared for ");
+        if (!display_type(c, target)) {
+            return punt(c, "conform-display");
         }
+        return fail(c, "E0418", dstart, dend);
     }
     let own_mod = c.u_module[u as usize];
     let rc = conform_claim(c, u, x, home, target, own_mod, path_id, dstart, dend);
     if (rc != ok) {
         return rc;
     }
-    c.cf.dc_if.push(x as u32);
-    c.cf.dc_type.push(target);
+    conform_declare(c, x, target);
     c.cf.e_decl.push(i);
     c.cf.e_if.push(x as u32);
     c.cf.e_type.push(target);
     c.cf.e_target.push(c.names.intern(type_name(v, t)));
     c.cf.e_path.push(path_id);
+    c.cf.e_arg_first.push(c.cf.e_args.len() as u32);
+    c.cf.e_arg_count.push(c.cf.ca_type.len() as u32);
+    for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+        let at = c.cf.ca_type[a];
+        c.cf.e_args.push(at);
+    }
     return ok;
+}
+
+// check_statements' `declared` lists: interface `x` with the current arguments (`ca_type`)
+// already declared for `target` (E0418; resolved types compare structurally).
+fn conform_declared(c: &mut C, x: usize, target: u32): bool {
+    for (var e: usize = 0; e < c.cf.dc_if.len(); e += 1) {
+        if (c.cf.dc_if[e] as usize != x || c.cf.dc_type[e] != target) {
+            continue;
+        }
+        let first = c.cf.dc_arg_first[e] as usize;
+        let count = c.cf.dc_arg_count[e] as usize;
+        var same = count == c.cf.ca_type.len();
+        for (var a: usize = 0; same && a < count; a += 1) {
+            same = c.cf.dc_args[first + a] == c.cf.ca_type[a];
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn conform_declare(c: &mut C, x: usize, target: u32) {
+    c.cf.dc_if.push(x as u32);
+    c.cf.dc_type.push(target);
+    c.cf.dc_arg_first.push(c.cf.dc_args.len() as u32);
+    c.cf.dc_arg_count.push(c.cf.ca_type.len() as u32);
+    for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+        let at = c.cf.ca_type[a];
+        c.cf.dc_args.push(at);
+    }
 }
 
 // conformance_target for a generic local owner `t` (struct, else enum when `is_enum`): the
@@ -5336,9 +5436,29 @@ fn conform_key(c: &mut C, t: u32): u32 {
     return c.n_type[c.g.i_nom[i - 1] as usize];
 }
 
-// resolve_interface without type arguments (`c.cf.cx` / `chome` / `cpath`): E0102 form /
-// unknown / count, E0832 Plain, E0111 private, Poisoned; associated types / consts punt.
-fn conform_interface(c: &mut C, v: &View, root: u32, d: u32): u8 {
+// conformance_target of list entry `d` into `c.rt`: the owner's own type, a generic local
+// owner's its parametric shape `Holder<T>` (D479, the template's params implicit).
+fn entry_target(c: &mut C, v: &View, d: u32, generic: bool): u8 {
+    let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return punt(c, "conform-node");
+    }
+    if (generic) {
+        return generic_target(c, v, t, flag(v, d, CxfTag.owner_enumeration));
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    return resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
+}
+
+// resolve_interface (`c.cf.cx` / `chome` / `cpath`, the arguments in `ca_type` / `ca_mods`):
+// E0102 form / unknown / count / value argument, E0832 Plain, E0111 private, Poisoned. A list
+// entry (`list`) resolves its arguments in its generic owner `scope` (registered index + 1,
+// 0 none) and a bare `Self` default as its target; a statement's default is `self_t`.
+fn conform_interface(c: &mut C, v: &View, root: u32, d: u32, list: bool, scope: usize, self_t: u32): u8 {
+    c.cf.ca_type.clear();
+    c.cf.ca_mods.clear();
     let istart = view::num(v, d, CxfTag.interface_span, 0);
     let iend = view::num(v, d, CxfTag.interface_span_end, 0);
     let it = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
@@ -5372,25 +5492,103 @@ fn conform_interface(c: &mut C, v: &View, root: u32, d: u32): u8 {
     if (c.if_poison[x] == 2) {
         return punt(c, "conform-foreign");
     }
-    if (c.if_generics[x] != 0) {
-        return punt(c, "conform-args");
-    }
-    var given: u32 = 0;
+    let generics = c.if_generics[x] as usize;
+    let gfirst = c.cf.ig_first[x] as usize;
+    var list_node: u32 = 0;
+    var given: usize = 0;
     if (view::has(v, it, CxfTag.args)) {
-        let list = view::node_of(v, view::num(v, it, CxfTag.args, 0), ast::k_list, &mut c.bad);
-        if (list == 0) {
+        list_node = view::node_of(v, view::num(v, it, CxfTag.args, 0), ast::k_list, &mut c.bad);
+        if (list_node == 0) {
             return stop;
         }
-        given = view::count(v, list, CxfTag.item);
+        given = view::count(v, list_node, CxfTag.item) as usize;
     }
-    if (given != 0) {
+    // R4c c7: trailing parameters with a default (`Rhs = Self`) may be left out.
+    var required = generics;
+    while (required > 0 && c.cf.ig_def[gfirst + required - 1] != 0) {
+        required -= 1;
+    }
+    if (given < required || given > generics) {
         msg_start(c);
         msg_text(c, "interface ");
         c.msg.extend_from_slice(path);
-        msg_text(c, " takes 0 type argument(s), ");
+        msg_text(c, " takes ");
+        number(&mut c.msg, generics as u64);
+        msg_text(c, " type argument(s), ");
         number(&mut c.msg, given as u64);
         msg_text(c, " given");
         return fail(c, "E0102", istart, iend);
+    }
+    // D571: each interface parameter binds a resolved type (instance_arguments).
+    for (var i: usize = 0; i < given; i += 1) {
+        let a = child(c, v, list_node, CxfTag.item, i as u32, ast::k_type_argument);
+        if (a == 0) {
+            return punt(c, "conform-node");
+        }
+        if (view::has(v, a, CxfTag.value)) {
+            return sig_span_fail(c, "E0102", "interface type arguments are types", istart, iend);
+        }
+        let at = child(c, v, a, CxfTag.type_, 0, ast::k_type);
+        if (at == 0) {
+            return punt(c, "conform-node");
+        }
+        clear_scope(c);
+        if (scope != 0) {
+            let snode = c.n_node[scope - 1];
+            let stp = c.g.n_tp_first[scope - 1];
+            if (!template_scope(c, v, snode, stp, false)) {
+                return stop;
+            }
+        }
+        c.depth = 0;
+        c.pointee = false;
+        let r = resolve(c, v, at, istart, iend);
+        clear_scope(c);
+        if (r != ok) {
+            return r;
+        }
+        let rt = c.rt;
+        // local_argument: the module of a struct / enum argument.
+        var amod = no_index;
+        let kind = c.types.kind(rt);
+        if (kind == table::k_struct || kind == table::k_enum) {
+            let n = nominal_of(c, rt);
+            if (n == 0) {
+                return punt(c, "conform-args-instance");
+            }
+            amod = c.u_module[c.g.n_unit[n - 1] as usize];
+        }
+        c.cf.ca_type.push(rt);
+        c.cf.ca_mods.push(amod);
+    }
+    for (var i = given; i < generics; i += 1) {
+        // A concrete default resolves where the interface is declared.
+        if (c.cf.ig_def[gfirst + i] != 1) {
+            let r = at_unit(c, home, job_default, (x << 32) | i);
+            if (c.punt) {
+                return stop;
+            }
+            if (r != ok) {
+                return punt(c, "conform-args-default");
+            }
+            let dt = c.rt;
+            c.cf.ca_type.push(dt);
+            c.cf.ca_mods.push(no_index);
+            continue;
+        }
+        var st = self_t;
+        if (list) {
+            let r = entry_target(c, v, d, scope != 0);
+            if (r != ok) {
+                return r;
+            }
+            st = c.rt;
+        }
+        if (st == 0) {
+            return punt(c, "conform-args-self");
+        }
+        c.cf.ca_type.push(st);
+        c.cf.ca_mods.push(no_index);
     }
     if (c.u_module[home as usize] != c.u_module[c.unit as usize] && c.if_public[x] == 0) {
         msg_start(c);
@@ -5668,12 +5866,26 @@ fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32,
     for (var w: usize = 0; w < u as usize; w += 1) {
         let known = w < c.cf.u_claims.len() && c.cf.u_claims[w] == 1;
         let wm = c.u_module[w];
-        if (!known && (wm == 0 || (wm != own_mod && (wm == hmod || wm == tmod)))) {
+        var argument = false;
+        for (var a: usize = 0; a < c.cf.ca_mods.len(); a += 1) {
+            argument = argument || c.cf.ca_mods[a] == wm;
+        }
+        if (!known && (wm == 0 || (wm != own_mod && (wm == hmod || wm == tmod || argument)))) {
             return punt(c, "conform-claim");
         }
     }
     for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
         if (c.cf.cl_if[k] as usize != x || c.cf.cl_type[k] != key) {
+            continue;
+        }
+        // conformance_homes keys the arguments' display text; resolved types compare alike.
+        let first = c.cf.cl_arg_first[k] as usize;
+        let count = c.cf.cl_arg_count[k] as usize;
+        var same = count == c.cf.ca_type.len();
+        for (var a: usize = 0; same && a < count; a += 1) {
+            same = c.cf.cl_args[first + a] == c.cf.ca_type[a];
+        }
+        if (!same) {
             continue;
         }
         if (c.cf.cl_module[k] == own_mod) {
@@ -5693,6 +5905,12 @@ fn conform_claim(c: &mut C, u: u32, x: usize, home: u32, target: u32, tmod: u32,
     c.cf.cl_if.push(x as u32);
     c.cf.cl_type.push(key);
     c.cf.cl_module.push(own_mod);
+    c.cf.cl_arg_first.push(c.cf.cl_args.len() as u32);
+    c.cf.cl_arg_count.push(c.cf.ca_type.len() as u32);
+    for (var a: usize = 0; a < c.cf.ca_type.len(); a += 1) {
+        let at = c.cf.ca_type[a];
+        c.cf.cl_args.push(at);
+    }
     return ok;
 }
 
@@ -5854,7 +6072,7 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     }
     let dstart = v.starts[d as usize];
     let dend = v.ends[d as usize];
-    let ri = conform_interface(c, v, root, d);
+    let ri = conform_interface(c, v, root, d, false, 0, target);
     if (ri != ok) {
         return ri;
     }
@@ -5909,7 +6127,12 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     }
     let foreign = tmod != own_mod;
     let hmod = c.u_module[home as usize];
-    if (foreign && hmod != own_mod) {
+    // D700: the module defines T, I or a type in I's arguments (`f32 impl Mul<Vec3>;`).
+    var local_argument = false;
+    for (var a: usize = 0; a < c.cf.ca_mods.len(); a += 1) {
+        local_argument = local_argument || c.cf.ca_mods[a] == own_mod;
+    }
+    if (foreign && hmod != own_mod && !local_argument) {
         msg_start(c);
         msg_text(c, "conformance ");
         c.msg.extend_from_slice(what.as_slice());
@@ -5961,24 +6184,21 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         msg_text(c, "'");
         return fail(c, "E0111", tstart, tend);
     }
-    for (var e: usize = 0; e < c.cf.dc_if.len(); e += 1) {
-        if (c.cf.dc_if[e] as usize == x && c.cf.dc_type[e] == target) {
-            msg_start(c);
-            msg_text(c, "interface ");
-            c.msg.extend_from_slice(c.names.bytes_of(path_id));
-            msg_text(c, " is already implemented for ");
-            if (!display_type(c, target)) {
-                return punt(c, "conform-display");
-            }
-            return fail(c, "E0418", dstart, dend);
+    if (conform_declared(c, x, target)) {
+        msg_start(c);
+        msg_text(c, "interface ");
+        c.msg.extend_from_slice(c.names.bytes_of(path_id));
+        msg_text(c, " is already implemented for ");
+        if (!display_type(c, target)) {
+            return punt(c, "conform-display");
         }
+        return fail(c, "E0418", dstart, dend);
     }
     let rc = conform_claim(c, u, x, home, target, tmod, path_id, dstart, dend);
     if (rc != ok) {
         return rc;
     }
-    c.cf.dc_if.push(x as u32);
-    c.cf.dc_type.push(target);
+    conform_declare(c, x, target);
     // impl.types: the definitions desugar_statements gave this record, E0413 for a name the
     // interface does not declare; then E0412 for each one missing.
     c.cf.am_name.clear();
@@ -6197,6 +6417,12 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             msg_text(c, " = ..;`");
             return fail(c, "E0412", dstart, dend);
         }
+    }
+    c.cf.ca_type.clear();
+    let afirst = c.cf.e_arg_first[e] as usize;
+    for (var a = afirst; a < afirst + c.cf.e_arg_count[e] as usize; a += 1) {
+        let at = c.cf.e_args[a];
+        c.cf.ca_type.push(at);
     }
     c.cf.target = target;
     c.cf.am_on = true;
@@ -6509,7 +6735,7 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
             if (pt == 0) {
                 return punt(c, "conform-req-form");
             }
-            let r = conform_part(c, v, pt, v.starts[p as usize], v.ends[p as usize]);
+            let r = conform_part(c, v, x, pt, v.starts[p as usize], v.ends[p as usize]);
             if (r != ok) {
                 return r;
             }
@@ -6534,7 +6760,7 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
             c.cf.rq_res.push(vt);
             c.cf.rq_res_borrow.push(0);
         } else {
-            let r = conform_part(c, v, rt, rstart, rend);
+            let r = conform_part(c, v, x, rt, rstart, rend);
             if (r != ok) {
                 return r;
             }
@@ -6572,13 +6798,117 @@ fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
     return ok;
 }
 
-// One requirement part resolved quietly with `Self` = the target: a diagnostic it would
-// report is the requirement loop's (its interface would be poisoned), so it punts.
-fn conform_part(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+// Whether a named type with arguments in requirement type `t` mentions a parameter of
+// interface `iface` (requirement_matches maps only Self and its projections there, so the
+// C++ match is the opaque parameter's: punted).
+fn nested_param(c: &mut C, v: &View, iface: u32, t: u32, inside: bool): bool {
+    if (t == 0) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_tuple) {
+        let count = view::count(v, t, CxfTag.params);
+        for (var k: u32 = 0; k < count; k += 1) {
+            let e = child(c, v, t, CxfTag.params, k, ast::k_type);
+            if (e == 0 || nested_param(c, v, iface, e, inside)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (sub == ast::ty_named) {
+        if (inside && interface_parameter(c, v, iface, view::name(v, t))) {
+            return true;
+        }
+        if (!view::has(v, t, CxfTag.args)) {
+            return false;
+        }
+        let list = view::node_of(v, view::num(v, t, CxfTag.args, 0), ast::k_list, &mut c.bad);
+        if (list == 0) {
+            return true;
+        }
+        let written = view::count(v, list, CxfTag.item);
+        for (var k: u32 = 0; k < written; k += 1) {
+            let w = child(c, v, list, CxfTag.item, k, ast::k_type_argument);
+            if (w == 0) {
+                return true;
+            }
+            let at = child(c, v, w, CxfTag.type_, 0, ast::k_type);
+            if (nested_param(c, v, iface, at, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let element = sub_type(c, v, t, CxfTag.element);
+    if (nested_param(c, v, iface, element, inside)) {
+        return true;
+    }
+    if (sub == ast::ty_result) {
+        let e = sub_type(c, v, t, CxfTag.error);
+        return nested_param(c, v, iface, e, inside);
+    }
+    return false;
+}
+
+// resolve_interface's concrete default of parameter `packed & 0xffffffff` of interface
+// `packed >> 32`, resolved quietly in the declaring unit (job_default; a diagnostic punts).
+fn interface_default(c: &mut C, v: &View, packed: usize): u8 {
+    let x = packed >> 32;
+    let i = (packed & 0xffffffff) as u32;
+    let node = c.s.if_node[x];
+    let p = child(c, v, node, CxfTag.generics, i, ast::k_generic);
+    let dt = child(c, v, p, CxfTag.default_type, 0, ast::k_type);
+    if (p == 0 || dt == 0) {
+        return punt(c, "conform-node");
+    }
     let errors = c.errors;
     let count = c.diag_count;
     let len = c.diag_text.len();
     clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, dt, v.starts[dt as usize], v.ends[dt as usize]);
+    if (c.punt) {
+        return stop;
+    }
+    if (r != ok || c.diag_count != count) {
+        c.errors = errors;
+        c.diag_count = count;
+        c.diag_text.truncate(len);
+        return punt(c, "conform-args-default");
+    }
+    return ok;
+}
+
+// One requirement part of interface `x` resolved quietly with `Self` = the target and each
+// interface parameter its argument (`ca_type`): a diagnostic it would report is the
+// requirement loop's (its interface would be poisoned), so it punts.
+fn conform_part(c: &mut C, v: &View, x: usize, t: u32, start: u32, end: u32): u8 {
+    let errors = c.errors;
+    let count = c.diag_count;
+    let len = c.diag_text.len();
+    clear_scope(c);
+    let generics = c.if_generics[x] as usize;
+    if (generics != 0) {
+        if (c.cf.ca_type.len() != generics) {
+            return punt(c, "conform-args-count");
+        }
+        let inode = c.s.if_node[x];
+        if (nested_param(c, v, inode, t, false)) {
+            return punt(c, "conform-args-nested");
+        }
+        let gfirst = c.cf.ig_first[x] as usize;
+        for (var g: usize = 0; g < generics; g += 1) {
+            c.sc_name.push(c.cf.ig_name[gfirst + g]);
+            c.sc_ref.push(0);
+            c.sc_const.push(0);
+            let at = c.cf.ca_type[g];
+            c.g.sc_bound.push(at);
+            c.g.sc_linear.push(0);
+            c.g.sc_tp.push(0);
+        }
+    }
     c.s.in_sig = true;
     c.s.self_type = c.cf.target;
     c.s.self_name = 0;
@@ -10695,6 +11025,7 @@ const job_expand: u8 = 1;
 const job_instance: u8 = 2;
 const job_field: u8 = 3;
 const job_requirements: u8 = 4;
+const job_default: u8 = 5;
 
 fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
     let asts = c.g.asts;
@@ -10766,6 +11097,8 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
         r = field_named(c, v, x);
     } else if (job == job_requirements) {
         r = conform_requirements(c, v, x);
+    } else if (job == job_default) {
+        r = interface_default(c, v, x);
     } else {
         r = build_instance(c, v, x);
     }

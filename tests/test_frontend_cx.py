@@ -2960,6 +2960,86 @@ fn main(): i32 {
 }
 
 
+# P3.4b s7d: interface type arguments (resolve_interface): count, value, `Self` and concrete
+# defaults, a generic owner's own parameters, E0418 per argument list, mismatch after mapping.
+INTERFACE_ARGS_FILES = {
+    "main.cx": """module main;
+
+pub interface Into<T> {
+    fn into(self: &Self): T;
+}
+
+pub interface Add<Rhs = Self> {
+    fn add(self: &Self, other: Rhs): Self;
+}
+
+pub interface Scale<F = f32> {
+    fn scale(self: &Self, by: F): Self;
+}
+
+pub struct A impl Into<i32>, Into<i64> {
+    x: i32;
+}
+
+pub fn A.into(self: &Self): i32 {
+    return self.x;
+}
+
+pub struct B impl Into<i32> {
+    x: i32;
+}
+
+pub fn B.into(self: &Self): i64 {
+    return 0;
+}
+
+pub struct C impl Into<i32, u8> {
+    x: i32;
+}
+
+pub struct D impl Into {
+    x: i32;
+}
+
+pub struct G impl Into<u8>, Into<u8> {
+    x: u8;
+}
+
+pub fn G.into(self: &Self): u8 {
+    return self.x;
+}
+
+pub struct H<T> impl Into<T> {
+    x: T;
+}
+
+pub fn H.into(self: &Self): T {
+    return self.x;
+}
+
+pub struct V impl Add {
+    x: i32;
+}
+
+pub fn V.add(self: &Self, other: V): V {
+    return other;
+}
+
+pub struct W impl Scale {
+    x: f32;
+}
+
+pub fn W.scale(self: &Self, by: f64): W {
+    return W { x: self.x };
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
+
 # P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
 # for, ranges): one clean body + one failing body per ported diagnostic.
 BODY_FILES = {
@@ -3710,6 +3790,14 @@ def crux_checker(cruxc, work):
     types_parity(cruxc, work, "lending-conformances", LENDING_FILES, [
         "conform list 0", "conform list 1",
         "a `ref type` result borrows only the loans `self` holds, not `self` itself"])
+    types_parity(cruxc, work, "interface-arguments", INTERFACE_ARGS_FILES, [
+        "conform list 0", "conform list 1",
+        "interface Into takes 1 type argument(s), 2 given",
+        "interface Into takes 1 type argument(s), 0 given",
+        "interface Into is already declared for main::G",
+        "'into' is required by Into and Into with incompatible signatures for main::A",
+        "'into' does not match the signature Into requires (after Self = main::B)",
+        "'scale' does not match the signature Scale requires (after Self = main::W)"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
