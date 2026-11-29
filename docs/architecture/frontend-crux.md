@@ -880,7 +880,7 @@ Implementation notes (c3 part 5, `p3-2i`, 2026-11-29, PARTIAL): 37186 (of 75609,
   (wrap_return). (5) big non-c4 punts: expr-tag-289, call-fn-tag-10 annotations, expr-kind-29 (RawAddress),
   method-receiver-3, match-scrutinee, method-sealed.
 
-Implementation notes (c3 part 6, `p3-2j`, 2026-11-29, PARTIAL): 41253 (index op) → 41644 of 76828 bodies equal, 0 diffs.
+Implementation notes (c3 part 6, `p3-2j`, 2026-11-29, PARTIAL): 41253 (index op) → 41644 of 76828 bodies equal (41807 of 77165 on the rebased main corpus), 0 diffs.
 - D-P3.168 user index operator (checker.cpp index_operator / mutable_index): `a[i]` on a struct conforming to
   ops::Index becomes `*a.index(i)` (synthetic call, Index node shows as Dereference); a write / `&mut` /
   `&mut self` use flips it to `index_mut` (E0104 "... implements ops::Index but not ops::IndexMut"). Odd

@@ -1161,7 +1161,7 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         static calls + type args on types, if expressions, try error wrapping (D-P3.163-167); 40820 of
         76815 bodies equal, 0 diffs
   - [x] P3.4a carry (c) c3 part 6: user index operator, constant text / interpolation folding, raw address
-        (D-P3.168-170); 41644 of 76828 bodies equal, 0 diffs
+        (D-P3.168-170); 41807 of 77165 bodies equal, 0 diffs
   - [ ] P3.4a carry: last unsupported (path qualifiers), constants..layouts, if let, return-wrap, memory
         intrinsics, generic-owner type args + big punts (frontend-crux.md `### P3.4a` c3 part 6 notes, Carry)
   - [x] P3.4b slice 1: c5 template bounds (D478 `resolve_bounds`) + cross-module `exact_member`, dump
