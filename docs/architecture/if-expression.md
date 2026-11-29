@@ -68,3 +68,17 @@ noise, a mutable binding, and no definite-init help. Vortex code hit it constant
 - Formatter (D1122): if arm braces carry role IfArm; the first arm of a chain decides for all its arms: one line
   when no arm holds a `;`, nothing hard nests and the chain from the first `{` to the last `}` fits the line,
   else every arm breaks (match-body layout). Mirrored in tools/fmt-cx/writer.cx (`if_chain`).
+- Await in arms (D1124, if-expr-2): `if_awaits` takes every expression `match` (an `if let PATTERN` is one) with
+  an awaiting arm; `if_arms` lifts it to a statement `match` whose arms assign the `$if` local, the scrutinee
+  lifted first like an `if` condition. A non-place scrutinee owning a resource stays refused (its drop would
+  move across the suspension). Statement `match` arms: an expression-only arm that awaits becomes a block
+  (`Stmt::Expression` / `Stmt::Discard`); an await in a guard or in an arm value after statements stays E0901.
+- Hoist (D1125, if-expr-2): `hoist_statement_forms` walks a statement in evaluation order; a registered form
+  whose earlier operands are inert (literals, constants, immutable non-`var` locals and their fields, borrows
+  of those) moves into a `$ifN` local set by an `if` statement placed before the statement, and the
+  expression reads `$ifN` (moved when it owns a resource). Visited: `let` / expression / `discard` /
+  `return` values, `x = ..` with an inert place, `if` / `match` conditions; `&&` / `||` / `??` and match arms
+  only their first operand (the rest runs conditionally). A resource-owning value is read as `move $ifN`, so
+  as a temporary (an autoref receiver too) it still drops with its statement; `&if ..` is E0106 anyway.
+- Two-phase argument (D1123, if-expr-2): fmt-cx `next_arm(src, f, f.items[k].closing as usize)` was a wrong
+  E0202 (the reborrow of `f` taken before the later argument read `f`). See generics-borrowing.md D129 note.

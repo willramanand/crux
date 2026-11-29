@@ -1278,7 +1278,9 @@ call constants after const fns, const_order, run_const_calls E0835), const_fn_su
 queries (reflect_descriptor / reflect_kind, symbol tables), `@build::embed` values, static_value
 (initializer + Share), static_assert, check_associated_markers (traits phase). Seam: declare hands each
 const its resolved type + stage (holds_const_call / holds_layout_query / composite_constant are
-spelling walks, lane B ports them with the expression checker).
+spelling walks, lane B ports them with the expression checker). If expression (lane C carry, if-expr /
+if-expr-2): `if-form` statement form (D1121), `if let name =` (D1120), await in arms (D1118 / D1124) and the
+nested statement-form hoist (D1125, checker.cpp hoist_statement_forms) in body.cx check_if.
 Tests: types_parity fixtures per slice (`late-checks`, `package-display`, one per punt), shown failing
 on the 088f2f90 binary; gates G1 + G7 + frontend_diff types 0 diffs + ctest frontend-cx / -diff.
 
