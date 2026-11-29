@@ -586,7 +586,11 @@ extern C fn cb_recv_stream_data(
                 }
                 if let p = data {
                     let s = Slice.from_raw_parts(&p, p, n);
-                    discard collection::try_extend_from_slice(&mut strm.recv_buf, s);
+                    // NC review NC3: ngtcp2 counts these bytes delivered; losing them is fatal.
+                    match collection::try_extend_from_slice(&mut strm.recv_buf, s) {
+                        ok() => {},
+                        err(_) => { return ngtcp2::NGTCP2_ERR_CALLBACK_FAILURE; },
+                    }
                 }
             }
             let is_fin = (flags & 1) != 0;
@@ -2100,11 +2104,18 @@ pub fn Engine.write(
             if (can_append_last) {
                 let nchunks = strm.send_chunks.len();
                 let last = &mut **strm.send_chunks.index_mut(nchunks - 1);
-                discard collection::try_extend_from_slice(&mut last.data, bytes);
+                // NC review NC3: a failed append must not advance send_total (offset skew).
+                match collection::try_extend_from_slice(&mut last.data, bytes) {
+                    ok() => {},
+                    err(_) => { return err(Error.new(.internal)); },
+                }
                 if (fin) { last.is_fin = true; }
             } else {
                 var data = ArrayList<u8>.new();
-                discard collection::try_extend_from_slice(&mut data, bytes);
+                match collection::try_extend_from_slice(&mut data, bytes) {
+                    ok() => {},
+                    err(_) => { return err(Error.new(.internal)); },
+                }
                 strm.send_chunks.push(new SendChunk {
                     start_off: strm.send_total,
                     data: move data,
