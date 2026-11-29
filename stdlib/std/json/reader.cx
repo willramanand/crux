@@ -382,6 +382,9 @@ pub ref struct Reader {
     depth: u32;
     max_depth: u32;
     checked_utf8: bool;
+    /// First error `next` returned: every later call returns it again (a failed parse never
+    /// resumes past the bad byte).
+    failed: Error?;
     has_peek: bool;
     peek_tok: Token;
     last_token_pos: usize;
@@ -407,6 +410,7 @@ pub fn Reader.new(input: Slice<u8>, options: &Options): Self from input {
         depth: 0,
         max_depth: eff_depth,
         checked_utf8: false,
+        failed: null,
         has_peek: false,
         peek_tok: Token.end,
         last_token_pos: 0,
@@ -802,14 +806,29 @@ pub fn Reader.peek(self: &mut Self): Token fails Error {
     return ok(tok);
 }
 
-/// Advances to and returns the next structural or scalar JSON `Token`.
+/// Advances to and returns the next structural or scalar JSON `Token`. An error is sticky:
+/// once `next` fails, every later call returns the same error.
 pub fn Reader.next(self: &mut Self): Token fails Error {
+    if let f = self.failed {
+        return err(Error { kind: f.kind, offset: f.offset, line: f.line, column: f.column });
+    }
+    match self.next_token() {
+        ok(tok) => {
+            return ok(tok);
+        },
+        err(e) => {
+            self.failed = Error { kind: e.kind, offset: e.offset, line: e.line, column: e.column };
+            return err(e);
+        },
+    }
+}
+
+fn Reader.next_token(self: &mut Self): Token fails Error {
     if (self.has_peek) {
         self.has_peek = false;
         return ok(self.peek_tok);
     }
     if (!self.checked_utf8) {
-        self.checked_utf8 = true;
         if (self.bytes.len() > self.options.max_input_bytes) {
             return err(self.fail(.input_too_large, self.options.max_input_bytes));
         }
@@ -821,6 +840,7 @@ pub fn Reader.next(self: &mut Self): Token fails Error {
         if let uerr = utf8::first_error(self.bytes[self.pos..]) {
             return err(self.fail(.invalid_utf8, self.pos + uerr.offset));
         }
+        self.checked_utf8 = true;
     }
 
     match self.phase {
