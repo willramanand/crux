@@ -2308,6 +2308,41 @@ pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code
     return err(Error.new(.stale));
 }
 
+/// Starts client connection migration of `conn` to the local address `new_local` (RFC 9000
+/// section 9): the new path is used at once with a fresh connection ID and validated in the
+/// background. The caller sends later datagrams from `new_local`. Fails with `.unsupported`
+/// on a server connection and `.protocol` when ngtcp2 refuses (no spare connection ID,
+/// handshake not confirmed).
+pub fn Engine.migrate(self: &mut Self, now: Instant, conn: ConnId, new_local: net::SocketAddr) fails Error {
+    let st = &mut *self.state;
+    var idx: usize = 0;
+    if let found = lookup_live_slot_idx(&*st, conn) {
+        idx = found;
+    } else {
+        return err(Error.new(.stale));
+    }
+    if (st.is_server) {
+        return err(Error.new(.unsupported));
+    }
+    let ts = state_to_ts(st, now);
+    if let slot = &mut st.slots[idx].slot {
+        if let ngc = slot.conn {
+            var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+            var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
+            let path = make_ng_path(new_local, slot.remote, &mut local_u, &mut remote_u);
+            unsafe {
+                let rc = ngtcp2::ngtcp2_conn_initiate_immediate_migration(ngc, &raw path, ts);
+                if (rc != 0) {
+                    return err(Error.with_code(.protocol, rc as i64));
+                }
+            }
+            slot.local = new_local;
+            return ok();
+        }
+    }
+    return err(Error.new(.stale));
+}
+
 /// Initiates an immediate graceful application close with `code` on `conn`.
 pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fails Error {
     let st = &mut *self.state;

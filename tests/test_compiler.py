@@ -41791,6 +41791,57 @@ fn check_stateless_reset_migration_and_stale(): i32 fails quic::Error {
     return ok(0);
 }
 
+// NC2: repeated path changes (a new client port each round: odd rounds a NAT rebind the
+// client does not see, even rounds an active migration onto a fresh CID) keep the
+// connection usable and the per-connection CID lists bounded on both sides (retired CIDs
+// are dropped).
+fn check_rebind_loop(): i32 fails quic::Error {
+    var (rc, rs, rcid, rscid, rt0) = try connect_pair(quic::TransportLimits.default());
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var buf: u8[2048] = [0; 2048];
+    var pay: u8[1000] = [0x5A; 1000];
+    var peak: usize = 0;
+    var migrations: usize = 0;
+    var round: usize = 0;
+    while (round < 48) {
+        let addr = net::SocketAddr.v4(127, 0, 0, 1, (51000 + round) as u16);
+        if ((round & 1) == 0) {
+            let mnow = rt0.checked_add(Duration.from_millis((round as u64) * 400)) ?? rt0;
+            match rc.migrate(mnow, rcid, addr) {
+                ok() => { migrations += 1; },
+                err(e) => { if (e.kind != .protocol) { return ok(62); } },
+            }
+        }
+        let s = try rc.open_uni_stream(rcid);
+        discard try rc.write(rcid, s, &pay[..], true);
+        var got: usize = 0;
+        var tick: usize = 0;
+        while (tick < 8) {
+            let now = rt0.checked_add(Duration.from_millis((round as u64) * 400 + (tick as u64) * 50)) ?? rt0;
+            discard pump_pair(&mut rc, &mut rs, addr, srv_addr, now);
+            while (true) {
+                let n = try rs.read(rscid, s, &mut buf[..]);
+                if (n == 0) { break; }
+                got += n;
+            }
+            while (rs.poll_event() != null) {}
+            while (rc.poll_event() != null) {}
+            tick += 1;
+        }
+        if (got != 1000 || !(try rs.stream_finished(rscid, s))) { return ok(60); }
+        let (_, n_srv) = try rs.tracked_counts(rscid);
+        let (_, n_cli) = try rc.tracked_counts(rcid);
+        if (n_srv > peak) { peak = n_srv; }
+        if (n_cli > peak) { peak = n_cli; }
+        round += 1;
+    }
+    // active_connection_id_limit = 7 per side (+ the handshake CIDs); 24 migrations must
+    // not accumulate retired ones.
+    if (migrations < 20) { return ok(63); }
+    if (peak > 16) { return ok(61); }
+    return ok(0);
+}
+
 fn err_kind_num(e: quic::Error): i32 {
     return match e.kind {
         .invalid_input => 1,
@@ -41825,6 +41876,10 @@ fn main(): i32 {
     match check_stateless_reset_migration_and_stale() {
         ok(c) => { if (c != 0) { return c; } },
         err(e) => { return 4000 + err_kind_num(e); },
+    }
+    match check_rebind_loop() {
+        ok(c) => { if (c != 0) { return c; } },
+        err(e) => { return 5000 + err_kind_num(e); },
     }
     return 0;
 }
