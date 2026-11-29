@@ -421,6 +421,9 @@ fn parse_bigint_exact(bytes: Slice<u8>, dig_start: usize, dig_end: usize, raw_ex
             cur += 1;
         }
     }
+    // Every seed is within a few ulps of the answer; exhausting the budget means a bad seed,
+    // which must never surface as a silently wrong value.
+    assert(false, "parse_float: refinement did not converge");
     return cur;
 }
 
@@ -549,14 +552,17 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
     let q = exp_val - frac_leading_zeros - kept_frac_digits + extra_int_digits;
     let sci_exp = q + sig_digits - 1;
     if (is_f32) {
-        if (sci_exp > 39) {
+        // Max finite f32 is 3.40e38: every value with decimal exponent >= 39 is inf.
+        if (sci_exp >= 39) {
             return ok(sign_bit | inf_mag);
         }
         if (sci_exp < -46) {
             return ok(sign_bit);
         }
     } else {
-        if (sci_exp > 309) {
+        // Max finite f64 is 1.80e308: every value with decimal exponent >= 309 is inf (and the
+        // Eisel-Lemire table below stops at q = 308, so 309 must not reach the refinement).
+        if (sci_exp >= 309) {
             return ok(sign_bit | inf_mag);
         }
         if (sci_exp < -325) {
