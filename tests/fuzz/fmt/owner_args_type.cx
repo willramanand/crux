@@ -1,0 +1,6 @@
+module seed;
+interface G<A> { type Out; fn g(self: &Self, a: A): i32; }
+struct H<T> impl G<i32> { v: T; }
+type H<T>.G<i32>.Out = T;
+type H<H<u8>>.G<i32>.Out = u8;
+fn H<T>.G<i32>.g(self: &Self, a: i32): i32 { return a; }

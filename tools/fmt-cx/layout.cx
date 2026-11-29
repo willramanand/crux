@@ -1585,6 +1585,31 @@ fn qualifier_follows(src: StringView, p: &mut Layout): bool {
     return false;
 }
 
+// C++ `skip_owner_args`: `qualifier_follows` for a member's written owner args (`fn H<T>.m`,
+// `type H<T>.I.Name`), refused past C++'s 64 nested `<` (that head is then a parse error there).
+fn owner_args_follow(src: StringView, p: &mut Layout): bool {
+    if (at(src, p, "<") == false || qualifier_follows(src, p) == false) {
+        return false;
+    }
+    var depth: i64 = 0;
+    var t = p.tok;
+    while (true) {
+        if (is(src, t, "<")) {
+            depth += 1;
+            if (depth > 64) {
+                return false;
+            }
+        } else if (lex::code(t.kind) == 3 && src.byte(t.start) == b'>') {
+            depth -= (t.end - t.start) as i64;
+            if (depth <= 0) {
+                return true;
+            }
+        }
+        t = lex::next(src, t.end);
+    }
+    return false;
+}
+
 // C++ `bounded_owner_args`: at the `<` of owner args (`qualifier_follows` held), true when a
 // `:` sits at angle depth 1 (`fn Slice<T: ops::Eq>.eq`).
 fn owner_bounded(src: StringView, p: &mut Layout): bool {
@@ -1798,10 +1823,19 @@ fn declaration(src: StringView, p: &mut Layout) {
     }
     if (eat(src, p, "type")) {
         identifier(src, p);
+        // C++ `owner_args_at`: written owner args (`type H<T>.I.Name`, E0419 in the checker)
+        // stay as type arguments, like a plain `fn Owner<T>.m`.
+        let owner_args = owner_args_follow(src, p);
+        if (owner_args) {
+            type_arguments(src, p);
+        }
         if (at(src, p, ".") || at(src, p, "::")) {
             // IS1 C2: `type T.Name = X;`, `type T.I<A>.Name = X;`, `type q::Sq.Name = X;`.
-            while (p.failed == 0 && eat(src, p, "::")) {
+            while (p.failed == 0 && owner_args == false && eat(src, p, "::")) {
                 identifier(src, p);
+            }
+            if (owner_args == false && owner_args_follow(src, p)) {
+                type_arguments(src, p);
             }
             receiver_tail(src, p);
             need(src, p, "=");
@@ -1963,7 +1997,7 @@ fn declaration(src: StringView, p: &mut Layout) {
     path(src, p);
     // R5c.1 (D-R5c.11): `fn Slice<T: ops::Eq>.eq` re-spells the owner's params with bounds;
     // a plain `fn Owner<T>.m` keeps type arguments (C++ `bounded_owner_args`).
-    if (at(src, p, "<") && qualifier_follows(src, p)) {
+    if (owner_args_follow(src, p)) {
         if (owner_bounded(src, p)) {
             generic_params(src, p);
         } else {

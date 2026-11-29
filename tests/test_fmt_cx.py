@@ -551,6 +551,10 @@ LAYOUT_SNIPPETS = {
     # R5c.1 slice 3: a plain owner head (E0419 program) + a conditional conformance head (D-C294).
     "plain-owner-args": (b"module m;\nstruct Box<T> { v: T; }\nfn Box<T>.m(self: &Self): i32 { return 1; }\n"
                          b"fn Box<u8, Box<T>>.n(self: &Self) {}\n"),
+    # Fuzz find (is1-owner-args cut): `type Owner<T>.I.Name` keeps its owner args too; `crux fmt`
+    # dropped `<T>` (unrecorded layout tokens) and fmt-cx refused.
+    "plain-owner-args-type": (b"module m;\ninterface G<A> { type Out; }\nstruct H<T> impl G<i32> { v: T; }\n"
+                              b"type H<T>.G<i32>.Out = T;\ntype H<H<u8>>.G<i32>.Out = u8;\n"),
     "conditional-conformance": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
                                 b"Box<T: ops::Eq + ops::Order, U: ops::Eq> impl ops::Eq;\n"),
     "tuples-and-patterns": (b"module m;\nstruct Point { x: i32; y: i32; }\n"
