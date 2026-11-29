@@ -3975,6 +3975,36 @@ fn main(): i32 {
 }""",
 }
 
+# D-P3.148: missing_bound_hint on an enum instance (the text after the instance name's last '.').
+ENUM_HINT_FILES = {
+    "main.cx": """module main;
+
+interface Show {
+    fn show(self: &Self): i32;
+}
+
+enum Opt<T> {
+    some { v: T },
+    none,
+}
+
+struct A { x: i32; }
+
+struct N<T: Show> { x: i32; }
+
+fn f(a: &N<Opt<i32>>): i32 {
+    return 0;
+}
+
+fn g(a: &N<Opt<A>>): i32 {
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}""",
+}
+
 # D-P3.147: Plain / marker bounds over named structs and enums (fields, padding, destructor, union, opt-in, borrows).
 PLAIN_NOMINAL_FILES = {
     "main.cx": """module main;
@@ -7095,6 +7125,10 @@ def crux_checker(cruxc, work):
         "type u8* does not implement Share, required by the bound of 'T' in S: `u8*` is a raw",
         "in X: its error `i8*` is a raw pointer",
         "type u16* does not implement ReloadSafe, required by the bound of 'T' in R: `u16*` is a raw",
+    ])
+    types_parity(cruxc, work, "enum-hint", ENUM_HINT_FILES, [
+        "in N; add `enum Opt<i32> impl main::Show` and `fn Opt<i32>.show(..)`",
+        "in N; add `enum A> impl main::Show` and `fn A>.show(..)`",
     ])
     types_parity(cruxc, work, "plain-nominal", PLAIN_NOMINAL_FILES, [
         "in P: padding at offset 4 (4 bytes before field `f`)",

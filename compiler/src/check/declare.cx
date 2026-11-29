@@ -15119,11 +15119,13 @@ fn bound_hint(c: &mut C, t: u32, x: usize, out: &mut ArrayList<u8>): bool {
             }
         }
     } else if (i != 0) {
-        if (k == table::k_enum) {
-            punt(c, "instance-hint");
-            return false;
+        if (k != table::k_enum) {
+            return true;
         }
-        return true;
+        // An enum instance stays in program.enumerations under its instance name: C++ keeps
+        // the text after its last '.' (`Opt<i32>`, or `A>` for `main.Opt<main.A>`) (D-P3.148).
+        let tid = c.types.operand(t);
+        type_name.extend_from_slice(after_dot(c.names.bytes_of(tid)));
     } else {
         let n = nominal_of(c, t);
         if (n == 0) {
