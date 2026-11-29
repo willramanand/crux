@@ -1571,3 +1571,16 @@ size 8; 0 new diffs in every mode. Fixtures
 `borrow_casts_parity`; each fails on base (the fns punt). Next = B5 slice 2: per-reference `at`
 projections (ref structs, carried referents), then obligations (Try / Result / linear, E0301)
 and Match (tags + arm patterns).
+
+B5 slice 2 design (value model, D-P3.234): a reference is borrowing.cpp `Reference` (loan,
+permits, projection `at`), not its loan. flow.cx interns references in a per-body table
+(`rf_loan`, `rf_permits`, `at` range in `rf_pool`; at most 64, past it `unsupported size`); a
+value / state slot / held entry holds reference ids (bitset, held low byte). Value walks follow
+the C++ RefSet order (loan, `at` lexicographic, permits as ascending-id sequences: `next_ref`).
+Permits leave the loan table: one loan reached through different references gets one reference
+each (the D-P3.197 `loans` punt goes). `certain_reference` = one reference with an empty `at`
+(a non-empty `at` needs tags: ref enums / variants stay punted). Ref-struct values carry their
+fields' references at the field path (Member reads project, Initializers embed, calls borrow per
+result path); `&R` parameters add borrowing.cpp `carried_parameters` (one carried loan per inner
+borrow path, a child of the outer loan) read through `(*r).f`. Facts format 8 carries the
+per-parameter borrow paths and the paths of borrowed non-reference results.

@@ -7,8 +7,11 @@
 // binary / casts / initializers / variants / member and dereference places / `&` / `move` /
 // `len`. Slice 3 adds borrowed returns (verify_return; a `from p.field` source punts), `if let`,
 // `??`, `null` / `Present` / `?` tests, array literals / repeats, element places (`a[i]`, E0205 /
-// E0206), `&raw` and the plain pointer methods. Each state slot holds a local's move status and site, its references (a loan bitset)
-// and its scope; the loans (at most 64 per body) carry their permits, so a reference is its loan.
+// E0206), `&raw` and the plain pointer methods. Each state slot holds a local's move status and
+// site, its references and its scope. A reference (borrowing.cpp Reference: a loan, its permits,
+// its projection `at`) is interned in the body's reference table (at most 64 loans and 64
+// references per body, D-P3.234); a value is a bitset over reference ids, walked in the C++
+// RefSet order (loan, then `at`, then permits) by `next_ref`.
 // The held stack, the per-point prune (cfg::point / live_after) and the stores' / closes' E0204
 // follow the dense engine (D182: a sparse reject replays dense, so the first error is the dense
 // worklist's). An access that conflicts with a live loan is `unsupported conflict` (its E0202
@@ -139,7 +142,7 @@ const ready: u32 = 1;
 const moved: u32 = 2;
 const maybe_moved: u32 = 3;
 // State: `k_w` words per local: status, move site start, end, references (low, high word of the
-// loan bitset), scope.
+// reference-id bitset), scope.
 const k_w: usize = 6;
 const w_refs: usize = 3;
 const w_scope: usize = 5;
@@ -151,7 +154,8 @@ const root_param: u8 = 1;
 const root_text: u8 = 2;
 const root_global: u8 = 3;
 
-// A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low byte = loan.
+// A held entry's flag: the reference is certain (borrowing.cpp Held::certain); low byte = the
+// reference id.
 const held_certain: u32 = 0x100;
 // call_bits (borrow.cpp): 1 = a borrow_source; bits 9 and up its argument index.
 const cb_source: u32 = 1;
@@ -159,6 +163,8 @@ const cb_source: u32 = 1;
 // A body's state cap in words (entries + edge outs); past it the body is `unsupported size`.
 const state_words: usize = 1 << 24;
 const max_loans: usize = 64;
+const max_refs: usize = 64;
+const no_ref: usize = 0xffffffff;
 const none: u32 = 0xffffffff;
 
 /// One body's forward pass state, reset per body and reused.
@@ -210,7 +216,7 @@ pub struct F {
     // The current step's scope level.
     scope: u32;
     // Loans: root (kind, slot), fields (`ln_pool` range), mut, span, site (0 = a signature
-    // loan), permits (the reference's: its own bit and its ancestors').
+    // loan).
     ln_kind: ArrayList<u8>;
     ln_root: ArrayList<u32>;
     ln_first: ArrayList<u32>;
@@ -220,8 +226,15 @@ pub struct F {
     ln_start: ArrayList<u32>;
     ln_end: ArrayList<u32>;
     ln_site: ArrayList<u32>;
-    ln_permits: ArrayList<u64>;
-    // The held stack (statement temporaries' references: loan ids).
+    // References: loan, permits (a loan bitset: the loan's own bit and its ancestors'), the
+    // projection `at` (`rf_pool` range). `at_tmp` = the projection `intern` reads.
+    rf_loan: ArrayList<u32>;
+    rf_permits: ArrayList<u64>;
+    rf_first: ArrayList<u32>;
+    rf_len: ArrayList<u32>;
+    rf_pool: ArrayList<u32>;
+    at_tmp: ArrayList<u32>;
+    // The held stack (statement temporaries' references: reference ids).
     held: ArrayList<u32>;
     // The place stack (place_paths results) and its fields pool.
     pl_kind: ArrayList<u8>;
@@ -280,8 +293,13 @@ pub fn F.new(): F {
         ln_start: ArrayList<u32>.new(),
         ln_end: ArrayList<u32>.new(),
         ln_site: ArrayList<u32>.new(),
-        ln_permits: ArrayList<u64>.new(),
-        held: ArrayList<u32>.new(),
+        rf_loan: ArrayList<u32>.new(),
+        rf_permits: ArrayList<u64>.new(),
+        rf_first: ArrayList<u32>.new(),
+        rf_len: ArrayList<u32>.new(),
+        rf_pool: ArrayList<u32>.new(),
+        at_tmp: ArrayList<u32>.new(),
+            held: ArrayList<u32>.new(),
         pl_kind: ArrayList<u8>.new(),
         pl_root: ArrayList<u32>.new(),
         pl_first: ArrayList<u32>.new(),
@@ -366,7 +384,12 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.ln_start.clear();
     f.ln_end.clear();
     f.ln_site.clear();
-    f.ln_permits.clear();
+    f.rf_loan.clear();
+    f.rf_permits.clear();
+    f.rf_first.clear();
+    f.rf_len.clear();
+    f.rf_pool.clear();
+    f.at_tmp.clear();
     f.held.clear();
     f.pl_kind.clear();
     f.pl_root.clear();
@@ -388,6 +411,10 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
         }
         var refs: u64 = 0;
         if ((params[i + 1] & tb_borrow) != 0) {
+            if (f.ln_kind.len() >= max_loans) {
+                f.reason = r_size;
+                return;
+            }
             let id = f.ln_kind.len();
             f.ln_kind.push(root_param);
             f.ln_root.push(at as u32);
@@ -397,12 +424,11 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
             f.ln_start.push(0);
             f.ln_end.push(0);
             f.ln_site.push(0);
-            f.ln_permits.push(bit(id));
-            refs = bit(id);
-        }
-        if (f.ln_kind.len() > max_loans) {
-            f.reason = r_size;
-            return;
+            let r = intern(f, id as u32, bit(id), 0, 0);
+            if (r == none) {
+                return;
+            }
+            refs = bit(r as usize);
         }
         store_value(f, at, refs, 0);
     }
@@ -1035,8 +1061,12 @@ fn assign(f: &mut F, g: &G, v: &View, s: u32) {
 
 // store(): store_scan (a reference into storage of a deeper scope is E0204), then store_value.
 fn store(f: &mut F, at: usize, refs: u64, level: u32, v: &View, s: u32) {
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((refs & bit(id)) == 0 || f.ln_kind[id] != root_local) {
+    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+        if ((refs & bit(r)) == 0) {
+            continue;
+        }
+        let id = f.rf_loan[r] as usize;
+        if (f.ln_kind[id] != root_local) {
             continue;
         }
         let root = f.root_level[f.ln_root[id] as usize];
@@ -1134,13 +1164,11 @@ fn expression(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
 fn retain(f: &mut F, refs: u64) {
     // Dense `retain`: each reference held, certain when it is the value's only one.
     var certain: u32 = 0;
-    if (single(refs)) {
+    if (sure(f, refs)) {
         certain = held_certain;
     }
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((refs & bit(id)) != 0) {
-            f.held.push(id as u32 | certain);
-        }
+    for (var r = next_ref(f, refs, no_ref); r != no_ref; r = next_ref(f, refs, r)) {
+        f.held.push(r as u32 | certain);
     }
 }
 
@@ -1446,12 +1474,7 @@ fn borrow(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32,
     }
     let permits = f.pl_permits[p] | self_bit;
     if (!fresh) {
-        if (f.ln_permits[id as usize] != permits) {
-            // One loan reached through different references: a reference = its loan here.
-            f.reason = r_type;
-            return none;
-        }
-        return id;
+        return intern(f, id, permits, 0, 0);
     }
     f.ln_kind.push(f.pl_kind[p]);
     f.ln_root.push(f.pl_root[p]);
@@ -1470,8 +1493,7 @@ fn borrow(f: &mut F, v: &View, site: u32, p: usize, mutable: bool, ignore: u32,
     f.ln_start.push(v.starts[site as usize]);
     f.ln_end.push(v.ends[site as usize]);
     f.ln_site.push(site);
-    f.ln_permits.push(permits);
-    return id;
+    return intern(f, id, permits, 0, 0);
 }
 
 // A plain call (borrowing.cpp Call): arguments in `operands_first` rotation; a `&mut` name or
@@ -1507,11 +1529,9 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
                 }
                 ignore = at as u32;
             }
-            for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-                if ((value & bit(id)) == 0) {
-                    continue;
-                }
-                let p = loan_place(f, id, single(value));
+            for (var id = next_ref(f, value, no_ref); id != no_ref; id = next_ref(f, value, id)) {
+                let only = sure(f, value);
+                let p = loan_place(f, id, only);
                 let out = borrow(f, v, arg, p, true, ignore, start);
                 let pool_at = f.pl_first[p] as usize;
                 pop_places(f, p, pool_at);
@@ -1531,12 +1551,10 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
         if (cb != 0 && index == cb >> 9) {
             input = refs;
         }
-        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-            if ((refs & bit(id)) == 0) {
-                continue;
-            }
-            let p = loan_place(f, id, single(refs));
-            let write = f.ln_mut[id] != 0;
+        for (var id = next_ref(f, refs, no_ref); id != no_ref; id = next_ref(f, refs, id)) {
+            let only = sure(f, refs);
+            let p = loan_place(f, id, only);
+            let write = f.ln_mut[f.rf_loan[id] as usize] != 0;
             access(f, p, write, source, start, none, v.starts[arg as usize], v.ends[arg as usize]);
             let pool_at = f.pl_first[p] as usize;
             pop_places(f, p, pool_at);
@@ -1572,12 +1590,9 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): u64 {
 fn returned(f: &mut F, v: &View, e: u32, input: u64): u64 {
     let origin = origin_field | e;
     let mutable = (bits(v, e) & tb_noncopyable) != 0;
-    let certain = single(input);
+    let certain = sure(f, input);
     var out: u64 = 0;
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((input & bit(id)) == 0) {
-            continue;
-        }
+    for (var id = next_ref(f, input, no_ref); id != no_ref; id = next_ref(f, input, id)) {
         let p = loan_place(f, id, certain);
         let pool_at = f.pl_first[p] as usize;
         var carried = false;
@@ -1593,7 +1608,7 @@ fn returned(f: &mut F, v: &View, e: u32, input: u64): u64 {
         }
         f.pl_pool.push(origin);
         f.pl_len[p] += 1;
-        if (mutable && f.ln_mut[id] == 0) {
+        if (mutable && f.ln_mut[f.rf_loan[id] as usize] == 0) {
             pop_places(f, p, pool_at);
             continue;
         }
@@ -1722,13 +1737,11 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     }
     let through_mut = (bits(v, arg) & tb_noncopyable) != 0;
     var any = false;
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((refs & bit(id)) == 0) {
-            continue;
-        }
-        let p = loan_place(f, id, single(refs));
+    for (var id = next_ref(f, refs, no_ref); id != no_ref; id = next_ref(f, refs, id)) {
+        let only = sure(f, refs);
+        let p = loan_place(f, id, only);
         f.pl_mut[p] = 0;
-        if (through_mut && f.ln_mut[id] != 0) {
+        if (through_mut && f.ln_mut[f.rf_loan[id] as usize] != 0) {
             f.pl_mut[p] = 1;
         }
         any = true;
@@ -1738,9 +1751,10 @@ fn place_paths(f: &mut F, g: &G, v: &View, e: u32, overwrite: bool) {
     }
 }
 
-// Pushes loan `id`'s referent place (its path and permits; mut = the loan's) and returns it;
-// `certain` = the reference is its value's only one.
-fn loan_place(f: &mut F, id: usize, certain: bool): usize {
+// Pushes reference `r`'s referent place (its loan's path, its permits; mut = the loan's) and
+// returns it; `certain` = the reference is certain (`sure`).
+fn loan_place(f: &mut F, r: usize, certain: bool): usize {
+    let id = f.rf_loan[r] as usize;
     let p = f.pl_kind.len();
     let at = f.pl_pool.len();
     let first = f.ln_first[id] as usize;
@@ -1751,7 +1765,7 @@ fn loan_place(f: &mut F, id: usize, certain: bool): usize {
     let kind = f.ln_kind[id];
     let root = f.ln_root[id];
     let len = f.ln_len[id];
-    let permits = f.ln_permits[id];
+    let permits = f.rf_permits[r];
     let mutable = f.ln_mut[id] != 0;
     push_place(f, kind, root, at as u32, len, permits, mutable, certain);
     return p;
@@ -1840,12 +1854,12 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
         if (refs == 0) {
             continue;
         }
-        let sure = status == ready && single(refs);
-        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-            if ((refs & bit(id)) != 0) {
-                live |= f.ln_permits[id];
-                if (sure) {
-                    certain |= f.ln_permits[id];
+        let only = status == ready && sure(f, refs);
+        for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+            if ((refs & bit(r)) != 0) {
+                live |= f.rf_permits[r];
+                if (only) {
+                    certain |= f.rf_permits[r];
                 }
             }
         }
@@ -1856,7 +1870,7 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
     }
     for (var i: usize = 0; i < n; i += 1) {
         let entry = f.held[i];
-        let permits = f.ln_permits[(entry & 0xff) as usize];
+        let permits = f.rf_permits[(entry & 0xff) as usize];
         live |= permits;
         if ((entry & held_certain) != 0) {
             certain |= permits;
@@ -2032,11 +2046,8 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): u64 {
             return 0;
         }
         let origin = split_field | e;
-        let certain = single(anchor);
-        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-            if ((anchor & bit(id)) == 0) {
-                continue;
-            }
+        let certain = sure(f, anchor);
+        for (var id = next_ref(f, anchor, no_ref); id != no_ref; id = next_ref(f, anchor, id)) {
             let p = loan_place(f, id, certain);
             let pool_at = f.pl_first[p] as usize;
             for (var i = pool_at; i < f.pl_pool.len(); i += 1) {
@@ -2048,7 +2059,7 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): u64 {
             }
             f.pl_pool.push(origin);
             f.pl_len[p] += 1;
-            let mutable = f.ln_mut[id] != 0;
+            let mutable = f.ln_mut[f.rf_loan[id] as usize] != 0;
             let out = borrow(f, v, e, p, mutable, none, none);
             pop_places(f, p, pool_at);
             if (failed(f)) {
@@ -2079,11 +2090,8 @@ fn raw_view(f: &mut F, g: &G, v: &View, e: u32, op: u32): u64 {
             limit = start;
         }
         let mutable = (bits(v, e) & tb_noncopyable) != 0;
-        let certain = single(anchor);
-        for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-            if ((anchor & bit(id)) == 0) {
-                continue;
-            }
+        let certain = sure(f, anchor);
+        for (var id = next_ref(f, anchor, no_ref); id != no_ref; id = next_ref(f, anchor, id)) {
             let p = loan_place(f, id, certain);
             let exclusive = mutable && f.pl_mut[p] != 0;
             let pool_at = f.pl_first[p] as usize;
@@ -2129,8 +2137,12 @@ fn verify_return(f: &mut F, refs: u64, v: &View, s: u32) {
         return;
     }
     let source = (f.ret_flags & rf_source) != 0;
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((refs & bit(id)) == 0 || f.ln_kind[id] == root_text) {
+    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+        if ((refs & bit(r)) == 0) {
+            continue;
+        }
+        let id = f.rf_loan[r] as usize;
+        if (f.ln_kind[id] == root_text) {
             continue;
         }
         if (source && f.ln_kind[id] == root_param) {
@@ -2193,11 +2205,9 @@ fn if_let(f: &mut F, g: &G, v: &View, at: usize, st: u32) {
         var refs: u64 = 0;
         if (borrowed) {
             let mutable = (bits(v, st) & tb_noncopyable) != 0;
-            for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-                if ((value & bit(id)) == 0) {
-                    continue;
-                }
-                let p = loan_place(f, id, single(value));
+            for (var id = next_ref(f, value, no_ref); id != no_ref; id = next_ref(f, value, id)) {
+                let only = sure(f, value);
+                let p = loan_place(f, id, only);
                 f.pl_pool.push(optional_payload);
                 f.pl_len[p] += 1;
                 let out = borrow(f, v, cond, p, mutable, none, none);
@@ -2252,11 +2262,9 @@ fn scrutinee(f: &mut F, g: &G, v: &View, arg: u32): u64 {
         return 0;
     }
     var refs: u64 = 0;
-    for (var id: usize = 0; id < f.ln_kind.len(); id += 1) {
-        if ((parent & bit(id)) == 0) {
-            continue;
-        }
-        let p = loan_place(f, id, single(parent));
+    for (var id = next_ref(f, parent, no_ref); id != no_ref; id = next_ref(f, parent, id)) {
+        let only = sure(f, parent);
+        let p = loan_place(f, id, only);
         let out = borrow(f, v, arg, p, true, at as u32, start);
         let pool_at = f.pl_first[p] as usize;
         pop_places(f, p, pool_at);
@@ -2551,6 +2559,112 @@ fn bit(id: usize): u64 {
 // One reference exactly (borrowing.cpp `certain_reference` on the subset's plain references).
 fn single(refs: u64): bool {
     return refs != 0 && (refs & (refs - 1)) == 0;
+}
+
+// borrowing.cpp `certain_reference` on the subset: the value holds one reference, with an empty
+// projection (a non-empty `at` needs the tags: never certain here).
+fn sure(f: &mut F, refs: u64): bool {
+    if (!single(refs)) {
+        return false;
+    }
+    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+        if ((refs & bit(r)) != 0) {
+            return f.rf_len[r] == 0;
+        }
+    }
+    return false;
+}
+
+// The reference of `refs` after `prev` (no_ref: the first) in the C++ RefSet order; no_ref at
+// the end.
+fn next_ref(f: &mut F, refs: u64, prev: usize): usize {
+    var best = no_ref;
+    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+        if ((refs & bit(r)) == 0 || (prev != no_ref && !ref_less(f, prev, r))) {
+            continue;
+        }
+        if (best == no_ref || ref_less(f, r, best)) {
+            best = r;
+        }
+    }
+    return best;
+}
+
+// RefSet order (borrowing.cpp Reference <): the loan, then `at` lexicographically, then the
+// permits as ascending-id sequences.
+fn ref_less(f: &mut F, a: usize, b: usize): bool {
+    if (f.rf_loan[a] != f.rf_loan[b]) {
+        return f.rf_loan[a] < f.rf_loan[b];
+    }
+    let la = f.rf_len[a] as usize;
+    let lb = f.rf_len[b] as usize;
+    var n = la;
+    if (lb < n) {
+        n = lb;
+    }
+    let fa = f.rf_first[a] as usize;
+    let fb = f.rf_first[b] as usize;
+    for (var i: usize = 0; i < n; i += 1) {
+        let x = f.rf_pool[fa + i];
+        let y = f.rf_pool[fb + i];
+        if (x != y) {
+            return x < y;
+        }
+    }
+    if (la != lb) {
+        return la < lb;
+    }
+    return permits_less(f.rf_permits[a], f.rf_permits[b]);
+}
+
+// IdSet < (std::set lexicographic): at the lowest differing id `x`, the set holding it is less
+// unless the other one ends there.
+fn permits_less(a: u64, b: u64): bool {
+    if (a == b) {
+        return false;
+    }
+    let d = a ^ b;
+    let low = d & (~d + 1);
+    let above = ~(low | (low - 1));
+    if ((a & low) != 0) {
+        return (b & above) != 0;
+    }
+    return (a & above) == 0;
+}
+
+// The reference (`loan`, `permits`, `at` = at_tmp[first..first + len]), interned; none (and
+// `unsupported size`) past max_refs.
+fn intern(f: &mut F, loan: u32, permits: u64, first: usize, len: usize): u32 {
+    for (var r: usize = 0; r < f.rf_loan.len(); r += 1) {
+        if (f.rf_loan[r] != loan || f.rf_permits[r] != permits || f.rf_len[r] as usize != len) {
+            continue;
+        }
+        let b = f.rf_first[r] as usize;
+        var same = true;
+        for (var i: usize = 0; i < len; i += 1) {
+            if (f.rf_pool[b + i] != f.at_tmp[first + i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return r as u32;
+        }
+    }
+    if (f.rf_loan.len() >= max_refs) {
+        f.reason = r_size;
+        return none;
+    }
+    let id = f.rf_loan.len() as u32;
+    f.rf_loan.push(loan);
+    f.rf_permits.push(permits);
+    f.rf_first.push(f.rf_pool.len() as u32);
+    f.rf_len.push(len as u32);
+    for (var i: usize = 0; i < len; i += 1) {
+        let word = f.at_tmp[first + i];
+        f.rf_pool.push(word);
+    }
+    return id;
 }
 
 fn mut_bit(b: u32): u8 {
