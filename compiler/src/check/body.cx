@@ -43,6 +43,7 @@ const e_integer: u8 = 0;
 const e_float: u8 = 1;
 const e_boolean: u8 = 2;
 const e_name: u8 = 3;
+const e_call: u8 = 4;
 const e_unary: u8 = 5;
 const e_binary: u8 = 6;
 const e_cast: u8 = 7;
@@ -132,6 +133,8 @@ pub struct B {
     ty_code: ArrayList<u32>;
     /// The unit's fn records by arena node (record + 1, 0 = none).
     fn_rec: ArrayList<u32>;
+    /// The unit's plain fns by interned name (record + 1, 0 = none, no_record = two of them).
+    fn_by_name: ArrayList<u32>;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -183,6 +186,7 @@ pub fn B.new(): B {
         ty_text: ArrayList<u8>.new(),
         ty_code: ArrayList<u32>.new(),
         fn_rec: ArrayList<u32>.new(),
+        fn_by_name: ArrayList<u32>.new(),
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -243,6 +247,17 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
         if (node != 0 && (node as usize) < v.kinds.len()) {
             b.fn_rec[node as usize] = k + 1;
         }
+        let id = declare::fn_name(cx, k) as usize;
+        if (id != 0) {
+            if (b.fn_by_name.len() <= id) {
+                b.fn_by_name.resize_zeroed(id + 1);
+            }
+            if (b.fn_by_name[id] == 0) {
+                b.fn_by_name[id] = k + 1;
+            } else {
+                b.fn_by_name[id] = no_record;
+            }
+        }
     }
     let root = v.root as usize;
     let first = v.firsts[root] as usize;
@@ -261,6 +276,10 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
         let node = declare::fn_node(cx, k);
         if (node != 0 && (node as usize) < v.kinds.len()) {
             b.fn_rec[node as usize] = 0;
+        }
+        let id = declare::fn_name(cx, k) as usize;
+        if (id != 0 && id < b.fn_by_name.len()) {
+            b.fn_by_name[id] = 0;
         }
     }
 }
@@ -808,6 +827,8 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     } else if (k == e_unary || k == e_cast) {
         args = 1;
+    } else if (k == e_call) {
+        args = view::count(v, e, CxfTag.args);
     } else if (k == e_binary) {
         args = 2;
         if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
@@ -1057,7 +1078,12 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             // checker.cpp contains_result / contains_linear (c3 later).
             punt(b, "stmt-value".bytes());
         }
-        return false;
+        if (b.stop || k == s_discard || kind(b, cx, v, e) != e_call) {
+            return false;
+        }
+        // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
+        let rec = callee(b, cx, v, e);
+        return rec != no_record && declare::sig_never(cx, rec);
     }
     if (k == s_assign) {
         return assign(b, cx, v, s);
@@ -1276,6 +1302,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         b.n_mut[e as usize] = b.sc_mut[at];
     } else if (k == e_cast) {
         cast(b, cx, v, e);
+    } else if (k == e_call) {
+        call(b, cx, v, e);
     } else if (k == e_unary) {
         unary(b, cx, v, e, expected);
     } else if (k == e_binary) {
@@ -1492,6 +1520,111 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
     } else if (flag != c_none) {
         punt(b, "float-cast".bytes());
     }
+}
+
+// checker.cpp Call -> find_function (D-P3.75): a plain `f(..)` naming one fn of this unit with
+// a recorded signature and none of the callee forms the C++ path special-cases (generic,
+// unsafe, variadic, `params`, builtin, async, closure, annotated, target features); its record,
+// else punts and gives no_record. Paths, methods, locals (fn pointers) and imports punt.
+fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let name = view::name(v, e);
+    if (name.len() == 0) {
+        punt(b, "call-pointer".bytes());
+        return no_record;
+    }
+    for (var k: usize = 0; k < name.len(); k += 1) {
+        if (name[k] == b'.' || name[k] == b':' || name[k] == b'$') {
+            punt(b, "call-path".bytes());
+            return no_record;
+        }
+    }
+    if (slice::eq<u8>(name, "assert".bytes()) || slice::eq<u8>(name, "static_assert".bytes())) {
+        punt(b, "call-assert".bytes());
+        return no_record;
+    }
+    if (lookup(b, cx, v, e) != no_local) {
+        punt(b, "call-local".bytes());
+        return no_record;
+    }
+    let id = declare::find_name(cx, name) as usize;
+    if (id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0 ||
+        b.fn_by_name[id] == no_record) {
+        punt(b, "call-target".bytes());
+        return no_record;
+    }
+    let rec = b.fn_by_name[id] - 1;
+    let f = declare::fn_node(cx, rec);
+    if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function ||
+        declare::sig_params(cx, rec) != view::count(v, f, CxfTag.parameters)) {
+        punt(b, "call-signature".bytes());
+        return no_record;
+    }
+    let first = v.firsts[f as usize] as usize;
+    let pairs = v.lens[f as usize] as usize;
+    for (var i: usize = 0; i < pairs; i += 1) {
+        let tag = v.extra[first + 2 * i];
+        let value = v.extra[first + 2 * i + 1];
+        if (tag == CxfTag.parameters.raw()) {
+            if (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_parameter) {
+                punt(b, "call-parameter".bytes());
+                return no_record;
+            }
+            let pf = v.firsts[value as usize] as usize;
+            for (var k: usize = 0; k < v.lens[value as usize] as usize; k += 1) {
+                let pt = v.extra[pf + 2 * k];
+                if (pt != CxfTag.type_.raw() && pt != CxfTag.mutable_binding.raw()) {
+                    punt_tag(b, "call-parameter-tag-".bytes(), pt);
+                    return no_record;
+                }
+            }
+        } else if (value != 0 && (tag == CxfTag.generics.raw() ||
+                   tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
+                   tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
+                   tag == CxfTag.closure.raw() || tag == CxfTag.annotations.raw() ||
+                   tag == CxfTag.target_features.raw() || tag == CxfTag.unsafe_function.raw() ||
+                   tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
+                   tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
+                   tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw())) {
+            punt_tag(b, "call-fn-tag-".bytes(), tag);
+            return no_record;
+        }
+    }
+    return rec;
+}
+
+fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let rec = callee(b, cx, v, e);
+    if (rec == no_record) {
+        return;
+    }
+    let n = declare::sig_params(cx, rec);
+    if (arg_count(b, cx, v, e) != n) {
+        say(b, "wrong argument count for '".bytes());
+        say(b, view::name(v, e));
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    for (var i: u32 = 0; i < n; i += 1) {
+        let id = declare::sig_param(cx, rec, i);
+        let t = code_of(b, cx, id);
+        if (t == t_none) {
+            punt(b, "call-type".bytes());
+            return;
+        }
+        let a = arg(b, cx, v, e, i);
+        expression(b, cx, v, a, t);
+        if (b.stop) {
+            return;
+        }
+    }
+    let rid = declare::sig_result(cx, rec);
+    let t = code_of(b, cx, rid);
+    if (t == t_none) {
+        punt(b, "call-type".bytes());
+        return;
+    }
+    set_type(b, e, t);
 }
 
 fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
@@ -1918,6 +2051,18 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     }
     if (k == e_place_value) {
         return own_type(b, e);
+    }
+    if (k == e_call) {
+        let rec = callee(b, cx, v, e);
+        if (rec == no_record) {
+            return t_none;
+        }
+        let rid = declare::sig_result(cx, rec);
+        let t = code_of(b, cx, rid);
+        if (t == t_none) {
+            punt(b, "call-type".bytes());
+        }
+        return t;
     }
     if (k == e_unary) {
         if (slice::eq<u8>(view::name(v, e), "!".bytes())) {
