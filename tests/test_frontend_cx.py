@@ -7957,6 +7957,44 @@ BODY_MEMBER_HINT_WANT = ["unknown field 'nope' on main.Scan", "expected u64, fou
 BODY_MEMBER_HINT_BODIES = 5
 BODY_MEMBER_HINT_FAILED = 2
 BODY_MEMBER_HINT_LINES = ['e 9 "error" ', 'e 0 "0" ']
+BODY_COMPARE_FILES = {
+    "main.cx": """module main;
+
+fn present(x: u32?): bool {
+    return x != null;
+}
+
+fn absent(x: u32?): bool {
+    return null == x;
+}
+
+fn same(p: u8*, q: u8*): bool {
+    return p == q;
+}
+
+fn other(p: u8*, q: u16*): bool {
+    return p != q;
+}
+
+fn missing(x: i32): bool {
+    return null == x;
+}
+
+fn main(): i32 {
+    if (present(null)) {
+        return 1;
+    }
+    return 0;
+}
+""",
+}
+# D-P3.216 / D-P3.217: `x == null` / `null != x` is OptionalTest over x (an optional, else
+# E0102); a pointer compare checks both sides against the one pointer type, typed bool.
+BODY_COMPARE_WANT = ["null comparison requires an optional value", "expected u8*, found u16*"]
+BODY_COMPARE_BODIES = 6
+BODY_COMPARE_FAILED = 2
+BODY_COMPARE_LINES = ['e 12 "!=" 56..65 "bool"', 'e 12 "==" 112..121 "bool"',
+                      'e 6 "==" 173..179 "bool"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8215,6 +8253,8 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-member-hint", BODY_MEMBER_HINT_FILES,
                  BODY_MEMBER_HINT_BODIES, BODY_MEMBER_HINT_FAILED, BODY_MEMBER_HINT_WANT,
                  BODY_MEMBER_HINT_LINES)
+    body_project(cruxc, work, "bodies-compare", BODY_COMPARE_FILES, BODY_COMPARE_BODIES,
+                 BODY_COMPARE_FAILED, BODY_COMPARE_WANT, BODY_COMPARE_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):

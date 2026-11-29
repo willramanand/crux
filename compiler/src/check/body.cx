@@ -51,6 +51,7 @@ const e_initializer: u8 = 8;
 const e_member: u8 = 9;
 const e_null: u8 = 10;
 const e_present: u8 = 11;
+const e_optional_test: u8 = 12;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_move: u8 = 15;
@@ -1594,6 +1595,9 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         if (live(b, id) && b.n_as[id as usize] == e_integer + 1 && v.subs[id as usize] == e_binary) {
             return 0; // folded text (D-P3.169)
         }
+        if (optional_test_node(b, v, id)) {
+            return 1;
+        }
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
@@ -1612,6 +1616,12 @@ fn receiver_of(b: &mut B, v: &View, id: u32): u32 {
         return 0;
     }
     return b.n_over[id as usize];
+}
+
+// A real Binary `x == null` / `null != x` rewritten to OptionalTest (D-P3.216): n_over = x.
+fn optional_test_node(b: &mut B, v: &View, id: u32): bool {
+    return id < b.n && live(b, id) && v.subs[id as usize] == e_binary &&
+        b.n_as[id as usize] == e_optional_test + 1;
 }
 
 // A real Index node rewritten to `*a.index(i)` (D-P3.168): n_over = the synthetic call.
@@ -1653,6 +1663,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             return view::nth(v, id, CxfTag.args, i - 1);
         }
         let sub = v.subs[id as usize];
+        if (i == 0 && sub == e_binary && optional_test_node(b, v, id)) {
+            return b.n_over[id as usize];
+        }
         if (i == 0 && (sub == e_index || sub == e_method_call || sub == e_member) && live(b, id) &&
             b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
@@ -7848,6 +7861,27 @@ fn lit_of(b: &mut B, v: &View, id: u32): u32 {
     return literal(v, id);
 }
 
+// checker.cpp Binary's null compare (D-P3.216): `x == null` / `null != x` checks x alone,
+// requires an optional and becomes OptionalTest over it (typed bool, the op text kept).
+fn optional_test(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32) {
+    var value = x;
+    if (kind(b, cx, v, x) == e_null) {
+        value = y;
+    }
+    expression(b, cx, v, value, t_none);
+    if (b.stop) {
+        return;
+    }
+    let vt = ty(b, value);
+    if (ref_kind(b, vt) != table::k_optional) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "null comparison requires an optional value".bytes());
+        return;
+    }
+    b.n_as[e as usize] = e_optional_test + 1;
+    b.n_over[e as usize] = value;
+    set_type(b, e, t_bool);
+}
+
 fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = text(b, cx, v, e);
     let logical = is_op(op, "&&") || is_op(op, "||");
@@ -7858,6 +7892,11 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let y = arg(b, cx, v, e, 1);
     if (is_op(op, "+") && (interpolated(b, v, e) || text_operand(b, v, x) || text_operand(b, v, y))) {
         concatenate(b, cx, v, e, true);
+        return;
+    }
+    if ((is_op(op, "==") || is_op(op, "!=")) &&
+        (kind(b, cx, v, x) == e_null || kind(b, cx, v, y) == e_null)) {
+        optional_test(b, cx, v, e, x, y);
         return;
     }
     var ha = hint(b, cx, v, x);
@@ -7912,6 +7951,30 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (!logical && !shift && integer_type(ha) && integer_type(hb) &&
         (signed(ha) == signed(hb) || widens(ha, hb)) && bits(hb) > bits(target)) {
         target = hb;
+    }
+    let target_kind = ref_kind(b, target);
+    if (compare && (target_kind == table::k_ptr || target_kind == table::k_cptr)) {
+        // checker.cpp: both sides checked against the one pointer type; an address compare
+        // is bool (D-P3.217).
+        if (!checked_x) {
+            expression(b, cx, v, x, target);
+        }
+        if (!checked_y) {
+            expression(b, cx, v, y, target);
+        }
+        if (b.stop) {
+            return;
+        }
+        let tx = ty(b, x);
+        let kx = ref_kind(b, tx);
+        let tyy = ty(b, y);
+        let ky = ref_kind(b, tyy);
+        if (kx == table::k_ptr || kx == table::k_cptr || ky == table::k_ptr || ky == table::k_cptr) {
+            set_type(b, e, t_bool);
+            return;
+        }
+        punt(b, "operand-type".bytes());
+        return;
     }
     let text_view = string_view(b, cx);
     if (target >= t_ref && !(is_op(op, "+") && text_view != t_none && target == text_view)) {
