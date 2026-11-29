@@ -10319,6 +10319,21 @@ pub fn has_symbol(c: &mut C, u: u32, key: Slice<u8>): bool {
     return find_symbol(c, u, id) != 0;
 }
 
+/// Unit `u`'s symbol import keyed `key` (checker.cpp imported_symbol): its ImportedSymbol::Kind
+/// << 56 | defining unit << 32 | real name id, else u64 max.
+pub fn symbol_target(c: &mut C, u: u32, key: Slice<u8>): u64 {
+    let id = c.names.find(key);
+    if (id == 0 || u as usize >= c.u_sym_first.len()) {
+        return 0xffffffffffffffff;
+    }
+    let s = find_symbol(c, u, id);
+    if (s == 0 || s - 1 >= c.s_unit.len()) {
+        return 0xffffffffffffffff;
+    }
+    let k = s - 1;
+    return ((c.s_kind[k] as u64) << 56) | ((c.s_unit[k] as u64) << 32) | c.s_name[k] as u64;
+}
+
 /// Unit `u`'s module name id (`Module::name`, name_text gives its text), 0 = none.
 pub fn unit_module(c: &mut C, u: u32): u32 {
     if (u as usize >= c.u_module.len()) {

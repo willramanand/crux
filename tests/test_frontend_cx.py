@@ -5828,6 +5828,66 @@ BODY_SCOPE_BOUND_BODIES = 8
 BODY_SCOPE_BOUND_FAILED = 1
 BODY_SCOPE_BOUND_LINES = ['e 4 "get" 317..324 "T"', 'e 4 "get" 386..393 "T"',
                           'e 4 "peek" 451..459 "i32"', 'e 4 "get" 514..524 "T"']
+# D-P3.164: static calls on imported struct / enum symbols (`Point.make(3)`, `AllocRef.heap()`).
+BODY_STATIC_FILES = {
+    "util.cx": """module util;
+
+pub struct Point {
+    x: i32;
+}
+
+pub fn Point.make(x: i32): Point {
+    return Point { x: x };
+}
+
+fn Point.secret(): i32 {
+    return 1;
+}
+
+pub enum Mode {
+    a,
+    b,
+}
+
+pub fn Mode.count(): i32 {
+    return 2;
+}
+""",
+    "main.cx": """module main;
+import util::{Point, Mode};
+import std::memory::AllocRef;
+
+fn make(): Point {
+    return Point.make(3);
+}
+
+fn modes(): i32 {
+    return Mode.count() + 1;
+}
+
+fn hidden(): i32 {
+    return Point.secret();
+}
+
+fn heap(): AllocRef {
+    return AllocRef.heap();
+}
+
+fn arity(): Point {
+    return Point.make();
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_STATIC_WANT = ["function 'Point.secret' is private to module util",
+                    "wrong argument count for 'Point.make'"]
+BODY_STATIC_BODIES = 6
+BODY_STATIC_FAILED = 2
+BODY_STATIC_LINES = ['e 4 "Point.make" 107..120 "util.Point"', 'e 4 "Mode.count" 158..170 "i32"',
+                     'e 4 "AllocRef.heap" 269..284 "std.memory.alloc_ref.AllocRef"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -6022,6 +6082,8 @@ def body_parity(cruxc, work):
     body_project(cruxc, work, "bodies-scope-bound", BODY_SCOPE_BOUND_FILES,
                  BODY_SCOPE_BOUND_BODIES, BODY_SCOPE_BOUND_FAILED, BODY_SCOPE_BOUND_WANT,
                  BODY_SCOPE_BOUND_LINES)
+    body_project(cruxc, work, "bodies-static", BODY_STATIC_FILES, BODY_STATIC_BODIES,
+                 BODY_STATIC_FAILED, BODY_STATIC_WANT, BODY_STATIC_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

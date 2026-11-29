@@ -3167,13 +3167,82 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (id == 0 || id >= b.fn_by_name.len() || b.fn_by_name[id] == 0 ||
         b.fn_by_name[id] == no_record) {
         if (dotted(name)) {
-            punt(b, "call-path-target".bytes());
+            return static_callee(b, cx, v, e, name);
         } else {
             punt(b, "call-target".bytes());
         }
         return no_record;
     }
     let rec = b.fn_by_name[id] - 1;
+    if (!callable(b, cx, v, rec, 0)) {
+        return no_record;
+    }
+    return rec;
+}
+
+// checker.cpp find_function's `qualified` for `Type.m(..)` with `Type` an imported struct /
+// enum symbol (module_member: the symbol's defining unit, member = its real name + `.m`):
+// that unit's fn record; E0111 for a private method. Type parameters (`T.m`, bound_method),
+// deeper paths, other symbol kinds, unindexed / internal / body-less targets punt.
+fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 {
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    let root = name[..dot];
+    let rid = declare::find_name(cx, root);
+    for (var i: u32 = 0; i < b.g_tp_n && rid != 0; i += 1) {
+        if (declare::tparam_name(cx, b.g_tp + i) == rid) {
+            punt(b, "call-path-target".bytes()); // static_bound_param: bound_method
+            return no_record;
+        }
+    }
+    let u = b.unit_index;
+    if (dot == 0 || dotted(name[dot + 1..]) || declare::has_symbol(cx, u, name)) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
+    let sym = declare::symbol_target(cx, u, root);
+    let kind = (sym >> 56) as u32;
+    let target = ((sym >> 32) & 0xffffff) as u32;
+    if (sym == 0xffffffffffffffff || kind > 1 || target == 0xffffff) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
+    b.d_scratch.clear();
+    b.d_scratch.extend_from_slice(declare::name_text(cx, (sym & 0xffffffff) as u32));
+    b.d_scratch.extend_from_slice(name[dot..]);
+    let mid = declare::find_name(cx, b.d_scratch.as_slice());
+    var rec = no_record;
+    if (mid != 0) {
+        let first = declare::fn_first(cx, target);
+        let count = declare::fn_count(cx, target);
+        for (var k = first; k < first + count; k += 1) {
+            if (declare::fn_name(cx, k) == mid) {
+                rec = k;
+                break;
+            }
+        }
+    }
+    if (rec == no_record || rec as usize >= b.rf_flags.len() ||
+        (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
+    let flags = b.rf_flags[rec as usize];
+    if (target != u && (flags & rf_public) == 0) {
+        say(b, "function '".bytes());
+        say(b, name);
+        say(b, "' is private to module ".bytes());
+        let module_name = declare::unit_module(cx, target);
+        say(b, declare::name_text(cx, module_name));
+        fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
+    }
+    if ((flags & (rf_internal | rf_bodyless)) != 0) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
     if (!callable(b, cx, v, rec, 0)) {
         return no_record;
     }
