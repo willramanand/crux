@@ -350,7 +350,8 @@ class Formatter {
         while (last + 2 < items.size() && !items[last + 1].comment &&
                items[last + 1].text == "else") {
             size_t k = last + 2;
-            while (k < items.size() && !(opening(items[k]) && items[k].role == SyntaxLayout::IfArm)) {
+            while (k < items.size() &&
+                   !(opening(items[k]) && items[k].role == SyntaxLayout::IfArm)) {
                 k = opening(items[k]) ? closing[k] + 1 : k + 1;
             }
             if (k >= items.size()) {

@@ -7810,9 +7810,8 @@ class Checker {
                        "'",
                    e.args[0]->span);
         }
-        const Type payload = borrowed
-                                 ? Type::compose(scrutinee.form, *scrutinee.element->element)
-                                 : *scrutinee.element;
+        const Type payload = borrowed ? Type::compose(scrutinee.form, *scrutinee.element->element)
+                                      : *scrutinee.element;
         charge_value_results(program, s, payload, e.span);
         bool all_return = true;
         std::optional<Type> common = std::move(expected);
@@ -7852,7 +7851,8 @@ class Checker {
         Type type;
     };
     static bool if_form(const Expr& e) {
-        return e.kind == Expr::Match && (e.text == "if" || e.text == "if let") && e.arms.size() == 2;
+        return e.kind == Expr::Match && (e.text == "if" || e.text == "if let") &&
+               e.arms.size() == 2;
     }
     // An arm's statements followed by what it does with its value (a never call stays a call).
     S arm_block(MatchArm& arm, const ArmTarget& target) {
@@ -7942,7 +7942,9 @@ class Checker {
             return e && std::find(statement_forms.begin() + static_cast<std::ptrdiff_t>(mark),
                                   statement_forms.end(), e) != statement_forms.end();
         };
-        const auto at = [&](size_t k) { return block.statements.begin() + static_cast<std::ptrdiff_t>(k); };
+        const auto at = [&](size_t k) {
+            return block.statements.begin() + static_cast<std::ptrdiff_t>(k);
+        };
         Expr* top = child.expr.get();
         if (registered(top)) {
             if (child.kind == Stmt::Binding && !child.destructure && !child.destructure_part) {
