@@ -26429,6 +26429,141 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_fmt_float_vectors(self):
+        # R5.9b (D1115-D1117): every tests/vectors/fmt_float.json case (CPython `format(x,
+        # ".Nf")` exact half-to-even fixed + shortest round trip, scripts/gen_fmt_float_vectors.py)
+        # through `buf.try_write($"{v<hole>}")` with v built from its bits: f64 / f32, `F0` ..
+        # `F1080`, `F` = `F2`, subnormals, max, halfway points, -0.0, NaN / Infinity, alignment.
+        # main returns the 1-based index of the first mismatch, 0 when all match. O0 + O2.
+        vectors = json.loads((ROOT / "tests/vectors/fmt_float.json").read_text(encoding="utf-8"))
+        chunks = []
+        for index, case in enumerate(vectors["cases"], 1):
+            if index % 120 == 1:
+                chunks.append([])
+            chunks[-1].append(
+                f"{{ let v = {case['type']}.from_bits(0x{case['bits']}); buf.clear();"
+                f" if (!wrote(buf.try_write($\"{{v{case['hole']}}}\"))"
+                f" || !same(buf.as_bytes(), \"{case['expected']}\")) {{ return {index}; }} }}")
+        functions = "".join(
+            f"fn check_{n}(): i32 {{ var storage: u8[1500] = [0; 1500];"
+            f" var buf = Buffer.over(&mut storage);\n" + "\n".join(checks) + "\n return 0; }\n"
+            for n, checks in enumerate(chunks))
+        calls = " ".join(f"let r{n} = check_{n}(); if (r{n} != 0) {{ return r{n}; }}"
+                         for n in range(len(chunks)))
+        program = (self.FMT_PRELUDE.replace("module main;", "module main; import std::math;") +
+                   functions + "fn main(): i32 { " + calls + " return 0; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode, build_timeout=120)
+
+    def test_fmt_float_round_trip(self):
+        # R5.9b (D1114): shortest text of random f64 / f32 bit patterns (xorshift, finite only)
+        # parses back to the same bits (std::string::float parse_f64 / parse_f32); fixed text
+        # with 17 digits of a value in [1, 2) parses back too. Buffer.write_f64 / write_f32 /
+        # write_f64_fixed / write_f32_fixed are whole-or-nothing. O0 + O2.
+        program = self.FMT_PRELUDE.replace("module main;", "module main; import std::math;"
+                                           " import std::string::float;") + (
+            "fn text(b: &Buffer): StringView { unsafe {"
+            " return StringView.from_utf8_unchecked(b.as_bytes()); } }\n"
+            "fn main(): i32 {\n"
+            "    var storage: u8[64] = [0; 64];\n"
+            "    var buf = Buffer.over(&mut storage);\n"
+            "    var s: u64 = 0x9E3779B97F4A7C15;\n"
+            "    var i = 0;\n"
+            "    while (i < 20000) {\n"
+            "        s = s ^ (s << 13); s = s ^ (s >> 7); s = s ^ (s << 17);\n"
+            "        let d = f64.from_bits(s);\n"
+            "        if ((s & 0x7FF0000000000000) != 0x7FF0000000000000) {\n"
+            "            buf.clear();\n"
+            "            if (!wrote(buf.write_f64(d))) { return 1; }\n"
+            "            match float::parse_f64(text(&buf)) {\n"
+            "                ok(back) => { if (back.to_bits() != s) { return 2; } },\n"
+            "                err(e) => { return 3; }, }\n"
+            "        }\n"
+            "        let w = (s >> 32) as u32;\n"
+            "        if ((w & 0x7F800000) != 0x7F800000) {\n"
+            "            buf.clear();\n"
+            "            if (!wrote(buf.write_f32(f32.from_bits(w)))) { return 4; }\n"
+            "            match float::parse_f32(text(&buf)) {\n"
+            "                ok(back) => { if (back.to_bits() != w) { return 5; } },\n"
+            "                err(e) => { return 6; }, }\n"
+            "        }\n"
+            "        let unit = f64.from_bits(0x3FF0000000000000 | (s & 0x000FFFFFFFFFFFFF));\n"
+            "        buf.clear();\n"
+            "        if (!wrote(buf.write_f64_fixed(unit, 17))) { return 7; }\n"
+            "        match float::parse_f64(text(&buf)) {\n"
+            "            ok(back) => { if (back.to_bits() != unit.to_bits()) { return 8; } },\n"
+            "            err(e) => { return 9; }, }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    buf.clear();\n"
+            "    if (!wrote(buf.write_f32_fixed(0.1, 9)) || !same(buf.as_bytes(), \"0.100000001\")) {"
+            " return 10; }\n"
+            "    var tiny: u8[4] = [0; 4];\n"
+            "    var small = Buffer.over(&mut tiny);\n"
+            "    if (wrote(small.write_f64(0.125)) || small.len() != 0) { return 11; }\n"
+            "    if (!wrote(small.write_f64_fixed(2.5, 0)) || !wrote(small.write_f64(0.5))) {"
+            " return 12; }\n"
+            "    if (wrote(small.write_f64_fixed(1.0, 2)) || !same(small.as_bytes(), \"20.5\")) {"
+            " return 13; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode, build_timeout=60, run_timeout=60)
+
+    def test_fmt_float_print(self):
+        # R5.9b: float holes through io::println (the Printer handler): shortest, fixed,
+        # alignment, f32, non-finite, F past the exact digits (zeros, never stored).
+        executable = self.build_io_program("""\
+            module main;
+            import std::io;
+            import std::math;
+
+            fn main(): i32 fails io::Error {
+                let x: f64 = 2.675;
+                let y: f32 = 0.1;
+                let inf = f64.from_bits(0x7FF0000000000000);
+                try io::println($"{x}|{x:F2}|{x,8:F1}|{x,-7:F0}|{y}|{y:F}|{inf,-10}|{-inf:F3}");
+                let tiny = f64.from_bits(1);
+                try io::println($"{tiny:F1080}");
+                return ok(0);
+            }
+            """, "float-print")
+        run = subprocess.run([str(executable)], capture_output=True, timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+        lines = run.stdout.decode().splitlines()
+        self.assertEqual(lines[0], "2.675|2.67|     2.7|3      |0.1|0.10|Infinity  |-Infinity")
+        self.assertEqual(lines[1], format(5e-324, ".1080f"))
+
+    def test_scalar_bit_casts(self):
+        # D1112 / D1113: same-width reinterprets in std::math: `cast_unsigned` / `cast_signed`
+        # on every signed / unsigned pair (no P0004, unlike `as`), `f32` / `f64` `to_bits` /
+        # `from_bits` (static call on a scalar type name, NaN payload kept), const-free O0 + O2;
+        # without `import std::math` the static call is still a module path (E0110).
+        program = (
+            "module main; import std::math;\n"
+            "fn main(): i32 {\n"
+            "    let a: i8 = -1; let b: u8 = 0x80;\n"
+            "    if (a.cast_unsigned() != 255 || b.cast_signed() != -128) { return 1; }\n"
+            "    let c: i16 = -2; if (c.cast_unsigned() != 0xFFFE) { return 2; }\n"
+            "    let d: u32 = 0xFFFFFFFF; if (d.cast_signed() != -1) { return 3; }\n"
+            "    let e: i64 = -9223372036854775807 - 1;\n"
+            "    if (e.cast_unsigned() != 0x8000000000000000) { return 4; }\n"
+            "    if (e.cast_unsigned().cast_signed() != e) { return 5; }\n"
+            "    let f: isize = -3; if (f.cast_unsigned().cast_signed() != -3) { return 6; }\n"
+            "    let g: u128 = 1; if ((g << 127).cast_signed() >= 0) { return 7; }\n"
+            "    if ((1.5 as f64).to_bits() != 0x3FF8000000000000) { return 8; }\n"
+            "    if (f32.from_bits(0x3FC00000) != 1.5) { return 9; }\n"
+            "    let nan = f64.from_bits(0x7FF8000000000123);\n"
+            "    if (nan.to_bits() != 0x7FF8000000000123 || nan == nan) { return 10; }\n"
+            "    let neg: f32 = -0.0; if (neg.to_bits() != 0x80000000) { return 11; }\n"
+            "    if (f64.from_bits((-2.0 as f64).to_bits()) != -2.0) { return 12; }\n"
+            "    return 42; }\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 42, mode=mode)
+        self.reject("module main;\nfn main() { let x = f32.from_bits(1); }\n", "E0110", "error")
+
     def test_siphash13_vectors(self):
         # R5.10a: every SipHash-1-3 reference vector in tests/vectors/siphash.json (Rust core
         # sip.rs, checked against a model by scripts/gen_siphash_vectors.py) through one `write`;
@@ -30645,11 +30780,20 @@ fn main(): i32 {
             ('let x = 1; let r = buf.try_write($"{x:D1000000000}");', "E0125", "precision"),
             ('let x = 1; let r = buf.try_write($"{x:Dz}");', "E0125", "precision"),
             ('let x = 1; let r = buf.try_write($"{x,abc}");', "E0125", "alignment"),
-            ('let r = buf.try_write($"{true:X}");', "E0125", "integer holes only"),
-            ('let r = buf.try_write($"{\'c\':D}");', "E0125", "integer holes only"),
-            ('let r = buf.try_write($"{"t":x}");', "E0125", "integer holes only"),
-            ('let f = 1.5; let r = buf.try_write($"{f}");', "E0901", "R5.9b"),
-            ('let x = 1; let r = buf.try_write($"{x:F2}");', "E0901", "R5.9b"),
+            ('let r = buf.try_write($"{true:X}");', "E0125", "integer and float holes only"),
+            ('let r = buf.try_write($"{\'c\':D}");', "E0125", "integer and float holes only"),
+            ('let r = buf.try_write($"{"t":x}");', "E0125", "integer and float holes only"),
+            ('let r = buf.try_write($"{true:F1}");', "E0125", "integer and float holes only"),
+            # R5.9b (D1116): floats take `F[n]` or nothing; `F` is no integer specifier; `E e G`
+            # are not built yet.
+            ('let x = 1; let r = buf.try_write($"{x:F2}");', "E0125", "`F` formats float holes"),
+            ('let f = 1.5; let r = buf.try_write($"{f:X}");', "E0125", "float holes take `F[n]`"),
+            ('let f: f32 = 1.5; let r = buf.try_write($"{f:D2}");', "E0125",
+             "float holes take `F[n]`"),
+            ('let f = 1.5; let r = buf.try_write($"{f:E3}");', "E0901", "`E e G`"),
+            ('let f = 1.5; let r = buf.try_write($"{f:G}");', "E0901", "`E e G`"),
+            ('let f = 1.5; let r = buf.try_write($"{f:F1000000000}");', "E0125", "precision"),
+            ('let f = 1.5; let r = buf.try_write($"{f:Fx}");', "E0125", "precision"),
             ('let r = buf.try_write($"{storage}");', "E0102", "D603"),
             ('let r = buf.try_write($"{buf.len()}");', "E0202", "exclusive loan"),
             ('let x = 1; let s = $"{x:X}";', "E0901", "handler target"),
