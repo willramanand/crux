@@ -1219,7 +1219,7 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
         compared, 64677 fns CFG-identical, work / diag not-ported, 0 new diffs
   - [x] P3.5 B2 (static) + B3: liveness instructions, A, referents, bitset live-in + facts format 3
         (D-P3.187-190); places + loans are dynamic (`evaluate()`) -> moved to B4
-  - [ ] P3.5 B4: port `evaluate()` transfer incl. places + loans, then E0201 / E0202 / E0205 / E0206
+  - [x] P3.5 B4: port `evaluate()` transfer incl. places + loans, then E0201 / E0202 / E0205 / E0206
     - [x] B4 slice 1: loan-free forward pass (`borrow/flow.cx`), E0201 / E0203 / E0205 + related notes,
           facts format 4 (D-P3.191-195); 8554 of 64746 fns checked identical, 0 new diffs
     - [x] B4 slice 2: plain-reference loans, held stack, prune points, E0202 shared loan / E0204 /
@@ -1227,8 +1227,15 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
     - [x] B4 slice 3: borrow-typed returns (verify_return), `if let` / `??` / `null` / optional
           wraps, element places + E0205 / E0206, `&raw` / pointer methods, facts format 6
           (D-P3.220-224); 27647 of 64825 fns checked identical, 0 new diffs
-    - [ ] B4 slice 4 (carry): conflict line:col in E0202 (arena line table, certain / may, notes;
-          1 corpus hit), `from p.field` returns (verify_split_return)
+    - [x] B4 slice 4: E0202 conflicts with line:col (unit text in facts format 7, certain / may,
+          loan / `for` head / iterator notes); `from p.field` returns -> B5 carry (D-P3.225-233)
+  - [ ] P3.5 B5: moves / init + returned borrows, the skip buckets (census per slice)
+    - [x] B5 slice 1 (`p3-5b6`): plain `from` calls, subslice views + `for` heads, raw views
+          (`bytes_of` / `from_raw_parts*` / split), interface casts (D-P3.225-233); 31279 of
+          64838 fns checked identical, 0 new diffs
+    - [ ] B5 slice 2: obligations (Result / linear: Try, Variant / Call results, E0301), Match
+          (tags + arm patterns), ref-struct + carried-referent values (per-reference `at`
+          projections: `param` / `loans` buckets), `from p.field` returns, meta_variant_field
 - [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
 - [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
       re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)

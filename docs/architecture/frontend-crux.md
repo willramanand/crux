@@ -1535,3 +1535,38 @@ Fixture `borrow_slice3_parity` (pick / first / opt / shared / elems / raw accept
 E0204, copied E0205, moved E0206); fails on base (every fn punts). Next = B5: the `loans` bucket
 (Variant of borrow type, ref-struct calls), ref-struct params (`param` 5 / 29), borrow_source calls
 (`call`), Try / Match (obligations), then the sparse engine.
+
+B4 slice 4 + B5 slice 1 notes (`p3-5b6`): E0202 line:col, `from` calls, views, casts. D-P3.225
+facts format 7: each unit header carries the unit's source text (words name s, e, text s, e, fn
+count); line = 1 + newlines before the byte, column = 1 + UTF-8 lead bytes from the line start
+(Source::position). Conflicts follow access_explicit: the first conflicting loan by ascending id;
+E0902 for a loop-carried identity, else E0202 certain ("conflicts with") when the loan is in
+`live_certain` and the place is certain, else "may conflict ... on a path through". Certainty:
+a holder with one reference, a held entry (`held_certain` bit 0x100 on the held id) from a
+one-reference value, a Name / global place, a Deref / reached loan place of a one-reference
+value. Notes in C++ order: loan taken here, the `for` head note (the first `$s` head containing
+the loan start), the iterator note (text `.iter_mut(` / `.iter()`). D-P3.226 a `for` head binding
+= destructure bit 8 (borrow.cpp), not a new tag. D-P3.227 a conflict with a signature loan (no
+site) still punts `conflict` (0 corpus hits). D-P3.228 call_bits 256 = a `from p.field` /
+carried source, bits 9 and up = the borrow_source argument index (0x7fffffff = too large: punts
+`call`). D-P3.229 a returned origin field = 0x80000000 | the call's node id, a split origin =
+0x40000000 | node id (only equality matters; node ids at the top punt). D-P3.230 a `from` call
+whose result gets no loan (C++: an unreachable state) punts `call`. D-P3.231 pointer_method op
+3 = `bytes_of[_mut]`, 4 = `meta_variant_field[_mut]` (an optional result: punts `expr`), 5 =
+`from_raw_parts[_mut]` (unanchored needs a place pointer, a chain root punts), 6 = split.
+D-P3.232 a Cast to `&I` / `own Fn(..)` carries op 1 (keeps the operand's loans); other
+borrow-typed casts / unaries are loan-free reads. D-P3.233 `from p.field` returns
+(verify_split_return) stay carry: every such fn has a ref-struct or carried param (punted
+`param`), so they land with the per-reference `at` projections. Subslice = borrowing.cpp
+`subslice` (a shared / consumed view through `*r` inherits, else a shared reservation per base
+path held over the bounds, then a borrow per path). Census after the subslice port (temp
+reason detail, reverted): param 14311 = carried referent (`&T`, T holds a borrow) 7689 + ref
+struct 6615 + other 7; loans 8984 = obligation Variant 3426, ref-struct Initializer 2094,
+obligation Call 1329, the rest ref-struct / obligation bindings and nodes; expr 6378 = pointer
+views 2401 (ported here but meta_variant_field / chain roots), Try 2495, Match expr 1365, borrow
+casts 95 (ported), New 21. Corpus: 364 compared, 64838 fns, 31279 checked identical (27647 before), skips param
+14312, loans 9185, expr 5470, stmt 2833, place 1647, call 104, size 8; 0 new diffs. Fixtures
+`borrow_slice4_parity`, `borrow_calls_parity`, `borrow_views_parity`, `borrow_raw_views_parity`,
+`borrow_casts_parity`; each fails on base (the fns punt). Next = B5 slice 2: per-reference `at`
+projections (ref structs, carried referents), then obligations (Try / Result / linear, E0301)
+and Match (tags + arm patterns).
