@@ -107,6 +107,9 @@ struct StreamState {
     pub recv_buf: ArrayList<u8>;
     pub recv_head: usize;
     pub peer_fin: bool;
+    /// The app sent STOP_SENDING: unread bytes are dropped and later data is discarded, so
+    /// the stream drains (and returns its peer credit) without being read.
+    pub read_shut: bool;
     pub reset_by_peer: bool;
     pub reset_code: u64;
     pub closed: bool;
@@ -124,6 +127,7 @@ fn new_stream_state(id: i64): own StreamState {
         recv_buf: ArrayList<u8>.new(),
         recv_head: 0,
         peer_fin: false,
+        read_shut: false,
         reset_by_peer: false,
         reset_code: 0,
         closed: false,
@@ -580,6 +584,14 @@ extern C fn cb_recv_stream_data(
             let s_idx = slot_ensure_stream(&mut *slot, stream_id);
             let strm = &mut **(*slot).streams.index_mut(s_idx);
             let n = datalen as usize;
+            if (strm.read_shut) {
+                // STOP_SENDING sent: nobody reads these bytes; ngtcp2 counts them delivered,
+                // so return their connection-level credit here.
+                if let c = conn {
+                    ngtcp2::ngtcp2_conn_extend_max_offset(c, n as u64);
+                }
+                return 0;
+            }
             let was_empty = strm.recv_head >= strm.recv_buf.len() && !strm.peer_fin;
             if (n > 0) {
                 let unread = strm.recv_buf.len() - strm.recv_head;
@@ -2276,6 +2288,20 @@ pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code
                     return err(Error.with_code(.protocol, rc as i64));
                 }
             }
+            // NC1 liveness: unread bytes would keep the closed stream from being reaped,
+            // leaking the peer's stream credit forever. ngtcp2 counts them delivered, so
+            // their connection-level credit is returned here.
+            if let s_idx = slot_find_stream(&**slot, stream.raw) {
+                let strm = &mut **slot.streams.index_mut(s_idx);
+                let unread = strm.recv_buf.len() - strm.recv_head;
+                strm.read_shut = true;
+                strm.recv_buf = ArrayList<u8>.new();
+                strm.recv_head = 0;
+                if (unread > 0) {
+                    unsafe { ngtcp2::ngtcp2_conn_extend_max_offset(ngc, unread as u64); }
+                }
+            }
+            reap_closed_streams(&mut **slot);
             return ok();
         }
     }

@@ -40458,6 +40458,107 @@ fn main(): i32 {
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
 
+    def test_quic_stop_sending_returns_stream_credit(self):
+        # NC1 liveness: a stream the app stops reading (STOP_SENDING) with unread bytes must
+        # still be freed, or its peer stream credit leaks and the peer is blocked forever
+        # after max_streams_uni such streams.
+        src_text = """module nc_stop_sending_credit;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[1] = ["localhost"];
+    let id = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let pin = id.cert_hash();
+    let alpn: StringView[1] = ["cairn-test"];
+    var lim = quic::TransportLimits.default();
+    lim.max_streams_uni = 4;
+    var scfg = try quic::ServerConfig.new(move id, &alpn[..]);
+    scfg.limits = lim;
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, t0);
+    var srv_cid = cid;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .incoming { conn, remote: _ } = ev { srv_cid = conn; }
+        } else { break; }
+    }
+    while (cli.poll_event() != null) {}
+    // 5x the peer's stream credit: each stream carries unread bytes + FIN, the server
+    // rejects it with STOP_SENDING and never reads it.
+    var round: usize = 0;
+    while (round < 20) {
+        let now = t0.checked_add(Duration.from_millis(10 + (round as u64) * 5)) ?? t0;
+        var s = quic::StreamId.from_raw(0);
+        match cli.open_uni_stream(cid) {
+            ok(v) => { s = v; },
+            err(e) => { if (e.kind == .stream_limit) { return ok(10); } return err(e); },
+        }
+        discard try cli.write(cid, s, "unread payload".bytes(), true);
+        pump(&mut cli, &mut srv, now);
+        var saw = false;
+        while (true) {
+            if let ev = srv.poll_event() {
+                if let .readable { conn: _, stream } = ev {
+                    saw = true;
+                    try srv.stop_sending(srv_cid, stream, 0x77);
+                }
+            } else { break; }
+        }
+        if (!saw) { return ok(11); }
+        pump(&mut cli, &mut srv, now);
+        while (cli.poll_event() != null) {}
+        pump(&mut cli, &mut srv, now);
+        round += 1;
+    }
+    let (n_srv, _) = try srv.tracked_counts(srv_cid);
+    if (n_srv > 4) { return ok(12); }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="nc_stop_sending_credit.cx")
+        exe = src.with_name("nc_stop_sending_credit" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
     def test_nc6_quic_core(self):
         # NC.6: ngtcp2 1.26.0 vendored core + std::net::quic (Identity/TLS 1.3/pinning,
         # sans-IO Engine fake-clock streams/flow-control/resets/idle-timeout, UDP Endpoint
