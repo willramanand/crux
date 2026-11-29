@@ -8099,6 +8099,47 @@ BODY_WIDE_BODIES = 5
 BODY_WIDE_FAILED = 1
 BODY_WIDE_PUNTS = [("less", "const-wide")]
 BODY_WIDE_LINES = ['e 3 "MAX" 135..138 "u64"', 'e 3 "HI" 147..149 "u64"']
+BODY_VIEW_PTR_FILES = {
+    "main.cx": """module main;
+
+fn first(xs: Slice<u8>): const u8* {
+    return xs.as_ptr();
+}
+
+fn data(xs: SliceMut<u32>): u32* {
+    return xs.as_mut_ptr();
+}
+
+fn shared_mut(xs: Slice<u8>): u8* {
+    return xs.as_mut_ptr();
+}
+
+fn args(xs: Slice<u8>): const u8* {
+    return xs.as_ptr(1);
+}
+
+fn pick(xs: Slice<u16>): Slice<u16> {
+    return xs;
+}
+
+fn picked(xs: Slice<u16>): const u16* {
+    let p = pick(xs).as_ptr();
+    return p;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.218: `xs.as_ptr()` / `xs.as_mut_ptr()` on a view (a local, a path or a call
+# result) is a PointerMethod over the dereferenced view, `const T*` / `T*`; as_mut_ptr
+# needs a SliceMut, neither takes arguments.
+BODY_VIEW_PTR_WANT = ['as_mut_ptr() needs a SliceMut<T>; use as_ptr()', 'as_ptr() takes no arguments']
+BODY_VIEW_PTR_BODIES = 7
+BODY_VIEW_PTR_FAILED = 2
+BODY_VIEW_PTR_LINES = ['e 30 "as_ptr" 65..76 "const u8*"', 'e 30 "as_mut_ptr" 131..146 "u32*"',
+                       'e 30 "as_ptr" 406..423 "const u16*"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8363,6 +8404,8 @@ def body_parity(cruxc, work):
                  BODY_BUILTIN_FAILED, BODY_BUILTIN_WANT, BODY_BUILTIN_LINES)
     body_project(cruxc, work, "bodies-wide", BODY_WIDE_FILES, BODY_WIDE_BODIES,
                  BODY_WIDE_FAILED, BODY_WIDE_WANT, BODY_WIDE_LINES, BODY_WIDE_PUNTS)
+    body_project(cruxc, work, "bodies-view-ptr", BODY_VIEW_PTR_FILES, BODY_VIEW_PTR_BODIES,
+                 BODY_VIEW_PTR_FAILED, BODY_VIEW_PTR_WANT, BODY_VIEW_PTR_LINES)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):

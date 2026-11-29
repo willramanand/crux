@@ -5281,6 +5281,12 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
         pointer_method(b, cx, v, e, rt, name[dot + 1..]);
         return;
     }
+    let vp = view_pointer_type(b, cx, rt, name[dot + 1..]);
+    if (vp != t_none) {
+        let generic = type_args(b, v, e) != 0;
+        view_pointer(b, cx, v, e, vp, name[dot + 1..], generic);
+        return;
+    }
     if (type_args(b, v, e) != 0) {
         punt(b, "method-type-args".bytes());
         return;
@@ -5307,6 +5313,13 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name) != 0) {
         b.n_over[e as usize] = r;
         pointer_method(b, cx, v, e, rt, name);
+        return;
+    }
+    let vp = view_pointer_type(b, cx, rt, name);
+    if (vp != t_none) {
+        b.n_over[e as usize] = r;
+        let generic = type_list(b, v, e) != 0;
+        view_pointer(b, cx, v, e, vp, name, generic);
         return;
     }
     if (type_list(b, v, e) != 0) {
@@ -5429,6 +5442,56 @@ fn length(b: &mut B, cx: &mut C, v: &View, e: u32) {
     b.n_over[e as usize] = node;
     b.n_as[e as usize] = e_length + 1;
     set_type(b, e, t_usize);
+}
+
+// checker.cpp array_method's view pointers (H2.2c D573): `as_ptr` / `as_mut_ptr` on a view
+// receiver `rt` (`Slice<T>` / `SliceMut<T>`) is `const T*` / `T*`; else t_none.
+fn view_pointer_type(b: &mut B, cx: &mut C, rt: u32, method: Slice<u8>): u32 {
+    let mutable = slice::eq<u8>(method, "as_mut_ptr".bytes());
+    if (!mutable && !slice::eq<u8>(method, "as_ptr".bytes())) {
+        return t_none;
+    }
+    let rk = ref_kind(b, rt);
+    if (rk != table::k_shared && rk != table::k_mut) {
+        return t_none;
+    }
+    let array = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+    if (declare::type_kind(cx, array) != table::k_array ||
+        declare::type_second(cx, array) != table::unsized) {
+        return t_none;
+    }
+    let element = declare::type_operand(cx, array);
+    if (mutable) {
+        return pointer_code(b, cx, table::k_ptr, element);
+    }
+    return pointer_code(b, cx, table::k_cptr, element);
+}
+
+// checker.cpp's `as_ptr` / `as_mut_ptr` on a view (safe, no access): a SliceMut for the
+// mutable one, no arguments; a PointerMethod over the dereferenced receiver place, typed
+// `result`.
+fn view_pointer(b: &mut B, cx: &mut C, v: &View, e: u32, result: u32, method: Slice<u8>,
+                generic: bool) {
+    let r = b.n_over[e as usize];
+    let rt = ty(b, r);
+    if (slice::eq<u8>(method, "as_mut_ptr".bytes()) && ref_kind(b, rt) != table::k_mut) {
+        fail_at(b, cx, v, "E0102".bytes(), e,
+                "as_mut_ptr() needs a SliceMut<T>; use as_ptr()".bytes());
+        return;
+    }
+    if (generic || arg_count(b, cx, v, e) != 1) {
+        say(b, method);
+        fail_at(b, cx, v, "E0102".bytes(), e, "() takes no arguments".bytes());
+        return;
+    }
+    var node = deref_all(b, cx, v, e, r);
+    if (b.stop) {
+        return;
+    }
+    node = place_of(b, cx, v, e, node);
+    b.n_over[e as usize] = node;
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, result);
 }
 
 // One implicit `*r` over receiver chain node `node` (checker.cpp dereference_one).
@@ -8561,6 +8624,10 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (rt == t_none || rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
             return t_none;
         }
+        let vp = view_pointer_type(b, cx, rt, view::name(v, e));
+        if (vp != t_none) {
+            return vp;
+        }
         let rec = method_of(b, cx, v, e, rt, view::name(v, e));
         if (rec == builtin_len) {
             return t_usize;
@@ -8667,6 +8734,14 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
                 let rk = ref_kind(b, rt);
                 if (rk == table::k_ptr || rk == table::k_cptr) {
                     return pointer_result(b, cx, v, e, rt, method);
+                }
+            }
+            if (slice::eq<u8>(method, "as_ptr".bytes()) ||
+                slice::eq<u8>(method, "as_mut_ptr".bytes())) {
+                let rt = path_receiver(b, cx, v, e, dot);
+                let vp = view_pointer_type(b, cx, rt, method);
+                if (vp != t_none) {
+                    return vp;
                 }
             }
             rec = method_target(b, cx, v, e, dot);
