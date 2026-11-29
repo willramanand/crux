@@ -52,5 +52,19 @@ noise, a mutable binding, and no definite-init help. Vortex code hit it constant
 ## Implementation notes
 
 - The then arm's value pattern is rebuilt in every check (generic instance clones copy arms).
-- Arms leaving on both sides give `void` ("void cannot be used as a value type"): acceptable, no special code.
+- Arms leaving on both sides: D1119 E0102 "every arm .. leaves .., so it has no value" (was the generic
+  "void cannot be used as a value type").
 - `body.cx` (Crux checker) punts Match already; no change.
+- Statement form (D1120 / D1121, if-expr carry): an arm with nested control flow (loops, `if` statements,
+  `break` / `continue`, leaving after them) or any `if let name = optional` expression is checked as usual, then
+  registered in `statement_forms`; the enclosing block (checker `Stmt::Block` loop, `if_statement_form`)
+  rewrites the statement holding it: `let x = if ..;` -> `let x;` (Binding without initializer: the borrow
+  engine stores it as moved out, lowering keeps its drop flag false) + `if` / `if let` / `match` statement whose
+  arms run their statements then `x = value`; `return if ..;` assigns a fresh `$ifN` then returns it; `x = if
+  ..;` assigns x; `discard if ..;` discards per arm. An `else if` value nests the same way, and an `if` whose
+  arms all leave as an outer arm's value forces the form too (lowering had no value for it: E9000 before).
+  Anywhere else the leftover registration is E0901 "bind it with `let` first". Borrow check, lowering and the
+  async transform therefore never see control flow inside an expression arm.
+- Formatter (D1122): if arm braces carry role IfArm; the first arm of a chain decides for all its arms: one line
+  when no arm holds a `;`, nothing hard nests and the chain from the first `{` to the last `}` fits the line,
+  else every arm breaks (match-body layout). Mirrored in tools/fmt-cx/writer.cx (`if_chain`).

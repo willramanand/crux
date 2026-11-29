@@ -119,6 +119,32 @@ fn main(): i32 {
 }
 ```
 
+`if let name = optional { a } else { b }` is an expression too, binding the payload in the first
+arm. An arm may also run loops or `if` statements before its value, or leave with `break` /
+`continue`. Such an `if` (and every `if let name =` one) must be a whole `let` initializer, `return`
+value, assignment or `discard` for now; inside a larger expression, bind it with `let` first:
+
+```crux run expect-exit=9
+module tour::if_flow;
+
+fn first_even(values: Slice<i32>): i32 {
+    for (v in values) {
+        let even = if *v % 2 == 0 { *v } else { continue; };
+        return even;
+    }
+    return -1;
+}
+
+fn doubled(score: i32?): i32 {
+    return if let s = score { s * 2 } else { 0 };
+}
+
+fn main(): i32 {
+    let values: i32[3] = [3, 4, 5];
+    return first_even(&values) + doubled(2) + doubled(null) + 1;
+}
+```
+
 A label names a loop, so a nested loop can leave it or start its next iteration directly:
 `name: while (...)` or `name: for (...)`, then `break name;` / `continue name;`. Every scope the jump
 leaves is cleaned up on the way out (`defer`s and destructors, innermost first), as for a plain

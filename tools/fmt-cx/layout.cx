@@ -2574,22 +2574,10 @@ fn if_expression(src: StringView, p: &mut Layout) {
     }
     let outer_locals = p.locals.len();
     if (eat(src, p, "let")) {
-        let name_form = lex::code(p.tok.kind) == 0 && at(src, p, "_") == false &&
-                        at(src, p, "ok") == false &&
-                        at(src, p, "err") == false &&
-                        at(src, p, "true") == false &&
-                        at(src, p, "false") == false &&
-                        at(src, p, "null") == false &&
-                        is(src, following(src, p), "=");
-        if (name_form) {
-            fail(p); // C++ E0901: `if let name = optional` is not an expression yet
-            p.depth -= 1;
-            return;
-        }
-        match_pattern(src, p);
-        need(src, p, "=");
+        let_condition(src, p); // `if let name = optional` (D1120) or `if let PATTERN = v`
+    } else {
+        expression(src, p, 1, false, false);
     }
-    expression(src, p, 1, false, false);
     if_arm(src, p);
     if (p.locals.len() > outer_locals) {
         p.locals.truncate(outer_locals);

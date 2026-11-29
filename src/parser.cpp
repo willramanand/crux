@@ -2795,12 +2795,14 @@ class Parser {
         const size_t outer_locals = local_names.size();
         if (eat("let")) {
             then->span.start = peek().span.start;
-            if (let_name_form()) {
-                fail_note("E0901", "`if let name = optional` is not an expression yet", peek().span,
-                          "use `optional ?? fallback`, a `match`, or the `if let` statement");
-            }
             match->text = "if let";
-            match_pattern(*then);
+            if (let_name_form()) {
+                // D1120: `if let name = optional { a } else { b }`: the then arm binds the
+                // payload as its one binding, with no pattern (checker if_let_name).
+                then->bindings.push_back(identifier().text);
+            } else {
+                match_pattern(*then);
+            }
             need("=");
             match->args.push_back(expr(1, false));
             local_names.insert(local_names.end(), then->bindings.begin(), then->bindings.end());

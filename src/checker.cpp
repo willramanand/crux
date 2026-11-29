@@ -7753,17 +7753,261 @@ class Checker {
         }
         bool all_return = true;
         std::optional<Type> common = std::move(expected);
+        const bool outer_form = std::exchange(if_statement_form_needed, false);
+        const size_t forms = statement_forms.size();
         for (auto& arm : e.arms) {
             scopes.emplace_back();
             match_arm_body(*arm, common, false, all_return, true);
             scopes.pop_back();
         }
+        // An arm whose value is a statement-form `if` (`else if ..`), or an `if` whose arms all
+        // leave (`else if b { return 1; } else { return 2; }`), makes this one take it too.
+        const bool nested = std::ranges::any_of(e.arms, [&](const auto& arm) {
+            return arm->expr &&
+                   ((if_form(*arm->expr) && arm->expr->terminates) ||
+                    std::find(statement_forms.begin() + static_cast<std::ptrdiff_t>(forms),
+                              statement_forms.end(), arm->expr.get()) != statement_forms.end());
+        });
+        if_arms_done(e, common, all_return,
+                     std::exchange(if_statement_form_needed, outer_form) || nested);
+    }
+    // The end of an `if` expression's check: its type, and its statement form if it needs one.
+    void if_arms_done(Expr& e, const std::optional<Type>& common, bool all_return, bool form) {
+        if (all_return && !common) {
+            // D1119: no arm gives a value and none is expected, so the `if` has no type.
+            s.fail("E0102",
+                   "every arm of this `if` expression leaves (`return` / `break` / a panic), so "
+                   "it has no value; write it as an `if (..) { .. } else { .. }` statement",
+                   e.span);
+        }
         e.type = common.value_or(Type{"void"});
         e.terminates = all_return;
+        if (form) {
+            statement_forms.push_back(&e);
+        }
+    }
+    // D1120: `if let name = optional { a } else { b }` (parser if_expression: text "if let",
+    // the then arm's one binding and no pattern) binds the payload like the `if let`
+    // statement (spec l.263: a borrowed scrutinee binds `&T` / `&mut T`). It always takes the
+    // statement form (`Stmt::IfLet` assigning the value).
+    static bool if_let_name(const Expr& e) {
+        if (e.kind != Expr::Match || e.text != "if let" || e.arms.size() != 2) {
+            return false;
+        }
+        const auto& then = *e.arms[0];
+        return then.bindings.size() == 1 && !then.pattern && !then.is_struct_pattern &&
+               then.variant.empty() && then.values.empty() && !then.wildcard;
+    }
+    void check_if_let_name(Expr& e, std::optional<Type> expected) {
+        e.statement_match = false;
+        expression(e.args[0]);
+        const auto& scrutinee = e.args[0]->type;
+        const bool borrowed = scrutinee.reference() && scrutinee.element->form == Type::Optional;
+        if (scrutinee.form != Type::Optional && !borrowed) {
+            s.fail("E0102",
+                   "`if let " + e.arms[0]->bindings[0] +
+                       " = ..` requires an optional scrutinee, found '" + display_type(scrutinee) +
+                       "'",
+                   e.args[0]->span);
+        }
+        const Type payload = borrowed
+                                 ? Type::compose(scrutinee.form, *scrutinee.element->element)
+                                 : *scrutinee.element;
+        charge_value_results(program, s, payload, e.span);
+        bool all_return = true;
+        std::optional<Type> common = std::move(expected);
+        const bool outer_form = std::exchange(if_statement_form_needed, false);
+        auto& then = *e.arms[0];
+        scopes.emplace_back();
+        then.symbols = {bind(then.bindings[0], payload, false, then.span)};
+        then.types = {payload};
+        match_arm_body(then, common, false, all_return, true);
+        scopes.pop_back();
+        scopes.emplace_back();
+        match_arm_body(*e.arms[1], common, false, all_return, true);
+        scopes.pop_back();
+        if_statement_form_needed = outer_form;
+        if_arms_done(e, common, all_return, true);
+    }
+    // D1121: the `if` expressions checked so far that take their statement form, innermost
+    // first; the block holding the statement rewrites them (if_statement_form).
+    std::vector<Expr*> statement_forms;
+    int if_form_locals = 0;
+    static E local_name(const std::string& name, int symbol, const Type& type, Span span) {
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Name;
+        e->text = name;
+        e->symbol = symbol;
+        e->type = type;
+        e->span = span;
+        e->is_place = true;
+        e->mutable_place = true;
+        return e;
+    }
+    // What each arm of a statement-form `if` does with its value.
+    struct ArmTarget {
+        enum Kind { Assign, Discard } kind;
+        std::string name;
+        int symbol = -1;
+        Type type;
+    };
+    static bool if_form(const Expr& e) {
+        return e.kind == Expr::Match && (e.text == "if" || e.text == "if let") && e.arms.size() == 2;
+    }
+    // An arm's statements followed by what it does with its value (a never call stays a call).
+    S arm_block(MatchArm& arm, const ArmTarget& target) {
+        auto block = std::make_unique<Stmt>();
+        block->kind = Stmt::Block;
+        block->span = arm.span;
+        if (arm.body) {
+            for (auto& st : arm.body->statements) {
+                block->statements.push_back(std::move(st));
+            }
+        }
+        if (arm.expr) {
+            E value = std::move(arm.expr);
+            const Span span = value->span;
+            if (if_form(*value)) {
+                block->statements.push_back(if_statement(*value, target));
+            } else if (arm.terminates || target.kind == ArmTarget::Discard) {
+                auto st = std::make_unique<Stmt>();
+                st->kind = arm.terminates ? Stmt::Expression : Stmt::Discard;
+                st->span = span;
+                st->expr = std::move(value);
+                block->statements.push_back(std::move(st));
+            } else {
+                auto st = std::make_unique<Stmt>();
+                st->kind = Stmt::Assign;
+                st->op = "=";
+                st->span = span;
+                st->type = target.type;
+                st->place = local_name(target.name, target.symbol, target.type, span);
+                st->expr = std::move(value);
+                block->statements.push_back(std::move(st));
+            }
+        }
+        return block;
+    }
+    // D1121: the statement form of the checked `if` expression `e`: an `if` / `if let`
+    // statement (a `match` statement for an `if let` pattern) whose arms run their statements
+    // and then assign or discard their value; an `else if` value nests the same way.
+    S if_statement(Expr& e, const ArmTarget& target) {
+        std::erase(statement_forms, &e);
+        auto st = std::make_unique<Stmt>();
+        st->span = e.span;
+        auto& then = *e.arms[0];
+        auto& otherwise = *e.arms[1];
+        if (e.text == "if") {
+            st->kind = Stmt::If;
+            st->condition = std::move(e.args[0]);
+            st->body = arm_block(then, target);
+            st->otherwise = arm_block(otherwise, target);
+            return st;
+        }
+        if (if_let_name(e)) {
+            st->kind = Stmt::IfLet;
+            st->name = then.bindings[0];
+            st->symbol = then.symbols[0];
+            st->type = then.types[0];
+            st->condition = std::move(e.args[0]);
+            st->body = arm_block(then, target);
+            st->otherwise = arm_block(otherwise, target);
+            return st;
+        }
+        auto match = std::make_unique<Expr>();
+        match->kind = Expr::Match;
+        match->span = e.span;
+        match->type = Type{"void"};
+        match->statement_match = true;
+        match->args = std::move(e.args);
+        for (auto& arm : e.arms) {
+            arm->body = arm_block(*arm, target);
+            arm->terminates = false;
+        }
+        match->arms = std::move(e.arms);
+        st->kind = Stmt::Match;
+        st->if_let_pattern = true;
+        st->expr = std::move(match);
+        return st;
+    }
+    // D1121: the block statement at `i` holds a statement-form `if` (registered past `mark`)
+    // as its whole value: `let x = if ..;` becomes `let x;` (no initializer: the lowering and
+    // the borrow check take it as moved out) then the `if` statement assigning x; `return if
+    // ..;` assigns a fresh `$if` local first; `discard if ..;` discards in each arm; `x = if
+    // ..;` assigns x. Returns the index of the last statement it made. Any other place stays
+    // E0901.
+    size_t if_statement_form(Stmt& block, size_t i, size_t mark) {
+        Stmt& child = *block.statements[i];
+        const auto registered = [&](const Expr* e) {
+            return e && std::find(statement_forms.begin() + static_cast<std::ptrdiff_t>(mark),
+                                  statement_forms.end(), e) != statement_forms.end();
+        };
+        const auto at = [&](size_t k) { return block.statements.begin() + static_cast<std::ptrdiff_t>(k); };
+        Expr* top = child.expr.get();
+        if (registered(top)) {
+            if (child.kind == Stmt::Binding && !child.destructure && !child.destructure_part) {
+                const ArmTarget target{ArmTarget::Assign, child.name, child.symbol, child.type};
+                auto form = if_statement(*child.expr, target);
+                child.expr = nullptr;
+                child.annotation = child.type;
+                child.mutable_binding = true;
+                block.statements.insert(at(i + 1), std::move(form));
+                ++i;
+            } else if (child.kind == Stmt::Return) {
+                const Type type = top->type;
+                const std::string name = "$if" + std::to_string(++if_form_locals);
+                auto local = std::make_unique<Stmt>();
+                local->kind = Stmt::Binding;
+                local->span = top->span;
+                local->name = name;
+                local->type = type;
+                local->annotation = type;
+                local->mutable_binding = true;
+                local->symbol = bind(name, type, true, top->span);
+                const ArmTarget target{ArmTarget::Assign, name, local->symbol, type};
+                auto form = if_statement(*child.expr, target);
+                E read = local_name(name, local->symbol, type, top->span);
+                if (type.needs_cleanup() || !type.copyable()) {
+                    auto moved = std::make_unique<Expr>();
+                    moved->kind = Expr::Move;
+                    moved->text = "move";
+                    moved->type = type;
+                    moved->span = read->span;
+                    moved->args.push_back(std::move(read));
+                    read = std::move(moved);
+                }
+                child.expr = std::move(read);
+                block.statements.insert(at(i), std::move(form));
+                block.statements.insert(at(i), std::move(local));
+                i += 2;
+            } else if (child.kind == Stmt::Discard || child.kind == Stmt::Expression) {
+                const ArmTarget target{ArmTarget::Discard, "", -1, top->type};
+                block.statements[i] = if_statement(*child.expr, target);
+            } else if (child.kind == Stmt::Assign && child.op == "=" && child.place &&
+                       child.place->kind == Expr::Name && child.place->symbol >= 0 &&
+                       child.place->link_name.empty()) {
+                const ArmTarget target{ArmTarget::Assign, child.place->text, child.place->symbol,
+                                       child.place->type};
+                block.statements[i] = if_statement(*child.expr, target);
+            }
+        }
+        if (statement_forms.size() > mark) {
+            s.fail("E0901",
+                   "an `if` expression with nested control flow, `break` / `continue` or `if "
+                   "let name = ..` in an arm is supported only as a whole `let` initializer, "
+                   "`return` value, `x = ..` assignment or `discard` for now; bind it with `let` "
+                   "first",
+                   statement_forms.back()->span);
+        }
+        return i;
     }
     void check_match(Expr& e, std::optional<Type> expected, bool statement_context) {
         if (e.text == "if") {
             check_if_expression(e, std::move(expected));
+            return;
+        }
+        if (if_let_name(e)) {
+            check_if_let_name(e, std::move(expected));
             return;
         }
         e.statement_match = statement_context;
@@ -8059,7 +8303,12 @@ class Checker {
     // such an arm stay E0901 for now (the borrow checker walks the arm inside the expression).
     // D1107: an `if` expression arm `{ statements.. value }` (arm.expr after arm.body) takes the
     // same straight-line statements, and none may leave (the value would be unreachable).
-    void value_match_block_arm(const MatchArm& arm, bool if_arm) {
+    // D1121: an `if` expression arm may hold any statements: nested control flow, `break` /
+    // `continue`, or `return` after it. Such an `if` takes its statement form once checked
+    // (if_statement_form), so lowering and the borrow check see an `if` statement assigning
+    // the value; `if_statement_form_needed` tells check_if_expression to register it.
+    bool if_statement_form_needed = false;
+    void value_match_block_arm(MatchArm& arm, bool if_arm) {
         const Stmt& body = *arm.body;
         bool straight = body.kind == Stmt::Block;
         bool loop_exit = false;
@@ -8087,16 +8336,29 @@ class Checker {
             }
         }
         if (arm.expr) { // D1107: statements before an `if` arm's value
-            if (!straight || arm.terminates) {
-                s.fail("E0901",
-                       "an `if` expression arm supports only straight-line statements (`let`, "
-                       "assignments, calls, `discard`) before its value for now (`return` / "
-                       "`break` / nested control flow: use an `if` statement)",
+            if (arm.terminates || loop_exit) {
+                s.fail("E0102",
+                       "this `if` expression arm always leaves (`return` / `break` / a panic) "
+                       "before its value, so the value is never reached; remove the value or "
+                       "the leaving statement",
                        arm.span);
             }
+            if_statement_form_needed = if_statement_form_needed || !straight;
             return;
         }
         if (arm.terminates && straight) {
+            return;
+        }
+        if (if_arm) {
+            if (!arm.terminates && !loop_exit) {
+                s.fail("E0102",
+                       "an `if` expression arm must end in its value (an expression without "
+                       "`;`: `{ a }`) or leave with `return`, `break` or a panic",
+                       arm.span);
+            }
+            // D1121: it leaves after nested control flow, or with `break` / `continue`.
+            arm.terminates = true;
+            if_statement_form_needed = true;
             return;
         }
         if (!arm.terminates && !loop_exit) {
@@ -19826,6 +20088,7 @@ class Checker {
                 }
                 auto& child = st.statements[i];
                 exit_guard.clear();
+                const size_t form_mark = statement_forms.size();
                 bool r = statement(*child);
                 returned = returned || r;
                 if (child->destructure && child->destructure->allow_ref &&
@@ -19873,6 +20136,9 @@ class Checker {
                         st.statements[1]->annotation = child->type;
                     }
                 }
+                if (statement_forms.size() > form_mark) {
+                    i = if_statement_form(st, i, form_mark);
+                }
             }
             if (own_scope) {
                 scopes.pop_back();
@@ -19882,6 +20148,13 @@ class Checker {
         case Stmt::Binding:
             if (st.annotation) {
                 st.annotation = resolve_local(*st.annotation, st.span);
+            }
+            if (!st.expr) {
+                // D1121: a `let` set by the statement form of its `if` initializer (an
+                // instance recheck sees it again).
+                st.type = *st.annotation;
+                st.symbol = bind(st.name, st.type, true, st.span);
+                break;
             }
             expression(st.expr, st.annotation);
             st.type = st.expr->type;

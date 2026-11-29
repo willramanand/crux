@@ -377,6 +377,16 @@ void Backend::lower_statement(const Stmt& st) {
         if (debug()) {
             debug_variable(st.name, st.span.start, st.type, local.slot.ptr, 0);
         }
+        if (!st.expr) {
+            // D1121: set by the `if` statement that follows (the statement form of its `if`
+            // initializer); it owns nothing until an arm assigns it.
+            if (st.type.needs_cleanup()) {
+                fn.store(fn.boolean(false), local.live);
+                reset_moved(st.symbol);
+                scopes.back().push_back(local_resource(st.symbol, st.type));
+            }
+            break;
+        }
         if (memory(st.type)) {
             into(*st.expr, local.slot);
         } else if (st.type.name == "void") {

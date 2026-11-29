@@ -2373,7 +2373,7 @@ fn if_arm(g: &mut G, arm: u32): u32 fails Stop {
 /// D1107 C++ `if_expression` (`if` at `start` taken): a Match with text "if" (args = the bool
 /// condition) or "if let" (args = the scrutinee, the then arm holds the pattern); arms = then +
 /// a wildcard else. `else if` nests another one as the else arm's expr. The C++ parser reports
-/// a missing `else` (E0003) and `if let name = optional` (E0901).
+/// a missing `else` (E0003).
 fn if_expression(g: &mut G, start: usize): u32 fails Stop {
     discard try enter(g);
     buf_clear(g);
@@ -2383,15 +2383,20 @@ fn if_expression(g: &mut G, start: usize): u32 fails Stop {
     var then: u32 = 0;
     var scrutinee: u32 = 0;
     if (eat(g, "let")) {
-        if (let_name_form(g)) {
-            return err(bail(g));
-        }
         buf_clear(g);
         buf_text(g, "if let");
         text = buf_done(g);
         let arm_start = peek_start(g);
         then = leaf(g, ast::k_arm, 0, arm_start, arm_start, 0);
-        try match_pattern(g, then);
+        if (let_name_form(g)) {
+            // D1120: `if let name = optional`: the payload name is the then arm's one binding.
+            let name = try identifier(g);
+            let name_id = str_at(g, name);
+            add(g, then, CxfTag.bindings, name_id);
+            g.locals.push(name_id);
+        } else {
+            try match_pattern(g, then);
+        }
         // The bindings stay listed through the then arm only.
         let bound = g.locals.len();
         discard try need(g, "=");

@@ -11172,6 +11172,58 @@ fn main(): i32 {
         self.native("module main;\nfn main(): i32 {\n    var n = 0;\n    if (n == 0) { n = 42; }\n"
                     "    return n;\n}\n", exit_code=42)
 
+    def test_if_expression_statement_form(self):
+        # D1120 / D1121 (hardening-debt `## if expression`): `if let name = optional` as an
+        # expression (value and borrowed scrutinee), and arms with nested control flow, `break`
+        # / `continue` or leaving after a loop before their value, as a whole `let` initializer,
+        # `return` value, `x = ..` assignment or `discard`: drops, moves, else-if chains whose
+        # inner arms all leave, generic bodies.
+        source = (
+            "module main;\nimport std::io;\nstruct Noisy { id: i32; }\n"
+            "drop fn Noisy(self: &mut Noisy) { discard io::println(\"drop\"); }\n"
+            "fn nested(n: i32): i32 {\n    var acc = 0;\n    let x = if n > 0 {\n"
+            "        var i = 0;\n        while (i < n) { acc = acc + i; i = i + 1; }\n"
+            "        if (acc > 5) { acc = 5; }\n        acc * 2\n    } else {\n        -1\n    };\n"
+            "    return x;\n}\n"
+            "fn find(xs: Slice<i32>, want: i32): i32 {\n    for (x in xs) {\n"
+            "        let hit = if *x == want { *x } else if *x > 100 { break; } else { continue; };\n"
+            "        return hit;\n    }\n    return -1;\n}\n"
+            "fn opt(o: i32?): i32 { let v = if let k = o { k + 1 } else { 0 }; return v; }\n"
+            "fn optref(o: i32?): i32 { return if let k = &o { *k * 3 } else { 7 }; }\n"
+            "fn owner(n: i32): Noisy {\n"
+            "    let a = if n > 0 {\n        let t = Noisy { id: 2 };\n"
+            "        if (n > 5) { return move t; }\n        Noisy { id: 1 }\n"
+            "    } else {\n        Noisy { id: 3 }\n    };\n    return move a;\n}\n"
+            "fn back(n: i32): Noisy {\n"
+            "    return if n > 0 { if (n > 1) { return Noisy { id: 9 }; } Noisy { id: 4 } } "
+            "else { Noisy { id: 5 } };\n}\n"
+            "fn assign(n: i32): i32 {\n    var y = 1;\n"
+            "    y = if n == 1 { var z = 0; if (n == 1) { z = 10; } z } else { 20 };\n"
+            "    discard if n == 2 { var q = 1; if (q == 1) { q = 2; } q } else { 3 };\n"
+            "    return y;\n}\n"
+            "fn leave(a: bool, b: bool): i32 {\n"
+            "    let x = if a { 5 } else if b { return 1; } else { return 2; };\n    return x;\n}\n"
+            "fn choose<T>(c: bool, a: T, b: T): T {\n"
+            "    let r = if c { var k = 0; while (k < 2) { k = k + 1; } move a } else { move b };\n"
+            "    return move r;\n}\n"
+            "fn main(): i32 {\n"
+            "    if (nested(3) != 6 || nested(0) != -1) { return 1; }\n"
+            "    let xs: i32[3] = [1, 2, 3];\n"
+            "    if (find(&xs, 2) != 2 || find(&xs, 9) != -1) { return 2; }\n"
+            "    if (opt(4) != 5 || opt(null) != 0) { return 3; }\n"
+            "    if (optref(2) != 6 || optref(null) != 7) { return 4; }\n"
+            "    if (owner(1).id != 1 || owner(9).id != 2) { return 5; }\n"
+            "    if (back(1).id != 4 || back(2).id != 9 || back(0).id != 5) { return 6; }\n"
+            "    if (assign(1) != 10 || assign(2) != 20) { return 7; }\n"
+            "    if (leave(true, false) != 5 || leave(false, true) != 1) { return 8; }\n"
+            "    if (choose<i32>(false, 1, 2) != 2) { return 9; }\n"
+            "    return 42;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(source, exit_code=42, mode=mode)
+                # owner: t (1), the temporaries (2); back: three temporaries.
+                self.assertEqual(run.stdout.splitlines(), ["drop"] * 6, run.stdout)
+
     def test_if_expression_rejects(self):
         # D1107: the value rules of `if` expressions, and the moves / borrows through its arms.
         head = ("module main;\nstruct Item { n: i32; }\nfn take(it: own Item): i32 { return it.n; }\n"
@@ -11182,16 +11234,25 @@ fn main(): i32 {
                 ("let x = if 1 { 1 } else { 2 };", "E0102", "expected bool"),
                 ("let x = if true { 1 } else { let y = 2; };", "E0102", "must end in its value"),
                 ("let x = if true { 1; } else { 2 };", "E0102", "must end in its value"),
-                ("var n = 0; let x = if true { if (n == 0) { n = 1; } n } else { 2 };", "E0901",
-                 "straight-line statements"),
+                # D1121: the statement form serves a whole `let` / `return` / `x =` / `discard`.
+                ("var n = 0; let x = 1 + if true { if (n == 0) { n = 1; } n } else { 2 };",
+                 "E0901", "supported only as a whole `let` initializer"),
+                ("var n = 0; let x = if true { if (n == 0) { return 1; } else { return 2; } n } "
+                 "else { 2 };", "E0102", "the value is never reached"),
+                # D1119: no arm gives a value.
+                ("let x = if true { return 1; } else { return 2; };", "E0102", "has no value"),
+                ("let a = new Item { n: 1 }; var n = 0; let x = if n == 0 { if (n == 0) { n = 1; } "
+                 "take(move a) } else { 0 }; return a.n + x;", "E0203", ""),
+                # D1120: `if let name =` takes an optional; the name is the then arm's only.
+                ("let n = 1; let x = if let v = n { v } else { 0 };", "E0102",
+                 "requires an optional scrutinee"),
+                ("let o: i32? = 1; let x = if let v = o { 1 } else { v };", "E0100", ""),
                 ("let a = new Item { n: 1 }; let x = if true { take(move a) } else { 0 }; "
                  "return a.n + x;", "E0203", ""),
                 ("var a = 1; let r = &mut a; let x = if true { a } else { 0 }; *r = 2; return x;",
                  "E0202", ""),
                 ("let o = 5; let r = if true { let t = 1; &t } else { &o }; return *r;", "E0204",
                  "cannot borrow a local of its arm"),
-                ("let o: i32? = 1; let x = if let v = o { v } else { 0 }; return x;", "E0901",
-                 "not an expression yet"),
         ):
             with self.subTest(body=body):
                 tail = "" if "return" in body else "\n    return 0;"

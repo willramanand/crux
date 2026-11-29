@@ -6707,6 +6707,17 @@ class BorrowChecker {
             if (st.destructure) {
                 destructured.insert(st.symbol); // R4-4: its fields move out past a destructor
             }
+            if (!st.expr) {
+                // D1121: `let x = if ..;` in statement form: x starts unset (as moved out),
+                // and each arm of the `if` statement after it assigns x.
+                store(state, st.symbol, st.type, Value{}, scope, st.span);
+                if (state.reachable()) {
+                    auto& local = state.local_mut(st.symbol);
+                    local.status = Local::Moved;
+                    local.move_site = {st.span};
+                }
+                break;
+            }
             auto value = expression(*st.expr, state);
             if (!state.reachable()) {
                 return;
