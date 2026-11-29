@@ -216,7 +216,7 @@ pub struct B {
     /// Every unit's fn records (the `index` prepass, so a call can check a callee of another
     /// unit without its View): shape code (callable_code), rf_* flags, the record's unit.
     rf_code: ArrayList<u32>;
-    rf_flags: ArrayList<u8>;
+    rf_flags: ArrayList<u16>;
     rf_unit: ArrayList<u32>;
     /// A generic record's total type parameter count (owner + own).
     rf_gen: ArrayList<u32>;
@@ -346,7 +346,7 @@ pub fn B.new(): B {
         fn_rec: ArrayList<u32>.new(),
         fn_by_name: ArrayList<u32>.new(),
         rf_code: ArrayList<u32>.new(),
-        rf_flags: ArrayList<u8>.new(),
+        rf_flags: ArrayList<u16>.new(),
         rf_unit: ArrayList<u32>.new(),
         rf_gen: ArrayList<u32>.new(),
         rf_owner_gen: ArrayList<u32>.new(),
@@ -437,14 +437,15 @@ pub fn skip(b: &mut B) {
 }
 
 // rf_flags bits: what a call of another unit's fn reads off its declaration.
-const rf_indexed: u8 = 1;
-const rf_public: u8 = 2;
-const rf_unsafe: u8 = 4;
-const rf_internal: u8 = 8; // pub(package) / pub(pkg)
-const rf_bodyless: u8 = 16;
-const rf_self: u8 = 32; // first parameter named `self`
-const rf_builtin: u8 = 64; // `@runtime::builtin` outside std.meta (memory_intrinsic_name)
-const rf_std_only: u8 = 128; // pub(std) / @std::internal
+const rf_indexed: u16 = 1;
+const rf_public: u16 = 2;
+const rf_unsafe: u16 = 4;
+const rf_internal: u16 = 8; // pub(package) / pub(pkg)
+const rf_bodyless: u16 = 16;
+const rf_self: u16 = 32; // first parameter named `self`
+const rf_builtin: u16 = 64; // `@runtime::builtin` outside std.meta (memory_intrinsic_name)
+const rf_std_only: u16 = 128; // pub(std) / @std::internal
+const rf_qualified: u16 = 256; // conformance_qualifier / conformance_statement member
 
 /// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
 /// shape + flags, so a body of any unit can call it (module calls, other units' methods).
@@ -528,7 +529,7 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
             b.rf_flags[k as usize] = rf_indexed;
             continue;
         }
-        var flags = rf_indexed;
+        var flags: u16 = rf_indexed;
         if (view::num(v, f, CxfTag.public_symbol, 0) != 0) {
             flags |= rf_public;
         }
@@ -559,6 +560,10 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         if (view::num(v, f, CxfTag.builtin, 0) != 0 &&
             !slice::eq<u8>(view::name(v, v.root), "std.meta".bytes())) {
             flags |= rf_builtin;
+        }
+        if (view::num(v, f, CxfTag.conformance_qualifier, 0) != 0 ||
+            view::num(v, f, CxfTag.conformance_statement, 0) != 0) {
+            flags |= rf_qualified;
         }
         b.rf_flags[k as usize] = flags;
     }
@@ -2003,6 +2008,8 @@ fn try_distinct_method(b: &mut B, cx: &mut C, v: &View, e: u32, r: u32, rt: u32,
 const no_record: u32 = 0xffffffff;
 // method_target's answer for `xs.len()` on an array / view.
 const builtin_len: u32 = 0xfffffffe;
+// method_of / static_callee's answer for an interface requirement (bound_method / dyn_method).
+const iface_method_sentinel: u32 = 0xfffffffd;
 
 // A declare TypeId as a type code: a keyword scalar's code (t_none for the half / 128-bit
 // ones), else t_ref + its ty_* index (made on first sight, with its C++ Type name).
@@ -6446,10 +6453,48 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     return rec;
 }
 
-// checker.cpp find_function's `qualified` for `Type.m(..)` with `Type` an imported struct /
-// enum symbol (module_member: the symbol's defining unit, member = its real name + `.m`):
-// that unit's fn record; E0111 for a private method. Type parameters (`T.m`, bound_method),
-// deeper paths, other symbol kinds, unindexed / internal / body-less targets punt.
+fn check_impl_record(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, inst: u32,
+                     label: Slice<u8>): u32 {
+    if (rec == no_record || rec as usize >= b.rf_flags.len() ||
+        (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        return no_record;
+    }
+    let flags = b.rf_flags[rec as usize];
+    let target = b.rf_unit[rec as usize];
+    let u = b.unit_index;
+    let here = declare::unit_module(cx, u);
+    let home = declare::unit_module(cx, target);
+    if (home != here && (flags & rf_public) == 0) {
+        say(b, "method '".bytes());
+        say(b, label);
+        say(b, "' is private".bytes());
+        fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
+    }
+    if (target != u && (flags & rf_std_only) != 0 && !declare::unit_std(cx, u)) {
+        say(b, "'".bytes());
+        say(b, label);
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        say(b, declare::name_text(cx, home));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
+        return no_record;
+    }
+    if (target != u && (flags & rf_internal) != 0) {
+        punt(b, "method-internal".bytes());
+        return no_record;
+    }
+    if ((flags & rf_bodyless) != 0) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
+    if (!callable(b, cx, v, rec, inst)) {
+        return no_record;
+    }
+    b.m_inst = inst;
+    return rec;
+}
+
+// checker.cpp find_function's `qualified` for `Type.m(..)` / `T.m(..)` / `Type.I.m(..)`.
 fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 {
     var dot: usize = 0;
     while (dot < name.len() && name[dot] != b'.') {
@@ -6457,14 +6502,48 @@ fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 
     }
     let root = name[..dot];
     let rid = declare::find_name(cx, root);
+    let ldot = last_dot_of(name);
     for (var i: u32 = 0; i < b.g_tp_n && rid != 0; i += 1) {
         if (declare::tparam_name(cx, b.g_tp + i) == rid) {
-            punt(b, "call-path-target".bytes()); // static_bound_param: bound_method
+            if (ldot <= dot || ldot + 1 >= name.len()) {
+                punt(b, "call-path-target".bytes());
+                return no_record;
+            }
+            let shape = declare::tparam_shape(cx, b.g_tp + i);
+            let tid = declare::make_type(cx, table::k_param, rid, shape & 1);
+            let qual = if (ldot > dot + 1) { name[dot + 1..ldot] } else { "".bytes() };
+            let meth = name[ldot + 1..];
+            let bs = declare::bound_method_query(cx, tid, b.g_tp, b.g_tp_n, meth, qual, true);
+            if (bs == 1) {
+                return iface_method_sentinel;
+            }
+            punt(b, "call-path-target".bytes());
             return no_record;
         }
     }
     let u = b.unit_index;
-    if (dot == 0 || dotted(name[dot + 1..]) || declare::has_symbol(cx, u, name)) {
+    if (dot == 0 || declare::has_symbol(cx, u, name)) {
+        punt(b, "call-path-target".bytes());
+        return no_record;
+    }
+    if (dotted(name[dot + 1..])) {
+        // `Type.I.m(..)` qualified interface member call.
+        if (ldot > dot + 1 && ldot + 1 < name.len()) {
+            let tpart = name[..dot];
+            let qual = name[dot + 1..ldot];
+            let meth = name[ldot + 1..];
+            var tid = resolve_expr_type(b, cx, v, e, tpart, t_none, false, false);
+            if (tid == 0) {
+                tid = declare::scalar_type(cx, tpart);
+            }
+            if (tid != 0) {
+                let rec = declare::impl_method_query(cx, tid, meth, qual);
+                let ok_rec = check_impl_record(b, cx, v, e, rec, 0, name);
+                if (ok_rec != no_record || b.stop) {
+                    return ok_rec;
+                }
+            }
+        }
         punt(b, "call-path-target".bytes());
         return no_record;
     }
@@ -6472,6 +6551,15 @@ fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 
     let kind = (sym >> 56) as u32;
     let target = ((sym >> 32) & 0xffffff) as u32;
     if (sym == 0xffffffffffffffff || kind > 1 || target == 0xffffff) {
+        let tid = resolve_expr_type(b, cx, v, e, root, t_none, false, false);
+        let qtid = if (tid != 0) { tid } else { declare::scalar_type(cx, root) };
+        if (qtid != 0) {
+            let rec = declare::impl_method_query(cx, qtid, name[dot + 1..], "".bytes());
+            let ok_rec = check_impl_record(b, cx, v, e, rec, 0, name);
+            if (ok_rec != no_record || b.stop) {
+                return ok_rec;
+            }
+        }
         punt(b, "call-path-target".bytes());
         return no_record;
     }
@@ -6487,6 +6575,16 @@ fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 
             if (declare::fn_name(cx, k) == mid) {
                 rec = k;
                 break;
+            }
+        }
+    }
+    if (rec == no_record) {
+        let tid = resolve_expr_type(b, cx, v, e, root, t_none, false, false);
+        if (tid != 0) {
+            let irec = declare::impl_method_query(cx, tid, name[dot + 1..], "".bytes());
+            let ok_rec = check_impl_record(b, cx, v, e, irec, 0, name);
+            if (ok_rec != no_record || b.stop) {
+                return ok_rec;
             }
         }
     }
@@ -6609,9 +6707,7 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
                    (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0) ||
                    tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
-                   tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
-                   tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw() ||
-                   tag == CxfTag.conformance_qualifier.raw())) {
+                   tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw())) {
             return code_fn_tag | tag;
         }
     }
@@ -6980,6 +7076,58 @@ fn path_receiver(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
     return code_of(b, cx, gid);
 }
 
+// Sealed std method lookup by `<prefix>.<method>` (lowest std unit index wins).
+fn find_std_sealed(b: &mut B, cx: &mut C, prefix: Slice<u8>, method: Slice<u8>): u32 {
+    b.d_scratch.clear();
+    b.d_scratch.extend_from_slice(prefix);
+    b.d_scratch.push(b'.');
+    b.d_scratch.extend_from_slice(method);
+    let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
+    var rec = no_record;
+    if (fid != 0 && fid < b.rf_by_name.len()) {
+        var at = b.rf_by_name[fid];
+        while (at != 0) {
+            let r = at - 1;
+            if ((b.rf_flags[r as usize] & rf_qualified) == 0 &&
+                declare::unit_std(cx, b.rf_unit[r as usize])) {
+                rec = r;
+            }
+            at = b.rf_prev[r as usize];
+        }
+    }
+    return rec;
+}
+
+fn check_sealed_record(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32,
+                       err_punt: Slice<u8>): u32 {
+    if (rec == no_record || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        punt(b, err_punt);
+        return no_record;
+    }
+    let flags = b.rf_flags[rec as usize];
+    if ((flags & rf_self) == 0 || (flags & rf_public) == 0 || (flags & rf_internal) != 0) {
+        punt(b, "method-sealed-form".bytes());
+        return no_record;
+    }
+    if ((flags & rf_std_only) != 0 && b.rf_unit[rec as usize] != b.unit_index &&
+        !declare::unit_std(cx, b.unit_index)) {
+        say(b, "'".bytes());
+        for (var i: usize = 0; i < b.d_scratch.len(); i += 1) {
+            let c = b.d_scratch[i];
+            b.d_msg.push(c);
+        }
+        say(b, "' is std-internal (pub(std)) in module ".bytes());
+        let mod_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
+        say(b, declare::name_text(cx, mod_name));
+        fail_at(b, cx, v, "E0111".bytes(), e, "; use the public std API".bytes());
+        return no_record;
+    }
+    if (!callable(b, cx, v, rec, 0)) {
+        return no_record;
+    }
+    return rec;
+}
+
 // method_target's lookup over receiver type `t` (a path's or a checked receiver's).
 fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method: Slice<u8>): u32 {
     b.m_inst = 0;
@@ -6989,7 +7137,9 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     }
     var t = receiver_type;
     var rk = ref_kind(b, t);
+    var was_mut_ref = false;
     while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
+        was_mut_ref = rk == table::k_mut;
         let element = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
         t = code_of(b, cx, element);
         if (t == t_none) {
@@ -6999,19 +7149,87 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
         rk = ref_kind(b, t);
     }
     if (t < t_ref) {
+        let sname = type_name(t);
+        var rec = find_std_sealed(b, cx, sname, method);
+        if (rec != no_record) {
+            return check_sealed_record(b, cx, v, e, rec, "method-scalar".bytes());
+        }
+        let stid = declare::scalar_type(cx, sname);
+        if (stid != 0) {
+            rec = declare::impl_method_query(cx, stid, method, "".bytes());
+            let ok_rec = check_impl_record(b, cx, v, e, rec, 0, method);
+            if (ok_rec != no_record || b.stop) {
+                return ok_rec;
+            }
+        }
         punt(b, "method-scalar".bytes());
+        return no_record;
+    }
+    let id = b.ty_id[(t - t_ref) as usize];
+    if (rk == table::k_param) {
+        let bs = declare::bound_method_query(cx, id, b.g_tp, b.g_tp_n, method, "".bytes(), false);
+        if (bs == 1) {
+            return iface_method_sentinel;
+        }
+        punt(b, "method-receiver-3".bytes());
+        return no_record;
+    }
+    if (rk == table::k_dyn) {
+        let ds = declare::dyn_method_query(cx, id, method);
+        if (ds == 1) {
+            return iface_method_sentinel;
+        }
+        punt(b, "method-receiver-14".bytes());
         return no_record;
     }
     if (rk == table::k_array && slice::eq<u8>(method, "len".bytes())) {
         return builtin_len; // checker.cpp array_method: a Length node
     }
+    if (rk == table::k_array && declare::type_second(cx, id) == table::unsized) {
+        var rec = no_record;
+        if (was_mut_ref) {
+            rec = find_std_sealed(b, cx, "SliceMut".bytes(), method);
+        }
+        if (rec == no_record) {
+            rec = find_std_sealed(b, cx, "Slice".bytes(), method);
+        }
+        if (rec != no_record) {
+            return check_sealed_record(b, cx, v, e, rec, "method-sealed".bytes());
+        }
+        let ref_kind_id: u8 = if (was_mut_ref) { table::k_mut } else { table::k_shared };
+        let view_tid = declare::make_type(cx, ref_kind_id, id, 0);
+        let irec = declare::impl_method_query(cx, view_tid, method, "".bytes());
+        let ok_rec = check_impl_record(b, cx, v, e, irec, 0, method);
+        if (ok_rec != no_record || b.stop) {
+            return ok_rec;
+        }
+        punt_tag(b, "method-receiver-".bytes(), rk as u32);
+        return no_record;
+    }
+    if (rk == table::k_optional) {
+        let rec = find_std_sealed(b, cx, "Option".bytes(), method);
+        if (rec != no_record) {
+            return check_sealed_record(b, cx, v, e, rec, "method-sealed".bytes());
+        }
+        let irec = declare::impl_method_query(cx, id, method, "".bytes());
+        let ok_rec = check_impl_record(b, cx, v, e, irec, 0, method);
+        if (ok_rec != no_record || b.stop) {
+            return ok_rec;
+        }
+        punt_tag(b, "method-receiver-".bytes(), rk as u32);
+        return no_record;
+    }
     if (rk != table::k_struct && rk != table::k_enum) {
         punt_tag(b, "method-receiver-".bytes(), rk as u32);
         return no_record;
     }
-    let id = b.ty_id[(t - t_ref) as usize];
     if (rk == table::k_struct) {
-        if (declare::member_fields(cx, id) == 0) {
+        if (declare::nominal_opaque(cx, id) || declare::is_tuple_type(cx, id)) {
+            let irec = declare::impl_method_query(cx, id, method, "".bytes());
+            let ok_rec = check_impl_record(b, cx, v, e, irec, 0, method);
+            if (ok_rec != no_record || b.stop) {
+                return ok_rec;
+            }
             punt(b, "method-base".bytes());
             return no_record;
         }
@@ -7075,14 +7293,15 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     if (text) {
         return sealed_text_method(b, cx, v, e, id, method);
     }
-    // find_method: `Struct.m` among the fns of the struct's module's units (one match, else punt).
+    // find_method: inherent `Struct.m` among the fns of the struct's module's units (one match).
     let fid = declare::find_name(cx, b.d_scratch.as_slice()) as usize;
     var rec = no_record;
     if (fid != 0 && fid < b.rf_by_name.len()) {
         var at = b.rf_by_name[fid];
         while (at != 0) {
             let r = at - 1;
-            if (declare::unit_module(cx, b.rf_unit[r as usize]) == home) {
+            if ((b.rf_flags[r as usize] & rf_qualified) == 0 &&
+                declare::unit_module(cx, b.rf_unit[r as usize]) == home) {
                 if (rec != no_record) {
                     punt(b, "method-target".bytes());
                     return no_record;
@@ -7090,6 +7309,13 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
                 rec = r;
             }
             at = b.rf_prev[r as usize];
+        }
+    }
+    if (rec == no_record && !sealed) {
+        let irec = declare::impl_method_query(cx, id, method, "".bytes());
+        let ok_rec = check_impl_record(b, cx, v, e, irec, inst, method);
+        if (ok_rec != no_record || b.stop) {
+            return ok_rec;
         }
     }
     if (rec == no_record && sealed) {
@@ -7585,6 +7811,10 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u3
         view_pointer(b, cx, v, e, vp, name[dot + 1..], generic);
         return;
     }
+    discard unwrap_dyn_receiver(b, cx, v, e);
+    if (b.stop) {
+        return;
+    }
     let rec = method_target(b, cx, v, e, dot);
     method_rest(b, cx, v, e, rec, name[dot + 1..], expected);
 }
@@ -7628,10 +7858,65 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     b.n_over[e as usize] = r;
-    let rec = method_of(b, cx, v, e, rt, name);
+    let rt2 = unwrap_dyn_receiver(b, cx, v, e);
+    if (b.stop) {
+        return;
+    }
+    let rec = method_of(b, cx, v, e, rt2, name);
     method_rest(b, cx, v, e, rec, name, expected);
     if (!b.stop && b.n_as[e as usize] == 0) {
         b.n_as[e as usize] = e_call + 1;
+    }
+}
+
+fn check_iface_method_call(b: &mut B, cx: &mut C, v: &View, e: u32, method: Slice<u8>,
+                           is_method: bool) {
+    if (type_args(b, v, e) != 0) {
+        punt(b, "method-type-args".bytes());
+        return;
+    }
+    if (declare::bm_unsafe(cx) && b.unsafe_depth == 0) {
+        say(b, "call to unsafe function '".bytes());
+        say(b, method);
+        say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
+        fail_node(b, cx, v, "E0830".bytes(), e);
+        return;
+    }
+    let n = declare::bm_params(cx);
+    if (arg_count(b, cx, v, e) != n) {
+        say(b, "wrong argument count for '".bytes());
+        say(b, method);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    var ptypes = ArrayList<u32>.new();
+    for (var i: u32 = 0; i < n; i += 1) {
+        let bpt = declare::bm_param_type(cx, i);
+        let pt = code_of(b, cx, bpt);
+        if (pt == t_none) {
+            punt(b, "call-type".bytes());
+            return;
+        }
+        ptypes.push(pt);
+    }
+    let brt = declare::bm_result(cx);
+    let rt = code_of(b, cx, brt);
+    if (rt == t_none) {
+        punt(b, "call-type".bytes());
+        return;
+    }
+    for (var i: u32 = 0; i < n && !b.stop; i += 1) {
+        let pt = ptypes[i as usize];
+        if (is_method && i == 0) {
+            receiver(b, cx, v, e, pt);
+        } else {
+            let a = arg(b, cx, v, e, i);
+            expression(b, cx, v, a, pt);
+        }
+    }
+    if (!b.stop) {
+        set_type(b, e, rt);
     }
 }
 
@@ -7640,6 +7925,10 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
 fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<u8>,
                expected: u32) {
     if (rec == no_record) {
+        return;
+    }
+    if (rec == iface_method_sentinel) {
+        check_iface_method_call(b, cx, v, e, method, true);
         return;
     }
     if (rec == builtin_len) {
@@ -7843,6 +8132,31 @@ fn deref_all(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
     return at;
 }
 
+// checker.cpp Expr::Call (R9): a reference to an interface reference (`if let r = &mut self.hook`
+// over `(&mut I)?`) dereferences in place to the inner interface reference before method lookup.
+fn unwrap_dyn_receiver(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    var cur = b.n_over[e as usize];
+    while (!b.stop) {
+        let ct = ty(b, cur);
+        let rk = ref_kind(b, ct);
+        if (rk != table::k_shared && rk != table::k_mut) {
+            break;
+        }
+        let op = declare::type_operand(cx, b.ty_id[(ct - t_ref) as usize]);
+        let opk = declare::type_kind(cx, op);
+        if (opk != table::k_shared && opk != table::k_mut) {
+            break;
+        }
+        let op2 = declare::type_operand(cx, op);
+        if (declare::type_kind(cx, op2) != table::k_dyn) {
+            break;
+        }
+        cur = deref_one(b, cx, v, e, cur);
+    }
+    b.n_over[e as usize] = cur;
+    return ty(b, cur);
+}
+
 // checker.cpp `receiver`: call `e`'s receiver (n_over[e]) to the method's `self` type `want`:
 // by value = dereferenced + coerced, by reference = the same reference, or a reborrow of the
 // dereferenced place (E0102 shared for `&mut self`, E0104 immutable place).
@@ -7865,6 +8179,22 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
     }
     if (t == want) {
         return;
+    }
+    if (rk == table::k_shared || rk == table::k_mut) {
+        let inner_id = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        if (declare::type_kind(cx, inner_id) == table::k_dyn) {
+            if (wk == table::k_mut && rk != table::k_mut) {
+                fail_at(b, cx, v, "E0102".bytes(), r,
+                        "a shared receiver cannot provide exclusive access".bytes());
+                return;
+            }
+            if ((wk != table::k_shared && wk != table::k_mut) ||
+                declare::type_operand(cx, b.ty_id[(want - t_ref) as usize]) != inner_id) {
+                fail_at(b, cx, v, "E0102".bytes(), r,
+                        "receiver type does not match its method".bytes());
+            }
+            return;
+        }
     }
     var node = r;
     if (rk == table::k_shared || rk == table::k_mut) {
@@ -9199,6 +9529,10 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let rec = callee(b, cx, v, e);
     if (rec == no_record) {
+        return;
+    }
+    if (rec == iface_method_sentinel) {
+        check_iface_method_call(b, cx, v, e, view::name(v, e), false);
         return;
     }
     if (builtin_record(b, rec)) {
@@ -10779,6 +11113,10 @@ fn method_hint_of(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, rt: u32): u
 fn call_result_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, rt: u32): u32 {
     if (rec == builtin_len) {
         return t_usize;
+    }
+    if (rec == iface_method_sentinel) {
+        let brt = declare::bm_result(cx);
+        return code_of(b, cx, brt);
     }
     if (rec == no_record) {
         return t_none;

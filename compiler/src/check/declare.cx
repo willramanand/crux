@@ -858,6 +858,14 @@ struct Sig {
     fc_val: u64;
     rt_status: u8;
     rt_unit: u32;
+    /// Bound / dyn requirement query state (bound_method_query / dyn_method_query).
+    bm_status: u8;
+    bm_unsafe: bool;
+    bm_res: u32;
+    bm_p_type: ArrayList<u32>;
+    bm_p_name: ArrayList<u32>;
+    bm_if1: u32;
+    bm_if2: u32;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -960,6 +968,13 @@ fn Sig.new(): Sig {
         fc_val: 0,
         rt_status: 0,
         rt_unit: 0,
+        bm_status: 0,
+        bm_unsafe: false,
+        bm_res: 0,
+        bm_p_type: ArrayList<u32>.new(),
+        bm_p_name: ArrayList<u32>.new(),
+        bm_if1: 0,
+        bm_if2: 0,
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -1054,6 +1069,13 @@ fn Sig.reset(self: &mut Sig) {
     self.fc_val = 0;
     self.rt_status = 0;
     self.rt_unit = 0;
+    self.bm_status = 0;
+    self.bm_unsafe = false;
+    self.bm_res = 0;
+    self.bm_p_type.clear();
+    self.bm_p_name.clear();
+    self.bm_if1 = 0;
+    self.bm_if2 = 0;
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -10696,7 +10718,7 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
         return (c.types.second(arg) == 0 || (flags & tp_ref) != 0) &&
                (!linear_body || (flags & tp_linear) != 0);
     }
-    if (k == table::k_dyn || mentions_param(c, arg)) {
+    if ((k == table::k_dyn || mentions_param(c, arg)) && bounded) {
         return false;
     }
     if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
@@ -11221,6 +11243,24 @@ pub fn sealed_no_interface(c: &mut C, t: u32, method: Slice<u8>): bool {
     return true;
 }
 
+fn find_dyn_interface(c: &mut C, dyn_tid: u32): usize {
+    let target_id = c.types.operand(dyn_tid);
+    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
+        let home = if_home(c, x);
+        if (home == no_unit) {
+            continue;
+        }
+        c.tname.clear();
+        c.tname.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+        c.tname.push(b'.');
+        c.tname.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+        if (c.names.find(c.tname.as_slice()) == target_id) {
+            return x;
+        }
+    }
+    return no_index as usize;
+}
+
 /// Checks `&concrete` -> `&dyn_target`: 0 = punt, 1 = ok, 2 = E0102 does not implement,
 /// 3 = E0423 extern C fn to Fn, 4 = E0423 fn signature differs.
 pub fn dyn_check(c: &mut C, concrete: u32, dyn_target: u32, scope: u32, scope_n: u32): u8 {
@@ -11251,22 +11291,7 @@ pub fn dyn_check(c: &mut C, concrete: u32, dyn_target: u32, scope: u32, scope_n:
         }
         return 1;
     }
-    let target_id = c.types.operand(dyn_target);
-    var found_if = no_index as usize;
-    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
-        let home = if_home(c, x);
-        if (home == no_unit) {
-            continue;
-        }
-        c.tname.clear();
-        c.tname.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
-        c.tname.push(b'.');
-        c.tname.extend_from_slice(c.names.bytes_of(c.if_name[x]));
-        if (c.names.find(c.tname.as_slice()) == target_id) {
-            found_if = x;
-            break;
-        }
-    }
+    let found_if = find_dyn_interface(c, dyn_target);
     if (found_if == no_index as usize) {
         return 0;
     }
@@ -11952,6 +11977,359 @@ pub fn unit_const_type(c: &mut C): u32 { return c.s.fc_type; }
 pub fn unit_const_kind(c: &mut C): u8 { return c.s.fc_kind; }
 pub fn unit_const_neg(c: &mut C): bool { return c.s.fc_neg; }
 pub fn unit_const_val(c: &mut C): u64 { return c.s.fc_val; }
+
+// Quick check whether interface `x` declares a requirement named `mid`.
+fn if_has_req(c: &mut C, x: usize, mid: u32): bool {
+    if (x >= c.cf.if_rq_first.len()) {
+        return false;
+    }
+    let first = c.cf.if_rq_first[x] as usize;
+    let count = c.cf.if_rq_count[x] as usize;
+    for (var q = first; q < first + count; q += 1) {
+        if (c.cf.rq_all[q] == mid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Resolve requirement `method_id` of interface `x` with `Self = target_tid` and interface
+// generic args `args`. Returns 0=punt/stopped, 1=found (populates `c.s.bm_*`), 2=not found.
+fn iface_req_resolve(c: &mut C, x: usize, target_tid: u32, args: Slice<u32>, method_id: u32,
+                     for_param: bool): u8 {
+    if (!if_has_req(c, x, method_id)) {
+        return 2;
+    }
+    if (c.if_poison[x] != 0 || c.s.if_reqs[x] == 0) {
+        return 0;
+    }
+    let generics = c.if_generics[x] as usize;
+    if (args.len() != generics) {
+        return 0;
+    }
+    let home = if_home(c, x);
+    if (home == no_unit) {
+        return 0;
+    }
+    let saved_unit = c.unit;
+    let saved_mod = c.module_name;
+    let saved_punt = c.punt;
+    let saved_target = c.cf.target;
+    let saved_am_on = c.cf.am_on;
+    var saved_ca = ArrayList<u32>.new();
+    saved_ca.extend_from_slice(c.cf.ca_type.as_slice());
+    var saved_amn = ArrayList<u32>.new();
+    saved_amn.extend_from_slice(c.cf.am_name.as_slice());
+    var saved_amt = ArrayList<u32>.new();
+    saved_amt.extend_from_slice(c.cf.am_type.as_slice());
+
+    c.punt = false;
+    c.cf.target = target_tid;
+    c.cf.ca_type.clear();
+    for (var g: usize = 0; g < args.len(); g += 1) {
+        c.cf.ca_type.push(args[g]);
+    }
+    c.cf.am_name.clear();
+    c.cf.am_type.clear();
+    c.cf.am_on = for_param;
+    if (for_param && x < c.s.if_at_first.len()) {
+        let pname_id = c.types.operand(target_tid);
+        let at_first = c.s.if_at_first[x] as usize;
+        let at_count = c.s.if_at_count[x] as usize;
+        for (var a = at_first; a < at_first + at_count; a += 1) {
+            c.tname.clear();
+            c.tname.extend_from_slice(c.names.bytes_of(pname_id));
+            c.tname.push(b'.');
+            c.tname.extend_from_slice(c.names.bytes_of(c.s.at_name[a]));
+            let proj_id = c.names.intern(c.tname.as_slice());
+            let proj_tid = c.types.make(table::k_param, proj_id, c.s.at_ref[a] as u32);
+            c.cf.am_name.push(c.s.at_name[a]);
+            c.cf.am_type.push(proj_tid);
+        }
+    }
+    let r = at_unit(c, home, job_requirements, x);
+    var res_code: u8 = 0;
+    if (r == ok && !c.punt) {
+        res_code = 2;
+        for (var j: usize = 0; j < c.cf.rq_name.len(); j += 1) {
+            if (c.cf.rq_name[j] == method_id) {
+                if (c.cf.rq_missing[j] != 0) {
+                    res_code = 0;
+                    break;
+                }
+                c.s.bm_unsafe = c.cf.rq_unsafe[j] != 0;
+                c.s.bm_res = c.cf.rq_res[j];
+                c.s.bm_p_type.clear();
+                c.s.bm_p_name.clear();
+                let rf = c.cf.rq_first[j] as usize;
+                let rc = c.cf.rq_count[j] as usize;
+                for (var p: usize = 0; p < rc; p += 1) {
+                    c.s.bm_p_type.push(c.cf.rp_type[rf + p]);
+                    c.s.bm_p_name.push(c.cf.rp_name[rf + p]);
+                }
+                res_code = 1;
+                break;
+            }
+        }
+    }
+
+    c.cf.target = saved_target;
+    c.cf.am_on = saved_am_on;
+    c.cf.ca_type.clear();
+    c.cf.ca_type.extend_from_slice(saved_ca.as_slice());
+    c.cf.am_name.clear();
+    c.cf.am_name.extend_from_slice(saved_amn.as_slice());
+    c.cf.am_type.clear();
+    c.cf.am_type.extend_from_slice(saved_amt.as_slice());
+    c.punt = saved_punt;
+    if (!saved_punt) {
+        c.punt_reason.clear();
+    }
+    c.unit = saved_unit;
+    c.module_name = saved_mod;
+    return res_code;
+}
+
+fn iface_matches_qual(c: &mut C, x: usize, qual: Slice<u8>): bool {
+    if (qual.len() == 0) {
+        return true;
+    }
+    if (slice::eq<u8>(c.names.bytes_of(c.if_name[x]), qual)) {
+        return true;
+    }
+    let home = if_home(c, x);
+    if (home == no_unit) {
+        return false;
+    }
+    c.tname.clear();
+    c.tname.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+    c.tname.push(b'.');
+    c.tname.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+    return slice::eq<u8>(c.tname.as_slice(), qual);
+}
+
+/// Resolve bound method `method` on type parameter `param_tid` in caller's generic `scope`..`+scope_n`.
+/// `for_static`: true for `T.m(...)`, false for `x.m(...)`.
+/// Returns: 0=punt, 1=ok, 2=ambiguous, 3=not-found, 4=static-mismatch.
+pub fn bound_method_query(c: &mut C, param_tid: u32, scope: u32, scope_n: u32,
+                          method: Slice<u8>, qual: Slice<u8>, for_static: bool): u8 {
+    c.s.bm_status = 0;
+    c.s.bm_if1 = 0;
+    c.s.bm_if2 = 0;
+    if (scope == no_index || scope_n == 0 || c.types.kind(param_tid) != table::k_param) {
+        return 0;
+    }
+    let mid = c.names.find(method);
+    if (mid == 0) {
+        return 3;
+    }
+    let self_id = c.names.intern("self".bytes());
+    let pname = c.types.operand(param_tid);
+    var p_idx = no_index as usize;
+    for (var i = scope; i < scope + scope_n; i += 1) {
+        if (c.g.tp_name[i as usize] == pname && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+            p_idx = i as usize;
+            break;
+        }
+    }
+    if (p_idx == no_index as usize) {
+        return 0;
+    }
+    let first = c.g.tp_if_first[p_idx] as usize;
+    let count = c.g.tp_if_count[p_idx] as usize;
+    var hits: u32 = 0;
+    var static_mismatch: u32 = 0;
+    var any_punt = false;
+    var win_unsafe = false;
+    var win_res: u32 = 0;
+    var win_ptype = ArrayList<u32>.new();
+    var win_pname = ArrayList<u32>.new();
+    for (var q = first; q < first + count; q += 1) {
+        let x = c.g.bi_if[q] as usize;
+        if (!iface_matches_qual(c, x, qual)) {
+            continue;
+        }
+        let bf = c.g.bi_arg_first[q] as usize;
+        let bc = c.g.bi_arg_count[q] as usize;
+        var bargs = ArrayList<u32>.new();
+        for (var a = bf; a < bf + bc; a += 1) {
+            bargs.push(c.g.bi_args[a]);
+        }
+        let r = iface_req_resolve(c, x, param_tid, bargs.as_slice(), mid, true);
+        if (r == 0) {
+            any_punt = true;
+            continue;
+        }
+        if (r == 2) {
+            continue;
+        }
+        let has_self = c.s.bm_p_name.len() != 0 && c.s.bm_p_name[0] == self_id;
+        if (has_self == for_static) {
+            static_mismatch += 1;
+            continue;
+        }
+        if (hits == 0) {
+            c.s.bm_if1 = x as u32;
+            win_unsafe = c.s.bm_unsafe;
+            win_res = c.s.bm_res;
+            win_ptype.extend_from_slice(c.s.bm_p_type.as_slice());
+            win_pname.extend_from_slice(c.s.bm_p_name.as_slice());
+        } else if (hits == 1) {
+            c.s.bm_if2 = x as u32;
+        }
+        hits += 1;
+    }
+    if (any_punt) {
+        return 0;
+    }
+    if (hits > 1) {
+        c.s.bm_status = 2;
+        return 2;
+    }
+    if (hits == 1) {
+        c.s.bm_unsafe = win_unsafe;
+        c.s.bm_res = win_res;
+        c.s.bm_p_type.clear();
+        c.s.bm_p_type.extend_from_slice(win_ptype.as_slice());
+        c.s.bm_p_name.clear();
+        c.s.bm_p_name.extend_from_slice(win_pname.as_slice());
+        c.s.bm_status = 1;
+        return 1;
+    }
+    if (static_mismatch != 0) {
+        c.s.bm_status = 4;
+        return 4;
+    }
+    c.s.bm_status = 3;
+    return 3;
+}
+
+/// Resolve method `method` on interface object type `dyn_tid` (`k_dyn`).
+/// Returns: 0=punt, 1=ok, 3=not-found, 4=not-object-safe.
+pub fn dyn_method_query(c: &mut C, dyn_tid: u32, method: Slice<u8>): u8 {
+    c.s.bm_status = 0;
+    if (fn_of(c, dyn_tid) != 0) {
+        return 0;
+    }
+    let x = find_dyn_interface(c, dyn_tid);
+    if (x == no_index as usize || c.if_generics[x] != 0) {
+        return 0;
+    }
+    let mid = c.names.find(method);
+    if (mid == 0) {
+        return 3;
+    }
+    var empty_args = ArrayList<u32>.new();
+    let r = iface_req_resolve(c, x, dyn_tid, empty_args.as_slice(), mid, false);
+    if (r == 0) {
+        return 0;
+    }
+    if (r == 2) {
+        return 3;
+    }
+    let self_id = c.names.intern("self".bytes());
+    if (c.s.bm_p_name.len() == 0 || c.s.bm_p_name[0] != self_id) {
+        return 4;
+    }
+    let p0 = c.s.bm_p_type[0];
+    let p0k = c.types.kind(p0);
+    if ((p0k != table::k_shared && p0k != table::k_mut) || c.types.operand(p0) != dyn_tid) {
+        return 4;
+    }
+    if (type_has(c, c.s.bm_res, dyn_tid)) {
+        return 4;
+    }
+    for (var i: usize = 1; i < c.s.bm_p_type.len(); i += 1) {
+        if (type_has(c, c.s.bm_p_type[i], dyn_tid)) {
+            return 4;
+        }
+    }
+    c.s.bm_status = 1;
+    return 1;
+}
+
+fn type_has(c: &mut C, t: u32, needle: u32): bool {
+    if (t == needle) {
+        return true;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_struct || k == table::k_enum) {
+        let n = instance_arity(c, t);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let arg = instance_arg(c, t, j);
+            if (type_has(c, arg, needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (has_element(c, t)) {
+        let elem = c.types.operand(t);
+        if (type_has(c, elem, needle)) {
+            return true;
+        }
+        let err = error_of(c, t);
+        if (err != 0 && type_has(c, err, needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn bm_unsafe(c: &mut C): bool { return c.s.bm_unsafe; }
+pub fn bm_params(c: &mut C): u32 { return c.s.bm_p_type.len() as u32; }
+pub fn bm_param_type(c: &mut C, i: u32): u32 { return c.s.bm_p_type[i as usize]; }
+pub fn bm_param_name(c: &mut C, i: u32): u32 { return c.s.bm_p_name[i as usize]; }
+pub fn bm_result(c: &mut C): u32 { return c.s.bm_res; }
+pub fn bm_iface_name(c: &mut C, x: u32): Slice<u8> from c { return c.names.bytes_of(c.if_name[x as usize]); }
+pub fn bm_iface1(c: &mut C): u32 { return c.s.bm_if1; }
+pub fn bm_iface2(c: &mut C): u32 { return c.s.bm_if2; }
+
+/// Search conformance methods (`cm_*`) for `target_tid` and `method` (optionally qualified
+/// by interface name `qual`). Returns unique fn record, else `no_index`.
+pub fn impl_method_query(c: &mut C, target_tid: u32, method: Slice<u8>, qual: Slice<u8>): u32 {
+    let mid = c.names.find(method);
+    if (mid == 0 || target_tid == 0) {
+        return no_index;
+    }
+    let key = conform_key(c, target_tid);
+    let inst = instance_of(c, target_tid);
+    var chosen = no_index;
+    for (var i: usize = 0; i < c.cf.cm_if.len(); i += 1) {
+        if (c.cf.cm_key[i] != key || c.cf.cm_method[i] != mid) {
+            continue;
+        }
+        let ix = c.cf.cm_if[i] as usize;
+        if (!iface_matches_qual(c, ix, qual)) {
+            continue;
+        }
+        if (cond_index(c, ix as u32, key) != no_index as usize) {
+            let met = request_meets_if(c, target_tid, ix);
+            if (c.punt || !met) {
+                c.punt = false;
+                return no_index;
+            }
+        }
+        let rec = c.cf.cm_fn[i];
+        if (inst != 0 && sig_params(c, rec) != 0) {
+            var p0 = sig_param(c, rec, 0);
+            var pk = c.types.kind(p0);
+            while (pk == table::k_shared || pk == table::k_mut || pk == table::k_owner) {
+                p0 = c.types.operand(p0);
+                pk = c.types.kind(p0);
+            }
+            if (p0 != target_tid && !mentions_param(c, p0)) {
+                continue;
+            }
+        }
+        let _dummy = 0; // next loop below
+        if (chosen != no_index && chosen != rec) {
+            return no_index;
+        }
+        chosen = rec;
+    }
+    return chosen;
+}
 
 // Phases::signatures' destructor rules (c5 slices 5 / 7, D486): the target is a struct or enum
 // of this module, the one parameter `self: &mut Target` (a generic target's parametric
