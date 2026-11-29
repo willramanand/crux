@@ -8061,6 +8061,44 @@ BODY_BUILTIN_FAILED = 3
 BODY_BUILTIN_LINES = ['e 7 "" 90..106 "char?"', 'e 7 "" 272..305 "std.string.view.StringView"',
                      'e 30 "from_raw_parts" 416..442 "Slice<u8>"',
                      'e 30 "from_raw_parts_mut" 553..586 "SliceMut<u32>"']
+BODY_WIDE_FILES = {
+    "main.cx": """module main;
+
+const MAX: u64 = 18446744073709551615;
+const HI: u64 = 0x8080808080808080;
+
+fn top(x: u64): bool {
+    return x == MAX || x == HI;
+}
+
+fn keep(): u64 {
+    let m: u64 = MAX;
+    return m;
+}
+
+fn narrow(): u32 {
+    return MAX;
+}
+
+fn less(): u64 {
+    return MAX - 1;
+}
+
+fn main(): i32 {
+    if (top(5)) {
+        return 1;
+    }
+    return 0;
+}
+""",
+}
+# D-P3.215: a u64 module constant above i64::MAX (decimal or hex literal) names its value; a
+# fold over it punts const-wide.
+BODY_WIDE_WANT = ["expected u32, found u64"]
+BODY_WIDE_BODIES = 5
+BODY_WIDE_FAILED = 1
+BODY_WIDE_PUNTS = [("less", "const-wide")]
+BODY_WIDE_LINES = ['e 3 "MAX" 135..138 "u64"', 'e 3 "HI" 147..149 "u64"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "or leave with `return`, `break` or a panic",
                      "this `if` expression arm always leaves",
@@ -8323,6 +8361,8 @@ def body_parity(cruxc, work):
                  BODY_COMPARE_FAILED, BODY_COMPARE_WANT, BODY_COMPARE_LINES)
     body_project(cruxc, work, "bodies-builtin", BODY_BUILTIN_FILES, BODY_BUILTIN_BODIES,
                  BODY_BUILTIN_FAILED, BODY_BUILTIN_WANT, BODY_BUILTIN_LINES)
+    body_project(cruxc, work, "bodies-wide", BODY_WIDE_FILES, BODY_WIDE_BODIES,
+                 BODY_WIDE_FAILED, BODY_WIDE_WANT, BODY_WIDE_LINES, BODY_WIDE_PUNTS)
 
 
 def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies):

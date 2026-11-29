@@ -111,6 +111,9 @@ const c_none: u8 = 0;
 const c_int: u8 = 1;
 const c_float: u8 = 2;
 const c_unknown: u8 = 3;
+// An integer constant above i64::MAX (a u64 / usize module constant, D-P3.215): its value is
+// the u64 bit pattern. Folds over it punt const-wide.
+const c_wide: u8 = 4;
 
 // fold_core results.
 const fold_ok: u8 = 0;
@@ -259,6 +262,7 @@ pub struct B {
     value: i64;
     /// literal_magnitude result.
     magnitude: u64;
+    wide: bool;
     pub checked: u32;
     pub unsupported: u32;
 }
@@ -345,6 +349,7 @@ pub fn B.new(): B {
         i_args: ArrayList<u32>.new(),
         value: 0,
         magnitude: 0,
+        wide: false,
         checked: 0,
         unsupported: 0,
     };
@@ -2207,6 +2212,9 @@ fn module_constant(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
 }
 
 fn constant_named(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>, depth: u32): u32 {
+    if (depth == 0) {
+        b.wide = false;
+    }
     if (depth > 16 || declare::has_symbol(cx, b.unit_index, name)) {
         return 0;
     }
@@ -2234,10 +2242,27 @@ fn constant_named(b: &mut B, cx: &mut C, v: &View, name: Slice<u8>, depth: u32):
     if (ct == t_none || (ct != t_bool && !integer_type(ct))) {
         return 0;
     }
-    if (!const_eval(b, cx, v, view::num(v, found, CxfTag.expr, 0), ct, depth + 1)) {
+    let init = view::num(v, found, CxfTag.expr, 0);
+    if (!const_eval(b, cx, v, init, ct, depth + 1)) {
+        if (depth == 0 && wide_literal(b, v, init, ct)) {
+            b.wide = true;
+            b.value = (((b.magnitude - 0x8000000000000000) as i64) - 9223372036854775807) - 1;
+            return found;
+        }
         return 0;
     }
     return found;
+}
+
+// Initializer `x` of a constant typed `t` is a number literal above i64::MAX that fits `t`
+// (`18446744073709551615`, `0x8080808080808080`); its value in b.magnitude.
+fn wide_literal(b: &mut B, v: &View, x: u32, t: u32): bool {
+    if (x == 0 || x as usize >= v.kinds.len() || v.kinds[x as usize] != ast::k_expr ||
+        v.subs[x as usize] != e_integer || literal(v, x) != lit_number || !integer_type(t) ||
+        signed(t) || bits(t) < 64) {
+        return false;
+    }
+    return literal_magnitude(b, view::name(v, x), max_u64(t)) && b.magnitude > 0x7fffffffffffffff;
 }
 
 // The constants phase's fold of initializer `x` against type `t` (D-P3.211), without
@@ -3857,7 +3882,11 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             let cv = b.value;
             let ct = constant_type(v, c);
             set_type(b, e, ct);
-            set_const(b, e, c_int, cv);
+            if (b.wide) {
+                set_const(b, e, c_wide, cv);
+            } else {
+                set_const(b, e, c_int, cv);
+            }
         } else {
             let t = b.sc_type[at];
             set_type(b, e, t);
@@ -5879,6 +5908,10 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     let id = b.ty_id[(bt - t_ref) as usize];
     let length = declare::type_second(cx, id);
+    if (cflag(b, a1) == c_wide && length != table::unsized) {
+        punt(b, "const-wide".bytes()); // checker.cpp: out of bounds (E0501)
+        return;
+    }
     if (cflag(b, a1) == c_int && length != table::unsized && cvalue(b, a1) >= 0 &&
         cvalue(b, a1) as u64 >= length as u64) {
         say(b, "constant index is out of bounds for ".bytes());
@@ -6160,7 +6193,8 @@ fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, ac
             return;
         }
     }
-    if (cflag(b, a1) == c_unknown || (a2 != 0 && cflag(b, a2) == c_unknown)) {
+    if (cflag(b, a1) == c_unknown || (a2 != 0 && cflag(b, a2) == c_unknown) ||
+        cflag(b, a1) == c_wide || (a2 != 0 && cflag(b, a2) == c_wide)) {
         punt(b, "range-const".bytes());
         return;
     }
@@ -7962,6 +7996,9 @@ fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         set_const(b, e, c_float, 0);
     } else if (flag == c_unknown) {
         set_const(b, e, c_unknown, 0);
+    } else if (flag == c_wide) {
+        punt(b, "const-wide".bytes());
+        return;
     } else if (flag == c_int) {
         let x = cvalue(b, a);
         if (slice::eq<u8>(op, "-".bytes()) || wrapping) {
@@ -8277,6 +8314,10 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let fx = cflag(b, x);
     let fy = cflag(b, y);
+    if ((fx == c_wide && fy != c_none) || (fy == c_wide && fx != c_none)) {
+        punt(b, "const-wide".bytes()); // both constant: checker.cpp folds the u64 value
+        return;
+    }
     if ((fx == c_int || fx == c_unknown) && (fy == c_int || fy == c_unknown)) {
         if (fx == c_unknown || fy == c_unknown) {
             if (logical || compare) {
