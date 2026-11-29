@@ -388,6 +388,9 @@ struct Conf {
     qf_args: ArrayList<u32>;
     qf_method: ArrayList<u32>;
     qf_used: ArrayList<u8>;
+    /// check_associated_consts' claimed_consts in this unit: the `const X.N` index, its interface.
+    cc_const: ArrayList<u32>;
+    cc_if: ArrayList<u32>;
 }
 
 fn Conf.new(): Conf {
@@ -484,6 +487,8 @@ fn Conf.new(): Conf {
         qf_args: ArrayList<u32>.new(),
         qf_method: ArrayList<u32>.new(),
         qf_used: ArrayList<u8>.new(),
+        cc_const: ArrayList<u32>.new(),
+        cc_if: ArrayList<u32>.new(),
     };
 }
 
@@ -5221,6 +5226,8 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.e_arg_first.clear();
     c.cf.e_arg_count.clear();
     c.cf.e_args.clear();
+    c.cf.cc_const.clear();
+    c.cf.cc_if.clear();
     if (n != 0 && c.cf.u_count[u as usize] != n) {
         return punt(c, "conform-poison");
     }
@@ -5627,9 +5634,6 @@ fn resolve_interface(c: &mut C, v: &View, root: u32, it: u32, istart: u32, iend:
         msg_text(c, "' is private to module ");
         c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
         return fail(c, "E0111", istart, iend);
-    }
-    if (c.cf.if_consts[x] != 0) {
-        return punt(c, "conform-consts");
     }
     c.cf.cx = x as u32;
     c.cf.chome = home;
@@ -6512,6 +6516,10 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
             return fail(c, "E0412", dstart, dend);
         }
     }
+    let rk = conform_consts(c, v, x, written.as_slice(), what.as_slice(), dstart, dend);
+    if (rk != ok) {
+        return rk;
+    }
     // The methods: every fn whose owners hold statement j, in fn order.
     let exposed = c.if_public[x] == 1 && type_public;
     let ops = slice::eq<u8>(c.names.bytes_of(hmod), "std.ops".bytes());
@@ -6697,6 +6705,26 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             c.msg.extend_from_slice(c.names.bytes_of(rname));
             msg_text(c, " = ..;`");
             return fail(c, "E0412", dstart, dend);
+        }
+    }
+    if (c.cf.if_consts[x] != 0) {
+        let tn = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        if (tn == 0) {
+            return punt(c, "conform-node");
+        }
+        var written = ArrayList<u8>.new();
+        written.extend_from_slice(type_name(v, tn));
+        msg_start(c);
+        if (!display_type(c, target)) {
+            return punt(c, "conform-display");
+        }
+        var what = ArrayList<u8>.new();
+        what.extend_from_slice(c.msg.as_slice());
+        what.extend_from_slice(" impl ".bytes());
+        what.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+        let rk = conform_consts(c, v, x, written.as_slice(), what.as_slice(), dstart, dend);
+        if (rk != ok) {
+            return rk;
         }
     }
     c.cf.ca_type.clear();
@@ -7165,6 +7193,158 @@ fn interface_default(c: &mut C, v: &View, packed: usize): u8 {
         c.diag_count = count;
         c.diag_text.truncate(len);
         return punt(c, "conform-args-default");
+    }
+    return ok;
+}
+
+// Type `t` resolved quietly in this unit into `c.rt` (no parameter in scope); a diagnostic
+// it would report belongs elsewhere, so it punts.
+fn quiet_type(c: &mut C, v: &View, t: u32): u8 {
+    let errors = c.errors;
+    let count = c.diag_count;
+    let len = c.diag_text.len();
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, t, v.starts[t as usize], v.ends[t as usize]);
+    if (c.punt) {
+        return stop;
+    }
+    if (r != ok || c.diag_count != count) {
+        c.errors = errors;
+        c.diag_count = count;
+        c.diag_text.truncate(len);
+        return punt(c, "conform-consts");
+    }
+    return ok;
+}
+
+// check_associated_consts: each `const N: T;` of interface `x` needs the module constant
+// `written.N` (E0412 missing), claimed by one interface only (E0416), of type T (E0413). The
+// interface and its module live in this unit alone (else punted); T is a plain named type
+// (`Self` would be E0901 in the interface's unit: punted).
+fn conform_consts(c: &mut C, v: &View, x: usize, written: Slice<u8>, what: Slice<u8>, start: u32, end: u32): u8 {
+    let n = c.cf.if_consts[x];
+    if (n == 0) {
+        return ok;
+    }
+    if (if_home(c, x) != c.unit) {
+        return punt(c, "conform-consts");
+    }
+    let own_mod = c.u_module[c.unit as usize];
+    for (var u: usize = 0; u < c.u_module.len(); u += 1) {
+        if (u != c.unit as usize && c.u_module[u] == own_mod) {
+            return punt(c, "conform-consts");
+        }
+    }
+    let root = v.root;
+    let inode = c.s.if_node[x];
+    let constants = view::count(v, root, CxfTag.constants);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let r = child(c, v, inode, CxfTag.constants, i, ast::k_associated_const);
+        if (r == 0) {
+            return punt(c, "conform-node");
+        }
+        let rt = child(c, v, r, CxfTag.type_, 0, ast::k_type);
+        if (rt == 0 || v.subs[rt as usize] != ast::ty_named || view::has(v, rt, CxfTag.args) ||
+            slice::eq<u8>(type_name(v, rt), "Self".bytes())) {
+            return punt(c, "conform-consts");
+        }
+        let rname = view::name(v, r);
+        var full = ArrayList<u8>.new();
+        full.extend_from_slice(written);
+        full.push(b'.');
+        full.extend_from_slice(rname);
+        var given: u32 = no_index;
+        for (var k: u32 = 0; k < constants; k += 1) {
+            let node = child(c, v, root, CxfTag.constants, k, ast::k_constant);
+            if (node == 0) {
+                return punt(c, "conform-node");
+            }
+            if (slice::eq<u8>(view::name(v, node), full.as_slice())) {
+                given = k;
+            }
+        }
+        if (given == no_index) {
+            msg_start(c);
+            c.msg.extend_from_slice(what);
+            msg_text(c, " is missing associated constant '");
+            c.msg.extend_from_slice(rname);
+            msg_text(c, "'; add `const ");
+            c.msg.extend_from_slice(full.as_slice());
+            msg_text(c, ": ");
+            c.msg.extend_from_slice(type_name(v, rt));
+            msg_text(c, " = ..;`");
+            return fail(c, "E0412", start, end);
+        }
+        let k = child(c, v, root, CxfTag.constants, given, ast::k_constant);
+        let kstart = v.starts[k as usize];
+        let kend = v.ends[k as usize];
+        // D1016: one `const X.N` serves one interface.
+        var claimed = false;
+        for (var q: usize = 0; q < c.cf.cc_const.len(); q += 1) {
+            if (c.cf.cc_const[q] == given) {
+                claimed = true;
+                let other = c.cf.cc_if[q] as usize;
+                if (other != x) {
+                    msg_start(c);
+                    msg_text(c, "associated constant '");
+                    c.msg.extend_from_slice(rname);
+                    msg_text(c, "' is declared by both ");
+                    c.msg.extend_from_slice(c.names.bytes_of(c.if_name[other]));
+                    msg_text(c, " and ");
+                    c.msg.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+                    msg_text(c, ", which ");
+                    c.msg.extend_from_slice(written);
+                    msg_text(c, " implements; one `const ");
+                    c.msg.extend_from_slice(full.as_slice());
+                    msg_text(c, "` cannot serve both (rename one of them)");
+                    return fail(c, "E0416", kstart, kend);
+                }
+            }
+        }
+        if (!claimed) {
+            c.cf.cc_const.push(given);
+            c.cf.cc_if.push(x as u32);
+        }
+        if (flag(v, k, CxfTag.placeholder)) {
+            return punt(c, "conform-consts");
+        }
+        let kt = child(c, v, k, CxfTag.type_, 0, ast::k_type);
+        if (kt == 0) {
+            return punt(c, "conform-node");
+        }
+        let rw = quiet_type(c, v, rt);
+        if (rw != ok) {
+            return rw;
+        }
+        let want = c.rt;
+        let rg = quiet_type(c, v, kt);
+        if (rg != ok) {
+            return rg;
+        }
+        let got = c.rt;
+        if (got != want) {
+            // Only an unpoisoned constant reports: the literal subset proves it.
+            let rl = const_literal(c, v, k);
+            if (rl != ok) {
+                return rl;
+            }
+            msg_start(c);
+            msg_text(c, "associated constant '");
+            c.msg.extend_from_slice(full.as_slice());
+            msg_text(c, "' has type ");
+            if (!display_type(c, got)) {
+                return punt(c, "conform-display");
+            }
+            msg_text(c, ", but ");
+            c.msg.extend_from_slice(what);
+            msg_text(c, " requires ");
+            if (!display_type(c, want)) {
+                return punt(c, "conform-display");
+            }
+            return fail(c, "E0413", kstart, kend);
+        }
     }
     return ok;
 }

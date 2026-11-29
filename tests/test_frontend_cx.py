@@ -3042,6 +3042,55 @@ fn main(): i32 {
 
 # P3.4b s7d: qualified members `fn T.I<A>.m` of list conformances: each answers its own
 # conformance first, a mismatch is its own E0413 (no E0416), an unused one E0413.
+CONSTS_FILES = {
+    "main.cx": """module main;
+
+pub interface Sized {
+    const N: u32;
+}
+
+pub interface Wide {
+    const N: u32;
+}
+
+pub interface Typed {
+    const K: u64;
+}
+
+pub struct A impl Sized {
+    x: u32;
+}
+
+pub struct B impl Sized, Wide {
+    x: u32;
+}
+
+const B.N: u32 = 2;
+
+pub struct C impl Typed {
+    x: u32;
+}
+
+const C.K: u32 = 3;
+
+pub struct D impl Sized {
+    x: u32;
+}
+
+const D.N: u32 = 4;
+
+u32 impl Typed;
+
+i64 impl Typed;
+
+const i64.K: u64 = 5;
+
+pub fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 QUALIFIED_LIST_FILES = {
     "main.cx": """module main;
 
@@ -3858,6 +3907,12 @@ def crux_checker(cruxc, work):
         "conform list 0", "conform list 1",
         "'show' does not match the signature Show requires (after Self = main::B)",
         "'B.Into<u8>.into' is not a requirement of a conformance of B (qualifier names no listed conformance)"])
+    types_parity(cruxc, work, "associated-consts", CONSTS_FILES, [
+        "conform statement 0", "conform list 0",
+        "u32 impl Typed is missing associated constant 'K'; add `const u32.K: u64 = ..;`",
+        "main::A impl Sized is missing associated constant 'N'; add `const A.N: u32 = ..;`",
+        "associated constant 'N' is declared by both Sized and Wide, which B implements",
+        "associated constant 'C.K' has type u32, but main::C impl Typed requires u64"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
