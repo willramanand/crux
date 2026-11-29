@@ -174,6 +174,11 @@ pub struct B {
     fn_rec: ArrayList<u32>;
     /// The unit's plain fns by interned name (record + 1, 0 = none, no_record = two of them).
     fn_by_name: ArrayList<u32>;
+    /// Every unit's fn records (the `index` prepass, so a call can check a callee of another
+    /// unit without its View): shape code (callable_code), rf_* flags, the record's unit.
+    rf_code: ArrayList<u32>;
+    rf_flags: ArrayList<u8>;
+    rf_unit: ArrayList<u32>;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -238,6 +243,9 @@ pub fn B.new(): B {
         ty_code: ArrayList<u32>.new(),
         fn_rec: ArrayList<u32>.new(),
         fn_by_name: ArrayList<u32>.new(),
+        rf_code: ArrayList<u32>.new(),
+        rf_flags: ArrayList<u8>.new(),
+        rf_unit: ArrayList<u32>.new(),
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -266,6 +274,9 @@ pub fn begin(b: &mut B) {
     b.ty_end.clear();
     b.ty_text.clear();
     b.ty_code.clear();
+    b.rf_code.clear();
+    b.rf_flags.clear();
+    b.rf_unit.clear();
 }
 
 /// A unit the host passed no arena for.
@@ -274,6 +285,70 @@ pub fn skip(b: &mut B) {
     number(&mut b.out, b.next_unit as u64);
     b.out.extend_from_slice(" unsupported\n".bytes());
     b.next_unit += 1;
+}
+
+// rf_flags bits: what a call of another unit's fn reads off its declaration.
+const rf_indexed: u8 = 1;
+const rf_public: u8 = 2;
+const rf_unsafe: u8 = 4;
+const rf_internal: u8 = 8; // pub(std) / pub(package)
+const rf_bodyless: u8 = 16;
+const rf_self: u8 = 32; // first parameter named `self`
+
+/// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
+/// shape + flags, so a body of any unit can call it (module calls, other units' methods).
+pub fn index(b: &mut B, cx: &mut C, v: &View) {
+    let u = b.next_unit;
+    b.next_unit += 1;
+    if (!view::valid(v)) {
+        return;
+    }
+    let first = declare::fn_first(cx, u);
+    let count = declare::fn_count(cx, u);
+    let need = (first + count) as usize;
+    if (b.rf_code.len() < need) {
+        b.rf_code.resize_zeroed(need);
+        b.rf_flags.resize_zeroed(need);
+        b.rf_unit.resize_zeroed(need);
+    }
+    for (var k = first; k < first + count; k += 1) {
+        let f = declare::fn_node(cx, k);
+        b.rf_unit[k as usize] = u;
+        b.rf_code[k as usize] = callable_code(cx, v, k);
+        if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
+            b.rf_flags[k as usize] = rf_indexed;
+            continue;
+        }
+        var flags = rf_indexed;
+        if (view::num(v, f, CxfTag.public_symbol, 0) != 0) {
+            flags |= rf_public;
+        }
+        if (view::num(v, f, CxfTag.unsafe_function, 0) != 0) {
+            flags |= rf_unsafe;
+        }
+        if (view::num(v, f, CxfTag.std_only, 0) != 0 ||
+            view::num(v, f, CxfTag.package_only, 0) != 0 ||
+            view::num(v, f, CxfTag.pkg_only, 0) != 0) {
+            flags |= rf_internal;
+        }
+        if (view::num(v, f, CxfTag.body, 0) == 0) {
+            flags |= rf_bodyless;
+        }
+        let p0 = view::nth(v, f, CxfTag.parameters, 0);
+        if (p0 != 0 && slice::eq<u8>(view::name(v, p0), "self".bytes())) {
+            flags |= rf_self;
+        }
+        b.rf_flags[k as usize] = flags;
+    }
+}
+
+pub fn index_skip(b: &mut B) {
+    b.next_unit += 1;
+}
+
+/// After the prepass: the bodies restart at unit 0.
+pub fn rewind(b: &mut B) {
+    b.next_unit = 0;
 }
 
 /// One unit: `unit <i> <module>`, then a section per module fn (types_dump.cpp bodies_text).
@@ -1217,6 +1292,14 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         } else if (tag == CxfTag.count.raw()) {
             if (k != e_array_repeat) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.module_segments.raw()) {
+            if (k != e_call) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.module_segments_hi.raw()) {
+            if (k != e_call || value != 0) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
@@ -2439,10 +2522,39 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
 // Call path special-cases (generic, variadic, `params`, builtin, async, closure, annotated,
 // target features, qualified members); else punts.
 fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32): bool {
+    var code: u32 = 0;
+    if ((rec as usize) < b.rf_flags.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0) {
+        code = b.rf_code[rec as usize];
+    } else {
+        code = callable_code(cx, v, rec);
+    }
+    if (code == 0) {
+        return true;
+    }
+    if (code == code_signature) {
+        return punt(b, "call-signature".bytes());
+    }
+    if (code == code_parameter) {
+        return punt(b, "call-parameter".bytes());
+    }
+    if ((code & code_parameter_tag) != 0) {
+        return punt_tag(b, "call-parameter-tag-".bytes(), code & 0xffff);
+    }
+    return punt_tag(b, "call-fn-tag-".bytes(), code & 0xffff);
+}
+
+// callable_code results: 0 = callable, else the punt (a tag in the low 16 bits).
+const code_signature: u32 = 1;
+const code_parameter: u32 = 2;
+const code_parameter_tag: u32 = 0x10000;
+const code_fn_tag: u32 = 0x20000;
+
+// callable's shape test over record `rec`'s declaration in its own unit's view `v`.
+fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
     let f = declare::fn_node(cx, rec);
     if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function ||
         declare::sig_params(cx, rec) != view::count(v, f, CxfTag.parameters)) {
-        return punt(b, "call-signature".bytes());
+        return code_signature;
     }
     let first = v.firsts[f as usize] as usize;
     let pairs = v.lens[f as usize] as usize;
@@ -2451,13 +2563,13 @@ fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32): bool {
         let value = v.extra[first + 2 * i + 1];
         if (tag == CxfTag.parameters.raw()) {
             if (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_parameter) {
-                return punt(b, "call-parameter".bytes());
+                return code_parameter;
             }
             let pf = v.firsts[value as usize] as usize;
             for (var k: usize = 0; k < v.lens[value as usize] as usize; k += 1) {
                 let pt = v.extra[pf + 2 * k];
                 if (pt != CxfTag.type_.raw() && pt != CxfTag.mutable_binding.raw()) {
-                    return punt_tag(b, "call-parameter-tag-".bytes(), pt);
+                    return code_parameter_tag | pt;
                 }
             }
         } else if (value != 0 && (tag == CxfTag.generics.raw() ||
@@ -2469,10 +2581,10 @@ fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32): bool {
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw() ||
                    tag == CxfTag.conformance_statement.raw() || tag == CxfTag.method_type.raw() ||
                    tag == CxfTag.conformance_qualifier.raw())) {
-            return punt_tag(b, "call-fn-tag-".bytes(), tag);
+            return code_fn_tag | tag;
         }
     }
-    return true;
+    return 0;
 }
 
 // `a.m(..)` / `a.b.m(..)` rooted at a local: the last dot's index (checker.cpp rewrites the
@@ -3201,6 +3313,13 @@ fn say_ref(b: &mut B, t: u32) {
 }
 
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
+        let rec = module_callee(b, cx, v, e);
+        if (rec != no_record) {
+            call_rest(b, cx, v, e, rec);
+        }
+        return;
+    }
     let dot = method_dot(b, v, e);
     if (dot != 0) {
         method_call(b, cx, v, e, dot);
@@ -3210,9 +3329,138 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     if (rec == no_record) {
         return;
     }
+    call_rest(b, cx, v, e, rec);
+}
+
+// checker.cpp validate_qualification + find_function for `m::f(..)` / `a::b::f(..)` (Call text
+// `m.f`, module_segments = the `::` count): the prefix names a module of this unit (alias,
+// import path, its own name; re-exports resolve to the defining unit), the member a fn record
+// of that unit. E0003 local root, E0110 unknown module, E0100 unknown fn, E0111 private fn;
+// symbol-import keys, `pub(std)` targets, intrinsic modules and dotted members punt.
+fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let segments = view::num(v, e, CxfTag.module_segments, 0);
+    let name = view::name(v, e);
+    var boundary: usize = 0;
+    var seen: u32 = 0;
+    for (var k: usize = 0; k < name.len() && seen < segments; k += 1) {
+        if (name[k] == b'.') {
+            seen += 1;
+            boundary = k;
+        }
+    }
+    if (seen != segments || boundary + 1 >= name.len()) {
+        punt(b, "module-shape".bytes());
+        return no_record;
+    }
+    if (local_root(b, v, e)) {
+        fail_at(b, cx, v, "E0003".bytes(), e,
+                "use '.' for value members; '::' qualifies modules".bytes());
+        return no_record;
+    }
+    let member = name[boundary + 1..];
+    let prefix = name[..boundary];
+    if (dotted(member)) {
+        punt(b, "module-member-path".bytes());
+        return no_record;
+    }
+    let u = b.unit_index;
+    if (declare::has_symbol(cx, u, name) || declare::has_symbol(cx, u, prefix)) {
+        punt(b, "module-symbol".bytes());
+        return no_record;
+    }
+    let found = declare::module_member_of(cx, u, prefix, member);
+    let target = (found >> 32) as u32;
+    if (target == 0xffffffff) {
+        // E0110 unless the root names something (the E0003 type-member cases need type lookups).
+        var root: usize = 0;
+        while (root < name.len() && name[root] != b'.') {
+            root += 1;
+        }
+        if (declare::find_name(cx, name[..root]) != 0) {
+            punt(b, "module-path".bytes());
+            return no_record;
+        }
+        say(b, "unknown or unimported module path '".bytes());
+        say(b, prefix);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0110".bytes(), e);
+        return no_record;
+    }
+    let module_name = declare::unit_module(cx, target);
+    let module_text = declare::name_text(cx, module_name);
+    if (slice::eq<u8>(module_text, "std.arch.x86_64".bytes()) ||
+        slice::eq<u8>(module_text, "std.arch.aarch64".bytes()) ||
+        slice::eq<u8>(module_text, "std.math.fast".bytes()) ||
+        slice::eq<u8>(member, "fence".bytes()) || slice::eq<u8>(member, "raw".bytes()) ||
+        slice::eq<u8>(member, "repr".bytes()) || slice::eq<u8>(member, "from_raw".bytes()) ||
+        slice::eq<u8>(member, "from_repr".bytes())) {
+        punt(b, "module-intrinsic".bytes());
+        return no_record;
+    }
+    let whole = declare::find_name(cx, name) as usize;
+    if (whole != 0 && whole < b.fn_by_name.len() && b.fn_by_name[whole] != 0) {
+        punt(b, "module-own-name".bytes());
+        return no_record;
+    }
+    let mid = (found & 0xffffffff) as u32;
+    var rec = no_record;
+    if (mid != 0) {
+        let first = declare::fn_first(cx, target);
+        let count = declare::fn_count(cx, target);
+        for (var k = first; k < first + count; k += 1) {
+            if (declare::fn_name(cx, k) == mid) {
+                rec = k;
+                break;
+            }
+        }
+    }
+    if (rec == no_record) {
+        say(b, "unknown function '".bytes());
+        say(b, name);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0100".bytes(), e);
+        return no_record;
+    }
+    if (rec as usize >= b.rf_flags.len() || (b.rf_flags[rec as usize] & rf_indexed) == 0) {
+        punt(b, "module-unindexed".bytes());
+        return no_record;
+    }
+    let flags = b.rf_flags[rec as usize];
+    if (target != u && (flags & rf_public) == 0) {
+        let shown = declare::name_text(cx, module_name);
+        say(b, "function '".bytes());
+        say(b, name);
+        say(b, "' is private to module ".bytes());
+        say(b, shown);
+        fail_node(b, cx, v, "E0111".bytes(), e);
+        return no_record;
+    }
+    if (target != u && (flags & rf_internal) != 0) {
+        punt(b, "module-internal".bytes());
+        return no_record;
+    }
+    if ((flags & rf_bodyless) != 0) {
+        punt(b, "module-bodyless".bytes());
+        return no_record;
+    }
+    if (!callable(b, cx, v, rec)) {
+        return no_record;
+    }
+    return rec;
+}
+
+// A resolved plain / module call's checks (checker.cpp Call after find_function): unsafe,
+// arity, the args against the recorded parameter types, the result.
+fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32) {
     b.n_call[e as usize] = rec + 1;
-    let f = declare::fn_node(cx, rec);
-    if (view::num(v, f, CxfTag.unsafe_function, 0) != 0 && b.unsafe_depth == 0) {
+    var unsafe_fn = false;
+    if ((rec as usize) < b.rf_flags.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0) {
+        unsafe_fn = (b.rf_flags[rec as usize] & rf_unsafe) != 0;
+    } else {
+        let f = declare::fn_node(cx, rec);
+        unsafe_fn = view::num(v, f, CxfTag.unsafe_function, 0) != 0;
+    }
+    if (unsafe_fn && b.unsafe_depth == 0) {
         say(b, "call to unsafe function '".bytes());
         say(b, view::name(v, e));
         say(b, "' requires an `unsafe { }` block (the caller upholds its contract)".bytes());
@@ -3738,7 +3986,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_call) {
         let dot = method_dot(b, v, e);
         var rec = no_record;
-        if (dot != 0) {
+        if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
+            rec = module_callee(b, cx, v, e); // checker.cpp hint: validate_qualification + find_function
+        } else if (dot != 0) {
             rec = method_target(b, cx, v, e, dot);
         } else {
             rec = callee(b, cx, v, e);

@@ -5055,6 +5055,110 @@ BODY_RESULT_LINES = ['e 20 ".ok" ', 'e 20 ".err" ', 'e 22 "" ', 'e 20 "E.bad" ',
                      'e 20 ".worse" ', '"Result<void,main.E>"',
                      # D-P3.120: string literals are StringView.
                      'e 0 "a\\x0ab\\x22c\\x5c" ', 'e 0 "hello" ']
+# c3 part 3 (D-P3.121): module-qualified calls `m::f(..)` into another unit's fn records.
+BODY_MODULE_FILES = {
+    "main.cx": """module main;
+import util;
+
+fn sum(): i32 {
+    return util::add(1, 2);
+}
+
+fn self_path(): i32 {
+    return main::sum() + 1;
+}
+
+fn by_struct(p: util::Point): i32 {
+    return util::norm(p) + util::norm(util::origin());
+}
+
+fn guarded(): i32 {
+    unsafe {
+        return util::danger();
+    }
+}
+
+fn stops(): i32 {
+    util::quit();
+}
+
+fn arity(): i32 {
+    return util::add(1);
+}
+
+fn missing(): i32 {
+    return util::nope();
+}
+
+fn private(): i32 {
+    return util::hidden();
+}
+
+fn unguarded(): i32 {
+    return util::danger();
+}
+
+fn local_root(): i32 {
+    let util = 1;
+    return util::add(util, 2);
+}
+
+fn no_module(): i32 {
+    return nomod::add(1, 2);
+}
+
+fn bad_arg(): i32 {
+    return util::add(true, 2);
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Point {
+    pub x: i32;
+    pub y: i32;
+}
+
+pub fn add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+pub fn norm(p: Point): i32 {
+    return p.x + p.y;
+}
+
+pub fn origin(): Point {
+    return Point { x: 0, y: 0 };
+}
+
+pub unsafe fn danger(): i32 {
+    return 1;
+}
+
+pub fn quit(): never {
+    while (true) {
+    }
+}
+
+fn hidden(): i32 {
+    return 2;
+}
+""",
+}
+BODY_MODULE_WANT = [
+    "wrong argument count for 'util.add'", "unknown function 'util.nope'",
+    "function 'util.hidden' is private to module util",
+    "call to unsafe function 'util.danger' requires an `unsafe { }` block",
+    "use '.' for value members; '::' qualifies modules",
+    "unknown or unimported module path 'nomod'",
+]
+BODY_MODULE_BODIES = 13
+BODY_MODULE_FAILED = 7
+BODY_MODULE_LINES = ['e 4 "util.add" ', 'e 4 "main.sum" ', 'e 4 "util.norm" ',
+                     'e 4 "util.origin" ', 'e 4 "util.quit" ']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5229,6 +5333,8 @@ def body_parity(cruxc, work):
                  BODY_OPT_WANT, BODY_OPT_LINES)
     body_project(cruxc, work, "bodies-result", BODY_RESULT_FILES, BODY_RESULT_BODIES,
                  BODY_RESULT_FAILED, BODY_RESULT_WANT, BODY_RESULT_LINES)
+    body_project(cruxc, work, "bodies-module", BODY_MODULE_FILES, BODY_MODULE_BODIES,
+                 BODY_MODULE_FAILED, BODY_MODULE_WANT, BODY_MODULE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

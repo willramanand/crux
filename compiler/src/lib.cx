@@ -536,6 +536,10 @@ export C fn cxf_check(
                                         // Carry (c): the bodies, once every unit's fields + sigs are in.
                                         body::begin(&mut (*p).b);
                                         for (var k: usize = 0; k < units.len(); k += 1) {
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
+                                        }
+                                        body::rewind(&mut (*p).b);
+                                        for (var k: usize = 0; k < units.len(); k += 1) {
                                             check_unit(&mut (*p).c, &mut (*p).b, units[k], 4);
                                         }
                                         status = declare::finish(&mut (*p).c);
@@ -604,6 +608,8 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
                                                 };
                                                 if (pass == 4) {
                                                     body::unit(b, c, &v);
+                                                } else if (pass == 5) {
+                                                    body::index(b, c, &v);
                                                 } else if (pass == 0) {
                                                     declare::index_unit(c, &v);
                                                 } else if (pass == 2) {
@@ -627,6 +633,8 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
     }
     if (pass == 4) {
         body::skip(b);
+    } else if (pass == 5) {
+        body::index_skip(b);
     } else if (pass == 0) {
         declare::index_skip(c);
     } else if (pass == 2) {
