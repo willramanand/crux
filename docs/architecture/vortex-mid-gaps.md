@@ -96,14 +96,20 @@ macOS backends, sockets / IOCP (R9 rows).
     - `SetUnhandledExceptionFilter` (not vectored, so it never sees first-chance SEH that C libs handle).
       `SetThreadStackGuarantee(64 KiB)` on main and std threads.
     - A pre-started `crux-crash` thread is parked on an event. The faulting thread fills a record, signals, waits
-      at most 30 s, then returns `CONTINUE_SEARCH`, so WER and debuggers still see the fault.
+      at most 30 s, then calls the filter install replaced or returns `CONTINUE_SEARCH`, so WER and debuggers
+      still see the fault. `dump_now` waits at most 30 s too; a stuck worker makes later dumps skip, never hang.
     - The dump thread calls `MiniDumpWriteDump` (MS advises a separate thread or process). dbghelp is loaded at
       install via `LoadLibraryExW(SEARCH_SYSTEM32)`, never at load time, so there is no import.
   - Linux:
-    - `sigaction` SEGV/BUS/ILL/FPE with `SA_ONSTACK | SIGINFO | RESETHAND`. sigaltstack on main and std threads
-      (thread.cx:159 `run_job`).
-    - The handler writes a report to a pre-opened 0600 fd with async-signal-safe calls only, then re-raises, so a core
-      is written if system policy allows it.
+    - `sigaction` SEGV/BUS/ILL/FPE/ABRT with `SA_ONSTACK | SIGINFO | RESETHAND`. A 64 KiB mmap sigaltstack on the
+      installing thread, and on each std / adopted thread through the stack-init hook install registers
+      (thread.cx `run_job`, `adopt_current`); a pthread key frees it at thread exit.
+    - P0007 = the fault address lies in the thread's stack or up to 1 MiB below it (bounds from
+      `pthread_getattr_np` at hook time, kept in a header at the bottom of the signal stack, not TLS: the runtime
+      object also links into `--lib shared`). Not `SEGV_ACCERR`, which is a write to a read-only page.
+    - The handler opens a fresh 0600 `O_EXCL | O_NOFOLLOW` report with async-signal-safe calls only, then restores
+      the previous disposition and re-raises, so a core is written if system policy allows it and the parent sees
+      the signal.
     - Std never raises RLIMIT_CORE. Linux minidump = follow-up RO-F1 (D-GX.36).
   - Report format: a `crux-crash-1 kind=<fault|stack-overflow|panic> code= addr= thread=` line plus the H1.6 trace
     lines (panic.c:30-35), so `crux symbolize` works on it.
@@ -111,8 +117,10 @@ macOS backends, sockets / IOCP (R9 rows).
   - `crash::dump_now(reason)` lets the panic hook write a dump.
   - Privacy:
     - Default dump kind `small` = Normal | ThreadInfo | UnloadedModules: no heap, no PEB/env (D-GX.38).
-    - The dir is given by the app. Std names the files (`<pid>-<unix ms>.dmp`), creates them CREATE_NEW / O_EXCL |
-      NOFOLLOW with an owner-only ACL / 0600, and keeps the last 8. Std never uploads.
+    - The dir is given by the app. Std names the files (`<16-hex ns time>-<pid>-<seq>` + `.dmp` / `.txt`), creates
+      them CREATE_NEW / O_EXCL | NOFOLLOW with an explicit protected owner-only DACL (`D:P(A;;FA;;;OW)`) / 0600, and
+      keeps the last `keep_last` (default 5; one slot stays free for a fault report while installed). Pruning
+      (Windows: `*.dmp` + its `.txt`; POSIX: std-named reports only) stops at the first file it cannot delete. Std never uploads.
 - Ctrl-C (`std::os::signal`, exe only):
   - One `SignalListener` per process. It owns an event / eventfd (WaitHandle) and pending counters.
   - Std's own handler is an `export C fn` that only does atomics + SetEvent / `write(eventfd)`. No user code runs in
