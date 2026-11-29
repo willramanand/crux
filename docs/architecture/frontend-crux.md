@@ -1324,3 +1324,22 @@ but std units are checked first, so every fn after the first out-of-order record
 2205 fns); now `borrow_dump_by_unit` lists per unit its records in check order (fixture: a text
 literal loads std.string.view first, the fn lists must agree incl. std). Corpus: 363 compared, 64677
 fns, CFG lines identical in all, work / diag = 64677 `fn:not-ported` partial skips, 0 new diffs.
+
+B2 (static part) + B3 built (`p3-5b2`, D-P3.187-190). D-P3.187 B2 dumps the checker structures a static
+walk reproduces: per live block ` ins` = borrow_cfg Builder instructions (`E<sym>` Evaluate, `U<sym>`
+Evaluate with no expr = drop / referent use, `K<sym>` Kill, `B` / `A` Before / After, `M` Arm; sym -1 =
+none), then `    addressed <syms>` (A, D186) and `    ref <target> <syms>` (D769 referents, one row
+per nonempty slot). Places + loans are not static: borrow_place `PlaceIndex::add_loan` runs inside
+`evaluate()`, so they move to B4 with the transfer function. D-P3.188 B3 live-in = Crux bitset rows
+(words = ceil(used symbols / 64); gen / kill by a reverse walk per block; reverse-block sweep to
+fixpoint) vs C++ `borrow_ssa::Liveness::live` at each block's entry point (` in <syms>`, `-` = no
+entry point); only symbols some use reads are indexed on both sides (new Liveness hooks
+`entry_point` / `used_symbols`). D-P3.189 sets over 16 ids print ` #<count>:<FNV-1a 32 over each id's
+4 LE bytes>`. Facts format 3: Stmt `borrow_bits` + `op` (1 = `=`), Expr `link_name` (1 = set), Arm
+`types` pairs; type bits 1 contains-borrow / 2 reference / 4 ref struct / 8 drop reads loans.
+D-P3.190 referent lookups scan pairs linearly, drop-level pops filter O(entries), bitset rows =
+blocks x words, no caps (representation only); perf revisit in B7. Fixture `borrow_parity` + chained
+(referent chain, `=` re-point, compound assign), guarded (ref struct with `drop fn`, if let), wide (36
+live refs, hashed set), `$drop.G`; asserts `ref`, `U`, `addressed`, `in #` lines (fail on base). Next
+= B4: port `evaluate()` (borrowing.cpp transfer) incl. places + loans, then the E0201 / E0202 / E0205 /
+E0206 texts.
