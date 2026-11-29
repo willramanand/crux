@@ -77,6 +77,12 @@ const amp_mut_text: u32 = 0xfffffffd;
 // sy_len of the synthetic `a.index(i)` / `a.index_mut(i)` call of a user `a[i]` (D-P3.168).
 const index_text: u32 = 0xfffffffc;
 const index_mut_text: u32 = 0xfffffffb;
+// sy_len of synthetic Move, real-name Name, and `$ifN` Name (D1120/D1121/D1125).
+const move_text: u32 = 0xfffffffa;
+const local_name_text: u32 = 0xfffffff9;
+const if_name_text: u32 = 0xfffffff8;
+// Synthetic statement id tag (bit 31 set, lower bits index ss_*).
+const ss_bit: u32 = 0x80000000;
 // ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
 // `ops::Index` / `std::ops::Index`); ix_odd = any other spelling, arguments or a statement.
 const ix_read: u8 = 1;
@@ -247,6 +253,25 @@ pub struct B {
     typed: bool;
     /// The last check_if had every arm leave (C++ registers an enclosing `if` statement form).
     if_left: bool;
+    /// D1121/D1125: `if` expressions registered for statement-form rewrite, `$ifN` counter,
+    /// arm control-flow flag, and whether an earlier fn in the unit punted.
+    statement_forms: ArrayList<u32>;
+    if_form_locals: u32;
+    if_form_needed: bool;
+    unit_punted: bool;
+    /// Synthetic statements (id = ss_bit | index) and block child lists (ss_list).
+    ss_kind: ArrayList<u8>;
+    ss_name_kind: ArrayList<u8>;
+    ss_name_val: ArrayList<u32>;
+    ss_type: ArrayList<u32>;
+    ss_cond: ArrayList<u32>;
+    ss_place: ArrayList<u32>;
+    ss_expr: ArrayList<u32>;
+    ss_body: ArrayList<u32>;
+    ss_other: ArrayList<u32>;
+    ss_first: ArrayList<u32>;
+    ss_len: ArrayList<u32>;
+    ss_list: ArrayList<u32>;
     reason: ArrayList<u8>;
     d_code: ArrayList<u8>;
     d_start: u32;
@@ -339,6 +364,22 @@ pub fn B.new(): B {
         spelled: false,
         typed: false,
         if_left: false,
+        statement_forms: ArrayList<u32>.new(),
+        if_form_locals: 0,
+        if_form_needed: false,
+        unit_punted: false,
+        ss_kind: ArrayList<u8>.new(),
+        ss_name_kind: ArrayList<u8>.new(),
+        ss_name_val: ArrayList<u32>.new(),
+        ss_type: ArrayList<u32>.new(),
+        ss_cond: ArrayList<u32>.new(),
+        ss_place: ArrayList<u32>.new(),
+        ss_expr: ArrayList<u32>.new(),
+        ss_body: ArrayList<u32>.new(),
+        ss_other: ArrayList<u32>.new(),
+        ss_first: ArrayList<u32>.new(),
+        ss_len: ArrayList<u32>.new(),
+        ss_list: ArrayList<u32>.new(),
         reason: ArrayList<u8>.new(),
         d_code: ArrayList<u8>.new(),
         d_start: 0,
@@ -568,6 +609,8 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
     let u = b.next_unit;
     b.unit_index = u;
     b.next_unit += 1;
+    b.if_form_locals = 0;
+    b.unit_punted = false;
     b.n = v.kinds.len() as u32;
     if (b.fn_rec.len() < v.kinds.len()) {
         b.fn_rec.resize_zeroed(v.kinds.len());
@@ -637,6 +680,21 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_a1.clear();
     b.sy_off.clear();
     b.sy_len.clear();
+    b.statement_forms.clear();
+    b.if_form_needed = false;
+    b.if_left = false;
+    b.ss_kind.clear();
+    b.ss_name_kind.clear();
+    b.ss_name_val.clear();
+    b.ss_type.clear();
+    b.ss_cond.clear();
+    b.ss_place.clear();
+    b.ss_expr.clear();
+    b.ss_body.clear();
+    b.ss_other.clear();
+    b.ss_first.clear();
+    b.ss_len.clear();
+    b.ss_list.clear();
     b.fx_node.clear();
     b.fx_off.clear();
     b.fx_len.clear();
@@ -712,6 +770,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
 }
 
 fn unsupported(b: &mut B) {
+    b.unit_punted = true;
     b.out.extend_from_slice(" unsupported ".bytes());
     b.out.extend_from_slice(b.reason.as_slice());
     b.out.push(b'\n');
@@ -1588,6 +1647,12 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == index_mut_text) {
         return "index_mut".bytes();
     }
+    if (len == move_text) {
+        return "move".bytes();
+    }
+    if (len == local_name_text) {
+        return view::text(v, op);
+    }
     if (len == 0) {
         return "".bytes(); // op may be a synthetic call (an index receiver's `*r`)
     }
@@ -1623,7 +1688,7 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (k == e_binary || k == e_call) {
         return 2;
     }
-    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary) {
+    if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary || k == e_move) {
         return 1;
     }
     return 0;
@@ -1824,16 +1889,33 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return true;
 }
 
+// D1120: `if let name = optional { a } else { b }` (text "if let", 2 arms, the then arm has
+// 1 binding and no pattern / struct pattern / variant / value / wildcard).
+fn is_if_let_name(v: &View, e: u32): bool {
+    if (v.subs[e as usize] != e_match || !slice::eq<u8>(view::name(v, e), "if let".bytes()) ||
+        view::count(v, e, CxfTag.arms) != 2) {
+        return false;
+    }
+    let then = view::nth(v, e, CxfTag.arms, 0);
+    if (then == 0 || (then as usize) >= v.kinds.len() || v.kinds[then as usize] != ast::k_arm) {
+        return false;
+    }
+    return view::count(v, then, CxfTag.bindings) == 1 && !view::has(v, then, CxfTag.pattern) &&
+        !view::has(v, then, CxfTag.is_struct_pattern) && !view::has(v, then, CxfTag.variant) &&
+        !view::has(v, then, CxfTag.values) && view::num(v, then, CxfTag.wildcard, 0) == 0;
+}
+
 // A match: its scrutinee, then each arm's tags (check_match's subset: `_` / `.v` / ok-err
 // patterns, a body or an expression).
 fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     let text = view::name(v, e);
-    if (slice::eq<u8>(text, "if let".bytes())) {
-        // D1107 `if let` expressions (check_match's general path) have no port yet.
+    let if_let_n = is_if_let_name(v, e);
+    if (slice::eq<u8>(text, "if let".bytes()) && !if_let_n) {
+        // D1107 `if let PATTERN` expressions (check_match's general path) have no port yet.
         return punt(b, "if-expr".bytes());
     }
-    // D1107: an `if` expression's arms may hold statements before their value.
-    let if_arms = slice::eq<u8>(text, "if".bytes());
+    // D1107 / D1120: an `if` / `if let name` expression's arms may hold statements before their value.
+    let if_arms = slice::eq<u8>(text, "if".bytes()) || if_let_n;
     let first = v.firsts[e as usize] as usize;
     let pairs = v.lens[e as usize] as usize;
     var seen: u32 = 0;
@@ -2834,12 +2916,15 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         let pairs = v.lens[s as usize] as usize;
         let want = CxfTag.statements.raw();
         let range_for = view::num(v, s, CxfTag.range_for, 0) != 0;
+        var kids = ArrayList<u32>.new();
+        var rewrote = false;
         var index: u32 = 0;
         for (var i: usize = 0; i < pairs; i += 1) {
             if (v.extra[first + 2 * i] != want) {
                 continue;
             }
             let child = v.extra[first + 2 * i + 1];
+            let form_mark = b.statement_forms.len();
             let r = statement(b, cx, v, child, true);
             if (b.stop) {
                 return false;
@@ -2865,7 +2950,30 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
                     }
                 }
             }
+            if (b.statement_forms.len() > form_mark) {
+                if (!rewrote) {
+                    for (var j: usize = 0; j < i; j += 1) {
+                        if (v.extra[first + 2 * j] == want) {
+                            kids.push(v.extra[first + 2 * j + 1]);
+                        }
+                    }
+                    rewrote = true;
+                }
+                let at = kids.len();
+                kids.push(child);
+                if_statement_form(b, cx, v, &mut kids, at, form_mark);
+                if (b.stop) {
+                    return false;
+                }
+            } else if (rewrote) {
+                kids.push(child);
+            }
             index += 1;
+        }
+        if (rewrote) {
+            let blk = synth_block(b, kids.as_slice());
+            touch(b, s);
+            b.n_over[s as usize] = blk;
         }
         if (unsafe_block) {
             b.unsafe_depth -= 1;
@@ -3041,6 +3149,9 @@ fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
 fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement_context: bool): bool {
     if (slice::eq<u8>(view::name(v, e), "if".bytes())) {
         return check_if(b, cx, v, e, expected);
+    }
+    if (is_if_let_name(v, e)) {
+        return check_if_let_name(b, cx, v, e, expected);
     }
     let scrutinee = view::nth(v, e, CxfTag.args, 0);
     expression(b, cx, v, scrutinee, t_none);
@@ -3445,7 +3556,106 @@ fn arm_value(b: &mut B, cx: &mut C, v: &View, value: u32, common: u32, statement
     return declare::sig_never(cx, b.n_call[value as usize] - 1);
 }
 
-// checker.cpp check_if_expression (D1107): an `if` Match: a bool condition, then each arm
+fn is_if_form(v: &View, e: u32): bool {
+    if (e >= v.subs.len() as u32 || v.subs[e as usize] != e_match ||
+        view::count(v, e, CxfTag.arms) != 2) {
+        return false;
+    }
+    let name = view::name(v, e);
+    return slice::eq<u8>(name, "if".bytes()) || slice::eq<u8>(name, "if let".bytes());
+}
+
+fn in_statement_forms(b: &mut B, mark: usize, e: u32): bool {
+    for (var i = mark; i < b.statement_forms.len(); i += 1) {
+        if (b.statement_forms[i] == e) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn erase_statement_form(b: &mut B, e: u32) {
+    var w: usize = 0;
+    for (var i: usize = 0; i < b.statement_forms.len(); i += 1) {
+        if (b.statement_forms[i] != e) {
+            b.statement_forms[w] = b.statement_forms[i];
+            w += 1;
+        }
+    }
+    b.statement_forms.truncate(w);
+}
+
+fn check_if_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, common: &mut u32,
+                common_set: &mut bool, all_return: &mut bool, forms: usize, nested: &mut bool) {
+    let s = v.starts[arm as usize];
+    let x = v.ends[arm as usize];
+    let body = view::num(v, arm, CxfTag.body, 0);
+    let value = view::num(v, arm, CxfTag.expr, 0);
+    var terminates = false;
+    var arm_type = t_void;
+    if (body != 0) {
+        terminates = statement(b, cx, v, body, false);
+        if (!b.stop) {
+            terminates = if_block_arm(b, v, arm, body, value != 0, terminates);
+        }
+    }
+    if (!b.stop && value != 0) {
+        // A leaving body already failed E0102, so only a `never` call leaves here.
+        b.if_left = false;
+        terminates = arm_value(b, cx, v, value, *common, false);
+        arm_type = ty(b, value);
+        if (!b.stop && ((value < b.n && is_if_form(v, value) && b.if_left) ||
+                         in_statement_forms(b, forms, value))) {
+            // C++ check_if_expression `nested`: an arm's `if` value whose arms all leave or
+            // that takes the statement form makes this `if` take its statement form too (D1121).
+            *nested = true;
+        }
+    }
+    if (b.stop) {
+        return;
+    }
+    if (!terminates) {
+        if (!*common_set) {
+            *common = arm_type;
+            *common_set = true;
+        } else if (*common != arm_type) {
+            if (*common >= t_ref || arm_type >= t_ref) {
+                punt(b, "if-type".bytes());
+                return;
+            }
+            say(b, "`if` expression arms must have a common type: found '".bytes());
+            say_scalar(b, (*common));
+            say(b, "' and '".bytes());
+            say_scalar(b, (arm_type));
+            say(b, "'".bytes());
+            fail(b, "E0102".bytes(), s, x);
+            return;
+        }
+    }
+    *all_return = *all_return && terminates;
+}
+
+fn if_arms_done(b: &mut B, cx: &mut C, v: &View, e: u32, common: u32, common_set: bool,
+                all_return: bool, form: bool): bool {
+    if (all_return && !common_set) {
+        // checker.cpp if_arms_done (D1119): no arm gives a value and none is expected.
+        say(b, "every arm of this `if` expression leaves (`return` / `break` / a panic), so it has no value; write it as an `if (..) { .. } else { .. }` statement".bytes());
+        fail(b, "E0102".bytes(), v.starts[e as usize], v.ends[e as usize]);
+        return false;
+    }
+    b.if_left = all_return;
+    if (common_set) {
+        set_type(b, e, common);
+    } else {
+        set_type(b, e, t_void);
+    }
+    if (form) {
+        b.statement_forms.push(e);
+    }
+    return all_return;
+}
+
+// checker.cpp check_if_expression (D1107 / D1121): an `if` Match: a bool condition, then each arm
 // through match_arm_body's if-arm rules. Its result: every arm leaves.
 fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
     let cond = view::nth(v, e, CxfTag.args, 0);
@@ -3469,78 +3679,124 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
     var all_return = true;
     var common = expected;
     var common_set = expected != t_none;
+    let outer_form = b.if_form_needed;
+    b.if_form_needed = false;
+    let forms = b.statement_forms.len();
+    var nested = false;
     for (var i: u32 = 0; i < arms; i += 1) {
         let arm = view::nth(v, e, CxfTag.arms, i);
-        let s = v.starts[arm as usize];
-        let x = v.ends[arm as usize];
-        let body = view::num(v, arm, CxfTag.body, 0);
-        let value = view::num(v, arm, CxfTag.expr, 0);
-        var terminates = false;
-        var arm_type = t_void;
         push_frame(b);
-        if (body != 0) {
-            terminates = statement(b, cx, v, body, false);
-            if (!b.stop) {
-                if_block_arm(b, v, arm, body, value != 0, terminates);
-            }
-        }
-        if (!b.stop && value != 0) {
-            // A leaving body already failed E0102, so only a `never` call leaves here.
-            b.if_left = false;
-            terminates = arm_value(b, cx, v, value, common, false);
-            arm_type = ty(b, value);
-            if (!b.stop && b.if_left && kind(b, cx, v, value) == e_match) {
-                // C++ check_if_expression `nested`: an arm's `if` value whose arms all leave
-                // makes this `if` take its statement form (D1121), not ported yet.
-                punt(b, "if-form".bytes());
-            }
-        }
+        check_if_arm(b, cx, v, arm, &mut common, &mut common_set, &mut all_return, forms, &mut nested);
         pop_frame(b);
         if (b.stop) {
+            b.if_form_needed = outer_form;
             return false;
         }
-        if (!terminates) {
-            if (!common_set) {
-                common = arm_type;
-                common_set = true;
-            } else if (common != arm_type) {
-                if (common >= t_ref || arm_type >= t_ref) {
-                    punt(b, "if-type".bytes());
-                    return false;
-                }
-                say(b, "`if` expression arms must have a common type: found '".bytes());
-                say_scalar(b, (common));
-                say(b, "' and '".bytes());
-                say_scalar(b, (arm_type));
-                say(b, "'".bytes());
-                fail(b, "E0102".bytes(), s, x);
-                return false;
-            }
-        }
-        all_return = all_return && terminates;
     }
-    if (all_return && !common_set) {
-        // checker.cpp if_arms_done (D1119): no arm gives a value and none is expected.
-        say(b, "every arm of this `if` expression leaves (`return` / `break` / a panic), so it has no value; write it as an `if (..) { .. } else { .. }` statement".bytes());
-        fail(b, "E0102".bytes(), v.starts[e as usize], v.ends[e as usize]);
+    let form = b.if_form_needed || nested;
+    b.if_form_needed = outer_form;
+    return if_arms_done(b, cx, v, e, common, common_set, all_return, form);
+}
+
+// checker.cpp check_if_let_name (D1120): `if let name = optional { a } else { b }` binds the
+// optional's payload in the then arm and always takes the statement form (`Stmt::IfLet`).
+fn check_if_let_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
+    let scrutinee = view::nth(v, e, CxfTag.args, 0);
+    expression(b, cx, v, scrutinee, t_none);
+    if (b.stop) {
         return false;
     }
-    b.if_left = all_return;
-    if (common_set) {
-        set_type(b, e, common);
-    } else {
-        set_type(b, e, t_void);
+    let st = ty(b, scrutinee);
+    let sk = ref_kind(b, st);
+    var t = t_none;
+    var matched = false;
+    if (sk == table::k_optional) {
+        matched = true;
+        let sid = b.ty_id[(st - t_ref) as usize];
+        let payload = declare::type_operand(cx, sid);
+        t = code_of(b, cx, payload);
+    } else if (sk == table::k_shared || sk == table::k_mut) {
+        let sid = b.ty_id[(st - t_ref) as usize];
+        let inner = declare::type_operand(cx, sid);
+        if (declare::type_kind(cx, inner) == table::k_optional) {
+            matched = true;
+            let payload = declare::type_operand(cx, inner);
+            let id = declare::make_type(cx, sk, payload, 0);
+            t = code_of(b, cx, id);
+        }
     }
-    return all_return;
+    let then = view::nth(v, e, CxfTag.arms, 0);
+    let bname_id = view::nth(v, then, CxfTag.bindings, 0);
+    if (!matched) {
+        say(b, "`if let ".bytes());
+        say(b, view::text(v, bname_id));
+        say(b, " = ..` requires an optional scrutinee, found '".bytes());
+        say_type(b, cx, st);
+        say(b, "'".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), scrutinee);
+        return false;
+    }
+    if (t == t_none) {
+        punt(b, "if-let-type".bytes());
+        return false;
+    }
+    touch(b, e);
+    b.n_ann[e as usize] = t;
+    var all_return = true;
+    var common = expected;
+    var common_set = expected != t_none;
+    let outer_form = b.if_form_needed;
+    b.if_form_needed = false;
+    let forms = b.statement_forms.len();
+    var nested = false;
+    push_frame(b);
+    bind(b, cx, v, bname_id, t, false, v.starts[then as usize], v.ends[then as usize]);
+    if (!b.stop) {
+        check_if_arm(b, cx, v, then, &mut common, &mut common_set, &mut all_return, forms, &mut nested);
+    }
+    pop_frame(b);
+    if (b.stop) {
+        b.if_form_needed = outer_form;
+        return false;
+    }
+    let otherwise = view::nth(v, e, CxfTag.arms, 1);
+    push_frame(b);
+    check_if_arm(b, cx, v, otherwise, &mut common, &mut common_set, &mut all_return, forms, &mut nested);
+    pop_frame(b);
+    b.if_form_needed = outer_form;
+    if (b.stop) {
+        return false;
+    }
+    return if_arms_done(b, cx, v, e, common, common_set, all_return, true);
 }
 
 // checker.cpp value_match_block_arm for an `if` arm: statements before the arm's value do
-// not leave; a value-less arm leaves. Arms the C++ side gives the `if` statement form (D1121:
-// nested control flow, `break` / `continue`) punt `if-form` (port carry).
-fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, terminates: bool) {
+// not leave; a value-less arm leaves. Arms needing the statement form (D1121: nested control
+// flow, `break` / `continue`) set `b.if_form_needed`.
+fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, terminates: bool): bool {
     var straight = v.subs[body as usize] == s_block;
     var loop_exit = false;
-    if (straight) {
+    if (straight && live(b, body) && (b.n_over[body as usize] & ss_bit) != 0) {
+        let blk = b.n_over[body as usize] ^ ss_bit;
+        let first = b.ss_first[blk as usize] as usize;
+        let count = b.ss_len[blk as usize] as usize;
+        for (var i: usize = 0; i < count; i += 1) {
+            let child = b.ss_list[first + i];
+            var k: u8 = s_block;
+            if ((child & ss_bit) != 0) {
+                k = b.ss_kind[(child ^ ss_bit) as usize];
+            } else {
+                k = v.subs[child as usize];
+            }
+            if (k == s_break || k == s_continue) {
+                loop_exit = true;
+                straight = false;
+            } else if (k != s_binding && k != s_assign && k != s_expression && k != s_discard &&
+                       k != s_return) {
+                straight = false;
+            }
+        }
+    } else if (straight) {
         let first = v.firsts[body as usize] as usize;
         let pairs = v.lens[body as usize] as usize;
         for (var i: usize = 0; i < pairs; i += 1) {
@@ -3565,21 +3821,486 @@ fn if_block_arm(b: &mut B, v: &View, arm: u32, body: u32, has_value: bool, termi
             say(b, "this `if` expression arm always leaves (`return` / `break` / a panic) before its value, so the value is never reached; remove the value or the leaving statement".bytes());
             fail(b, "E0102".bytes(), s, x);
         } else if (!straight) {
-            // D1121: nested control flow before the value takes the `if` statement form.
-            punt(b, "if-form".bytes());
+            b.if_form_needed = true;
         }
-        return;
+        return terminates;
     }
     if (terminates && straight) {
-        return;
+        return true;
     }
     if (!terminates && !loop_exit) {
         say(b, "an `if` expression arm must end in its value (an expression without `;`: `{ a }`) or leave with `return`, `break` or a panic".bytes());
         fail(b, "E0102".bytes(), s, x);
-        return;
+        return false;
     }
     // D1121: `break` / `continue` or nested control flow, then leaving: the statement form.
-    punt(b, "if-form".bytes());
+    b.if_form_needed = true;
+    return true;
+}
+
+// --- statement-form `if` rewrite + D1125 hoist ---
+
+fn synth_stmt(b: &mut B, k: u8, name_kind: u8, name_val: u32, t: u32, cond: u32, place: u32,
+              expr: u32, body: u32, other: u32, first: u32, count: u32): u32 {
+    let idx = b.ss_kind.len() as u32;
+    b.ss_kind.push(k);
+    b.ss_name_kind.push(name_kind);
+    b.ss_name_val.push(name_val);
+    b.ss_type.push(t);
+    b.ss_cond.push(cond);
+    b.ss_place.push(place);
+    b.ss_expr.push(expr);
+    b.ss_body.push(body);
+    b.ss_other.push(other);
+    b.ss_first.push(first);
+    b.ss_len.push(count);
+    return ss_bit | idx;
+}
+
+fn synth_block(b: &mut B, stmts: Slice<u32>): u32 {
+    let first = b.ss_list.len() as u32;
+    b.ss_list.extend_from_slice(stmts);
+    return synth_stmt(b, s_block, 0, 0, t_void, 0, 0, 0, 0, 0, first, stmts.len() as u32);
+}
+
+fn synth_binding(b: &mut B, name_kind: u8, name_val: u32, t: u32): u32 {
+    return synth_stmt(b, s_binding, name_kind, name_val, t, 0, 0, 0, 0, 0, 0, 0);
+}
+
+fn synth_local_name(b: &mut B, name_kind: u8, name_val: u32, t: u32, s: u32, e: u32): u32 {
+    var len = local_name_text;
+    if (name_kind == 2) {
+        len = if_name_text;
+    }
+    let id = synth(b, e_name, name_val, s, e, 0, 0, 0, len);
+    set_type(b, id, t);
+    return id;
+}
+
+fn synth_move(b: &mut B, inner: u32, t: u32, s: u32, e: u32): u32 {
+    let id = synth(b, e_move, 0, s, e, inner, 0, 0, move_text);
+    set_type(b, id, t);
+    return id;
+}
+
+fn insert_stmt(kids: &mut ArrayList<u32>, at: usize, item: u32) {
+    kids.push(0);
+    var k = kids.len() - 1;
+    while (k > at) {
+        (*kids)[k] = (*kids)[k - 1];
+        k -= 1;
+    }
+    (*kids)[at] = item;
+}
+
+// 0 = copyable && !needs_cleanup, 1 = needs_cleanup || !copyable, 2 = unknown (punt).
+fn type_needs_move_id(b: &mut B, cx: &mut C, v: &View, id: u32, depth: u32): u8 {
+    if (id == 0 || depth > 8) {
+        return 2;
+    }
+    let k = declare::type_kind(cx, id);
+    if (k == table::k_scalar || k == table::k_shared || k == table::k_ptr ||
+        k == table::k_cptr || k == table::k_fn) {
+        return 0;
+    }
+    if (k == table::k_mut || k == table::k_owner) {
+        return 1;
+    }
+    if (k == table::k_optional || k == table::k_array) {
+        let op = declare::type_operand(cx, id);
+        return type_needs_move_id(b, cx, v, op, depth + 1);
+    }
+    if (k == table::k_result) {
+        let op1 = declare::type_operand(cx, id);
+        let op2 = declare::type_second(cx, id);
+        let a = type_needs_move_id(b, cx, v, op1, depth + 1);
+        let r = type_needs_move_id(b, cx, v, op2, depth + 1);
+        if (a == 1 || r == 1) {
+            return 1;
+        }
+        if (a == 0 && r == 0) {
+            return 0;
+        }
+        return 2;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        if (declare::nominal_linear(cx, id)) {
+            return 1;
+        }
+        if (plain_value(b, cx, v, id, 0)) {
+            return 0;
+        }
+    }
+    return 2;
+}
+
+fn type_needs_move(b: &mut B, cx: &mut C, v: &View, t: u32): u8 {
+    if (t < t_ref) {
+        return 0;
+    }
+    return type_needs_move_id(b, cx, v, b.ty_id[(t - t_ref) as usize], 0);
+}
+
+// 0 = !needs_cleanup, 1 = needs_cleanup, 2 = unknown (punt).
+fn type_needs_cleanup_id(b: &mut B, cx: &mut C, v: &View, id: u32, depth: u32): u8 {
+    if (id == 0 || depth > 8) {
+        return 2;
+    }
+    let k = declare::type_kind(cx, id);
+    if (k == table::k_scalar || k == table::k_shared || k == table::k_mut ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_fn) {
+        return 0;
+    }
+    if (k == table::k_owner) {
+        return 1;
+    }
+    if (k == table::k_optional || k == table::k_array) {
+        let op = declare::type_operand(cx, id);
+        return type_needs_cleanup_id(b, cx, v, op, depth + 1);
+    }
+    if (k == table::k_result) {
+        let op1 = declare::type_operand(cx, id);
+        let op2 = declare::type_second(cx, id);
+        let a = type_needs_cleanup_id(b, cx, v, op1, depth + 1);
+        let r = type_needs_cleanup_id(b, cx, v, op2, depth + 1);
+        if (a == 1 || r == 1) {
+            return 1;
+        }
+        if (a == 0 && r == 0) {
+            return 0;
+        }
+        return 2;
+    }
+    if ((k == table::k_struct || k == table::k_enum) && plain_value(b, cx, v, id, 0)) {
+        return 0;
+    }
+    return 2;
+}
+
+fn type_needs_cleanup(b: &mut B, cx: &mut C, v: &View, t: u32): u8 {
+    if (t < t_ref) {
+        return 0;
+    }
+    return type_needs_cleanup_id(b, cx, v, b.ty_id[(t - t_ref) as usize], 0);
+}
+
+fn arm_block(b: &mut B, cx: &mut C, v: &View, arm: u32, is_discard: bool, name_kind: u8,
+             name_val: u32, target_type: u32): u32 {
+    var stmts = ArrayList<u32>.new();
+    let body = view::num(v, arm, CxfTag.body, 0);
+    if (body != 0) {
+        if (live(b, body) && (b.n_over[body as usize] & ss_bit) != 0) {
+            let blk = b.n_over[body as usize] ^ ss_bit;
+            let first = b.ss_first[blk as usize] as usize;
+            let count = b.ss_len[blk as usize] as usize;
+            for (var i: usize = 0; i < count; i += 1) {
+                stmts.push(b.ss_list[first + i]);
+            }
+        } else {
+            let first = v.firsts[body as usize] as usize;
+            let pairs = v.lens[body as usize] as usize;
+            let want = CxfTag.statements.raw();
+            for (var i: usize = 0; i < pairs; i += 1) {
+                if (v.extra[first + 2 * i] == want) {
+                    stmts.push(v.extra[first + 2 * i + 1]);
+                }
+            }
+        }
+    }
+    let value = view::num(v, arm, CxfTag.expr, 0);
+    if (value != 0) {
+        let arm_term = live(b, value) && b.n_call[value as usize] != 0 &&
+            declare::sig_never(cx, b.n_call[value as usize] - 1);
+        if (is_if_form(v, value)) {
+            stmts.push(if_statement(b, cx, v, value, is_discard, name_kind, name_val, target_type));
+        } else if (arm_term) {
+            stmts.push(synth_stmt(b, s_expression, 0, 0, t_void, 0, 0, value, 0, 0, 0, 0));
+        } else if (is_discard) {
+            stmts.push(synth_stmt(b, s_discard, 0, 0, t_void, 0, 0, value, 0, 0, 0, 0));
+        } else {
+            let sp_s = start(b, cx, v, value);
+            let sp_e = end(b, cx, v, value);
+            let place = synth_local_name(b, name_kind, name_val, target_type, sp_s, sp_e);
+            stmts.push(synth_stmt(b, s_assign, 0, 0, target_type, 0, place, value, 0, 0, 0, 0));
+        }
+    }
+    return synth_block(b, stmts.as_slice());
+}
+
+fn if_statement(b: &mut B, cx: &mut C, v: &View, e: u32, is_discard: bool, name_kind: u8,
+                name_val: u32, target_type: u32): u32 {
+    erase_statement_form(b, e);
+    let cond = view::nth(v, e, CxfTag.args, 0);
+    let then = view::nth(v, e, CxfTag.arms, 0);
+    let otherwise = view::nth(v, e, CxfTag.arms, 1);
+    let body = arm_block(b, cx, v, then, is_discard, name_kind, name_val, target_type);
+    let other = arm_block(b, cx, v, otherwise, is_discard, name_kind, name_val, target_type);
+    if (slice::eq<u8>(view::name(v, e), "if".bytes())) {
+        return synth_stmt(b, s_if, 0, 0, t_void, cond, 0, 0, body, other, 0, 0);
+    }
+    let bname_id = view::nth(v, then, CxfTag.bindings, 0);
+    var payload_t = t_void;
+    if (live(b, e)) {
+        payload_t = b.n_ann[e as usize];
+    }
+    return synth_stmt(b, s_if_let, 1, bname_id, payload_t, cond, 0, 0, body, other, 0, 0);
+}
+
+fn inert_path(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    var cur = e;
+    if (cur < b.n && live(b, cur) && b.n_over[cur as usize] != 0 &&
+        (v.subs[cur as usize] == e_name || v.subs[cur as usize] == e_match)) {
+        cur = b.n_over[cur as usize];
+    }
+    let k = kind(b, cx, v, cur);
+    if (k == e_name) {
+        return true;
+    }
+    if (k != e_member || arg_count(b, cx, v, cur) == 0) {
+        return false;
+    }
+    let base = arg(b, cx, v, cur, 0);
+    let bt = ty(b, base);
+    let rk = ref_kind(b, bt);
+    return rk != table::k_mut && rk != table::k_ptr && rk != table::k_cptr &&
+        inert_path(b, cx, v, base);
+}
+
+fn inert_operand(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    var cur = e;
+    if (cur < b.n && live(b, cur) && b.n_over[cur as usize] != 0 &&
+        v.subs[cur as usize] == e_name) {
+        cur = b.n_over[cur as usize];
+    }
+    let k = kind(b, cx, v, cur);
+    if (k == e_integer || k == e_float || k == e_boolean || k == e_null) {
+        return true;
+    }
+    if (k == e_name) {
+        return !live(b, cur) || b.n_mut[cur as usize] == 0;
+    }
+    if (k == e_member) {
+        if (!inert_path(b, cx, v, cur) || arg_count(b, cx, v, cur) == 0) {
+            return false;
+        }
+        let a0 = arg(b, cx, v, cur, 0);
+        return inert_operand(b, cx, v, a0);
+    }
+    if (k == e_borrow) {
+        if (arg_count(b, cx, v, cur) == 0) {
+            return false;
+        }
+        let a0 = arg(b, cx, v, cur, 0);
+        return inert_path(b, cx, v, a0);
+    }
+    return cflag(b, cur) != c_none;
+}
+
+fn hoist_visit(b: &mut B, cx: &mut C, v: &View, e: u32, borrowed: bool, mark: usize,
+               hoisted: &mut ArrayList<u32>, blocked: &mut bool) {
+    if (e == 0 || *blocked || b.stop) {
+        return;
+    }
+    if (in_statement_forms(b, mark, e)) {
+        let t = ty(b, e);
+        let mv = type_needs_move(b, cx, v, t);
+        if (mv == 2) {
+            punt(b, "if-form-move".bytes());
+            return;
+        }
+        if (borrowed) {
+            let cl = type_needs_cleanup(b, cx, v, t);
+            if (cl == 2) {
+                punt(b, "if-form-move".bytes());
+                return;
+            }
+            if (cl == 1) {
+                *blocked = true;
+                return;
+            }
+        }
+        if (b.unit_punted) {
+            punt(b, "if-form-counter".bytes());
+            return;
+        }
+        b.if_form_locals += 1;
+        let n = b.if_form_locals;
+        let sp_s = start(b, cx, v, e);
+        let sp_e = end(b, cx, v, e);
+        let local = synth_binding(b, 2, n, t);
+        let form = if_statement(b, cx, v, e, false, 2, n, t);
+        var read = synth_local_name(b, 2, n, t, sp_s, sp_e);
+        if (!borrowed && mv == 1) {
+            read = synth_move(b, read, t, sp_s, sp_e);
+        }
+        touch(b, e);
+        b.n_over[e as usize] = read;
+        hoisted.push(local);
+        hoisted.push(form);
+        if (live(b, e) && (b.n_opt[e as usize] != t_none || b.n_wrap[e as usize] != t_none)) {
+            *blocked = true;
+        }
+        return;
+    }
+    if (e < b.n && v.subs[e as usize] == e_name && live(b, e) && b.n_over[e as usize] != 0) {
+        hoist_visit(b, cx, v, b.n_over[e as usize], borrowed, mark, hoisted, blocked);
+        if (live(b, e) && (b.n_opt[e as usize] != t_none || b.n_wrap[e as usize] != t_none)) {
+            *blocked = true;
+        }
+        return;
+    }
+    let k = kind(b, cx, v, e);
+    if (k == e_match || (k == e_binary &&
+        (slice::eq<u8>(text(b, cx, v, e), "&&".bytes()) ||
+         slice::eq<u8>(text(b, cx, v, e), "||".bytes()) ||
+         slice::eq<u8>(text(b, cx, v, e), "??".bytes())))) {
+        if (arg_count(b, cx, v, e) > 0) {
+            let a0 = arg(b, cx, v, e, 0);
+            hoist_visit(b, cx, v, a0, false, mark, hoisted, blocked);
+        }
+        *blocked = true;
+        return;
+    }
+    if (k == e_borrow && e < b.n && v.subs[e as usize] == e_borrow &&
+        live(b, e) && b.n_as[e as usize] == e_subslice + 1) {
+        let idx = view::nth(v, e, CxfTag.args, 0);
+        let n = arg_count(b, cx, v, idx);
+        for (var j: u32 = 0; j < n; j += 1) {
+            let aj = arg(b, cx, v, idx, j);
+            hoist_visit(b, cx, v, aj, false, mark, hoisted, blocked);
+        }
+        *blocked = true;
+        return;
+    }
+    if (k == e_borrow && arg_count(b, cx, v, e) > 0) {
+        let a0 = arg(b, cx, v, e, 0);
+        if (inert_path(b, cx, v, a0)) {
+            if (live(b, e) && (b.n_opt[e as usize] != t_none || b.n_wrap[e as usize] != t_none)) {
+                *blocked = true;
+            }
+            return;
+        }
+    }
+    let borrows = k == e_borrow;
+    var n = arg_count(b, cx, v, e);
+    if (n > 1 && assert_node(b, cx, v, e, k)) {
+        n = 1;
+    }
+    let op_first = e >= b.n && k == e_call &&
+        (b.sy_len[(e - b.n) as usize] == index_text ||
+         b.sy_len[(e - b.n) as usize] == index_mut_text);
+    for (var step: u32 = 0; step < n; step += 1) {
+        var ak = step;
+        if (op_first && n > 1) {
+            ak = (step + 1) % n;
+        }
+        let child_e = arg(b, cx, v, e, ak);
+        hoist_visit(b, cx, v, child_e, borrows, mark, hoisted, blocked);
+    }
+    if (!inert_operand(b, cx, v, e) ||
+        (live(b, e) && (b.n_opt[e as usize] != t_none || b.n_wrap[e as usize] != t_none))) {
+        *blocked = true;
+    }
+}
+
+fn hoist_statement_forms(b: &mut B, cx: &mut C, v: &View, kids: &mut ArrayList<u32>, i: usize,
+                         mark: usize): usize {
+    let st = (*kids)[i];
+    let sk = v.subs[st as usize];
+    var hoisted = ArrayList<u32>.new();
+    var blocked = false;
+    if (sk == s_binding || sk == s_expression || sk == s_discard || sk == s_return) {
+        hoist_visit(b, cx, v, view::num(v, st, CxfTag.expr, 0), false, mark, &mut hoisted, &mut blocked);
+    } else if (sk == s_assign) {
+        let op = view::text(v, view::num(v, st, CxfTag.op, 0));
+        let place = view::num(v, st, CxfTag.place, 0);
+        if (slice::eq<u8>(op, "=".bytes()) && place != 0 && inert_path(b, cx, v, place)) {
+            hoist_visit(b, cx, v, view::num(v, st, CxfTag.expr, 0), false, mark, &mut hoisted, &mut blocked);
+        }
+    } else if (sk == s_if || sk == s_if_let) {
+        hoist_visit(b, cx, v, view::num(v, st, CxfTag.condition, 0), false, mark, &mut hoisted, &mut blocked);
+    } else if (sk == s_match) {
+        let m = view::num(v, st, CxfTag.expr, 0);
+        if (m != 0 && kind(b, cx, v, m) == e_match && arg_count(b, cx, v, m) > 0) {
+            let a0 = arg(b, cx, v, m, 0);
+            hoist_visit(b, cx, v, a0, false, mark, &mut hoisted, &mut blocked);
+        }
+    }
+    if (b.stop) {
+        return i;
+    }
+    for (var k: usize = 0; k < hoisted.len(); k += 1) {
+        insert_stmt(kids, i + k, hoisted[k]);
+    }
+    return i + hoisted.len();
+}
+
+fn if_statement_form(b: &mut B, cx: &mut C, v: &View, kids: &mut ArrayList<u32>, idx: usize,
+                     mark: usize) {
+    var i = idx;
+    let child = (*kids)[i];
+    let ck = v.subs[child as usize];
+    let top = view::num(v, child, CxfTag.expr, 0);
+    if (top != 0 && in_statement_forms(b, mark, top)) {
+        if (ck == s_binding) {
+            let t = own_type(b, child);
+            let form = if_statement(b, cx, v, top, false, 1, v.texts[child as usize], t);
+            touch(b, child);
+            b.n_as[child as usize] = 1;
+            insert_stmt(kids, i + 1, form);
+            i += 1;
+        } else if (ck == s_return) {
+            if (b.unit_punted) {
+                punt(b, "if-form-counter".bytes());
+                return;
+            }
+            let t = ty(b, top);
+            let mv = type_needs_move(b, cx, v, t);
+            if (mv == 2) {
+                punt(b, "if-form-move".bytes());
+                return;
+            }
+            b.if_form_locals += 1;
+            let n = b.if_form_locals;
+            let sp_s = start(b, cx, v, top);
+            let sp_e = end(b, cx, v, top);
+            let local = synth_binding(b, 2, n, t);
+            let form = if_statement(b, cx, v, top, false, 2, n, t);
+            var read = synth_local_name(b, 2, n, t, sp_s, sp_e);
+            if (mv == 1) {
+                read = synth_move(b, read, t, sp_s, sp_e);
+            }
+            touch(b, child);
+            b.n_over[child as usize] = read;
+            insert_stmt(kids, i, local);
+            insert_stmt(kids, i + 1, form);
+            i += 2;
+        } else if (ck == s_discard || ck == s_expression) {
+            let tt = ty(b, top);
+            (*kids)[i] = if_statement(b, cx, v, top, true, 0, 0, tt);
+        } else if (ck == s_assign) {
+            let op = view::text(v, view::num(v, child, CxfTag.op, 0));
+            let place = view::num(v, child, CxfTag.place, 0);
+            if (slice::eq<u8>(op, "=".bytes()) && place != 0 &&
+                v.subs[place as usize] == e_name &&
+                (!live(b, place) || b.n_over[place as usize] == 0) &&
+                lookup(b, cx, v, place) != no_local) {
+                let pt = ty(b, place);
+                (*kids)[i] = if_statement(b, cx, v, top, false, 1, v.texts[place as usize], pt);
+            }
+        }
+    }
+    if (b.statement_forms.len() > mark) {
+        i = hoist_statement_forms(b, cx, v, kids, i, mark);
+        if (b.stop) {
+            return;
+        }
+    }
+    if (b.statement_forms.len() > mark) {
+        let bad = b.statement_forms[b.statement_forms.len() - 1];
+        say(b, "an `if` expression with nested control flow, `break` / `continue` or `if let name = ..` in an arm runs before its statement, so the statement may evaluate only constants and immutable locals before it, and not in a `match` arm or after `&&` / `||` / `??`; bind it with `let` first".bytes());
+        fail_node(b, cx, v, "E0901".bytes(), bad);
+    }
 }
 
 // TypeId `t` holds no result and no linear value (contains_result / contains_linear false):
@@ -9010,6 +9731,58 @@ fn indent(out: &mut ArrayList<u8>, depth: u32) {
 }
 
 fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
+    if ((s & ss_bit) != 0) {
+        let idx = (s ^ ss_bit) as usize;
+        indent(&mut b.out, depth);
+        b.out.extend_from_slice("s ".bytes());
+        number(&mut b.out, b.ss_kind[idx] as u64);
+        b.out.push(b' ');
+        let nk = b.ss_name_kind[idx];
+        let nv = b.ss_name_val[idx];
+        if (nk == 1) {
+            quote(&mut b.out, view::text(v, nv));
+        } else if (nk == 2) {
+            var nbuf = ArrayList<u8>.new();
+            nbuf.extend_from_slice("$if".bytes());
+            number(&mut nbuf, nv as u64);
+            quote(&mut b.out, nbuf.as_slice());
+        } else {
+            quote(&mut b.out, "".bytes());
+        }
+        b.out.push(b' ');
+        put_type(b, b.ss_type[idx]);
+        b.out.push(b'\n');
+        let cond = b.ss_cond[idx];
+        if (cond != 0) {
+            dump_expr(b, cx, v, cond, depth + 1);
+        }
+        let place = b.ss_place[idx];
+        if (place != 0) {
+            dump_expr(b, cx, v, place, depth + 1);
+        }
+        let expr = b.ss_expr[idx];
+        if (expr != 0) {
+            dump_expr(b, cx, v, expr, depth + 1);
+        }
+        let first = b.ss_first[idx] as usize;
+        let count = b.ss_len[idx] as usize;
+        for (var i: usize = 0; i < count; i += 1) {
+            dump_stmt(b, cx, v, b.ss_list[first + i], depth + 1);
+        }
+        let body = b.ss_body[idx];
+        if (body != 0) {
+            dump_stmt(b, cx, v, body, depth + 1);
+        }
+        let other = b.ss_other[idx];
+        if (other != 0) {
+            dump_stmt(b, cx, v, other, depth + 1);
+        }
+        return;
+    }
+    if (v.subs[s as usize] == s_block && live(b, s) && (b.n_over[s as usize] & ss_bit) != 0) {
+        dump_stmt(b, cx, v, b.n_over[s as usize], depth);
+        return;
+    }
     indent(&mut b.out, depth);
     b.out.extend_from_slice("s ".bytes());
     number(&mut b.out, v.subs[s as usize] as u64);
@@ -9032,7 +9805,9 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
         dump_expr(b, cx, v, place, depth + 1);
     }
     var e = view::num(v, s, CxfTag.expr, 0);
-    if (live(b, s) && b.n_over[s as usize] != 0) {
+    if (v.subs[s as usize] == s_binding && live(b, s) && b.n_as[s as usize] != 0) {
+        e = 0;
+    } else if (live(b, s) && b.n_over[s as usize] != 0) {
         e = b.n_over[s as usize];
     }
     if (e != 0) {
@@ -9073,9 +9848,17 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
         d += 1;
     }
     let k = kind(b, cx, v, e);
-    if (k == e_name && live(b, e) && b.n_over[e as usize] != 0) {
+    if ((k == e_name || k == e_match) && live(b, e) && b.n_over[e as usize] != 0) {
         let top = b.n_over[e as usize];
         dump_expr(b, cx, v, top, d);
+        return;
+    }
+    if (e >= b.n && b.sy_len[(e - b.n) as usize] == if_name_text) {
+        var nbuf = ArrayList<u8>.new();
+        nbuf.extend_from_slice("$if".bytes());
+        number(&mut nbuf, b.sy_op[(e - b.n) as usize] as u64);
+        let et = own_type(b, e);
+        expr_line(b, cx, v, e, d, k, nbuf.as_slice(), et);
         return;
     }
     if (k == e_subslice && e < b.n && v.subs[e as usize] == e_borrow) {
