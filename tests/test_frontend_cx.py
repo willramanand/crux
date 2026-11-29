@@ -5374,6 +5374,57 @@ BODY_MATCH_WANT = [
 BODY_MATCH_BODIES = 12
 BODY_MATCH_FAILED = 8
 BODY_MATCH_LINES = ['s 12 "" "void"', 's 1 "c" "i32"', 'e 21 "" ']
+# c3 part 3 (D-P3.124): range indexes `xs[a..b]` / `&xs[a..b]` / `&mut xs[..b]` as views.
+BODY_RANGE_FILES = {
+    "main.cx": """module main;
+
+fn mid(xs: i32[4]): usize {
+    let s = xs[1..3];
+    return s.len();
+}
+
+fn tail(xs: &i32[4]): usize {
+    let s = &xs[2..];
+    return s.len();
+}
+
+fn edit(xs: &mut i32[4]): usize {
+    let s = &mut xs[..2];
+    return s.len();
+}
+
+fn upto(xs: i32[4]): usize {
+    let s = xs[0..=1];
+    return s.len();
+}
+
+fn wide(xs: i32[4]): usize {
+    let s = xs[1..9];
+    return s.len();
+}
+
+fn frozen(xs: i32[4]): usize {
+    let s = &mut xs[0..1];
+    return s.len();
+}
+
+fn flat(x: i32): usize {
+    let s = x[0..1];
+    return s.len();
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_RANGE_WANT = [
+    "constant slice range is out of bounds for i32[4]",
+    "an exclusive view requires a mutable place", "type 'i32' is not an array or slice",
+]
+BODY_RANGE_BODIES = 8
+BODY_RANGE_FAILED = 3
+BODY_RANGE_LINES = ['e 28 "" 221..233 "SliceMut<i32>"', 's 1 "s" "Slice<i32>"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5554,6 +5605,8 @@ def body_parity(cruxc, work):
                  BODY_MEMBER_FAILED, BODY_MEMBER_WANT, BODY_MEMBER_LINES)
     body_project(cruxc, work, "bodies-match", BODY_MATCH_FILES, BODY_MATCH_BODIES,
                  BODY_MATCH_FAILED, BODY_MATCH_WANT, BODY_MATCH_LINES)
+    body_project(cruxc, work, "bodies-range", BODY_RANGE_FILES, BODY_RANGE_BODIES,
+                 BODY_RANGE_FAILED, BODY_RANGE_WANT, BODY_RANGE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

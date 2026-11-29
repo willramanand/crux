@@ -65,6 +65,7 @@ const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
 const e_length: u8 = 27;
+const e_subslice: u8 = 28;
 // sy_len of a synthetic node whose text is its op string.
 const op_text: u32 = 0xffffffff;
 // sy_len of a synthetic receiver Borrow (`&` / `&mut`, checker.cpp receiver).
@@ -1293,6 +1294,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
             return punt(b, "null-default".bytes());
         }
+        if (k == e_index && view::num(v, e, CxfTag.range_index, 0) != 0) {
+            args = view::count(v, e, CxfTag.args);
+            if (args != 2 && args != 3) {
+                return punt(b, "range-shape".bytes());
+            }
+        }
     } else if (k != e_float && k != e_boolean && k != e_null) {
         return punt_tag(b, "expr-kind-".bytes(), k as u32);
     }
@@ -1325,6 +1332,10 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         } else if (tag == CxfTag.module_segments_hi.raw()) {
             if (k != e_call || value != 0) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.range_index.raw()) {
+            if (k != e_index) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
@@ -2528,8 +2539,17 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         attempt(b, cx, v, e, expected);
     } else if (k == e_initializer) {
         init_literal(b, cx, v, e, expected);
+    } else if (k == e_index && view::num(v, e, CxfTag.range_index, 0) != 0) {
+        subslice(b, cx, v, e, e, expected, -1);
     } else if (k == e_index) {
         subscript(b, cx, v, e);
+    } else if (k == e_borrow && ranged_operand(b, cx, v, e) != 0) {
+        var access: i32 = 0;
+        if (slice::eq<u8>(view::name(v, e), "&mut".bytes())) {
+            access = 1;
+        }
+        let idx = ranged_operand(b, cx, v, e);
+        subslice(b, cx, v, e, idx, expected, access);
     } else if (k == e_array_literal || k == e_array_repeat) {
         array_literal(b, cx, v, e, expected);
     } else if (k == e_method_call) {
@@ -3766,6 +3786,144 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     b.n_mut[e as usize] = b.n_mut[node as usize];
 }
 
+// checker.cpp subslice (L1, D632): `xs[a..b]` (index node `idx`: args base, start [, end]) as a
+// view typed on node `e` (`idx`, or the Borrow `&xs[a..b]` / `&mut xs[a..b]` it replaces, with
+// `access` 0 / 1; -1 = from `expected`). Text bases (text_slice), pointers and non-array bases
+// punt; E0102 non-array scalar, E0104 exclusive view of an immutable place, E0501 constant
+// range out of bounds.
+fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, access: i32) {
+    touch(b, idx);
+    let a0 = view::nth(v, idx, CxfTag.args, 0);
+    let a1 = view::nth(v, idx, CxfTag.args, 1);
+    var a2: u32 = 0;
+    if (view::count(v, idx, CxfTag.args) > 2) {
+        a2 = view::nth(v, idx, CxfTag.args, 2);
+    }
+    expression(b, cx, v, a0, t_none);
+    if (b.stop) {
+        return;
+    }
+    let operand = ty(b, a0);
+    let ok = ref_kind(b, operand);
+    if (ok == table::k_ptr || ok == table::k_cptr || ok == table::k_owner) {
+        punt(b, "range-pointer".bytes());
+        return;
+    }
+    let reference = ok == table::k_shared || ok == table::k_mut;
+    var node = deref_all(b, cx, v, idx, a0);
+    if (b.stop) {
+        return;
+    }
+    let bt = own_type(b, node);
+    if (bt < t_ref) {
+        say(b, "type '".bytes());
+        say(b, type_name(bt));
+        say(b, "' is not an array or slice".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), node);
+        return;
+    }
+    if (ref_kind(b, bt) != table::k_array) {
+        // A StringView base is text_slice; other nominals are E0102 / Simd lanes.
+        punt(b, "range-base".bytes());
+        return;
+    }
+    node = place_of(b, cx, v, idx, node);
+    if (node != a0) {
+        b.n_over[idx as usize] = node;
+    }
+    let want = slice_form(b, cx, expected);
+    var mutable_view = false;
+    if (reference) {
+        mutable_view = ok == table::k_mut && want != table::k_shared;
+    } else {
+        mutable_view = want == table::k_mut && b.n_mut[node as usize] != 0;
+    }
+    if (access >= 0) {
+        mutable_view = access == 1;
+        var writable = b.n_mut[node as usize] != 0;
+        if (reference) {
+            writable = ok == table::k_mut;
+        }
+        if (mutable_view && !writable) {
+            fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive view requires a mutable place".bytes());
+            return;
+        }
+    }
+    expression(b, cx, v, a1, t_usize);
+    if (b.stop) {
+        return;
+    }
+    if (a2 != 0) {
+        expression(b, cx, v, a2, t_usize);
+        if (b.stop) {
+            return;
+        }
+    }
+    if (cflag(b, a1) == c_unknown || (a2 != 0 && cflag(b, a2) == c_unknown)) {
+        punt(b, "range-const".bytes());
+        return;
+    }
+    let id = b.ty_id[(bt - t_ref) as usize];
+    let length = declare::type_second(cx, id);
+    if (length != table::unsized) {
+        let n = length as i64;
+        let has_start = cflag(b, a1) == c_int;
+        let first = cvalue(b, a1);
+        var has_end = true;
+        var last = n;
+        if (a2 != 0) {
+            has_end = cflag(b, a2) == c_int;
+            last = cvalue(b, a2);
+        }
+        if ((has_start && first > n) || (has_end && last > n) || (has_start && has_end && first > last)) {
+            say(b, "constant slice range is out of bounds for ".bytes());
+            say_ref(b, bt);
+            fail_node(b, cx, v, "E0501".bytes(), e);
+            return;
+        }
+    }
+    let element = declare::type_operand(cx, id);
+    let array = declare::make_type(cx, table::k_array, element, table::unsized);
+    var form = table::k_shared;
+    if (mutable_view) {
+        form = table::k_mut;
+    }
+    let view_id = declare::make_type(cx, form, array, 0);
+    let t = code_of(b, cx, view_id);
+    if (t == t_none) {
+        punt(b, "range-type".bytes());
+        return;
+    }
+    set_type(b, idx, t);
+    set_type(b, e, t);
+    b.n_as[e as usize] = e_subslice + 1;
+}
+
+// Borrow `e`'s operand when it is a range index (`&xs[a..b]`), else 0.
+fn ranged_operand(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    if (e >= b.n) {
+        return 0;
+    }
+    let a = view::nth(v, e, CxfTag.args, 0);
+    if (a == 0 || v.subs[a as usize] != e_index || view::num(v, a, CxfTag.range_index, 0) == 0) {
+        return 0;
+    }
+    return a;
+}
+
+// Expected code `t` is a view (`&[T]` / `&mut [T]`): its form (k_shared / k_mut), else 0.
+fn slice_form(b: &mut B, cx: &mut C, t: u32): u8 {
+    let rk = ref_kind(b, t);
+    if (rk != table::k_shared && rk != table::k_mut) {
+        return 0;
+    }
+    let inner = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+    if (declare::type_kind(cx, inner) != table::k_array || declare::type_second(cx, inner) != table::unsized) {
+        return 0;
+    }
+    return rk;
+}
+
 // checker.cpp array_place's Temporary: a non-place array base `node` of `e` held in one.
 fn place_of(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
     let nk = kind(b, cx, v, node);
@@ -4546,17 +4704,31 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     }
     if (k == e_index) {
         let a0 = view::nth(v, e, CxfTag.args, 0);
-        var base = hint(b, cx, v, a0);
+        let written = hint(b, cx, v, a0);
+        var base = written;
         var rk = ref_kind(b, base);
         while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
             let element = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
             base = code_of(b, cx, element);
             rk = ref_kind(b, base);
         }
+        let ranged = e < b.n && view::num(v, e, CxfTag.range_index, 0) != 0;
+        if (ranged && base != t_none && base == string_view(b, cx)) {
+            return base; // L1 slice 4: text slices are text
+        }
         if (rk != table::k_array) {
             return t_none;
         }
         let element = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
+        if (ranged) {
+            let array = declare::make_type(cx, table::k_array, element, table::unsized);
+            var form = table::k_shared;
+            if (ref_kind(b, written) == table::k_mut) {
+                form = table::k_mut;
+            }
+            let view_id = declare::make_type(cx, form, array, 0);
+            return code_of(b, cx, view_id);
+        }
         return code_of(b, cx, element);
     }
     return t_none;
@@ -4673,6 +4845,18 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     if (k == e_name && live(b, e) && b.n_over[e as usize] != 0) {
         let top = b.n_over[e as usize];
         dump_expr(b, cx, v, top, d);
+        return;
+    }
+    if (k == e_subslice && e < b.n && v.subs[e as usize] == e_borrow) {
+        // `&xs[a..b]`: the Subslice took the Borrow's place (and span).
+        let idx = view::nth(v, e, CxfTag.args, 0);
+        let et = own_type(b, e);
+        expr_line(b, cx, v, e, d, k, "".bytes(), et);
+        let n = arg_count(b, cx, v, idx);
+        for (var i: u32 = 0; i < n; i += 1) {
+            let child = arg(b, cx, v, idx, i);
+            dump_expr(b, cx, v, child, d + 1);
+        }
         return;
     }
     let t = text(b, cx, v, e);
