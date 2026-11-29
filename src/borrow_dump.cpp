@@ -94,8 +94,8 @@ void write_borrow_dump(const Program& program, const std::vector<BorrowFnRecord>
         std::string error;
         if (!borrow_hook(program, fns, body, error)) {
             program.units[0]->source->fail("E9000",
-                                           "internal compiler error: Crux borrow checker " +
-                                               error + "; please report",
+                                           "internal compiler error: Crux borrow checker " + error +
+                                               "; please report",
                                            {0, 0});
         }
     } else {

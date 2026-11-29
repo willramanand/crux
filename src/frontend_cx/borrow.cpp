@@ -58,16 +58,15 @@ CxfBorrowStatus borrow_words(CxfSession* session, const Facts& facts, CxfBorrowe
     CxfBorrowInput input{};
     input.words = null_words ? nullptr : facts.words.data();
     input.word_count = facts.words.size();
-    input.bytes = null_bytes ? nullptr
-                  : facts.bytes.empty()
-                      ? &no_bytes
-                      : reinterpret_cast<const uint8_t*>(facts.bytes.data());
+    input.bytes = null_bytes            ? nullptr
+                  : facts.bytes.empty() ? &no_bytes
+                                        : reinterpret_cast<const uint8_t*>(facts.bytes.data());
     input.byte_len = facts.bytes.size();
     return cxf_borrow(session, &input, out);
 }
 
-bool borrow_hook(const Program& program, const std::vector<BorrowFnRecord>& fns,
-                 std::string& body, std::string& error) {
+bool borrow_hook(const Program& program, const std::vector<BorrowFnRecord>& fns, std::string& body,
+                 std::string& error) {
     CxfSession* session = thread_session();
     if (!session) {
         error = "has no session";
