@@ -253,6 +253,14 @@ P3.6: rehydrate <= 15% of cold wall, cold 100k wall <= 0.6x C++ path, one-body <
   at 31 (selftest refusal row past 31), so C records by value pick c_aggregate_rule (Win64 / SysV /
   AAPCS64) on the Crux side. Simd types are scalar-kind table entries named `Simd<T, N>` (the C++
   primitive name), no new kind.
+- D-P3.43 (P3.4b s7d) check_associated_consts ports a subset: the interface in this unit and a
+  one-unit module (else `conform-consts`), a plain named const type (no `Self`, the C++ E0901 lives
+  in the interface's unit), types compared by TypeId; a mismatch reports only when the const is the
+  provable literal subset (const_literal), since C++ skips a poisoned const.
+- D-P3.44 (P3.4b s7d) A requirement naming `Self.Name` the conformance lacks resolves to void while
+  requirements re-resolve and is flagged (rq_missing); only comparing that requirement punts
+  (`conform-assoc-self`, the C++ E0102 at match time). A conditional head's bounds run through
+  parameter_bounds with tp = no_index (checked, nothing kept or dumped).
 - D-P3.60 (P3.3b) Load walk = Crux decides, host answers: ABI 6 `cxf_load(session, CxfLoadInput{facts, context,
   query}, CxfResolved)`; resolve.cx `run_load` runs the slice-1 walk with every file-system question sent to a
   per-call query callback (ops probe / load / report / forget / complete / within; reply = bounded words + bytes,
@@ -904,3 +912,17 @@ signature_matches), qualified members (IS1 A6), interface args, then the claim p
 consts (check_associated_consts, conform-consts), the s7c punts; instance requests; then s8 c6 + c7,
 `p_` display, the 0-hit punts above. Shrink test_frontend_cx S7_TAILS as each lands (now
 conform-conditional + conform-qualified).
+
+s7d built (p3-4b12, D-P3.43 / D-P3.44; one commit each): generic owners (template_scope +
+parametric target, conformance_key), qualified members (`qualified` map, entry lookup first, E0413
+unused in map order; other homes / arg lists punt conform-qualified-order), interface args
+(resolve_interface with defaults via job_default, E0102 counts, claims / E0418 by args), associated
+consts (D-P3.43), qualified + Index/IndexMut-shared associated definitions, lazy `Self.Name`
+(D-P3.44), conditional conformances (list form of the owner, register_conditions E0901, E0419
+bounded_requirement_fails), instance interface args. Corpus 1612 checked, 418 -> 0 tail units, 0
+diffs; S7_TAILS empty. Tests: `interface-arguments`, `qualified-list-members`, `associated-consts`,
+`qualified-associated-types`, `conditional-conformances`, `instance-interface-argument`,
+`index-pair-output`. 0-hit punts left: conform-consts (foreign / multi-unit), conform-assoc-bound
+(check_associated_bounds), conform-assoc-self, conform-conditional (target_conditions),
+conform-qualified-order / -target, conform-args-self. Carry (in order): instance requests
+(check_instance_bounds: new dump facts), s8 c6 + c7, `p_` display, the 0-hit punts.
