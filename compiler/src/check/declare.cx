@@ -760,6 +760,10 @@ struct Sig {
     nf_type: ArrayList<u32>;
     /// Per field: field_public | field_package.
     nf_pub: ArrayList<u8>;
+    /// Per enum nominal (index; no_index = not recorded) its checked payload field types, all
+    /// variants in order: first into `ne_type` (payload_type).
+    ne_at: ArrayList<u32>;
+    ne_type: ArrayList<u32>;
     /// P3.4a c3: per fn (parallel to fn_node, sized by sigs_run) its checked signature for the
     /// bodies pass (check/body.cx): parameter types from `fs_first` in `fs_pool` (no_index = not
     /// recorded), count, result; `fs_last` = the result sig_lines just wrote.
@@ -831,6 +835,8 @@ fn Sig.new(): Sig {
         nf_name: ArrayList<u32>.new(),
         nf_type: ArrayList<u32>.new(),
         nf_pub: ArrayList<u8>.new(),
+        ne_at: ArrayList<u32>.new(),
+        ne_type: ArrayList<u32>.new(),
         fs_first: ArrayList<u32>.new(),
         fs_count: ArrayList<u32>.new(),
         fs_result: ArrayList<u32>.new(),
@@ -895,6 +901,8 @@ fn Sig.reset(self: &mut Sig) {
     self.nf_name.clear();
     self.nf_type.clear();
     self.nf_pub.clear();
+    self.ne_at.clear();
+    self.ne_type.clear();
     self.fs_first.clear();
     self.fs_count.clear();
     self.fs_result.clear();
@@ -9955,6 +9963,20 @@ pub fn member_field_type(c: &mut C, t: u32, j: u32): u32 {
     return c.s.nf_type[(c.s.nf_at[n - 1] + j) as usize];
 }
 
+/// plain_enum TypeId `t`'s payload field `j` (0-based over all variants in order): its checked
+/// TypeId, else 0 (not recorded).
+pub fn payload_type(c: &mut C, t: u32, j: u32): u32 {
+    let n = nominal_of(c, t);
+    if (n == 0 || n - 1 >= c.s.ne_at.len() || c.s.ne_at[n - 1] == no_index) {
+        return 0;
+    }
+    let at = (c.s.ne_at[n - 1] + j) as usize;
+    if (at >= c.s.ne_type.len()) {
+        return 0;
+    }
+    return c.s.ne_type[at];
+}
+
 /// Field index `i` (member_fields - 1 + j): field_public | field_package.
 pub fn member_field_flags(c: &mut C, i: u32): u8 {
     return c.s.nf_pub[i as usize];
@@ -11307,6 +11329,7 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
         return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
     }
     var names = ArrayList<u32>.new();
+    let ne_first = c.s.ne_type.len() as u32;
     // The `wraps` variants: name, target, field span (check_wraps).
     var w_var = ArrayList<u32>.new();
     var w_type = ArrayList<u32>.new();
@@ -11399,8 +11422,13 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
                 w_end.push(end);
             }
             field_line(c, "      field ", name, t);
+            c.s.ne_type.push(t);
         }
     }
+    while (c.s.ne_at.len() <= k) {
+        c.s.ne_at.push(no_index);
+    }
+    c.s.ne_at[k] = ne_first;
     return check_wraps(c, &w_var, &w_type, &w_start, &w_end);
 }
 
