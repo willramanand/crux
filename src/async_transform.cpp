@@ -347,16 +347,16 @@ class Transform {
                 }
                 if (arm->expr && !arm->body && expression_awaits(*arm->expr)) {
                     // D1124: `p => await op,` runs as the block arm `p => { discard await op; }`.
-                    auto st = std::make_unique<Stmt>();
+                    auto value = std::make_unique<Stmt>();
                     const auto& type = arm->expr->type;
-                    st->kind = type.form == Type::Named && type.name == "void" ? Stmt::Expression
-                                                                               : Stmt::Discard;
-                    st->span = arm->expr->span;
-                    st->expr = std::move(arm->expr);
+                    value->kind = type.form == Type::Named && type.name == "void" ? Stmt::Expression
+                                                                                  : Stmt::Discard;
+                    value->span = arm->expr->span;
+                    value->expr = std::move(arm->expr);
                     arm->body = std::make_unique<Stmt>();
                     arm->body->kind = Stmt::Block;
-                    arm->body->span = st->span;
-                    arm->body->statements.push_back(std::move(st));
+                    arm->body->span = value->span;
+                    arm->body->statements.push_back(std::move(value));
                 }
                 if (arm->body && statement_awaits(*arm->body) && !scrutinee.is_place &&
                     scrutinee.type.needs_cleanup()) {
