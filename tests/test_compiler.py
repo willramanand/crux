@@ -44416,6 +44416,82 @@ fn main(): i32 {
                  for d in data['diagnostics']]
         self.assertEqual(found, [('E0835', "in call to 'needs_open': static_assert failed: "
                                   'T must be open', 9)], data)
+        # A generic conformance: `Wrap<T> impl Decode` with a hidden field fails for every T
+        # (old: skipped, so `decode<Wrap<i32>>` built and left `hidden` uninitialized).
+        data = self.reject(
+            'module main;\n'
+            'import std::json as json;\n'
+            'pub struct Wrap<T> impl json::Decode {\n'
+            '    pub v: T;\n'
+            '    hidden: i32;\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    match json::decode<Wrap<i32>>("{\\"v\\":1}") {\n'
+            '        ok(w) => { return w.v; },\n'
+            '        err(_e) => { return 9; }\n'
+            '    }\n'
+            '}\n', "E0835")
+        messages = [d["message"] for d in data["diagnostics"] if d["code"] == "E0835"]
+        self.assertEqual(messages, ["in conformance main::Wrap<T> impl Decode: static_assert "
+                                    'failed: derived Decode needs every field pub or '
+                                    '@meta::fields("all")'], data)
+        # A generic caller forwarding its parameter: checked through the instance's calls
+        # (old: only the direct concrete call was checked, so this built clean).
+        forward_main = ('module main;\n'
+                        'import std::meta;\n'
+                        'import vault;\n'
+                        'fn needs_open<T: meta::Record>() {\n'
+                        '    static_assert(!meta::has_hidden<T>(), "T must be open");\n'
+                        '}\n'
+                        'fn outer<U: meta::Record>() {\n'
+                        '    needs_open<U>();\n'
+                        '}\n'
+                        'fn main(): i32 {\n'
+                        '    outer<vault::Secret>();\n'
+                        '    discard vault::mk();\n'
+                        '    return 0;\n'
+                        '}\n')
+        src = self.module_fixture({'vault.cx': vault, 'main.cx': forward_main})
+        data = self.envelope(self.invoke('check', src, '--format', 'json'))
+        found = [(d['code'], d['message'], d['primary_span']['start_line'])
+                 for d in data['diagnostics']]
+        self.assertEqual(found, [('E0835', "in call to 'outer' (through 'needs_open'): "
+                                  'static_assert failed: T must be open', 11)], data)
+        # Reached only through an interface call on a bound (`p.probe()` in `go<P: Probe>`):
+        # the checker pass cannot follow it, the instantiator refuses the instance at build time
+        # (old: built clean).
+        dispatch_main = ('module main;\n'
+                         'import std::meta;\n'
+                         'import vault;\n'
+                         'fn needs_open<T: meta::Record>() {\n'
+                         '    static_assert(!meta::has_hidden<T>(), "T must be open");\n'
+                         '}\n'
+                         'interface Probe {\n'
+                         '    fn probe(self: &Self);\n'
+                         '}\n'
+                         'pub struct Holder<T: meta::Record> impl Probe {\n'
+                         '    pub item: T;\n'
+                         '}\n'
+                         'pub fn Holder.probe(self: &Self) {\n'
+                         '    needs_open<T>();\n'
+                         '}\n'
+                         'fn go<P: Probe>(p: &P) {\n'
+                         '    p.probe();\n'
+                         '}\n'
+                         'fn main(): i32 {\n'
+                         '    let h = Holder<vault::Secret> { item: vault::mk() };\n'
+                         '    go(&h);\n'
+                         '    return 0;\n'
+                         '}\n')
+        src = self.module_fixture({'vault.cx': vault, 'main.cx': dispatch_main})
+        exe = src.parent / ('program.exe' if os.name == 'nt' else 'program')
+        result = self.invoke('build', src, '-o', exe, '--format', 'json')
+        self.assertNotEqual(result.returncode, 0)
+        data = self.envelope(result)
+        found = [(d['code'], d['message'], d['primary_span']['start_line'])
+                 for d in data['diagnostics']]
+        self.assertEqual(found, [('E0835', "in instance 'needs_open<vault::Secret>': "
+                                  'static_assert failed: T must be open', 21)], data)
         # Positive controls: every field pub, or @meta::fields("all").
         self.accept(
             'module main;\n'

@@ -15095,6 +15095,10 @@ class Checker {
                 {current_function, e->args[0].get(), message, module.name});
             e->kind = Expr::Boolean;
             e->text = "true";
+            // The instantiator re-checks it in every instance it clones (codegen/instances.cpp),
+            // which also covers instances this pass cannot see (a generic conformance's target,
+            // a generic caller forwarding its parameter).
+            e->link_name = std::string(deferred_static_assert_mark);
             e->type = Type{"bool"};
             e->constant = Wide(1);
             e->is_place = false;
@@ -28136,15 +28140,22 @@ class Phases {
         // UA2: a deferred `static_assert` of `fn`, evaluated as its instance for `args`; the
         // failure (or a condition that still does not fold) is reported at `span` of `source`.
         lowering::IrTypes assert_types;
+        // `open_args`: some of `args` still mention type parameters (a generic conformance's
+        // target, `Wrap<T> impl Decode`); a condition that folds anyway (`meta::has_hidden` reads
+        // only the struct's own field visibility) is checked, one that does not is left to the
+        // instantiator, which re-checks every instance (codegen/instances.cpp).
         const auto check_asserts = [&](const Function& fn, const std::vector<Type>& args,
-                                       Source& source, Span span, const std::string& where) {
+                                       Source& source, Span span, const std::string& where,
+                                       bool open_args = false) {
             const auto found = asserts_by_fn.find(&fn);
             if (found == asserts_by_fn.end()) {
                 return;
             }
-            for (const auto& arg : args) {
-                if (type_mentions_parameter(arg)) {
-                    return;
+            if (!open_args) {
+                for (const auto& arg : args) {
+                    if (type_mentions_parameter(arg)) {
+                        return;
+                    }
                 }
             }
             for (const Checker::StaticAssertReq* req : found->second) {
@@ -28153,6 +28164,9 @@ class Phases {
                     *req->condition,
                     [&](const Expr& call) { return const_callee_of(program, call, false); }, hooks,
                     fn, args);
+                if (open_args && (!outcome.error.empty() || !outcome.value)) {
+                    continue;
+                }
                 if (!outcome.error.empty() || !outcome.value) {
                     source.fail("E0835",
                                 where +
@@ -28167,6 +28181,16 @@ class Phases {
         if (!default_conformance_uses.empty()) {
             for (const auto& use : default_conformance_uses) {
                 if (type_mentions_parameter(use.target)) {
+                    // UA2: `Wrap<T> impl Decode` with a hidden field fails for every T.
+                    std::vector<Type> open_args{use.target};
+                    open_args.insert(open_args.end(), use.interface_args.begin(),
+                                     use.interface_args.end());
+                    recover(*use.unit->source, [&] {
+                        check_asserts(*use.default_template, open_args, *use.unit->source, use.span,
+                                      "in conformance " + display_type(use.target) + " impl " +
+                                          use.interface->name,
+                                      true);
+                    });
                     continue;
                 }
                 std::vector<Type> start_args;
@@ -28341,17 +28365,73 @@ class Phases {
             }
         }
         if (!asserts_by_fn.empty()) {
+            // The generic fns whose instances reach a deferred assert through generic calls;
+            // `visited` = the instances already checked (each once, at its first concrete call).
+            std::unordered_set<const Function*> reaches_assert;
+            for (const auto& [fn, reqs] : asserts_by_fn) {
+                reaches_assert.insert(fn);
+            }
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (const auto& [caller, edges] : edges_by_fn) {
+                    if (reaches_assert.count(caller) != 0) {
+                        continue;
+                    }
+                    for (const auto& edge : edges) {
+                        if (reaches_assert.count(edge.callee) != 0) {
+                            reaches_assert.insert(caller);
+                            grew = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            std::set<std::pair<const Function*, std::string>> visited;
             for (size_t index : units_in_order()) {
                 if (!checkers[index]) {
                     continue;
                 }
                 for (const auto& call : checkers[index]->concrete_calls()) {
-                    if (asserts_by_fn.count(call.fn) != 0) {
-                        recover(*call.unit->source, [&] {
-                            check_asserts(*call.fn, call.args, *call.unit->source, call.call_span,
-                                          "in call to '" + call.fn->name + "'");
-                        });
+                    if (reaches_assert.count(call.fn) == 0) {
+                        continue;
                     }
+                    // UA2: through the generic calls the instance makes (`outer<U>` calling
+                    // `needs_open<U>`), each substituted, as instantiation would.
+                    std::vector<std::pair<const Function*, std::vector<Type>>> worklist{
+                        {call.fn, call.args}};
+                    recover(*call.unit->source, [&] {
+                        for (size_t pos = 0; pos < worklist.size(); ++pos) {
+                            const auto [fn, cur_args] = worklist[pos];
+                            std::string args_key;
+                            for (const auto& a : cur_args) {
+                                args_key += display_type(a) + ',';
+                            }
+                            if (!visited.emplace(fn, args_key).second) {
+                                continue;
+                            }
+                            check_asserts(*fn, cur_args, *call.unit->source, call.call_span,
+                                          "in call to '" + call.fn->name + "'" +
+                                              (fn == call.fn ? std::string()
+                                                             : " (through '" + fn->name + "')"));
+                            const auto found_edges = edges_by_fn.find(fn);
+                            if (found_edges == edges_by_fn.end()) {
+                                continue;
+                            }
+                            std::vector<std::optional<Type>> bound(cur_args.begin(),
+                                                                   cur_args.end());
+                            for (const auto& edge : found_edges->second) {
+                                if (reaches_assert.count(edge.callee) == 0) {
+                                    continue;
+                                }
+                                std::vector<Type> next_args;
+                                next_args.reserve(edge.args.size());
+                                for (const auto& a : edge.args) {
+                                    next_args.push_back(substitute_generic(program, *fn, a, bound));
+                                }
+                                worklist.emplace_back(edge.callee, std::move(next_args));
+                            }
+                        }
+                    });
                 }
             }
         }

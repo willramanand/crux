@@ -183,6 +183,10 @@ pub interface Decode {
         // UA2: checked per conformance; a hidden field could never be filled in.
         static_assert(!meta::has_hidden<Self>(),
                       "derived Decode needs every field pub or @meta::fields(\"all\")");
+        // Defense in depth: a hidden field would stay uninitialized in the decoded value.
+        if (meta::has_hidden<Self>()) {
+            return err(r.error_at_token(.wrong_type));
+        }
         let open_tok = try r.next();
         if (open_tok != .begin_object) {
             return err(r.error_at_token(.wrong_type));

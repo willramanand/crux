@@ -3121,5 +3121,8 @@ uint64_t meta_field_offset(const Program& program, const Type& type, size_t fiel
 bool meta_field_visible(const Structure& structure, const Field& field,
                         const std::string& site_module);
 bool meta_has_hidden(const Program& program, const Type& type, const std::string& site_module);
+// UA2: the `link_name` of a block `static_assert` the checker deferred to its instances (an
+// Expr::Boolean keeping args = {condition, message}); the instantiator folds it per instance.
+inline constexpr std::string_view deferred_static_assert_mark = "crux.deferred_static_assert";
 E clone_constant_expr(const Expr& e, Span span);
 } // namespace crux

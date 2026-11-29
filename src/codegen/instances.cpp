@@ -6,6 +6,7 @@
 // providing units, whose source the CGU's cache key folds (build_cache.cpp cgu_keys).
 #include "codegen/instances.hpp"
 
+#include "const_eval.hpp"
 #include "crux.hpp"
 #include "stack.hpp"
 
@@ -200,6 +201,9 @@ struct Request {
     Span span;
     size_t span_unit;
     size_t depth;
+    // UA2: the concrete call outside every generic body that started this chain (the site a
+    // deferred `static_assert` failure is reported at); unset = this request is that call.
+    std::optional<std::pair<Span, size_t>> root = std::nullopt;
 };
 
 void collect_parameters(const Function& f, const Type& t, std::set<size_t>& out) {
@@ -398,6 +402,7 @@ class Instantiator {
     // The call site that asked for the instance being cloned (E0860 span).
     Span request_span{};
     size_t request_unit = 0;
+    std::pair<Span, size_t> root_request{};
     bool expanding_concrete = false;
     bool preserve_place = false;
     std::map<int, const Expr*> const_struct_bindings;
@@ -578,6 +583,7 @@ class Instantiator {
         current = index;
         request_span = request.span;
         request_unit = request.span_unit;
+        root_request = request.root.value_or(std::pair{request.span, request.span_unit});
         current_depth = request.depth;
         current_unit = owners.back();
         const auto& g = *call.generic;
@@ -694,7 +700,8 @@ class Instantiator {
         if (expanding_concrete) {
             return;
         }
-        pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
+        pending.emplace_back(current,
+                             Request{call, span, current_unit, current_depth + 1, root_request});
         callee_units[current].insert(unit_of.at(call->generic));
     }
     // A bound method (`x.area()` on `x: &T`, D455) on the substituted receiver: the concrete
@@ -1259,6 +1266,38 @@ class Instantiator {
         n->type = opt_type;
         return n;
     }
+    // UA2: a block `static_assert` the checker deferred (its condition asks `meta::has_hidden`
+    // about a type parameter) holds per instance: the cloned condition folds here, for every
+    // instance, however it was reached (a generic conformance, a generic caller forwarding its
+    // parameter, an interface call through a bound). A failure is reported at the concrete call
+    // that started the chain.
+    void check_deferred_assert(const Expr& e) {
+        const E condition = clone(*e.args[0]);
+        const auto outcome = const_eval::expression(
+            *condition, [](const Expr&) -> const Function* { return nullptr; });
+        std::string where = "in instance '";
+        if (generic) {
+            where += generic->name;
+            if (arguments && !arguments->empty()) {
+                where += '<';
+                for (size_t i = 0; i < arguments->size(); ++i) {
+                    where += (i ? ", " : "") + display_type((*arguments)[i]);
+                }
+                where += '>';
+            }
+        }
+        where += "'";
+        const std::string& message = e.args[1] ? e.args[1]->text : std::string();
+        if (!outcome.error.empty() || !outcome.value) {
+            fail(root_request.second, "E0835",
+                 where + ": static_assert condition is not a constant: " + message,
+                 root_request.first);
+        }
+        if (*outcome.value == 0) {
+            fail(root_request.second, "E0835", where + ": static_assert failed: " + message,
+                 root_request.first);
+        }
+    }
     E clone(const Expr& e) {
         const bool keep_place = preserve_place;
         preserve_place = false;
@@ -1271,6 +1310,17 @@ class Instantiator {
             b->span = e.span;
             b->text = hidden ? "true" : "false";
             b->constant = Wide{hidden ? 1 : 0};
+            b->type = Type{"bool"};
+            return b;
+        }
+        if (e.kind == Expr::Boolean && e.link_name == deferred_static_assert_mark &&
+            e.args.size() == 2 && e.args[0]) {
+            check_deferred_assert(e);
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Boolean;
+            b->span = e.span;
+            b->text = "true";
+            b->constant = Wide{1};
             b->type = Type{"bool"};
             return b;
         }
@@ -1608,7 +1658,8 @@ class Instantiator {
             call_site->instance_call = call;
         }
         if (!expanding_concrete) {
-            pending.emplace_back(current, Request{call, span, current_unit, current_depth + 1});
+            pending.emplace_back(
+                current, Request{call, span, current_unit, current_depth + 1, root_request});
             callee_units[current].insert(unit_of.at(&closure));
         }
         return link;
