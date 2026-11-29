@@ -21954,6 +21954,9 @@ class Phases {
             }
             check_statements(*unit);
             check_conformances(*unit);
+            if (types_dump) {
+                end_conformances_unit(program, *types_dump, index);
+            }
             check_unclaimed_consts(*unit);
         }
         if (types_dump) {

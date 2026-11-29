@@ -35,6 +35,10 @@
 //       param <name> <type name>
 //       result <type name> <never>
 //     diag <code> <span> <message>     (the interface / impl target / fn loops' diagnostics)
+//     conform statement <poisoned>          (each statement record, P3.4b s7)
+//     conform list <poisoned>               (each list conformance)
+//     assoc <poisoned>                      (each module-scope `type T.Name = X;`)
+//     diag <code> <span> <message>      (check_statements + check_conformances diagnostics)
 // <traits> = `-` or the copyable / borrows / mutable_borrows digits; an interface prints as
 // `<owner module>.<name>`. Traits print `- -` while a type has none (declare stopped before
 // it). Strings are quoted as frontend_dump.cpp does. A check the error limit stops (E0002)
@@ -437,6 +441,32 @@ void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit) {
         }
         out += " 0 " + quote_text(g.link_name) + ' ' + quote_text(g.type.name.str()) +
                (g.dllimport ? " 1\n" : " 0\n");
+    }
+    diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
+    dump.field_starts[unit] = program.units[unit]->source->diagnostics.size();
+}
+
+// P3.4b s7: one unit's conformance checks (check_statements, then check_conformances): each
+// statement record's and list conformance's poisoned flag, each module-scope associated
+// definition's, then those checks' diagnostics. Lines only for a unit that has any of them.
+void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit) {
+    if (!dump.active || dump.crux || unit >= dump.sections.size()) {
+        return;
+    }
+    auto& out = dump.sections[unit];
+    const auto& module = program.units[unit]->module;
+    for (const auto& s : module.statement_records) {
+        out += s.poisoned ? "  conform statement 1\n" : "  conform statement 0\n";
+    }
+    for (const auto& d : module.conformances) {
+        if (!d.statement) {
+            out += d.poisoned ? "  conform list 1\n" : "  conform list 0\n";
+        }
+    }
+    for (const auto& d : module.associated_definitions) {
+        if (!d.statement) {
+            out += d.poisoned ? "  assoc 1\n" : "  assoc 0\n";
+        }
     }
     diagnostics_since(out, *program.units[unit], dump.field_starts, unit);
 }
