@@ -494,22 +494,38 @@ void crux_rt_crash_uninstall(void) {
 
 #else
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #define CRUX_CRASH_ERR_NOT_EXE (-1)
 #define CRUX_CRASH_ERR_ALREADY (-2)
 #define CRUX_CRASH_ERR_INVALID (-3)
+// Per-thread signal stack (the handler runs here when the thread's own stack overflowed).
+#define CRUX_CRASH_ALTSTACK_SIZE (64 * 1024)
+// How far below a thread's lowest stack address a fault still counts as an overflow: the main
+// thread's guard gap (Linux stack_guard_gap, 256 pages) and one large frame past it.
+#define CRUX_CRASH_GUARD_SLACK (1024 * 1024)
+// Report names: <16 hex ns timestamp>-<pid>-<6-digit seq>.txt (as the Windows <name>.dmp).
+#define CRUX_CRASH_NAME_CAP 64
 
 static int crux_crash_installed = 0;
 static char crux_crash_dir_posix[1024];
 static uint32_t crux_crash_keep_last = 5;
-static char crux_crash_altstack[65536];
+static uint64_t crux_crash_seq = 0;
 static stack_t crux_prev_altstack;
 static int crux_have_prev_altstack = 0;
+static void* crux_install_altstack = NULL;
+static pthread_key_t crux_altstack_key;
+static int crux_altstack_key_ok = 0;
 static struct sigaction crux_old_segv, crux_old_bus, crux_old_ill, crux_old_fpe, crux_old_abrt;
+// This thread's stack [lo, hi) for the P0007 test, recorded by the stack-init hook (never in
+// the handler: pthread_getattr_np is not async-signal-safe). 0 = unknown.
+static __thread uintptr_t crux_tls_stack_lo = 0;
+static __thread uintptr_t crux_tls_stack_hi = 0;
 
 static void crux_write_fd_str(int fd, const char* s) {
     size_t len = 0;
@@ -526,7 +542,8 @@ static void crux_write_fd_str(int fd, const char* s) {
     }
 }
 
-static void crux_fmt_u64(char* out, uint64_t val, int hex) {
+// `val` in decimal or lower-case hex, at least `width` digits (zero padded).
+static void crux_fmt_u64(char* out, uint64_t val, int hex, int width) {
     char tmp[32];
     int n = 0;
     if (hex) {
@@ -541,37 +558,231 @@ static void crux_fmt_u64(char* out, uint64_t val, int hex) {
             val /= 10;
         } while (val);
     }
+    while (n < width && n < (int)sizeof(tmp)) {
+        tmp[n++] = '0';
+    }
     for (int i = 0; i < n; ++i) {
         out[i] = tmp[n - 1 - i];
     }
     out[n] = '\0';
 }
 
-static void crux_posix_crash_handler(int signo, siginfo_t* info, void* uctx) {
-    (void)uctx;
-    char path[1152];
-    size_t dlen = 0;
-    while (crux_crash_dir_posix[dlen] && dlen + 1 < sizeof(crux_crash_dir_posix)) {
-        path[dlen] = crux_crash_dir_posix[dlen];
-        ++dlen;
+// Async-signal-safe: a fresh report name (clock_gettime, getpid and an atomic are all safe).
+static void crux_crash_name(char* out) {
+    struct timespec ts;
+    uint64_t ns = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     }
-    path[dlen++] = '/';
-    char pid_buf[32];
-    crux_fmt_u64(pid_buf, (uint64_t)getpid(), 0);
-    for (size_t i = 0; pid_buf[i] && dlen + 16 < sizeof(path); ++i) {
-        path[dlen++] = pid_buf[i];
+    uint64_t seq = __atomic_add_fetch(&crux_crash_seq, 1, __ATOMIC_RELAXED);
+    char part[32];
+    size_t n = 0;
+    crux_fmt_u64(part, ns, 1, 16);
+    for (size_t i = 0; part[i]; ++i) {
+        out[n++] = part[i];
+    }
+    out[n++] = '-';
+    crux_fmt_u64(part, (uint64_t)getpid(), 0, 1);
+    for (size_t i = 0; part[i]; ++i) {
+        out[n++] = part[i];
+    }
+    out[n++] = '-';
+    crux_fmt_u64(part, seq, 0, 6);
+    for (size_t i = 0; part[i]; ++i) {
+        out[n++] = part[i];
     }
     const char* suffix = ".txt";
     for (size_t i = 0; suffix[i]; ++i) {
-        path[dlen++] = suffix[i];
+        out[n++] = suffix[i];
     }
-    path[dlen] = '\0';
+    out[n] = '\0';
+}
 
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+// `<dir>/<name>` into `path` (cap bytes); 0 when it does not fit.
+static int crux_crash_join(char* path, size_t cap, const char* dir, const char* name) {
+    size_t n = 0;
+    for (size_t i = 0; dir[i]; ++i) {
+        if (n + 1 >= cap) {
+            return 0;
+        }
+        path[n++] = dir[i];
+    }
+    if (n + 1 >= cap) {
+        return 0;
+    }
+    path[n++] = '/';
+    for (size_t i = 0; name[i]; ++i) {
+        if (n + 1 >= cap) {
+            return 0;
+        }
+        path[n++] = name[i];
+    }
+    path[n] = '\0';
+    return 1;
+}
+
+// Whether `name` is a std-generated report name (only those are ever pruned).
+static int crux_crash_is_report_name(const char* name) {
+    size_t i = 0;
+    for (; i < 16; ++i) {
+        char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return 0;
+        }
+    }
+    if (name[i++] != '-') {
+        return 0;
+    }
+    size_t digits = 0;
+    while (name[i] >= '0' && name[i] <= '9') {
+        ++i;
+        ++digits;
+    }
+    if (digits == 0 || name[i++] != '-') {
+        return 0;
+    }
+    digits = 0;
+    while (name[i] >= '0' && name[i] <= '9') {
+        ++i;
+        ++digits;
+    }
+    return digits >= 6 && strcmp(name + i, ".txt") == 0;
+}
+
+static int crux_crash_name_cmp(const void* a, const void* b) {
+    return strcmp((const char*)a, (const char*)b);
+}
+
+// Keeps the newest `keep` std-generated reports in `dir` (names sort by timestamp first).
+// keep == 0 keeps everything. Never runs in the signal handler (opendir / qsort allocate).
+static void crux_prune_crash_dir_posix(const char* dir, uint32_t keep) {
+    if (keep == 0 || !dir || !dir[0]) {
+        return;
+    }
+    DIR* d = opendir(dir);
+    if (!d) {
+        return;
+    }
+    char (*names)[CRUX_CRASH_NAME_CAP] = NULL;
+    size_t count = 0;
+    size_t cap = 0;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        if (strlen(e->d_name) >= CRUX_CRASH_NAME_CAP || !crux_crash_is_report_name(e->d_name)) {
+            continue;
+        }
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            void* grown = realloc(names, next * CRUX_CRASH_NAME_CAP);
+            if (!grown) {
+                break;
+            }
+            names = grown;
+            cap = next;
+        }
+        memcpy(names[count], e->d_name, strlen(e->d_name) + 1);
+        ++count;
+    }
+    closedir(d);
+    if (count > keep) {
+        qsort(names, count, CRUX_CRASH_NAME_CAP, crux_crash_name_cmp);
+        for (size_t i = 0; i < count - keep; ++i) {
+            char path[1152];
+            if (crux_crash_join(path, sizeof(path), dir, names[i]) && unlink(path) != 0) {
+                break; // a file we may not remove stays the oldest: stop, never spin
+            }
+        }
+    }
+    free(names);
+}
+
+static void crux_altstack_free(void* stack) {
+    if (stack) {
+        stack_t off;
+        memset(&off, 0, sizeof(off));
+        off.ss_flags = SS_DISABLE;
+        sigaltstack(&off, NULL);
+        munmap(stack, CRUX_CRASH_ALTSTACK_SIZE);
+    }
+}
+
+static void crux_record_stack_bounds(void) {
+#if defined(__linux__)
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void* addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr && size) {
+            crux_tls_stack_lo = (uintptr_t)addr;
+            crux_tls_stack_hi = (uintptr_t)addr + size;
+        }
+        pthread_attr_destroy(&attr);
+    }
+#elif defined(__APPLE__)
+    uintptr_t hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    size_t size = pthread_get_stacksize_np(pthread_self());
+    if (hi && size) {
+        crux_tls_stack_hi = hi;
+        crux_tls_stack_lo = hi - size;
+    }
+#endif
+}
+
+// The stack-init hook (main thread at install; std threads in run_job; thread::adopt_current):
+// records the thread's stack bounds and gives it its own signal stack, freed at thread exit
+// (RO review 6). Idempotent: a thread that already has a signal stack keeps it.
+static void crux_crash_stack_init(void) {
+    crux_record_stack_bounds();
+    stack_t cur;
+    if (sigaltstack(NULL, &cur) == 0 && (cur.ss_flags & SS_DISABLE) == 0) {
+        return;
+    }
+    void* stack = mmap(NULL, CRUX_CRASH_ALTSTACK_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED) {
+        return;
+    }
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = stack;
+    ss.ss_size = CRUX_CRASH_ALTSTACK_SIZE;
+    if (sigaltstack(&ss, NULL) != 0) {
+        munmap(stack, CRUX_CRASH_ALTSTACK_SIZE);
+        return;
+    }
+    if (crux_altstack_key_ok) {
+        pthread_setspecific(crux_altstack_key, stack);
+    }
+}
+
+// P0007 = a SIGSEGV whose address lies in, or just below, the faulting thread's stack. Not the
+// si_code: main-thread guard-gap faults are SEGV_MAPERR and a write to a read-only page is
+// SEGV_ACCERR (RO review 7).
+static int crux_is_stack_overflow(int signo, const siginfo_t* info) {
+    if ((signo != SIGSEGV && signo != SIGBUS) || !info || crux_tls_stack_hi == 0) {
+        return 0;
+    }
+    uintptr_t addr = (uintptr_t)info->si_addr;
+    uintptr_t lo = crux_tls_stack_lo;
+    uintptr_t floor = lo > CRUX_CRASH_GUARD_SLACK ? lo - CRUX_CRASH_GUARD_SLACK : 0;
+    return addr >= floor && addr < crux_tls_stack_hi;
+}
+
+static void crux_posix_crash_handler(int signo, siginfo_t* info, void* uctx) {
+    (void)uctx;
+    int saved_errno = errno;
+    char name[CRUX_CRASH_NAME_CAP];
+    char path[1152];
+    crux_crash_name(name);
+    int fd = -1;
+    if (crux_crash_join(path, sizeof(path), crux_crash_dir_posix, name)) {
+        fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    }
     char num[32];
     char addr[32];
-    crux_fmt_u64(num, (uint64_t)signo, 0);
-    crux_fmt_u64(addr, info ? (uint64_t)(uintptr_t)info->si_addr : 0, 1);
+    crux_fmt_u64(num, (uint64_t)signo, 0, 1);
+    crux_fmt_u64(addr, info ? (uint64_t)(uintptr_t)info->si_addr : 0, 1, 1);
+    const int so = crux_is_stack_overflow(signo, info);
 
     if (fd >= 0) {
         crux_write_fd_str(fd, "crux-crash-1\nsignal=");
@@ -579,18 +790,36 @@ static void crux_posix_crash_handler(int signo, siginfo_t* info, void* uctx) {
         crux_write_fd_str(fd, "\naddress=0x");
         crux_write_fd_str(fd, addr);
         crux_write_fd_str(fd, "\n");
-        if (signo == SIGSEGV && info && info->si_code == SEGV_ACCERR) {
+        if (so) {
             crux_write_fd_str(fd, "error=P0007 stack overflow\n");
         }
         close(fd);
     }
     crux_write_fd_str(STDERR_FILENO, "crux-crash-1 signal=");
     crux_write_fd_str(STDERR_FILENO, num);
-    if (signo == SIGSEGV && info && info->si_code == SEGV_ACCERR) {
+    if (so) {
         crux_write_fd_str(STDERR_FILENO, " P0007 stack overflow");
     }
     crux_write_fd_str(STDERR_FILENO, "\n");
-    _exit(128 + signo);
+
+    // Re-raise under the previous disposition (SIG_DFL unless someone else had one) so a core
+    // is written when policy allows and the parent sees WIFSIGNALED (RO review 8). The signal
+    // stays blocked until this handler returns; a hardware fault re-executes into the same
+    // signal, a raised one (abort) is delivered pending.
+    const struct sigaction* old = signo == SIGSEGV  ? &crux_old_segv
+                                  : signo == SIGBUS ? &crux_old_bus
+                                  : signo == SIGILL ? &crux_old_ill
+                                  : signo == SIGFPE ? &crux_old_fpe
+                                                    : &crux_old_abrt;
+    if (sigaction(signo, old, NULL) != 0) {
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof(dfl));
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        sigaction(signo, &dfl, NULL);
+    }
+    raise(signo);
+    errno = saved_errno;
 }
 
 int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, uint32_t keep_last) {
@@ -601,21 +830,40 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
     if (crux_crash_installed) {
         return CRUX_CRASH_ERR_ALREADY;
     }
-    if (!dir_utf8 || dir_len == 0 || dir_len >= sizeof(crux_crash_dir_posix)) {
+    if (!dir_utf8 || dir_len == 0 || dir_len >= sizeof(crux_crash_dir_posix) ||
+        memchr(dir_utf8, '\0', dir_len) != NULL) {
         return CRUX_CRASH_ERR_INVALID;
     }
     memcpy(crux_crash_dir_posix, dir_utf8, dir_len);
     crux_crash_dir_posix[dir_len] = '\0';
+    while (dir_len > 1 && crux_crash_dir_posix[dir_len - 1] == '/') {
+        crux_crash_dir_posix[--dir_len] = '\0';
+    }
     crux_crash_keep_last = keep_last;
+    // Room for this run's fault report within keep_last (the handler cannot prune).
+    crux_prune_crash_dir_posix(crux_crash_dir_posix, keep_last > 1 ? keep_last - 1 : keep_last);
 
-    stack_t ss;
-    ss.ss_sp = crux_crash_altstack;
-    ss.ss_size = sizeof(crux_crash_altstack);
-    ss.ss_flags = 0;
-    if (sigaltstack(&ss, &crux_prev_altstack) != 0) {
+    if (!crux_altstack_key_ok && pthread_key_create(&crux_altstack_key, crux_altstack_free) == 0) {
+        crux_altstack_key_ok = 1;
+    }
+    // The installing thread: its own signal stack, restored at uninstall.
+    void* stack = mmap(NULL, CRUX_CRASH_ALTSTACK_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED) {
         return errno;
     }
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = stack;
+    ss.ss_size = CRUX_CRASH_ALTSTACK_SIZE;
+    if (sigaltstack(&ss, &crux_prev_altstack) != 0) {
+        int err = errno;
+        munmap(stack, CRUX_CRASH_ALTSTACK_SIZE);
+        return err;
+    }
+    crux_install_altstack = stack;
     crux_have_prev_altstack = 1;
+    crux_record_stack_bounds();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -627,6 +875,8 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
     sigaction(SIGILL, &sa, &crux_old_ill);
     sigaction(SIGFPE, &sa, &crux_old_fpe);
     sigaction(SIGABRT, &sa, &crux_old_abrt);
+    // std threads (run_job) and adopted threads get their own signal stack (RO review 6).
+    crux_rt_set_thread_stack_init_hook(crux_crash_stack_init);
     crux_crash_installed = 1;
     return 0;
 }
@@ -634,19 +884,33 @@ int crux_rt_crash_install(const char* dir_utf8, size_t dir_len, int dump_kind, u
 int crux_rt_crash_dump_now(const char* dir_utf8, size_t dir_len, int dump_kind,
                            uint32_t keep_last) {
     (void)dump_kind;
-    (void)keep_last;
-    if (!dir_utf8 || dir_len == 0 || dir_len >= 1024) {
+    if (!dir_utf8 || dir_len == 0 || dir_len >= 1024 || memchr(dir_utf8, '\0', dir_len) != NULL) {
         return CRUX_CRASH_ERR_INVALID;
     }
+    char dir[1024];
+    memcpy(dir, dir_utf8, dir_len);
+    dir[dir_len] = '\0';
+    while (dir_len > 1 && dir[dir_len - 1] == '/') {
+        dir[--dir_len] = '\0';
+    }
+    char name[CRUX_CRASH_NAME_CAP];
     char path[1152];
-    memcpy(path, dir_utf8, dir_len);
-    snprintf(path + dir_len, sizeof(path) - dir_len, "/%ld.txt", (long)getpid());
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    crux_crash_name(name);
+    if (!crux_crash_join(path, sizeof(path), dir, name)) {
+        return CRUX_CRASH_ERR_INVALID;
+    }
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) {
         return errno;
     }
     crux_write_fd_str(fd, "crux-crash-1\ndump=manual\n");
     close(fd);
+    // While the handler is installed, keep one slot for a fault report.
+    uint32_t keep = keep_last;
+    if (crux_crash_installed && keep > 1) {
+        keep -= 1;
+    }
+    crux_prune_crash_dir_posix(dir, keep);
     return 0;
 }
 
@@ -654,13 +918,17 @@ void crux_rt_crash_uninstall(void) {
     if (!crux_crash_installed) {
         return;
     }
+    crux_rt_set_thread_stack_init_hook(NULL);
     sigaction(SIGSEGV, &crux_old_segv, NULL);
     sigaction(SIGBUS, &crux_old_bus, NULL);
     sigaction(SIGILL, &crux_old_ill, NULL);
     sigaction(SIGFPE, &crux_old_fpe, NULL);
     sigaction(SIGABRT, &crux_old_abrt, NULL);
     if (crux_have_prev_altstack) {
-        sigaltstack(&crux_prev_altstack, NULL);
+        if (sigaltstack(&crux_prev_altstack, NULL) == 0 && crux_install_altstack) {
+            munmap(crux_install_altstack, CRUX_CRASH_ALTSTACK_SIZE);
+        }
+        crux_install_altstack = NULL;
         crux_have_prev_altstack = 0;
     }
     crux_crash_installed = 0;

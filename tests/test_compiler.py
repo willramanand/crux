@@ -37636,6 +37636,116 @@ fn main(): i32 {
         self.assertEqual(built.returncode, 0, self.envelope(built))
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout * SCALE)
 
+    def test_ro6_posix_crash_threads_reraise_and_names(self):
+        # RO review 6-9 (POSIX half of runtime/crash.c). Old code: one static signal stack on
+        # the installing thread only (a std thread's overflow died with no report), SEGV_ACCERR
+        # as the P0007 test (a write to a read-only page said "stack overflow"), _exit(128+n)
+        # instead of the signal (no core, no WIFSIGNALED), fixed <pid>.txt names (a fault after
+        # dump_now lost its report) and dump_now ignoring keep_last.
+        if os.name == "nt":
+            self.skipTest("POSIX signal handler")
+        import re
+        import signal
+        name_re = re.compile(r"^[0-9a-f]{16}-\d+-\d{6}\.txt$")
+        prelude = (
+            "module main;\n"
+            "import std::crash;\n"
+            "import std::crash::CrashConfig;\n"
+            "import std::hint;\n"
+            "import std::memory::core as memory;\n"
+            "import std::thread;\n"
+            "fn blow(n: u64): u64 {\n"
+            "    var buf: u8[4096] = [0; 4096];\n"
+            "    buf[0] = (n & 0xFF) as u8;\n"
+            "    let x = hint::black_box(buf[0]) as u64;\n"
+            "    if (n > 0) {\n"
+            "        return x + blow(n - 1);\n"
+            "    }\n"
+            "    return x;\n"
+            "}\n"
+        )
+        work_dir = Path(tempfile.mkdtemp(dir=str(self.fixture("module d;\n").parent)))
+        try:
+            def program(dir_path, body):
+                esc = str(dir_path).replace("\\", "\\\\")
+                return (prelude + "fn main(): i32 {\n"
+                        f"    let dir = \"{esc}\";\n"
+                        "    let g = match crash::install(CrashConfig.new(dir)) {\n"
+                        "        ok(v) => move v,\n"
+                        "        err(_) => { return 1; },\n"
+                        "    };\n" + body +
+                        "    discard move g;\n"
+                        "    return 0;\n"
+                        "}\n")
+
+            # 9: keep_last holds without a handler too (3 dumps, keep 2).
+            keep_dir = work_dir / "keep"
+            keep_dir.mkdir()
+            esc = str(keep_dir).replace("\\", "\\\\")
+            self.native(
+                prelude + "fn main(): i32 {\n"
+                f"    let dir = \"{esc}\";\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 1; } }\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 2; } }\n"
+                "    match crash::dump_now(dir, .mini, 2) { ok() => {}, err(_) => { return 3; } }\n"
+                "    return 0;\n"
+                "}\n", exit_code=0, mode="debug")
+            kept = sorted(p.name for p in keep_dir.iterdir())
+            self.assertEqual(len(kept), 2, kept)
+            for n in kept:
+                self.assertRegex(n, name_re)
+
+            # 8 + 9: a fault after dump_now gets its own report; the process dies by the signal.
+            fault_dir = work_dir / "fault"
+            fault_dir.mkdir()
+            run = self._ro_crash_run(program(fault_dir,
+                "    match crash::dump_now(dir, .mini, 5) { ok() => {}, err(_) => { return 2; } }\n"
+                "    let addr = hint::black_box(0x1000 as usize);\n"
+                "    unsafe {\n"
+                "        let p = memory::transmute<u32*>(addr);\n"
+                "        *p = 0x1234;\n"
+                "    }\n"), "fault")
+            self.assertEqual(run.returncode, -signal.SIGSEGV, run.stderr)
+            reports = sorted(fault_dir.iterdir())
+            self.assertEqual(len(reports), 2, [p.name for p in reports])
+            texts = [p.read_text(encoding="utf-8") for p in reports]
+            for p in reports:
+                self.assertRegex(p.name, name_re)
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
+            self.assertTrue(any("dump=manual" in t for t in texts), texts)
+            self.assertTrue(any(f"signal={int(signal.SIGSEGV)}" in t for t in texts), texts)
+            self.assertFalse(any("P0007" in t for t in texts), texts)
+
+            # 7: a write to a read-only page is no stack overflow.
+            ro_dir = work_dir / "ro"
+            ro_dir.mkdir()
+            run = self._ro_crash_run(program(ro_dir,
+                "    let s = \"read-only bytes\";\n"
+                "    let addr = hint::black_box(memory::transmute<usize>(s.as_ptr()));\n"
+                "    unsafe {\n"
+                "        let p = memory::transmute<u8*>(addr);\n"
+                "        *p = 0x41;\n"
+                "    }\n"), "rowrite")
+            self.assertEqual(run.returncode, -signal.SIGSEGV, run.stderr)
+            self.assertIn("crux-crash-1", run.stderr)
+            self.assertNotIn("P0007", run.stderr)
+
+            # 6 + 7: a std thread's stack overflow runs the handler on that thread's own signal
+            # stack and is reported as P0007.
+            th_dir = work_dir / "thread"
+            th_dir.mkdir()
+            run = self._ro_crash_run(program(th_dir,
+                "    let h = thread::start(fn (): u64 { return blow(hint::black_box(2000 as u64)); });\n"
+                "    let r = h.join();\n"
+                "    if ((r & 1) == 7) { return 3; }\n"), "thread_so")
+            self.assertEqual(run.returncode, -signal.SIGSEGV, run.stderr)
+            self.assertIn("P0007 stack overflow", run.stderr)
+            th_reports = list(th_dir.iterdir())
+            self.assertEqual(len(th_reports), 1, [p.name for p in th_reports])
+            self.assertIn("P0007 stack overflow", th_reports[0].read_text(encoding="utf-8"))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     def test_ro10_windows_crash_prune_dacl_and_chain(self):
         # RO review 8 + 10 (Windows half of runtime/crash.c). Old code: the keep_last prune
         # loop retried a file it could not delete forever (a dump held open by a debugger hung
