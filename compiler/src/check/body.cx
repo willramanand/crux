@@ -59,6 +59,7 @@ const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
 const e_new: u8 = 19;
 const e_variant: u8 = 20;
+const e_match: u8 = 21;
 const e_try: u8 = 22;
 const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
@@ -82,6 +83,7 @@ const s_for: u8 = 7;
 const s_return: u8 = 8;
 const s_break: u8 = 9;
 const s_continue: u8 = 10;
+const s_match: u8 = 12;
 const s_discard: u8 = 13;
 
 // Expr::Literal numbers.
@@ -183,6 +185,8 @@ pub struct B {
     /// record before it of that name + 1 (0 = none).
     rf_by_name: ArrayList<u32>;
     rf_prev: ArrayList<u32>;
+    /// check_match: the variants an unguarded arm names so far.
+    m_covered: ArrayList<u8>;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -252,6 +256,7 @@ pub fn B.new(): B {
         rf_unit: ArrayList<u32>.new(),
         rf_by_name: ArrayList<u32>.new(),
         rf_prev: ArrayList<u32>.new(),
+        m_covered: ArrayList<u8>.new(),
         stop: false,
         punted: false,
         reason: ArrayList<u8>.new(),
@@ -1257,6 +1262,9 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     }
     let k = v.subs[e as usize];
     var args: u32 = 0;
+    if (k == e_match) {
+        return scan_match(b, cx, v, e);
+    }
     if (k == e_integer) {
         let l = literal(v, e);
         if (l != lit_number && l != lit_char && l != lit_byte && l != lit_text) {
@@ -1331,6 +1339,69 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return true;
 }
 
+// A match: its scrutinee, then each arm's tags (check_match's subset: `_` / `.v` / ok-err
+// patterns, a body or an expression).
+fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let first = v.firsts[e as usize] as usize;
+    let pairs = v.lens[e as usize] as usize;
+    var seen: u32 = 0;
+    for (var i: usize = 0; i < pairs; i += 1) {
+        let tag = v.extra[first + 2 * i];
+        let value = v.extra[first + 2 * i + 1];
+        if (tag == CxfTag.args.raw()) {
+            seen += 1;
+            if (!scan_expr(b, cx, v, value)) {
+                return false;
+            }
+        } else if (tag == CxfTag.arms.raw()) {
+            if (value == 0 || value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_arm) {
+                return punt(b, "arm-node".bytes());
+            }
+            if (!scan_arm(b, cx, v, value)) {
+                return false;
+            }
+        } else if (tag != CxfTag.parenthesized.raw() && tag != CxfTag.tree_depth.raw() &&
+                   tag != CxfTag.tree_depth_hi.raw()) {
+            return punt_tag(b, "expr-tag-".bytes(), tag);
+        }
+    }
+    if (seen != 1) {
+        return punt(b, "expr-shape".bytes());
+    }
+    return true;
+}
+
+fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32): bool {
+    let first = v.firsts[arm as usize] as usize;
+    let pairs = v.lens[arm as usize] as usize;
+    var tails: u32 = 0;
+    for (var i: usize = 0; i < pairs; i += 1) {
+        let tag = v.extra[first + 2 * i];
+        let value = v.extra[first + 2 * i + 1];
+        if (tag == CxfTag.body.raw()) {
+            tails += 1;
+            if (!scan_stmt(b, cx, v, value)) {
+                return false;
+            }
+        } else if (tag == CxfTag.expr.raw()) {
+            tails += 1;
+            if (!scan_expr(b, cx, v, value)) {
+                return false;
+            }
+        } else if (tag == CxfTag.variant.raw() || tag == CxfTag.fields.raw() || tag == CxfTag.bindings.raw()) {
+            if (value as usize > v.string_ends.len()) {
+                return punt(b, "arm-string".bytes());
+            }
+        } else if (tag != CxfTag.wildcard.raw() && tag != CxfTag.positional.raw()) {
+            return punt_tag(b, "arm-tag-".bytes(), tag);
+        }
+    }
+    if (tails != 1) {
+        return punt(b, "arm-shape".bytes());
+    }
+    return true;
+}
+
 fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     if (s == 0 || s as usize >= v.kinds.len() || v.kinds[s as usize] != ast::k_stmt) {
         return punt(b, "stmt-node".bytes());
@@ -1338,7 +1409,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
         k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
-        k != s_discard) {
+        k != s_discard && k != s_match) {
         return punt_tag(b, "stmt-kind-".bytes(), k as u32);
     }
     touch(b, s);
@@ -1381,7 +1452,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         }
     }
     let has_expr = view::has(v, s, CxfTag.expr);
-    if (((k == s_binding || k == s_expression || k == s_discard) && !has_expr) ||
+    if (((k == s_binding || k == s_expression || k == s_discard || k == s_match) && !has_expr) ||
         (k == s_assign && (!has_expr || !view::has(v, s, CxfTag.place))) ||
         ((k == s_if || k == s_if_let) &&
          (!view::has(v, s, CxfTag.condition) || !view::has(v, s, CxfTag.body))) ||
@@ -1888,6 +1959,16 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if (k == s_if_let) {
         return if_let(b, cx, v, s);
     }
+    if (k == s_match) {
+        let e = view::num(v, s, CxfTag.expr, 0);
+        touch(b, e);
+        let r = check_match(b, cx, v, e, t_none, true);
+        if (!b.stop && ty(b, e) >= t_ref) {
+            // checker.cpp contains_result / contains_linear of the match's value.
+            punt(b, "stmt-value".bytes());
+        }
+        return r;
+    }
     if (k == s_while || k == s_for) {
         return looping(b, cx, v, s);
     }
@@ -1947,6 +2028,318 @@ fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         c = statement(b, cx, v, other, true);
     }
     return a && c;
+}
+
+// checker.cpp check_match over a plain enum of this unit (D-P3.123): payloadless `.v` / `_`
+// arms (no guards, payload bindings or sub-patterns), block arms in a statement match and
+// expression arms in either; E0311 / E0310 / E0102 in C++ order. Its result: every arm returns.
+fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement_context: bool): bool {
+    let scrutinee = view::nth(v, e, CxfTag.args, 0);
+    expression(b, cx, v, scrutinee, t_none);
+    if (b.stop) {
+        return false;
+    }
+    var t = ty(b, scrutinee);
+    var rk = ref_kind(b, t);
+    let borrowed = rk == table::k_shared || rk == table::k_mut;
+    let rk_form = rk;
+    if (borrowed) {
+        let inner = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        t = code_of(b, cx, inner);
+        if (t == t_none) {
+            punt(b, "match-type".bytes());
+            return false;
+        }
+        rk = ref_kind(b, t);
+    }
+    if (t < t_ref) {
+        if (integer_type(t) || t == t_char) {
+            punt(b, "match-value".bytes());
+            return false;
+        }
+        fail_at(b, cx, v, "E0102".bytes(), e,
+                "match requires a tagged enum, tuple, or struct scrutinee".bytes());
+        return false;
+    }
+    if (rk != table::k_enum) {
+        punt(b, "match-scrutinee".bytes());
+        return false;
+    }
+    let enum_id = b.ty_id[(t - t_ref) as usize];
+    let node = declare::plain_enum(cx, enum_id, b.unit_index);
+    if (node == 0) {
+        punt(b, "match-enum".bytes());
+        return false;
+    }
+    let variants = view::count(v, node, CxfTag.variants);
+    var payloads = false;
+    for (var i: u32 = 0; i < variants; i += 1) {
+        let x = view::nth(v, node, CxfTag.variants, i);
+        if (view::num(v, x, CxfTag.inactive, 0) != 0 || view::count(v, x, CxfTag.target_conditions) != 0) {
+            punt(b, "match-gated".bytes());
+            return false;
+        }
+        payloads = payloads || view::count(v, x, CxfTag.fields) != 0;
+    }
+    if (!borrowed && unit_destructor(cx, v, b.unit_index)) {
+        // Enumeration::has_destructor (E0206 on an owned variant arm) is not modelled.
+        punt(b, "match-destructor".bytes());
+        return false;
+    }
+    let arms = view::count(v, e, CxfTag.arms);
+    b.m_covered.resize_zeroed(variants as usize);
+    for (var i: u32 = 0; i < variants; i += 1) {
+        b.m_covered[i as usize] = 0;
+    }
+    var wildcard = false;
+    var all_return = true;
+    var rows: u32 = 0;
+    var common = expected;
+    var common_set = expected != t_none;
+    for (var i: u32 = 0; i < arms && !b.stop; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        let s = v.starts[arm as usize];
+        let x = v.ends[arm as usize];
+        if (wildcard) {
+            say(b, "a match arm after the catch-all is unreachable".bytes());
+            fail(b, "E0311".bytes(), s, x);
+            return false;
+        }
+        push_frame(b);
+        if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
+            if (!borrowed && payloads) {
+                // A catch-all over an uncovered payload variant: E0301 / linear on a field that
+                // contains a result / linear value (only plain payloads are modelled).
+                var at: u32 = 0;
+                for (var j: u32 = 0; j < variants; j += 1) {
+                    let y = view::nth(v, node, CxfTag.variants, j);
+                    let n = view::count(v, y, CxfTag.fields);
+                    if (b.m_covered[j as usize] == 0 && !plain_payload(cx, enum_id, at, n)) {
+                        punt(b, "match-wildcard".bytes());
+                        return false;
+                    }
+                    at += n;
+                }
+            }
+            wildcard = true;
+        } else {
+            if (view::num(v, arm, CxfTag.positional, 0) != 0) {
+                say(b, "result patterns use ok(...) / err(...); enum patterns use .variant".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+            let written = view::text(v, view::num(v, arm, CxfTag.variant, 0));
+            if (written.len() < 2 || written[0] != b'.') {
+                punt(b, "match-variant".bytes());
+                return false;
+            }
+            let tag = written[1..];
+            var found = variants;
+            // The variant's first payload field over all variants (payload_type).
+            var at: u32 = 0;
+            for (var j: u32 = 0; j < variants; j += 1) {
+                let y = view::nth(v, node, CxfTag.variants, j);
+                if (slice::eq<u8>(view::name(v, y), tag)) {
+                    found = j;
+                    break;
+                }
+                at += view::count(v, y, CxfTag.fields);
+            }
+            if (found == variants) {
+                say(b, "unknown enum variant '".bytes());
+                say(b, tag);
+                say(b, "'".bytes());
+                fail(b, "E0100".bytes(), s, x);
+                return false;
+            }
+            if (b.m_covered[found as usize] != 0) {
+                say(b, "duplicate enum match arm".bytes());
+                fail(b, "E0311".bytes(), s, x);
+                return false;
+            }
+            b.m_covered[found as usize] = 1;
+            rows += 1;
+            if (!match_payload(b, cx, v, arm, node, found, enum_id, at, borrowed, rk_form)) {
+                return false;
+            }
+        }
+        let body = view::num(v, arm, CxfTag.body, 0);
+        // C++ `Type arm_type;` defaults to void (Type::name = "void").
+        var arm_type = t_void;
+        var terminates = false;
+        if (body != 0) {
+            if (!statement_context) {
+                // value_match_block_arm (straight-line block arms) is not ported.
+                punt(b, "match-value-block".bytes());
+                return false;
+            }
+            terminates = statement(b, cx, v, body, false);
+        } else {
+            let value = view::num(v, arm, CxfTag.expr, 0);
+            expression(b, cx, v, value, common);
+            arm_type = ty(b, value);
+        }
+        pop_frame(b);
+        if (b.stop) {
+            return false;
+        }
+        if (!terminates) {
+            if (!common_set) {
+                common = arm_type;
+                common_set = true;
+            } else if (common != arm_type) {
+                say(b, "match arms must have a common result type".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+        }
+        all_return = all_return && terminates;
+    }
+    if (b.stop) {
+        return false;
+    }
+    if (!wildcard) {
+        var missing = variants;
+        for (var j: u32 = 0; j < variants && rows != 0; j += 1) {
+            if (b.m_covered[j as usize] == 0) {
+                missing = j;
+                break;
+            }
+        }
+        if (rows == 0 || missing != variants) {
+            say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+            if (rows == 0) {
+                say(b, "_".bytes());
+            } else {
+                say(b, ".".bytes());
+                let y = view::nth(v, node, CxfTag.variants, missing);
+                say(b, view::name(v, y));
+            }
+            say(b, "`)".bytes());
+            fail_node(b, cx, v, "E0310".bytes(), e);
+            return false;
+        }
+    }
+    if (common_set) {
+        set_type(b, e, common);
+    } else {
+        set_type(b, e, t_void);
+    }
+    return all_return;
+}
+
+// TypeId `t` holds no result and no linear value (contains_result / contains_linear false):
+// a scalar, a reference or a pointer; other types are not modelled (false).
+fn plain_type(cx: &mut C, t: u32): bool {
+    let k = declare::type_kind(cx, t);
+    return t != 0 && (k == table::k_scalar || k == table::k_shared || k == table::k_mut ||
+        k == table::k_ptr || k == table::k_cptr);
+}
+
+// Payload fields at .. at + n of plain_enum `t` (payload_type) are all plain_type.
+fn plain_payload(cx: &mut C, t: u32, at: u32, n: u32): bool {
+    for (var j: u32 = 0; j < n; j += 1) {
+        let field = declare::payload_type(cx, t, at + j);
+        if (!plain_type(cx, field)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// checker.cpp check_match's payload fields of variant arm `arm` (variant `j` of enum `node`,
+// TypeId `t`, its first payload field `at`) without sub-patterns: variant_field (E0100), the
+// duplicate field E0101, each binding bound (a borrowed scrutinee binds `form` references),
+// and the omitted-field E0301 / linear checks (punted unless plain).
+fn match_payload(b: &mut B, cx: &mut C, v: &View, arm: u32, node: u32, j: u32, t: u32, at: u32,
+                 borrowed: bool, form: u8): bool {
+    let y = view::nth(v, node, CxfTag.variants, j);
+    let n = view::count(v, y, CxfTag.fields);
+    let k = view::count(v, arm, CxfTag.fields);
+    let s = v.starts[arm as usize];
+    let x = v.ends[arm as usize];
+    if (view::count(v, arm, CxfTag.bindings) != k) {
+        punt(b, "match-bindings".bytes());
+        return false;
+    }
+    for (var i: u32 = 0; i < k; i += 1) {
+        let index = payload_index(v, arm, y, i, n);
+        if (index == n) {
+            say(b, "unknown enum payload field '".bytes());
+            say(b, view::text(v, view::nth(v, arm, CxfTag.fields, i)));
+            say(b, "'".bytes());
+            fail(b, "E0100".bytes(), s, x);
+            return false;
+        }
+        for (var p: u32 = 0; p < i; p += 1) {
+            if (payload_index(v, arm, y, p, n) == index) {
+                say(b, "duplicate payload field in match pattern".bytes());
+                fail(b, "E0101".bytes(), s, x);
+                return false;
+            }
+        }
+        let field = declare::payload_type(cx, t, at + index);
+        if (field == 0 || (!borrowed && !plain_type(cx, field))) {
+            // charge_value_results / the `_` E0301 / linear checks are not modelled.
+            punt(b, "match-payload".bytes());
+            return false;
+        }
+        var bound = field;
+        if (borrowed) {
+            bound = declare::make_type(cx, form, field, 0);
+        }
+        let code = code_of(b, cx, bound);
+        if (code == t_none) {
+            punt(b, "match-payload-type".bytes());
+            return false;
+        }
+        let name = view::nth(v, arm, CxfTag.bindings, i);
+        if (!slice::eq<u8>(view::text(v, name), "_".bytes())) {
+            bind(b, cx, v, name, code, false, s, x);
+            if (b.stop) {
+                return false;
+            }
+        }
+    }
+    if (borrowed) {
+        return true;
+    }
+    for (var f: u32 = 0; f < n; f += 1) {
+        var named = false;
+        for (var i: u32 = 0; i < k; i += 1) {
+            named = named || payload_index(v, arm, y, i, n) == f;
+        }
+        let field = declare::payload_type(cx, t, at + f);
+        if (!named && !plain_type(cx, field)) {
+            punt(b, "match-omitted".bytes());
+            return false;
+        }
+    }
+    return true;
+}
+
+// Pattern field `i` of `arm`: its index among variant `y`'s `n` payload fields, else n.
+fn payload_index(v: &View, arm: u32, y: u32, i: u32, n: u32): u32 {
+    let name = view::text(v, view::nth(v, arm, CxfTag.fields, i));
+    for (var f: u32 = 0; f < n; f += 1) {
+        if (slice::eq<u8>(view::name(v, view::nth(v, y, CxfTag.fields, f)), name)) {
+            return f;
+        }
+    }
+    return n;
+}
+
+// Unit `u` declares a destructor (`@destructor` fn).
+fn unit_destructor(cx: &mut C, v: &View, u: u32): bool {
+    let first = declare::fn_first(cx, u);
+    let count = declare::fn_count(cx, u);
+    for (var k = first; k < first + count; k += 1) {
+        let f = declare::fn_node(cx, k);
+        if (f != 0 && (f as usize) < v.kinds.len() && view::has(v, f, CxfTag.destructor_target)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
@@ -2147,6 +2540,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         dereference(b, cx, v, e);
     } else if (k == e_unary) {
         unary(b, cx, v, e, expected);
+    } else if (k == e_match) {
+        discard check_match(b, cx, v, e, expected, false);
     } else if (k == e_binary) {
         binary(b, cx, v, e, expected);
     } else if (k != e_place_value) {

@@ -5252,6 +5252,128 @@ BODY_MEMBER_BODIES = 11
 BODY_MEMBER_FAILED = 5
 BODY_MEMBER_LINES = ['e 9 "x" 108..111 "i32"', 'e 9 "a" 286..289 "i64"', 'e 9 "v" 228..231 "bool"',
                      'e 9 "x" 172..175 "i32"']
+# c3 part 3 (D-P3.123): enum matches (statement + value arms, payload bindings, borrowed).
+BODY_MATCH_FILES = {
+    "main.cx": """module main;
+
+enum Shape {
+    dot,
+    circle { r: i32 },
+    rect { w: i32, h: i32 },
+}
+
+fn area(s: Shape): i32 {
+    match (s) {
+        .dot => {
+            return 0;
+        },
+        .circle { r } => {
+            return r * r;
+        },
+        .rect { w, h: tall } => {
+            return w * tall;
+        },
+    }
+}
+
+fn width(s: &Shape): i32 {
+    match (s) {
+        .rect { w, h: _ } => {
+            return *w;
+        },
+        _ => {},
+    }
+    return 0;
+}
+
+fn code(s: Shape): i32 {
+    let c = match (s) {
+        .dot => 1,
+        .circle { r: _ } => 2,
+        _ => 3,
+    };
+    return c;
+}
+
+fn missing(s: Shape): i32 {
+    match (s) {
+        .dot => {},
+        .circle { r: _ } => {},
+    }
+    return 0;
+}
+
+fn twice(s: Shape): i32 {
+    match (s) {
+        .dot => {},
+        .dot => {},
+        _ => {},
+    }
+    return 0;
+}
+
+fn after(s: Shape): i32 {
+    match (s) {
+        _ => {},
+        .dot => {},
+    }
+    return 0;
+}
+
+fn nope(s: Shape): i32 {
+    match (s) {
+        .square => {},
+        _ => {},
+    }
+    return 0;
+}
+
+fn field(s: Shape): i32 {
+    match (s) {
+        .circle { q } => {},
+        _ => {},
+    }
+    return 0;
+}
+
+fn dup(s: Shape): i32 {
+    match (s) {
+        .rect { w, w: x } => {},
+        _ => {},
+    }
+    return 0;
+}
+
+fn mixed(s: Shape): i32 {
+    match (s) {
+        .dot => 1,
+        _ => {},
+    }
+    return 0;
+}
+
+fn scalar(b: bool): i32 {
+    match (b) {
+        _ => {},
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_MATCH_WANT = [
+    "enum match must cover every variant or include a catch-all (missing `.rect`)",
+    "duplicate enum match arm", "a match arm after the catch-all is unreachable",
+    "unknown enum variant 'square'", "unknown enum payload field 'q'",
+    "duplicate payload field in match pattern", "match arms must have a common result type",
+    "match requires a tagged enum, tuple, or struct scrutinee",
+]
+BODY_MATCH_BODIES = 12
+BODY_MATCH_FAILED = 8
+BODY_MATCH_LINES = ['s 12 "" "void"', 's 1 "c" "i32"', 'e 21 "" ']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -5430,6 +5552,8 @@ def body_parity(cruxc, work):
                  BODY_MODULE_FAILED, BODY_MODULE_WANT, BODY_MODULE_LINES)
     body_project(cruxc, work, "bodies-member", BODY_MEMBER_FILES, BODY_MEMBER_BODIES,
                  BODY_MEMBER_FAILED, BODY_MEMBER_WANT, BODY_MEMBER_LINES)
+    body_project(cruxc, work, "bodies-match", BODY_MATCH_FILES, BODY_MATCH_BODIES,
+                 BODY_MATCH_FAILED, BODY_MATCH_WANT, BODY_MATCH_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
