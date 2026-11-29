@@ -595,6 +595,22 @@ class BodyWriter {
         if (!e.link_name.empty()) {
             put(pairs, CxfTag_link_name, 1);
         }
+        if (e.kind == Expr::Integer) {
+            const bool lang_text =
+                (e.literal == Expr::Literal::Text || e.literal == Expr::Literal::CText ||
+                 e.literal == Expr::Literal::WText) &&
+                e.type.ref_struct();
+            if (e.literal == Expr::Literal::Bytes) {
+                put(pairs, CxfTag_literal, 1);
+            } else if (lang_text) {
+                put(pairs, CxfTag_literal, 2);
+            }
+        }
+        if (e.kind == Expr::Dereference && e.is_place && e.type.interface_reference() &&
+            !e.args.empty() && e.args[0] && e.args[0]->kind == Expr::Name &&
+            e.args[0]->link_name.empty()) {
+            put(pairs, CxfTag_op, 1);
+        }
         if (e.is_place) {
             put(pairs, CxfTag_is_place, 1);
         }
@@ -820,7 +836,7 @@ bool borrow_facts(const Program& program, const std::vector<BorrowFnRecord>& fns
                     facts.words.push_back(types.bt_id(parameter.type));
                     facts.words.push_back(types.ob_id(parameter.type));
                     facts.words.push_back(TypeTables::opt_depth(parameter.type));
-                    if (bits & (4U | 64U)) {
+                    if (bits & (4U | 64U | 128U)) {
                         parameter_paths(paths, parameter.type, facts.words);
                     }
                 }

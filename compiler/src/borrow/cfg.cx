@@ -336,7 +336,8 @@ fn child_kind(kind: u8, tag: u32): u8 {
             tag == CxfTag.op.raw() || tag == CxfTag.mutable_place.raw() ||
             tag == CxfTag.field_indices.raw() || tag == CxfTag.fields.raw() ||
             tag == CxfTag.borrow_field.raw() || tag == CxfTag.type_.raw() ||
-            tag == CxfTag.result_positions.raw() || tag == CxfTag.depth.raw()) {
+            tag == CxfTag.result_positions.raw() || tag == CxfTag.depth.raw() ||
+            tag == CxfTag.literal.raw()) {
             return 0;
         }
         if (tag == CxfTag.args.raw()) {
