@@ -902,7 +902,7 @@ Implementation notes (c3 part 6, `p3-2j`, 2026-11-29, PARTIAL): 41253 (index op)
   types in bodies. (5) annotation (2793): binding annotations local_type cannot resolve (named / generic types).
 
 Implementation notes (c3 part 7, `p3-2k`, 2026-11-29): 41807 → 47985 of 77185 bodies equal, 0 diffs (types),
-0 new borrow diffs.
+0 new borrow diffs (47864 of 76951 on the rebased main corpus, `d3f39dd1`).
 - D-P3.171 memory intrinsics (memory_intrinsic): `@runtime::builtin` std::memory calls show as PointerMethod
   (30) with the bare name; size_of / align_of of a layout-free type, forget, copy / set_bytes, uninit_value,
   raw allocation. Layout queries needing struct layouts punt memory-layout; `T.from_le_bytes` on an integer
