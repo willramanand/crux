@@ -26,6 +26,8 @@ import abi::CxfSummaryReadInput;
 import abi::CxfSummaryStatus;
 import abi::CxfSummaryText;
 import abi::CxfSummaryWriteInput;
+import abi::CxfTables;
+import abi::CxfTablesStatus;
 import abi::CxfTag;
 import abi::CxfTokens;
 import borrow::dump;
@@ -53,6 +55,73 @@ struct Slot {
     live: bool;
 }
 
+/// Cached typed tables exported by `cxf_tables` (P3.6).
+struct TablesCache {
+    has_checked: bool;
+    unit_count: u32;
+    type_kinds: ArrayList<u8>;
+    type_a: ArrayList<u32>;
+    type_b: ArrayList<u32>;
+    type_name_offs: ArrayList<u32>;
+    type_name_lens: ArrayList<u32>;
+    fn_units: ArrayList<u32>;
+    fn_nodes: ArrayList<u32>;
+    fn_param_firsts: ArrayList<u32>;
+    fn_param_counts: ArrayList<u32>;
+    fn_results: ArrayList<u32>;
+    fn_nevers: ArrayList<u8>;
+    fn_param_types: ArrayList<u32>;
+    unit_name_offs: ArrayList<u32>;
+    unit_name_lens: ArrayList<u32>;
+    fn_name_offs: ArrayList<u32>;
+    fn_name_lens: ArrayList<u32>;
+    str_bytes: ArrayList<u8>;
+}
+
+fn TablesCache.new(): TablesCache {
+    return TablesCache {
+        has_checked: false,
+        unit_count: 0,
+        type_kinds: ArrayList<u8>.new(),
+        type_a: ArrayList<u32>.new(),
+        type_b: ArrayList<u32>.new(),
+        type_name_offs: ArrayList<u32>.new(),
+        type_name_lens: ArrayList<u32>.new(),
+        fn_units: ArrayList<u32>.new(),
+        fn_nodes: ArrayList<u32>.new(),
+        fn_param_firsts: ArrayList<u32>.new(),
+        fn_param_counts: ArrayList<u32>.new(),
+        fn_results: ArrayList<u32>.new(),
+        fn_nevers: ArrayList<u8>.new(),
+        fn_param_types: ArrayList<u32>.new(),
+        unit_name_offs: ArrayList<u32>.new(),
+        unit_name_lens: ArrayList<u32>.new(),
+        fn_name_offs: ArrayList<u32>.new(),
+        fn_name_lens: ArrayList<u32>.new(),
+        str_bytes: ArrayList<u8>.new(),
+    };
+}
+
+fn TablesCache.clear(self: &mut TablesCache) {
+    self.type_kinds.clear();
+    self.type_a.clear();
+    self.type_b.clear();
+    self.type_name_offs.clear();
+    self.type_name_lens.clear();
+    self.fn_units.clear();
+    self.fn_nodes.clear();
+    self.fn_param_firsts.clear();
+    self.fn_param_counts.clear();
+    self.fn_results.clear();
+    self.fn_nevers.clear();
+    self.fn_param_types.clear();
+    self.unit_name_offs.clear();
+    self.unit_name_lens.clear();
+    self.fn_name_offs.clear();
+    self.fn_name_lens.clear();
+    self.str_bytes.clear();
+}
+
 /// A frontend session: the host's callback table (copied in) and the handle table. Opened by
 /// `cxf_open`, freed by `cxf_close`; C sees it as an opaque pointer.
 struct CxfSession {
@@ -73,6 +142,8 @@ struct CxfSession {
     c: C;
     /// The bodies pass tables (P3.4a carry (c); appended to `c.out`).
     b: B;
+    /// Cached tables for `cxf_tables` (P3.6).
+    tc: TablesCache;
     /// The borrow pass tables (`cxf_borrow`, P3.5; CxfBorrowed points at `bo.out`).
     bo: Bo;
 }
@@ -119,6 +190,7 @@ export C fn cxf_open(host: (const CxfHost*)?, abi_version: u32): CxfSession*? {
                 s: S.new(),
                 c: C.new(),
                 b: B.new(),
+                tc: TablesCache.new(),
                 bo: Bo.new(),
             });
             return session;
@@ -542,6 +614,8 @@ export C fn cxf_check(
                                     let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
                                     let units = Slice.from_raw_parts(u, i.unit_count as usize);
                                     var status = declare::invalid;
+                                    (*p).tc.has_checked = false;
+                                    (*p).tc.unit_count = 0;
                                     if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
                                         declare::set_units(&mut (*p).c, i.units, i.unit_count);
                                         // P3.4b: every unit's interface names, then declare, then
@@ -564,6 +638,11 @@ export C fn cxf_check(
                                         status = declare::finish(&mut (*p).c);
                                         if (status == declare::checked && !escaped((*p).c.out.as_slice())) {
                                             (*p).c.out.extend_from_slice((*p).b.out.as_slice());
+                                            (*p).tc.has_checked = true;
+                                            (*p).tc.unit_count = i.unit_count as u32;
+                                        } else if (status == declare::checked) {
+                                            (*p).tc.has_checked = true;
+                                            (*p).tc.unit_count = i.unit_count as u32;
                                         }
                                     }
                                     table.write(CxfChecked {
@@ -773,6 +852,130 @@ fn check_unit(c: &mut C, b: &mut B, a: CxfAst, pass: u8) {
 fn escaped(out: Slice<u8>): bool {
     let tail = "escaped\n".bytes();
     return out.len() >= tail.len() && slice::eq<u8>(out[out.len() - tail.len()..out.len()], tail);
+}
+
+/// Exports Crux's typed declaration and body tables from the last `cxf_check` call in `session`
+/// into `out` (`CxfTables`, P3.6 lowering handoff).
+export C fn cxf_tables(session: CxfSession*?, out: CxfTables*?): CxfTablesStatus {
+    if let p = session {
+        if let table = out {
+            unsafe {
+                if (!(*p).tc.has_checked) {
+                    return CxfTablesStatus.empty;
+                }
+                build_tables_cache(&mut (*p).tc, &mut (*p).c);
+                let c_out = (*p).c.out.as_slice();
+                let b_out = (*p).b.out.as_slice();
+                // Note: cxf_check appended b.out onto c.out; types_dump_len stops before b.out when present.
+                var types_len = c_out.len();
+                if (b_out.len() > 0 && types_len >= b_out.len()) {
+                    let tail = c_out[types_len - b_out.len()..types_len];
+                    if (slice::eq<u8>(tail, b_out)) {
+                        types_len -= b_out.len();
+                    }
+                }
+                table.write(CxfTables {
+                    unit_count: (*p).tc.unit_count,
+                    unsupported_units: (*p).c.unsupported,
+                    checked_bodies: (*p).b.checked,
+                    unsupported_bodies: (*p).b.unsupported,
+                    types_dump: c_out.as_ptr(),
+                    types_dump_len: types_len as u64,
+                    bodies_dump: b_out.as_ptr(),
+                    bodies_dump_len: b_out.len() as u64,
+                    type_count: (*p).tc.type_kinds.len() as u32,
+                    type_kinds: (*p).tc.type_kinds.as_slice().as_ptr(),
+                    type_a: (*p).tc.type_a.as_slice().as_ptr(),
+                    type_b: (*p).tc.type_b.as_slice().as_ptr(),
+                    type_name_offs: (*p).tc.type_name_offs.as_slice().as_ptr(),
+                    type_name_lens: (*p).tc.type_name_lens.as_slice().as_ptr(),
+                    fn_count: (*p).tc.fn_units.len() as u32,
+                    fn_units: (*p).tc.fn_units.as_slice().as_ptr(),
+                    fn_nodes: (*p).tc.fn_nodes.as_slice().as_ptr(),
+                    fn_param_firsts: (*p).tc.fn_param_firsts.as_slice().as_ptr(),
+                    fn_param_counts: (*p).tc.fn_param_counts.as_slice().as_ptr(),
+                    fn_results: (*p).tc.fn_results.as_slice().as_ptr(),
+                    fn_nevers: (*p).tc.fn_nevers.as_slice().as_ptr(),
+                    fn_param_type_count: (*p).tc.fn_param_types.len() as u32,
+                    fn_param_types: (*p).tc.fn_param_types.as_slice().as_ptr(),
+                    unit_name_offs: (*p).tc.unit_name_offs.as_slice().as_ptr(),
+                    unit_name_lens: (*p).tc.unit_name_lens.as_slice().as_ptr(),
+                    fn_name_offs: (*p).tc.fn_name_offs.as_slice().as_ptr(),
+                    fn_name_lens: (*p).tc.fn_name_lens.as_slice().as_ptr(),
+                    str_bytes: (*p).tc.str_bytes.as_slice().as_ptr(),
+                    str_bytes_len: (*p).tc.str_bytes.len() as u64,
+                });
+                return CxfTablesStatus.ok;
+            }
+        }
+    }
+    return CxfTablesStatus.invalid;
+}
+
+fn push_table_str(tc: &mut TablesCache, text: Slice<u8>): u32 {
+    let off = tc.str_bytes.len() as u32;
+    tc.str_bytes.extend_from_slice(text);
+    return off;
+}
+
+fn build_tables_cache(tc: &mut TablesCache, c: &mut C) {
+    tc.clear();
+    // Export every TypeId in C.types (1..=N).
+    var tid: u32 = 1;
+    while (true) {
+        let kind = declare::type_kind(c, tid);
+        if (kind == 0) {
+            break;
+        }
+        let a = declare::type_operand(c, tid);
+        let b = declare::type_second(c, tid);
+        let tname = declare::type_name_text(c, tid);
+        let tlen = tname.len() as u32;
+        let toff = push_table_str(tc, tname);
+        tc.type_kinds.push(kind);
+        tc.type_a.push(a);
+        tc.type_b.push(b);
+        tc.type_name_offs.push(toff);
+        tc.type_name_lens.push(tlen);
+        tid += 1;
+    }
+    let units = tc.unit_count;
+    for (var u: u32 = 0; u < units; u += 1) {
+        let mod_id = declare::unit_module(c, u);
+        let mtext = declare::name_text(c, mod_id);
+        let mlen = mtext.len() as u32;
+        let moff = push_table_str(tc, mtext);
+        tc.unit_name_offs.push(moff);
+        tc.unit_name_lens.push(mlen);
+        let first = declare::fn_first(c, u);
+        let count = declare::fn_count(c, u);
+        for (var k = first; k < first + count; k += 1) {
+            tc.fn_units.push(u);
+            tc.fn_nodes.push(declare::fn_node(c, k));
+            let fname_id = declare::fn_name(c, k);
+            let ftext = declare::name_text(c, fname_id);
+            let flen = ftext.len() as u32;
+            let foff = push_table_str(tc, ftext);
+            tc.fn_name_offs.push(foff);
+            tc.fn_name_lens.push(flen);
+            let pc = declare::sig_params(c, k);
+            if (pc == 0xffffffff) {
+                tc.fn_param_firsts.push(0);
+                tc.fn_param_counts.push(0xffffffff);
+                tc.fn_results.push(0);
+                tc.fn_nevers.push(0);
+            } else {
+                let pfirst = tc.fn_param_types.len() as u32;
+                tc.fn_param_firsts.push(pfirst);
+                tc.fn_param_counts.push(pc);
+                for (var pi: u32 = 0; pi < pc; pi += 1) {
+                    tc.fn_param_types.push(declare::sig_param(c, k, pi));
+                }
+                tc.fn_results.push(declare::sig_result(c, k));
+                tc.fn_nevers.push(if (declare::sig_never(c, k)) { 1 } else { 0 });
+            }
+        }
+    }
 }
 
 /// Validates and parses an authenticated `crux-summary-3` payload into structured summary facts.

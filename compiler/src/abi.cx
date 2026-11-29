@@ -7,7 +7,52 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 9,
+    current = 10,
+}
+
+/// `cxf_tables` results (P3.6): exports Crux checker declaration and body tables for lowering
+/// rehydration (`src/frontend_cx/program_import.cpp`).
+pub c enum CxfTablesStatus: u32 {
+    ok = 0,
+    empty = 1,
+    invalid = 2,
+}
+
+/// Typed declaration + body tables exported from `CxfSession` after `cxf_check` (P3.6).
+/// Pointers point into the session's table cache and stay valid until the next `cxf_tables`,
+/// `cxf_check`, or `cxf_close`.
+pub c struct CxfTables {
+    pub unit_count: u32;
+    pub unsupported_units: u32;
+    pub checked_bodies: u32;
+    pub unsupported_bodies: u32;
+    pub types_dump: (const u8*)?;
+    pub types_dump_len: u64;
+    pub bodies_dump: (const u8*)?;
+    pub bodies_dump_len: u64;
+    /// Hash-consed types from `types::Table` (1-based TypeId i -> index i - 1).
+    pub type_count: u32;
+    pub type_kinds: (const u8*)?;
+    pub type_a: (const u32*)?;
+    pub type_b: (const u32*)?;
+    pub type_name_offs: (const u32*)?;
+    pub type_name_lens: (const u32*)?;
+    /// Function declaration & signature records in unit order.
+    pub fn_count: u32;
+    pub fn_units: (const u32*)?;
+    pub fn_nodes: (const u32*)?;
+    pub fn_param_firsts: (const u32*)?;
+    pub fn_param_counts: (const u32*)?;
+    pub fn_results: (const u32*)?;
+    pub fn_nevers: (const u8*)?;
+    pub fn_param_type_count: u32;
+    pub fn_param_types: (const u32*)?;
+    pub unit_name_offs: (const u32*)?;
+    pub unit_name_lens: (const u32*)?;
+    pub fn_name_offs: (const u32*)?;
+    pub fn_name_lens: (const u32*)?;
+    pub str_bytes: (const u8*)?;
+    pub str_bytes_len: u64;
 }
 
 /// `cxf_summaries_read` / `cxf_summaries_write` results (P3.3c).

@@ -1,0 +1,1825 @@
+// P3.6 lowering handoff (docs/architecture/frontend-crux.md): rehydrates Crux's typed tables
+// (`CxfTables` from `cxf_tables`) into a C++ `Program` so `lowering::lower()` runs on Crux's
+// declarations (eagerly) and Crux-checked bodies (falling back cleanly per-body for any body
+// where the Crux body checker still punts).
+#include "codegen/cgu.hpp"
+#include "crux.hpp"
+#include "cxf_abi.h"
+#include "frontend_cx/ast_schema.hpp"
+#include "frontend_cx/host.hpp"
+#include "summary.hpp"
+
+#include <charconv>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace crux::frontend_cx {
+namespace {
+
+constexpr size_t max_body_tree_depth = 4096;
+constexpr size_t max_parsed_nodes = 1U << 22;
+
+bool fail_msg(std::string& error, std::string_view msg) {
+    error = std::string(msg);
+    return false;
+}
+
+std::string_view str_at(const CxfTables& t, uint32_t off, uint32_t len) {
+    if (len == 0) {
+        return {};
+    }
+    return {reinterpret_cast<const char*>(t.str_bytes) + off, len};
+}
+
+bool span_ok(uint64_t off, uint64_t len, uint64_t limit) {
+    return off <= limit && len <= limit - off;
+}
+
+bool validate_tables(const CxfTables& t, size_t expected_units, std::string& error) {
+    if (t.unit_count == 0 || t.unit_count != expected_units) {
+        return fail_msg(error, "unit count mismatch");
+    }
+    if (!t.types_dump || t.types_dump_len == 0 || t.types_dump_len > UINT32_MAX) {
+        return fail_msg(error, "missing or invalid types dump");
+    }
+    if (!t.bodies_dump || t.bodies_dump_len == 0 || t.bodies_dump_len > UINT32_MAX) {
+        return fail_msg(error, "missing or invalid bodies dump");
+    }
+    if (t.str_bytes_len > UINT32_MAX || (t.str_bytes_len != 0 && !t.str_bytes)) {
+        return fail_msg(error, "invalid string table");
+    }
+    if (!t.unit_name_offs || !t.unit_name_lens) {
+        return fail_msg(error, "missing unit names");
+    }
+    for (uint32_t u = 0; u < t.unit_count; ++u) {
+        if (!span_ok(t.unit_name_offs[u], t.unit_name_lens[u], t.str_bytes_len)) {
+            return fail_msg(error, "unit name out of bounds");
+        }
+    }
+    if (t.type_count > 0) {
+        if (!t.type_kinds || !t.type_a || !t.type_b || !t.type_name_offs || !t.type_name_lens) {
+            return fail_msg(error, "missing type table columns");
+        }
+        for (uint32_t id = 1; id <= t.type_count; ++id) {
+            const uint32_t idx = id - 1;
+            const uint8_t kind = t.type_kinds[idx];
+            if (kind < 1 || kind > 14) {
+                return fail_msg(error, "type kind out of range");
+            }
+            if (!span_ok(t.type_name_offs[idx], t.type_name_lens[idx], t.str_bytes_len)) {
+                return fail_msg(error, "type name out of bounds");
+            }
+            // Composite kinds 5..12 carry child TypeIds in `a` (and `b` for Result).
+            if (kind >= 5 && kind <= 12) {
+                const uint32_t a = t.type_a[idx];
+                if (a == 0 || a > t.type_count || a == id) {
+                    return fail_msg(error, "composite type operand out of range");
+                }
+                if (kind == 12) {
+                    const uint32_t b = t.type_b[idx];
+                    if (b == 0 || b > t.type_count || b == id) {
+                        return fail_msg(error, "result error type operand out of range");
+                    }
+                }
+            }
+        }
+        // Verify type graph is acyclic (3-color iterative DFS).
+        std::vector<uint8_t> color(t.type_count + 1, 0);
+        std::vector<std::pair<uint32_t, uint8_t>> stack;
+        for (uint32_t root = 1; root <= t.type_count; ++root) {
+            if (color[root] != 0) {
+                continue;
+            }
+            stack.emplace_back(root, 0);
+            while (!stack.empty()) {
+                const auto [cur, step] = stack.back();
+                stack.pop_back();
+                if (step == 0) {
+                    if (color[cur] == 2) {
+                        continue;
+                    }
+                    if (color[cur] == 1) {
+                        return fail_msg(error, "cyclic type table");
+                    }
+                    color[cur] = 1;
+                    stack.emplace_back(cur, 1);
+                    const uint8_t kind = t.type_kinds[cur - 1];
+                    if (kind >= 5 && kind <= 12) {
+                        const uint32_t a = t.type_a[cur - 1];
+                        if (color[a] == 1) {
+                            return fail_msg(error, "cyclic type table");
+                        }
+                        if (color[a] == 0) {
+                            stack.emplace_back(a, 0);
+                        }
+                        if (kind == 12) {
+                            const uint32_t b = t.type_b[cur - 1];
+                            if (color[b] == 1) {
+                                return fail_msg(error, "cyclic type table");
+                            }
+                            if (color[b] == 0) {
+                                stack.emplace_back(b, 0);
+                            }
+                        }
+                    }
+                } else {
+                    color[cur] = 2;
+                }
+            }
+        }
+    }
+    if (t.fn_count > 0) {
+        if (!t.fn_units || !t.fn_nodes || !t.fn_param_firsts || !t.fn_param_counts ||
+            !t.fn_results || !t.fn_nevers || !t.fn_name_offs || !t.fn_name_lens) {
+            return fail_msg(error, "missing function table columns");
+        }
+        if (t.fn_param_type_count > 0 && !t.fn_param_types) {
+            return fail_msg(error, "missing function parameter type column");
+        }
+        for (uint32_t k = 0; k < t.fn_count; ++k) {
+            if (t.fn_units[k] >= t.unit_count) {
+                return fail_msg(error, "function unit index out of bounds");
+            }
+            if (!span_ok(t.fn_name_offs[k], t.fn_name_lens[k], t.str_bytes_len)) {
+                return fail_msg(error, "function name out of bounds");
+            }
+            if (t.fn_results[k] > t.type_count || t.fn_nevers[k] > 1) {
+                return fail_msg(error, "function result type or never flag invalid");
+            }
+            if (t.fn_param_counts[k] != UINT32_MAX) {
+                if (!span_ok(t.fn_param_firsts[k], t.fn_param_counts[k], t.fn_param_type_count)) {
+                    return fail_msg(error, "function parameter slice out of bounds");
+                }
+                for (uint32_t p = 0; p < t.fn_param_counts[k]; ++p) {
+                    if (t.fn_param_types[t.fn_param_firsts[k] + p] > t.type_count) {
+                        return fail_msg(error, "function parameter type out of range");
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool parse_u64(std::string_view text, uint64_t& out) {
+    if (text.empty() || text.size() > 20) {
+        return false;
+    }
+    uint64_t value = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || end != text.data() + text.size()) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+bool parse_span(std::string_view text, Span& out) {
+    const auto dots = text.find("..");
+    if (dots == std::string_view::npos) {
+        return false;
+    }
+    uint64_t start = 0, end = 0;
+    if (!parse_u64(text.substr(0, dots), start) || !parse_u64(text.substr(dots + 2), end) ||
+        start > end) {
+        return false;
+    }
+    out.start = static_cast<size_t>(start);
+    out.end = static_cast<size_t>(end);
+    return true;
+}
+
+// Parses a `quote_text` literal (`"..."` with `\xNN` escapes) at the start of `line`, advancing
+// `line` past the closing quote (and optional following space).
+bool unquote_text(std::string_view& line, std::string& out) {
+    out.clear();
+    if (line.empty() || line[0] != '"') {
+        return false;
+    }
+    line.remove_prefix(1);
+    while (!line.empty()) {
+        const char c = line[0];
+        line.remove_prefix(1);
+        if (c == '"') {
+            if (!line.empty() && line[0] == ' ') {
+                line.remove_prefix(1);
+            }
+            return true;
+        }
+        if (c == '\\') {
+            if (line.size() < 3 || line[0] != 'x') {
+                return false;
+            }
+            auto hex = [](char ch) -> int {
+                if (ch >= '0' && ch <= '9') {
+                    return ch - '0';
+                }
+                if (ch >= 'a' && ch <= 'f') {
+                    return ch - 'a' + 10;
+                }
+                return -1;
+            };
+            const int hi = hex(line[1]), lo = hex(line[2]);
+            if (hi < 0 || lo < 0) {
+                return false;
+            }
+            out.push_back(static_cast<char>((hi << 4) | lo));
+            line.remove_prefix(3);
+        } else {
+            out.push_back(c);
+        }
+    }
+    return false;
+}
+
+std::optional<std::string_view> next_word(std::string_view& line) {
+    if (line.empty()) {
+        return std::nullopt;
+    }
+    const auto space = line.find(' ');
+    if (space == std::string_view::npos) {
+        const auto token = line;
+        line = {};
+        return token;
+    }
+    const auto token = line.substr(0, space);
+    line.remove_prefix(space + 1);
+    return token;
+}
+
+std::optional<std::string_view> next_line(std::string_view& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    const auto nl = text.find('\n');
+    if (nl == std::string_view::npos) {
+        const auto line = text;
+        text = {};
+        return line;
+    }
+    const auto line = text.substr(0, nl);
+    text.remove_prefix(nl + 1);
+    return line;
+}
+
+struct ParsedField {
+    std::string name;
+    std::string type_name;
+};
+
+struct ParsedStruct {
+    std::string name;
+    std::string type_name;
+    bool borrows = false;
+    bool linear = false;
+    bool poisoned = false;
+    bool placeholder = false;
+    bool fields_poisoned = false;
+    bool has_fields = false;
+    std::vector<ParsedField> fields;
+};
+
+struct ParsedVariant {
+    std::string name;
+    std::vector<ParsedField> fields;
+};
+
+struct ParsedEnum {
+    std::string name;
+    std::string type_name;
+    bool borrows = false;
+    bool linear = false;
+    bool poisoned = false;
+    bool placeholder = false;
+    bool fields_poisoned = false;
+    bool has_fields = false;
+    std::vector<ParsedVariant> variants;
+};
+
+struct ParsedFnDecl {
+    std::string name;
+    std::string link_name;
+    bool poisoned = false;
+    bool placeholder = false;
+    bool sig_poisoned = false;
+    bool has_sig = false;
+    std::vector<ParsedField> params;
+    std::string result_type;
+    bool never = false;
+};
+
+struct ParsedStorage {
+    std::string name;
+    bool poisoned = false;
+    std::string link_name;
+    std::string type_name;
+    bool dllimport = false;
+};
+
+struct ParsedTypesUnit {
+    std::string module_name;
+    bool unsupported = false;
+    bool tailed = false;
+    std::vector<ParsedStruct> structs;
+    std::vector<ParsedEnum> enums;
+    std::vector<ParsedFnDecl> fns;
+    std::vector<ParsedStorage> storages;
+};
+
+bool parse_types_dump(std::string_view text, uint32_t expected_units,
+                      std::vector<ParsedTypesUnit>& out, std::string& error) {
+    out.clear();
+    const auto h = next_line(text);
+    if (!h || *h != "crux-types-3") {
+        return fail_msg(error, "bad crux-types-3 header");
+    }
+    const auto b = next_line(text);
+    if (!b || !b->starts_with("budgets ")) {
+        return fail_msg(error, "missing budgets line in types dump");
+    }
+    const auto uline = next_line(text);
+    if (!uline || !uline->starts_with("units ")) {
+        return fail_msg(error, "missing units line in types dump");
+    }
+    uint64_t unit_count = 0;
+    if (!parse_u64(uline->substr(6), unit_count) || unit_count != expected_units) {
+        return fail_msg(error, "types dump unit count mismatch");
+    }
+    out.resize(expected_units);
+    ParsedTypesUnit* cur = nullptr;
+    ParsedStruct* cur_field_struct = nullptr;
+    ParsedEnum* cur_field_enum = nullptr;
+    ParsedFnDecl* cur_sig_fn = nullptr;
+
+    while (auto line_opt = next_line(text)) {
+        std::string_view line = *line_opt;
+        if (line.empty()) {
+            continue;
+        }
+        if (line.starts_with("unit ")) {
+            cur_field_struct = nullptr;
+            cur_field_enum = nullptr;
+            cur_sig_fn = nullptr;
+            line.remove_prefix(5);
+            const auto idx_tok = next_word(line);
+            uint64_t idx = 0;
+            if (!idx_tok || !parse_u64(*idx_tok, idx) || idx >= expected_units) {
+                return fail_msg(error, "invalid unit index in types dump");
+            }
+            cur = &out[static_cast<size_t>(idx)];
+            if (!unquote_text(line, cur->module_name)) {
+                return fail_msg(error, "invalid module name in types dump");
+            }
+            if (line.starts_with("unsupported")) {
+                cur->unsupported = true;
+            }
+            continue;
+        }
+        if (!cur || cur->unsupported) {
+            continue;
+        }
+        if (line.starts_with("  unsupported-tail ")) {
+            cur->tailed = true;
+            cur_field_struct = nullptr;
+            cur_field_enum = nullptr;
+            cur_sig_fn = nullptr;
+            continue;
+        }
+        if (line.starts_with("  struct ")) {
+            line.remove_prefix(9);
+            ParsedStruct ps;
+            if (!unquote_text(line, ps.name) || !unquote_text(line, ps.type_name)) {
+                return fail_msg(error, "malformed struct line in types dump");
+            }
+            const auto bor = next_word(line);
+            const auto lin = next_word(line);
+            const auto pois = next_word(line);
+            const auto place = next_word(line);
+            if (!bor || !lin || !pois || !place) {
+                return fail_msg(error, "malformed struct flags in types dump");
+            }
+            ps.borrows = (*bor == "1");
+            ps.linear = (*lin == "1");
+            ps.poisoned = (*pois == "1");
+            ps.placeholder = (*place == "1");
+            cur->structs.push_back(std::move(ps));
+        } else if (line.starts_with("  enum ")) {
+            line.remove_prefix(7);
+            ParsedEnum pe;
+            if (!unquote_text(line, pe.name) || !unquote_text(line, pe.type_name)) {
+                return fail_msg(error, "malformed enum line in types dump");
+            }
+            const auto bor = next_word(line);
+            const auto lin = next_word(line);
+            const auto pois = next_word(line);
+            const auto place = next_word(line);
+            if (!bor || !lin || !pois || !place) {
+                return fail_msg(error, "malformed enum flags in types dump");
+            }
+            pe.borrows = (*bor == "1");
+            pe.linear = (*lin == "1");
+            pe.poisoned = (*pois == "1");
+            pe.placeholder = (*place == "1");
+            cur->enums.push_back(std::move(pe));
+        } else if (line.starts_with("  fn ")) {
+            line.remove_prefix(5);
+            ParsedFnDecl pf;
+            if (!unquote_text(line, pf.name) || !unquote_text(line, pf.link_name)) {
+                return fail_msg(error, "malformed fn line in types dump");
+            }
+            const auto pois = next_word(line);
+            const auto place = next_word(line);
+            if (!pois || !place) {
+                return fail_msg(error, "malformed fn flags in types dump");
+            }
+            pf.poisoned = (*pois == "1");
+            pf.placeholder = (*place == "1");
+            cur->fns.push_back(std::move(pf));
+        } else if (line.starts_with("  fields struct ")) {
+            cur_field_enum = nullptr;
+            cur_sig_fn = nullptr;
+            line.remove_prefix(16);
+            std::string name;
+            if (!unquote_text(line, name)) {
+                return fail_msg(error, "malformed fields struct line");
+            }
+            cur_field_struct = nullptr;
+            for (auto& ps : cur->structs) {
+                if (!ps.has_fields && ps.name == name) {
+                    cur_field_struct = &ps;
+                    break;
+                }
+            }
+            if (cur_field_struct) {
+                cur_field_struct->has_fields = true;
+                cur_field_struct->fields_poisoned = (line == "1");
+            }
+        } else if (line.starts_with("  fields enum ")) {
+            cur_field_struct = nullptr;
+            cur_sig_fn = nullptr;
+            line.remove_prefix(14);
+            std::string name;
+            if (!unquote_text(line, name)) {
+                return fail_msg(error, "malformed fields enum line");
+            }
+            cur_field_enum = nullptr;
+            for (auto& pe : cur->enums) {
+                if (!pe.has_fields && pe.name == name) {
+                    cur_field_enum = &pe;
+                    break;
+                }
+            }
+            if (cur_field_enum) {
+                cur_field_enum->has_fields = true;
+                cur_field_enum->fields_poisoned = (line == "1");
+            }
+        } else if (line.starts_with("    field ") && cur_field_struct) {
+            line.remove_prefix(10);
+            ParsedField f;
+            if (!unquote_text(line, f.name) || !unquote_text(line, f.type_name)) {
+                return fail_msg(error, "malformed struct field line");
+            }
+            cur_field_struct->fields.push_back(std::move(f));
+        } else if (line.starts_with("    variant ") && cur_field_enum) {
+            line.remove_prefix(12);
+            ParsedVariant v;
+            if (!unquote_text(line, v.name)) {
+                return fail_msg(error, "malformed variant line");
+            }
+            cur_field_enum->variants.push_back(std::move(v));
+        } else if (line.starts_with("      field ") && cur_field_enum &&
+                   !cur_field_enum->variants.empty()) {
+            line.remove_prefix(12);
+            ParsedField f;
+            if (!unquote_text(line, f.name) || !unquote_text(line, f.type_name)) {
+                return fail_msg(error, "malformed variant field line");
+            }
+            cur_field_enum->variants.back().fields.push_back(std::move(f));
+        } else if (line.starts_with("  sig ")) {
+            cur_field_struct = nullptr;
+            cur_field_enum = nullptr;
+            line.remove_prefix(6);
+            std::string name;
+            if (!unquote_text(line, name)) {
+                return fail_msg(error, "malformed sig line");
+            }
+            cur_sig_fn = nullptr;
+            for (auto& pf : cur->fns) {
+                if (!pf.has_sig && pf.name == name) {
+                    cur_sig_fn = &pf;
+                    break;
+                }
+            }
+            if (cur_sig_fn) {
+                cur_sig_fn->has_sig = true;
+                cur_sig_fn->sig_poisoned = (line == "1");
+            }
+        } else if (line.starts_with("    param ") && cur_sig_fn) {
+            line.remove_prefix(10);
+            ParsedField p;
+            if (!unquote_text(line, p.name) || !unquote_text(line, p.type_name)) {
+                return fail_msg(error, "malformed sig param line");
+            }
+            cur_sig_fn->params.push_back(std::move(p));
+        } else if (line.starts_with("    result ") && cur_sig_fn) {
+            line.remove_prefix(11);
+            if (!unquote_text(line, cur_sig_fn->result_type)) {
+                return fail_msg(error, "malformed sig result line");
+            }
+            cur_sig_fn->never = (line == "1");
+        } else if (line.starts_with("  storage ")) {
+            cur_field_struct = nullptr;
+            cur_field_enum = nullptr;
+            cur_sig_fn = nullptr;
+            line.remove_prefix(10);
+            ParsedStorage st;
+            if (!unquote_text(line, st.name)) {
+                return fail_msg(error, "malformed storage line");
+            }
+            const auto pois = next_word(line);
+            if (!pois) {
+                return fail_msg(error, "malformed storage poison flag");
+            }
+            st.poisoned = (*pois == "1");
+            if (!st.poisoned) {
+                if (!unquote_text(line, st.link_name) || !unquote_text(line, st.type_name)) {
+                    return fail_msg(error, "malformed storage link/type");
+                }
+                st.dllimport = (line == "1");
+            }
+            cur->storages.push_back(std::move(st));
+        } else if (!line.starts_with("    ")) {
+            cur_field_struct = nullptr;
+            cur_field_enum = nullptr;
+            cur_sig_fn = nullptr;
+        }
+    }
+    return true;
+}
+
+struct ParsedNode {
+    bool is_stmt = false;
+    uint8_t kind = 0;
+    std::string text;
+    Span span{};
+    std::string type_name;
+    std::vector<ParsedNode> children;
+};
+
+struct ParsedBody {
+    enum class Status { Skipped, Failed, Unsupported, Checked } status = Status::Unsupported;
+    std::string name;
+    std::string reason;
+    std::vector<ParsedNode> roots;
+};
+
+struct ParsedBodiesUnit {
+    bool unsupported = false;
+    std::vector<ParsedBody> bodies;
+};
+
+bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
+                       std::vector<ParsedBodiesUnit>& out, std::string& error) {
+    out.clear();
+    out.resize(expected_units);
+    const auto h = next_line(text);
+    if (!h || *h != "crux-bodies-1") {
+        return fail_msg(error, "bad crux-bodies-1 header");
+    }
+    ParsedBodiesUnit* cur_unit = nullptr;
+    ParsedBody* cur_body = nullptr;
+    std::vector<std::pair<size_t, ParsedNode*>> stack;
+    size_t total_nodes = 0;
+
+    while (auto line_opt = next_line(text)) {
+        std::string_view line = *line_opt;
+        if (line.empty()) {
+            continue;
+        }
+        if (line.starts_with("unit ")) {
+            cur_body = nullptr;
+            stack.clear();
+            line.remove_prefix(5);
+            const auto idx_tok = next_word(line);
+            uint64_t idx = 0;
+            if (!idx_tok || !parse_u64(*idx_tok, idx) || idx >= expected_units) {
+                return fail_msg(error, "invalid unit index in bodies dump");
+            }
+            cur_unit = &out[static_cast<size_t>(idx)];
+            if (line == "unsupported") {
+                cur_unit->unsupported = true;
+            } else {
+                std::string mod;
+                if (!unquote_text(line, mod)) {
+                    return fail_msg(error, "malformed unit line in bodies dump");
+                }
+                if (line == "unsupported") {
+                    cur_unit->unsupported = true;
+                }
+            }
+            continue;
+        }
+        if (!cur_unit || cur_unit->unsupported) {
+            continue;
+        }
+        if (line.starts_with("  body ")) {
+            stack.clear();
+            line.remove_prefix(7);
+            ParsedBody body;
+            if (!unquote_text(line, body.name)) {
+                return fail_msg(error, "malformed body header");
+            }
+            if (line == "skipped") {
+                body.status = ParsedBody::Status::Skipped;
+            } else if (line == "failed") {
+                body.status = ParsedBody::Status::Failed;
+            } else if (line.starts_with("unsupported ")) {
+                body.status = ParsedBody::Status::Unsupported;
+                body.reason = std::string(line.substr(12));
+            } else if (line == "unsupported") {
+                body.status = ParsedBody::Status::Unsupported;
+            } else if (line.empty()) {
+                body.status = ParsedBody::Status::Checked;
+            } else {
+                return fail_msg(error, "unknown body verdict in bodies dump");
+            }
+            cur_unit->bodies.push_back(std::move(body));
+            cur_body = &cur_unit->bodies.back();
+            continue;
+        }
+        if (!cur_body) {
+            continue;
+        }
+        if (line.starts_with("  diag ") || line == "  rest") {
+            continue;
+        }
+        if (cur_body->status != ParsedBody::Status::Checked) {
+            continue;
+        }
+        size_t spaces = 0;
+        while (spaces < line.size() && line[spaces] == ' ') {
+            ++spaces;
+        }
+        if ((spaces % 2) != 0 || spaces < 4) {
+            return fail_msg(error, "bad indentation in bodies dump");
+        }
+        const size_t depth = spaces / 2;
+        if (depth > max_body_tree_depth || ++total_nodes > max_parsed_nodes) {
+            return fail_msg(error, "body tree exceeds depth or node bound");
+        }
+        line.remove_prefix(spaces);
+        ParsedNode node;
+        if (line.starts_with("s ")) {
+            node.is_stmt = true;
+            line.remove_prefix(2);
+            const auto kind_tok = next_word(line);
+            uint64_t kv = 0;
+            if (!kind_tok || !parse_u64(*kind_tok, kv) || kv > 14) {
+                return fail_msg(error, "invalid statement kind in bodies dump");
+            }
+            node.kind = static_cast<uint8_t>(kv);
+            if (!unquote_text(line, node.text) || !unquote_text(line, node.type_name)) {
+                return fail_msg(error, "malformed statement node in bodies dump");
+            }
+        } else if (line.starts_with("e ")) {
+            node.is_stmt = false;
+            line.remove_prefix(2);
+            const auto kind_tok = next_word(line);
+            uint64_t kv = 0;
+            if (!kind_tok || !parse_u64(*kind_tok, kv) || kv > 30) {
+                return fail_msg(error, "invalid expression kind in bodies dump");
+            }
+            node.kind = static_cast<uint8_t>(kv);
+            if (!unquote_text(line, node.text)) {
+                return fail_msg(error, "malformed expression text in bodies dump");
+            }
+            const auto span_tok = next_word(line);
+            if (!span_tok || !parse_span(*span_tok, node.span) ||
+                !unquote_text(line, node.type_name)) {
+                return fail_msg(error, "malformed expression span/type in bodies dump");
+            }
+        } else {
+            return fail_msg(error, "unexpected line in bodies dump");
+        }
+        while (!stack.empty() && stack.back().first >= depth) {
+            stack.pop_back();
+        }
+        if (stack.empty()) {
+            cur_body->roots.push_back(std::move(node));
+            stack.emplace_back(depth, &cur_body->roots.back());
+        } else {
+            auto* parent = stack.back().second;
+            parent->children.push_back(std::move(node));
+            stack.emplace_back(depth, &parent->children.back());
+        }
+    }
+    return true;
+}
+
+// Rehydrates `TypeId`s and type-name strings from Crux's `types::Table` and `Program` nominals.
+class TypeRehydrator {
+  public:
+    TypeRehydrator(Program& program, const CxfTables& tables)
+        : program(program), tables(tables), by_id(tables.type_count + 1) {
+        if (program.structures) {
+            for (const auto& [k, s] : *program.structures) {
+                if (s) {
+                    by_name.try_emplace(k, s->type);
+                }
+            }
+        }
+        if (program.enumerations) {
+            for (const auto& [k, e] : *program.enumerations) {
+                if (e) {
+                    by_name.try_emplace(k, e->type);
+                }
+            }
+        }
+        for (uint32_t id = 1; id <= tables.type_count; ++id) {
+            const Type t = rehydrate_id(id);
+            const auto name =
+                str_at(tables, tables.type_name_offs[id - 1], tables.type_name_lens[id - 1]);
+            if (!name.empty()) {
+                by_name.try_emplace(std::string(name), t);
+            }
+        }
+    }
+
+    Type from_id(uint32_t id) {
+        if (id == 0 || id > tables.type_count) {
+            return Type{};
+        }
+        return rehydrate_id(id);
+    }
+
+    Type from_name(std::string_view name, size_t depth = 0) {
+        if (name.empty() || name == "void") {
+            return canonical_type("void");
+        }
+        if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
+            return found->second;
+        }
+        if (depth > 256) {
+            return Type(TypeName(std::string(name)));
+        }
+        if (name.starts_with("&mut ")) {
+            return Type::compose(Type::MutableReference, from_name(name.substr(5), depth + 1));
+        }
+        if (name.starts_with("&")) {
+            return Type::compose(Type::SharedReference, from_name(name.substr(1), depth + 1));
+        }
+        if (name.starts_with("own ")) {
+            return Type::compose(Type::Owner, from_name(name.substr(4), depth + 1));
+        }
+        if (name.starts_with("const ") && name.ends_with("*")) {
+            return Type::compose(Type::ConstPointer,
+                                 from_name(name.substr(6, name.size() - 7), depth + 1));
+        }
+        if (name.ends_with("*")) {
+            return Type::compose(Type::Pointer,
+                                 from_name(name.substr(0, name.size() - 1), depth + 1));
+        }
+        if (name.ends_with("?")) {
+            std::string_view inner = name.substr(0, name.size() - 1);
+            if (inner.size() >= 2 && inner.front() == '(' && inner.back() == ')') {
+                inner = inner.substr(1, inner.size() - 2);
+            }
+            return Type::compose(Type::Optional, from_name(inner, depth + 1));
+        }
+        if (name.ends_with("[]")) {
+            return Type::array(from_name(name.substr(0, name.size() - 2), depth + 1),
+                               Type::unsized);
+        }
+        if (name.ends_with("]") && name.rfind('[') != std::string_view::npos) {
+            const auto lbrack = find_matching_open(name, '[', ']');
+            if (lbrack != std::string_view::npos) {
+                uint64_t len = 0;
+                if (parse_u64(name.substr(lbrack + 1, name.size() - lbrack - 2), len)) {
+                    return Type::array(from_name(name.substr(0, lbrack), depth + 1), len);
+                }
+            }
+        }
+        if (name.starts_with("Result<") && name.ends_with(">")) {
+            const auto inner = name.substr(7, name.size() - 8);
+            const auto comma = split_top_level_comma(inner);
+            if (comma != std::string_view::npos) {
+                auto val = from_name(trim_ws(inner.substr(0, comma)), depth + 1);
+                auto err = from_name(trim_ws(inner.substr(comma + 1)), depth + 1);
+                return Type::result(std::move(val), std::move(err));
+            }
+        }
+        if (name.starts_with("Simd<") && name.ends_with(">")) {
+            const auto inner = name.substr(5, name.size() - 6);
+            const auto comma = split_top_level_comma(inner);
+            uint64_t lanes = 0;
+            if (comma != std::string_view::npos &&
+                parse_u64(trim_ws(inner.substr(comma + 1)), lanes)) {
+                return Type::simd_of(from_name(trim_ws(inner.substr(0, comma)), depth + 1), lanes);
+            }
+        }
+        if (name.starts_with("fn(") || name.starts_with("extern ")) {
+            if (auto parsed = parse_fn_pointer(name, depth + 1)) {
+                return *parsed;
+            }
+        }
+        if (name.starts_with("Fn(") || name.starts_with("FnMut(") || name.starts_with("FnOnce(")) {
+            if (auto parsed = parse_fn_interface(name, depth + 1)) {
+                return *parsed;
+            }
+        }
+        if (program.structures) {
+            if (const auto found = program.structures->find(std::string(name));
+                found != program.structures->end() && found->second) {
+                return found->second->type;
+            }
+        }
+        if (program.enumerations) {
+            if (const auto found = program.enumerations->find(std::string(name));
+                found != program.enumerations->end() && found->second) {
+                return found->second->type;
+            }
+        }
+        return canonical_type(TypeName(std::string(name)));
+    }
+
+  private:
+    Program& program;
+    const CxfTables& tables;
+    std::vector<std::optional<Type>> by_id;
+    std::unordered_map<std::string, Type> by_name;
+
+    static std::string_view trim_ws(std::string_view s) {
+        while (!s.empty() && s.front() == ' ') {
+            s.remove_prefix(1);
+        }
+        while (!s.empty() && s.back() == ' ') {
+            s.remove_suffix(1);
+        }
+        return s;
+    }
+
+    static size_t find_matching_open(std::string_view s, char open, char close) {
+        int depth = 0;
+        for (size_t i = s.size(); i > 0; --i) {
+            const char c = s[i - 1];
+            if (c == close) {
+                ++depth;
+            } else if (c == open) {
+                --depth;
+                if (depth == 0) {
+                    return i - 1;
+                }
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    static size_t split_top_level_comma(std::string_view s) {
+        int angle = 0, paren = 0, brack = 0;
+        for (size_t i = 0; i < s.size(); ++i) {
+            switch (s[i]) {
+            case '<':
+                ++angle;
+                break;
+            case '>':
+                if (angle > 0) --angle;
+                break;
+            case '(':
+                ++paren;
+                break;
+            case ')':
+                if (paren > 0) --paren;
+                break;
+            case '[':
+                ++brack;
+                break;
+            case ']':
+                if (brack > 0) --brack;
+                break;
+            case ',':
+                if (angle == 0 && paren == 0 && brack == 0) {
+                    return i;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    static size_t find_close_paren(std::string_view s, size_t open_idx) {
+        int depth = 0;
+        for (size_t i = open_idx; i < s.size(); ++i) {
+            if (s[i] == '(') {
+                ++depth;
+            } else if (s[i] == ')') {
+                --depth;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    std::vector<Type> parse_type_list(std::string_view list, size_t depth, bool& variadic) {
+        variadic = false;
+        std::vector<Type> out;
+        list = trim_ws(list);
+        while (!list.empty()) {
+            const auto comma = split_top_level_comma(list);
+            const auto item =
+                trim_ws(comma == std::string_view::npos ? list : list.substr(0, comma));
+            if (item == "...") {
+                variadic = true;
+            } else if (!item.empty()) {
+                out.push_back(from_name(item, depth + 1));
+            }
+            if (comma == std::string_view::npos) {
+                break;
+            }
+            list = trim_ws(list.substr(comma + 1));
+        }
+        return out;
+    }
+
+    std::optional<Type> parse_fn_pointer(std::string_view name, size_t depth) {
+        bool c_abi = false;
+        Abi abi = Abi::C;
+        std::string_view rest = name;
+        if (rest.starts_with("extern ")) {
+            c_abi = true;
+            rest.remove_prefix(7);
+            const auto sp = rest.find(' ');
+            if (sp == std::string_view::npos) {
+                return std::nullopt;
+            }
+            const auto abi_str = rest.substr(0, sp);
+            if (abi_str == "win64") {
+                abi = Abi::Win64;
+            } else if (abi_str == "sysv64") {
+                abi = Abi::SysV64;
+            } else if (abi_str == "efiapi") {
+                abi = Abi::EfiApi;
+            } else if (abi_str == "vectorcall") {
+                abi = Abi::VectorCall;
+            }
+            rest.remove_prefix(sp + 1);
+        }
+        if (!rest.starts_with("fn(")) {
+            return std::nullopt;
+        }
+        const auto close = find_close_paren(rest, 2);
+        if (close == std::string_view::npos) {
+            return std::nullopt;
+        }
+        bool variadic = false;
+        auto params = parse_type_list(rest.substr(3, close - 3), depth, variadic);
+        Type result = canonical_type("void");
+        if (close + 1 < rest.size() && rest.substr(close + 1).starts_with(": ")) {
+            result = from_name(trim_ws(rest.substr(close + 3)), depth + 1);
+        }
+        return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic, abi);
+    }
+
+    std::optional<Type> parse_fn_interface(std::string_view name, size_t depth) {
+        const auto open = name.find('(');
+        if (open == std::string_view::npos) {
+            return std::nullopt;
+        }
+        const auto close = find_close_paren(name, open);
+        if (close == std::string_view::npos) {
+            return std::nullopt;
+        }
+        bool variadic = false;
+        auto params = parse_type_list(name.substr(open + 1, close - open - 1), depth, variadic);
+        Type result = canonical_type("void");
+        if (close + 1 < name.size() && name.substr(close + 1).starts_with(": ")) {
+            result = from_name(trim_ws(name.substr(close + 3)), depth + 1);
+        }
+        return Type::fn_interface_type(std::string(name.substr(0, open)), std::move(params),
+                                       std::move(result));
+    }
+
+    Type rehydrate_id(uint32_t id) {
+        if (id == 0 || id > tables.type_count) {
+            return Type{};
+        }
+        if (by_id[id]) {
+            return *by_id[id];
+        }
+        const uint32_t idx = id - 1;
+        const uint8_t kind = tables.type_kinds[idx];
+        const uint32_t a = tables.type_a[idx];
+        const uint32_t b = tables.type_b[idx];
+        const auto full_name =
+            str_at(tables, tables.type_name_offs[idx], tables.type_name_lens[idx]);
+
+        Type result;
+        switch (kind) {
+        case 1: // k_struct
+        case 2: // k_enum
+            if (kind == 1 && program.structures) {
+                if (const auto found = program.structures->find(std::string(full_name));
+                    found != program.structures->end() && found->second) {
+                    result = found->second->type;
+                    break;
+                }
+            }
+            if (kind == 2 && program.enumerations) {
+                if (const auto found = program.enumerations->find(std::string(full_name));
+                    found != program.enumerations->end() && found->second) {
+                    result = found->second->type;
+                    break;
+                }
+            }
+            result = Type(TypeName(std::string(full_name)));
+            break;
+        case 3: // k_param
+            result.form = Type::Parameter;
+            result.name = TypeName(std::string(full_name));
+            if (b != 0) {
+                result.traits = std::make_shared<TypeTraits>();
+                result.traits->borrows = true;
+            }
+            break;
+        case 4: // k_scalar
+            if (full_name.starts_with("Simd<")) {
+                result = from_name(full_name);
+            } else {
+                result = canonical_type(TypeName(std::string(full_name)));
+            }
+            break;
+        case 5:
+            result = Type::compose(Type::Optional, rehydrate_id(a));
+            break;
+        case 6:
+            result = Type::compose(Type::SharedReference, rehydrate_id(a));
+            break;
+        case 7:
+            result = Type::compose(Type::MutableReference, rehydrate_id(a));
+            break;
+        case 8:
+            result = Type::compose(Type::Owner, rehydrate_id(a));
+            break;
+        case 9:
+            result = Type::compose(Type::Pointer, rehydrate_id(a));
+            break;
+        case 10:
+            result = Type::compose(Type::ConstPointer, rehydrate_id(a));
+            break;
+        case 11:
+            result = Type::array(rehydrate_id(a), b == UINT32_MAX ? Type::unsized : uint64_t{b});
+            break;
+        case 12:
+            result = Type::result(rehydrate_id(a), rehydrate_id(b));
+            break;
+        case 13: // k_fn
+            if (auto parsed = parse_fn_pointer(full_name, 0)) {
+                result = *parsed;
+            } else {
+                result = Type(TypeName(std::string(full_name)));
+            }
+            break;
+        case 14: // k_dyn
+            if (full_name.starts_with("Fn(") || full_name.starts_with("FnMut(") ||
+                full_name.starts_with("FnOnce(")) {
+                if (auto parsed = parse_fn_interface(full_name, 0)) {
+                    result = *parsed;
+                    break;
+                }
+            }
+            result.form = Type::Interface;
+            result.name = TypeName(std::string(full_name));
+            break;
+        default:
+            result = Type(TypeName(std::string(full_name)));
+            break;
+        }
+        by_id[id] = result;
+        return result;
+    }
+};
+
+// Rehydrates `Stmt` / `Expr` types in lockstep when the C++ body tree matches Crux's checked
+// tree; returns false if any structural shape differs (triggering fresh tree construction).
+bool overlay_expr(Expr& expr, const ParsedNode& node, TypeRehydrator& types) {
+    if (node.is_stmt || static_cast<int>(expr.kind) != static_cast<int>(node.kind) ||
+        expr.args.size() != node.children.size()) {
+        return false;
+    }
+    expr.type = types.from_name(node.type_name);
+    if (expr.kind == Expr::Cast) {
+        expr.cast_type = expr.type;
+    }
+    for (size_t i = 0; i < expr.args.size(); ++i) {
+        if (!expr.args[i] || !overlay_expr(*expr.args[i], node.children[i], types)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types) {
+    if (!node.is_stmt || static_cast<int>(st.kind) != static_cast<int>(node.kind)) {
+        return false;
+    }
+    // Match types_dump.cpp child traversal order: init, condition, place, expr, statements,
+    // body, otherwise, increment.
+    size_t idx = 0;
+    auto next_stmt = [&](Stmt* child) -> bool {
+        if (!child) {
+            return true;
+        }
+        if (idx >= node.children.size() || !node.children[idx].is_stmt) {
+            return false;
+        }
+        return overlay_stmt(*child, node.children[idx++], types);
+    };
+    auto next_expr = [&](Expr* child) -> bool {
+        if (!child) {
+            return true;
+        }
+        if (idx >= node.children.size() || node.children[idx].is_stmt) {
+            return false;
+        }
+        return overlay_expr(*child, node.children[idx++], types);
+    };
+    if (!next_stmt(st.init.get()) || !next_expr(st.condition.get()) || !next_expr(st.place.get()) ||
+        !next_expr(st.expr.get())) {
+        return false;
+    }
+    for (auto& child : st.statements) {
+        if (!next_stmt(child.get())) {
+            return false;
+        }
+    }
+    if (!next_stmt(st.body.get()) || !next_stmt(st.otherwise.get()) ||
+        !next_stmt(st.increment.get())) {
+        return false;
+    }
+    if (idx != node.children.size()) {
+        return false;
+    }
+    if (!node.type_name.empty() && node.type_name != "void") {
+        st.type = types.from_name(node.type_name);
+    } else if (st.kind == Stmt::Binding && st.expr && !st.expr->type.name.empty() &&
+               st.expr->type.name != "void") {
+        st.type = st.expr->type;
+    } else if (st.type.name.empty()) {
+        st.type = types.from_name(node.type_name);
+    }
+    return true;
+}
+
+// Standalone body builder from Crux's checked `ParsedNode` tree (used when C++ `check()` did not
+// run on the function, e.g. standalone Crux-only lowering tests).
+struct BodyBuilder {
+    const Program& program;
+    const Unit& unit;
+    TypeRehydrator& types;
+    std::vector<std::unordered_map<std::string, int>> scopes;
+    int next_symbol = 0;
+
+    void push_scope() {
+        scopes.emplace_back();
+    }
+    void pop_scope() {
+        if (!scopes.empty()) {
+            scopes.pop_back();
+        }
+    }
+    int declare(const std::string& name) {
+        const int sym = next_symbol++;
+        if (!scopes.empty() && !name.empty()) {
+            scopes.back()[name] = sym;
+        }
+        return sym;
+    }
+    int lookup(const std::string& name) const {
+        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+            if (const auto found = it->find(name); found != it->end()) {
+                return found->second;
+            }
+        }
+        return -1;
+    }
+
+    const Function* find_function(std::string_view callee) const {
+        const auto dots = callee.find('.');
+        for (const auto& f : unit.module.functions) {
+            if (f.name == callee) {
+                return &f;
+            }
+        }
+        if (dots != std::string_view::npos) {
+            const auto mod = std::string(callee.substr(0, dots));
+            const auto member = callee.substr(dots + 1);
+            if (const auto* target = exact_unit(program, unit, mod)) {
+                for (const auto& f : target->module.functions) {
+                    if (f.name == member) {
+                        return &f;
+                    }
+                }
+            }
+            for (const auto& uptr : program.units) {
+                if (uptr->module.name == mod) {
+                    for (const auto& f : uptr->module.functions) {
+                        if (f.name == member) {
+                            return &f;
+                        }
+                    }
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    E build_expr(const ParsedNode& node) {
+        auto e = std::make_unique<Expr>();
+        e->kind = static_cast<Expr::Kind>(node.kind);
+        e->text = node.text;
+        e->span = node.span;
+        e->type = types.from_name(node.type_name);
+        if (e->kind == Expr::Cast) {
+            e->cast_type = e->type;
+        }
+        for (const auto& ch : node.children) {
+            if (!ch.is_stmt) {
+                e->args.push_back(build_expr(ch));
+            }
+        }
+        if (e->kind == Expr::Integer) {
+            if (e->type.string_view()) {
+                e->literal = Expr::Literal::Text;
+            } else {
+                uint64_t val = 0;
+                if (parse_u64(e->text, val)) {
+                    e->constant = static_cast<Wide>(val);
+                }
+            }
+        } else if (e->kind == Expr::Boolean) {
+            e->constant = Wide(e->text == "true" ? 1 : 0);
+        } else if (e->kind == Expr::Name) {
+            e->symbol = lookup(e->text);
+            if (e->symbol < 0) {
+                if (const auto* fn = find_function(e->text)) {
+                    e->link_name = fn->link_name;
+                }
+            }
+            e->is_place = (e->symbol >= 0);
+        } else if (e->kind == Expr::Call) {
+            if (const auto* fn = find_function(e->text)) {
+                e->link_name = fn->link_name;
+            }
+        } else if (e->kind == Expr::Initializer) {
+            for (size_t fi = 0; fi < e->args.size(); ++fi) {
+                e->field_indices.push_back(fi);
+            }
+        } else if (e->kind == Expr::Member && !e->args.empty()) {
+            const Type& base = e->args[0]->type;
+            if (base.form == Type::Named && program.structures) {
+                if (const auto found = program.structures->find(base.name.str());
+                    found != program.structures->end() && found->second) {
+                    for (size_t fi = 0; fi < found->second->fields.size(); ++fi) {
+                        if (found->second->fields[fi].name == e->text) {
+                            e->field_indices.push_back(fi);
+                            break;
+                        }
+                    }
+                }
+            }
+            e->is_place = e->args[0]->is_place;
+        } else if (e->kind == Expr::MethodCall && !e->args.empty()) {
+            Type base = e->args[0]->type;
+            while (base.reference() && base.element) {
+                base = *base.element;
+            }
+            if (base.form == Type::Named && program.structures) {
+                if (const auto found = program.structures->find(base.name.str());
+                    found != program.structures->end() && found->second) {
+                    const std::string mname = found->second->name + "." + e->text;
+                    for (const auto& uptr : program.units) {
+                        if (uptr->module.name == found->second->module_name) {
+                            for (const auto& f : uptr->module.functions) {
+                                if (f.name == mname) {
+                                    e->link_name = f.link_name;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return e;
+    }
+
+    S build_stmt(const ParsedNode& node) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = static_cast<Stmt::Kind>(node.kind);
+        st->name = node.text;
+        st->type = types.from_name(node.type_name);
+        size_t idx = 0;
+        const auto take_stmt = [&]() -> S {
+            if (idx < node.children.size() && node.children[idx].is_stmt) {
+                return build_stmt(node.children[idx++]);
+            }
+            return nullptr;
+        };
+        const auto take_expr = [&]() -> E {
+            if (idx < node.children.size() && !node.children[idx].is_stmt) {
+                return build_expr(node.children[idx++]);
+            }
+            return nullptr;
+        };
+        switch (st->kind) {
+        case Stmt::Block:
+            push_scope();
+            while (idx < node.children.size()) {
+                if (auto child = take_stmt()) {
+                    st->statements.push_back(std::move(child));
+                } else {
+                    break;
+                }
+            }
+            pop_scope();
+            break;
+        case Stmt::Binding:
+            st->expr = take_expr();
+            if ((st->type.name == "void" || st->type.name.empty()) && st->expr &&
+                !st->expr->type.name.empty() && st->expr->type.name != "void") {
+                st->type = st->expr->type;
+            }
+            st->symbol = declare(st->name);
+            break;
+        case Stmt::Expression:
+        case Stmt::Return:
+        case Stmt::Discard:
+            st->expr = take_expr();
+            break;
+        case Stmt::Assign:
+            st->place = take_expr();
+            st->expr = take_expr();
+            break;
+        case Stmt::If:
+            st->condition = take_expr();
+            st->body = take_stmt();
+            st->otherwise = take_stmt();
+            break;
+        case Stmt::IfLet:
+            st->condition = take_expr();
+            if ((st->type.name == "void" || st->type.name.empty()) && st->condition &&
+                st->condition->type.form == Type::Optional && st->condition->type.element) {
+                st->type = *st->condition->type.element;
+            }
+            push_scope();
+            st->symbol = declare(st->name);
+            st->body = take_stmt();
+            pop_scope();
+            st->otherwise = take_stmt();
+            break;
+        case Stmt::While:
+            st->condition = take_expr();
+            st->body = take_stmt();
+            break;
+        case Stmt::For:
+            push_scope();
+            st->init = take_stmt();
+            st->condition = take_expr();
+            st->body = take_stmt();
+            st->increment = take_stmt();
+            pop_scope();
+            break;
+        default:
+            while (idx < node.children.size()) {
+                if (node.children[idx].is_stmt) {
+                    st->statements.push_back(build_stmt(node.children[idx++]));
+                } else {
+                    if (!st->expr) {
+                        st->expr = build_expr(node.children[idx++]);
+                    } else {
+                        ++idx;
+                    }
+                }
+            }
+            break;
+        }
+        return st;
+    }
+};
+
+void ensure_nominal_maps(Program& program) {
+    if (!program.structures) {
+        program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+    }
+    if (!program.enumerations) {
+        program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+    }
+    if (!program.nominal_layouts) {
+        program.nominal_layouts = std::make_unique<StringUnorderedMap<StorageLayout>>();
+    }
+    if (!program.nominal_contains_array) {
+        program.nominal_contains_array = std::make_unique<StringUnorderedMap<bool>>();
+    }
+    if (!program.nominal_depths) {
+        program.nominal_depths = std::make_unique<StringUnorderedMap<size_t>>();
+    }
+}
+
+void ensure_traits(Structure& s, bool borrows, bool linear) {
+    if (!s.type.traits) {
+        s.type.traits = std::make_shared<TypeTraits>();
+    }
+    s.type.traits->enumeration = false;
+    s.type.traits->borrows = borrows || s.ref_struct;
+    s.type.traits->linear = linear || s.linear;
+    s.type.traits->destructor = (s.destructor != nullptr);
+    s.type.traits->cleanup = s.type.traits->destructor;
+    s.type.traits->copyable = !s.type.traits->linear && !s.type.traits->destructor;
+}
+
+void ensure_traits(Enumeration& e, bool borrows, bool linear) {
+    if (!e.type.traits) {
+        e.type.traits = std::make_shared<TypeTraits>();
+    }
+    e.type.traits->enumeration = true;
+    e.type.traits->borrows = borrows || e.ref_enum;
+    e.type.traits->linear = linear || e.linear;
+    e.type.traits->destructor = (e.destructor != nullptr);
+    e.type.traits->cleanup = e.type.traits->destructor;
+    e.type.traits->copyable = !e.type.traits->linear && !e.type.traits->destructor;
+}
+
+} // namespace
+
+bool import_program_from_tables(Program& program, const CxfTables& tables, std::string& error) {
+    if (!validate_tables(tables, program.units.size(), error)) {
+        return false;
+    }
+    std::vector<ParsedTypesUnit> types_units;
+    const std::string_view types_dump(reinterpret_cast<const char*>(tables.types_dump),
+                                      static_cast<size_t>(tables.types_dump_len));
+    if (!parse_types_dump(types_dump, tables.unit_count, types_units, error)) {
+        return false;
+    }
+    std::vector<ParsedBodiesUnit> bodies_units;
+    const std::string_view bodies_dump(reinterpret_cast<const char*>(tables.bodies_dump),
+                                       static_cast<size_t>(tables.bodies_dump_len));
+    if (!parse_bodies_dump(bodies_dump, tables.unit_count, bodies_units, error)) {
+        return false;
+    }
+
+    ensure_nominal_maps(program);
+    // Register existing nominals under canonical `module.Name` so TypeRehydrator sees them before
+    // resolving fields/signatures (standalone mode without C++ check()).
+    for (const auto& uptr : program.units) {
+        for (auto& s : uptr->module.structures) {
+            if (s.module_name.empty()) {
+                s.module_name = uptr->module.name;
+            }
+            if (s.type.name == "void" || s.type.name.empty()) {
+                s.type.name = TypeName(s.module_name + "." + s.name);
+            }
+            program.structures->try_emplace(s.type.name.str(), &s);
+        }
+        for (auto& e : uptr->module.enumerations) {
+            if (e.module_name.empty()) {
+                e.module_name = uptr->module.name;
+            }
+            if (e.type.name == "void" || e.type.name.empty()) {
+                e.type.name = TypeName(e.module_name + "." + e.name);
+            }
+            program.enumerations->try_emplace(e.type.name.str(), &e);
+        }
+    }
+
+    TypeRehydrator types(program, tables);
+
+    // 1. Eager declaration rehydration (structs, enums, fields, variants, functions, globals).
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        auto& unit = *program.units[u];
+        const auto& pt = types_units[u];
+        if (!pt.unsupported) {
+            // Structures
+            for (size_t i = 0; i < unit.module.structures.size() && i < pt.structs.size(); ++i) {
+                auto& s = unit.module.structures[i];
+                const auto& ps = pt.structs[i];
+                if (s.name != ps.name || ps.placeholder || ps.poisoned) {
+                    continue;
+                }
+                s.module_name = unit.module.name;
+                s.type.form = Type::Named;
+                s.type.name = TypeName(ps.type_name);
+                ensure_traits(s, ps.borrows, ps.linear);
+                (*program.structures)[ps.type_name] = &s;
+                if (ps.has_fields && !ps.fields_poisoned &&
+                    ps.fields.size() == s.fields.size()) {
+                    for (size_t fi = 0; fi < s.fields.size(); ++fi) {
+                        if (s.fields[fi].name == ps.fields[fi].name) {
+                            s.fields[fi].type = types.from_name(ps.fields[fi].type_name);
+                        }
+                    }
+                }
+            }
+            // Enumerations
+            for (size_t i = 0; i < unit.module.enumerations.size() && i < pt.enums.size(); ++i) {
+                auto& e = unit.module.enumerations[i];
+                const auto& pe = pt.enums[i];
+                if (e.name != pe.name || pe.placeholder || pe.poisoned) {
+                    continue;
+                }
+                e.module_name = unit.module.name;
+                e.type.form = Type::Named;
+                e.type.name = TypeName(pe.type_name);
+                ensure_traits(e, pe.borrows, pe.linear);
+                (*program.enumerations)[pe.type_name] = &e;
+                if (pe.has_fields && !pe.fields_poisoned &&
+                    pe.variants.size() == e.variants.size()) {
+                    for (size_t vi = 0; vi < e.variants.size(); ++vi) {
+                        auto& v = e.variants[vi];
+                        const auto& pv = pe.variants[vi];
+                        if (v.name == pv.name && v.fields.size() == pv.fields.size()) {
+                            for (size_t fi = 0; fi < v.fields.size(); ++fi) {
+                                if (v.fields[fi].name == pv.fields[fi].name) {
+                                    v.fields[fi].type = types.from_name(pv.fields[fi].type_name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Globals (extern C / static)
+            size_t st_idx = 0;
+            for (auto& g : unit.module.globals) {
+                if (!g.c_extern && !g.is_static) {
+                    continue;
+                }
+                if (st_idx >= pt.storages.size()) {
+                    break;
+                }
+                const auto& ps = pt.storages[st_idx++];
+                if (ps.name == g.name && !ps.poisoned) {
+                    g.link_name = ps.link_name;
+                    g.type = types.from_name(ps.type_name);
+                    g.dllimport = ps.dllimport;
+                    g.unit = u;
+                }
+            }
+            // Functions (link names & signatures from crux-types-3)
+            size_t fn_idx = 0;
+            for (auto& f : unit.module.functions) {
+                if (f.default_body_template) {
+                    continue;
+                }
+                if (fn_idx >= pt.fns.size()) {
+                    break;
+                }
+                const auto& pf = pt.fns[fn_idx++];
+                if (pf.name != f.name || pf.placeholder || pf.poisoned) {
+                    continue;
+                }
+                if (!pf.link_name.empty()) {
+                    f.link_name = pf.link_name;
+                }
+                if (pf.has_sig && !pf.sig_poisoned && pf.params.size() == f.parameters.size()) {
+                    for (size_t pi = 0; pi < f.parameters.size(); ++pi) {
+                        if (f.parameters[pi].name == pf.params[pi].name) {
+                            f.parameters[pi].type = types.from_name(pf.params[pi].type_name);
+                        }
+                    }
+                    f.result = types.from_name(pf.result_type);
+                    f.never_result = pf.never;
+                }
+            }
+        }
+    }
+
+    // Also overlay exact TypeIds from `CxfTables` structured function records (`fn_param_types` /
+    // `fn_results`), which preserve full `types::Table` structure without string re-parsing.
+    std::vector<size_t> unit_fn_cursor(program.units.size(), 0);
+    for (uint32_t k = 0; k < tables.fn_count; ++k) {
+        const uint32_t u = tables.fn_units[k];
+        const auto fname = str_at(tables, tables.fn_name_offs[k], tables.fn_name_lens[k]);
+        auto& fns = program.units[u]->module.functions;
+        size_t& cur = unit_fn_cursor[u];
+        while (cur < fns.size() && (fns[cur].default_body_template || fns[cur].name != fname)) {
+            ++cur;
+        }
+        if (cur >= fns.size()) {
+            continue;
+        }
+        auto& f = fns[cur++];
+        if (tables.fn_param_counts[k] != UINT32_MAX &&
+            tables.fn_param_counts[k] == f.parameters.size()) {
+            const uint32_t first = tables.fn_param_firsts[k];
+            for (uint32_t pi = 0; pi < tables.fn_param_counts[k]; ++pi) {
+                const Type pt = types.from_id(tables.fn_param_types[first + pi]);
+                if (!pt.name.empty()) {
+                    f.parameters[pi].type = pt;
+                }
+            }
+            if (tables.fn_results[k] != 0) {
+                f.result = types.from_id(tables.fn_results[k]);
+            }
+            f.never_result = (tables.fn_nevers[k] != 0);
+        }
+    }
+
+    // 2. Per-body rehydration where Crux body checker succeeded; clean per-body fallback for any
+    // punted body (and warm summary-skipped / lazily parsed bodies).
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        const auto& pb = bodies_units[u];
+        if (pb.unsupported) {
+            continue;
+        }
+        auto& fns = program.units[u]->module.functions;
+        size_t bi = 0;
+        for (auto& f : fns) {
+            while (bi < pb.bodies.size() && pb.bodies[bi].name != f.name) {
+                ++bi;
+            }
+            if (bi >= pb.bodies.size()) {
+                break;
+            }
+            const auto& body = pb.bodies[bi++];
+            if (f.summary_skipped || f.lazy_body.end != 0) {
+                continue;
+            }
+            if (body.status != ParsedBody::Status::Checked || body.roots.size() != 1) {
+                // Per-body fallback for `unsupported` / `skipped` / `failed`.
+                continue;
+            }
+            if (program.phases_complete && f.body && overlay_stmt(*f.body, body.roots[0], types)) {
+                continue;
+            }
+            if (program.phases_complete) {
+                // C++ check already produced a valid checked body for a node whose extra side
+                // fields (e.g. MatchArm patterns) aren't in crux-bodies-1 yet: keep it.
+                continue;
+            }
+            // Standalone rebuild from Crux's checked body tree (pre-check Program).
+            BodyBuilder builder{program, *program.units[u], types, {}, 0};
+            builder.push_scope();
+            for (auto& p : f.parameters) {
+                p.symbol = builder.declare(p.name);
+            }
+            f.body = builder.build_stmt(body.roots[0]);
+            builder.pop_scope();
+        }
+    }
+
+    program.traits_final = true;
+    program.phases_complete = true;
+    return true;
+}
+
+bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
+    CxfSession* session = thread_session();
+    if (!session || !prepare) {
+        return false;
+    }
+    // 1. Standalone multi-module rehydration + lowering without C++ check():
+    //    unit 0 `app` imports `math`, calls `math::make_sum(19, 23)` which binds `Pair` and reads fields.
+    Program program;
+    auto u_app = std::make_unique<Unit>();
+    auto src_app = std::make_unique<Source>();
+    src_app->path = "app.cx";
+    src_app->text = "module app;\nimport math;\nfn main(): i32 {\n"
+                    "    return math::make_sum(19, 23);\n}\n";
+    u_app->source = src_app.get();
+    u_app->storage = std::move(src_app);
+    {
+        auto tokens = lex(*u_app->source);
+        u_app->module = parse(*u_app->source, tokens);
+    }
+
+    auto u_math = std::make_unique<Unit>();
+    auto src_math = std::make_unique<Source>();
+    src_math->path = "math.cx";
+    src_math->text = "module math;\npub struct Pair { pub x: i32; pub y: i32; }\n"
+                     "pub fn make_sum(a: i32, b: i32): i32 {\n"
+                     "    let p = Pair { x: a, y: b };\n"
+                     "    return p.x + p.y;\n}\n";
+    u_math->source = src_math.get();
+    u_math->storage = std::move(src_math);
+    {
+        auto tokens = lex(*u_math->source);
+        u_math->module = parse(*u_math->source, tokens);
+    }
+
+    u_app->imports["math"] = 1;
+    u_app->import_paths["math"] = 1;
+
+    program.units.push_back(std::move(u_app));
+    program.units.push_back(std::move(u_math));
+    program.order = {1, 0};
+
+    std::string err;
+    if (!prepare(program, err)) {
+        return false;
+    }
+    CxfTables tables{};
+    if (cxf_tables(session, &tables) != CxfTablesStatus_ok) {
+        return false;
+    }
+    if (tables.checked_bodies != 2 || tables.unsupported_bodies != 0) {
+        return false;
+    }
+    if (!import_program_from_tables(program, tables, err)) {
+        return false;
+    }
+    settle_lowering_memos(program);
+    const auto cgus = partition(program, false);
+    if (cgus.cgus.size() < 2) {
+        return false;
+    }
+    const auto ir0 = llvm_ir(program, cgus, 0, LoweringOptions{});
+    const auto ir1 = llvm_ir(program, cgus, 1, LoweringOptions{});
+    const std::string combined = ir0 + "\n" + ir1;
+    if (ir0.find("define") == std::string::npos || ir1.find("define") == std::string::npos ||
+        combined.find("crux_fn_app$main") == std::string::npos ||
+        combined.find("crux_fn_math$make_sum") == std::string::npos) {
+        return false;
+    }
+
+    // 2. Boundary checks on `CxfTables` (every bad input must return false, never crash).
+    auto must_reject = [&](const char*, auto mutate) {
+        CxfTables bad = tables;
+        mutate(bad);
+        std::string msg;
+        return !import_program_from_tables(program, bad, msg);
+    };
+    const uint32_t bad_uoff = UINT32_MAX;
+    const uint8_t bad_kind = 99;
+    const uint32_t bad_a = tables.type_count + 5;
+    const uint32_t self_a = 1;
+    const uint32_t bad_fn_unit = tables.unit_count;
+    const uint32_t bad_fn_res = tables.type_count + 1;
+    const std::string bad_types_dump = "crux-types-2\n";
+    const std::string bad_bodies_dump = "crux-bodies-0\n";
+    return must_reject("unit_count=0", [](CxfTables& t) { t.unit_count = 0; }) &&
+           must_reject("types_dump=null", [](CxfTables& t) { t.types_dump = nullptr; }) &&
+           must_reject("bodies_dump=null", [](CxfTables& t) { t.bodies_dump = nullptr; }) &&
+           must_reject("unit_name_offs", [&](CxfTables& t) { t.unit_name_offs = &bad_uoff; }) &&
+           must_reject("type_kinds", [&](CxfTables& t) {
+               if (t.type_count > 0) {
+                   t.type_kinds = &bad_kind;
+               } else {
+                   t.unit_count = 99;
+               }
+           }) &&
+           must_reject("type_a", [&](CxfTables& t) {
+               static std::vector<uint8_t> k;
+               static std::vector<uint32_t> a;
+               k.assign(t.type_kinds, t.type_kinds + t.type_count);
+               a.assign(t.type_a, t.type_a + t.type_count);
+               k[0] = 5;
+               a[0] = bad_a;
+               t.type_kinds = k.data();
+               t.type_a = a.data();
+           }) &&
+           must_reject("type_cycle", [&](CxfTables& t) {
+               static std::vector<uint8_t> k;
+               static std::vector<uint32_t> a;
+               k.assign(t.type_kinds, t.type_kinds + t.type_count);
+               a.assign(t.type_a, t.type_a + t.type_count);
+               k[0] = 5;
+               a[0] = self_a;
+               t.type_kinds = k.data();
+               t.type_a = a.data();
+           }) &&
+           must_reject("fn_units", [&](CxfTables& t) {
+               if (t.fn_count > 0) {
+                   t.fn_units = &bad_fn_unit;
+               } else {
+                   t.unit_count = 99;
+               }
+           }) &&
+           must_reject("fn_results", [&](CxfTables& t) {
+               if (t.fn_count > 0) {
+                   t.fn_results = &bad_fn_res;
+               } else {
+                   t.unit_count = 99;
+               }
+           }) &&
+           must_reject("bad_types_dump", [&](CxfTables& t) {
+               t.types_dump = reinterpret_cast<const uint8_t*>(bad_types_dump.data());
+               t.types_dump_len = bad_types_dump.size();
+           }) &&
+           must_reject("bad_bodies_dump", [&](CxfTables& t) {
+               t.bodies_dump = reinterpret_cast<const uint8_t*>(bad_bodies_dump.data());
+               t.bodies_dump_len = bad_bodies_dump.size();
+           }) &&
+           cxf_tables(nullptr, &tables) == CxfTablesStatus_invalid &&
+           cxf_tables(session, nullptr) == CxfTablesStatus_invalid;
+}
+} // namespace crux::frontend_cx

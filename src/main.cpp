@@ -1448,6 +1448,17 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         program.library_build = library;
+        if (frontend == "crux" && command != "check") {
+            timings.measure("cx.check", [&] {
+                std::string error;
+                if (!prepare_program_tables(program, error)) {
+                    source.fail("E9000",
+                                "internal compiler error: Crux frontend checker " + error +
+                                    "; please report",
+                                {0, 0});
+                }
+            });
+        }
         timings.measure("resolve_and_typecheck", [&] {
             check(program, command != "check" && !test_build && !bench_build && !library);
         });
@@ -1476,6 +1487,17 @@ static int run_compiler(int argc, char** argv) {
             checks[active] = "partial";
             active.clear();
             throw Stop{};
+        }
+        if (frontend == "crux" && command != "check") {
+            timings.measure("cx.import", [&] {
+                std::string error;
+                if (!rehydrate_program_from_crux(program, error)) {
+                    source.fail("E9000",
+                                "internal compiler error: Crux program import " + error +
+                                    "; please report",
+                                {0, 0});
+                }
+            });
         }
         checks[active] = "passed";
         active = "ownership";

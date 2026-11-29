@@ -8,6 +8,7 @@
 #include "frontend_cx/ast_schema.hpp"
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
+#include "summary.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -255,8 +256,34 @@ Exported sample_unit() {
 }
 } // namespace
 
+bool import_program_from_tables(Program& program, const CxfTables& tables, std::string& error);
+bool tables_selftest(bool (*prepare)(const Program&, std::string&));
+
+namespace {
+bool prepare_tables_hook(const Program& program, std::string& error) {
+    std::string ignored;
+    return check_hook(program, ignored, error);
+}
+
+bool rehydrate_hook(Program& program, std::string& error) {
+    CxfSession* session = thread_session();
+    if (!session) {
+        error = "has no session";
+        return false;
+    }
+    CxfTables tables{};
+    const auto status = cxf_tables(session, &tables);
+    if (status != CxfTablesStatus_ok) {
+        error = status == CxfTablesStatus_empty ? "has no checked tables" : "refused tables export";
+        return false;
+    }
+    return import_program_from_tables(program, tables, error);
+}
+} // namespace
+
 void install_checker() {
     set_check_hook(&check_hook);
+    set_program_rehydrate_hooks(&prepare_tables_hook, &rehydrate_hook);
 }
 
 bool check_selftest() {
@@ -371,6 +398,7 @@ bool check_selftest() {
         out.unsupported != 1) {
         return false;
     }
-    return check_facts(session, sample, views, &out) == CxfCheckStatus_checked;
+    return check_facts(session, sample, views, &out) == CxfCheckStatus_checked &&
+           tables_selftest(&prepare_tables_hook);
 }
 } // namespace crux::frontend_cx

@@ -432,7 +432,7 @@ if(CRUX_FRONTEND_CX)
   add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
   add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp
     src/frontend_cx/ast_export.cpp src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp src/frontend_cx/check.cpp
-    src/frontend_cx/borrow.cpp
+    src/frontend_cx/program_import.cpp src/frontend_cx/borrow.cpp
     "${CRUX_CXF_ABI_H}")
   add_dependencies(cruxc cxfront-lib)
   target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
