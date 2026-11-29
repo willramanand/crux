@@ -595,7 +595,13 @@ export C fn cxf_borrow(
                             if let b = i.bytes {
                                 let words = Slice.from_raw_parts(w, i.word_count as usize);
                                 let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
-                                let ok = dump::run(&mut (*p).bo, words, bytes);
+                                var ok = false;
+                                if let body = i.body {
+                                    ok = borrow_bodies(&mut (*p).bo, words, bytes, body.read());
+                                } else {
+                                    (*p).bo.out.clear();
+                                    (*p).bo.unsupported = 0;
+                                }
                                 table.write(CxfBorrowed {
                                     dump: (*p).bo.out.as_slice().as_ptr(),
                                     dump_len: (*p).bo.out.len() as u64,
@@ -612,6 +618,62 @@ export C fn cxf_borrow(
         }
     }
     return CxfBorrowStatus.invalid;
+}
+
+// The cxf_borrow body arena as a View (every column present), then the borrow run; false (and
+// `bo.out` empty) without a column.
+fn borrow_bodies(bo: &mut Bo, words: Slice<u32>, bytes: Slice<u8>, a: CxfAst): bool {
+    let n = a.node_count as usize;
+    if let kinds = a.kinds {
+        if let subs = a.subs {
+            if let starts = a.starts {
+                if let ends = a.ends {
+                    if let texts = a.texts {
+                        if let firsts = a.firsts {
+                            if let lens = a.lens {
+                                if let extra = a.extra {
+                                    if let strings = a.strings {
+                                        if let string_ends = a.string_ends {
+                                            unsafe {
+                                                let ends_of = Slice.from_raw_parts(
+                                                    string_ends,
+                                                    a.string_count as usize
+                                                );
+                                                var len: usize = 0;
+                                                if (ends_of.len() > 0) {
+                                                    len = ends_of[ends_of.len() - 1] as usize;
+                                                }
+                                                let v = View {
+                                                    kinds: Slice.from_raw_parts(kinds, n),
+                                                    subs: Slice.from_raw_parts(subs, n),
+                                                    starts: Slice.from_raw_parts(starts, n),
+                                                    ends: Slice.from_raw_parts(ends, n),
+                                                    texts: Slice.from_raw_parts(texts, n),
+                                                    firsts: Slice.from_raw_parts(firsts, n),
+                                                    lens: Slice.from_raw_parts(lens, n),
+                                                    extra: Slice.from_raw_parts(
+                                                        extra,
+                                                        a.extra_len as usize
+                                                    ),
+                                                    strings: Slice.from_raw_parts(strings, len),
+                                                    string_ends: ends_of,
+                                                    root: a.root,
+                                                };
+                                                return dump::run(bo, words, bytes, &v);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bo.out.clear();
+    bo.unsupported = 0;
+    return false;
 }
 
 // One unit's arena as a View (every column present), else `skip` (a unit the host could not

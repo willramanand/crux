@@ -7415,7 +7415,9 @@ def crux_checker(cruxc, work):
     borrow_parity(cruxc, work)
 
 
-# P3.5 B0: one fn per construct for the borrow dump (C++ side facts, Crux side unsupported).
+# P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
+# Crux side unsupported): match statement + guard, value match, if let / else, labeled break,
+# continue, `try`, `never` call, `defer`, while / for.
 BORROW_FILES = {
     "main.cx": """module main;
 
@@ -7454,19 +7456,127 @@ fn branch(p: &mut P, c: bool): i32 {
     return p.x;
 }
 
+enum E {
+    none,
+    count { value: i32 },
+}
+
+fn matched(e: &E): i32 {
+    var total: i32 = 0;
+    match e {
+        .none => { total = 1; }
+        .count { value } if *value > 3 => { total = *value; }
+        .count { value } => { total = *value + 1; }
+    }
+    return total;
+}
+
+fn valued(e: &E): i32 {
+    return match e {
+        .none => 0,
+        .count { value } => *value,
+    };
+}
+
+fn half(n: i32): i32? {
+    if (n > 0) {
+        return n / 2;
+    }
+    return null;
+}
+
+fn bound(n: i32): i32 {
+    if let h = half(n) {
+        return h;
+    } else {
+        return 0;
+    }
+}
+
+fn jumps(n: i32): i32 {
+    var total: i32 = 0;
+    outer: while (true) {
+        var i: i32 = 0;
+        while (i < n) {
+            i += 1;
+            if (i == 2) {
+                continue;
+            }
+            if (i > 5) {
+                break outer;
+            }
+            total += i;
+        }
+        break;
+    }
+    return total;
+}
+
+enum Fail {
+    bad,
+}
+
+fn may(v: bool): i32 fails Fail {
+    if (v) {
+        return ok(1);
+    }
+    return err(.bad);
+}
+
+fn tried(v: bool): i32 fails Fail {
+    let a = try may(v);
+    return ok(a + 1);
+}
+
+fn stop(): never {
+    while (true) {}
+}
+
+fn deferred(p: &mut P): i32 {
+    var q = P { x: 0 };
+    defer bump(&mut q);
+    if (p.x < 0) {
+        stop();
+    }
+    for (var i: i32 = 0; i < 3; i += 1) {
+        q.x += i;
+    }
+    return p.x;
+}
+
 fn main(): i32 {
     var p = P { x: 1 };
     bump(&mut p);
-    return read(&p) + looped(&mut p, 2) + branch(&mut p, true);
+    let e = E.count { value: 4 };
+    // A text literal loads std.string.view, whose fns are checked before this unit's.
+    let s = "hi";
+    return read(&p) + looped(&mut p, 2) + branch(&mut p, true) + matched(&e) + valued(&e) +
+           bound(4) + jumps(3) + deferred(&mut p);
 }
 """,
 }
+BORROW_FNS = ("read", "bump", "conflict", "looped", "branch", "matched", "valued", "half", "bound",
+              "jumps", "may", "tried", "stop", "deferred", "main")
+
+
+def borrow_sections(text):
+    """The `  fn` sections of a borrow dump: {name line: [its lines]}."""
+    out, at = {}, None
+    for line in text.splitlines():
+        if line.startswith("  fn "):
+            at = out.setdefault(line, [])
+        elif at is not None and line.startswith("    "):
+            at.append(line)
+        else:
+            at = None
+    return out
 
 
 def borrow_parity(cruxc, work):
-    """P3.5 B0: CRUX_INTERNAL_DUMP=borrow:<file> under both frontends: the C++ side lists every
-    checked fn with its work units and diagnostics, the Crux side (cxf_borrow) the same fns, each
-    `unsupported not-ported`, and the cxf_borrow bounds selftest passes."""
+    """P3.5 B0-B1: CRUX_INTERNAL_DUMP=borrow:<file> under both frontends: the C++ side lists every
+    checked fn with its CFGs, work units and diagnostics, the Crux side (cxf_borrow) the same fns
+    with the same CFGs and an `unsupported not-ported` work / diag punt, and the cxf_borrow
+    bounds selftest passes."""
     project = work / "borrow"
     project.mkdir()
     for file, text in BORROW_FILES.items():
@@ -7484,16 +7594,25 @@ def borrow_parity(cruxc, work):
     cxx, crux = texts["cxx"], texts["crux"]
     check(cxx.startswith("file ") and " borrow cxx\ncrux-borrow-1\n" in cxx and
           " borrow crux\ncrux-borrow-1\n" in crux, "borrow: both sides dump, headed by their side")
-    names = [f'"crux_fn_main${n}"' for n in ("read", "bump", "conflict", "looped", "branch", "main")]
-    want = "".join(f"  fn {n}\n" for n in names)
-    got = "".join(line + "\n" for line in cxx.splitlines()
-                  if line.startswith('  fn "crux_fn_main$'))
-    check(got == want, f"borrow cxx: the checked fns in order ({got!r})")
+    names = [f'  fn "crux_fn_main${n}"' for n in BORROW_FNS]
+    got = [line for line in cxx.splitlines() if line.startswith('  fn "crux_fn_main$')]
+    check(got == names, f"borrow cxx: the checked fns in order ({got!r})")
     check('    diag E0202 ' in cxx and "    work " in cxx, "borrow cxx: work + diag lines")
-    want_crux = "".join(f"  fn {n} unsupported not-ported\n" for n in names)
-    got_crux = "".join(line + "\n" for line in crux.splitlines()
-                       if line.startswith('  fn "crux_fn_main$'))
-    check(got_crux == want_crux, f"borrow crux: the same fns, unsupported ({got_crux!r})")
+    got_crux = [line for line in crux.splitlines() if line.startswith('  fn "crux_fn_main$')]
+    check(got_crux == names, f"borrow crux: the same fns ({got_crux!r})")
+    # P3.5 B1: every body's forward / rank / liveness lines match the C++ borrow_cfg graphs; the
+    # Crux side's `    unsupported not-ported` stands for the work / diag lines.
+    mine, theirs = borrow_sections(crux), borrow_sections(cxx)
+    check(list(mine) == list(theirs) and any("std.string.view$" in n for n in theirs),
+          f"borrow: the same fn list on both sides, std units included ({list(mine)!r})")
+    for name in names:
+        want = [line for line in theirs.get(name, [])
+                if not line.startswith(("    work ", "    diag "))]
+        cfg = [line for line in mine.get(name, []) if line != "    unsupported not-ported"]
+        check(cfg == want and len(cfg) > 3 and cfg[0].startswith("    forward "),
+              f"borrow {name}: the CFG lines match C++ (crux {cfg!r} cxx {want!r})")
+        check(mine.get(name, [])[-1:] == ["    unsupported not-ported"],
+              f"borrow {name}: the work / diag lines are an unsupported punt")
     check([line for line in cxx.splitlines() if line.startswith("unit ")] ==
           [line for line in crux.splitlines() if line.startswith("unit ")],
           "borrow: the same unit lines")

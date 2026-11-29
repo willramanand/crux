@@ -1,0 +1,1177 @@
+// The borrow checker port's control-flow graphs (P3.5 B1, docs/architecture/frontend-crux.md
+// "P3.5 plan"; src/borrow_cfg.cpp is the reference). Per checked body two graphs over the body
+// arena (src/frontend_cx/borrow.cpp `BodyWriter` has the node format):
+// - forward (`build_forward`, the loan pass): blocks with a branch kind / level / loop flag,
+//   steps (kind, level, Close scope + count) and edges in creation order, scopes' declared
+//   symbols; `rank` = reverse postorder from block 0 (last successor searched first);
+// - liveness (`build`): blocks 0 = entry, 1 = exit, loop flags and edges (B3 adds the
+//   instructions).
+// Every list is a flat column in creation order; `group` buckets one by block (stable), so a
+// block's successors / steps keep the C++ push order. `G` is reset per fn and reused (no per-fn
+// heap once warm). `bodies_ok` checks the arena's tree shape once before any build: every child
+// above its parent and of the kind its tag names, one parent per node, known tags and kinds
+// only, so the recursive builders read in bounds and stop (depth <= node count). A missing
+// required child or a jump outside any loop sets `bad` (the call is invalid, like the C++ null
+// dereference it stands for).
+module borrow::cfg;
+
+import abi::CxfTag;
+import check::view;
+import check::view::View;
+import std::collection::ArrayList;
+import syntax::ast;
+
+// Stmt kinds (crux.hpp Stmt::Kind).
+const s_block: u8 = 0;
+const s_binding: u8 = 1;
+const s_expression: u8 = 2;
+const s_assign: u8 = 3;
+const s_if: u8 = 4;
+const s_if_let: u8 = 5;
+const s_while: u8 = 6;
+const s_for: u8 = 7;
+const s_return: u8 = 8;
+const s_break: u8 = 9;
+const s_continue: u8 = 10;
+const s_defer: u8 = 11;
+const s_match: u8 = 12;
+const s_discard: u8 = 13;
+const s_const_for: u8 = 14;
+// Expr kinds (crux.hpp Expr::Kind); e_last = PointerMethod.
+const e_call: u8 = 4;
+const e_temporary: u8 = 17;
+const e_match: u8 = 21;
+const e_try: u8 = 22;
+const e_index: u8 = 26;
+const e_last: u8 = 30;
+
+/// Step kinds (borrow_cfg.hpp Step::Kind order).
+pub const st_enter: u8 = 0;
+pub const st_simple: u8 = 1;
+pub const st_close: u8 = 2;
+pub const st_prune: u8 = 3;
+pub const st_clear_held: u8 = 4;
+pub const st_arm_expr: u8 = 5;
+pub const st_arm_guard: u8 = 6;
+pub const st_return: u8 = 7;
+pub const st_end: u8 = 8;
+/// Forward block branch kinds (borrow_cfg.hpp ForwardBlock::Branch order).
+pub const br_goto: u8 = 0;
+pub const br_if: u8 = 1;
+pub const br_loop: u8 = 2;
+pub const br_match: u8 = 3;
+
+/// `rank` of a block block 0 does not reach.
+pub const unreached: u32 = 0xffffffff;
+// The liveness graph's exit block.
+const exit_block: u32 = 1;
+
+/// One body's graphs plus the builders' scratch.
+pub struct G {
+    pub bad: bool;
+    // Forward graph: per block.
+    pub f_branch: ArrayList<u8>;
+    pub f_level: ArrayList<u32>;
+    pub f_head: ArrayList<u8>;
+    // Forward edges, steps and declarations in creation order.
+    pub f_from: ArrayList<u32>;
+    pub f_to: ArrayList<u32>;
+    pub s_block: ArrayList<u32>;
+    pub s_kind: ArrayList<u8>;
+    pub s_level: ArrayList<u32>;
+    pub s_scope: ArrayList<u32>;
+    pub s_count: ArrayList<u32>;
+    pub sc_size: ArrayList<u32>;
+    pub d_scope: ArrayList<u32>;
+    pub d_symbol: ArrayList<u32>;
+    open: ArrayList<u32>;
+    level: i64;
+    cur: u32;
+    lp_exit: ArrayList<u32>;
+    lp_next: ArrayList<u32>;
+    lp_level: ArrayList<i64>;
+    // Liveness graph.
+    pub l_head: ArrayList<u8>;
+    pub l_from: ArrayList<u32>;
+    pub l_to: ArrayList<u32>;
+    l_cur: u32;
+    ll_exit: ArrayList<u32>;
+    ll_next: ArrayList<u32>;
+    entries: ArrayList<u32>;
+    // `group` / `rank` outputs and scratch.
+    pub e_first: ArrayList<u32>;
+    pub e_order: ArrayList<u32>;
+    pub t_first: ArrayList<u32>;
+    pub t_order: ArrayList<u32>;
+    pub c_first: ArrayList<u32>;
+    pub c_order: ArrayList<u32>;
+    pub l_first: ArrayList<u32>;
+    pub l_order: ArrayList<u32>;
+    pub rank: ArrayList<u32>;
+    walk_at: ArrayList<u32>;
+    walk_child: ArrayList<u32>;
+    post: ArrayList<u32>;
+    seen: ArrayList<u8>;
+}
+
+pub fn G.new(): G {
+    return G {
+        bad: false,
+        f_branch: ArrayList<u8>.new(),
+        f_level: ArrayList<u32>.new(),
+        f_head: ArrayList<u8>.new(),
+        f_from: ArrayList<u32>.new(),
+        f_to: ArrayList<u32>.new(),
+        s_block: ArrayList<u32>.new(),
+        s_kind: ArrayList<u8>.new(),
+        s_level: ArrayList<u32>.new(),
+        s_scope: ArrayList<u32>.new(),
+        s_count: ArrayList<u32>.new(),
+        sc_size: ArrayList<u32>.new(),
+        d_scope: ArrayList<u32>.new(),
+        d_symbol: ArrayList<u32>.new(),
+        open: ArrayList<u32>.new(),
+        level: -1,
+        cur: 0,
+        lp_exit: ArrayList<u32>.new(),
+        lp_next: ArrayList<u32>.new(),
+        lp_level: ArrayList<i64>.new(),
+        l_head: ArrayList<u8>.new(),
+        l_from: ArrayList<u32>.new(),
+        l_to: ArrayList<u32>.new(),
+        l_cur: 0,
+        ll_exit: ArrayList<u32>.new(),
+        ll_next: ArrayList<u32>.new(),
+        entries: ArrayList<u32>.new(),
+        e_first: ArrayList<u32>.new(),
+        e_order: ArrayList<u32>.new(),
+        t_first: ArrayList<u32>.new(),
+        t_order: ArrayList<u32>.new(),
+        c_first: ArrayList<u32>.new(),
+        c_order: ArrayList<u32>.new(),
+        l_first: ArrayList<u32>.new(),
+        l_order: ArrayList<u32>.new(),
+        rank: ArrayList<u32>.new(),
+        walk_at: ArrayList<u32>.new(),
+        walk_child: ArrayList<u32>.new(),
+        post: ArrayList<u32>.new(),
+        seen: ArrayList<u8>.new(),
+    };
+}
+
+// --- arena reads (shape checked by `bodies_ok`) ---
+
+// The first `tag` child of `node` (0 = none).
+fn child(v: &View, node: u32, tag: CxfTag): u32 {
+    return view::num(v, node, tag, 0);
+}
+
+// The first `args` child of `e`, or 0.
+fn first_arg(v: &View, e: u32): u32 {
+    return view::num(v, e, CxfTag.args, 0);
+}
+
+fn flag(v: &View, node: u32, tag: CxfTag): bool {
+    return view::num(v, node, tag, 0) != 0;
+}
+
+// A node's `symbol` as the C++ int (-1 = none).
+fn symbol(v: &View, node: u32): i64 {
+    return signed(view::num(v, node, CxfTag.symbol, 0xffffffff));
+}
+
+fn signed(word: u32): i64 {
+    if (word >= 0x80000000) {
+        return word as i64 - 0x100000000;
+    }
+    return word as i64;
+}
+
+fn sub(v: &View, node: u32): u8 {
+    return v.subs[node as usize];
+}
+
+// The kind a `tag` child of a `kind` node must have: 0 = a scalar tag, 255 = not a tag of it.
+fn child_kind(kind: u8, tag: u32): u8 {
+    if (kind == ast::k_module) {
+        if (tag == CxfTag.body.raw()) {
+            return ast::k_stmt;
+        }
+        return 255;
+    }
+    if (kind == ast::k_stmt) {
+        if (tag == CxfTag.symbol.raw() || tag == CxfTag.loop_depth.raw() ||
+            tag == CxfTag.value_first.raw()) {
+            return 0;
+        }
+        if (tag == CxfTag.expr.raw() || tag == CxfTag.condition.raw() ||
+            tag == CxfTag.place.raw()) {
+            return ast::k_expr;
+        }
+        if (tag == CxfTag.statements.raw() || tag == CxfTag.body.raw() ||
+            tag == CxfTag.otherwise.raw() || tag == CxfTag.init.raw() ||
+            tag == CxfTag.increment.raw()) {
+            return ast::k_stmt;
+        }
+        return 255;
+    }
+    if (kind == ast::k_expr) {
+        if (tag == CxfTag.symbol.raw() || tag == CxfTag.terminates.raw() ||
+            tag == CxfTag.operands_first.raw() || tag == CxfTag.constant.raw() ||
+            tag == CxfTag.borrow_bits.raw()) {
+            return 0;
+        }
+        if (tag == CxfTag.args.raw()) {
+            return ast::k_expr;
+        }
+        if (tag == CxfTag.arms.raw()) {
+            return ast::k_arm;
+        }
+        return 255;
+    }
+    if (kind == ast::k_arm) {
+        if (tag == CxfTag.symbols.raw() || tag == CxfTag.terminates.raw()) {
+            return 0;
+        }
+        if (tag == CxfTag.guard.raw() || tag == CxfTag.expr.raw()) {
+            return ast::k_expr;
+        }
+        if (tag == CxfTag.body.raw()) {
+            return ast::k_stmt;
+        }
+        return 255;
+    }
+    return 255;
+}
+
+/// The body arena's shape (once per call, before any build): view::valid, the root a module
+/// with exactly `fns` `body` pairs, node 0 the only kind-0 node, every other node a stmt / expr / arm
+/// of a known kind, every child pair above its node, of its tag's kind, with one parent.
+pub fn bodies_ok(g: &mut G, v: &View, fns: usize): bool {
+    if (!view::valid(v)) {
+        return false;
+    }
+    let n = v.kinds.len();
+    let root = v.root as usize;
+    if (v.lens[root] as usize != fns || view::count(v, v.root, CxfTag.body) as usize != fns) {
+        return false;
+    }
+    g.seen.clear();
+    g.seen.resize_zeroed(n);
+    for (var k: usize = 0; k < n; k += 1) {
+        let kind = v.kinds[k];
+        let s = v.subs[k];
+        if (k == 0) {
+            if (kind != 0) {
+                return false;
+            }
+            continue;
+        }
+        if (kind == ast::k_module) {
+            if (k != root || s != 0) {
+                return false;
+            }
+        } else if (kind == ast::k_stmt) {
+            if (s > s_const_for) {
+                return false;
+            }
+        } else if (kind == ast::k_expr) {
+            if (s > e_last) {
+                return false;
+            }
+        } else if (kind == ast::k_arm) {
+            if (s != 0) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        let first = v.firsts[k] as usize;
+        let len = v.lens[k] as usize;
+        for (var i: usize = 0; i < len; i += 1) {
+            let want = child_kind(kind, v.extra[first + 2 * i]);
+            if (want == 255) {
+                return false;
+            }
+            let value = v.extra[first + 2 * i + 1] as usize;
+            if (want != 0 && value != 0) {
+                if (value <= k || value >= n || v.kinds[value] != want || g.seen[value] != 0) {
+                    return false;
+                }
+                g.seen[value] = 1;
+            }
+        }
+    }
+    return true;
+}
+
+// --- forward graph (borrow_cfg.cpp ForwardBuilder) ---
+
+fn f_block(g: &mut G): u32 {
+    g.f_branch.push(br_goto);
+    g.f_level.push(0);
+    g.f_head.push(0);
+    return (g.f_branch.len() - 1) as u32;
+}
+
+fn f_edge(g: &mut G, from: u32, to: u32) {
+    g.f_from.push(from);
+    g.f_to.push(to);
+}
+
+fn f_edge_out(g: &mut G, to: u32) {
+    let from = g.cur;
+    f_edge(g, from, to);
+}
+
+fn f_edge_in(g: &mut G, from: u32) {
+    let to = g.cur;
+    f_edge(g, from, to);
+}
+
+fn f_step(g: &mut G, kind: u8, level: i64, scope: u32, count: u32) {
+    g.s_block.push(g.cur);
+    g.s_kind.push(kind);
+    g.s_level.push(level as u32);
+    g.s_scope.push(scope);
+    g.s_count.push(count);
+}
+
+fn emit(g: &mut G, kind: u8) {
+    let arg = g.level;
+    f_step(g, kind, arg, 0, 0);
+}
+
+fn open(g: &mut G) {
+    g.level += 1;
+    g.sc_size.push(0);
+    g.open.push((g.sc_size.len() - 1) as u32);
+}
+
+fn declare(g: &mut G, sym: i64) {
+    if (sym >= 0) {
+        let scope = g.open[g.open.len() - 1];
+        g.d_scope.push(scope);
+        g.d_symbol.push(sym as u32);
+        g.sc_size[scope as usize] += 1;
+    }
+}
+
+// Closes levels (target, level], innermost first.
+fn close_to(g: &mut G, target: i64) {
+    var at = g.level;
+    while (at > target) {
+        let scope = g.open[at as usize];
+        let arg = g.sc_size[scope as usize];
+        f_step(g, st_close, at, scope, arg);
+        at -= 1;
+    }
+}
+
+fn close(g: &mut G) {
+    let arg = g.level - 1;
+    close_to(g, arg);
+    let depth = g.open.len() - 1;
+    g.open.truncate(depth);
+    g.level -= 1;
+}
+
+fn branch(g: &mut G, kind: u8) {
+    g.f_branch[g.cur as usize] = kind;
+    g.f_level[g.cur as usize] = g.level as u32;
+}
+
+fn f_jump(g: &mut G, target: u32, target_level: i64) {
+    emit(g, st_clear_held);
+    close_to(g, target_level);
+    f_edge_out(g, target);
+    g.cur = f_block(g);
+}
+
+// The loop a `break` / `continue` names (borrow_cfg.cpp `target_loop`): `loop_depth` when set,
+// else the innermost; `loops` past the stack or none open = 0xffffffff (bad).
+fn target(v: &View, s: u32, loops: usize): usize {
+    if (loops == 0) {
+        return 0xffffffff;
+    }
+    let depth = view::num(v, s, CxfTag.loop_depth, 0xffffffff);
+    if (depth >= 0x80000000) {
+        return loops - 1;
+    }
+    if (depth as usize >= loops) {
+        return 0xffffffff;
+    }
+    return depth as usize;
+}
+
+// The call temporaries `e` materializes (and a value match's arm bindings) join the open scope.
+fn temps(g: &mut G, v: &View, e: u32) {
+    if (e == 0) {
+        g.bad = true;
+        return;
+    }
+    let first = v.firsts[e as usize] as usize;
+    let len = v.lens[e as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
+            temps(g, v, v.extra[first + 2 * i + 1]);
+        }
+    }
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.arms.raw()) {
+            let arm = v.extra[first + 2 * i + 1];
+            if (arm == 0) {
+                g.bad = true;
+                return;
+            }
+            let guard = child(v, arm, CxfTag.guard);
+            if (guard != 0) {
+                temps(g, v, guard);
+            }
+            let body = child(v, arm, CxfTag.body);
+            if (body != 0) {
+                let bf = v.firsts[body as usize] as usize;
+                let bl = v.lens[body as usize] as usize;
+                for (var j: usize = 0; j < bl; j += 1) {
+                    let st = v.extra[bf + 2 * j + 1];
+                    if (v.extra[bf + 2 * j] != CxfTag.statements.raw() || st == 0) {
+                        continue;
+                    }
+                    temps_opt(g, v, child(v, st, CxfTag.place));
+                    temps_opt(g, v, child(v, st, CxfTag.expr));
+                    if (sub(v, st) == s_binding) {
+                        declare(g, symbol(v, st));
+                    }
+                }
+            }
+            let value = child(v, arm, CxfTag.expr);
+            if (value != 0) {
+                temps(g, v, value);
+            }
+        }
+    }
+    if (sub(v, e) == e_temporary) {
+        declare(g, symbol(v, e));
+    }
+}
+
+fn temps_opt(g: &mut G, v: &View, e: u32) {
+    if (e != 0) {
+        temps(g, v, e);
+    }
+}
+
+fn f_statements(g: &mut G, v: &View, block: u32) {
+    let first = v.firsts[block as usize] as usize;
+    let len = v.lens[block as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.statements.raw()) {
+            f_statement(g, v, v.extra[first + 2 * i + 1]);
+        }
+    }
+}
+
+fn f_loop_push(g: &mut G, exit: u32, next: u32) {
+    g.lp_exit.push(exit);
+    g.lp_next.push(next);
+    g.lp_level.push(g.level);
+}
+
+fn f_loop_pop(g: &mut G) {
+    let n = g.lp_exit.len() - 1;
+    g.lp_exit.truncate(n);
+    g.lp_next.truncate(n);
+    g.lp_level.truncate(n);
+}
+
+fn f_statement(g: &mut G, v: &View, s: u32) {
+    if (s == 0 || g.bad) {
+        g.bad = true;
+        return;
+    }
+    emit(g, st_enter);
+    let k = sub(v, s);
+    if (k == s_block) {
+        open(g);
+        f_statements(g, v, s);
+        close(g);
+    } else if (k == s_binding) {
+        emit(g, st_simple);
+        temps_opt(g, v, child(v, s, CxfTag.expr));
+        declare(g, symbol(v, s));
+    } else if (k == s_assign || k == s_expression || k == s_discard || k == s_defer) {
+        emit(g, st_simple);
+        temps_opt(g, v, child(v, s, CxfTag.place));
+        let e = child(v, s, CxfTag.expr);
+        temps_opt(g, v, e);
+        if (k == s_expression) {
+            if (e == 0) {
+                g.bad = true;
+            } else if (sub(v, e) == e_call && flag(v, e, CxfTag.terminates)) {
+                g.cur = f_block(g);
+            }
+        }
+    } else if (k == s_return) {
+        emit(g, st_return);
+        g.cur = f_block(g);
+    } else if (k == s_break || k == s_continue) {
+        let at = target(v, s, g.lp_exit.len());
+        if (at == 0xffffffff) {
+            g.bad = true;
+            return;
+        }
+        var to = g.lp_next[at];
+        if (k == s_break) {
+            to = g.lp_exit[at];
+        }
+        let arg = g.lp_level[at];
+        f_jump(g, to, arg);
+    } else if (k == s_if || k == s_if_let) {
+        branch(g, br_if);
+        temps_opt(g, v, child(v, s, CxfTag.condition));
+        let from = g.cur;
+        let yes = f_block(g);
+        let join = f_block(g);
+        f_edge(g, from, yes);
+        g.cur = yes;
+        let body = child(v, s, CxfTag.body);
+        if (body == 0) {
+            g.bad = true;
+            return;
+        }
+        if (k == s_if_let) {
+            open(g);
+            declare(g, symbol(v, s));
+            f_statements(g, v, body);
+            close(g);
+        } else {
+            f_statement(g, v, body);
+        }
+        f_edge_out(g, join);
+        let other = child(v, s, CxfTag.otherwise);
+        if (other != 0) {
+            g.cur = f_block(g);
+            f_edge_in(g, from);
+            f_statement(g, v, other);
+            f_edge_out(g, join);
+        } else {
+            f_edge(g, from, join);
+        }
+        g.cur = join;
+        emit(g, st_prune);
+    } else if (k == s_match) {
+        f_match(g, v, s);
+    } else if (k == s_while || k == s_for) {
+        f_while(g, v, s);
+    } else {
+        f_const_for(g, v, s);
+    }
+}
+
+fn f_match(g: &mut G, v: &View, s: u32) {
+    branch(g, br_match);
+    let m = child(v, s, CxfTag.expr);
+    if (m == 0) {
+        g.bad = true;
+        return;
+    }
+    temps(g, v, first_arg(v, m));
+    let from = g.cur;
+    let join = f_block(g);
+    let first = v.firsts[m as usize] as usize;
+    let len = v.lens[m as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] != CxfTag.arms.raw()) {
+            continue;
+        }
+        let arm = v.extra[first + 2 * i + 1];
+        if (arm == 0 || g.bad) {
+            g.bad = true;
+            return;
+        }
+        g.cur = f_block(g);
+        f_edge_in(g, from);
+        open(g);
+        let af = v.firsts[arm as usize] as usize;
+        let al = v.lens[arm as usize] as usize;
+        for (var j: usize = 0; j < al; j += 1) {
+            if (v.extra[af + 2 * j] == CxfTag.symbols.raw()) {
+                declare(g, signed(v.extra[af + 2 * j + 1]));
+            }
+        }
+        let guard = child(v, arm, CxfTag.guard);
+        if (guard != 0) {
+            emit(g, st_arm_guard);
+            temps(g, v, guard);
+        }
+        let body = child(v, arm, CxfTag.body);
+        if (body != 0) {
+            f_statements(g, v, body);
+        } else {
+            emit(g, st_arm_expr);
+            temps(g, v, child(v, arm, CxfTag.expr));
+        }
+        close(g);
+        f_edge_out(g, join);
+    }
+    g.cur = join;
+    emit(g, st_prune);
+}
+
+fn f_while(g: &mut G, v: &View, s: u32) {
+    open(g);
+    let init = child(v, s, CxfTag.init);
+    if (init != 0) {
+        f_statement(g, v, init);
+    }
+    let head = f_block(g);
+    f_edge_out(g, head);
+    g.cur = head;
+    g.f_head[head as usize] = 1;
+    branch(g, br_loop);
+    let cond = child(v, s, CxfTag.condition);
+    temps_opt(g, v, cond);
+    let body = f_block(g);
+    let exit = f_block(g);
+    let inc = child(v, s, CxfTag.increment);
+    var next = head;
+    if (inc != 0) {
+        next = f_block(g);
+    }
+    f_edge(g, head, body);
+    if (cond != 0 && !flag(v, cond, CxfTag.constant)) {
+        f_edge(g, head, exit);
+    }
+    f_loop_push(g, exit, next);
+    g.cur = body;
+    let inner = child(v, s, CxfTag.body);
+    if (inner == 0) {
+        g.bad = true;
+        return;
+    }
+    f_statement(g, v, inner);
+    emit(g, st_clear_held);
+    f_edge_out(g, next);
+    if (inc != 0) {
+        g.cur = next;
+        f_statement(g, v, inc);
+        emit(g, st_clear_held);
+        f_edge_out(g, head);
+    }
+    f_loop_pop(g);
+    g.cur = exit;
+    close(g);
+    emit(g, st_prune);
+}
+
+fn f_const_for(g: &mut G, v: &View, s: u32) {
+    let body = child(v, s, CxfTag.body);
+    open(g);
+    if (body != 0) {
+        let head = f_block(g);
+        f_edge_out(g, head);
+        g.cur = head;
+        g.f_head[head as usize] = 1;
+        branch(g, br_loop);
+        let inner = f_block(g);
+        let exit = f_block(g);
+        f_edge(g, head, inner);
+        f_edge(g, head, exit);
+        f_loop_push(g, exit, head);
+        g.cur = inner;
+        open(g);
+        declare(g, symbol(v, s));
+        f_statement(g, v, body);
+        close(g);
+        emit(g, st_clear_held);
+        f_edge_out(g, head);
+        f_loop_pop(g);
+        g.cur = exit;
+        close(g);
+        emit(g, st_prune);
+        return;
+    }
+    let exit = f_block(g);
+    let n = view::count(v, s, CxfTag.statements) as usize;
+    let first = v.firsts[s as usize] as usize;
+    let len = v.lens[s as usize] as usize;
+    var at: usize = 0;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] != CxfTag.statements.raw()) {
+            continue;
+        }
+        let last = at + 1 == n;
+        var next = exit;
+        if (!last) {
+            next = f_block(g);
+        }
+        f_loop_push(g, exit, next);
+        f_statement(g, v, v.extra[first + 2 * i + 1]);
+        emit(g, st_clear_held);
+        f_edge_out(g, next);
+        f_loop_pop(g);
+        if (!last) {
+            g.cur = next;
+        }
+        at += 1;
+    }
+    if (n == 0) {
+        f_edge_out(g, exit);
+    }
+    g.cur = exit;
+    close(g);
+    emit(g, st_prune);
+}
+
+// --- liveness graph (borrow_cfg.cpp Builder; block / edge structure) ---
+
+fn l_block(g: &mut G): u32 {
+    g.l_head.push(0);
+    return (g.l_head.len() - 1) as u32;
+}
+
+fn l_edge(g: &mut G, from: u32, to: u32) {
+    g.l_from.push(from);
+    g.l_to.push(to);
+}
+
+fn l_edge_out(g: &mut G, to: u32) {
+    let from = g.l_cur;
+    l_edge(g, from, to);
+}
+
+fn l_edge_in(g: &mut G, from: u32) {
+    let to = g.l_cur;
+    l_edge(g, from, to);
+}
+
+fn l_jump(g: &mut G, to: u32) {
+    l_edge_out(g, to);
+    g.l_cur = l_block(g);
+}
+
+fn l_value(g: &mut G, v: &View, e: u32) {
+    if (e != 0) {
+        l_expr(g, v, e);
+    }
+}
+
+// Each arm starts from the current block, a guard's false edge reaches every later arm, then
+// all join (borrow_cfg.cpp Builder::arms).
+fn l_arms(g: &mut G, v: &View, m: u32, statement_arm: bool) {
+    let from = g.l_cur;
+    let join = l_block(g);
+    let base = g.entries.len();
+    let first = v.firsts[m as usize] as usize;
+    let len = v.lens[m as usize] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] == CxfTag.arms.raw()) {
+            if (v.extra[first + 2 * i + 1] == 0) {
+                g.bad = true;
+                return;
+            }
+            let entry = l_block(g);
+            g.entries.push(entry);
+            l_edge(g, from, entry);
+        }
+    }
+    let count = g.entries.len() - base;
+    var at: usize = 0;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] != CxfTag.arms.raw()) {
+            continue;
+        }
+        if (g.bad) {
+            return;
+        }
+        let arm = v.extra[first + 2 * i + 1];
+        g.l_cur = g.entries[base + at];
+        let guard = child(v, arm, CxfTag.guard);
+        if (guard != 0) {
+            l_expr(g, v, guard);
+            let guarded = g.l_cur;
+            for (var j: usize = at + 1; j < count; j += 1) {
+                let arg = g.entries[base + j];
+                l_edge(g, guarded, arg);
+            }
+            g.l_cur = l_block(g);
+            l_edge_in(g, guarded);
+        }
+        let body = child(v, arm, CxfTag.body);
+        let value = child(v, arm, CxfTag.expr);
+        if (statement_arm) {
+            if (body != 0) {
+                l_statement(g, v, body);
+            } else {
+                l_expr(g, v, value);
+            }
+        } else {
+            if (body != 0 && value != 0) {
+                // D1107: an `if` arm's statements, then its value.
+                let bf = v.firsts[body as usize] as usize;
+                let bl = v.lens[body as usize] as usize;
+                for (var j: usize = 0; j < bl; j += 1) {
+                    if (v.extra[bf + 2 * j] == CxfTag.statements.raw()) {
+                        l_statement(g, v, v.extra[bf + 2 * j + 1]);
+                    }
+                }
+            } else if (body != 0) {
+                l_statement(g, v, body);
+            }
+            if (value != 0) {
+                l_expr(g, v, value);
+                if (flag(v, arm, CxfTag.terminates)) {
+                    l_jump(g, exit_block);
+                }
+            }
+        }
+        l_edge_out(g, join);
+        at += 1;
+    }
+    g.entries.truncate(base);
+    g.l_cur = join;
+}
+
+fn l_expr(g: &mut G, v: &View, e: u32) {
+    if (e == 0 || g.bad) {
+        g.bad = true;
+        return;
+    }
+    let k = sub(v, e);
+    if (k == e_match) {
+        let scrutinee = first_arg(v, e);
+        if (scrutinee == 0) {
+            g.bad = true;
+            return;
+        }
+        l_expr(g, v, scrutinee);
+        l_arms(g, v, e, false);
+        return;
+    }
+    let args = view::count(v, e, CxfTag.args);
+    let index_last = k == e_index && args > 1 &&
+                     (view::num(v, e, CxfTag.borrow_bits, 0) & 1) != 0;
+    let first = v.firsts[e as usize] as usize;
+    let len = v.lens[e as usize] as usize;
+    if ((flag(v, e, CxfTag.operands_first) || index_last) && args > 1) {
+        var seen_first = false;
+        for (var i: usize = 0; i < len; i += 1) {
+            if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
+                if (seen_first) {
+                    l_expr(g, v, v.extra[first + 2 * i + 1]);
+                }
+                seen_first = true;
+            }
+        }
+        l_expr(g, v, first_arg(v, e));
+    } else {
+        for (var i: usize = 0; i < len; i += 1) {
+            if (v.extra[first + 2 * i] == CxfTag.args.raw()) {
+                l_expr(g, v, v.extra[first + 2 * i + 1]);
+            }
+        }
+    }
+    if (k == e_try) {
+        let next = l_block(g);
+        l_edge_out(g, exit_block);
+        l_edge_out(g, next);
+        g.l_cur = next;
+    }
+}
+
+fn l_loop_pop(g: &mut G) {
+    let n = g.ll_exit.len() - 1;
+    g.ll_exit.truncate(n);
+    g.ll_next.truncate(n);
+}
+
+fn l_statement(g: &mut G, v: &View, s: u32) {
+    if (s == 0 || g.bad) {
+        g.bad = true;
+        return;
+    }
+    let k = sub(v, s);
+    if (k == s_block) {
+        let first = v.firsts[s as usize] as usize;
+        let len = v.lens[s as usize] as usize;
+        for (var i: usize = 0; i < len; i += 1) {
+            if (v.extra[first + 2 * i] == CxfTag.statements.raw()) {
+                l_statement(g, v, v.extra[first + 2 * i + 1]);
+            }
+        }
+    } else if (k == s_binding) {
+        l_value(g, v, child(v, s, CxfTag.expr));
+    } else if (k == s_assign) {
+        let place = child(v, s, CxfTag.place);
+        if (place == 0) {
+            g.bad = true;
+            return;
+        }
+        if (flag(v, s, CxfTag.value_first)) {
+            l_value(g, v, child(v, s, CxfTag.expr));
+            l_expr(g, v, place);
+        } else {
+            l_expr(g, v, place);
+            l_value(g, v, child(v, s, CxfTag.expr));
+        }
+    } else if (k == s_expression || k == s_defer || k == s_discard) {
+        let e = child(v, s, CxfTag.expr);
+        l_value(g, v, e);
+        if (k == s_expression) {
+            if (e == 0) {
+                g.bad = true;
+            } else if (sub(v, e) == e_call && flag(v, e, CxfTag.terminates)) {
+                l_jump(g, exit_block);
+            }
+        }
+    } else if (k == s_match) {
+        let m = child(v, s, CxfTag.expr);
+        if (m == 0 || first_arg(v, m) == 0) {
+            g.bad = true;
+            return;
+        }
+        l_expr(g, v, first_arg(v, m));
+        l_arms(g, v, m, true);
+    } else if (k == s_return) {
+        l_value(g, v, child(v, s, CxfTag.expr));
+        l_jump(g, exit_block);
+    } else if (k == s_break || k == s_continue) {
+        let at = target(v, s, g.ll_exit.len());
+        if (at == 0xffffffff) {
+            g.bad = true;
+            return;
+        }
+        if (k == s_break) {
+            let arg = g.ll_exit[at];
+            l_jump(g, arg);
+        } else {
+            let arg = g.ll_next[at];
+            l_jump(g, arg);
+        }
+    } else if (k == s_if || k == s_if_let) {
+        l_value(g, v, child(v, s, CxfTag.condition));
+        let from = g.l_cur;
+        let join = l_block(g);
+        g.l_cur = l_block(g);
+        l_edge_in(g, from);
+        l_statement(g, v, child(v, s, CxfTag.body));
+        l_edge_out(g, join);
+        let other = child(v, s, CxfTag.otherwise);
+        if (other != 0) {
+            g.l_cur = l_block(g);
+            l_edge_in(g, from);
+            l_statement(g, v, other);
+            l_edge_out(g, join);
+        } else {
+            l_edge(g, from, join);
+        }
+        g.l_cur = join;
+    } else if (k == s_while || k == s_for) {
+        let init = child(v, s, CxfTag.init);
+        if (init != 0) {
+            l_statement(g, v, init);
+        }
+        let head = l_block(g);
+        g.l_head[head as usize] = 1;
+        l_edge_out(g, head);
+        g.l_cur = head;
+        l_value(g, v, child(v, s, CxfTag.condition));
+        let body = l_block(g);
+        let exit = l_block(g);
+        l_edge_out(g, body);
+        l_edge_out(g, exit);
+        let inc = child(v, s, CxfTag.increment);
+        var next = head;
+        if (inc != 0) {
+            next = l_block(g);
+        }
+        g.ll_exit.push(exit);
+        g.ll_next.push(next);
+        g.l_cur = body;
+        l_statement(g, v, child(v, s, CxfTag.body));
+        l_edge_out(g, next);
+        if (inc != 0) {
+            g.l_cur = next;
+            l_statement(g, v, inc);
+            l_edge_out(g, head);
+        }
+        l_loop_pop(g);
+        g.l_cur = exit;
+    } else {
+        l_const_for(g, v, s);
+    }
+}
+
+fn l_const_for(g: &mut G, v: &View, s: u32) {
+    let body = child(v, s, CxfTag.body);
+    if (body != 0) {
+        let head = l_block(g);
+        g.l_head[head as usize] = 1;
+        l_edge_out(g, head);
+        g.l_cur = head;
+        let inner = l_block(g);
+        let exit = l_block(g);
+        l_edge_out(g, inner);
+        l_edge_out(g, exit);
+        g.ll_exit.push(exit);
+        g.ll_next.push(head);
+        g.l_cur = inner;
+        l_statement(g, v, body);
+        l_edge_out(g, head);
+        l_loop_pop(g);
+        g.l_cur = exit;
+        return;
+    }
+    let exit = l_block(g);
+    let n = view::count(v, s, CxfTag.statements) as usize;
+    let first = v.firsts[s as usize] as usize;
+    let len = v.lens[s as usize] as usize;
+    var at: usize = 0;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (v.extra[first + 2 * i] != CxfTag.statements.raw()) {
+            continue;
+        }
+        let last = at + 1 == n;
+        var next = exit;
+        if (!last) {
+            next = l_block(g);
+        }
+        g.ll_exit.push(exit);
+        g.ll_next.push(next);
+        l_statement(g, v, v.extra[first + 2 * i + 1]);
+        l_edge_out(g, next);
+        l_loop_pop(g);
+        if (!last) {
+            g.l_cur = next;
+        }
+        at += 1;
+    }
+    if (n == 0) {
+        l_edge_out(g, exit);
+    }
+    g.l_cur = exit;
+}
+
+// --- per body ---
+
+/// Builds both graphs of the body at `body` (a k_stmt node), then groups them for the dump:
+/// `e_first` / `e_order` = forward successors by block, `t_*` = steps by block, `c_*` =
+/// declarations by scope, `l_*` = liveness successors by block, `rank` per forward block.
+/// False (`bad`) when a required child is missing or a jump has no loop.
+pub fn build(g: &mut G, v: &View, body: u32): bool {
+    g.bad = false;
+    g.f_branch.clear();
+    g.f_level.clear();
+    g.f_head.clear();
+    g.f_from.clear();
+    g.f_to.clear();
+    g.s_block.clear();
+    g.s_kind.clear();
+    g.s_level.clear();
+    g.s_scope.clear();
+    g.s_count.clear();
+    g.sc_size.clear();
+    g.d_scope.clear();
+    g.d_symbol.clear();
+    g.open.clear();
+    g.level = -1;
+    g.lp_exit.clear();
+    g.lp_next.clear();
+    g.lp_level.clear();
+    g.l_head.clear();
+    g.l_from.clear();
+    g.l_to.clear();
+    g.ll_exit.clear();
+    g.ll_next.clear();
+    g.entries.clear();
+    // Forward: block 0 = entry, the body block's statements at scope level 0.
+    g.cur = f_block(g);
+    open(g);
+    f_statements(g, v, body);
+    emit(g, st_end);
+    // Liveness: block 0 = entry, block 1 = exit.
+    l_block(g);
+    l_block(g);
+    g.l_cur = 0;
+    l_statement(g, v, body);
+    l_edge_out(g, exit_block);
+    if (g.bad) {
+        return false;
+    }
+    group(g.f_from.as_slice(), g.f_branch.len(), &mut g.e_first, &mut g.e_order);
+    group(g.s_block.as_slice(), g.f_branch.len(), &mut g.t_first, &mut g.t_order);
+    group(g.d_scope.as_slice(), g.sc_size.len(), &mut g.c_first, &mut g.c_order);
+    group(g.l_from.as_slice(), g.l_head.len(), &mut g.l_first, &mut g.l_order);
+    rank(g);
+    return true;
+}
+
+// A stable bucket of `keys` (each < n): item `order[first[b] .. first[b + 1]]` are the indices
+// with key b, in index order.
+fn group(keys: Slice<u32>, n: usize, first: &mut ArrayList<u32>, order: &mut ArrayList<u32>) {
+    first.clear();
+    first.resize_zeroed(n + 1);
+    for (var i: usize = 0; i < keys.len(); i += 1) {
+        first[keys[i] as usize + 1] += 1;
+    }
+    for (var b: usize = 0; b < n; b += 1) {
+        first[b + 1] += first[b];
+    }
+    order.clear();
+    order.resize_zeroed(keys.len());
+    // first[b] is the next free slot of bucket b while filling, then shifts back.
+    for (var i: usize = 0; i < keys.len(); i += 1) {
+        let b = keys[i] as usize;
+        order[first[b] as usize] = i as u32;
+        first[b] += 1;
+    }
+    var b = n;
+    while (b > 0) {
+        first[b] = first[b - 1];
+        b -= 1;
+    }
+    first[0] = 0;
+}
+
+// borrow_cfg.cpp `forward_rank`: reverse postorder of the forward blocks block 0 reaches, the
+// last successor searched first; `unreached` for the rest.
+fn rank(g: &mut G) {
+    let n = g.f_branch.len();
+    g.rank.clear();
+    g.seen.clear();
+    g.seen.resize_zeroed(n);
+    g.walk_at.clear();
+    g.walk_child.clear();
+    g.post.clear();
+    g.walk_at.push(0);
+    g.walk_child.push(0);
+    g.seen[0] = 1;
+    while (g.walk_at.len() > 0) {
+        let top = g.walk_at.len() - 1;
+        let at = g.walk_at[top] as usize;
+        let child_at = g.walk_child[top] as usize;
+        let start = g.e_first[at] as usize;
+        let count = g.e_first[at + 1] as usize - start;
+        if (child_at < count) {
+            g.walk_child[top] += 1;
+            let to = g.f_to[g.e_order[start + count - 1 - child_at] as usize];
+            if (g.seen[to as usize] == 0) {
+                g.seen[to as usize] = 1;
+                g.walk_at.push(to);
+                g.walk_child.push(0);
+            }
+            continue;
+        }
+        g.post.push(at as u32);
+        g.walk_at.truncate(top);
+        g.walk_child.truncate(top);
+    }
+    g.rank.resize_zeroed(n);
+    for (var b: usize = 0; b < n; b += 1) {
+        g.rank[b] = unreached;
+    }
+    let reached = g.post.len();
+    for (var i: usize = 0; i < reached; i += 1) {
+        g.rank[g.post[i] as usize] = (reached - 1 - i) as u32;
+    }
+}

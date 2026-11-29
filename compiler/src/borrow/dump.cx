@@ -1,71 +1,197 @@
-// The borrow checker port's dump (P3.5 B0, docs/architecture/frontend-crux.md "P3.5 plan";
-// src/borrow_dump.cpp has the `crux-borrow-1` format). B0 is the seam: the host passes the fns
-// its borrow pass checked, in check order, and every fn prints `unsupported not-ported` (a
-// counted skip in frontend_diff.py's `borrow` mode) until B1-B5 port the analysis.
+// The borrow checker port's dump (P3.5, docs/architecture/frontend-crux.md "P3.5 plan";
+// src/borrow_dump.cpp has the `crux-borrow-1` format). The host passes the fns its borrow pass
+// checked, in check order, plus their bodies (the body arena). B1 prints each body's two CFGs
+// (borrow::cfg); the work / diag lines stay `unsupported not-ported` (a counted partial skip in
+// frontend_diff.py's `borrow` mode) until B2-B5 port the analysis.
 module borrow::dump;
 
+import borrow::cfg;
+import borrow::cfg::G;
+import check::view::View;
 import std::collection::ArrayList;
 
 /// The borrow pass tables (`cxf_borrow`; CxfBorrowed points at `out`).
 pub struct Bo {
     pub out: ArrayList<u8>;
     pub unsupported: u32;
+    g: G;
 }
 
 pub fn Bo.new(): Bo {
-    return Bo { out: ArrayList<u8>.new(), unsupported: 0 };
+    return Bo { out: ArrayList<u8>.new(), unsupported: 0, g: G.new() };
 }
 
 /// The facts format this side reads (src/frontend_cx/borrow.cpp `borrow_facts`).
-const facts_format: u32 = 1;
+const facts_format: u32 = 2;
 
 /// Reads the facts and writes the dump body into `b.out`; false (and `b.out` empty) when a word
-/// or string range is past its bound. Words: format, unit count, then per unit its module name
-/// (start, end), fn count and per fn its link name (start, end); strings index `bytes`.
-pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>): bool {
+/// or string range is past its bound, the body arena's shape is wrong (`cfg::bodies_ok`) or a
+/// body cannot be built. Words: format, unit count, then per unit its module name (start, end),
+/// fn count and per fn its link name (start, end); strings index `bytes`. `v`'s root has one
+/// `body` pair per fn in the same order (0 = no body).
+pub fn run(b: &mut Bo, w: Slice<u32>, bytes: Slice<u8>, v: &View): bool {
     b.out.clear();
     b.unsupported = 0;
-    if (w.len() < 2 || w[0] != facts_format) {
+    let fns = words_ok(w, bytes.len());
+    if (fns == 0xffffffff || !cfg::bodies_ok(&mut b.g, v, fns)) {
         return false;
     }
     let units = w[1] as usize;
     var at: usize = 2;
+    var fn_at: u32 = 0;
     b.out.extend_from_slice("crux-borrow-1\nunits ".bytes());
     number(&mut b.out, units as u64);
     b.out.push(b'\n');
     for (var u: usize = 0; u < units; u += 1) {
-        if (at + 3 > w.len() || !range_ok(w[at], w[at + 1], bytes.len())) {
-            b.out.clear();
-            return false;
-        }
         b.out.extend_from_slice("unit ".bytes());
         number(&mut b.out, u as u64);
         b.out.push(b' ');
         quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
         b.out.push(b'\n');
-        let fns = w[at + 2] as usize;
+        let count = w[at + 2] as usize;
         at += 3;
-        if (fns > (w.len() - at) / 2) {
-            b.out.clear();
-            return false;
-        }
-        for (var f: usize = 0; f < fns; f += 1) {
-            if (!range_ok(w[at], w[at + 1], bytes.len())) {
-                b.out.clear();
-                return false;
-            }
+        for (var f: usize = 0; f < count; f += 1) {
             b.out.extend_from_slice("  fn ".bytes());
             quote(&mut b.out, bytes[w[at] as usize..w[at + 1] as usize]);
-            b.out.extend_from_slice(" unsupported not-ported\n".bytes());
+            b.out.push(b'\n');
+            // bodies_ok: the root holds only its fns' `body` pairs, in order.
+            let body = v.extra[v.firsts[v.root as usize] as usize + 2 * fn_at as usize + 1];
+            if (body != 0) {
+                if (!cfg::build(&mut b.g, v, body)) {
+                    b.out.clear();
+                    b.unsupported = 0;
+                    return false;
+                }
+                graphs(&mut b.out, &b.g);
+            }
+            b.out.extend_from_slice("    unsupported not-ported\n".bytes());
             b.unsupported += 1;
+            fn_at += 1;
             at += 2;
         }
     }
-    if (at != w.len()) {
-        b.out.clear();
-        return false;
-    }
     return true;
+}
+
+// The word layout's fn count, or 0xffffffff when a count, range or the length is off.
+fn words_ok(w: Slice<u32>, bytes: usize): usize {
+    if (w.len() < 2 || w[0] != facts_format) {
+        return 0xffffffff;
+    }
+    let units = w[1] as usize;
+    var at: usize = 2;
+    var total: usize = 0;
+    for (var u: usize = 0; u < units; u += 1) {
+        if (at + 3 > w.len() || !range_ok(w[at], w[at + 1], bytes)) {
+            return 0xffffffff;
+        }
+        let fns = w[at + 2] as usize;
+        at += 3;
+        if (fns > (w.len() - at) / 2) {
+            return 0xffffffff;
+        }
+        for (var f: usize = 0; f < fns; f += 1) {
+            if (!range_ok(w[at], w[at + 1], bytes)) {
+                return 0xffffffff;
+            }
+            at += 2;
+        }
+        total += fns;
+    }
+    if (at != w.len()) {
+        return 0xffffffff;
+    }
+    return total;
+}
+
+// borrow_dump.cpp `cfg_text`.
+fn graphs(out: &mut ArrayList<u8>, g: &G) {
+    let blocks = g.f_branch.len();
+    out.extend_from_slice("    forward ".bytes());
+    number(out, blocks as u64);
+    out.push(b' ');
+    number(out, g.f_from.len() as u64);
+    out.push(b'\n');
+    let letters = "ESCPHAGRN".bytes();
+    for (var i: usize = 0; i < blocks; i += 1) {
+        out.extend_from_slice("      b ".bytes());
+        number(out, i as u64);
+        out.push(b' ');
+        let br = g.f_branch[i];
+        if (br == cfg::br_goto) {
+            out.extend_from_slice("goto".bytes());
+        } else {
+            if (br == cfg::br_if) {
+                out.extend_from_slice("if".bytes());
+            } else if (br == cfg::br_loop) {
+                out.extend_from_slice("loop".bytes());
+            } else {
+                out.extend_from_slice("match".bytes());
+            }
+            out.push(b'@');
+            number(out, g.f_level[i] as u64);
+        }
+        if (g.f_head[i] != 0) {
+            out.extend_from_slice(" head".bytes());
+        }
+        out.extend_from_slice(" succ".bytes());
+        for (var k = g.e_first[i] as usize; k < g.e_first[i + 1] as usize; k += 1) {
+            out.push(b' ');
+            number(out, g.f_to[g.e_order[k] as usize] as u64);
+        }
+        out.extend_from_slice(" steps".bytes());
+        for (var k = g.t_first[i] as usize; k < g.t_first[i + 1] as usize; k += 1) {
+            let s = g.t_order[k] as usize;
+            out.push(b' ');
+            out.push(letters[g.s_kind[s] as usize]);
+            number(out, g.s_level[s] as u64);
+            if (g.s_kind[s] == cfg::st_close) {
+                out.push(b':');
+                number(out, g.s_scope[s] as u64);
+                out.push(b'/');
+                number(out, g.s_count[s] as u64);
+            }
+        }
+        out.push(b'\n');
+    }
+    for (var i: usize = 0; i < g.sc_size.len(); i += 1) {
+        out.extend_from_slice("      scope ".bytes());
+        number(out, i as u64);
+        for (var k = g.c_first[i] as usize; k < g.c_first[i + 1] as usize; k += 1) {
+            out.push(b' ');
+            number(out, g.d_symbol[g.c_order[k] as usize] as u64);
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice("    rank".bytes());
+    for (var i: usize = 0; i < blocks; i += 1) {
+        if (g.rank[i] == cfg::unreached) {
+            out.extend_from_slice(" -".bytes());
+        } else {
+            out.push(b' ');
+            number(out, g.rank[i] as u64);
+        }
+    }
+    out.push(b'\n');
+    let live = g.l_head.len();
+    out.extend_from_slice("    live ".bytes());
+    number(out, live as u64);
+    out.push(b' ');
+    number(out, g.l_from.len() as u64);
+    out.push(b'\n');
+    for (var i: usize = 0; i < live; i += 1) {
+        out.extend_from_slice("      b ".bytes());
+        number(out, i as u64);
+        if (g.l_head[i] != 0) {
+            out.extend_from_slice(" head".bytes());
+        }
+        out.extend_from_slice(" succ".bytes());
+        for (var k = g.l_first[i] as usize; k < g.l_first[i + 1] as usize; k += 1) {
+            out.push(b' ');
+            number(out, g.l_to[g.l_order[k] as usize] as u64);
+        }
+        out.push(b'\n');
+    }
 }
 
 fn range_ok(start: u32, end: u32, len: usize): bool {

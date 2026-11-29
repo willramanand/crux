@@ -2756,6 +2756,8 @@ struct BorrowFnRecord {
     std::string name;
     uint64_t work = 0;
     std::string diagnostics; // `    diag <code> <start>..<end> <quoted message>` lines
+    // P3.5 B1: the checked fn (its body feeds the CFG lines and the cxf_borrow body arena).
+    const Function* function = nullptr;
 };
 using BorrowHook = bool (*)(const Program& program, const std::vector<BorrowFnRecord>& fns,
                             std::string& body, std::string& error);
@@ -2763,6 +2765,10 @@ void set_borrow_hook(BorrowHook hook);
 bool borrow_dump_active();
 // The `diag` lines of `source.diagnostics[first..)`.
 std::string borrow_dump_diagnostics(const Source& source, size_t first);
+// Per program unit the indices of its records in record (check) order; a record past the units is
+// left out. Both dump sides list fns this way (the units are not checked in unit order).
+std::vector<std::vector<size_t>> borrow_dump_by_unit(const Program& program,
+                                                     const std::vector<BorrowFnRecord>& fns);
 void write_borrow_dump(const Program& program, const std::vector<BorrowFnRecord>& fns);
 void begin_bounds_dump(const Program& program, TypesDump& dump);
 void end_bounds_dump(const Program& program, TypesDump& dump);

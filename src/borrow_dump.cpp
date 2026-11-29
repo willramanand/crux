@@ -10,13 +10,23 @@
 //   crux-borrow-1
 //   units <n>
 //   unit <i> <module name>
-//     fn <link name>                      (each fn check_borrow_functions checks, in order)
+//     fn <link name>                      (the unit's fns check_borrow_functions checks, in order)
+//       forward <blocks> <edges>          (B1 `cfg_text`: its borrow_cfg graphs)
+//         b <i> <branch>[@level] [head] succ <..> steps <..>
+//         scope <i> <symbols>
+//       rank <per block>
+//       live <blocks> <edges>
+//         b <i> [head] succ <..>
 //       work <units>                      (its borrow_work reading)
 //       diag <code> <span> <message>      (its diagnostics)
 //     fn <link name> unsupported <reason> (the Crux side: a fn the port does not cover yet)
+//       unsupported <reason>              (the Crux side: the work / diag lines it does not
+//                                          cover yet, in their place)
 // Strings are quoted as frontend_dump.cpp does.
+#include "borrow_cfg.hpp"
 #include "crux.hpp"
 
+#include <cstdint>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -50,14 +60,82 @@ std::string quote_text(std::string_view text) {
     return out + '"';
 }
 
+// P3.5 B1: the two graphs borrow_cfg.cpp builds for one body. The forward (loan pass) graph per
+// block: branch kind (with its level unless `goto`), loop head, successors in order, steps as
+// <letter><level> (Close `C<level>:<scope>/<count>`); its scopes' symbols; the forward_rank of
+// each block (`-` unreachable); then the liveness graph's blocks (loop head, successors).
+std::string cfg_text(Stmt& body) {
+    static constexpr const char* branches[] = {"goto", "if", "loop", "match"};
+    static constexpr char steps[] = "ESCPHAGRN"; // Step::Kind order
+    std::string out;
+    const auto forward = borrow_cfg::build_forward(body);
+    size_t edges = 0;
+    for (const auto& block : forward.blocks) {
+        edges += block.successors.size();
+    }
+    out += "    forward " + std::to_string(forward.blocks.size()) + ' ' + std::to_string(edges) +
+           '\n';
+    for (size_t i = 0; i < forward.blocks.size(); ++i) {
+        const auto& block = forward.blocks[i];
+        out += "      b " + std::to_string(i) + ' ' + branches[block.branch];
+        if (block.branch != borrow_cfg::ForwardBlock::Goto) {
+            out += '@' + std::to_string(block.level);
+        }
+        out += block.loop_head ? " head succ" : " succ";
+        for (const uint32_t to : block.successors) {
+            out += ' ' + std::to_string(to);
+        }
+        out += " steps";
+        for (const auto& step : block.steps) {
+            out += ' ';
+            out += steps[step.kind];
+            out += std::to_string(step.level);
+            if (step.kind == borrow_cfg::Step::Close) {
+                out += ':' + std::to_string(step.scope) + '/' + std::to_string(step.count);
+            }
+        }
+        out += '\n';
+    }
+    for (size_t i = 0; i < forward.scopes.size(); ++i) {
+        out += "      scope " + std::to_string(i);
+        for (const int symbol : forward.scopes[i]) {
+            out += ' ' + std::to_string(symbol);
+        }
+        out += '\n';
+    }
+    out += "    rank";
+    for (const uint32_t rank : borrow_cfg::forward_rank(forward)) {
+        out += rank == UINT32_MAX ? std::string(" -") : ' ' + std::to_string(rank);
+    }
+    out += '\n';
+    const auto live = borrow_cfg::build(body);
+    edges = 0;
+    for (const auto& block : live.blocks) {
+        edges += block.successors.size();
+    }
+    out += "    live " + std::to_string(live.blocks.size()) + ' ' + std::to_string(edges) + '\n';
+    for (size_t i = 0; i < live.blocks.size(); ++i) {
+        const auto& block = live.blocks[i];
+        out += "      b " + std::to_string(i) + (block.loop_head ? " head succ" : " succ");
+        for (const uint32_t to : block.successors) {
+            out += ' ' + std::to_string(to);
+        }
+        out += '\n';
+    }
+    return out;
+}
+
 std::string cxx_body(const Program& program, const std::vector<BorrowFnRecord>& fns) {
     std::string out = "crux-borrow-1\nunits " + std::to_string(program.units.size()) + '\n';
-    size_t next = 0;
+    const auto units = borrow_dump_by_unit(program, fns);
     for (size_t i = 0; i < program.units.size(); ++i) {
         out += "unit " + std::to_string(i) + ' ' + quote_text(program.units[i]->module.name) + '\n';
-        for (; next < fns.size() && fns[next].unit == i; ++next) {
-            const auto& fn = fns[next];
+        for (const size_t k : units[i]) {
+            const auto& fn = fns[k];
             out += "  fn " + quote_text(fn.name) + '\n';
+            if (fn.function && fn.function->body) {
+                out += cfg_text(*fn.function->body);
+            }
             out += "    work " + std::to_string(fn.work) + '\n';
             out += fn.diagnostics;
         }
@@ -68,6 +146,17 @@ std::string cxx_body(const Program& program, const std::vector<BorrowFnRecord>& 
 
 void set_borrow_hook(BorrowHook hook) {
     borrow_hook = hook;
+}
+
+std::vector<std::vector<size_t>> borrow_dump_by_unit(const Program& program,
+                                                     const std::vector<BorrowFnRecord>& fns) {
+    std::vector<std::vector<size_t>> units(program.units.size());
+    for (size_t k = 0; k < fns.size(); ++k) {
+        if (fns[k].unit < units.size()) {
+            units[fns[k].unit].push_back(k);
+        }
+    }
+    return units;
 }
 
 bool borrow_dump_active() {

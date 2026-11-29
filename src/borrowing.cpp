@@ -8237,7 +8237,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             }
             if (dump_on) {
                 dumped.push_back({index, function.link_name, borrow_work(),
-                                  borrow_dump_diagnostics(*unit.source, first)});
+                                  borrow_dump_diagnostics(*unit.source, first), &function});
             }
         };
         for (auto& function : unit.module.functions) {

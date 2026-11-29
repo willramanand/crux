@@ -301,6 +301,23 @@ def splice_borrow(cxx_blocks, crux_blocks, stats):
                 reason = fields[2].decode()
                 stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
                 fns[n] = mine
+                continue
+            # P3.5 B1: a partial fn; its CFG lines must match, the crux `    unsupported <reason>`
+            # line stands for the cxx work / diag lines (a counted partial skip).
+            punt = next((line for line in mine if line.startswith(b"    unsupported ")), None)
+            if punt is not None and n < len(fns) and fns[n][0] == mine[0]:
+                stats["partial"] = stats.get("partial", 0) + 1
+                reason = "fn:" + punt.split(b" ")[-1].decode()
+                stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
+                kept, placed = [], False
+                for line in fns[n]:
+                    if line.startswith((b"    work ", b"    diag ")):
+                        if not placed:
+                            kept.append(punt)
+                            placed = True
+                        continue
+                    kept.append(line)
+                fns[n] = kept
         out.append(b"\n".join(head + [line for section in fns for line in section]))
     return out
 
