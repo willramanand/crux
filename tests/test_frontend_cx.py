@@ -8615,6 +8615,7 @@ def crux_checker(cruxc, work):
     borrow_raw_views_parity(cruxc, work)
     borrow_casts_parity(cruxc, work)
     borrow_ref_structs_parity(cruxc, work)
+    borrow_fixture_parity(cruxc, work, "carried", BORROW_CARRIED_FILES, BORROW_CARRIED_FNS)
 
 
 # P3.5 B0-B1: one fn per construct for the borrow dump (both sides' CFGs; C++ side work + diags,
@@ -9839,6 +9840,103 @@ def borrow_ref_structs_parity(cruxc, work):
         check(verdicts.get(name) == "checked" and
               [line[:len("    diag E0000 ")] for line in diags] == want,
               f"borrow ref structs {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+def borrow_fixture_parity(cruxc, work, tag, files, fns):
+    """P3.5 B5+: each fn of `fns` ({name: first diag code or None}) is checked (not a punt) with
+    the C++ first diagnostic; the run exits 1 when any fn is rejected."""
+    project = work / f"borrow-{tag}"
+    project.mkdir()
+    for file, text in files.items():
+        (project / file).write_text(text, encoding="utf-8")
+    texts = {}
+    codes = {code for code in fns.values() if code}
+    for side in ("cxx", "crux"):
+        dump = work / f"borrow-{tag}-{side}.dump"
+        dump.unlink(missing_ok=True)
+        result = run([cruxc, "check", project / "main.cx", f"--frontend={side}",
+                      "--cache-root", work / f"cache-borrow-{tag}-{side}"], project,
+                     CRUX_INTERNAL_DUMP=f"borrow:{dump}")
+        check(result.returncode == (1 if codes else 0) and
+              all(code in result.stderr for code in codes),
+              f"borrow {tag} {side}: the diagnostics {sorted(codes)!r}", result)
+        texts[side] = dump.read_text(encoding="utf-8") if dump.exists() else ""
+    mine, theirs = borrow_sections(texts["crux"]), borrow_sections(texts["cxx"])
+    names = [f'  fn "crux_fn_main${n}"' for n in fns]
+    verdicts = borrow_verdicts(names, mine, theirs)
+    for fn, code in fns.items():
+        name = f'  fn "crux_fn_main${fn}"'
+        diags = [line for line in mine.get(name, []) if line.startswith("    diag ")]
+        want = [] if code is None else [f"    diag {code} "]
+        check(verdicts.get(name) == "checked" and
+              [line[:len("    diag E0000 ")] for line in diags] == want,
+              f"borrow {tag} {fn}: checked, {code or 'accepted'} ({mine.get(name)!r})")
+
+
+# P3.5 B5 slice 2 part 2: `&R` parameters' carried loans (borrowing.cpp `carried_parameters`):
+# reads through `(*r).f` / `*rr`, copies, writes beside them, a reborrow conflict, a return.
+BORROW_CARRIED_FILES = {
+    "main.cx": """module main;
+
+ref struct R {
+    a: &i32;
+    n: i32;
+}
+
+ref struct M {
+    a: &mut i32;
+    n: i32;
+}
+
+fn get(r: &R): i32 {
+    return *r.a + r.n;
+}
+
+fn copy(r: &R): i32 {
+    let p = r.a;
+    let q = r;
+    return *p + *q.a;
+}
+
+fn set(m: &mut M): i32 {
+    m.n = 2;
+    *m.a = 3;
+    return m.n;
+}
+
+fn keep(m: &mut M): i32 {
+    let p = m.a;
+    m.n = 4;
+    return *p;
+}
+
+fn pass(r: &R): i32 {
+    return get(r) + copy(r);
+}
+
+fn back(r: &R): &i32 from r {
+    return r.a;
+}
+
+fn deep(r: &&i32): i32 {
+    let p = *r;
+    return *p;
+}
+
+fn twice(m: &mut M): i32 {
+    let p = &mut *m.a;
+    let q = &*m.a;
+    *p = 1;
+    return *q;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BORROW_CARRIED_FNS = {"get": None, "copy": None, "set": None, "keep": "E0205", "pass": None,
+                      "back": None, "deep": None, "twice": "E0202", "main": None}
+
 
 def borrow_slice4_parity(cruxc, work):
     """P3.5 B4 slice 4: each E0202 conflict fn is checked (not a punt) with the C++ diagnostic,

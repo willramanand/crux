@@ -87,6 +87,9 @@ const split_field: u32 = 0x40000000;
 // A `from` call's returned-borrow origin field (borrowing.cpp `returned_projection - origin`):
 // this bit | the call's node id (only equality matters: one origin per call site).
 const origin_field: u32 = 0x80000000;
+// borrowing.cpp `carried_loans`: a `&R` parameter's carried loans root at {parameter,
+// [carried_loans, field..]} (below the split origins, above every real field index).
+const carried_loans: u32 = 0x3fffffff;
 // A value's presence (borrowing.cpp Value `absences` / `present()`): may be null, may be present.
 const may_absent: u32 = 1;
 const may_present: u32 = 2;
@@ -96,9 +99,9 @@ const tb_reference: u32 = 2;
 const tb_ref_struct: u32 = 4;
 const tb_noncopyable: u32 = 16;
 const tb_carried: u32 = 64;
-// Outside the subset: a drop reading loans (8), an obligation (32), a carried referent (64), a
-// type whose borrow paths are not plain struct fields (128, format 8).
-const tb_out: u32 = 8 | 32 | 64 | 128;
+// Outside the subset: a drop reading loans (8), an obligation (32), a type whose borrow paths are
+// not plain struct fields (128, format 8). A carried referent (64) is in (B5 slice 2 part 2).
+const tb_out: u32 = 8 | 32 | 128;
 // Binary `op` (borrow.cpp BodyWriter): 1 = `&&`, 2 = `||`, 3 = `??`.
 const op_and: u32 = 1;
 const op_or: u32 = 2;
@@ -237,6 +240,10 @@ pub struct F {
     rf_len: ArrayList<u32>;
     rf_pool: ArrayList<u32>;
     at_tmp: ArrayList<u32>;
+    // borrowing.cpp `carried_parameters`: per carried reference of a `&R` parameter, the
+    // parameter's slot and the reference (`at` = the borrowed path inside R).
+    cr_slot: ArrayList<u32>;
+    cr_ref: ArrayList<u32>;
     // The held stack (statement temporaries' references: reference ids).
     held: ArrayList<u32>;
     // The place stack (place_paths results) and its fields pool.
@@ -302,7 +309,9 @@ pub fn F.new(): F {
         rf_len: ArrayList<u32>.new(),
         rf_pool: ArrayList<u32>.new(),
         at_tmp: ArrayList<u32>.new(),
-            held: ArrayList<u32>.new(),
+        cr_slot: ArrayList<u32>.new(),
+        cr_ref: ArrayList<u32>.new(),
+        held: ArrayList<u32>.new(),
         pl_kind: ArrayList<u8>.new(),
         pl_root: ArrayList<u32>.new(),
         pl_first: ArrayList<u32>.new(),
@@ -393,6 +402,8 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
     f.rf_len.clear();
     f.rf_pool.clear();
     f.at_tmp.clear();
+    f.cr_slot.clear();
+    f.cr_ref.clear();
     f.held.clear();
     f.pl_kind.clear();
     f.pl_root.clear();
@@ -433,6 +444,9 @@ pub fn check(f: &mut F, g: &G, v: &View, body: u32, params: Slice<u32>, ret: Sli
                 return;
             }
             refs = bit(r as usize);
+            if ((pb & tb_carried) != 0 && !carried_params(f, at, mut_bit(pb), r, params, i)) {
+                return;
+            }
         }
         store_value(f, at, refs, 0);
     }
@@ -462,6 +476,56 @@ fn signature_loan(f: &mut F, at: usize, mutable: u8, fields: Slice<u32>): u32 {
     f.at_tmp.clear();
     f.at_tmp.extend_from_slice(fields);
     return intern(f, id as u32, bit(id), 0, fields.len());
+}
+
+// borrowing.cpp `analyse` for a `&R` parameter (R4b b7, D745): per borrow path of the referent
+// (the record's second path list) a signature loan at {parameter, [carried_loans, path..]},
+// exclusive when both the path and the parameter are `&mut`, its reference (permits = it and the
+// parameter's own loan `outer`, `at` = the path) in `cr_*`. A carried_nested referent punts
+// `param`; false on a punt.
+fn carried_params(f: &mut F, at: usize, outer_mut: u8, outer: u32, params: Slice<u32>,
+                  i: usize): bool {
+    var j = i + 2;
+    let n = params[j] as usize;
+    j += 1;
+    for (var k: usize = 0; k < n; k += 1) {
+        j += 1 + (params[j] >> 1) as usize;
+    }
+    let inner = params[j];
+    j += 1;
+    if (inner == 0xffffffff) {
+        f.reason = r_param;
+        return false;
+    }
+    let outer_permits = f.rf_permits[outer as usize];
+    for (var k: u32 = 0; k < inner; k += 1) {
+        let len = (params[j] >> 1) as usize;
+        if (f.ln_kind.len() >= max_loans) {
+            f.reason = r_size;
+            return false;
+        }
+        let id = f.ln_kind.len();
+        f.ln_kind.push(root_param);
+        f.ln_root.push(at as u32);
+        f.ln_first.push(f.ln_pool.len() as u32);
+        f.ln_len.push((len + 1) as u32);
+        f.ln_pool.push(carried_loans);
+        f.ln_pool.extend_from_slice(params[j + 1..j + 1 + len]);
+        f.ln_mut.push((params[j] & 1) as u8 & outer_mut);
+        f.ln_start.push(0);
+        f.ln_end.push(0);
+        f.ln_site.push(0);
+        f.at_tmp.clear();
+        f.at_tmp.extend_from_slice(params[j + 1..j + 1 + len]);
+        let r = intern(f, id as u32, bit(id) | outer_permits, 0, len);
+        if (r == none) {
+            return false;
+        }
+        f.cr_slot.push(at as u32);
+        f.cr_ref.push(r);
+        j += 1 + len;
+    }
+    return true;
 }
 
 // --- the subset ---
@@ -631,19 +695,6 @@ fn place_ok(v: &View, e: u32, global: bool): bool {
     return false;
 }
 
-// A member place chain on a local name (the place's root is the local's own storage).
-fn local_member(v: &View, e: u32): bool {
-    var base = e;
-    while (v.subs[base as usize] == e_member) {
-        if (!flag(v, base, CxfTag.is_place) || view::count(v, base, CxfTag.args) != 1 ||
-            first_arg(v, base) == 0 || view::num(v, base, CxfTag.field_indices, none) == none) {
-            return false;
-        }
-        base = first_arg(v, base);
-    }
-    return v.subs[base as usize] == e_name && !flag(v, base, CxfTag.link_name);
-}
-
 // A call's ref-struct result paths (`fields` words, borrow.cpp `BorrowPaths::put`): at most 64
 // paths, each in bounds.
 fn paths_ok(v: &View, e: u32): bool {
@@ -704,16 +755,16 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         return;
     }
     if (k == e_member && (b & tb_borrow) != 0) {
-        // B5 slice 2: a borrowed field of a ref-struct local (a member chain on a local name) or
-        // of a computed value; through a reference (carried_references) punts.
+        // B5 slice 2: a borrowed field of a place (a local's, or through a `&R` parameter:
+        // carried_references) or of a computed value.
         if (view::count(v, e, CxfTag.args) != 1 || first_arg(v, e) == 0 ||
             view::num(v, e, CxfTag.field_indices, none) == none ||
-            (flag(v, e, CxfTag.is_place) && !local_member(v, e))) {
+            (flag(v, e, CxfTag.is_place) && !place_ok(v, e, true))) {
             f.reason = r_place;
             return;
         }
     } else if (k == e_member || k == e_dereference || k == e_index) {
-        if (!place_ok(v, e, true) || (b & tb_borrow) != 0) {
+        if (!place_ok(v, e, true) || (k == e_index && (b & tb_borrow) != 0)) {
             f.reason = r_place;
             return;
         }
@@ -1336,6 +1387,13 @@ fn evaluate(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
     if (k == e_member && (b & tb_borrow) != 0) {
         return member_read(f, g, v, e, inspect);
     }
+    if (k == e_dereference && (b & tb_borrow) != 0) {
+        if (!inspect && noncopyable) {
+            fail(f, 205, m_fields, v.starts[e as usize], v.ends[e as usize]);
+            return 0;
+        }
+        return place_read(f, g, v, e);
+    }
     if (k == e_initializer && (b & tb_borrow) != 0) {
         // borrowing.cpp Initializer: each argument's value embedded at its field.
         var refs: u64 = 0;
@@ -1483,31 +1541,107 @@ fn member_read(f: &mut F, g: &G, v: &View, e: u32, inspect: bool): u64 {
         f.at_tmp.push(view::num(v, e, CxfTag.field_indices, 0));
         return project(f, base, 1);
     }
+    return place_read(f, g, v, e);
+}
+
+// borrowing.cpp Member / Dereference place read of a borrowed value: each place accessed, then
+// united: a local's references projected at the place's fields, or (R4b b7, D745) a `&R`
+// parameter's carried references below them (`carried_references`). Any other place (a C++
+// E0902) punts `place`.
+fn place_read(f: &mut F, g: &G, v: &View, e: u32): u64 {
     let lo = f.pl_kind.len();
     let pool = f.pl_pool.len();
     place_paths(f, g, v, e, false);
     if (failed(f)) {
         return 0;
     }
-    if (f.pl_kind.len() != lo + 1 || f.pl_kind[lo] != root_local) {
-        f.reason = r_place;
-        return 0;
+    var out: u64 = 0;
+    for (var p = lo; p < f.pl_kind.len(); p += 1) {
+        access(f, p, false, none, none, none, v.starts[e as usize], v.ends[e as usize]);
+        if (failed(f)) {
+            return 0;
+        }
+        out |= carried_refs(f, p);
+        if (failed(f)) {
+            return 0;
+        }
     }
-    access(f, lo, false, none, none, none, v.starts[e as usize], v.ends[e as usize]);
-    if (failed(f)) {
-        return 0;
-    }
-    f.at_tmp.clear();
-    let first = f.pl_first[lo] as usize;
-    for (var i: usize = 0; i < f.pl_len[lo] as usize; i += 1) {
-        let word = f.pl_pool[first + i];
-        f.at_tmp.push(word);
-    }
-    let len = f.at_tmp.len();
-    let slot = f.pl_root[lo] as usize;
-    let refs = refs_of(f, slot);
     pop_places(f, lo, pool);
-    return project(f, refs, len);
+    return out;
+}
+
+// borrowing.cpp `carried_references` of place `p` (no extra fields): a local's stored
+// references at the place's fields, or a `&R` parameter's carried references whose `at` lies
+// within them (that prefix stripped). A special field (a carried level, a returned / split
+// origin), a parameter with no carried references, a text / global root: the C++ nullopt
+// (E0902 at the read), punted `place`.
+fn carried_refs(f: &mut F, p: usize): u64 {
+    let first = f.pl_first[p] as usize;
+    let len = f.pl_len[p] as usize;
+    for (var i: usize = 0; i < len; i += 1) {
+        if (special_field(f.pl_pool[first + i])) {
+            f.reason = r_place;
+            return 0;
+        }
+    }
+    if (f.pl_kind[p] == root_local) {
+        f.at_tmp.clear();
+        for (var i: usize = 0; i < len; i += 1) {
+            let word = f.pl_pool[first + i];
+            f.at_tmp.push(word);
+        }
+        let slot = f.pl_root[p] as usize;
+        let refs = refs_of(f, slot);
+        return project(f, refs, len);
+    }
+    var found = false;
+    var out: u64 = 0;
+    if (f.pl_kind[p] == root_param) {
+        for (var c: usize = 0; c < f.cr_slot.len(); c += 1) {
+            if (f.cr_slot[c] != f.pl_root[p]) {
+                continue;
+            }
+            found = true;
+            let r = f.cr_ref[c] as usize;
+            let at = f.rf_first[r] as usize;
+            let at_len = f.rf_len[r] as usize;
+            if (at_len < len) {
+                continue;
+            }
+            var within = true;
+            for (var i: usize = 0; i < len; i += 1) {
+                if (f.rf_pool[at + i] != f.pl_pool[first + i]) {
+                    within = false;
+                    break;
+                }
+            }
+            if (!within) {
+                continue;
+            }
+            f.at_tmp.clear();
+            for (var i = at + len; i < at + at_len; i += 1) {
+                let word = f.rf_pool[i];
+                f.at_tmp.push(word);
+            }
+            let loan = f.rf_loan[r];
+            let permits = f.rf_permits[r];
+            let id = intern(f, loan, permits, 0, at_len - len);
+            if (id == none) {
+                return 0;
+            }
+            out |= bit(id as usize);
+        }
+    }
+    if (!found) {
+        f.reason = r_place;
+    }
+    return out;
+}
+
+// borrowing.cpp `carried_references`' special fields: a carried level, a returned or split
+// origin (not the optional payload).
+fn special_field(w: u32): bool {
+    return w == carried_loans || origin_word(w);
 }
 
 // borrowing.cpp `projection`: the references of `refs` whose `at` starts with at_tmp[0..len],
@@ -2192,7 +2326,8 @@ fn active(f: &mut F, ignore: u32, limit: u32): u64 {
     return live;
 }
 
-// overlaps(): the same root, one field path a prefix of the other.
+// borrowing.cpp `overlaps`: the same root, one field path a prefix of the other; two different
+// returned origins at one step overlap unless both are split origins.
 fn overlaps(f: &mut F, p: usize, id: usize): bool {
     if (f.pl_kind[p] != f.ln_kind[id] || f.pl_root[p] != f.ln_root[id]) {
         return false;
@@ -2204,16 +2339,38 @@ fn overlaps(f: &mut F, p: usize, id: usize): bool {
     let a = f.pl_first[p] as usize;
     let b = f.ln_first[id] as usize;
     for (var i: usize = 0; i < n; i += 1) {
+        let x = f.pl_pool[a + i];
+        let y = f.ln_pool[b + i];
+        if (x == y) {
+            continue;
+        }
+        if (origin_word(x) || origin_word(y)) {
+            return !(x >= split_field && x < origin_field && y >= split_field && y < origin_field);
+        }
+        return false;
+    }
+    return true;
+}
+
+// borrowing.cpp `returned_origin`: a returned or split origin field.
+fn origin_word(w: u32): bool {
+    return w >= split_field && w != optional_payload;
+}
+
+// The identities key: the same root and field path exactly.
+fn same_path(f: &mut F, p: usize, id: usize): bool {
+    if (f.pl_kind[p] != f.ln_kind[id] || f.pl_root[p] != f.ln_root[id] ||
+        f.pl_len[p] != f.ln_len[id]) {
+        return false;
+    }
+    let a = f.pl_first[p] as usize;
+    let b = f.ln_first[id] as usize;
+    for (var i: usize = 0; i < f.pl_len[p] as usize; i += 1) {
         if (f.pl_pool[a + i] != f.ln_pool[b + i]) {
             return false;
         }
     }
     return true;
-}
-
-fn same_path(f: &mut F, p: usize, id: usize): bool {
-    return f.pl_kind[p] == f.ln_kind[id] && f.pl_root[p] == f.ln_root[id] &&
-           f.pl_len[p] == f.ln_len[id] && overlaps(f, p, id);
 }
 
 // `a && b` / `a || b`: the right operand on a copy, united back (borrowing.cpp Binary).
