@@ -331,8 +331,16 @@ fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut Arra
     return ok();
 }
 
+/// Largest input a `Document` holds: each tape node packs a byte offset and a length (or a
+/// member count) into 32 + 32 bits, so a longer input could not be addressed. Bigger inputs
+/// fail `input_too_large` whatever `Options.max_input_bytes` says (stream them with `Reader`).
+pub const MAX_DOCUMENT_BYTES: usize = 0xFFFFFFFF;
+
 fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef): Document fails Error {
     var input = move owned_input;
+    if (input.len() > MAX_DOCUMENT_BYTES) {
+        return err(err_mod::fail_at(input.as_slice(), .input_too_large, MAX_DOCUMENT_BYTES));
+    }
     var tape = ArrayList<Node>.using(move alloc);
     var frames = ArrayList<ContainerFrame>.new();
 
