@@ -1,0 +1,76 @@
+// J5: std::json parser fuzz target (`crux fuzz main::parse`, tests/test_project.py
+// test_json_fuzz_target). Every input goes through the tree parser under the strict defaults and
+// a lenient set (comments, trailing commas, duplicates kept, surrogates replaced, depth 512); an
+// accepted document is walked to every leaf, so the index, string decode and number views run
+// on whatever the parser let through. `main` replays the files named on the command line (the
+// corpus / JSONTestSuite without a fuzzer build).
+module main;
+
+import std::env;
+import std::fs;
+import std::json as json;
+import std::memory::AllocRef;
+
+fn walk(v: json::Value, depth: u32): u64 {
+    var seen: u64 = 1;
+    if (depth > 600) {
+        return seen;
+    }
+    let kind = v.kind();
+    if (kind == .object) {
+        for (m in v.members()) {
+            seen += m.key.byte_len() as u64;
+            seen += walk(m.value, depth + 1);
+        }
+    } else if (kind == .array) {
+        for (item in v.items()) {
+            seen += walk(item, depth + 1);
+        }
+    } else if (kind == .string) {
+        if let s = v.as_str() {
+            seen += s.byte_len() as u64;
+        }
+    } else if (kind == .number) {
+        discard v.as_f64();
+        discard v.as_i64();
+        discard v.as_u64();
+    } else if (kind == .boolean) {
+        discard v.as_bool();
+    }
+    return seen;
+}
+
+fn parse_with(data: Slice<u8>, options: &json::Options): u64 {
+    return match json::parse_bytes(data, options) {
+        ok(doc) => walk(doc.root(), 0),
+        err(_) => 0,
+    };
+}
+
+pub fn parse(data: Slice<u8>) {
+    let strict = json::Options.new();
+    var lenient = json::Options.jsonc();
+    lenient.duplicates = .keep_last;
+    lenient.surrogates = .replace;
+    lenient.max_depth = 512;
+    let a = parse_with(data, &strict);
+    let b = parse_with(data, &lenient);
+    // The lenient options accept a superset of the strict ones.
+    assert(a == 0 || b != 0, "lenient options refused a document the strict ones accept");
+}
+
+fn main(): i32 {
+    let args = env::args();
+    for (var i: usize = 1; i < args.len(); i += 1) {
+        let path = match args[i].to_str() {
+            ok(p) => p,
+            err(_) => { return 2; },
+        };
+        let data = match fs::read_file(path, AllocRef.heap()) {
+            ok(d) => move d,
+            err(_) => { return 3; },
+        };
+        parse(data.as_slice());
+    }
+    return 0;
+}

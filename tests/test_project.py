@@ -2552,6 +2552,36 @@ fn main(): i32 {
         self.assertRegex(output,r'(?m)^#\d+',output[-2000:])
         self.assertIn('Done',output)
 
+    def test_json_fuzz_target(self):
+        """J5: tests/fuzz/json/main.cx (std::json parser fuzz target) builds as a plain program
+        and replays every JSONTestSuite case (the seed corpus) without a panic; with a fuzzer
+        sanitizer set configured, `crux fuzz main::parse` also runs it 20000 times from that
+        corpus and must find nothing."""
+        repo=Path(__file__).resolve().parents[1]
+        suite=repo/'third_party/JSONTestSuite/test_parsing'
+        app=self.new('json-fuzz')
+        shutil.copyfile(repo/'tests/fuzz/json/main.cx',app/'src/main.cx')
+        manifest=app/'crux.toml'
+        self.invoke('build','--manifest-path',manifest,'--offline',timeout=120)
+        exe=next((app/'.crux/build/dev').glob('*.exe' if os.name=='nt' else 'json-fuzz'))
+        cases=sorted(p.name for p in suite.glob('*.json'))
+        self.assertEqual(len(cases),318)
+        # Relative names keep the Windows command line short; a panic exits non-zero.
+        replay=subprocess.run([str(exe),*cases],cwd=suite,capture_output=True,text=True,timeout=60*SLOW)
+        self.assertEqual(replay.returncode,0,replay.stderr[-2000:])
+        configured=os.environ.get('CRUX_TEST_SANITIZERS','').split()
+        if not any('fuzzer' in s for s in configured):
+            return
+        corpus=app/'corpus'
+        corpus.mkdir()
+        for name in cases:
+            shutil.copyfile(suite/name,corpus/name)
+        run=subprocess.run([str(TOOL),'fuzz','main::parse','--sanitize=address,fuzzer','--manifest-path',
+                            str(manifest),'--offline','--format','json','--','-runs=20000','-seed=1',
+                            '-max_len=4096',str(corpus)],
+                           cwd=self.root,capture_output=True,text=True,timeout=300*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout[-2000:])
+
     def test_noop_build_runs_in_crux(self):
         """P1c 15 (D70): crux runs cruxc's no-op check (src/noop.hpp) in process. A hit spawns no
         compiler (phase `input_manifest`, no `compiler_build_and_link`), never maps LLVM, writes
