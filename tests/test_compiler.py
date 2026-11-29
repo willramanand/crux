@@ -20981,6 +20981,82 @@ fn main(): i32 { let op = total(); return 0; }'''
                     self.assertEqual(codes[0], "E0901", built)
                     self.assertIn(needle, built["diagnostics"][0]["message"])
 
+    def test_async_await_in_if_expression(self):
+        # D1118 (hardening-debt `## if expression`): `await` in an `if` expression arm (else-if
+        # chains, under a binary operator, in a `return`), in an `if let name =` arm, and after
+        # a loop in an arm (D1121 statement form); a drop local of an arm lives across its
+        # await and drops once whether the op completes or is dropped mid-await.
+        later = (
+            "struct Later impl task::Operation { value: u32; polls: u32; }\n"
+            "type Later.Output = u32;\n"
+            "fn Later.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {\n"
+            "    self.polls = self.polls + 1;\n"
+            "    if (self.polls < 3) { return task::Poll<u32>.pending; }\n"
+            "    return task::Poll<u32>.ready { value: self.value };\n"
+            "}\n")
+        source = (
+            "module main;\nimport std::task;\nimport std::io;\n" + later +
+            "struct Noisy { id: u32; }\n"
+            "drop fn Noisy(self: &mut Noisy) { discard io::println(\"drop\"); }\n"
+            "async fn one(n: u32): u32 { return await Later { value: n, polls: 0 }; }\n"
+            "fn big(n: u32): bool { return n > 10; }\n"
+            "async fn pick(n: u32): u32 {\n"
+            "    let a = if n > 5 { await one(n) } else { 0 };\n"
+            "    let b: u32 = 1 + if big(n) {\n        let x = await Later { value: 1, polls: 0 };\n"
+            "        x + 100\n    } else if n == 3 {\n        await one(30)\n"
+            "    } else {\n        await one(7) + await one(1)\n    };\n    return a + b;\n}\n"
+            "async fn ret(n: u32): u32 { return if n == 0 { 9 } else { await one(n) * 2 }; }\n"
+            "async fn arm(n: u32): u32 {\n"
+            "    let a = if n > 5 {\n        let k = Noisy { id: 1 };\n"
+            "        let x = await one(k.id);\n        discard io::println(\"resumed\");\n"
+            "        x + 10\n    } else { 0 };\n    return a;\n}\n"
+            "async fn flow(o: u32?, n: u32): u32 {\n"
+            "    let a = if let v = o { await one(v) } else { 1 };\n    var t: u32 = 0;\n"
+            "    let b = if n > 2 {\n        var i: u32 = 0;\n"
+            "        while (i < n) { t = t + await one(i); i = i + 1; }\n        t\n"
+            "    } else { 5 };\n    return a + b;\n}\n"
+            "fn main(): i32 {\n"
+            "    if (task::block_on(pick(20)) != 122 || task::block_on(pick(3)) != 31) { return 1; }\n"
+            "    if (task::block_on(pick(4)) != 9 || task::block_on(pick(6)) != 15) { return 2; }\n"
+            "    if (task::block_on(ret(0)) != 9 || task::block_on(ret(4)) != 8) { return 3; }\n"
+            "    if (task::block_on(arm(6)) != 11) { return 4; }\n"
+            "    discard io::println(\"cancel\");\n"
+            "    {\n        var op = arm(6);\n        let waker = task::Waker.noop();\n"
+            "        var cx = task::Context.from_waker(&waker);\n"
+            "        if (op.poll(&mut cx).is_ready()) { return 5; }\n    }\n"
+            "    discard io::println(\"end\");\n"
+            "    if (task::block_on(flow(4, 3)) != 7 || task::block_on(flow(null, 1)) != 6) {\n"
+            "        return 6;\n    }\n"
+            "    return 7;\n}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                run = self.native(source, 7, mode=mode)
+                self.assertEqual(run.stdout.splitlines(),
+                                 ["resumed", "drop", "cancel", "drop", "end"], run.stdout)
+        head = ("module main;\nimport std::task;\nasync fn one(): u32 { return 1; }\n"
+                "enum Pick { small { n: u32 }, big }\n")
+        for body, needle in [
+            ("async fn a(b: bool): u32 { return if b && if b { await one() == 1 } else { false } "
+             "{ 1 } else { 0 }; }", "only on some paths"),
+            ("async fn a(p: Pick): u32 { return if let .small { n } = p { await one() } else "
+             "{ 0 }; }", "inside an `if let` expression arm"),
+            ("async fn a(n: u32): u32 { return match n { 0 => await one(), _ => 0, }; }",
+             "inside a `match` expression arm"),
+            ("async fn a(b: bool): u32 { return if b { 1 } else if await one() == 1 { 2 } else "
+             "{ 3 }; }", ""),
+        ]:
+            with self.subTest(body=body):
+                built = self.envelope(self.invoke("build", self.fixture(head + body + "\nfn main() {}"),
+                                                  "-o", WORK / "async_if_refuse.exe", "--format",
+                                                  "json"))
+                codes = [d["code"] for d in built["diagnostics"]]
+                if not needle:
+                    # An `else if` condition awaits on the else path only: accepted (D1118).
+                    self.assertFalse([c for c in codes if c.startswith("E")], built)
+                    continue
+                self.assertEqual(codes[:1], ["E0901"], built)
+                self.assertIn(needle, built["diagnostics"][0]["message"])
+
     def test_async_borrows(self):
         # R9 step 5 (docs/architecture/async.md 2.1, D1088): an async fn takes borrows; its
         # operation is a ref struct holding every borrowed argument's loans until it is done or

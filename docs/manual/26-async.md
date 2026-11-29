@@ -210,8 +210,9 @@ E0901 otherwise). An `async fn` may be generic (`async fn run<B: Backend>(dev: &
 instance has its own operation type, and its body may await generic operations (`FenceWait<B>`)
 or other generic `async fn`s. Not yet (E0901): a generic `gen fn`, an `async fn main` (write `fn main()` that runs an executor),
 an `async fn` returning a borrow, recursive `async fn`s, and an `await` inside `&&`/`||`, a
-`match` arm expression, a loop condition, a `defer` or after a call in the same expression (bind
-it with `let` first).
+`match` or `if let PATTERN` arm expression, a loop condition, a `defer` or after a call in the same
+expression (bind it with `let` first). An `if` expression's arms may await
+(`let n = if fresh { await load(k) } else { cached };`): the await runs only on its arm's path.
 
 ## Generators: `gen fn` and `yield`
 

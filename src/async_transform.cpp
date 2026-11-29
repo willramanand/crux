@@ -150,6 +150,65 @@ class Transform {
         st.expr->symbol = next++;
         ++awaits;
     }
+    // A fresh local `let <name> = value;` (lowering gives it a frame slot like any binding).
+    S local(const std::string& name, E value) {
+        auto st = std::make_unique<Stmt>();
+        st->kind = Stmt::Binding;
+        st->span = value->span;
+        st->name = name + std::to_string(next);
+        st->type = value->type;
+        st->symbol = next++;
+        st->expr = std::move(value);
+        return st;
+    }
+    // D1118: an `if c { .. } else { .. }` expression (text "if", a bool value match) whose arms
+    // await. `if let` (a pattern match, its scrutinee in a statement slot) stays refused.
+    static bool if_awaits(const Expr& e) {
+        return e.kind == Expr::Match && e.text == "if" && !e.args.empty() &&
+               std::any_of(e.arms.begin(), e.arms.end(),
+                           [](const auto& arm) { return arm_awaits(*arm); });
+    }
+    // D1118: makes each arm of the awaiting `if` expression `e` suspend in its own statements.
+    // The condition is bound first (`let $ifN = c;`), so no temporary of the statement is in
+    // flight when an arm suspends; an arm's value that awaits is lifted into the arm's
+    // statements (`{ ..; let $awaitN = await op; $awaitN }`), and an `else if` nests the same
+    // way. Lowering takes the arm statements in the arm's scope (arm_statements), so each
+    // suspension is an ordinary suspension statement.
+    void if_arms(Expr& e, std::vector<S>& before) {
+        lift(e.args[0], before, false);
+        if (e.args[0]->kind != Expr::Name && e.args[0]->kind != Expr::Boolean) {
+            auto condition = local("$if", std::move(e.args[0]));
+            e.args[0] = read(*condition, condition->span);
+            before.push_back(std::move(condition));
+        }
+        for (auto& arm : e.arms) {
+            if (!arm_awaits(*arm)) {
+                continue;
+            }
+            if (arm->guard && expression_awaits(*arm->guard)) {
+                refuse("an `await` in a match guard", arm->guard->span);
+            }
+            if (arm->body) {
+                nested(arm->body);
+            }
+            if (arm->expr && expression_awaits(*arm->expr)) {
+                std::vector<S> value;
+                if (if_awaits(*arm->expr)) {
+                    if_arms(*arm->expr, value); // `else if`: the nested value stays in place
+                } else {
+                    lift(arm->expr, value, false);
+                }
+                if (!arm->body) {
+                    arm->body = std::make_unique<Stmt>();
+                    arm->body->kind = Stmt::Block;
+                    arm->body->span = arm->expr->span;
+                }
+                for (auto& part : value) {
+                    arm->body->statements.push_back(std::move(part));
+                }
+            }
+        }
+    }
     void lift(E& e, std::vector<S>& before, bool conditional) {
         if (!e || !expression_awaits(*e)) {
             return;
@@ -173,9 +232,23 @@ class Transform {
             before.push_back(std::move(st));
             return;
         }
+        if (if_awaits(*e)) {
+            if (conditional) {
+                refuse("an `await` that runs only on some paths of an expression (`&&`, `||`, "
+                       "`??`)",
+                       e->span);
+            }
+            if_arms(*e, before);
+            // The value waits in its own slot, so what the statement evaluates around the `if`
+            // (`x + if c { await a } else { b }`) runs after the arms, like a lifted `await`.
+            auto st = local("$if", std::move(e));
+            e = read(*st, st->span);
+            before.push_back(std::move(st));
+            return;
+        }
         for (const auto& arm : e->arms) {
             if (arm_awaits(*arm)) {
-                refuse(e->text.starts_with("if") ? "an `await` inside an `if` expression arm"
+                refuse(e->text.starts_with("if") ? "an `await` inside an `if let` expression arm"
                                                  : "an `await` inside a `match` expression arm",
                        arm->span);
             }
@@ -225,6 +298,8 @@ class Transform {
         case Stmt::Discard:
             if (st->expr && st->expr->kind == Expr::Await && !st->destructure_end) {
                 suspension(*st, before);
+            } else if (st->expr && if_awaits(*st->expr)) {
+                if_arms(*st->expr, before); // the whole value: it stays in place (D1118)
             } else {
                 lift(st->expr, before, false);
             }

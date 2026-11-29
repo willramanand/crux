@@ -138,6 +138,12 @@ pub struct Context { .. }   // borrows the Waker for one poll
 - D1086 (R9 s4): the transform normalizes each `await` into `let $awaitN = await op;` before lowering; shapes it
   cannot lift without changing evaluation order (`&&` / `||`, match arm expressions, loop conditions, `defer`,
   an await after a call in the same expression) stay E0901 with "bind it with `let` first".
+- D1118 (if-expr carry): an `if` expression (Expr::Match "if") with an awaiting arm lifts like a statement `if`:
+  its condition (and each `else if` one, in its else arm) lifts before it, each awaiting arm's value lifts into
+  statements appended to that arm's body (so the await runs only on that path), and an `if` nested inside a
+  larger expression is bound to a `$if` local first, in place. `if let PATTERN` / `match` expression arms and
+  `&&` / `||` / `??` operands stay E0901. Checker statement forms (D1121: `let x = if ..;` -> `let x;` + an `if`
+  statement assigning x) reach the transform as ordinary statements, so awaits there need nothing new.
 - D1087 (R9 s4): `void` payloads (`Poll<void>`, void locals) lay out as an empty `{}` record (size 0, align 1),
   so `async fn f()` and `block_on(f())` need no special case.
 
