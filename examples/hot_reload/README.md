@@ -12,5 +12,6 @@ cruxc build host.cx -o host.exe
 ```
 
 Rebuild `guest.cx` while `host.exe` is running; `Reloadable.poll()` picks up `<output>.reload`,
-copies the DLL into `.hot/` (so Windows never locks the build output), binds host allocator / stdout /
+copies the DLL into this host's own owner-only `.crux/hot/<pid>-<nonce>/` (so Windows never locks the
+build output and no other running host's image is overwritten), binds host allocator / stdout /
 panic tables, checks `ReloadInfo` API & state layouts, and swaps live.

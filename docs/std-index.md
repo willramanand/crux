@@ -659,7 +659,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `info` | fn | `pub fn info<Api, S: ReloadSafe>(): ReloadInfo` | Computes a guest module's `ReloadInfo` encoding both its `Api` table and `ReloadSafe` state `S`. |
 | `ReloadOutcome` | enum | `pub enum ReloadOutcome` | Outcome returned by `Reloadable.poll()` / `Reloadable.poll_migrating()`. |
 | `Reloadable` | struct | `pub struct Reloadable<Api>` | Live hot-reloadable library wrapper keeping retired DLL images mapped for safety in dev builds. |
-| `Reloadable.open` | fn | `pub unsafe fn Reloadable.open<ref P: PathLike>(dll: P): Self fails DylibError` | Opens a reloadable library built with `--lib reloadable`, copying it to a `.hot/` sibling so rebuilds are never blocked by Windows file locking, binding host runtime hooks, and loading the `Api` sy... |
+| `Reloadable.open` | fn | `pub unsafe fn Reloadable.open<ref P: PathLike>(dll: P): Self fails DylibError` | Opens a reloadable library built with `--lib reloadable`, copying each generation into this host's own owner-only `.crux/hot/<pid>-<nonce>/` directory next to it (so rebuilds are never blocked by W... |
 | `Reloadable.fns` | fn | `pub fn Reloadable.fns(self: &Self): &Api from self` | Returns the active guest function table. |
 | `Reloadable.state_layout` | fn | `pub fn Reloadable.state_layout(self: &Self): LayoutId` | Returns the active guest's state `LayoutId`. |
 | `Reloadable.info` | fn | `pub fn Reloadable.info(self: &Self): ReloadInfo` | Returns the active guest's full `ReloadInfo`. |

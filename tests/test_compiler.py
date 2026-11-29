@@ -37990,6 +37990,76 @@ fn main(): i32 {
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def test_ro11_hot_reload_unique_sessions(self):
+        # RO review 11: each Reloadable stages its images in its own owner-only
+        # `.crux/hot/<pid>-<nonce>/`, so a second host (here a second Reloadable in one process)
+        # never overwrites an image another one has mapped (Windows: the copy failed on the
+        # locked `.hot/hot_1.dll`; Linux: it truncated a live mapping). Sessions of ended hosts are
+        # pruned; a live or foreign entry is kept.
+        work_dir = Path(tempfile.mkdtemp(dir=str(Path(self.fixture("module dummy;\nfn main(): i32 { return 0; }\n")).parent)))
+        try:
+            guest_src = work_dir / "guest.cx"
+            dll_out = work_dir / ("guest.dll" if os.name == "nt" else "libguest.so")
+            guest_src.write_text(
+                "module guest;\n"
+                "import std::dylib::reload;\n"
+                "pub struct GameState { pub counter: u64; }\n"
+                "pub reflect c struct GameApi { pub answer: extern C fn(): u64; }\n"
+                "export C fn reload_info(): reload::ReloadInfo { return reload::info<GameApi, GameState>(); }\n"
+                "export C fn answer(): u64 { return 42; }\n",
+                encoding="utf-8",
+            )
+            r = self.invoke("build", guest_src, "--lib", "reloadable", "-o", dll_out, "--format", "json")
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            hot_root = work_dir / ".crux" / "hot"
+            stale = hot_root / "2147483632-00000000000000aa"
+            stale.mkdir(parents=True)
+            (stale / "hot_1.bin").write_bytes(b"old")
+            foreign = hot_root / "not-a-session"
+            foreign.mkdir()
+            esc = str(dll_out).replace("\\", "\\\\")
+            host_src = work_dir / "host.cx"
+            host_src.write_text(
+                "module main;\n"
+                "import std::dylib::reload::Reloadable;\n"
+                "pub reflect c struct GameApi { pub answer: extern C fn(): u64; }\n"
+                "fn main(): i32 {\n"
+                "    unsafe {\n"
+                f"        var a = match Reloadable<GameApi>.open(\"{esc}\") {{ ok(v) => move v, err(_) => {{ return 1; }}, }};\n"
+                f"        var b = match Reloadable<GameApi>.open(\"{esc}\") {{ ok(v) => move v, err(_) => {{ return 2; }}, }};\n"
+                "        if ((a.fns().answer)() != 42 || (b.fns().answer)() != 42) { return 3; }\n"
+                "        discard move a;\n"
+                "        discard move b;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            host_exe = work_dir / ("host.exe" if os.name == "nt" else "host")
+            hr = self.invoke("build", host_src, "-o", host_exe, "--format", "json")
+            self.assertEqual(hr.returncode, 0, self.envelope(hr))
+            run = subprocess.run([str(host_exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertFalse(stale.exists())
+            self.assertTrue(foreign.is_dir())
+            sessions = sorted(p for p in hot_root.iterdir() if p.name != "not-a-session")
+            self.assertEqual(len(sessions), 2, [p.name for p in sessions])
+            for s in sessions:
+                self.assertRegex(s.name, r"^\d+-[0-9a-f]{16}$")
+                staged = list(s.iterdir())
+                self.assertEqual(len(staged), 1, staged)
+                self.assertEqual(staged[0].read_bytes(), dll_out.read_bytes())
+                if os.name != "nt":
+                    self.assertEqual(s.stat().st_mode & 0o777, 0o700, s)
+            # A later host prunes the ended one's sessions (it ran to the end above).
+            run = subprocess.run([str(host_exe)], capture_output=True, text=True, timeout=15 * SCALE)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            left = sorted(p.name for p in hot_root.iterdir() if p.name != "not-a-session")
+            self.assertEqual(len(left), 2, left)
+            self.assertTrue(all(s.name not in left for s in sessions), left)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
     def test_ro13_poll_watch_10k_tick_bounded(self):
         # RO review 13: a polling tick diffs the snapshots with one sorted merge, not a linear
         # search per entry (10k files used to cost ~1e8 path compares, ~40 s per debug tick).

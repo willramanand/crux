@@ -15,10 +15,40 @@ import std::memory::core as memory;
 import std::path::Path;
 import std::path::PathLike;
 import std::path::PathView;
+import std::random::os as os_random;
 import std::reflect;
 import std::reflect::LayoutId;
 import std::string::String;
 import std::string::StringView;
+
+@target::family("posix")
+extern C fn mkdir(path: const u8*, mode: c_uint): c_int;
+@target::family("posix")
+extern C fn getpid(): c_int;
+@target::family("posix")
+extern C fn kill(pid: c_int, sig: c_int): c_int;
+@target::os("linux")
+extern C fn __errno_location(): c_int*;
+@target::os("macos")
+extern C fn __error(): c_int*;
+@target::os("windows")
+extern C fn GetCurrentProcessId(): u32;
+@target::os("windows")
+extern C fn OpenProcess(access: u32, inherit: c_int, pid: u32): c_size;
+@target::os("windows")
+extern C fn GetExitCodeProcess(process: c_size, code: u32*): c_int;
+@target::os("windows")
+extern C fn CloseHandle(handle: c_size): c_int;
+@target::os("windows")
+extern C fn GetLastError(): u32;
+
+const POSIX_ESRCH: c_int = 3;
+const WIN_PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const WIN_ERROR_INVALID_PARAMETER: u32 = 87;
+const WIN_STILL_ACTIVE: u32 = 259;
+// Session directories one `Reloadable.open` tries before it gives up (a 64-bit random nonce
+// collides only when something else squats the name).
+const SESSION_TRIES: u32 = 8;
 
 /// ABI and state-layout header exported by reloadable guest DLLs (`reload_info`).
 pub c struct ReloadInfo {
@@ -126,13 +156,221 @@ fn push_u64_dec(out: &mut ArrayList<u8>, val: u64) {
     }
 }
 
-fn copy_to_hot(src: &Path, hot_dir: &Path, gen: u64): Path fails DylibError {
-    match fs::create_dir_all(hot_dir.view()) {
-        ok() => {},
-        err(_) => {
-            return err(dylib_missing(src.as_bytes(), "failed to create .hot directory"));
-        },
+fn push_u64_hex(out: &mut ArrayList<u8>, val: u64) {
+    for (var shift: u32 = 64; shift > 0; shift -= 4) {
+        let d = ((val >> (shift - 4)) & 0xF) as u8;
+        if (d < 10) {
+            out.push(48 + d);
+        } else {
+            out.push(87 + d); // 'a' + d - 10
+        }
     }
+}
+
+fn current_pid(): u64 {
+    var pid: u64 = 0;
+    // SAFETY: getpid / GetCurrentProcessId take nothing and cannot fail.
+    @target::family("posix") {
+        unsafe {
+            pid = getpid() as u64;
+        }
+    }
+    @target::os("windows") {
+        unsafe {
+            pid = GetCurrentProcessId() as u64;
+        }
+    }
+    return pid;
+}
+
+fn last_errno(): c_int {
+    var code: c_int = 0;
+    // SAFETY: __errno_location / __error return this thread's errno slot.
+    @target::os("linux") {
+        unsafe {
+            code = *__errno_location();
+        }
+    }
+    @target::os("macos") {
+        unsafe {
+            code = *__error();
+        }
+    }
+    return code;
+}
+
+// Whether process `pid` may still run (true when unsure: a pid that is in use or that this user
+// may not query is kept, so another live host's session directory is never pruned).
+fn pid_alive(pid: u64): bool {
+    var alive = true;
+    @target::family("posix") {
+        if (pid == 0 || pid > 0x7FFFFFFF) {
+            return false;
+        }
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe {
+            if (kill(pid as c_int, 0) != 0 && last_errno() == POSIX_ESRCH) {
+                alive = false;
+            }
+        }
+    }
+    @target::os("windows") {
+        if (pid == 0 || pid > 0xFFFFFFFF) {
+            return false;
+        }
+        // SAFETY: the handle is closed before return; `code` outlives the call.
+        unsafe {
+            let h = OpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if (h == 0) {
+                alive = GetLastError() != WIN_ERROR_INVALID_PARAMETER;
+            } else {
+                var code: u32 = 0;
+                if (GetExitCodeProcess(h, &raw mut code) != 0 && code != WIN_STILL_ACTIVE) {
+                    alive = false;
+                }
+                discard CloseHandle(h);
+            }
+        }
+    }
+    return alive;
+}
+
+// NUL-terminated copy of `path` for a C call.
+fn c_path(path: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    for (var i: usize = 0; i < path.len(); i += 1) {
+        out.push(path[i]);
+    }
+    out.push(0);
+    return move out;
+}
+
+// Creates directory `dir`, owner-only (0700) on POSIX. `exist_ok`: a directory already there
+// counts as success. Returns false on any failure.
+fn make_private_dir(dir: &Path, exist_ok: bool): bool {
+    var made = false;
+    @target::family("posix") {
+        let c = c_path(dir.as_bytes());
+        let cs: Slice<u8> = c.as_slice();
+        // SAFETY: `c` is NUL-terminated and outlives the call.
+        unsafe {
+            made = mkdir(cs.as_ptr(), 448) == 0; // 0700
+        }
+    }
+    @target::os("windows") {
+        match fs::create_dir(dir.view()) {
+            ok() => { made = true; },
+            err(_) => {},
+        }
+    }
+    if (made) {
+        return true;
+    }
+    if (!exist_ok) {
+        return false;
+    }
+    match fs::symlink_metadata(dir.view()) {
+        ok(m) => { return m.is_dir(); },
+        err(_) => { return false; },
+    }
+}
+
+// Parses a session directory name `<pid>-<16 hex>` (null for anything else).
+fn session_pid(name: Slice<u8>): u64? {
+    var i: usize = 0;
+    var pid: u64 = 0;
+    while (i < name.len() && name[i] >= 48 && name[i] <= 57) {
+        if (pid > 0xFFFFFFFF) {
+            return null;
+        }
+        pid = pid * 10 + ((name[i] - 48) as u64);
+        i += 1;
+    }
+    if (i == 0 || i + 17 != name.len() || name[i] != 45) {
+        return null;
+    }
+    return pid;
+}
+
+// Removes the session directories under `hot_root` whose host process has ended (each holds the
+// staged images of one `Reloadable`); locked or foreign entries are skipped.
+fn prune_sessions(hot_root: &Path, own_pid: u64) {
+    let entries = match fs::read_dir(hot_root.view()) {
+        ok(v) => move v,
+        err(_) => { return; },
+    };
+    for (var i: usize = 0; i < entries.len(); i += 1) {
+        let e = &entries[i];
+        var is_dir = false;
+        match e.kind {
+            .directory => { is_dir = true; },
+            .file => {},
+            .symlink => {},
+            .other => {},
+        }
+        var pid: u64 = 0;
+        if let p = session_pid(e.name.as_bytes()) {
+            pid = p;
+        } else {
+            continue;
+        }
+        if (!is_dir || pid == own_pid || pid_alive(pid)) {
+            continue;
+        }
+        let dir = hot_root.view().join(PathView.from_bytes(e.name.as_bytes()));
+        var clean = true;
+        match fs::read_dir(dir.view()) {
+            ok(files) => {
+                for (var j: usize = 0; j < files.len(); j += 1) {
+                    let f = dir.view().join(PathView.from_bytes(files[j].name.as_bytes()));
+                    match fs::remove_file(f.view()) {
+                        ok() => {},
+                        err(_) => { clean = false; },
+                    }
+                }
+            },
+            err(_) => { clean = false; },
+        }
+        if (clean) {
+            discard fs::remove_dir(dir.view());
+        }
+    }
+}
+
+// Creates this host's unique owner-only staging directory `<base>/.crux/hot/<pid>-<nonce>/`
+// (RO review 11): a second host, or a run that overlaps the last one, never writes over an
+// image another live host has mapped. Sessions of ended hosts are pruned first.
+fn make_session_dir(src: &Path, base: PathView): Path fails DylibError {
+    let crux_dir = base.join(PathView.from_bytes(".crux".bytes()));
+    let hot_root = crux_dir.view().join(PathView.from_bytes("hot".bytes()));
+    if (!make_private_dir(&crux_dir, true) || !make_private_dir(&hot_root, true)) {
+        return err(dylib_missing(src.as_bytes(), "failed to create .crux/hot directory"));
+    }
+    let pid = current_pid();
+    prune_sessions(&hot_root, pid);
+    for (var t: u32 = 0; t < SESSION_TRIES; t += 1) {
+        var nonce_bytes = ArrayList<u8>.new();
+        for (var k: usize = 0; k < 8; k += 1) {
+            nonce_bytes.push(0);
+        }
+        os_random::fill(nonce_bytes.as_mut_slice());
+        var nonce: u64 = 0;
+        for (var k: usize = 0; k < 8; k += 1) {
+            nonce = (nonce << 8) | (nonce_bytes[k] as u64);
+        }
+        var name = ArrayList<u8>.new();
+        push_u64_dec(&mut name, pid);
+        name.push(45); // '-'
+        push_u64_hex(&mut name, nonce);
+        let dir = hot_root.view().join(PathView.from_bytes(name.as_slice()));
+        if (make_private_dir(&dir, false)) {
+            return ok(move dir);
+        }
+    }
+    return err(dylib_missing(src.as_bytes(), "failed to create hot-reload session directory"));
+}
+
+fn copy_to_hot(src: &Path, hot_dir: &Path, gen: u64): Path fails DylibError {
     var name = ArrayList<u8>.new();
     for (var i: usize = 0; i < 4; i += 1) {
         name.push("hot_".bytes()[i]);
@@ -156,7 +394,8 @@ fn copy_to_hot(src: &Path, hot_dir: &Path, gen: u64): Path fails DylibError {
             return err(dylib_missing(src.as_bytes(), "failed to read reloadable library"));
         },
     };
-    match fs::write_file(dst.view(), bytes.as_slice()) {
+    // A temporary + rename: a loader never sees a half-written image.
+    match fs::write_atomic(dst.view(), bytes.as_slice()) {
         ok() => {},
         err(_) => {
             return err(dylib_missing(dst.as_bytes(), "failed to stage hot-reload copy"));
@@ -184,17 +423,21 @@ unsafe fn load_candidate<Api>(staged_dll: &Path): (Loaded<Api>, ReloadInfo) fail
     }
 }
 
-/// Opens a reloadable library built with `--lib reloadable`, copying it to a `.hot/` sibling so
-/// rebuilds are never blocked by Windows file locking, binding host runtime hooks, and loading
-/// the `Api` symbol table.
+/// Opens a reloadable library built with `--lib reloadable`, copying each generation into this
+/// host's own owner-only `.crux/hot/<pid>-<nonce>/` directory next to it (so rebuilds are never
+/// blocked by Windows file locking and no other host's mapped image is overwritten), binding
+/// host runtime hooks, and loading the `Api` symbol table.
 pub unsafe fn Reloadable.open<ref P: PathLike>(dll: P): Self fails DylibError {
     let view = dll.as_path_view();
     let src = path_copy(view);
-    var hot_dir = Path.from_os(os_from_slice(".hot".bytes()));
+    var base = Path.from_os(os_from_slice(".".bytes()));
     let sview = src.view();
     if let parent = sview.parent() {
-        hot_dir = parent.join(PathView.from_bytes(".hot".bytes()));
+        if (parent.as_bytes().len() > 0) {
+            base = path_copy(parent);
+        }
     }
+    let hot_dir = try make_session_dir(&src, base.view());
     let sb = src.as_bytes();
     var stamp_bytes = ArrayList<u8>.new();
     for (var i: usize = 0; i < sb.len(); i += 1) {
