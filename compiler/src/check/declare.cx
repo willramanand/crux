@@ -313,6 +313,23 @@ struct Conf {
     fo_count: ArrayList<u32>;
     fo_list: ArrayList<u32>;
     implemented: ArrayList<u32>;
+    /// The unit's associated definitions (`type T.Name = X;`): the statement record that took
+    /// it (desugar_statements; no_index = a list one), poisoned. Targets of failed statements
+    /// and of list entries whose interface failed; failed definitions (target, name).
+    ad_rec: ArrayList<u32>;
+    ad_pois: ArrayList<u8>;
+    ft_name: ArrayList<u32>;
+    lf_name: ArrayList<u32>;
+    fd_target: ArrayList<u32>;
+    fd_name: ArrayList<u32>;
+    /// Each list entry's associated types (entry index, name id, type) and the checked
+    /// conformance's (`Self.Name` in its requirements while `am_on`).
+    ea_entry: ArrayList<u32>;
+    ea_name: ArrayList<u32>;
+    ea_type: ArrayList<u32>;
+    am_name: ArrayList<u32>;
+    am_type: ArrayList<u32>;
+    am_on: bool;
     /// conform_interface's result: interface, its home unit, the written path's name id.
     cx: u32;
     chome: u32;
@@ -379,6 +396,18 @@ fn Conf.new(): Conf {
         fo_count: ArrayList<u32>.new(),
         fo_list: ArrayList<u32>.new(),
         implemented: ArrayList<u32>.new(),
+        ad_rec: ArrayList<u32>.new(),
+        ad_pois: ArrayList<u8>.new(),
+        ft_name: ArrayList<u32>.new(),
+        lf_name: ArrayList<u32>.new(),
+        fd_target: ArrayList<u32>.new(),
+        fd_name: ArrayList<u32>.new(),
+        ea_entry: ArrayList<u32>.new(),
+        ea_name: ArrayList<u32>.new(),
+        ea_type: ArrayList<u32>.new(),
+        am_name: ArrayList<u32>.new(),
+        am_type: ArrayList<u32>.new(),
+        am_on: false,
         cx: 0,
         chome: 0,
         cpath: 0,
@@ -5057,6 +5086,16 @@ fn conform_run(c: &mut C, v: &View, u: u32) {
             c.f_out.extend_from_slice("  conform list 0\n".bytes());
         }
     }
+    for (var k: usize = 0; k < c.cf.ad_rec.len(); k += 1) {
+        if (c.cf.ad_rec[k] != no_index) {
+            continue;
+        }
+        if (c.cf.ad_pois[k] != 0) {
+            c.f_out.extend_from_slice("  assoc 1\n".bytes());
+        } else {
+            c.f_out.extend_from_slice("  assoc 0\n".bytes());
+        }
+    }
     c.f_out.extend_from_slice(c.diag_text.as_slice());
     c.u_errors[u as usize] = c.errors;
 }
@@ -5069,8 +5108,19 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.st_pois.clear();
     c.cf.dc_if.clear();
     c.cf.dc_type.clear();
-    if (view::count(v, root, CxfTag.associated_definitions) != 0) {
-        return punt(c, "conform-assoc");
+    c.cf.ad_rec.clear();
+    c.cf.ad_pois.clear();
+    c.cf.ft_name.clear();
+    c.cf.lf_name.clear();
+    c.cf.fd_target.clear();
+    c.cf.fd_name.clear();
+    c.cf.ea_entry.clear();
+    c.cf.ea_name.clear();
+    c.cf.ea_type.clear();
+    let defs = view::count(v, root, CxfTag.associated_definitions);
+    for (var k: u32 = 0; k < defs; k += 1) {
+        c.cf.ad_rec.push(no_index);
+        c.cf.ad_pois.push(0);
     }
     let fns = view::count(v, root, CxfTag.functions);
     for (var i: u32 = 0; i < fns; i += 1) {
@@ -5090,10 +5140,7 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
     c.cf.e_type.clear();
     c.cf.e_target.clear();
     c.cf.e_path.clear();
-    if (n == 0) {
-        return ok;
-    }
-    if (c.cf.u_count[u as usize] != n) {
+    if (n != 0 && c.cf.u_count[u as usize] != n) {
         return punt(c, "conform-poison");
     }
     let first = c.cf.u_first[u as usize] as usize;
@@ -5126,6 +5173,35 @@ fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
             if (!recover(c, r)) {
                 return stop;
             }
+        }
+    }
+    // `type T.Name = X;` (the list's): the one entry of T whose interface declares Name.
+    for (var k: u32 = 0; k < defs; k += 1) {
+        if (c.cf.ad_rec[k as usize] != no_index) {
+            continue;
+        }
+        let d = child(c, v, root, CxfTag.associated_definitions, k, ast::k_associated_definition);
+        let ot = child(c, v, d, CxfTag.owner, 0, ast::k_type);
+        if (d == 0 || ot == 0) {
+            return punt(c, "conform-node");
+        }
+        if (c.cf.ad_pois[k as usize] == 0) {
+            let r = conform_assoc(c, v, d);
+            if (c.punt) {
+                return stop;
+            }
+            if (r != ok) {
+                c.cf.ad_pois[k as usize] = 1;
+                if (!recover(c, r)) {
+                    return stop;
+                }
+            }
+        }
+        if (c.cf.ad_pois[k as usize] != 0) {
+            let owner = c.names.intern(type_name(v, ot));
+            let name = c.names.intern(view::name(v, d));
+            c.cf.fd_target.push(owner);
+            c.cf.fd_name.push(name);
         }
     }
     for (var e: usize = 0; e < c.cf.e_decl.len(); e += 1) {
@@ -5168,6 +5244,12 @@ fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
     }
     let ri = conform_interface(c, v, root, d);
     if (ri != ok) {
+        // failed_targets: the target's `type T.Name` stays silent.
+        let ft = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        if (ft != 0) {
+            let name = c.names.intern(type_name(v, ft));
+            c.cf.lf_name.push(name);
+        }
         return ri;
     }
     let x = c.cf.cx as usize;
@@ -5281,8 +5363,12 @@ fn conform_interface(c: &mut C, v: &View, root: u32, d: u32): u8 {
         c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
         return fail(c, "E0111", istart, iend);
     }
-    if (c.s.if_at_count[x] != 0) {
-        return punt(c, "conform-types");
+    // A `ref type` brings the lending rules (impl_lends_fails), not ported yet.
+    let at = c.s.if_at_first[x] as usize;
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        if (c.s.at_ref[a] == 1) {
+            return punt(c, "conform-assoc-ref");
+        }
     }
     if (c.cf.if_consts[x] != 0) {
         return punt(c, "conform-consts");
@@ -5381,6 +5467,150 @@ fn requires(c: &mut C, x: usize, name: u32): bool {
     return false;
 }
 
+// Whether interface `x` declares an associated type named `name`.
+fn declares(c: &mut C, x: usize, name: u32): bool {
+    let at = c.s.if_at_first[x] as usize;
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        if (c.s.at_name[a] == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// One `type T.Name = X;` of a conformance to interface `x` (`am_*` so far, check_statements'
+// impl.types or a list entry's): resolve X, E0101 duplicate, associated_capability_fails;
+// a bounded associated type (check_associated_bounds, later) punts.
+fn assoc_type(c: &mut C, v: &View, d: u32, x: usize): u8 {
+    let start = v.starts[d as usize];
+    let end = v.ends[d as usize];
+    let name = c.names.intern(view::name(v, d));
+    let t = child(c, v, d, CxfTag.type_, 0, ast::k_type);
+    if (t == 0) {
+        return punt(c, "conform-node");
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, t, start, end);
+    if (r != ok) {
+        return r;
+    }
+    let ty = c.rt;
+    for (var q: usize = 0; q < c.cf.am_name.len(); q += 1) {
+        if (c.cf.am_name[q] == name) {
+            msg_start(c);
+            msg_text(c, "duplicate associated type '");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, "'");
+            return fail(c, "E0101", start, end);
+        }
+    }
+    c.cf.am_name.push(name);
+    c.cf.am_type.push(ty);
+    let at = c.s.if_at_first[x] as usize;
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        if (c.s.at_name[a] == name && c.s.at_ref[a] == 0 && (stores_borrow(c, ty) || contains_ref_struct(c, ty))) {
+            msg_start(c);
+            msg_text(c, "associated type '");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, "' is owned (`type ");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, ";`), so it cannot be borrowed; declare `ref type ");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, ";` in the interface");
+            return fail(c, "E0204", start, end);
+        }
+    }
+    if (c.s.if_typed[x] != 0) {
+        return punt(c, "conform-assoc-bound");
+    }
+    return ok;
+}
+
+// check_conformances' associated definitions loop for list definition `d`: the entries of
+// its owner whose interface declares Name; none -> Poisoned (failed_targets) / E0413, two
+// -> E0416 (std::ops Index + IndexMut punt), then assoc_type into the entry's types.
+fn conform_assoc(c: &mut C, v: &View, d: u32): u8 {
+    if (view::has(v, d, CxfTag.interface_)) {
+        return punt(c, "conform-assoc-qualified");
+    }
+    let start = v.starts[d as usize];
+    let end = v.ends[d as usize];
+    let ot = child(c, v, d, CxfTag.owner, 0, ast::k_type);
+    let owner = c.names.intern(type_name(v, ot));
+    let name = c.names.intern(view::name(v, d));
+    var found = no_index;
+    var count: u32 = 0;
+    var ops: u32 = 0;
+    for (var e: usize = 0; e < c.cf.e_decl.len(); e += 1) {
+        let i = c.cf.e_decl[e] as usize;
+        let x = c.cf.e_if[e] as usize;
+        if (c.cf.poisoned[i] != 0 || c.cf.e_target[e] != owner || !declares(c, x, name)) {
+            continue;
+        }
+        if (found == no_index) {
+            found = e as u32;
+        }
+        count += 1;
+        let home = if_home(c, x);
+        if (home != no_unit && slice::eq<u8>(c.names.bytes_of(c.u_module[home as usize]), "std.ops".bytes())) {
+            ops += 1;
+        }
+    }
+    if (count == 0) {
+        for (var q: usize = 0; q < c.cf.lf_name.len(); q += 1) {
+            if (c.cf.lf_name[q] == owner) {
+                return poison;
+            }
+        }
+        msg_start(c);
+        msg_text(c, "'");
+        c.msg.extend_from_slice(c.names.bytes_of(name));
+        msg_text(c, "' is not an associated type of any interface ");
+        c.msg.extend_from_slice(c.names.bytes_of(owner));
+        msg_text(c, " declares");
+        return fail(c, "E0413", start, end);
+    }
+    if (count == 2 && ops == 2) {
+        return punt(c, "conform-assoc-index");
+    }
+    if (count > 1) {
+        msg_start(c);
+        msg_text(c, "associated type '");
+        c.msg.extend_from_slice(c.names.bytes_of(name));
+        msg_text(c, "' is declared by several conformances of ");
+        c.msg.extend_from_slice(c.names.bytes_of(owner));
+        msg_text(c, "; qualify: type ");
+        c.msg.extend_from_slice(c.names.bytes_of(owner));
+        msg_text(c, ".I<A>.");
+        c.msg.extend_from_slice(c.names.bytes_of(name));
+        return fail(c, "E0416", start, end);
+    }
+    let e = found as usize;
+    c.cf.am_name.clear();
+    c.cf.am_type.clear();
+    for (var q: usize = 0; q < c.cf.ea_entry.len(); q += 1) {
+        if (c.cf.ea_entry[q] as usize == e) {
+            let an = c.cf.ea_name[q];
+            let ty = c.cf.ea_type[q];
+            c.cf.am_name.push(an);
+            c.cf.am_type.push(ty);
+        }
+    }
+    let ex = c.cf.e_if[e] as usize;
+    let had = c.cf.am_type.len();
+    let r = assoc_type(c, v, d, ex);
+    // Emplaced before associated_capability_fails: a refused type still answers `Self.Name`.
+    if (c.cf.am_type.len() != had) {
+        let ty = c.cf.am_type[had];
+        c.cf.ea_entry.push(e as u32);
+        c.cf.ea_name.push(name);
+        c.cf.ea_type.push(ty);
+    }
+    return r;
+}
+
 // claim_conformance: one (interface, target) conformance in the whole program; another
 // module's is E0418. By coherence only the interface's or the type's module (`tmod`) claims
 // one, so an earlier unit of those whose claims are not all recorded punts.
@@ -5423,9 +5653,6 @@ fn conform_statements(c: &mut C, v: &View, u: u32): u8 {
     let root = v.root;
     let first = c.s.u_st_first[u as usize] as usize;
     let count = c.s.u_st_count[u as usize] as usize;
-    if (count == 0) {
-        return ok;
-    }
     conform_owners(c, v, u);
     if (c.punt) {
         return stop;
@@ -5495,6 +5722,76 @@ fn conform_owners(c: &mut C, v: &View, u: u32) {
             c.cf.fo_list.push(first);
         }
         c.cf.fo_count.push(c.cf.fo_list.len() as u32 - c.cf.fo_first[k]);
+    }
+    // `failed`: the targets of statements desugar poisoned (their definitions poison too).
+    let n = view::count(v, root, CxfTag.conformances);
+    if (c.cf.u_count[u as usize] != n) {
+        punt(c, "conform-poison");
+        return;
+    }
+    let cfirst = c.cf.u_first[u as usize] as usize;
+    for (var i: u32 = 0; i < n; i += 1) {
+        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+        if (d == 0 || !flag(v, d, CxfTag.statement) || c.cf.pois[cfirst + i as usize] == 0) {
+            continue;
+        }
+        let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+        if (t != 0) {
+            let name = c.names.intern(type_name(v, t));
+            c.cf.ft_name.push(name);
+        }
+    }
+    // Each definition joins the statement of its target that names its interface (the last
+    // one), else the first whose interface declares Name, else the target's first.
+    for (var k: usize = 0; k < c.cf.ad_rec.len(); k += 1) {
+        let d = child(c, v, root, CxfTag.associated_definitions, k as u32, ast::k_associated_definition);
+        let ot = child(c, v, d, CxfTag.owner, 0, ast::k_type);
+        if (d == 0 || ot == 0) {
+            punt(c, "conform-node");
+            return;
+        }
+        let target = c.names.intern(type_name(v, ot));
+        var failed = false;
+        for (var q: usize = 0; q < c.cf.ft_name.len(); q += 1) {
+            failed = failed || c.cf.ft_name[q] == target;
+        }
+        if (failed) {
+            c.cf.ad_pois[k] = 1;
+            continue;
+        }
+        let name = c.names.intern(view::name(v, d));
+        let qt = child(c, v, d, CxfTag.interface_, 0, ast::k_type);
+        var qualifier: u32 = 0;
+        if (qt != 0) {
+            qualifier = c.names.intern(type_name(v, qt));
+        }
+        var index = no_index;
+        var first = no_index;
+        for (var j: usize = 0; j < scount; j += 1) {
+            let sd = c.s.st_node[sfirst + j];
+            let t = child(c, v, sd, CxfTag.target, 0, ast::k_type);
+            if (t == 0 || c.names.intern(type_name(v, t)) != target) {
+                continue;
+            }
+            if (qt != 0) {
+                let it = child(c, v, sd, CxfTag.interface_type, 0, ast::k_type);
+                if (it != 0 && c.names.intern(type_name(v, it)) == qualifier) {
+                    index = j as u32;
+                }
+                continue;
+            }
+            if (first == no_index) {
+                first = j as u32;
+            }
+            let wx = c.cf.st_written[j];
+            if (index == no_index && wx != 0 && declares(c, (wx - 1) as usize, name)) {
+                index = j as u32;
+            }
+        }
+        if (index == no_index) {
+            index = first;
+        }
+        c.cf.ad_rec[k] = index;
     }
 }
 
@@ -5634,6 +5931,48 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
     }
     c.cf.dc_if.push(x as u32);
     c.cf.dc_type.push(target);
+    // impl.types: the definitions desugar_statements gave this record, E0413 for a name the
+    // interface does not declare; then E0412 for each one missing.
+    c.cf.am_name.clear();
+    c.cf.am_type.clear();
+    for (var k: usize = 0; k < c.cf.ad_rec.len(); k += 1) {
+        if (c.cf.ad_rec[k] as usize != j) {
+            continue;
+        }
+        let ad = child(c, v, root, CxfTag.associated_definitions, k as u32, ast::k_associated_definition);
+        if (ad == 0) {
+            return punt(c, "conform-node");
+        }
+        let aname = c.names.intern(view::name(v, ad));
+        if (!declares(c, x, aname)) {
+            msg_start(c);
+            msg_text(c, "'");
+            c.msg.extend_from_slice(c.names.bytes_of(aname));
+            msg_text(c, "' is not an associated type of ");
+            c.msg.extend_from_slice(c.names.bytes_of(path_id));
+            return fail(c, "E0413", v.starts[ad as usize], v.ends[ad as usize]);
+        }
+        let ra = assoc_type(c, v, ad, x);
+        if (ra != ok) {
+            return ra;
+        }
+    }
+    let at = c.s.if_at_first[x] as usize;
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        let rname = c.s.at_name[a];
+        var given = false;
+        for (var q: usize = 0; q < c.cf.am_name.len(); q += 1) {
+            given = given || c.cf.am_name[q] == rname;
+        }
+        if (!given) {
+            msg_start(c);
+            c.msg.extend_from_slice(what.as_slice());
+            msg_text(c, " is missing associated type '");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "'");
+            return fail(c, "E0412", dstart, dend);
+        }
+    }
     // The methods: every fn whose owners hold statement j, in fn order.
     let exposed = c.if_public[x] == 1 && type_public;
     let ops = slice::eq<u8>(c.names.bytes_of(hmod), "std.ops".bytes());
@@ -5681,7 +6020,9 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         }
         if (!reqs_ready) {
             c.cf.target = target;
+            c.cf.am_on = true;
             let r = at_unit(c, home, job_requirements, x);
+            c.cf.am_on = false;
             if (c.punt) {
                 return stop;
             }
@@ -5766,8 +6107,49 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
     if (home == no_unit) {
         return punt(c, "conform-foreign");
     }
+    // E0412 for each associated type the entry lacks (a failed definition stays silent).
+    c.cf.am_name.clear();
+    c.cf.am_type.clear();
+    for (var q: usize = 0; q < c.cf.ea_entry.len(); q += 1) {
+        if (c.cf.ea_entry[q] as usize == e) {
+            let an = c.cf.ea_name[q];
+            let ty = c.cf.ea_type[q];
+            c.cf.am_name.push(an);
+            c.cf.am_type.push(ty);
+        }
+    }
+    let tname = c.cf.e_target[e];
+    let at = c.s.if_at_first[x] as usize;
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        let rname = c.s.at_name[a];
+        var given = false;
+        for (var q: usize = 0; q < c.cf.am_name.len(); q += 1) {
+            given = given || c.cf.am_name[q] == rname;
+        }
+        for (var q: usize = 0; q < c.cf.fd_name.len(); q += 1) {
+            given = given || (c.cf.fd_name[q] == rname && c.cf.fd_target[q] == tname);
+        }
+        if (!given) {
+            msg_start(c);
+            if (!display_type(c, target)) {
+                return punt(c, "conform-display");
+            }
+            msg_text(c, " impl ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+            msg_text(c, " is missing associated type '");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "'; add `type ");
+            c.msg.extend_from_slice(c.names.bytes_of(tname));
+            msg_text(c, ".");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, " = ..;`");
+            return fail(c, "E0412", dstart, dend);
+        }
+    }
     c.cf.target = target;
+    c.cf.am_on = true;
     let r = at_unit(c, home, job_requirements, x);
+    c.cf.am_on = false;
     if (c.punt) {
         return stop;
     }
@@ -9842,6 +10224,17 @@ fn named(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
         }
         if (spelled && c.s.self_name != 0) {
             return self_type(c);
+        }
+        if (!spelled && c.cf.am_on && has_prefix(name, "Self.")) {
+            // requirement_matches: `Self.Name` is the checked conformance's associated type.
+            let aid = c.names.intern(name[5..name.len()]);
+            for (var q: usize = 0; q < c.cf.am_name.len(); q += 1) {
+                if (c.cf.am_name[q] == aid) {
+                    c.rt = c.cf.am_type[q];
+                    return ok;
+                }
+            }
+            return punt(c, "conform-assoc-self");
         }
         if (spelled || has_prefix(name, "Self.")) {
             return punt(c, "sig-self");

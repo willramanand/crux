@@ -2716,6 +2716,130 @@ pub interface Tag {
 }
 
 
+# P3.4b s7c (`type T.Name = X;`): list definitions (E0413 none, E0101 twice, E0416 two
+# interfaces, E0204 borrowed, silent behind a failed interface), `Self.Item` in a
+# requirement, E0412 missing; statement definitions (desugar owner, E0413, E0412).
+ASSOC_FILES = {
+    "main.cx": """module main;
+
+import util;
+
+pub interface Iter {
+    type Item;
+    fn next(self: &mut Self): Self.Item?;
+}
+
+interface Other {
+    type Item;
+}
+
+interface Tag {
+    type Item;
+}
+
+pub struct Count impl Iter {
+    n: i32;
+}
+
+type Count.Item = i32;
+
+type Count.Extra = u8;
+
+pub fn Count.next(self: &mut Self): i32? {
+    return null;
+}
+
+struct NoItem impl Iter {
+    n: i32;
+}
+
+fn NoItem.next(self: &mut Self): i32? {
+    return null;
+}
+
+struct Twice impl Iter {
+    n: i32;
+}
+
+type Twice.Item = i32;
+
+type Twice.Item = i64;
+
+fn Twice.next(self: &mut Self): i32? {
+    return null;
+}
+
+struct Two impl Other, Tag {
+    n: i32;
+}
+
+type Two.Item = i32;
+
+struct Lend impl Iter {
+    n: i32;
+}
+
+type Lend.Item = &i32;
+
+fn Lend.next(self: &mut Self): &i32? {
+    return null;
+}
+
+struct Bad impl Iter {
+    n: i32;
+}
+
+type Bad.Item = i32;
+
+fn Bad.next(self: &mut Self): u8? {
+    return null;
+}
+
+struct Lost impl Nope {
+    n: i32;
+}
+
+type Lost.Item = i32;
+
+util::Far impl Iter;
+
+type util::Far.Item = u8;
+
+pub fn util::Far.next(self: &mut util::Far): u8? {
+    return null;
+}
+
+util::Pt impl Iter;
+
+pub fn util::Pt.next(self: &mut util::Pt): u8? {
+    return null;
+}
+
+util::Bad impl Iter;
+
+type util::Bad.Zap = u8;
+
+fn main(): i32 {
+    return 0;
+}
+""",
+    "util.cx": """module util;
+
+pub struct Far {
+    x: i32;
+}
+
+pub struct Pt {
+    x: i32;
+}
+
+pub struct Bad {
+    x: i32;
+}
+""",
+}
+
+
 # P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
 # for, ranges): one clean body + one failing body per ported diagnostic.
 BODY_FILES = {
@@ -3447,6 +3571,16 @@ def crux_checker(cruxc, work):
         "util::Empty impl Show is missing method 'show'",
         "interface Raw is an unsafe interface",
         "'show' implements public interface Show for a public type, so it must be 'pub'"])
+    types_parity(cruxc, work, "assoc-definitions", ASSOC_FILES, [
+        "assoc 0", "assoc 1", "conform statement 0",
+        "util::Pt impl Iter is missing associated type 'Item'",
+        "'Zap' is not an associated type of Iter",
+        "'Extra' is not an associated type of any interface Count declares",
+        "duplicate associated type 'Item'",
+        "associated type 'Item' is declared by several conformances of Two",
+        "associated type 'Item' is owned (`type Item;`), so it cannot be borrowed",
+        "main::NoItem impl Iter is missing associated type 'Item'; add `type NoItem.Item = ..;`",
+        "'next' does not match the signature Iter requires (after Self = main::Bad)"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,
