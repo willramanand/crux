@@ -6188,6 +6188,17 @@ pub fn type_second(c: &mut C, t: u32): u32 {
     return c.types.second(t);
 }
 
+/// The TypeId of `kind` over operands `a`, `b` (types/table.cx make, hash-consed).
+pub fn make_type(c: &mut C, kind: u8, a: u32, b: u32): u32 {
+    return c.types.make(kind, a, b);
+}
+
+/// A keyword scalar's TypeId (`void` included).
+pub fn scalar_type(c: &mut C, name: Slice<u8>): u32 {
+    let id = c.names.intern(name);
+    return c.types.make(table::k_scalar, id, 0);
+}
+
 /// TypeId `t` names a plain struct of unit `u` (native layout, not generic, opaque, poisoned or
 /// annotated) whose fields are checked: its first field index + 1 (plain_field_name /
 /// plain_field_type), else 0; plain_count = its field count.
