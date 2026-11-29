@@ -2496,6 +2496,16 @@
           }
         ]
       },
+      "group": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "import_group",
+            "named": true
+          }
+        ]
+      },
       "path": {
         "multiple": false,
         "required": true,
@@ -2520,6 +2530,57 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "import_group",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "import_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "import_item",
+    "named": true,
+    "fields": {
+      "alias": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "group": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "import_group",
+            "named": true
+          }
+        ]
+      },
+      "path": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "module_path",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {

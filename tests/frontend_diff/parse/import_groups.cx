@@ -1,0 +1,20 @@
+// D1104 grouped imports: nested groups, aliases, a trailing comma, a gated and a `pub` group,
+// each leaf one flat import (item spans); the long group wraps one item per line.
+module import_groups;
+
+import std::{
+    collection::{ArrayList, hash_map::{Map as HashMap}},
+    string::StringView,
+};
+import std::collection::{
+    ArrayList as ListOfIntegersCountedHere,
+    hash_map::{Map as MapOfIntegersCountedHere, KeyValue}
+};
+@target::os("windows")
+import std::{os, env};
+pub import std::string::{StringView as View};
+import std::ops::{Range};
+
+fn count(xs: &ArrayList<i32>, m: &HashMap<i32, i32>, s: StringView): usize {
+    return xs.len() + m.len() + s.byte_len();
+}

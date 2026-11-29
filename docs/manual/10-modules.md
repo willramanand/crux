@@ -56,6 +56,47 @@ fn main(): i32 {
 - Here `main.cx` sits at the module root. `cruxc run main.cx` uses the entry file's directory as the root;
   `--module-root DIR` names another one (chapter 2).
 
+### Grouped imports
+
+Several imports that share a path prefix can be written once, with the names in braces (Rust's `use a::{..}`):
+
+```crux file=shapes/geometry.cx
+module shapes::geometry;
+
+pub const unit: i32 = 1;
+
+pub struct Size {
+    pub width: i32;
+    pub height: i32;
+}
+
+pub fn square(side: i32): Size {
+    return { width: side, height: side };
+}
+
+pub fn area(size: &Size): i32 {
+    return size.width * size.height;
+}
+```
+
+```crux run expect-exit=10 file=main.cx
+module modules::grouped;
+
+import shapes::{geometry, geometry::{Size, area as measure, unit}};
+
+fn main(): i32 {
+    let size: Size = geometry::square(3);
+    return measure(&size) + unit;
+}
+```
+
+- `import a::{X, b::Y as Z};` means exactly `import a::X; import a::b::Y as Z;`: each name in the group is
+  one ordinary import (module or item, `as` allowed), groups nest, and a trailing comma is fine. `pub import`
+  and `@target::..` apply to every name in the group.
+- An empty group (`a::{}`) and a glob (`a::*`) are `E0003`; a name listed twice is the `E0101` of any two
+  imports binding one name.
+- `crux fmt` keeps the group as written (no sorting): on one line when it fits, else one item per line.
+
 ## Visibility
 
 `pub` works per item and per field. Without it, a function, type, constant or field is private to its module.
@@ -230,6 +271,6 @@ members = ["engine", "tools/packer"]
 `crux fetch` at the root writes one `crux.lock` there for every member; `crux build` inside a member
 uses that lock and builds only that member and what it depends on.
 
-Not yet: module re-exports (`pub import a::b;`), grouped imports (`import a::{X, Y};`), glob imports, import
+Not yet: module re-exports (`pub import a::b;`), glob imports, import
 cycles (`E0901`: two modules cannot import each other). `std::...` paths always resolve to the shipped
 standard library; a local `std/` tree is `E0116` (`examples/imports/` uses a local `kit/` tree).

@@ -406,7 +406,9 @@ class Formatter {
                     out.line();
                 }
                 out.write(item.text);
-                const bool padded = item.text == "{" && last > i + 1;
+                // D1104: an import group `a::{X, Y}` stays tight (no `{ X, Y }` padding).
+                const bool padded =
+                    item.text == "{" && last > i + 1 && !(previous && previous->text == "::");
                 if (wrapped) {
                     out.line();
                     ++out.depth;

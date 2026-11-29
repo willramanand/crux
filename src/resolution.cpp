@@ -417,7 +417,12 @@ void index_declarations(const Program& program, size_t unit_index, ResolutionInd
     // Imports link each path segment to the identity selected by the module loader.
     const auto& text = unit.source->text;
     for (const auto& import : module.imports) {
-        const auto segments = keyword_path(text, import.span, "import");
+        auto segments = keyword_path(text, import.span, "import");
+        if (segments.empty()) {
+            // D1104: a grouped item's span holds only its own path (`b::Y as Z` of
+            // `import a::{X, b::Y as Z};`), no keyword.
+            segments = path_spans(text, import.span.start, import.span.end);
+        }
         if (segments.empty()) {
             continue;
         }

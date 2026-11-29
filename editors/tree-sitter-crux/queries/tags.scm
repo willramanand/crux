@@ -57,3 +57,6 @@
 
 (import_declaration
   path: (module_path) @name) @reference.module
+
+(import_item
+  path: (module_path) @name) @reference.module

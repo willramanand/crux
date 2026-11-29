@@ -4621,6 +4621,57 @@ fn last_part(g: &mut G, id: u32): u32 {
     return buf_done(g);
 }
 
+/// D1104 (C++ `import_tree`): one import item under `prefix` (0 = none), flat (`a::X as Y`)
+/// or grouped (`a::{X, b::{Y, Z}}`). Each leaf lands in `items` as four words: path, alias,
+/// start, end. True when the item held a group.
+fn import_tree(g: &mut G, prefix: u32, items: &mut ArrayList<u32>): bool fails Stop {
+    discard try enter(g);
+    let first = try identifier(g);
+    let start = start_at(g, first);
+    buf_clear(g);
+    if (prefix != 0) {
+        buf_str(g, prefix);
+        buf_byte(g, b'.');
+    }
+    buf_tok(g, first);
+    while (eat(g, "::")) {
+        if (at(g, "{")) {
+            let name = buf_done(g);
+            discard take(g);
+            if (at(g, "}")) {
+                return err(bail(g));
+            }
+            while (true) {
+                discard try import_tree(g, name, items);
+                if (eat(g, ",") == false || at(g, "}")) {
+                    break;
+                }
+            }
+            discard try need(g, "}");
+            leave(g);
+            return ok(true);
+        }
+        let part = try identifier(g);
+        buf_byte(g, b'.');
+        buf_tok(g, part);
+    }
+    if (at(g, ".")) {
+        return err(bail(g));
+    }
+    let name = buf_done(g);
+    var alias = last_part(g, name);
+    if (eat(g, "as")) {
+        let word = try identifier(g);
+        alias = str_at(g, word);
+    }
+    items.push(name);
+    items.push(alias);
+    items.push(start as u32);
+    items.push(prev_end(g) as u32);
+    leave(g);
+    return ok(false);
+}
+
 /// `struct` fields (after `{`) into structure node `s` (+ default constants into `m`).
 fn struct_fields(g: &mut G, m: &mut Lists, s: u32, name: u32, generic: bool, gpu_record: bool, c_record: bool) fails Stop {
     while (at(g, "}") == false && peek_kind(g) != lex::end) {
@@ -4682,22 +4733,24 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
         if (*started) {
             return err(bail(g));
         }
-        let name = try plain_path(g);
-        if (at(g, ".")) {
-            return err(bail(g));
-        }
-        var alias = last_part(g, name);
-        if (eat(g, "as")) {
-            let word = try identifier(g);
-            alias = str_at(g, word);
-        }
+        var items = ArrayList<u32>.new();
+        let grouped = try import_tree(g, 0, &mut items);
         let close = try need(g, ";");
         let end = end_at(g, close);
-        let i = leaf(g, ast::k_import, 0, start, end, 0);
-        add(g, i, CxfTag.path, name);
-        add(g, i, CxfTag.alias, alias);
-        add_flag(g, i, CxfTag.public_symbol, public_import);
-        m.imports.push(i);
+        for (var k: usize = 0; k + 3 < items.len(); k += 4) {
+            // D1104: a grouped item spans its own text; a flat import the whole declaration.
+            var s = start;
+            var e = end;
+            if (grouped) {
+                s = items[k + 2] as usize;
+                e = items[k + 3] as usize;
+            }
+            let i = leaf(g, ast::k_import, 0, s, e, 0);
+            add(g, i, CxfTag.path, items[k]);
+            add(g, i, CxfTag.alias, items[k + 1]);
+            add_flag(g, i, CxfTag.public_symbol, public_import);
+            m.imports.push(i);
+        }
         return ok();
     }
     *started = true;

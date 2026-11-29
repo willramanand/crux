@@ -1,0 +1,4 @@
+// D1104 error case: an empty import group is one C++ E0003 path (the Crux parser bails).
+module import_group_err_empty;
+
+import std::collection::{};

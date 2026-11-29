@@ -1515,6 +1515,53 @@ class Parser {
         }
         return name;
     }
+    // D1104: one import item, flat (`a::b::X as Y`) or grouped (`a::{X, b::{Y, Z as W}}`),
+    // appended to `out` as the flat imports it means (parse-time desugar: the resolver only
+    // sees flat imports). `prefix` = the dotted path written before this item's group.
+    // Returns true when the item held a group.
+    struct ImportItem {
+        std::string path, alias;
+        Span span;
+    };
+    bool import_tree(const std::string& prefix, std::vector<ImportItem>& out) {
+        Guard guard(*this);
+        const auto start = peek().span.start;
+        auto name = identifier().text;
+        if (!prefix.empty()) {
+            name = prefix + '.' + name;
+        }
+        while (eat("::")) {
+            if (at("{")) {
+                const auto open = take();
+                mark(open, SyntaxLayout::List);
+                if (at("}")) {
+                    const auto close = take(); // resync then resumes at the `;`
+                    s.fail("E0003", "an import group lists at least one name",
+                           {open.span.start, close.span.end});
+                }
+                do {
+                    import_tree(name, out);
+                } while (eat(",") && !at("}"));
+                need("}");
+                return true;
+            }
+            if (at("*")) {
+                s.fail("E0003", "glob imports are not supported; name each item: import a::{X, Y};",
+                       peek().span);
+            }
+            name += '.' + identifier().text;
+        }
+        if (at(".")) {
+            s.fail("E0003", "imports use '::'; migrate dotted module paths", peek().span);
+        }
+        const auto dot = name.find_last_of('.');
+        auto alias = name.substr(dot == std::string::npos ? 0 : dot + 1);
+        if (eat("as")) {
+            alias = identifier().text;
+        }
+        out.push_back({std::move(name), std::move(alias), {start, ts[pos - 1].span.end}});
+        return false;
+    }
     Type type_head() {
         Guard guard(*this);
         if (eat("&")) {
@@ -3911,23 +3958,16 @@ class Parser {
                         s.fail("E0003", "imports must precede other declarations",
                                {declaration_start, peek().span.start});
                     }
-                    auto name = path();
-                    if (at(".")) {
-                        s.fail("E0003", "imports use '::'; migrate dotted module paths",
-                               peek().span);
-                    }
-                    auto alias = name.substr(name.find_last_of('.') == std::string::npos
-                                                 ? 0
-                                                 : name.find_last_of('.') + 1);
-                    if (eat("as")) {
-                        alias = identifier().text;
-                    }
+                    std::vector<ImportItem> items;
+                    const bool grouped = import_tree({}, items);
                     auto end = need(";").span.end;
-                    m.imports.push_back({name,
-                                         alias,
-                                         {declaration_start, end},
-                                         std::move(conditions),
-                                         public_import});
+                    for (auto& item : items) {
+                        // D1104: a grouped item spans its own text (diagnostics, the editor
+                        // index); a flat import keeps the whole declaration.
+                        m.imports.push_back({std::move(item.path), std::move(item.alias),
+                                             grouped ? item.span : Span{declaration_start, end},
+                                             conditions, public_import});
+                    }
                     continue;
                 }
                 declarations_started = true;

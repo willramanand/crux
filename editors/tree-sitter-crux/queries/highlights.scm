@@ -48,6 +48,12 @@
 (import_declaration
   alias: (identifier) @type)
 
+(import_item
+  path: (module_path (identifier) @module))
+
+(import_item
+  alias: (identifier) @type)
+
 (scoped_identifier
   path: (identifier) @module)
 

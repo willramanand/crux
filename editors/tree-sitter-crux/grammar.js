@@ -76,6 +76,8 @@ module.exports = grammar({
   supertypes: $ => [$._declaration, $._statement, $._expression, $._type, $._pattern],
 
   conflicts: $ => [
+    // `import a::b` (path ends) vs `import a::{..}` (the group follows `::`): the token after decides.
+    [$.module_path],
     // `m::offset_of<T>(` = a field-path call or a plain generic call (`(1)`); the operand decides.
     [$.scoped_identifier, $._offset_of_scoped],
     // `{}` at statement start or after `=>` is a block; elsewhere an initializer.
@@ -136,10 +138,19 @@ module.exports = grammar({
       optional($.annotations),
       optional($.visibility_modifier), // R5.3d `pub import a::X;` re-export
       'import',
-      field('path', $.module_path),
-      optional(seq('as', field('alias', $.identifier))),
+      $._import_tree,
       ';',
     ),
+
+    // D1104 grouped imports: `import a::{X, b::{Y, Z as W}};` (each leaf one flat import).
+    _import_tree: $ => choice(
+      seq(field('path', $.module_path), optional(seq('as', field('alias', $.identifier)))),
+      seq(field('path', $.module_path), '::', field('group', $.import_group)),
+    ),
+
+    import_group: $ => seq('{', commaSep1($.import_item), '}'),
+
+    import_item: $ => $._import_tree,
 
     module_path: $ => sep1($.identifier, '::'),
 

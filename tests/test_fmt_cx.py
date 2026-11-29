@@ -330,6 +330,11 @@ fn main(): i32 {{
 
 # Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
 LAYOUT_SNIPPETS = {
+    # D1104 grouped imports: nested groups, aliases, trailing commas, `pub`; empty / glob refused.
+    "ok-import-groups": b'module m;\nimport a::{b::{X, Y as Z}, c, d::e::F,};\npub import a::{G};\n',
+    "reject-import-group-empty": b'module m;\nimport a::{};\n',
+    "reject-import-group-glob": b'module m;\nimport a::*;\n',
+    "reject-import-group-alias": b'module m;\nimport a::{X} as Y;\n',
     # H5.1-H5.4b: condition combinators, new predicates, `@build::` conditions, gated block
     # statements / variants / match arms (C++ `condition_term`, `at_condition`, `gated_part`).
     "ok-target-combinators": b'module m;\n@target::any(os("linux"), all(arch("aarch64"), not(family("windows")))) @target::pointer_width("64") fn f() {}\n@target::abi("sysv") @target::env("gnu") @target::endian("little") fn g() {}\n',

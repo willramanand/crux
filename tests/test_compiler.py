@@ -5054,6 +5054,37 @@ fn main():i32{
         run = self.invoke("run", source)
         self.assertEqual((run.returncode, run.stdout.strip()), (0, "no"), run.stderr)
 
+    def test_grouped_imports(self):
+        # D1104: `import a::{X, b::{Y as Z}};` desugars at parse time into the flat imports
+        # (modules and items, aliases, nested groups, trailing comma); empty groups and globs
+        # are E0003, a name listed twice the E0101 of two flat imports.
+        source = self.fixture(
+            "module main;\n"
+            "import std::{\n    collection::{ArrayList, hash_map::{Map as HashMap}},\n"
+            "    string::{StringView},\n};\n"
+            "fn main(): i32 {\n"
+            "    var xs = ArrayList<i32>.new(); xs.push(4);\n"
+            "    let m = HashMap<i32, i32>.new(); let s: StringView = \"ab\";\n"
+            "    return (xs.len() + m.len() + s.byte_len()) as i32;\n}\n")
+        run = self.invoke("run", source)
+        self.assertEqual(run.returncode, 3, run.stderr)
+        cases = (
+            ("import std::collection::{};\n", "E0003", "lists at least one name", "{}"),
+            ("import std::collection::*;\n", "E0003", "glob imports", "*"),
+            ("import std::collection::{ArrayList, ArrayList};\n", "E0101", "conflicting name",
+             "ArrayList"),
+            ("import std::{collection::{ArrayList}} as L;\n", "E0003", "expected ';'", "as"),
+        )
+        for body, code, words, spelled in cases:
+            source = self.fixture("module main;\n" + body + "fn main() {}\n")
+            data = self.envelope(self.invoke("check", source, "--format", "json"))
+            first = data["diagnostics"][0]
+            self.assertEqual((first["code"], len(data["diagnostics"])), (code, 1), (body, data))
+            self.assertIn(words, first["message"], body)
+            span = first["primary_span"]
+            self.assertEqual(source.read_text()[span["start_byte"]:span["end_byte"]], spelled,
+                             body)
+
     def test_l1_string_view_slicing(self):
         # L1 slice 4 (D632, D-C267): `s[a..b]` on a StringView is a StringView of bytes a..b
         # (all four range forms, `&s[..]`, through `&StringView`); an end inside a UTF-8

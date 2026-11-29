@@ -329,6 +329,39 @@ fn path(src: StringView, p: &mut Layout) {
     }
 }
 
+// D1104 (C++ `import_tree`): one import item, flat (`a::X as Y`) or grouped
+// (`a::{X, b::{Y, Z}}`); a group's `{` is a List.
+fn import_tree(src: StringView, p: &mut Layout) {
+    if (p.depth == max_depth) {
+        p.failed = 3;
+        return;
+    }
+    p.depth += 1;
+    identifier(src, p);
+    var grouped = false;
+    while (p.failed == 0 && grouped == false && eat(src, p, "::")) {
+        if (at(src, p, "{")) {
+            mark_here(p, list);
+            take(src, p);
+            if (at(src, p, "}")) {
+                fail(p);
+            }
+            import_tree(src, p);
+            while (p.failed == 0 && eat(src, p, ",") && at(src, p, "}") == false) {
+                import_tree(src, p);
+            }
+            need(src, p, "}");
+            grouped = true;
+        } else {
+            identifier(src, p);
+        }
+    }
+    if (grouped == false && eat(src, p, "as")) {
+        identifier(src, p);
+    }
+    p.depth -= 1;
+}
+
 // True when token `t` has exactly the text `word`.
 fn is(src: StringView, t: lex::Token, word: StringView): bool {
     if (t.end - t.start != word.byte_len() || lex::code(t.kind) == 4) {
@@ -2042,10 +2075,7 @@ pub fn parse(src: StringView, p: &mut Layout) {
             attach(p, target);
         }
         if (eat(src, p, "import")) {
-            path(src, p);
-            if (eat(src, p, "as")) {
-                identifier(src, p);
-            }
+            import_tree(src, p);
             need(src, p, ";");
         } else if (at(src, p, "static_assert")) {
             // H2.3a: a module-level `static_assert(c, "m");` parses as the call the statement is.
@@ -2055,10 +2085,7 @@ pub fn parse(src: StringView, p: &mut Layout) {
             visibility(src, p);
             if (eat(src, p, "import")) {
                 // R5.3d: `pub import a::X;` re-export.
-                path(src, p);
-                if (eat(src, p, "as")) {
-                    identifier(src, p);
-                }
+                import_tree(src, p);
                 need(src, p, ";");
             } else {
                 declaration(src, p);

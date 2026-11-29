@@ -44,6 +44,44 @@ pub import std::memory::AllocRef;
       (identifier))))
 
 ================================================================================
+Grouped imports (D1104)
+================================================================================
+
+import std::{collection::{ArrayList, Map as HashMap}, string::StringView,};
+pub import a::{X};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier))
+    (import_group
+      (import_item
+        (module_path
+          (identifier))
+        (import_group
+          (import_item
+            (module_path
+              (identifier)))
+          (import_item
+            (module_path
+              (identifier))
+            (identifier))))
+      (import_item
+        (module_path
+          (identifier)
+          (identifier)))))
+  (import_declaration
+    (visibility_modifier)
+    (module_path
+      (identifier))
+    (import_group
+      (import_item
+        (module_path
+          (identifier))))))
+
+================================================================================
 Target annotations on imports and declarations
 ================================================================================
 

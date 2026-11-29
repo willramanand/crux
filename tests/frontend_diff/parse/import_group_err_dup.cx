@@ -1,0 +1,4 @@
+// D1104 error case: a name twice in one group is the E0101 of any two imports binding it.
+module import_group_err_dup;
+
+import std::collection::{ArrayList, ArrayList};
