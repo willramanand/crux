@@ -3959,6 +3959,26 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
 }
 // The instance of a template for resolved arguments: found by name, else made (fields
 // re-resolved from the template's written types with the parameters bound).
+// UA: a generic type's instance carries its template's user annotations (type, fields,
+// variants), so `@json::Skip` on a `Pair<T>` field holds for `Pair<i32>`. The field / variant
+// lists match the template's one to one (made from them in order).
+void copy_instance_annotations(Structure& instance, const Structure& generic) {
+    instance.user_annotations = generic.user_annotations;
+    for (size_t i = 0; i < instance.fields.size() && i < generic.fields.size(); ++i) {
+        instance.fields[i].user_annotations = generic.fields[i].user_annotations;
+    }
+}
+void copy_instance_annotations(Enumeration& instance, const Enumeration& generic) {
+    instance.user_annotations = generic.user_annotations;
+    for (size_t v = 0; v < instance.variants.size() && v < generic.variants.size(); ++v) {
+        auto& variant = instance.variants[v];
+        const auto& from = generic.variants[v];
+        variant.user_annotations = from.user_annotations;
+        for (size_t i = 0; i < variant.fields.size() && i < from.fields.size(); ++i) {
+            variant.fields[i].user_annotations = from.fields[i].user_annotations;
+        }
+    }
+}
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
     ++program.body_effects; // P2 b4
@@ -4210,6 +4230,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                     instance.type.traits->cleanup = true;
                 }
             });
+        copy_instance_annotations(instance, *structure);
         return instance.type;
     }
     auto made = std::make_unique<Enumeration>();
@@ -4262,6 +4283,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             });
             instance.type.traits->enumeration = true;
         });
+    copy_instance_annotations(instance, *enumeration);
     return instance.type;
 }
 // L2.1 (D633): canonical structural anonymous tuple `(A, B, ...)`. Made on demand wherever a
@@ -21891,6 +21913,17 @@ class Checker {
         }
         check_user_annotations(target_mask_text);
         user_annotations_checked = true;
+        // UA: instances made before this point copied the unchecked lists: copy them again.
+        for (auto& instance : program.structure_instances) {
+            if (instance->instance_of && instance->instance_of->module_name == module.name) {
+                copy_instance_annotations(*instance, *instance->instance_of);
+            }
+        }
+        for (auto& instance : program.enumeration_instances) {
+            if (instance->instance_of && instance->instance_of->module_name == module.name) {
+                copy_instance_annotations(*instance, *instance->instance_of);
+            }
+        }
         // Fold concrete meta annotation queries that appeared in const_fn bodies before
         // check_user_annotations ran so runtime calls to non-generic const fns work cleanly.
         auto resolve_deferred_expr = [&](const auto& self_ex, E& ex) -> void {

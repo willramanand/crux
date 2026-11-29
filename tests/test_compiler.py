@@ -43301,6 +43301,44 @@ fn main(): i32 {
                 f'{fname}: {diags}',
             )
 
+    def test_json_generic_instance_keeps_user_annotations(self):
+        # UA review UA1: a generic struct / enum instance carries its template's user
+        # annotations; `Pair<i32>` used to drop `@json::Skip` and leak the secret field.
+        main_src = (
+            'module main;\n'
+            'import std::json as json;\n'
+            'import std::memory::AllocError;\n'
+            'struct Pair<T> impl json::Encode {\n'
+            '    @json::Member { name: "first" }\n'
+            '    pub a: T;\n'
+            '    @json::Skip\n'
+            '    pub secret: T;\n'
+            '}\n'
+            'enum Shape<T> impl json::Encode {\n'
+            '    @json::Member { name: "dot" }\n'
+            '    point { @json::Member { name: "at" } pub x: T, @json::Skip pub tag: T },\n'
+            '}\n'
+            'fn Shape.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) '
+            'fails json::WriteError<AllocError> {\n'
+            '    return json::encode_enum(self, w);\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    let p = Pair<i32> { a: 1, secret: 77 };\n'
+            '    if (json::encode(&p, json::Format.compact()) != "{\\"first\\":1}") { return 1; }\n'
+            '    let s = Shape<i32>.point { x: 2, tag: 88 };\n'
+            '    if (json::encode(&s, json::Format.compact()) != "{\\"dot\\":{\\"at\\":2}}") {\n'
+            '        return 2;\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        source = self.module_fixture({'main.cx': main_src})
+        exe = WORK / 'ua_generic_annotations.exe'
+        res = self.invoke('build', source, '-o', exe, '--format', 'json')
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, f'rc={run.returncode}\n{run.stdout}\n{run.stderr}')
+
     def test_json_typed_decode_encode(self):
         # J.7: typed decode / encode via UA const for + @json::{Member,Skip,Default,DenyUnknown}
         # + foreign (ArrayList<T>) & Option<T> D-C294 conditional conformances + security bounds.
