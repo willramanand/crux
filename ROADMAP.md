@@ -1167,9 +1167,11 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
   - [x] P3.4a carry (c) c3 part 8: written body types via declare (imported instances, aliases), layouts,
         pointer methods, forget / c_zeroed of records, spelled bodies (D-P3.200-205); 51104 of 77031
         bodies equal, 0 diffs
-  - [ ] P3.4a carry: last unsupported (path qualifiers), std json extension sigs, if let, return-wrap,
-        int-static, deref-pointer, coerce-type + big punts (frontend-crux.md `### P3.4a` c3 part 8
-        notes, Carry)
+  - [x] P3.4a carry (c) c3 part 9: raw pointer derefs, `T*` → `const T*` coercion + typed mismatch, byte
+        views, reflect type queries, assert (D-P3.206-210); 54750 of 78977 bodies equal, 0 diffs
+  - [ ] P3.4a carry: last unsupported (path qualifiers), std json extension sigs (declare statement-member
+        owner generics), if let, return-wrap, int-static, method-type-args + big punts (frontend-crux.md
+        `### P3.4a` c3 part 9 notes, Carry)
   - [x] P3.4b slice 1: c5 template bounds (D478 `resolve_bounds`) + cross-module `exact_member`, dump
         `crux-types-2` / facts format 3 (D-P3.35); 1563 / 1564 units checked, 0 diffs
   - [x] P3.4b slice 2: dotted-path display (bound-display + qualified-display punts gone), interface index pass

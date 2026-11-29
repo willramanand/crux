@@ -971,6 +971,35 @@ corpus), 0 new diffs in types / borrow / diags / tokens / ast / resolve.
   rewrite + int methods). (4) method-type-args 4 + expr-tag-289. (5) deref-pointer 681, coerce-type 126
   (`u8*` → `const u8*`). (6) spelled-type diagnostics that print a type need spelling tracking.
 
+Implementation notes (c3 part 9, `p3-2m`, 2026-11-29): 51104 → 54750 of 78977 bodies equal (rebased main
+corpus), 0 new diffs in types / borrow / diags / tokens / ast / resolve.
+- D-P3.206 `*p` of a raw pointer (place_ops / raw_root / const_pointer_root): E0830 outside unsafe, E0104
+  writes through a `const T*` root, D667 place-operand rule for raw-rooted reads whose type stores a borrow
+  (punt deref-borrow); `&raw *p`. deref-pointer 681 → 0 (deref-owner 52 = owner-typed places, new).
+- D-P3.207 coerce `T*` → `const T*` (one level); E0102 mismatch prints both types via
+  declare::display_text + numeric / optional advice. Closures, interfaces (coerce-interface 96), slice
+  reborrows, generic sides (coerce-generic 1) punt. Binary operator over user / pointer operands punts
+  operand-type (500, new) instead of coercing to the hint. coerce-type 126 → 0.
+- D-P3.208 memory::zeroed / read_from / bytes_of / bytes_of_mut over scalars + arrays (records punt
+  memory-plain); a `@runtime::builtin` call as hint yields its written type arg (builtin_hint).
+- D-P3.209 std::reflect layout_id<T> / reflect_kind<T> / reflect_descriptor<T> over a type param →
+  PointerMethod (reflect_builtin); concrete reflect_descriptor punts reflect-descriptor. memory-intrinsic
+  28 → 0. std.reflect sig dump still differs → fixture compares bodies blocks only (std_body_project).
+- D-P3.210 assert(cond) / assert(cond, "msg") = checker.cpp assertion: shape E0102, cond vs bool,
+  PointerMethod "assert" (dump keeps cond only); a user fn named assert punts call-assert. 2069 → 0.
+- Spelled-type punts: 0 left in census (item 4 nothing to do).
+- Tests: test_frontend_cx `BODY_DEREF_*`, `BODY_BYTE_VIEW_*`, `BODY_REFLECT_*` (std_body_project),
+  `BODY_ASSERT_*` (each fails on base binary). No C++ touched; declare.cx: display_text only.
+- Carry (exact): (1) result-type 28: std.json.typed `array_list::ArrayList<T: Decode> impl Decode;` /
+  `Option<T: Decode> impl Decode;` → declare statements() E0102 bounded head (port lacks C++
+  may_be_foreign_or_opt); past that statement_member → adopt_owner_generics(member) E0419 (port takes owner
+  params from local structs only; C++ uses statement_records[..].statement_generics, Self = rec.target);
+  sig_body punts sig-member-owner. = declare signature port, not a small edit. (2) int-static 6: C++
+  int_method rewrites text to "int.op" + folds. (3) method-type-args 4. (4) if-expr 1 (`if let` expr via
+  check_match general path; rebase on main f29ea8d67 if-expr rules). (5) return-wrap 1 (error-enum wrap
+  through `ok(try r)`). (6) big buckets (pre-rebase census): name 3279, call-path-target 2232, method-sealed 2168,
+  method-receiver-3 2116, method-receiver-11 1503, fn-tag-79 1126, expr-tag-170 987, method-target 899.
+
 ### P3.4b
 
 Slice 1 built (`p3-4b`, D-P3.35): c5 template bounds = D478 `resolve_bounds` over struct / enum / alias
