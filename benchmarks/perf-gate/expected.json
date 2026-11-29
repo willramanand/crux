@@ -103,7 +103,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2114560,
+     "link_input_bytes": 2115666,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -135,7 +135,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1240254,
-     "link_input_bytes": 2114642,
+     "link_input_bytes": 2115748,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
@@ -151,14 +151,14 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 1175287,
-     "link_input_bytes": 2114905,
+     "link_input_bytes": 2116011,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-29T04:18:24+00:00",
-   "reason": "panic.c: crux_trace takes its frame skip and the report path gets its own noinline helper so crux-frame 0 is the panicking code again (+386 B runtime)",
+   "recorded_utc": "2026-11-29T07:53:07+00:00",
+   "reason": "VG5: builtins.a gains the lazy runtime/os_random.c member (+1106 archive bytes); unreferenced, so not linked into these programs",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -452,6 +452,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-11-29T04:18:24+00:00",
    "reason": "panic.c: crux_trace takes its frame skip and the report path gets its own noinline helper so crux-frame 0 is the panicking code again (+386 B runtime)"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-11-29T07:53:07+00:00",
+   "reason": "VG5: builtins.a gains the lazy runtime/os_random.c member (+1106 archive bytes); unreferenced, so not linked into these programs"
   }
  ]
 }

@@ -73,7 +73,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::addr` (55 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
-- `std::net::quic::engine` (23 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic::engine` (24 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
@@ -1994,6 +1994,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.tracked_counts` | fn | `pub fn Engine.tracked_counts(self: &Self, conn: ConnId): (usize, usize) fails Error` | Number of streams and connection IDs `conn` currently tracks (diagnostics + bounded-state tests: closed, drained streams and retired CIDs must not accumulate). |
 | `Engine.reset_stream` | fn | `pub fn Engine.reset_stream(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Abruptly resets the send side of `stream` with application `code`. |
 | `Engine.stop_sending` | fn | `pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Requests the peer to stop sending on `stream` with application `code` (`STOP_SENDING`). |
+| `Engine.migrate` | fn | `pub fn Engine.migrate(self: &mut Self, now: Instant, conn: ConnId, new_local: net::SocketAddr) fails Error` | Starts client connection migration of `conn` to the local address `new_local` (RFC 9000 section 9): the new path is used at once with a fresh connection ID and validated in the background. |
 | `Engine.close` | fn | `pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fails Error` | Initiates an immediate graceful application close with `code` on `conn`. |
 | `Engine.send_datagram` | fn | `pub fn Engine.send_datagram(self: &mut Self, conn: ConnId, bytes: Slice<u8>): u64 fails Error` | Queues an unreliable RFC 9221 QUIC datagram on `conn`; returns assigned datagram ID. |
 | `Engine.recv_datagram` | fn | `pub fn Engine.recv_datagram(self: &mut Self, conn: ConnId, out: SliceMut<u8>): usize? fails Error` | Dequeues the next received RFC 9221 QUIC datagram on `conn`, or `null` if empty. |
