@@ -71,6 +71,14 @@ const op_text: u32 = 0xffffffff;
 // sy_len of a synthetic receiver Borrow (`&` / `&mut`, checker.cpp receiver).
 const amp_text: u32 = 0xfffffffe;
 const amp_mut_text: u32 = 0xfffffffd;
+// sy_len of the synthetic `a.index(i)` / `a.index_mut(i)` call of a user `a[i]` (D-P3.168).
+const index_text: u32 = 0xfffffffc;
+const index_mut_text: u32 = 0xfffffffb;
+// ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
+// `ops::Index` / `std::ops::Index`); ix_odd = any other spelling, arguments or a statement.
+const ix_read: u8 = 1;
+const ix_write: u8 = 2;
+const ix_odd: u8 = 4;
 
 // Stmt::Kind numbers.
 const s_block: u8 = 0;
@@ -190,6 +198,17 @@ pub struct B {
     /// record before it of that name + 1 (0 = none).
     rf_by_name: ArrayList<u32>;
     rf_prev: ArrayList<u32>;
+    /// Every unit's ops::Index / IndexMut conformances (the `index` prepass): the interned
+    /// `Target.index` / `Target.index_mut` name, the conformance's module, ix_* bits.
+    ix_name: ArrayList<u32>;
+    ix_mod: ArrayList<u32>;
+    ix_kind: ArrayList<u8>;
+    /// Constant text folds of this fn (checker.cpp concatenate_text): Binary node, its text
+    /// bytes [off, off + len) of fx_text.
+    fx_node: ArrayList<u32>;
+    fx_off: ArrayList<u32>;
+    fx_len: ArrayList<u32>;
+    fx_text: ArrayList<u8>;
     /// check_match: the variants an unguarded arm names so far.
     m_covered: ArrayList<u8>;
     /// method_of's last resolved receiver: the generic instance TypeId, 0 = a plain struct.
@@ -270,6 +289,13 @@ pub fn B.new(): B {
         infer_hint: false,
         rf_by_name: ArrayList<u32>.new(),
         rf_prev: ArrayList<u32>.new(),
+        ix_name: ArrayList<u32>.new(),
+        ix_mod: ArrayList<u32>.new(),
+        ix_kind: ArrayList<u8>.new(),
+        fx_node: ArrayList<u32>.new(),
+        fx_off: ArrayList<u32>.new(),
+        fx_len: ArrayList<u32>.new(),
+        fx_text: ArrayList<u8>.new(),
         m_covered: ArrayList<u8>.new(),
         m_inst: 0,
         g_linear: false,
@@ -310,6 +336,9 @@ pub fn begin(b: &mut B) {
     b.infer_hint = false;
     b.rf_by_name.clear();
     b.rf_prev.clear();
+    b.ix_name.clear();
+    b.ix_mod.clear();
+    b.ix_kind.clear();
 }
 
 /// A unit the host passed no arena for.
@@ -403,6 +432,73 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         }
         b.rf_flags[k as usize] = flags;
     }
+    index_conformances(b, cx, v, u);
+}
+
+// The unit's ops::Index / IndexMut conformance decls (checker.cpp index_method reads
+// Program::conformance_methods): `Target.index` / `Target.index_mut` by interned name.
+fn index_conformances(b: &mut B, cx: &mut C, v: &View, u: u32) {
+    let n = view::count(v, v.root, CxfTag.conformances);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let d = view::nth(v, v.root, CxfTag.conformances, i);
+        let it = view::nth(v, d, CxfTag.interface_type, 0);
+        let target = view::nth(v, d, CxfTag.target, 0);
+        if (it == 0 || target == 0) {
+            continue;
+        }
+        let name = view::name(v, it);
+        var dot = name.len();
+        while (dot > 0 && name[dot - 1] != b'.') {
+            dot -= 1;
+        }
+        let last = name[dot..];
+        var bits: u8 = 0;
+        if (slice::eq<u8>(last, "Index".bytes())) {
+            bits = ix_read;
+        } else if (slice::eq<u8>(last, "IndexMut".bytes())) {
+            bits = ix_write;
+        } else {
+            continue;
+        }
+        let path = name[..dot];
+        if (!(slice::eq<u8>(path, "ops.".bytes()) || slice::eq<u8>(path, "std.ops.".bytes())) ||
+            view::has(v, it, CxfTag.args) || view::num(v, d, CxfTag.statement, 0) != 0) {
+            bits |= ix_odd;
+        }
+        let tname = view::name(v, target);
+        var cut = tname.len();
+        for (var k: usize = 0; k < tname.len(); k += 1) {
+            if (tname[k] == b'<') {
+                cut = k;
+                break;
+            }
+        }
+        b.d_scratch.clear();
+        b.d_scratch.extend_from_slice(tname[..cut]);
+        if ((bits & ix_read) != 0) {
+            b.d_scratch.extend_from_slice(".index".bytes());
+        } else {
+            b.d_scratch.extend_from_slice(".index_mut".bytes());
+        }
+        let id = declare::find_name(cx, b.d_scratch.as_slice());
+        if (id == 0) {
+            continue;
+        }
+        b.ix_name.push(id);
+        b.ix_mod.push(declare::unit_module(cx, u));
+        b.ix_kind.push(bits);
+    }
+}
+
+// The ix_* bits of the conformances naming fn `name` in module `home` (0 = none).
+fn index_bits(b: &mut B, name: u32, home: u32): u8 {
+    var bits: u8 = 0;
+    for (var i: usize = 0; i < b.ix_name.len(); i += 1) {
+        if (b.ix_name[i] == name && b.ix_mod[i] == home) {
+            bits |= b.ix_kind[i];
+        }
+    }
+    return bits;
 }
 
 pub fn index_skip(b: &mut B) {
@@ -1243,6 +1339,15 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
         let off = b.sy_off[(id - b.n) as usize] as usize;
         return view::name(v, op)[off..off + len as usize];
     }
+    if (len == index_text) {
+        return "index".bytes();
+    }
+    if (len == index_mut_text) {
+        return "index_mut".bytes();
+    }
+    if (len == 0) {
+        return "".bytes(); // op may be a synthetic call (an index receiver's `*r`)
+    }
     let t = view::text(v, op);
     if (op == 0 || t.len() == 0) {
         return t;
@@ -1259,7 +1364,10 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
-    if (k == e_binary) {
+    if (k == e_binary || k == e_call) {
+        if (index_deref(b, v, id)) {
+            return 1;
+        }
         return 2;
     }
     if (k == e_member || k == e_dereference || k == e_borrow || k == e_temporary) {
@@ -1280,6 +1388,12 @@ fn receiver_of(b: &mut B, v: &View, id: u32): u32 {
 fn defaults_of(b: &mut B, v: &View, id: u32): u32 {
     if (id >= b.n || !live(b, id) || v.subs[id as usize] != e_initializer) {
         return 0;
+// A real Index node rewritten to `*a.index(i)` (D-P3.168): n_over = the synthetic call.
+fn index_deref(b: &mut B, v: &View, id: u32): bool {
+    return id < b.n && live(b, id) && v.subs[id as usize] == e_index &&
+        b.n_as[id as usize] == e_dereference + 1;
+}
+
     }
     return b.n_call[id as usize];
 }
@@ -1956,7 +2070,7 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     let exclusive = slice::eq<u8>(view::name(v, e), "&mut".bytes());
-    if (exclusive && b.n_mut[a as usize] == 0) {
+    if (exclusive && b.n_mut[a as usize] == 0 && !mutable_index(b, cx, v, a)) {
         fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive borrow requires a mutable place".bytes());
         return;
     }
@@ -2741,7 +2855,7 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         fail_at(b, cx, v, "E0106".bytes(), place, "assignment requires an addressable place".bytes());
         return false;
     }
-    if (b.n_mut[place as usize] == 0) {
+    if (b.n_mut[place as usize] == 0 && !mutable_index(b, cx, v, place)) {
         fail_at(b, cx, v, "E0104".bytes(), place, "cannot assign through an immutable place".bytes());
         return false;
     }
@@ -4204,7 +4318,7 @@ fn receiver(b: &mut B, cx: &mut C, v: &View, e: u32, want: u32) {
     }
     var len = amp_text;
     if (wk == table::k_mut) {
-        if (b.n_mut[node as usize] == 0) {
+        if (b.n_mut[node as usize] == 0 && !mutable_index(b, cx, v, node)) {
             fail_at(b, cx, v, "E0104".bytes(), node,
                     "exclusive receiver borrow requires a mutable place".bytes());
             return;
@@ -4534,6 +4648,10 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     expression(b, cx, v, a1, t_usize);
     if (b.stop) {
+    if (ref_kind(b, bt) == table::k_struct) {
+        index_operator(b, cx, v, e, a0, bt);
+        return;
+    }
         return;
     }
     let id = b.ty_id[(bt - t_ref) as usize];
@@ -4565,6 +4683,195 @@ fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, ac
     let a0 = view::nth(v, idx, CxfTag.args, 0);
     let a1 = view::nth(v, idx, CxfTag.args, 1);
     var a2: u32 = 0;
+// checker.cpp index_method(Index) for struct `bt` (D-P3.168): `Struct.index` when the struct
+// conforms to plain ops::Index (b.m_inst = its instance), else no_record (punted / failed).
+// No conformance, `Index<K>` / two Idx candidates, statements and spellings other than
+// `ops::Index` punt.
+fn index_read(b: &mut B, cx: &mut C, v: &View, e: u32, bt: u32): u32 {
+    let rec = method_of(b, cx, v, e, bt, "index".bytes());
+    if (rec == no_record) {
+        return no_record;
+    }
+    let home = declare::unit_module(cx, b.rf_unit[rec as usize]);
+    let bits = index_bits(b, declare::fn_name(cx, rec), home);
+    if ((bits & ix_odd) != 0) {
+        punt(b, "index-conformance".bytes());
+        return no_record;
+    }
+    if ((bits & ix_read) == 0) {
+        punt(b, "index-impl".bytes());
+        return no_record;
+    }
+    return rec;
+}
+
+// checker.cpp index_operator (c7 slice 4, D-P3.168): `a[i]` on a user struct becomes
+// `*a.index(i)`: node `e` is the Dereference (n_as), n_over[e] a synthetic Call `index` whose
+// receiver is `a0` (the method's `&self` rules) and whose index is the Index's arg 1.
+// n_call[e] = the IndexMut `index_mut` record + 1 (0 = none) for mutable_index.
+fn index_operator(b: &mut B, cx: &mut C, v: &View, e: u32, a0: u32, bt: u32) {
+    let a1 = view::nth(v, e, CxfTag.args, 1);
+    let rec = index_read(b, cx, v, e, bt);
+    if (rec == no_record) {
+        return;
+    }
+    let inst = b.m_inst;
+    let home = declare::unit_module(cx, b.rf_unit[rec as usize]);
+    // index_method(IndexMut): the same struct's `index_mut` when it conforms.
+    var write: u32 = 0;
+    b.d_scratch.clear();
+    let id = declare::fn_name(cx, rec);
+    b.d_scratch.extend_from_slice(declare::name_text(cx, id));
+    b.d_scratch.extend_from_slice("_mut".bytes());
+    let write_name = declare::find_name(cx, b.d_scratch.as_slice());
+    var write_bits: u8 = 0;
+    if (write_name != 0) {
+        write_bits = index_bits(b, write_name, home);
+    }
+    if ((write_bits & ix_odd) != 0) {
+        punt(b, "index-conformance".bytes());
+        return;
+    }
+    if ((write_bits & ix_write) != 0) {
+        let w = method_of(b, cx, v, e, bt, "index_mut".bytes());
+        if (w == no_record) {
+            return;
+        }
+        if (b.m_inst != inst) {
+            punt(b, "index-mut-instance".bytes());
+            return;
+        }
+        let rr = declare::sig_result(cx, rec);
+        let wr = declare::sig_result(cx, w);
+        let ro = declare::type_operand(cx, rr);
+        let wo = declare::type_operand(cx, wr);
+        if (ro != wo) {
+            punt(b, "index-output".bytes());
+            return;
+        }
+        write = w + 1;
+    }
+    let s = v.starts[e as usize];
+    let x = v.ends[e as usize];
+    let m = synth(b, e_call, e, s, x, a0, a1, 0, index_text);
+    touch(b, m);
+    b.n_over[m as usize] = a0;
+    b.m_inst = inst;
+    method_rest(b, cx, v, m, rec, "index".bytes());
+    if (b.stop) {
+        return;
+    }
+    b.sy_a0[(m - b.n) as usize] = b.n_over[m as usize];
+    let rt = own_type(b, m);
+    if (ref_kind(b, rt) != table::k_shared) {
+        punt(b, "index-result".bytes());
+        return;
+    }
+    let element = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+    let t = code_of(b, cx, element);
+    if (t == t_none) {
+        punt(b, "index-type".bytes());
+        return;
+    }
+    b.n_as[e as usize] = e_dereference + 1;
+    b.n_over[e as usize] = m;
+    b.n_call[e as usize] = write;
+    set_type(b, e, t);
+    b.n_thru[e as usize] = 1;
+}
+
+// checker.cpp mutable_index: a mutable use of `place` (assignment target, `&mut`, `&mut self`
+// receiver) switches the `*a.index(i)` it projects from to `*a.index_mut(i)` (the receiver
+// borrow `&mut`). False when there is none or the base is not mutable (the caller's E0104).
+fn mutable_index(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
+    if (b.stop) {
+        return false;
+    }
+    let k = kind(b, cx, v, place);
+    if (k == e_member || (k == e_index && arg_count(b, cx, v, place) >= 1)) {
+        let a = arg(b, cx, v, place, 0);
+        let at = ty(b, a);
+        let ak = ref_kind(b, at);
+        if (a != 0 && ak != table::k_shared && ak != table::k_mut) {
+            if (!mutable_index(b, cx, v, a)) {
+                return false;
+            }
+            b.n_mut[place as usize] = b.n_mut[a as usize];
+            return true;
+        }
+    }
+    if (!index_deref(b, v, place) || b.n_mut[place as usize] != 0) {
+        return false;
+    }
+    let m = b.n_over[place as usize];
+    let write = b.n_call[place as usize];
+    if (write == 0) {
+        let r = b.sy_a0[(m - b.n) as usize];
+        var base = own_type(b, r);
+        var rk = ref_kind(b, base);
+        while (rk == table::k_shared || rk == table::k_mut) {
+            let inner = declare::type_operand(cx, b.ty_id[(base - t_ref) as usize]);
+            base = code_of(b, cx, inner);
+            rk = ref_kind(b, base);
+        }
+        // display_type: a plain struct's name with `::` separators; instances punt.
+        let k = (base - t_ref) as usize;
+        for (var i = b.ty_start[k]; i < b.ty_end[k]; i += 1) {
+            if (b.ty_text[i as usize] == b'<') {
+                punt(b, "index-display".bytes());
+                return false;
+            }
+        }
+        say(b, "this `a[i]` needs mutable access: ".bytes());
+        for (var i = b.ty_start[k]; i < b.ty_end[k]; i += 1) {
+            let c = b.ty_text[i as usize];
+            if (c == b'.') {
+                b.d_msg.extend_from_slice("::".bytes());
+            } else {
+                b.d_msg.push(c);
+            }
+        }
+        say(b, " implements ops::Index but not ops::IndexMut (spec 11 Operators)".bytes());
+        fail_node(b, cx, v, "E0104".bytes(), place);
+        return false;
+    }
+    let borrow = b.sy_a0[(m - b.n) as usize];
+    if (kind(b, cx, v, borrow) != e_borrow) {
+        return false;
+    }
+    if (borrow < b.n) {
+        punt(b, "index-mut-borrow".bytes()); // a written `(&a)[i]` receiver
+        return false;
+    }
+    let base = arg(b, cx, v, borrow, 0);
+    if (b.n_mut[base as usize] == 0 && !mutable_index(b, cx, v, base)) {
+        return false;
+    }
+    if (b.n_mut[base as usize] == 0) {
+        return false;
+    }
+    let base_type = own_type(b, base);
+    let bt = type_id(b, cx, base_type);
+    let mut_base_id = declare::make_type(cx, table::k_mut, bt, 0);
+    let mut_base = code_of(b, cx, mut_base_id);
+    let rt = own_type(b, m);
+    let out = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+    let mut_out_id = declare::make_type(cx, table::k_mut, out, 0);
+    let mut_out = code_of(b, cx, mut_out_id);
+    if (mut_base == t_none || mut_out == t_none) {
+        punt(b, "index-mut-type".bytes());
+        return false;
+    }
+    b.sy_len[(borrow - b.n) as usize] = amp_mut_text;
+    set_type(b, borrow, mut_base);
+    b.sy_len[(m - b.n) as usize] = index_mut_text;
+    set_type(b, m, mut_out);
+    b.n_call[m as usize] = write;
+    b.n_mut[place as usize] = 1;
+    b.n_thru[place as usize] = 0;
+    return true;
+}
+
     if (view::count(v, idx, CxfTag.args) > 2) {
         a2 = view::nth(v, idx, CxfTag.args, 2);
     }
@@ -6126,6 +6433,25 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     var d = depth;
     if (live(b, e) && b.n_opt[e as usize] != t_none) {
         let o = b.n_opt[e as usize];
+        if (rk == table::k_struct && !ranged) {
+            // c7 slice 4: a user `a[i]` hints its ops::Index Output (the instance's binding).
+            let rec = index_read(b, cx, v, e, base);
+            if (rec == no_record) {
+                return t_none;
+            }
+            let inst = b.m_inst;
+            let pat = self_pattern(cx, rec, inst);
+            if (inst != 0 && pat == 0) {
+                return t_none;
+            }
+            let rid = declare::sig_result(cx, rec);
+            let rt = sig_code(b, cx, rid, inst, pat);
+            if (rt == t_none || ref_kind(b, rt) != table::k_shared) {
+                return t_none;
+            }
+            let out = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+            return code_of(b, cx, out);
+        }
         expr_line(b, cx, v, e, d, e_present, "".bytes(), o);
         d += 1;
     }

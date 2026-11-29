@@ -6593,6 +6593,80 @@ BODY_TRY_WRAP_WANT = ["try requires the enclosing function's error type or an er
 BODY_TRY_WRAP_BODIES = 5
 BODY_TRY_WRAP_FAILED = 1
 BODY_TRY_WRAP_LINES = ['e 22 "" 340..352 "i32"', 'e 21 "if" 506..530 "i32?"']
+# D-P3.168: a user `a[i]` is `*a.index(i)`, a mutable use `*a.index_mut(i)` (receiver `&mut`).
+BODY_INDEX_OP_FILES = {
+    "main.cx": """module main;
+import std::ops;
+import std::collection::array_list::ArrayList;
+
+struct P {
+    x: i32;
+}
+
+fn P.bump(self: &mut P) {
+    self.x += 1;
+}
+
+struct Row impl ops::Index, ops::IndexMut {
+    cells: P[2];
+}
+
+type Row.Output = P;
+
+fn Row.index(self: &Row, idx: usize): &P {
+    return &self.cells[idx];
+}
+
+fn Row.index_mut(self: &mut Row, idx: usize): &mut P {
+    return &mut self.cells[idx];
+}
+
+struct Ro impl ops::Index {
+    v: i32[2];
+}
+
+type Ro.Output = i32;
+
+fn Ro.index(self: &Ro, idx: usize): &i32 {
+    return &self.v[idx];
+}
+
+fn fields(r: &mut Row): i32 {
+    r[0].x = 4;
+    r[1].x += 2;
+    r[0].bump();
+    let p = &mut r[1];
+    p.x = 1;
+    return r[0].x;
+}
+
+fn list(xs: &mut ArrayList<i32>): i32 {
+    xs[0] = 3;
+    xs[1] += 1;
+    return xs[0] + xs[1] * 2;
+}
+
+fn shared(xs: &ArrayList<u8>): u8 {
+    return xs[0] + 1;
+}
+
+fn ro(r: &mut Ro): i32 {
+    r[0] = 1;
+    return 0;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_INDEX_OP_WANT = ["this `a[i]` needs mutable access: main::Ro implements ops::Index but not "
+                      "ops::IndexMut"]
+BODY_INDEX_OP_BODIES = 9
+BODY_INDEX_OP_FAILED = 1
+BODY_INDEX_OP_LINES = ['e 4 "index_mut" 576..580 "&mut (main.P)"',
+                       'e 13 "&mut" 576..577 "&mut (main.Row)"',
+                       'e 4 "index" 669..673 "&(main.P)"', 'e 4 "index" 831..836 "&(u8)"']
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -6802,6 +6876,8 @@ def body_parity(cruxc, work):
                  BODY_IF_EXPR_FAILED, BODY_IF_EXPR_WANT, BODY_IF_EXPR_LINES)
     body_project(cruxc, work, "bodies-try-wrap", BODY_TRY_WRAP_FILES, BODY_TRY_WRAP_BODIES,
                  BODY_TRY_WRAP_FAILED, BODY_TRY_WRAP_WANT, BODY_TRY_WRAP_LINES)
+    body_project(cruxc, work, "bodies-index-op", BODY_INDEX_OP_FILES, BODY_INDEX_OP_BODIES,
+                 BODY_INDEX_OP_FAILED, BODY_INDEX_OP_WANT, BODY_INDEX_OP_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
