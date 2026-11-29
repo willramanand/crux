@@ -950,7 +950,7 @@ fn written_type(b: &mut B, cx: &mut C, v: &View, t: u32, view_ok: bool): u32 {
     let unit = b.unit_index;
     let tp_first = b.g_tp;
     let tp_n = b.g_tp_n;
-    let id = declare::body_type(cx, v, unit, tp_first, tp_n, t);
+    let id = declare::body_type(cx, v, unit, tp_first, tp_n, t, false);
     if (id == 0) {
         return t_none;
     }
@@ -966,6 +966,30 @@ fn written_type(b: &mut B, cx: &mut C, v: &View, t: u32, view_ok: bool): u32 {
         b.spelled = true;
     }
     return code;
+}
+
+// checker.cpp pointer_method_type's cast<U>: written type `t` resolved as a pointee (`void`
+// and a `c opaque` U form U*, RF1.k): its TypeId, else 0.
+fn pointee_type(b: &mut B, cx: &mut C, v: &View, t: u32): u32 {
+    let local = local_type(b, cx, v, t, 0, false);
+    if (local != t_none) {
+        return type_id(b, cx, local);
+    }
+    if (t == 0) {
+        return declare::scalar_type(cx, "void".bytes()); // the exporter omits a default Type
+    }
+    let unit = b.unit_index;
+    let tp_first = b.g_tp;
+    let tp_n = b.g_tp_n;
+    let id = declare::body_type(cx, v, unit, tp_first, tp_n, t, true);
+    if (id == 0 || (declare::type_kind(cx, id) == table::k_array &&
+                    declare::type_second(cx, id) == table::unsized)) {
+        return 0;
+    }
+    if (declare::body_spelled(cx)) {
+        b.spelled = true;
+    }
+    return id;
 }
 
 // A written `Name<A, ..>` type of this unit's generic struct / enum (D-P3.176): its already made
@@ -1707,7 +1731,9 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
             // `Cell<T> { .. }` (D-P3.172): init_literal resolves the instance.
-            if (k != e_call && (k != e_initializer || view::has(v, e, CxfTag.type_args_on_type))) {
+            // `f().cast<U>()` (D-P3.202): instance_call keeps them for pointer methods only.
+            if (k != e_call && k != e_method_call &&
+                (k != e_initializer || view::has(v, e, CxfTag.type_args_on_type))) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.type_args_on_type.raw()) {
@@ -4322,17 +4348,21 @@ fn method_target(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
         punt(b, "method-distinct".bytes());
         return no_record;
     }
-    var t = t_none;
-    if (dotted(name[..dot])) {
-        t = path_of(b, cx, v, e, dot, e, false);
-    } else {
-        let at = lookup_text(b, v, name[..dot]);
-        t = b.sc_type[at];
-    }
+    let t = path_receiver(b, cx, v, e, dot);
     if (t == t_none) {
         return no_record;
     }
     return method_of(b, cx, v, e, t, method);
+}
+
+// Call `a.b.m(..)`'s receiver `a.b` type, unchecked (t_none = unknown).
+fn path_receiver(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize): u32 {
+    let name = view::name(v, e);
+    if (dotted(name[..dot])) {
+        return path_of(b, cx, v, e, dot, e, false);
+    }
+    let at = lookup_text(b, v, name[..dot]);
+    return b.sc_type[at];
 }
 
 // method_target's lookup over receiver type `t` (a path's or a checked receiver's).
@@ -4557,6 +4587,219 @@ fn self_pattern(cx: &mut C, rec: u32, inst: u32): u32 {
 // A method call (checker.cpp Call -> MethodCall, D-P3.79): the receiver `a.b` becomes arg 0
 // (a synthetic Name spanning the call, n_over[e]), adjusted by `receiver` to the method's
 // `self` type; the rest coerce to the parameters.
+const pm_found: u32 = 0x80;
+const pm_unsafe: u32 = 1;
+const pm_arith: u32 = 2;
+const pm_count: u32 = 1; // operand codes (bits 2..4)
+const pm_offset: u32 = 2;
+const pm_origin: u32 = 3;
+const pm_address: u32 = 4;
+const pm_value: u32 = 5;
+
+// checker.cpp pointer_method_info: the built-in `T*` / `const T*` method table (found bit,
+// unsafe, arithmetic, operand << 2), else 0.
+fn pointer_op(name: Slice<u8>): u32 {
+    let ua = pm_found | pm_unsafe | pm_arith;
+    if (slice::eq<u8>(name, "add".bytes()) || slice::eq<u8>(name, "sub".bytes())) {
+        return ua | (pm_count << 2);
+    }
+    if (slice::eq<u8>(name, "offset".bytes())) {
+        return ua | (pm_offset << 2);
+    }
+    if (slice::eq<u8>(name, "wrapping_add".bytes()) || slice::eq<u8>(name, "wrapping_sub".bytes())) {
+        return pm_found | pm_arith | (pm_count << 2);
+    }
+    if (slice::eq<u8>(name, "wrapping_offset".bytes())) {
+        return pm_found | pm_arith | (pm_offset << 2);
+    }
+    if (slice::eq<u8>(name, "diff".bytes())) {
+        return ua | (pm_origin << 2);
+    }
+    if (slice::eq<u8>(name, "with_addr".bytes())) {
+        return pm_found | (pm_address << 2);
+    }
+    if (slice::eq<u8>(name, "addr".bytes()) || slice::eq<u8>(name, "expose_provenance".bytes()) ||
+        slice::eq<u8>(name, "cast".bytes()) || slice::eq<u8>(name, "cast_mut".bytes()) ||
+        slice::eq<u8>(name, "cast_const".bytes())) {
+        return pm_found;
+    }
+    if (slice::eq<u8>(name, "read".bytes()) || slice::eq<u8>(name, "read_unaligned".bytes()) ||
+        slice::eq<u8>(name, "read_volatile".bytes()) ||
+        slice::eq<u8>(name, "drop_in_place".bytes())) {
+        return ua;
+    }
+    if (slice::eq<u8>(name, "write".bytes()) || slice::eq<u8>(name, "write_unaligned".bytes()) ||
+        slice::eq<u8>(name, "write_volatile".bytes())) {
+        return ua | (pm_value << 2);
+    }
+    return 0;
+}
+
+fn starts(name: Slice<u8>, prefix: Slice<u8>): bool {
+    return name.len() >= prefix.len() && slice::eq<u8>(name[..prefix.len()], prefix);
+}
+
+// checker.cpp pointer_method (D-P3.202): `p.m(..)` on a `T*` / `const T*` receiver `rt`
+// (already checked, arg 0) in the table becomes a PointerMethod: unsafe, const-write, type-arg
+// and arity checks, the operand, then the result type. c opaque / borrow-holding pointees
+// (E0607 / D665, named by display_type) punt.
+fn pointer_method(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, name: Slice<u8>) {
+    let info = pointer_op(name);
+    let access = starts(name, "read".bytes()) || starts(name, "write".bytes()) ||
+                 slice::eq<u8>(name, "drop_in_place".bytes());
+    let cast = slice::eq<u8>(name, "cast".bytes());
+    if ((info & pm_unsafe) != 0 && b.unsafe_depth == 0) {
+        say(b, "'p.".bytes());
+        say(b, name);
+        say(b, "' requires an `unsafe { }` block (".bytes());
+        if (access) {
+            say(b, "p must point to a live, initialized value".bytes());
+        } else if (slice::eq<u8>(name, "diff".bytes())) {
+            say(b, "both pointers must be in one allocation".bytes());
+        } else {
+            say(b, "the result must stay inside one allocation; wrapping_".bytes());
+            say(b, name);
+            say(b, " is the safe form".bytes());
+        }
+        fail_at(b, cx, v, "E0830".bytes(), e, ")".bytes());
+        return;
+    }
+    let rk = ref_kind(b, rt);
+    if (access && !starts(name, "read".bytes()) && rk != table::k_ptr) {
+        say(b, "'".bytes());
+        say(b, name);
+        fail_at(b, cx, v, "E0102".bytes(), e, "' writes through the pointer; it needs a `T*`, not `const T*` (cast_mut() if the memory is mutable)".bytes());
+        return;
+    }
+    if (type_list(b, v, e) != 0 && !cast) {
+        say(b, "'".bytes());
+        say(b, name);
+        fail_at(b, cx, v, "E0102".bytes(), e, "' is not generic; drop the type arguments".bytes());
+        return;
+    }
+    let operand = (info >> 2) & 7;
+    var want: u32 = 2;
+    if (operand == 0) {
+        want = 1;
+    }
+    if (arg_count(b, cx, v, e) != want) {
+        say(b, name);
+        if (want == 1) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "() takes no arguments".bytes());
+        } else {
+            fail_at(b, cx, v, "E0102".bytes(), e, "() takes one argument".bytes());
+        }
+        return;
+    }
+    let element = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
+    let pointee = code_of(b, cx, element);
+    if (pointee == t_none) {
+        punt(b, "pointer-pointee".bytes());
+        return;
+    }
+    if ((access || (info & pm_arith) != 0) && declare::type_kind(cx, element) == table::k_struct &&
+        declare::nominal_opaque(cx, element)) {
+        punt(b, "pointer-opaque".bytes()); // E0607 names the structure
+        return;
+    }
+    if (starts(name, "read".bytes()) && declare::type_stores_borrow(cx, element)) {
+        punt(b, "pointer-borrow".bytes()); // E0102 D665 names display_type(pointee)
+        return;
+    }
+    if ((info & pm_arith) != 0 && pointee == t_void) {
+        if (access) {
+            say(b, "'".bytes());
+            say(b, name);
+            say(b, "' needs a sized pointee to access".bytes());
+        } else {
+            say(b, "pointer arithmetic needs a sized pointee".bytes());
+        }
+        fail_at(b, cx, v, "E0102".bytes(), e, "; cast `void*` with cast<u8>() first".bytes());
+        return;
+    }
+    if (operand != 0) {
+        var target = pointee;
+        if (operand == pm_count || operand == pm_address) {
+            target = t_usize;
+        } else if (operand == pm_offset) {
+            target = t_isize;
+        } else if (operand == pm_origin) {
+            target = pointer_code(b, cx, table::k_cptr, element);
+        }
+        let a1 = arg(b, cx, v, e, 1);
+        expression(b, cx, v, a1, target);
+        if (b.stop) {
+            return;
+        }
+    }
+    let result = pointer_result(b, cx, v, e, rt, name);
+    if (b.stop) {
+        return;
+    }
+    if (result == t_none) {
+        if (cast) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "cast takes one type argument: p.cast<U>()".bytes());
+        } else if (slice::eq<u8>(name, "cast_mut".bytes())) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "cast_mut() turns a `const T*` into `T*`; this pointer is already `T*`".bytes());
+        } else {
+            fail_at(b, cx, v, "E0102".bytes(), e, "cast_const() turns a `T*` into `const T*`; this pointer is already const".bytes());
+        }
+        return;
+    }
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, result);
+}
+
+// checker.cpp pointer_method_type: `rt.name(..)`'s result (rt a pointer, name in the table),
+// t_none for a missing / wrong cast<U> argument or a wrong cast direction.
+fn pointer_result(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, name: Slice<u8>): u32 {
+    let rk = ref_kind(b, rt);
+    let rid = b.ty_id[(rt - t_ref) as usize];
+    let element = declare::type_operand(cx, rid);
+    if (slice::eq<u8>(name, "add".bytes()) || slice::eq<u8>(name, "sub".bytes()) ||
+        slice::eq<u8>(name, "offset".bytes())) {
+        return rt;
+    }
+    if (starts(name, "wrapping_".bytes()) || slice::eq<u8>(name, "with_addr".bytes())) {
+        return pointer_code(b, cx, table::k_optional, rid);
+    }
+    if (slice::eq<u8>(name, "diff".bytes())) {
+        return t_isize;
+    }
+    if (starts(name, "read".bytes())) {
+        let pointee = code_of(b, cx, element);
+        if (pointee == t_none) {
+            punt(b, "pointer-pointee".bytes());
+        }
+        return pointee;
+    }
+    if (starts(name, "write".bytes()) || slice::eq<u8>(name, "drop_in_place".bytes())) {
+        return t_void;
+    }
+    if (slice::eq<u8>(name, "addr".bytes()) || slice::eq<u8>(name, "expose_provenance".bytes())) {
+        return t_usize;
+    }
+    if (slice::eq<u8>(name, "cast".bytes())) {
+        if (one_type_arg(b, v, e) != 1) {
+            return t_none;
+        }
+        let a = view::nth(v, type_list(b, v, e), CxfTag.item, 0);
+        let u = pointee_type(b, cx, v, view::num(v, a, CxfTag.type_, 0));
+        if (u == 0) {
+            punt(b, "generic-type-arg".bytes());
+            return t_none;
+        }
+        return pointer_code(b, cx, rk, u);
+    }
+    if (slice::eq<u8>(name, "cast_mut".bytes()) && rk == table::k_cptr) {
+        return pointer_code(b, cx, table::k_ptr, element);
+    }
+    if (slice::eq<u8>(name, "cast_const".bytes()) && rk == table::k_ptr) {
+        return pointer_code(b, cx, table::k_cptr, element);
+    }
+    return t_none;
+}
+
 fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
     let s = v.starts[e as usize];
     let x = v.ends[e as usize];
@@ -4575,6 +4818,16 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize) {
         return;
     }
     b.n_over[e as usize] = r;
+    let rt = ty(b, r);
+    let rk = ref_kind(b, rt);
+    if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name[dot + 1..]) != 0) {
+        pointer_method(b, cx, v, e, rt, name[dot + 1..]);
+        return;
+    }
+    if (type_args(b, v, e) != 0) {
+        punt(b, "method-type-args".bytes());
+        return;
+    }
     let rec = method_target(b, cx, v, e, dot);
     method_rest(b, cx, v, e, rec, name[dot + 1..]);
 }
@@ -4593,11 +4846,20 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     let rt = ty(b, r);
     let rk = ref_kind(b, rt);
+    let name = view::name(v, e);
+    if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name) != 0) {
+        b.n_over[e as usize] = r;
+        pointer_method(b, cx, v, e, rt, name);
+        return;
+    }
+    if (type_list(b, v, e) != 0) {
+        punt(b, "method-type-args".bytes());
+        return;
+    }
     if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
         punt(b, "method-pointer".bytes());
         return;
     }
-    let name = view::name(v, e);
     if (slice::eq<u8>(name, "as_ptr".bytes()) || slice::eq<u8>(name, "as_mut_ptr".bytes())) {
         punt(b, "method-view-pointer".bytes());
         return;
@@ -5564,10 +5826,6 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let dot = method_dot(b, v, e);
-    if (dot != 0 && type_args(b, v, e) != 0) {
-        punt(b, "method-type-args".bytes());
-        return;
-    }
     if (dot != 0) {
         method_call(b, cx, v, e, dot);
         return;
@@ -7262,6 +7520,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         let r = view::nth(v, e, CxfTag.args, 0);
         let rt = hint(b, cx, v, r);
         let rk = ref_kind(b, rt);
+        if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(view::name(v, e)) != 0) {
+            return pointer_result(b, cx, v, e, rt, view::name(v, e));
+        }
         if (rt == t_none || rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
             return t_none;
         }
@@ -7352,6 +7613,15 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (e < b.n && view::num(v, e, CxfTag.module_segments, 0) != 0) {
             rec = module_callee(b, cx, v, e); // checker.cpp hint: validate_qualification + find_function
         } else if (dot != 0) {
+            let name = view::name(v, e);
+            let method = name[dot + 1..];
+            if (pointer_op(method) != 0) {
+                let rt = path_receiver(b, cx, v, e, dot);
+                let rk = ref_kind(b, rt);
+                if (rk == table::k_ptr || rk == table::k_cptr) {
+                    return pointer_result(b, cx, v, e, rt, method);
+                }
+            }
             rec = method_target(b, cx, v, e, dot);
         } else {
             rec = callee(b, cx, v, e);

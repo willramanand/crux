@@ -10521,6 +10521,17 @@ pub fn nominal_linear(c: &mut C, t: u32): bool {
     return n != 0 && n - 1 < c.g.n_linear.len() && c.g.n_linear[n - 1] != 0;
 }
 
+/// Struct TypeId `t`'s nominal is a `c opaque` declaration (no size, no value).
+pub fn nominal_opaque(c: &mut C, t: u32): bool {
+    let n = nominal_of(c, t);
+    return n != 0 && n - 1 < c.n_opaque.len() && c.n_opaque[n - 1] != 0;
+}
+
+/// crux.hpp stores_borrow: TypeId `t` holds a reference (raw pointers never do).
+pub fn type_stores_borrow(c: &mut C, t: u32): bool {
+    return stores_borrow(c, t);
+}
+
 /// Template TypeId `t` (a generic struct / enum itself) declares a `linear` parameter.
 pub fn template_linear(c: &mut C, t: u32): bool {
     let n = nominal_of(c, t);
@@ -13355,7 +13366,8 @@ pub fn unit_alias(c: &mut C, u: u32, name: Slice<u8>): u32 {
 /// instances (made on first use). Its TypeId, else 0 when it would report a diagnostic, punt or
 /// queue an instance bound request (Phases::signatures' requests are already dumped); the
 /// diagnostic count, text and punt state are restored then.
-pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32): u32 {
+pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32,
+                 pointee: bool): u32 {
     if (u as usize >= c.u_module.len() || t == 0 || t as usize >= v.kinds.len()) {
         return 0;
     }
@@ -13381,7 +13393,7 @@ pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32):
         push_frame(c, tp_first as usize, tp_n as usize, 0, false);
     }
     c.depth = 0;
-    c.pointee = false;
+    c.pointee = pointee; // a cast<U> pointee (`c opaque` U forms U*, RF1.k)
     let r = resolve(c, v, t, v.starts[t as usize], v.ends[t as usize]);
     let rt = c.rt;
     let failed = r != ok || c.punt || c.diag_count != count || c.q.unit.len() != requests;

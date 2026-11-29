@@ -7262,6 +7262,152 @@ BODY_LAYOUT_WANT = ["constant index is out of bounds for u8[24]",
 BODY_LAYOUT_BODIES = 13
 BODY_LAYOUT_FAILED = 6
 BODY_LAYOUT_LINES = ['e 30 "size_of" 676..704 "usize"']
+BODY_POINTER_METHOD_FILES = {
+    "main.cx": """module main;
+
+struct Pair {
+    a: u8;
+    b: u32;
+}
+
+struct Holder {
+    data: u8*;
+}
+
+c opaque Handle;
+
+fn cast_it(p: u8*): u32* {
+    return p.cast<u32>();
+}
+
+fn cast_mut_it(p: const u8*): u8* {
+    return p.cast_mut().cast_const().cast_mut();
+}
+
+fn step(p: u32*, d: isize): u32* {
+    unsafe {
+        return p.add(2).sub(1).offset(d);
+    }
+}
+
+fn wrap(p: u8*): u8*? {
+    return p.wrapping_add(3);
+}
+
+fn address(p: u8*): usize {
+    return p.addr() + p.expose_provenance();
+}
+
+fn moved(p: u8*): u8*? {
+    return p.with_addr(16);
+}
+
+fn readit(p: const Pair*): u32 {
+    unsafe {
+        let x = p.read();
+        return x.b + p.read_unaligned().b + p.read_volatile().b;
+    }
+}
+
+fn writeit(p: Pair*, v: Pair) {
+    unsafe {
+        p.write(v);
+        p.write_unaligned(Pair { a: 1, b: 2 });
+        p.write_volatile(v);
+        p.drop_in_place();
+    }
+}
+
+fn to_handle(p: u8*): Handle* {
+    return p.cast<Handle>();
+}
+
+fn voidy(p: u8*): void* {
+    return p.cast<void>();
+}
+
+fn through(h: &Holder): u8 {
+    unsafe {
+        return h.data.add(1).read();
+    }
+}
+
+fn get(p: u8*): u8* {
+    return p;
+}
+
+fn instance(p: u8*): u16* {
+    return get(p).cast<u16>();
+}
+
+fn chain(p: u8*): u16 {
+    unsafe {
+        return p.cast<u16>().add(1).read();
+    }
+}
+
+fn no_unsafe(p: u8*): u8* {
+    return p.add(1);
+}
+
+fn generic_add(p: u8*): u8* {
+    unsafe {
+        return p.add<u8>(1);
+    }
+}
+
+fn arity(p: u8*): u8*? {
+    return p.wrapping_add();
+}
+
+fn void_math(p: void*): void*? {
+    return p.wrapping_add(1);
+}
+
+fn wrong_mut(p: u8*): u8* {
+    return p.cast_mut();
+}
+
+fn no_arg(p: u8*): u8* {
+    return p.cast();
+}
+
+fn bad_operand(p: u8*, n: i32): u8*? {
+    return p.wrapping_add(n);
+}
+
+fn bad_write(p: const u8*) {
+    unsafe {
+        p.write(1);
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+# D-P3.202: checker.cpp pointer_method over `T*` / `const T*` receivers (locals, paths,
+# call results), each rule's diagnostic once.
+BODY_POINTER_METHOD_WANT = [
+    "'p.add' requires an `unsafe { }` block (the result must stay inside one allocation; "
+    "wrapping_add is the safe form)",
+    "'add' is not generic; drop the type arguments",
+    "wrapping_add() takes one argument",
+    "pointer arithmetic needs a sized pointee; cast `void*` with cast<u8>() first",
+    "cast_mut() turns a `const T*` into `T*`; this pointer is already `T*`",
+    "cast takes one type argument: p.cast<U>()",
+    "expected usize, found i32; use an explicit checked 'as' conversion",
+    "'write' writes through the pointer; it needs a `T*`, not `const T*`",
+]
+BODY_POINTER_METHOD_BODIES = 23
+BODY_POINTER_METHOD_FAILED = 8
+BODY_POINTER_METHOD_LINES = [
+    'e 30 "cast" 961..977 "main.Handle*"',
+    'e 30 "cast" 1222..1240 "u16*"',
+    'e 30 "read" 1302..1329 "u16"',
+    'e 30 "add" 1302..1322 "u16*"',
+]
 BODY_IF_EXPR_WANT = ["expected i32, found bool", "an `if` expression arm must end in its value",
                      "supports only straight-line statements ending in `return`",
                      "supports only straight-line statements (`let`"]
@@ -7491,6 +7637,9 @@ def body_parity(cruxc, work):
                  BODY_WRITTEN_TYPE_FAILED, BODY_WRITTEN_TYPE_WANT, BODY_WRITTEN_TYPE_LINES)
     body_project(cruxc, work, "bodies-layout", BODY_LAYOUT_FILES, BODY_LAYOUT_BODIES,
                  BODY_LAYOUT_FAILED, BODY_LAYOUT_WANT, BODY_LAYOUT_LINES)
+    body_project(cruxc, work, "bodies-pointer-method", BODY_POINTER_METHOD_FILES,
+                 BODY_POINTER_METHOD_BODIES, BODY_POINTER_METHOD_FAILED,
+                 BODY_POINTER_METHOD_WANT, BODY_POINTER_METHOD_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
