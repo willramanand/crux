@@ -4084,7 +4084,170 @@ BODY_MORE_WANT = [
 ]
 BODY_MORE_BODIES = 33
 BODY_MORE_FAILED = 8
-BODY_MORE_LINES = ['e 17 "" ', 'e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
+BODY_OPT_FILES = {
+    "main.cx": """module main;
+
+struct Point {
+    x: i32;
+    y: i32;
+}
+
+fn none(): i32? {
+    return null;
+}
+
+fn some(x: i32): i32? {
+    return x;
+}
+
+fn lit(): u8? {
+    return 5;
+}
+
+fn pass(o: i32?): i32? {
+    return o;
+}
+
+fn point(): Point? {
+    return Point { x: 1, y: 2 };
+}
+
+fn unnamed(): Point? {
+    return { x: 1, y: 2 };
+}
+
+fn local(): i32 {
+    let a: i32? = null;
+    let b: i32? = 3;
+    var c: Point? = null;
+    c = Point { x: 0, y: 0 };
+    return 0;
+}
+
+fn call(): i32 {
+    let a = pass(4);
+    let b = pass(null);
+    let c = pass(a);
+    return 0;
+}
+
+fn bare(): i32 {
+    let a = null;
+    return 0;
+}
+
+fn wrong(): i32? {
+    return true;
+}
+
+fn empty(): i32? {
+    return;
+}
+
+fn widen(x: u8): i64? {
+    return x;
+}
+
+fn moved(p: Point): Point {
+    return move p;
+}
+
+fn moved_int(x: i32): i32 {
+    let y = move x;
+    return move 3;
+}
+
+fn find(n: i32): i32? {
+    if (n > 0) {
+        return n;
+    }
+    return null;
+}
+
+fn value(o: i32?): i32 {
+    if let x = o {
+        return x;
+    }
+    return 0;
+}
+
+fn both(o: i32?): i32 {
+    if let x = o {
+        return x;
+    } else {
+        return 1;
+    }
+}
+
+fn chained(n: i32): i32 {
+    if let x = find(n) {
+        let y = x + 1;
+        return y;
+    } else if let z = find(n - 1) {
+        return z;
+    }
+    return 0;
+}
+
+fn borrowed(o: &Point?): i32 {
+    if let p = o {
+        return p.x;
+    }
+    return 0;
+}
+
+fn borrowed_mut(o: &mut Point?) {
+    if let p = o {
+        p.x = 1;
+    }
+}
+
+fn by_ref(o: Point?): i32 {
+    if let p = &o {
+        return p.y;
+    }
+    return 0;
+}
+
+fn not_optional(n: i32): i32 {
+    if let x = n {
+        return x;
+    }
+    return 0;
+}
+
+fn dup(o: i32?): i32 {
+    if let x = o {
+        let x = 2;
+        return x;
+    }
+    return 0;
+}
+
+fn frozen(o: i32?) {
+    if let x = o {
+        x = 3;
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_OPT_WANT = [
+    # D-P3.86: null, presence, optional returns, move.
+    "null requires an expected optional type", "expected i32, found bool",
+    "return requires a i32? value",
+    # D-P3.87: if let.
+    "if let requires an optional scrutinee", "duplicate name in the same block: 'x'",
+    "cannot assign through an immutable place",
+]
+BODY_OPT_BODIES = 25
+BODY_OPT_FAILED = 6
+BODY_OPT_LINES = ['e 10 "null" ', 'e 11 "" ', 'e 15 "move" ', 's 5 "x" "i32"',
+                  's 5 "p" "&(main.Point)"', 's 5 "p" "&mut (main.Point)"']
+BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
 
@@ -4186,6 +4349,8 @@ def body_parity(cruxc, work):
         check(line in main, f"bodies-call: tree holds {line!r}")
     body_project(cruxc, work, "bodies-more", BODY_MORE_FILES, BODY_MORE_BODIES, BODY_MORE_FAILED,
                  BODY_MORE_WANT, BODY_MORE_LINES)
+    body_project(cruxc, work, "bodies-opt", BODY_OPT_FILES, BODY_OPT_BODIES, BODY_OPT_FAILED,
+                 BODY_OPT_WANT, BODY_OPT_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):

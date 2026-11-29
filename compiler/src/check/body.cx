@@ -49,8 +49,11 @@ const e_binary: u8 = 6;
 const e_cast: u8 = 7;
 const e_initializer: u8 = 8;
 const e_member: u8 = 9;
+const e_null: u8 = 10;
+const e_present: u8 = 11;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
+const e_move: u8 = 15;
 const e_method_call: u8 = 16;
 const e_temporary: u8 = 17;
 const e_place_value: u8 = 18;
@@ -70,6 +73,7 @@ const s_binding: u8 = 1;
 const s_expression: u8 = 2;
 const s_assign: u8 = 3;
 const s_if: u8 = 4;
+const s_if_let: u8 = 5;
 const s_while: u8 = 6;
 const s_for: u8 = 7;
 const s_return: u8 = 8;
@@ -108,6 +112,9 @@ pub struct B {
     n_type: ArrayList<u32>;
     /// An inserted widening Cast's target (coerce), t_none = none.
     n_wrap: ArrayList<u32>;
+    /// An inserted Present's optional type (a payload checked for an expected `T?`), t_none =
+    /// none; it sits above any n_wrap Cast.
+    n_opt: ArrayList<u32>;
     n_cflag: ArrayList<u8>;
     n_const: ArrayList<i64>;
     /// A Binding's annotation (pre-scan, or a range `for`'s second bound), t_none = none.
@@ -190,6 +197,7 @@ pub fn B.new(): B {
         n_mark: ArrayList<u32>.new(),
         n_type: ArrayList<u32>.new(),
         n_wrap: ArrayList<u32>.new(),
+        n_opt: ArrayList<u32>.new(),
         n_cflag: ArrayList<u8>.new(),
         n_const: ArrayList<i64>.new(),
         n_ann: ArrayList<u32>.new(),
@@ -594,6 +602,8 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
             length = n as u32;
         }
         kind = table::k_array;
+    } else if (sub == ast::ty_compose && form == 1) {
+        kind = table::k_optional;
     } else if (sub == ast::ty_compose && form == 2) {
         kind = table::k_shared;
     } else if (sub == ast::ty_compose && form == 3) {
@@ -793,6 +803,7 @@ fn touch(b: &mut B, id: u32) {
         b.n_mark.push(0);
         b.n_type.push(t_void);
         b.n_wrap.push(t_none);
+        b.n_opt.push(t_none);
         b.n_cflag.push(c_none);
         b.n_const.push(0);
         b.n_ann.push(t_none);
@@ -807,6 +818,7 @@ fn touch(b: &mut B, id: u32) {
         b.n_mark[k] = b.serial;
         b.n_type[k] = t_void;
         b.n_wrap[k] = t_none;
+        b.n_opt[k] = t_none;
         b.n_cflag[k] = c_none;
         b.n_const[k] = 0;
         b.n_ann[k] = t_none;
@@ -826,6 +838,9 @@ fn live(b: &mut B, id: u32): bool {
 fn ty(b: &mut B, id: u32): u32 {
     if (!live(b, id)) {
         return t_void;
+    }
+    if (b.n_opt[id as usize] != t_none) {
+        return b.n_opt[id as usize];
     }
     if (b.n_wrap[id as usize] != t_none) {
         return b.n_wrap[id as usize];
@@ -1030,7 +1045,8 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
                 return punt(b, "name-path".bytes());
             }
         }
-    } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference) {
+    } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference ||
+               k == e_move) {
         args = 1;
     } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal) {
         args = view::count(v, e, CxfTag.args);
@@ -1044,7 +1060,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         if (slice::eq<u8>(view::name(v, e), "??".bytes())) {
             return punt(b, "null-default".bytes());
         }
-    } else if (k != e_float && k != e_boolean) {
+    } else if (k != e_float && k != e_boolean && k != e_null) {
         return punt_tag(b, "expr-kind-".bytes(), k as u32);
     }
     let first = v.firsts[e as usize] as usize;
@@ -1088,7 +1104,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     }
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
-        k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
+        k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
         k != s_discard) {
         return punt_tag(b, "stmt-kind-".bytes(), k as u32);
     }
@@ -1134,7 +1150,8 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let has_expr = view::has(v, s, CxfTag.expr);
     if (((k == s_binding || k == s_expression || k == s_discard) && !has_expr) ||
         (k == s_assign && (!has_expr || !view::has(v, s, CxfTag.place))) ||
-        (k == s_if && (!view::has(v, s, CxfTag.condition) || !view::has(v, s, CxfTag.body))) ||
+        ((k == s_if || k == s_if_let) &&
+         (!view::has(v, s, CxfTag.condition) || !view::has(v, s, CxfTag.body))) ||
         ((k == s_while || k == s_for) && !view::has(v, s, CxfTag.body))) {
         return punt(b, "stmt-shape".bytes());
     }
@@ -1564,7 +1581,7 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             return true;
         }
         let rk = ref_kind(b, result);
-        if (rk == table::k_optional || rk == table::k_result || (e == 0 && result >= t_ref)) {
+        if (rk == table::k_result) {
             // checker.cpp wrap_return (c3 later).
             punt(b, "return-wrap".bytes());
             return true;
@@ -1573,7 +1590,11 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
             expression(b, cx, v, e, result);
         } else if (result != t_void) {
             say(b, "return requires a ".bytes());
-            say(b, type_name(result));
+            if (result >= t_ref) {
+                say_ref(b, result);
+            } else {
+                say(b, type_name(result));
+            }
             say(b, " value".bytes());
             fail(b, "E0102".bytes(), v.starts[s as usize], v.ends[s as usize]);
         }
@@ -1589,6 +1610,9 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         }
         return a && c;
     }
+    if (k == s_if_let) {
+        return if_let(b, cx, v, s);
+    }
     if (k == s_while || k == s_for) {
         return looping(b, cx, v, s);
     }
@@ -1597,6 +1621,57 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         return false;
     }
     return false;
+}
+
+// checker.cpp Stmt::IfLet (D-P3.87): `if let x = opt { .. }` binds the payload (by value, or as
+// `&T` / `&mut T` through a borrowed `T?`) in a scope the body block shares.
+fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
+    let cond = view::num(v, s, CxfTag.condition, 0);
+    expression(b, cx, v, cond, t_none);
+    if (b.stop) {
+        return false;
+    }
+    let st = ty(b, cond);
+    let sk = ref_kind(b, st);
+    var t = t_none;
+    var matched = false;
+    if (sk == table::k_optional) {
+        matched = true;
+        let sid = b.ty_id[(st - t_ref) as usize];
+        let payload = declare::type_operand(cx, sid);
+        t = code_of(b, cx, payload);
+    } else if (sk == table::k_shared || sk == table::k_mut) {
+        let sid = b.ty_id[(st - t_ref) as usize];
+        let inner = declare::type_operand(cx, sid);
+        if (declare::type_kind(cx, inner) == table::k_optional) {
+            matched = true;
+            let payload = declare::type_operand(cx, inner);
+            let id = declare::make_type(cx, sk, payload, 0);
+            t = code_of(b, cx, id);
+        }
+    }
+    if (!matched) {
+        fail_at(b, cx, v, "E0102".bytes(), cond, "if let requires an optional scrutinee".bytes());
+        return false;
+    }
+    if (t == t_none) {
+        punt(b, "if-let-type".bytes());
+        return false;
+    }
+    push_frame(b);
+    set_type(b, s, t);
+    bind(b, cx, v, v.texts[s as usize], t, false, v.starts[s as usize], v.ends[s as usize]);
+    var a = false;
+    if (!b.stop) {
+        a = statement(b, cx, v, view::num(v, s, CxfTag.body, 0), false);
+    }
+    pop_frame(b);
+    var c = false;
+    let other = view::num(v, s, CxfTag.otherwise, 0);
+    if (other != 0) {
+        c = statement(b, cx, v, other, true);
+    }
+    return a && c;
 }
 
 fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
@@ -1725,8 +1800,19 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     touch(b, e);
     let k = kind(b, cx, v, e);
+    if (ref_kind(b, expected) == table::k_optional && k != e_null && present(b, cx, v, e, expected)) {
+        return;
+    }
     if (k == e_integer) {
         integer_literal(b, cx, v, e, expected);
+    } else if (k == e_null) {
+        if (ref_kind(b, expected) != table::k_optional) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "null requires an expected optional type".bytes());
+            return;
+        }
+        set_type(b, e, expected);
+    } else if (k == e_move) {
+        move_value(b, cx, v, e);
     } else if (k == e_float) {
         var t = t_f64;
         if (floating(expected)) {
@@ -1747,8 +1833,9 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         path(b, cx, v, e, true);
     } else if (k == e_name) {
         let ek = ref_kind(b, expected);
-        if (ek == table::k_enum || ek == table::k_optional || ek == table::k_result) {
-            // checker.cpp variant_named: a bare name may be a variant of the expected type.
+        if (ek == table::k_enum) {
+            // checker.cpp c_enum_constant: a bare name against an expected (c) enum. A bare
+            // name is never variant_named (that takes a dotted one).
             punt(b, "name-variant".bytes());
             return;
         }
@@ -1789,6 +1876,49 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (expected != t_none) {
         coerce(b, cx, v, e, expected);
     }
+}
+
+// checker.cpp expression_value's contextual presence (D-P3.86): against an expected `T?`, a
+// node whose hint is no optional (or is T itself) checks as T under a Present; true = done
+// (checked or punted). A hinted optional other than T checks as itself (then coerce).
+fn present(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
+    let natural = hint(b, cx, v, e);
+    if (b.stop) {
+        return true;
+    }
+    let oid = b.ty_id[(expected - t_ref) as usize];
+    let payload = declare::type_operand(cx, oid);
+    let element = code_of(b, cx, payload);
+    if (element == t_none) {
+        punt(b, "optional-type".bytes());
+        return true;
+    }
+    if (natural != t_none && ref_kind(b, natural) == table::k_optional && natural != element) {
+        return false;
+    }
+    expression(b, cx, v, e, element);
+    if (!b.stop) {
+        b.n_opt[e as usize] = expected;
+    }
+    return true;
+}
+
+// checker.cpp Move: the operand's type + constant; a non-place operand must be copyable
+// (only scalars are known copyable here; others punt).
+fn move_value(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let a = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a, t_none);
+    if (b.stop) {
+        return;
+    }
+    let t = ty(b, a);
+    if (!place_kind(kind(b, cx, v, a)) && t >= t_ref) {
+        punt(b, "move-value".bytes());
+        return;
+    }
+    set_type(b, e, t);
+    b.n_cflag[e as usize] = b.n_cflag[a as usize];
+    b.n_const[e as usize] = b.n_const[a as usize];
 }
 
 fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
@@ -3276,6 +3406,10 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_length) {
         return t_usize;
     }
+    if (k == e_move) {
+        let a = arg(b, cx, v, e, 0);
+        return hint(b, cx, v, a);
+    }
     if (k == e_boolean) {
         return t_bool;
     }
@@ -3500,6 +3634,11 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
 
 fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     var d = depth;
+    if (live(b, e) && b.n_opt[e as usize] != t_none) {
+        let o = b.n_opt[e as usize];
+        expr_line(b, cx, v, e, d, e_present, "".bytes(), o);
+        d += 1;
+    }
     if (live(b, e) && b.n_wrap[e as usize] != t_none) {
         let w = b.n_wrap[e as usize];
         expr_line(b, cx, v, e, d, e_cast, "".bytes(), w);
