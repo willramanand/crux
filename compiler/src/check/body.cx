@@ -358,12 +358,25 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
             b.rf_by_name[id] = k + 1;
         }
         b.rf_code[k as usize] = callable_code(cx, v, k);
+        // Adopted owner params (D476: `fn Cell.new(v: T)` of `Cell<T>`, no owner_generics tag)
+        // lead the fn's own in the pool.
+        if (f != 0 && (f as usize) < v.kinds.len() && v.kinds[f as usize] == ast::k_function) {
+            let gn = view::count(v, f, CxfTag.generics);
+            let all = declare::fn_tparam_count(cx, k);
+            if (all > gn && b.rf_code[k as usize] == 0) {
+                b.rf_code[k as usize] = code_owner;
+            } else if (all > gn && b.rf_code[k as usize] == code_generic) {
+                b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
+            }
+        }
         if (b.rf_code[k as usize] == code_generic) {
             let gen = generic_fits(cx, v, k, f);
             if (gen == 0) {
                 b.rf_code[k as usize] = code_fn_tag | CxfTag.generics.raw();
             }
             b.rf_gen[k as usize] = gen;
+        } else if (b.rf_code[k as usize] == code_owner) {
+            b.rf_gen[k as usize] = owner_fits(cx, k); // static calls bind the owner's params
         }
         if (f == 0 || f as usize >= v.kinds.len() || v.kinds[f as usize] != ast::k_function) {
             b.rf_flags[k as usize] = rf_indexed;
@@ -1394,6 +1407,10 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         } else if (tag == CxfTag.type_args.raw()) {
             if (k != e_call || value == 0 || value as usize >= v.kinds.len() ||
                 v.kinds[value as usize] != ast::k_list) {
+                return punt_tag(b, "expr-tag-".bytes(), tag);
+            }
+        } else if (tag == CxfTag.type_args_on_type.raw()) {
+            if (k != e_call || !view::has(v, e, CxfTag.type_args)) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.module_segments_hi.raw()) {
@@ -3265,6 +3282,9 @@ fn callable(b: &mut B, cx: &mut C, v: &View, rec: u32, instance: u32): bool {
     if (code == 0 || (code == code_owner && instance != 0) || (code == code_generic && instance == 0)) {
         return true;
     }
+    if (code == code_owner && owner_record(b, rec)) {
+        return true; // a static call binds the owner's params (generic_call, D476)
+    }
     if (code == code_generic) {
         return punt_tag(b, "call-fn-tag-".bytes(), CxfTag.generics.raw());
     }
@@ -3383,6 +3403,40 @@ fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32): u32 {
         return 0;
     }
     return count;
+}
+
+// index's test of a code_owner record `k` for static calls (`Pair.make(3)`, `Pair<u8>.make()`):
+// its owner parameters (fn_tparams) not const, its signature types generic_type_ok; the
+// parameter count, else 0.
+fn owner_fits(cx: &mut C, k: u32): u32 {
+    let tp = declare::fn_tparams(cx, k);
+    let count = declare::fn_tparam_count(cx, k);
+    if (tp == no_record || count == 0) {
+        return 0;
+    }
+    for (var i: u32 = 0; i < count; i += 1) {
+        if ((declare::tparam_shape(cx, tp + i) & 2) != 0) {
+            return 0;
+        }
+    }
+    let n = declare::sig_params(cx, k);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let p = declare::sig_param(cx, k, i);
+        if (!generic_type_ok(cx, p, 0)) {
+            return 0;
+        }
+    }
+    let r = declare::sig_result(cx, k);
+    if (!generic_type_ok(cx, r, 0)) {
+        return 0;
+    }
+    return count;
+}
+
+// Record `rec` is an owner-generic method static calls bind (index's owner_fits).
+fn owner_record(b: &mut B, rec: u32): bool {
+    return (rec as usize) < b.rf_code.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
+           b.rf_code[rec as usize] == code_owner && b.rf_gen[rec as usize] != 0;
 }
 
 // A signature TypeId generic_call unifies and substitutes: parameters (no `T.Name`
@@ -4515,6 +4569,11 @@ fn type_arg(b: &mut B, cx: &mut C, v: &View, e: u32, i: u32): u32 {
     return type_id(b, cx, t);
 }
 
+// A real Call's type args are written on its type (`Pair<u8>.make()`, D476).
+fn on_type(b: &mut B, v: &View, e: u32): bool {
+    return e < b.n && view::num(v, e, CxfTag.type_args_on_type, 0) != 0;
+}
+
 // Record `rec` is a callable free generic fn (index's code_generic).
 fn generic_record(b: &mut B, rec: u32): bool {
     return (rec as usize) < b.rf_code.len() && (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
@@ -4664,7 +4723,12 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
-    let generic = generic_record(b, rec);
+    let generic = generic_record(b, rec) || owner_record(b, rec);
+    if (on_type(b, v, e) && !owner_record(b, rec)) {
+        // E0901 (args on a type without owner params) / a free generic fn: not ported.
+        punt_tag(b, "expr-tag-".bytes(), CxfTag.type_args_on_type.raw());
+        return;
+    }
     if (!generic && type_args(b, v, e) != 0) {
         say(b, "'".bytes());
         say(b, view::name(v, e));
@@ -4722,14 +4786,23 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     bound.resize_zeroed(count as usize);
     if (type_list(b, v, e) != 0) {
         let written = type_args(b, v, e);
-        if (written != count) {
+        // D476: args on the type bind the owner's params, on an owner method its own (none).
+        let typed = on_type(b, v, e);
+        var want = count;
+        if (owner_record(b, rec) && !typed) {
+            want = 0;
+        }
+        if (written != want) {
             say(b, "'".bytes());
             say(b, view::name(v, e));
             say(b, "' takes ".bytes());
-            number(&mut b.d_msg, count as u64);
+            number(&mut b.d_msg, want as u64);
             say(b, " type argument".bytes());
-            if (count != 1) {
+            if (want != 1) {
                 say(b, "s".bytes());
+            }
+            if (typed) {
+                say(b, " on its type".bytes());
             }
             say(b, ", got ".bytes());
             number(&mut b.d_msg, written as u64);

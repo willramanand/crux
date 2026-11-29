@@ -5888,6 +5888,69 @@ BODY_STATIC_BODIES = 6
 BODY_STATIC_FAILED = 2
 BODY_STATIC_LINES = ['e 4 "Point.make" 107..120 "util.Point"', 'e 4 "Mode.count" 158..170 "i32"',
                      'e 4 "AllocRef.heap" 269..284 "std.memory.alloc_ref.AllocRef"']
+# D-P3.165: static calls of owner-generic methods, args written on the type (`Pair<u8>.make(3)`)
+# or bound from the expected result / the args (`Pair.make(5)`, `Pair.first(p)`).
+BODY_ON_TYPE_FILES = {
+    "main.cx": """module main;
+
+struct Pair<T> {
+    a: T;
+    b: T;
+}
+
+fn Pair.make(x: T): T {
+    return x;
+}
+
+fn Pair.wrap(p: Pair<T>): Pair<T> {
+    return p;
+}
+
+fn Pair.first(self: &Pair<T>): T {
+    return self.a;
+}
+
+fn typed(): u8 {
+    return Pair<u8>.make(3);
+}
+
+fn expect(): u16 {
+    return Pair.make(5);
+}
+
+fn ufcs(p: &Pair<u8>): u8 {
+    return Pair.first(p);
+}
+
+fn wrapped(p: Pair<u8>): u8 {
+    let q = Pair.wrap(p);
+    return q.a;
+}
+
+fn count(): u8 {
+    return Pair<u8, u8>.make(3);
+}
+
+fn mismatch(): u8 {
+    return Pair<u8>.make(true);
+}
+
+fn method_args(): u8 {
+    return Pair.make<u8>(3);
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+BODY_ON_TYPE_WANT = ["'Pair.make' takes 1 type argument on its type, got 2",
+                     "expected u8, found bool", "'Pair.make' takes 0 type arguments, got 1"]
+BODY_ON_TYPE_BODIES = 11
+BODY_ON_TYPE_FAILED = 3
+BODY_ON_TYPE_LINES = ['e 4 "Pair.make" 253..269 "u8"', 'e 4 "Pair.make" 308..320 "u16"',
+                      'e 4 "Pair.first" 368..381 "u8"',
+                      'e 4 "Pair.wrap" 432..444 "main.Pair<u8>"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
                    's 1 "g" "u8[2][3]"', 's 1 "r" "&(main.Point)"']
 
@@ -6084,6 +6147,8 @@ def body_parity(cruxc, work):
                  BODY_SCOPE_BOUND_LINES)
     body_project(cruxc, work, "bodies-static", BODY_STATIC_FILES, BODY_STATIC_BODIES,
                  BODY_STATIC_FAILED, BODY_STATIC_WANT, BODY_STATIC_LINES)
+    body_project(cruxc, work, "bodies-on-type", BODY_ON_TYPE_FILES, BODY_ON_TYPE_BODIES,
+                 BODY_ON_TYPE_FAILED, BODY_ON_TYPE_WANT, BODY_ON_TYPE_LINES)
 
 
 def body_project(cruxc, work, name, files, bodies, failed, want, lines):
