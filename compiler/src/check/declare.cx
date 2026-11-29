@@ -258,6 +258,134 @@ pub struct C {
     g: Generic;
     /// P3.4b s4: fn signatures.
     s: Sig;
+    /// P3.4b s7: conformances.
+    cf: Conf;
+}
+
+/// P3.4b s7 state. Per unit (record_unit / record_bare) its conformances' declare poison (first +
+/// count into `pois`; no_index = unknown) and its statement records' target last names (`mb_*`:
+/// the claims a list conformance may collide with). Per interface (parallel to C.if_name)
+/// `unsafe`, its associated constant count and its requirement names (first + count into
+/// `rq_all`). One unit's run: its fns' checked signatures (sigs_run; index = fn - the unit's
+/// first: ok, the parameter types / names as first + count into `p_type` / `p_name`, the
+/// result), its conformances' poison after the checks, the list entries, and the requirements
+/// of the entry being checked (job_requirements in the interface's home unit, `Self` = `target`).
+struct Conf {
+    u_first: ArrayList<u32>;
+    u_count: ArrayList<u32>;
+    pois: ArrayList<u8>;
+    mb_name: ArrayList<u32>;
+    mb_unit: ArrayList<u32>;
+    if_unsafe: ArrayList<u8>;
+    if_consts: ArrayList<u32>;
+    if_rq_first: ArrayList<u32>;
+    if_rq_count: ArrayList<u32>;
+    rq_all: ArrayList<u32>;
+    /// sig_lines' result (sig_body's last resolved signature).
+    res: u32;
+    lined: bool;
+    /// 1 = checked, 0 = poisoned, 2 = not read here (no sig_lines).
+    fs_ok: ArrayList<u8>;
+    fs_first: ArrayList<u32>;
+    fs_count: ArrayList<u32>;
+    fs_res: ArrayList<u32>;
+    p_type: ArrayList<u32>;
+    p_name: ArrayList<u32>;
+    poisoned: ArrayList<u8>;
+    /// List entries: conformance index, interface, target type, written target / path name ids.
+    e_decl: ArrayList<u32>;
+    e_if: ArrayList<u32>;
+    e_type: ArrayList<u32>;
+    e_target: ArrayList<u32>;
+    e_path: ArrayList<u32>;
+    /// The checked entry's target type and requirements: name, unsafe, parameters (first + count
+    /// into `rp_*`), result + whether it borrows, `from` name id (0 = none), `from a, b` and
+    /// `from p.f` names (first + count into `rq_more` / `rq_fields`).
+    target: u32;
+    rq_name: ArrayList<u32>;
+    rq_unsafe: ArrayList<u8>;
+    rq_first: ArrayList<u32>;
+    rq_count: ArrayList<u32>;
+    rq_res: ArrayList<u32>;
+    rq_res_borrow: ArrayList<u8>;
+    rq_from: ArrayList<u32>;
+    rq_more_first: ArrayList<u32>;
+    rq_more_count: ArrayList<u32>;
+    rq_fields_first: ArrayList<u32>;
+    rq_fields_count: ArrayList<u32>;
+    rp_type: ArrayList<u32>;
+    rp_borrow: ArrayList<u8>;
+    rp_name: ArrayList<u32>;
+    rq_more: ArrayList<u32>;
+    rq_fields: ArrayList<u32>;
+    /// signature_matches scratch: `more` index lists, the method's `from p.f` names.
+    more_a: ArrayList<u32>;
+    more_b: ArrayList<u32>;
+    f_fields: ArrayList<u32>;
+}
+
+fn Conf.new(): Conf {
+    return Conf {
+        u_first: ArrayList<u32>.new(),
+        u_count: ArrayList<u32>.new(),
+        pois: ArrayList<u8>.new(),
+        mb_name: ArrayList<u32>.new(),
+        mb_unit: ArrayList<u32>.new(),
+        if_unsafe: ArrayList<u8>.new(),
+        if_consts: ArrayList<u32>.new(),
+        if_rq_first: ArrayList<u32>.new(),
+        if_rq_count: ArrayList<u32>.new(),
+        rq_all: ArrayList<u32>.new(),
+        res: 0,
+        lined: false,
+        fs_ok: ArrayList<u8>.new(),
+        fs_first: ArrayList<u32>.new(),
+        fs_count: ArrayList<u32>.new(),
+        fs_res: ArrayList<u32>.new(),
+        p_type: ArrayList<u32>.new(),
+        p_name: ArrayList<u32>.new(),
+        poisoned: ArrayList<u8>.new(),
+        e_decl: ArrayList<u32>.new(),
+        e_if: ArrayList<u32>.new(),
+        e_type: ArrayList<u32>.new(),
+        e_target: ArrayList<u32>.new(),
+        e_path: ArrayList<u32>.new(),
+        target: 0,
+        rq_name: ArrayList<u32>.new(),
+        rq_unsafe: ArrayList<u8>.new(),
+        rq_first: ArrayList<u32>.new(),
+        rq_count: ArrayList<u32>.new(),
+        rq_res: ArrayList<u32>.new(),
+        rq_res_borrow: ArrayList<u8>.new(),
+        rq_from: ArrayList<u32>.new(),
+        rq_more_first: ArrayList<u32>.new(),
+        rq_more_count: ArrayList<u32>.new(),
+        rq_fields_first: ArrayList<u32>.new(),
+        rq_fields_count: ArrayList<u32>.new(),
+        rp_type: ArrayList<u32>.new(),
+        rp_borrow: ArrayList<u8>.new(),
+        rp_name: ArrayList<u32>.new(),
+        rq_more: ArrayList<u32>.new(),
+        rq_fields: ArrayList<u32>.new(),
+        more_a: ArrayList<u32>.new(),
+        more_b: ArrayList<u32>.new(),
+        f_fields: ArrayList<u32>.new(),
+    };
+}
+
+// The program-wide records; one unit's run clears its own lists as it starts.
+fn Conf.reset(self: &mut Conf) {
+    self.u_first.clear();
+    self.u_count.clear();
+    self.pois.clear();
+    self.mb_name.clear();
+    self.mb_unit.clear();
+    self.if_unsafe.clear();
+    self.if_consts.clear();
+    self.if_rq_first.clear();
+    self.if_rq_count.clear();
+    self.rq_all.clear();
+    self.res = 0;
 }
 
 /// P3.4b s4 state: per unit (record_bare / record_unit) its fns (first + count into `fn_*`);
@@ -815,6 +943,7 @@ pub fn C.new(): C {
         out: ArrayList<u8>.new(),
         g: Generic.new(),
         s: Sig.new(),
+        cf: Conf.new(),
     };
 }
 
@@ -915,6 +1044,7 @@ fn C.reset(self: &mut C) {
     self.out.clear();
     self.g.reset();
     self.s.reset();
+    self.cf.reset();
 }
 
 /// P3.4b s5: the host's arenas (index = unit), read when a template or alias of another unit
@@ -3544,6 +3674,18 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         }
         c.s.if_at_count.push(c.s.at_name.len() as u32 - c.s.if_at_first[c.s.if_at_first.len() - 1]);
         c.s.if_typed.push(bit(typed));
+        // P3.4b s7: check_conformance_safety, check_associated_consts, E0416's other names.
+        c.cf.if_unsafe.push(bit(flag(v, node, CxfTag.unsafe_interface)));
+        c.cf.if_consts.push(view::count(v, node, CxfTag.constants));
+        c.cf.if_rq_first.push(c.cf.rq_all.len() as u32);
+        let reqs = view::count(v, node, CxfTag.requirements);
+        for (var j: u32 = 0; j < reqs; j += 1) {
+            let rn = child(c, v, node, CxfTag.requirements, j, ast::k_function);
+            if (rn != 0) {
+                c.cf.rq_all.push(c.names.intern(view::name(v, rn)));
+            }
+        }
+        c.cf.if_rq_count.push(c.cf.rq_all.len() as u32 - c.cf.if_rq_first[c.cf.if_rq_first.len() - 1]);
     }
     c.u_if_count[u] = c.if_name.len() as u32 - c.u_if_first[u];
     // P3.4b s4: the unit's fns (after its interfaces in the declaration records).
@@ -3608,6 +3750,18 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         c.s.st_type.push(0);
     }
     c.s.u_st_count[u] = c.made_node.len() as u32;
+    // P3.4b s7: the conformances' declare poison; each statement record's target last name.
+    if (c.cf_poison.len() == view::count(v, root, CxfTag.conformances) as usize) {
+        c.cf.u_first[u] = c.cf.pois.len() as u32;
+        c.cf.pois.extend_from_slice(c.cf_poison.as_slice());
+        c.cf.u_count[u] = c.cf_poison.len() as u32;
+    }
+    for (var i: usize = 0; i < c.made.len(); i += 1) {
+        let made = c.made[i];
+        let id = last_name(c, made);
+        c.cf.mb_name.push(id);
+        c.cf.mb_unit.push(u as u32);
+    }
 }
 
 // adopt_owner_generics' owner_params: the last generic local struct / enum named like the
@@ -3679,6 +3833,8 @@ fn record_bare(c: &mut C, start: usize) {
     c.s.u_fn_count.push(0);
     c.s.u_st_first.push(c.s.st_node.len() as u32);
     c.s.u_st_count.push(0);
+    c.cf.u_first.push(c.cf.pois.len() as u32);
+    c.cf.u_count.push(no_index);
 }
 
 const no_index: u32 = 0xffffffff;
@@ -4733,6 +4889,12 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         c.s.fs_result.push(0);
         c.s.fs_never.push(0);
     }
+    c.cf.fs_ok.clear();
+    c.cf.fs_first.clear();
+    c.cf.fs_count.clear();
+    c.cf.fs_res.clear();
+    c.cf.p_type.clear();
+    c.cf.p_name.clear();
     for (var k = first; k < first + count as usize; k += 1) {
         let node = c.s.fn_node[k];
         if (node == 0) {
@@ -4744,6 +4906,7 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         var r = ok;
         if (c.s.fn_poison[k] == 0) {
             c.s.in_sig = true;
+            c.cf.lined = false;
             r = sig_body(c, v, k);
             c.s.in_sig = false;
             c.s.self_name = 0;
@@ -4757,6 +4920,22 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         if (c.s.fn_poison[k] == 0 && r == ok) {
             record_sig(c, k, node);
         }
+        // P3.4b s7: the checked signature (signature_matches reads it).
+        let fn_ok = c.s.fn_poison[k] == 0 && r == ok && c.cf.lined;
+        if (c.s.fn_poison[k] == 0 && r == ok && !c.cf.lined) {
+            c.cf.fs_ok.push(2);
+        } else {
+            c.cf.fs_ok.push(bit(fn_ok));
+        }
+        c.cf.fs_first.push(c.cf.p_type.len() as u32);
+        if (fn_ok) {
+            c.cf.p_type.extend_from_slice(c.s.p_type.as_slice());
+            c.cf.p_name.extend_from_slice(c.s.p_name.as_slice());
+            c.cf.fs_res.push(c.cf.res);
+        } else {
+            c.cf.fs_res.push(0);
+        }
+        c.cf.fs_count.push(c.cf.p_type.len() as u32 - c.cf.fs_first[c.cf.fs_first.len() - 1]);
         c.f_out.extend_from_slice("  sig ".bytes());
         quote(&mut c.f_out, view::name(v, node));
         if (c.s.fn_poison[k] != 0 || r != ok) {
@@ -4807,6 +4986,719 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
     c.f_out.extend_from_slice(c.diag_text.as_slice());
     c.u_errors[u as usize] = c.errors;
     c.s.done = true;
+    conform_run(c, v, u);
+}
+
+// --- conformances (P3.4b s7) --------------------------------------------------------------------
+// checker.cpp check_statements + check_conformances after the unit's signatures: `conform` /
+// `assoc` lines and their diagnostics (types_dump.cpp end_conformances_unit).
+
+fn conform_run(c: &mut C, v: &View, u: u32) {
+    c.diag_text.clear();
+    c.punt = false;
+    let diags_before = c.diag_count;
+    let root = v.root;
+    let r = conform_unit(c, v, u);
+    if (c.punt) {
+        sig_tail(c, diags_before);
+        return;
+    }
+    if (!recover(c, r)) {
+        return;
+    }
+    let n = view::count(v, root, CxfTag.conformances);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+        if (d == 0 || flag(v, d, CxfTag.statement)) {
+            continue;
+        }
+        if (c.cf.poisoned[i as usize] != 0) {
+            c.f_out.extend_from_slice("  conform list 1\n".bytes());
+        } else {
+            c.f_out.extend_from_slice("  conform list 0\n".bytes());
+        }
+    }
+    c.f_out.extend_from_slice(c.diag_text.as_slice());
+    c.u_errors[u as usize] = c.errors;
+}
+
+// checker.cpp check_conformances' list loops (statements, `type T.Name` definitions and
+// qualified members punt): loop 1 resolves each entry, loop 3 checks its requirements.
+fn conform_unit(c: &mut C, v: &View, u: u32): u8 {
+    let root = v.root;
+    if (c.s.u_st_count[u as usize] != 0) {
+        return punt(c, "conform-statement");
+    }
+    if (view::count(v, root, CxfTag.associated_definitions) != 0) {
+        return punt(c, "conform-assoc");
+    }
+    let fns = view::count(v, root, CxfTag.functions);
+    for (var i: u32 = 0; i < fns; i += 1) {
+        let f = child(c, v, root, CxfTag.functions, i, ast::k_function);
+        if (f != 0 && view::has(v, f, CxfTag.conformance_qualifier)) {
+            return punt(c, "conform-qualified");
+        }
+    }
+    let n = view::count(v, root, CxfTag.conformances);
+    c.cf.poisoned.clear();
+    c.cf.e_decl.clear();
+    c.cf.e_if.clear();
+    c.cf.e_type.clear();
+    c.cf.e_target.clear();
+    c.cf.e_path.clear();
+    if (n == 0) {
+        return ok;
+    }
+    if (c.cf.u_count[u as usize] != n) {
+        return punt(c, "conform-poison");
+    }
+    let first = c.cf.u_first[u as usize] as usize;
+    for (var i: usize = 0; i < n as usize; i += 1) {
+        let p = c.cf.pois[first + i];
+        c.cf.poisoned.push(p);
+    }
+    for (var i: u32 = 0; i < n; i += 1) {
+        let d = child(c, v, root, CxfTag.conformances, i, ast::k_conformance);
+        if (d == 0) {
+            return punt(c, "conform-node");
+        }
+        // A marker override registers apart (register_marker_overrides); a bounded statement
+        // head may be the list form (`Box<T: ops::Eq> impl ops::Eq;`, conditional_conformance).
+        if (marker_override(c, v, root, d)) {
+            continue;
+        }
+        if (view::count(v, d, CxfTag.statement_generics) != 0 || view::count(v, d, CxfTag.target_conditions) != 0) {
+            return punt(c, "conform-conditional");
+        }
+        if (flag(v, d, CxfTag.statement) || c.cf.poisoned[i as usize] != 0) {
+            continue;
+        }
+        let r = conform_entry(c, v, u, root, d, i);
+        if (c.punt) {
+            return stop;
+        }
+        if (r != ok) {
+            c.cf.poisoned[i as usize] = 1;
+            if (!recover(c, r)) {
+                return stop;
+            }
+        }
+    }
+    for (var e: usize = 0; e < c.cf.e_decl.len(); e += 1) {
+        let i = c.cf.e_decl[e] as usize;
+        if (c.cf.poisoned[i] != 0) {
+            continue;
+        }
+        let r = conform_check(c, v, u, e);
+        if (c.punt) {
+            return stop;
+        }
+        if (r != ok) {
+            c.cf.poisoned[i] = 1;
+            if (!recover(c, r)) {
+                return stop;
+            }
+        }
+    }
+    return ok;
+}
+
+// The name after `id`'s last dot.
+fn last_name(c: &mut C, id: u32): u32 {
+    var last = ArrayList<u8>.new();
+    last.extend_from_slice(c.names.bytes_of(id));
+    var at: usize = 0;
+    for (var j: usize = 0; j < last.len(); j += 1) {
+        if (last[j] == b'.') {
+            at = j + 1;
+        }
+    }
+    var tail = ArrayList<u8>.new();
+    tail.extend_from_slice(last.as_slice()[at..last.len()]);
+    return c.names.intern(tail.as_slice());
+}
+
+// Loop 1 for one list conformance `d` (index `i`): resolve_interface (no type arguments),
+// check_conformance_safety, conformance_target (a non-generic owner), the unit's E0418 and
+// claim_conformance; then the entry.
+fn conform_entry(c: &mut C, v: &View, u: u32, root: u32, d: u32, i: u32): u8 {
+    let dstart = v.starts[d as usize];
+    let dend = v.ends[d as usize];
+    let istart = view::num(v, d, CxfTag.interface_span, 0);
+    let iend = view::num(v, d, CxfTag.interface_span_end, 0);
+    if (!view::has(v, d, CxfTag.owner)) {
+        return punt(c, "conform-owner");
+    }
+    let index = view::num(v, d, CxfTag.owner, 0);
+    var owner: u32 = 0;
+    if (flag(v, d, CxfTag.owner_enumeration)) {
+        owner = child(c, v, root, CxfTag.enumerations, index, ast::k_enumeration);
+    } else {
+        owner = child(c, v, root, CxfTag.structures, index, ast::k_structure);
+    }
+    if (owner == 0 || view::count(v, owner, CxfTag.generics) != 0) {
+        return punt(c, "conform-generic");
+    }
+    let it = child(c, v, d, CxfTag.interface_type, 0, ast::k_type);
+    if (it == 0 || v.subs[it as usize] != ast::ty_named) {
+        return sig_span_fail(c, "E0102", "an impl names an interface", istart, iend);
+    }
+    let path = type_name(v, it);
+    let path_id = c.names.intern(path);
+    var dot = path.len();
+    for (var j: usize = 0; j < path.len(); j += 1) {
+        if (path[j] == b'.') {
+            dot = j;
+        }
+    }
+    var home = c.unit;
+    var real = path_id;
+    if (dot != path.len()) {
+        let prefix = c.names.intern(path[0..dot]);
+        let member = c.names.intern(path[dot + 1..path.len()]);
+        let found = exact_member(c, prefix, member);
+        home = (found >> 32) as u32;
+        real = (found & 0xffffffff) as u32;
+        if (home == no_unit) {
+            msg_start(c);
+            msg_text(c, "unknown interface '");
+            c.msg.extend_from_slice(path);
+            msg_text(c, "'");
+            return fail(c, "E0102", istart, iend);
+        }
+    } else if (local_interface(c, v, root, path) == 0) {
+        let unit = c.unit;
+        let s = find_symbol(c, unit, real);
+        if (s != 0 && c.s_kind[s - 1] as u32 == symbol_interface) {
+            home = c.s_unit[s - 1];
+            real = c.s_name[s - 1];
+        }
+    }
+    if (c.u_ok[home as usize] == 0) {
+        return punt(c, "conform-foreign");
+    }
+    var found: usize = 0;
+    let ifirst = c.u_if_first[home as usize] as usize;
+    for (var k = ifirst; k < ifirst + c.u_if_count[home as usize] as usize; k += 1) {
+        if (c.if_name[k] == real) {
+            found = k + 1;
+        }
+    }
+    if (found == 0) {
+        if (slice::eq<u8>(path, "Plain".bytes())) {
+            return sig_span_fail(c, "E0832", "'Plain' is inferred from the type's layout and cannot be implemented", istart, iend);
+        }
+        msg_start(c);
+        msg_text(c, "unknown interface '");
+        c.msg.extend_from_slice(path);
+        msg_text(c, "'");
+        return fail(c, "E0102", istart, iend);
+    }
+    let x = found - 1;
+    if (c.if_poison[x] == 1) {
+        return poison;
+    }
+    if (c.if_poison[x] == 2) {
+        return punt(c, "conform-foreign");
+    }
+    if (c.if_generics[x] != 0) {
+        return punt(c, "conform-args");
+    }
+    var given: u32 = 0;
+    if (view::has(v, it, CxfTag.args)) {
+        let list = view::node_of(v, view::num(v, it, CxfTag.args, 0), ast::k_list, &mut c.bad);
+        if (list == 0) {
+            return stop;
+        }
+        given = view::count(v, list, CxfTag.item);
+    }
+    if (given != 0) {
+        msg_start(c);
+        msg_text(c, "interface ");
+        c.msg.extend_from_slice(path);
+        msg_text(c, " takes 0 type argument(s), ");
+        number(&mut c.msg, given as u64);
+        msg_text(c, " given");
+        return fail(c, "E0102", istart, iend);
+    }
+    if (home != c.unit && c.if_public[x] == 0) {
+        msg_start(c);
+        msg_text(c, "interface '");
+        c.msg.extend_from_slice(path);
+        msg_text(c, "' is private to module ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
+        return fail(c, "E0111", istart, iend);
+    }
+    if (c.s.if_at_count[x] != 0) {
+        return punt(c, "conform-types");
+    }
+    if (c.cf.if_consts[x] != 0) {
+        return punt(c, "conform-consts");
+    }
+    // check_conformance_safety reports and goes on.
+    let unsafe_interface = c.cf.if_unsafe[x] == 1;
+    if (unsafe_interface != flag(v, d, CxfTag.unsafe_marker)) {
+        let name = c.if_name[x];
+        msg_start(c);
+        var code = "E0102";
+        if (unsafe_interface) {
+            msg_text(c, "interface ");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, " is an unsafe interface; write `impl unsafe ");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, "` and keep its documented contract");
+            code = "E0422";
+        } else {
+            msg_text(c, "'unsafe' marks only a conformance to an unsafe interface or Share / Transfer (D703); interface ");
+            c.msg.extend_from_slice(c.names.bytes_of(name));
+            msg_text(c, " is safe");
+        }
+        let r = fail(c, code, dstart, dend);
+        if (!recover(c, r)) {
+            return stop;
+        }
+    }
+    // conformance_target: the owner's own type.
+    let t = child(c, v, d, CxfTag.target, 0, ast::k_type);
+    if (t == 0) {
+        return punt(c, "conform-node");
+    }
+    clear_scope(c);
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, t, view::num(v, d, CxfTag.target_span, 0), view::num(v, d, CxfTag.target_span_end, 0));
+    if (r != ok) {
+        return r;
+    }
+    let target = c.rt;
+    for (var e: usize = 0; e < c.cf.e_decl.len(); e += 1) {
+        if (c.cf.e_if[e] as usize == x && c.cf.e_type[e] == target) {
+            msg_start(c);
+            msg_text(c, "interface ");
+            c.msg.extend_from_slice(path);
+            msg_text(c, " is already declared for ");
+            if (!display_type(c, target)) {
+                return punt(c, "conform-display");
+            }
+            return fail(c, "E0418", dstart, dend);
+        }
+    }
+    // claim_conformance: another module's claim can only be an earlier unit's statement.
+    let tname = c.names.intern(type_name(v, t));
+    let tlast = last_name(c, tname);
+    for (var k: usize = 0; k < c.cf.mb_name.len(); k += 1) {
+        if (c.cf.mb_unit[k] < u && c.cf.mb_name[k] == tlast) {
+            return punt(c, "conform-claim");
+        }
+    }
+    for (var w: u32 = 0; w < u; w += 1) {
+        if (c.u_ok[w as usize] == 0) {
+            return punt(c, "conform-claim");
+        }
+    }
+    c.cf.e_decl.push(i);
+    c.cf.e_if.push(x as u32);
+    c.cf.e_type.push(target);
+    c.cf.e_target.push(tname);
+    c.cf.e_path.push(path_id);
+    return ok;
+}
+
+// The unit whose interfaces hold interface `x`.
+fn if_home(c: &mut C, x: usize): u32 {
+    for (var w: usize = 0; w < c.u_if_first.len(); w += 1) {
+        let first = c.u_if_first[w] as usize;
+        if (x >= first && x < first + c.u_if_count[w] as usize) {
+            return w as u32;
+        }
+    }
+    return no_unit;
+}
+
+// Loop 3 for entry `e`: each requirement's method (`fn T.m`, first by name), E0412 / Poisoned /
+// E0413 operator / signature_matches (E0416, E0413) / E0417.
+fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
+    let root = v.root;
+    let di = c.cf.e_decl[e];
+    let d = child(c, v, root, CxfTag.conformances, di, ast::k_conformance);
+    let dstart = v.starts[d as usize];
+    let dend = v.ends[d as usize];
+    let x = c.cf.e_if[e] as usize;
+    let target = c.cf.e_type[e];
+    let home = if_home(c, x);
+    if (home == no_unit) {
+        return punt(c, "conform-foreign");
+    }
+    c.cf.target = target;
+    let r = at_unit(c, home, job_requirements, x);
+    if (c.punt) {
+        return stop;
+    }
+    if (r != ok) {
+        return punt(c, "conform-req");
+    }
+    // `exposed`: a public interface for a public type (program.structures / enumerations).
+    var type_public = true;
+    let nfirst = c.u_n_first[u as usize] as usize;
+    let ncount = c.u_n_count[u as usize];
+    if (ncount == no_index) {
+        return punt(c, "conform-nominals");
+    }
+    for (var k = nfirst; k < nfirst + ncount as usize; k += 1) {
+        if (c.n_type[k] == target) {
+            type_public = c.n_public[k] == 1;
+        }
+    }
+    let exposed = c.if_public[x] == 1 && type_public;
+    let ops = slice::eq<u8>(c.names.bytes_of(c.u_module[home as usize]), "std.ops".bytes());
+    let ffirst = c.s.u_fn_first[u as usize] as usize;
+    let fcount = c.cf.fs_ok.len();
+    let self_id = c.names.intern("self".bytes());
+    for (var j: usize = 0; j < c.cf.rq_name.len(); j += 1) {
+        let rname = c.cf.rq_name[j];
+        var spelled = ArrayList<u8>.new();
+        spelled.extend_from_slice(c.names.bytes_of(c.cf.e_target[e]));
+        spelled.push(b'.');
+        spelled.extend_from_slice(c.names.bytes_of(rname));
+        let want = c.names.intern(spelled.as_slice());
+        var m = no_index;
+        for (var k: usize = 0; k < fcount; k += 1) {
+            let node = c.s.fn_node[ffirst + k];
+            if (c.s.fn_name[ffirst + k] == want && c.s.fn_member[ffirst + k] == 0 && node != 0 &&
+                !view::has(v, node, CxfTag.receiver_path)) {
+                m = k as u32;
+                break;
+            }
+        }
+        if (m == no_index) {
+            msg_start(c);
+            if (!display_type(c, target)) {
+                return punt(c, "conform-display");
+            }
+            msg_text(c, " impl ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+            msg_text(c, " is missing method '");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "'; define `fn ");
+            c.msg.extend_from_slice(spelled.as_slice());
+            msg_text(c, "`");
+            return fail(c, "E0412", dstart, dend);
+        }
+        let k = m as usize;
+        if (c.cf.fs_ok[k] == 0) {
+            return poison;
+        }
+        if (c.cf.fs_ok[k] != 1) {
+            return punt(c, "conform-method");
+        }
+        let f = c.s.fn_node[ffirst + k];
+        let fstart = v.starts[f as usize];
+        let fend = v.ends[f as usize];
+        if (view::count(v, f, CxfTag.owner_bounds) != 0) {
+            return punt(c, "conform-bounded");
+        }
+        let fres = c.cf.fs_res[k];
+        if (ops && c.types.kind(fres) == table::k_result) {
+            msg_start(c);
+            msg_text(c, "operator method '");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "' cannot declare `fails` (spec 11 Operators: operator methods may trap like built-in arithmetic, not fail)");
+            return fail(c, "E0413", fstart, fend);
+        }
+        if (!conform_matches(c, v, j, k, f, self_id)) {
+            if (c.punt) {
+                return stop;
+            }
+            // Another entry of the same target requiring the same name (spec 11, E0416).
+            for (var o: usize = 0; o < c.cf.e_decl.len(); o += 1) {
+                if (o == e || c.cf.e_target[o] != c.cf.e_target[e]) {
+                    continue;
+                }
+                let ox = c.cf.e_if[o] as usize;
+                let qfirst = c.cf.if_rq_first[ox] as usize;
+                for (var q = qfirst; q < qfirst + c.cf.if_rq_count[ox] as usize; q += 1) {
+                    if (c.cf.rq_all[q] == rname) {
+                        msg_start(c);
+                        msg_text(c, "'");
+                        c.msg.extend_from_slice(c.names.bytes_of(rname));
+                        msg_text(c, "' is required by ");
+                        c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+                        msg_text(c, " and ");
+                        c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[o]));
+                        msg_text(c, " with incompatible signatures for ");
+                        if (!display_type(c, target)) {
+                            return punt(c, "conform-display");
+                        }
+                        msg_text(c, "; one method cannot meet both");
+                        return fail(c, "E0416", fstart, fend);
+                    }
+                }
+            }
+            msg_start(c);
+            msg_text(c, "'");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "' does not match the signature ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+            msg_text(c, " requires (after Self = ");
+            if (!display_type(c, target)) {
+                return punt(c, "conform-display");
+            }
+            msg_text(c, ")");
+            return fail(c, "E0413", fstart, fend);
+        }
+        if (exposed && !flag(v, f, CxfTag.public_symbol)) {
+            msg_start(c);
+            msg_text(c, "'");
+            c.msg.extend_from_slice(c.names.bytes_of(rname));
+            msg_text(c, "' implements public interface ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.cf.e_path[e]));
+            msg_text(c, " for a public type, so it must be 'pub'");
+            return fail(c, "E0417", fstart, fend);
+        }
+    }
+    return ok;
+}
+
+// signature_matches(r = requirement `j`, f = the unit's fn `k`, node `f`): counts, own
+// generics, `unsafe`, every type (TypeIds: Self is the target), then the returned borrow's
+// source: `from a, b` sets, else the one `from` / implicit source, then `from p.f` fields.
+fn conform_matches(c: &mut C, v: &View, j: usize, k: usize, f: u32, self_id: u32): bool {
+    let rfirst = c.cf.rq_first[j] as usize;
+    let rcount = c.cf.rq_count[j] as usize;
+    let ffirst = c.cf.fs_first[k] as usize;
+    let fcount = c.cf.fs_count[k] as usize;
+    var same = rcount == fcount && view::count(v, f, CxfTag.generics) == 0 &&
+        (c.cf.rq_unsafe[j] == 1) == flag(v, f, CxfTag.unsafe_function) && c.cf.rq_res[j] == c.cf.fs_res[k];
+    for (var i: usize = 0; same && i < fcount; i += 1) {
+        same = c.cf.rp_type[rfirst + i] == c.cf.p_type[ffirst + i];
+    }
+    // The method's `from` names.
+    let ftext = view::text(v, string(c, v, f, CxfTag.borrow_from));
+    var ffrom = no_index;
+    if (ftext.len() != 0) {
+        ffrom = c.names.intern(ftext);
+    }
+    let fmore = view::count(v, f, CxfTag.borrow_from_more);
+    let rmore_first = c.cf.rq_more_first[j] as usize;
+    let rmore = c.cf.rq_more_count[j] as usize;
+    if (rmore != 0 || fmore != 0) {
+        c.cf.more_a.clear();
+        for (var i: usize = 0; i < rcount; i += 1) {
+            let name = c.cf.rp_name[rfirst + i];
+            var listed = name == c.cf.rq_from[j];
+            for (var q = rmore_first; q < rmore_first + rmore; q += 1) {
+                listed = listed || c.cf.rq_more[q] == name;
+            }
+            if (listed) {
+                c.cf.more_a.push(i as u32);
+            }
+        }
+        c.cf.more_b.clear();
+        for (var i: usize = 0; i < fcount; i += 1) {
+            let name = c.cf.p_name[ffirst + i];
+            var listed = name == ffrom;
+            for (var q: u32 = 0; q < fmore; q += 1) {
+                let text = view::text(v, view::str_of(v, view::nth(v, f, CxfTag.borrow_from_more, q), &mut c.bad));
+                listed = listed || c.names.intern(text) == name;
+            }
+            if (listed) {
+                c.cf.more_b.push(i as u32);
+            }
+        }
+        same = same && c.cf.more_a.len() == c.cf.more_b.len();
+        for (var i: usize = 0; same && i < c.cf.more_a.len(); i += 1) {
+            same = c.cf.more_a[i] == c.cf.more_b[i];
+        }
+    } else {
+        // from(r): the explicit source, else the first borrowed input (the receiver stops it).
+        var rfound = no_index;
+        for (var i: usize = 0; i < rcount; i += 1) {
+            let name = c.cf.rp_name[rfirst + i];
+            if (c.cf.rq_from[j] != no_index) {
+                if (name == c.cf.rq_from[j]) {
+                    rfound = i as u32;
+                }
+            } else if (c.cf.rp_borrow[rfirst + i] == 1 && rfound == no_index) {
+                rfound = i as u32;
+            }
+            if (c.cf.rq_from[j] == no_index && i == 0 && rfound != no_index && name == self_id) {
+                break;
+            }
+        }
+        if (c.cf.rq_res_borrow[j] == 0) {
+            rfound = no_index;
+        }
+        var ffound = no_index;
+        for (var i: usize = 0; i < fcount; i += 1) {
+            let name = c.cf.p_name[ffirst + i];
+            if (ffrom != no_index) {
+                if (name == ffrom) {
+                    ffound = i as u32;
+                }
+            } else if (ffound == no_index) {
+                let pt = c.cf.p_type[ffirst + i];
+                if (contains_borrow(c, pt)) {
+                    ffound = i as u32;
+                }
+            }
+            if (ffrom == no_index && i == 0 && ffound != no_index && name == self_id) {
+                break;
+            }
+        }
+        let fres = c.cf.fs_res[k];
+        if (!contains_borrow(c, fres)) {
+            ffound = no_index;
+        }
+        same = same && rfound == ffound;
+    }
+    // `from p.f` fields, as written.
+    c.cf.f_fields.clear();
+    let fields = view::count(v, f, CxfTag.borrow_from_fields);
+    for (var q: u32 = 0; q < fields; q += 1) {
+        let text = view::text(v, view::str_of(v, view::nth(v, f, CxfTag.borrow_from_fields, q), &mut c.bad));
+        let id = c.names.intern(text);
+        c.cf.f_fields.push(id);
+    }
+    let qfirst = c.cf.rq_fields_first[j] as usize;
+    let qcount = c.cf.rq_fields_count[j] as usize;
+    same = same && qcount == c.cf.f_fields.len();
+    for (var q: usize = 0; same && q < qcount; q += 1) {
+        same = c.cf.rq_fields[qfirst + q] == c.cf.f_fields[q];
+    }
+    return same;
+}
+
+// job_requirements (the interface's home unit): interface `x`'s requirements with `Self` =
+// `c.cf.target`, resolved as requirement_matches compares them.
+fn conform_requirements(c: &mut C, v: &View, x: usize): u8 {
+    let node = c.s.if_node[x];
+    c.cf.rq_name.clear();
+    c.cf.rq_unsafe.clear();
+    c.cf.rq_first.clear();
+    c.cf.rq_count.clear();
+    c.cf.rq_res.clear();
+    c.cf.rq_res_borrow.clear();
+    c.cf.rq_from.clear();
+    c.cf.rq_more_first.clear();
+    c.cf.rq_more_count.clear();
+    c.cf.rq_fields_first.clear();
+    c.cf.rq_fields_count.clear();
+    c.cf.rp_type.clear();
+    c.cf.rp_borrow.clear();
+    c.cf.rp_name.clear();
+    c.cf.rq_more.clear();
+    c.cf.rq_fields.clear();
+    let reqs = view::count(v, node, CxfTag.requirements);
+    for (var j: u32 = 0; j < reqs; j += 1) {
+        let rn = child(c, v, node, CxfTag.requirements, j, ast::k_function);
+        if (rn == 0) {
+            return punt(c, "conform-req-node");
+        }
+        if (view::count(v, rn, CxfTag.generics) != 0) {
+            return punt(c, "conform-req-generic");
+        }
+        let rstart = v.starts[rn as usize];
+        let rend = v.ends[rn as usize];
+        c.cf.rq_name.push(c.names.intern(view::name(v, rn)));
+        c.cf.rq_unsafe.push(bit(flag(v, rn, CxfTag.unsafe_function)));
+        c.cf.rq_first.push(c.cf.rp_type.len() as u32);
+        let params = view::count(v, rn, CxfTag.parameters);
+        for (var k: u32 = 0; k < params; k += 1) {
+            let p = child(c, v, rn, CxfTag.parameters, k, ast::k_parameter);
+            if (p == 0) {
+                return punt(c, "conform-req-node");
+            }
+            let pt = child(c, v, p, CxfTag.type_, 0, ast::k_type);
+            if (pt == 0) {
+                return punt(c, "conform-req-form");
+            }
+            let r = conform_part(c, v, pt, v.starts[p as usize], v.ends[p as usize]);
+            if (r != ok) {
+                return r;
+            }
+            let t = c.rt;
+            let borrowed = written_borrow(v, pt) || (!mentions_self(c, v, node, pt) && contains_borrow(c, t));
+            c.cf.rp_type.push(t);
+            c.cf.rp_borrow.push(bit(borrowed));
+            c.cf.rp_name.push(c.names.intern(view::name(v, p)));
+        }
+        c.cf.rq_count.push(params);
+        let rt = child(c, v, rn, CxfTag.result, 0, ast::k_type);
+        if (view::has(v, rn, CxfTag.result) && rt == 0) {
+            return punt(c, "conform-req-node");
+        }
+        var never = flag(v, rn, CxfTag.never_result);
+        if (rt != 0 && v.subs[rt as usize] == ast::ty_named && !view::has(v, rt, CxfTag.args) &&
+            slice::eq<u8>(view::name(v, rt), "never".bytes())) {
+            never = true;
+        }
+        if (never) {
+            let vt = void_type(c);
+            c.cf.rq_res.push(vt);
+            c.cf.rq_res_borrow.push(0);
+        } else {
+            let r = conform_part(c, v, rt, rstart, rend);
+            if (r != ok) {
+                return r;
+            }
+            let t = c.rt;
+            let borrowed = written_borrow(v, rt) || (!mentions_self(c, v, node, rt) && contains_borrow(c, t));
+            c.cf.rq_res.push(t);
+            c.cf.rq_res_borrow.push(bit(borrowed));
+        }
+        let from = view::text(v, string(c, v, rn, CxfTag.borrow_from));
+        if (from.len() != 0) {
+            let id = c.names.intern(from);
+            c.cf.rq_from.push(id);
+        } else {
+            c.cf.rq_from.push(no_index);
+        }
+        c.cf.rq_more_first.push(c.cf.rq_more.len() as u32);
+        let more = view::count(v, rn, CxfTag.borrow_from_more);
+        for (var m: u32 = 0; m < more; m += 1) {
+            let text = view::text(v, view::str_of(v, view::nth(v, rn, CxfTag.borrow_from_more, m), &mut c.bad));
+            let id = c.names.intern(text);
+            c.cf.rq_more.push(id);
+        }
+        c.cf.rq_more_count.push(more);
+        c.cf.rq_fields_first.push(c.cf.rq_fields.len() as u32);
+        let fields = view::count(v, rn, CxfTag.borrow_from_fields);
+        for (var m: u32 = 0; m < fields; m += 1) {
+            let text = view::text(v, view::str_of(v, view::nth(v, rn, CxfTag.borrow_from_fields, m), &mut c.bad));
+            let id = c.names.intern(text);
+            c.cf.rq_fields.push(id);
+        }
+        c.cf.rq_fields_count.push(fields);
+    }
+    return ok;
+}
+
+// One requirement part resolved quietly with `Self` = the target: a diagnostic it would
+// report is the requirement loop's (its interface would be poisoned), so it punts.
+fn conform_part(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
+    let errors = c.errors;
+    let count = c.diag_count;
+    let len = c.diag_text.len();
+    clear_scope(c);
+    c.s.in_sig = true;
+    c.s.self_type = c.cf.target;
+    c.s.self_name = 0;
+    c.s.self_node = 0;
+    c.depth = 0;
+    c.pointee = false;
+    let r = resolve(c, v, t, start, end);
+    c.s.in_sig = false;
+    c.s.self_type = 0;
+    if (c.punt) {
+        return stop;
+    }
+    if (r != ok || c.diag_count != count) {
+        c.errors = errors;
+        c.diag_count = count;
+        c.diag_text.truncate(len);
+        return punt(c, "conform-req");
+    }
+    return ok;
 }
 
 // One global of the signatures loop: `f_tmp` gets `"link" "type" dllimport`.
@@ -6075,6 +6967,8 @@ fn sig_sealed(c: &mut C, v: &View, node: u32, name: Slice<u8>, dot: usize, seale
 fn sig_lines(c: &mut C, result: u32, never: bool) {
     c.s.fs_last = result;
     c.s.fs_last_never = never;
+    c.cf.res = result;
+    c.cf.lined = true;
     for (var i: usize = 0; i < c.s.p_type.len(); i += 1) {
         c.f_tmp.extend_from_slice("    param ".bytes());
         quote(&mut c.f_tmp, c.names.bytes_of(c.s.p_name[i]));
@@ -8890,6 +9784,7 @@ const job_alias: u8 = 0;
 const job_expand: u8 = 1;
 const job_instance: u8 = 2;
 const job_field: u8 = 3;
+const job_requirements: u8 = 4;
 
 fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
     let asts = c.g.asts;
@@ -8959,6 +9854,8 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
         r = expand_alias(c, v, x);
     } else if (job == job_field) {
         r = field_named(c, v, x);
+    } else if (job == job_requirements) {
+        r = conform_requirements(c, v, x);
     } else {
         r = build_instance(c, v, x);
     }

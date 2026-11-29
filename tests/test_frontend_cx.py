@@ -2522,6 +2522,98 @@ fn main(): i32 {
 """,
 }
 
+# P3.4b s7 carry: the conformance checks this side does not port yet tail the unit after its
+# signatures (frontend_diff counts them); each port drops its reason here.
+S7_TAILS = ("conform-statement", "conform-qualified")
+
+# P3.4b s7 (check_conformances' list loops): resolve_interface errors, unsafe marker, E0418,
+# then each requirement's `fn T.m`: missing, mismatched (borrow source too), shared names, pub.
+CONFORM_FILES = {
+    "main.cx": """module main;
+
+pub interface Area {
+    fn area(self: &Self): i32;
+}
+
+pub interface Named {
+    fn name(self: &Self): &u8 from self;
+    fn area(self: &Self): i64;
+}
+
+unsafe interface Raw {
+    fn raw(self: &Self): i32;
+}
+
+pub struct Good impl Area, Raw {
+    n: i32;
+}
+
+pub fn Good.area(self: &Self): i32 {
+    return self.n;
+}
+
+fn Good.raw(self: &Self): i32 {
+    return 1;
+}
+
+pub struct Empty impl Area {
+    n: i32;
+}
+
+struct Wrong impl Area {
+    n: i32;
+}
+
+fn Wrong.area(self: &Wrong): u8 {
+    return 0;
+}
+
+pub struct Both impl Area, Named {
+    n: u8;
+}
+
+pub fn Both.area(self: &Self): i32 {
+    return 0;
+}
+
+pub fn Both.name(self: &Self): &u8 {
+    return &self.n;
+}
+
+pub struct Hidden impl Area {
+    n: i32;
+}
+
+fn Hidden.area(self: &Self): i32 {
+    return 2;
+}
+
+struct Twice impl Area, Area {
+    n: i32;
+}
+
+fn Twice.area(self: &Self): i32 {
+    return 3;
+}
+
+enum Mark impl Missing, Plain {
+    one,
+}
+
+struct Safe impl unsafe Area {
+    n: i32;
+}
+
+fn Safe.area(self: &Self): i32 {
+    return 4;
+}
+
+fn main(): i32 {
+    return 0;
+}
+""",
+}
+
 
 # P3.4a carry (c) c2: scalar bodies (literals, numerics, operators, casts, let, assign, if, while,
 # for, ranges): one clean body + one failing body per ported diagnostic.
@@ -3019,7 +3111,7 @@ def crux_checker(cruxc, work):
     # P3.4a carry: conformance statements (desugar_statements), bounded members (owner bounds)
     # and marker overrides (register_marker_overrides over the unit's source text).
     for name, (text, want) in CARRY_FILES.items():
-        types_parity(cruxc, work, name, {"main.cx": text}, want)
+        types_parity(cruxc, work, name, {"main.cx": text}, want, S7_TAILS)
     types_parity(cruxc, work, "bounds", BOUNDS_FILES, [
         'generics struct "Plainly" 0', 'bound "T" 0 1 0 0 0 100', 'bound "U" 1 0 0 0 0 100',
         'bound "W" 0 0 1 1 0 -', '"main.Show" "util.Eq2" "util.Ord2"',
@@ -3034,7 +3126,8 @@ def crux_checker(cruxc, work):
         "bound util::Pair3 needs its type argument(s): write `T: util::Pair3<..>`",
         "duplicate bound 'util::Eq2'", '"crux_fn_main$V.util::Mul2<f32>.mul"',
         "'util::NotI' is not an interface", 'generics struct "Scaled" 0',
-        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"])
+        'bound "U" 0 0 0 0 0 - "util.Mul2" "main.Show"', "interface type arguments are types"],
+        S7_TAILS)
     # P3.4b s3: the field loops' resolved field types and diagnostics.
     types_parity(cruxc, work, "fields", FIELDS_FILES, [
         'fields struct "Ok" 0', 'field "c" "i32*?"', 'field "t" "&mut (main.Ok)"', 'field "e" "Result<i32,util.Err>"',
@@ -3134,7 +3227,7 @@ def crux_checker(cruxc, work):
         "already defined for util::Other (inherent, field or another conformance)",
         "already defined for util::Fld (inherent, field or another conformance)",
         "'from' field 'zz' is not a ref struct field", "'from' must name a borrowed field",
-        "a mutable returned borrow requires an exclusive input"])
+        "a mutable returned borrow requires an exclusive input"], S7_TAILS)
     types_parity(cruxc, work, "closure-bounds", CLOSURE_FILES, [
         'sig "apply" 0', 'bound "F" 0 0 0 0 0 011', 'bound "F" 0 0 1 0 0 011', 'bound "F" 0 0 0 1 0 -',
         'sig "through" 0', 'sig "keep" 1', "returning a reference to a ref struct is not supported yet",
@@ -3232,7 +3325,17 @@ def crux_checker(cruxc, work):
         "Simd lane count must be 1 to 64 (D-H7.1), found 65"])
     types_parity(cruxc, work, "qualified-members", QUALIFIED_FILES, [
         'sig "u32.show" 0', 'param "self" "&(u32)"', 'sig "i64.show" 1',
-        "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"])
+        "'i64.Show.show' is not a requirement of a conformance of i64 (qualifier names no conformance statement here)"], S7_TAILS)
+    types_parity(cruxc, work, "list-conformances", CONFORM_FILES, [
+        "conform list 0", "conform list 1",
+        "is missing method 'area'; define `fn Empty.area`",
+        "'area' does not match the signature Area requires (after Self = main::Wrong)",
+        "'area' is required by Named and Area with incompatible signatures",
+        "'area' implements public interface Area for a public type, so it must be 'pub'",
+        "interface Area is already declared for",
+        "unknown interface 'Missing'",
+        "interface Raw is an unsafe interface",
+        "'unsafe' marks only a conformance to an unsafe interface"])
     body_parity(cruxc, work)
     hello = work / "hello.cx"
     result = run([cruxc, "check", hello, "--frontend=crux"], work,

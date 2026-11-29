@@ -852,3 +852,22 @@ type-const-arg, non-scalar bound args, owner Fn bounds, named directive constant
 impl targets / C sigs, `p_` display (needs the host's package spellings in the facts). Carry (in order):
 s7 conformances (check_statements / check_conformances / instance requests: new dump facts), s8 c6 + c7,
 `p_` display, then the 0-hit punts above.
+
+s7 design (p3-4b12, D-P3.42). New dump facts: types_dump.cpp end_conformances_unit (checker.cpp, after
+check_conformances): per unit with any, `  conform statement <p>` per statement record, `  conform list
+<p>` per list conformance, `  assoc <p>` per module-scope associated definition, then those checks' diags.
+declare.cx conform_run (end of sigs_run) ports check_conformances for list conformances first (slice
+s7a): loop 1 = resolve_interface error order (E0102 form / unknown / count / value args, E0832 Plain,
+E0111 private, Poisoned), check_conformance_safety (E0422 / E0102, continues), conformance_target
+(owner's resolve), local E0418; loop 3 per requirement = candidate `fn T.m` (first by name, no
+receiver_path / statement) -> E0412 missing, Poisoned, E0413 operator `fails`, signature_matches, E0416
+cross-entry, E0413 mismatch, E0417 pub. Requirement types re-resolve in the interface's home unit
+(at_unit job_requirements) with `Self` = the target (in_sig + self_type), so compare = TypeId equality
+(structural, as requirement_matches over Self / tuples / arrays / compose); borrow sources from written +
+resolved parts as sig_interface computes them. Persisted: per unit its conformances' declare poison
+(record_unit), each fn's checked signature (sigs_run), per interface `unsafe` + const count. Claims: the
+program-wide E0418 can only collide with a statement of an earlier unit (a list target is in its own
+module), so a list target whose name matches such a statement's last name punts `conform-claim`. Punts:
+statements, associated definitions, qualified members, conditional / generic owners, interface args /
+associated types / consts, owner bounds, units not checked here, a requirement whose re-resolve emits a
+diagnostic.
