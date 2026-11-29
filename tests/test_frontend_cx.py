@@ -3375,6 +3375,141 @@ pub fn main(): i32 {
 """,
 }
 
+# P3.4b L3: bounded associated types: the bound resolves at the interface (E0102 / E0101), each definition meets it in the late checks (E0414; concrete, foreign, template instance).
+ASSOC_BOUND_FILES = {
+    "lib.cx": """module lib;
+
+pub interface Tag {
+    fn tag(self: &Self): u32;
+}
+
+pub interface Far {
+    type Item: Tag;
+}
+
+pub struct T1 impl Tag {
+    x: u32;
+}
+
+pub fn T1.tag(self: &T1): u32 {
+    return 1;
+}""",
+    "main.cx": """module main;
+
+import lib;
+
+pub interface Device {
+    fn id(self: &Self): u32;
+}
+
+pub interface Rhi {
+    type Dev: Device;
+    fn device(self: &Self): u32;
+}
+
+pub interface Odd {
+    type Raw: Nope;
+}
+
+pub interface Dup {
+    type Raw: Device + Device;
+}
+
+pub struct Gpu impl Device {
+    n: u32;
+}
+
+pub fn Gpu.id(self: &Gpu): u32 {
+    return self.n;
+}
+
+pub struct Vk impl Rhi {
+    k: u32;
+}
+
+type Vk.Dev = Gpu;
+
+pub fn Vk.device(self: &Vk): u32 {
+    return self.k;
+}
+
+pub struct Soft impl Rhi {
+    k: u32;
+}
+
+type Soft.Dev = u32;
+
+pub fn Soft.device(self: &Soft): u32 {
+    return self.k;
+}
+
+u8 impl Rhi;
+
+type u8.Dev = bool;
+
+pub fn u8.device(self: &u8): u32 {
+    return 1;
+}
+
+pub struct Wrap<T> {
+    v: T;
+}
+
+pub struct Good<T> impl Device {
+    v: T;
+}
+
+pub fn Good.id(self: &Self): u32 {
+    return 7;
+}
+
+pub struct Box<T> impl Rhi {
+    v: T;
+}
+
+type Box.Dev = Wrap<T>;
+
+pub fn Box.device(self: &Self): u32 {
+    return 2;
+}
+
+pub struct Fine<T> impl Rhi {
+    v: T;
+}
+
+type Fine.Dev = Good<T>;
+
+pub fn Fine.device(self: &Self): u32 {
+    return 3;
+}
+
+pub struct Bare<T> impl Rhi {
+    v: T;
+}
+
+type Bare.Dev = T;
+
+pub fn Bare.device(self: &Self): u32 {
+    return 4;
+}
+
+pub struct F1 impl lib::Far {
+    x: u32;
+}
+
+type F1.Item = lib::T1;
+
+pub struct F2 impl lib::Far {
+    x: u32;
+}
+
+type F2.Item = i64;
+
+pub fn main(): i32 {
+    return 0;
+}""",
+}
+
 LATE_FILES = {
     "main.cx": """module main;
 import lib;
@@ -5115,6 +5250,12 @@ def crux_checker(cruxc, work):
         "main::A impl lib.Sized is missing associated constant 'W'; add `const A.W: u64 = ..;`",
         "associated constant 'B.N' has type u64, but main::B impl lib.Sized requires u32",
         "'Z' is not an associated constant of an interface this module's conformances of 'D' declare"])
+    types_parity(cruxc, work, "assoc-bounds", ASSOC_BOUND_FILES, [
+        "unknown interface 'Nope' in the bounds of 'Raw'",
+        "duplicate bound 'Device'",
+        "associated type 'Dev' of Rhi is `bool`, which does not implement Device (its bound in the interface)",
+        "is `main::Wrap<T>`, which does not implement Device",
+        "associated type 'Item' of Far is `i64`, which does not implement Tag"])
     types_parity(cruxc, work, "index-pair-output", INDEX_PAIR_FILES, [
         "conform list 0",
         "'index_mut' does not match the signature ops.IndexMut requires (after Self = main::V)"])

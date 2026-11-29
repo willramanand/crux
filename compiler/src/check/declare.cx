@@ -695,6 +695,19 @@ struct Sig {
     if_at_count: ArrayList<u32>;
     at_name: ArrayList<u32>;
     at_ref: ArrayList<u8>;
+    /// R4-2 (D1013) `type Name: B;`: 0 = no bound, 1 = resolved (its interfaces at `at_bi_first`,
+    /// `at_bi_count` in the `g.bi_*` pool), 2 = not resolved here (failed or its sig pass stopped).
+    at_bnd: ArrayList<u8>;
+    at_bi_first: ArrayList<u32>;
+    at_bi_count: ArrayList<u32>;
+    /// check_associated_bounds' pending definitions (pushed in conformance order): unit,
+    /// associated type (`at_*` index), interface, resolved type, span.
+    pb_unit: ArrayList<u32>;
+    pb_at: ArrayList<u32>;
+    pb_if: ArrayList<u32>;
+    pb_type: ArrayList<u32>;
+    pb_start: ArrayList<u32>;
+    pb_end: ArrayList<u32>;
     nf_at: ArrayList<u32>;
     nf_count: ArrayList<u32>;
     /// 1 = no annotation on the struct or a field (its C size is its fields' sizes).
@@ -755,6 +768,15 @@ fn Sig.new(): Sig {
         if_at_count: ArrayList<u32>.new(),
         at_name: ArrayList<u32>.new(),
         at_ref: ArrayList<u8>.new(),
+        at_bnd: ArrayList<u8>.new(),
+        at_bi_first: ArrayList<u32>.new(),
+        at_bi_count: ArrayList<u32>.new(),
+        pb_unit: ArrayList<u32>.new(),
+        pb_at: ArrayList<u32>.new(),
+        pb_if: ArrayList<u32>.new(),
+        pb_type: ArrayList<u32>.new(),
+        pb_start: ArrayList<u32>.new(),
+        pb_end: ArrayList<u32>.new(),
         nf_at: ArrayList<u32>.new(),
         nf_count: ArrayList<u32>.new(),
         nf_plain: ArrayList<u8>.new(),
@@ -807,6 +829,15 @@ fn Sig.reset(self: &mut Sig) {
     self.if_at_count.clear();
     self.at_name.clear();
     self.at_ref.clear();
+    self.at_bnd.clear();
+    self.at_bi_first.clear();
+    self.at_bi_count.clear();
+    self.pb_unit.clear();
+    self.pb_at.clear();
+    self.pb_if.clear();
+    self.pb_type.clear();
+    self.pb_start.clear();
+    self.pb_end.clear();
     self.nf_at.clear();
     self.nf_count.clear();
     self.nf_plain.clear();
@@ -4146,6 +4177,9 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
             if (t != 0) {
                 c.s.at_name.push(c.names.intern(view::name(v, t)));
                 c.s.at_ref.push(bit(flag(v, t, CxfTag.ref)));
+                c.s.at_bnd.push(bit(view::count(v, t, CxfTag.bound) != 0) * 2);
+                c.s.at_bi_first.push(0);
+                c.s.at_bi_count.push(0);
             }
         }
         c.s.if_at_count.push(c.s.at_name.len() as u32 - c.s.if_at_first[c.s.if_at_first.len() - 1]);
@@ -6360,7 +6394,7 @@ fn declares(c: &mut C, x: usize, name: u32): bool {
 
 // One `type T.Name = X;` of a conformance to interface `x` (`am_*` so far, check_statements'
 // impl.types or a list entry's): resolve X, E0101 duplicate, associated_capability_fails;
-// a bounded associated type (check_associated_bounds, later) punts.
+// a bounded one waits for check_associated_bounds (pb_*, late_bound).
 fn assoc_type(c: &mut C, v: &View, d: u32, x: usize, list: bool): u8 {
     let start = v.starts[d as usize];
     let end = v.ends[d as usize];
@@ -6419,8 +6453,16 @@ fn assoc_type(c: &mut C, v: &View, d: u32, x: usize, list: bool): u8 {
             return fail(c, "E0204", start, end);
         }
     }
-    if (c.s.if_typed[x] != 0) {
-        return punt(c, "conform-assoc-bound");
+    // check_associated_bounds runs after every unit's conformances (late_unit).
+    for (var a = at; a < at + c.s.if_at_count[x] as usize; a += 1) {
+        if (c.s.at_name[a] == name && c.s.at_bnd[a] != 0) {
+            c.s.pb_unit.push(c.unit);
+            c.s.pb_at.push(a as u32);
+            c.s.pb_if.push(x as u32);
+            c.s.pb_type.push(ty);
+            c.s.pb_start.push(start);
+            c.s.pb_end.push(end);
+        }
     }
     return ok;
 }
@@ -8340,9 +8382,6 @@ fn storage_refusal(c: &mut C, v: &View, t: u32, written: u32, start: u32, end: u
 // names an associated type; the `from` names and the `ref type` lending rule.
 fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
     let node = c.s.if_node[i];
-    if (c.s.if_typed[i] == 1) {
-        return punt(c, "sig-assoc-bound");
-    }
     c.s.cur_if = (i + 1) as u32;
     clear_scope(c);
     let reqs = view::count(v, node, CxfTag.requirements);
@@ -8426,6 +8465,45 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
                 return sig_span_fail(c, "E0204", "a requirement whose result names a `ref type` borrows the receiver: take `self` and write no `from` (or `from self`)", rstart, rend);
             }
         }
+    }
+    // R4-2 (D1013) associated_type_bound: each `type Name: B1 + B2;` resolves in this module
+    // (no parameters of ours) as a parameter named Name; kept for check_associated_bounds.
+    let types = view::count(v, node, CxfTag.types);
+    let at = c.s.if_at_first[i] as usize;
+    for (var k: u32 = 0; k < types; k += 1) {
+        let t = child(c, v, node, CxfTag.types, k, ast::k_associated_type);
+        if (t == 0) {
+            return stop;
+        }
+        let a = at + k as usize;
+        if (view::count(v, t, CxfTag.bound) == 0) {
+            continue;
+        }
+        let g = child(c, v, t, CxfTag.bound, 0, ast::k_generic);
+        if (g == 0) {
+            return stop;
+        }
+        clear_scope(c);
+        let r = parameter_bounds(c, v, v.root, g, 0, no_index as usize, false);
+        if (r != ok) {
+            return r;
+        }
+        c.s.at_bi_first[a] = c.g.bi_if.len() as u32;
+        c.s.at_bi_count[a] = c.bound_ifs.len() as u32;
+        for (var b: usize = 0; b < c.bound_ifs.len(); b += 1) {
+            c.g.bi_if.push(c.bound_ifs[b]);
+            let from = c.bound_arg_first[b] as usize;
+            var to = c.bound_args.len();
+            if (b + 1 < c.bound_ifs.len()) {
+                to = c.bound_arg_first[b + 1] as usize;
+            }
+            c.g.bi_arg_first.push(c.g.bi_args.len() as u32);
+            c.g.bi_arg_count.push((to - from) as u32);
+            for (var j = from; j < to; j += 1) {
+                c.g.bi_args.push(c.bound_args[j]);
+            }
+        }
+        c.s.at_bnd[a] = 1;
     }
     return ok;
 }
@@ -12891,7 +12969,8 @@ fn requests_run(c: &mut C) {
 
 // P3.4b s8 L1 (D-P3.46): unit `u`'s diagnostics of the checks between the signatures unit
 // loop and the D478 requests (types_dump.cpp begin_instances_dump): check_associated_bounds
-// (its definitions punt conform-assoc-bound), check_c_twins, the HX1.4 import binds (an
+// (late_bound; a bound this side did not resolve punts conform-assoc-bound), check_c_twins,
+// the HX1.4 import binds (an
 // `import m::S` of a static: resolve refuses every clash first, so none reports). False =
 // stopped (a punt tails the unit, or the error limit).
 fn late_unit(c: &mut C, u: u32): bool {
@@ -12900,6 +12979,26 @@ fn late_unit(c: &mut C, u: u32): bool {
     c.errors = c.u_errors[u as usize];
     c.diag_text.clear();
     c.punt = false;
+    for (var k: usize = 0; k < c.s.pb_unit.len(); k += 1) {
+        if (c.s.pb_unit[k] != u) {
+            continue;
+        }
+        let r = late_bound(c, k);
+        c.q.out.extend_from_slice(c.diag_text.as_slice());
+        c.diag_text.clear();
+        if (c.punt) {
+            c.q.out.extend_from_slice("  unsupported-tail ".bytes());
+            c.q.out.extend_from_slice(c.punt_reason.as_slice());
+            c.q.out.push(b'\n');
+            c.punt = false;
+            c.u_errors[u as usize] = c.errors;
+            return false;
+        }
+        if (!recover(c, r)) {
+            c.u_errors[u as usize] = c.errors;
+            return false;
+        }
+    }
     for (var t: usize = 0; t < c.tw_unit.len(); t += 1) {
         if (c.tw_unit[t] != u) {
             continue;
@@ -12943,6 +13042,83 @@ fn late_unit(c: &mut C, u: u32): bool {
     }
     c.u_errors[u as usize] = c.errors;
     return true;
+}
+
+// checker.cpp check_associated_bounds for pending definition `k`: a concrete type meets each
+// interface of its bound (satisfies_bound) or E0414; a generic one (naming its template's
+// parameters) only when written as a template instance whose template has no conformance to
+// a non-generic bound interface. Marker bounds wait for the traits phase (not here).
+fn late_bound(c: &mut C, k: usize): u8 {
+    let a = c.s.pb_at[k] as usize;
+    if (c.s.at_bnd[a] != 1) {
+        return punt(c, "conform-assoc-bound");
+    }
+    let ty = c.s.pb_type[k];
+    let x = c.s.pb_if[k] as usize;
+    let generic = mentions_param(c, ty);
+    if (generic) {
+        let kind = c.types.kind(ty);
+        let i = instance_of(c, ty);
+        if ((kind != table::k_struct && kind != table::k_enum) || i == 0 || c.g.i_nom[i - 1] == tuple_nom) {
+            return ok;
+        }
+    }
+    let first = c.s.at_bi_first[a] as usize;
+    for (var j = first; j < first + c.s.at_bi_count[a] as usize; j += 1) {
+        let bx = c.g.bi_if[j] as usize;
+        if (generic) {
+            if (c.if_generics[bx] != 0) {
+                continue;
+            }
+            let key = conform_key(c, ty);
+            var claimed = false;
+            for (var q: usize = 0; q < c.cf.cl_if.len(); q += 1) {
+                claimed = claimed || (c.cf.cl_if[q] as usize == bx && (c.cf.cl_type[q] == ty || c.cf.cl_type[q] == key));
+            }
+            if (claimed) {
+                continue;
+            }
+        } else {
+            let met = request_meets(c, ty, j);
+            if (c.punt) {
+                return stop;
+            }
+            if (met) {
+                continue;
+            }
+        }
+        msg_start(c);
+        msg_text(c, "associated type '");
+        c.msg.extend_from_slice(c.names.bytes_of(c.s.at_name[a]));
+        msg_text(c, "' of ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+        msg_text(c, " is `");
+        if (!display_type(c, ty)) {
+            return punt(c, "type-display");
+        }
+        msg_text(c, "`, which does not implement ");
+        c.msg.extend_from_slice(c.names.bytes_of(c.if_name[bx]));
+        let af = c.g.bi_arg_first[j] as usize;
+        for (var q = af; q < af + c.g.bi_arg_count[j] as usize; q += 1) {
+            if (q == af) {
+                c.msg.push(b'<');
+            } else {
+                msg_text(c, ", ");
+            }
+            let arg = c.g.bi_args[q];
+            if (!display_type(c, arg)) {
+                return punt(c, "type-display");
+            }
+        }
+        if (c.g.bi_arg_count[j] != 0) {
+            c.msg.push(b'>');
+        }
+        msg_text(c, " (its bound in the interface)");
+        let start = c.s.pb_start[k];
+        let end = c.s.pb_end[k];
+        return fail(c, "E0414", start, end);
+    }
+    return ok;
 }
 
 // Fn ordinal `j` of unit `u` as a fn record (c.s.fn_*), no_index = not recorded here.
