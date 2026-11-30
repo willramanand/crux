@@ -10,6 +10,7 @@
 #include "frontend_cx/host.hpp"
 #include "layout.hpp"
 #include "summary.hpp"
+#include "target.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -85,8 +86,12 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
                 return fail_msg(error, "type name out of bounds");
             }
             // Composite kinds 5..12 carry child TypeIds in `a` (and `b` for Result).
+            // `conform_key` interns `(k_optional=5, a=0, b=0)` as a lookup sentinel.
             if (kind >= 5 && kind <= 12) {
                 const uint32_t a = t.type_a[idx];
+                if (kind == 5 && a == 0 && t.type_b[idx] == 0) {
+                    continue;
+                }
                 if (a == 0 || a > t.type_count || a == id) {
                     return fail_msg(error, "composite type operand out of range");
                 }
@@ -121,11 +126,13 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
                     const uint8_t kind = t.type_kinds[cur - 1];
                     if (kind >= 5 && kind <= 12) {
                         const uint32_t a = t.type_a[cur - 1];
-                        if (color[a] == 1) {
-                            return fail_msg(error, "cyclic type table");
-                        }
-                        if (color[a] == 0) {
-                            stack.emplace_back(a, 0);
+                        if (a != 0) {
+                            if (color[a] == 1) {
+                                return fail_msg(error, "cyclic type table");
+                            }
+                            if (color[a] == 0) {
+                                stack.emplace_back(a, 0);
+                            }
                         }
                         if (kind == 12) {
                             const uint32_t b = t.type_b[cur - 1];
@@ -200,6 +207,61 @@ bool parse_u64(std::string_view text, uint64_t& out) {
         return false;
     }
     out = value;
+    return true;
+}
+
+bool parse_wide(std::string_view text, Wide& out) {
+    if (text.empty()) {
+        return false;
+    }
+    bool neg = false;
+    if (text.front() == '-') {
+        neg = true;
+        text.remove_prefix(1);
+    }
+    if (text.empty()) {
+        return false;
+    }
+    int base = 10;
+    if (text.size() >= 2 && text[0] == '0') {
+        if (text[1] == 'x' || text[1] == 'X') {
+            base = 16;
+            text.remove_prefix(2);
+        } else if (text[1] == 'b' || text[1] == 'B') {
+            base = 2;
+            text.remove_prefix(2);
+        } else if (text[1] == 'o' || text[1] == 'O') {
+            base = 8;
+            text.remove_prefix(2);
+        }
+    }
+    if (text.empty()) {
+        return false;
+    }
+    Wide value = 0;
+    bool any_digit = false;
+    for (char ch : text) {
+        if (ch == '_') {
+            continue;
+        }
+        int digit = -1;
+        if (ch >= '0' && ch <= '9') {
+            digit = ch - '0';
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = ch - 'a' + 10;
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = ch - 'A' + 10;
+        }
+        if (digit < 0 || digit >= base) {
+            return false;
+        }
+        value = value * static_cast<Wide>(base) + static_cast<Wide>(digit);
+        any_digit = true;
+    }
+    if (!any_digit) {
+        return false;
+    }
+    out = neg ? -value : value;
     return true;
 }
 
@@ -926,6 +988,10 @@ class TypeRehydrator {
         return std::move(pending_tuples);
     }
 
+    std::vector<std::unique_ptr<Enumeration>> take_pending_results() {
+        return std::move(pending_results);
+    }
+
     Type from_id(uint32_t id, const std::vector<GenericParam>* generics = nullptr) {
         if (id == 0 || id > tables.type_count) {
             return Type{};
@@ -937,6 +1003,11 @@ class TypeRehydrator {
                    size_t depth = 0) {
         if (name.empty() || name == "void") {
             return canonical_type("void");
+        }
+        if (program.target) {
+            if (const char* scalar = c_scalar_type(*program.target, name)) {
+                return canonical_type(scalar);
+            }
         }
         if (generics) {
             if (auto resolved = resolve_generic_param(name, *generics, false)) {
@@ -969,6 +1040,11 @@ class TypeRehydrator {
         if (name.empty() || name == "void") {
             return canonical_type("void");
         }
+        if (program.target) {
+            if (const char* scalar = c_scalar_type(*program.target, name)) {
+                return canonical_type(scalar);
+            }
+        }
         if (generics) {
             if (auto resolved = resolve_generic_param(name, *generics, false)) {
                 return *resolved;
@@ -990,7 +1066,11 @@ class TypeRehydrator {
             if (comma != std::string_view::npos) {
                 auto val = from_name(trim_ws(inner.substr(0, comma)), generics, depth + 1);
                 auto err = from_name(trim_ws(inner.substr(comma + 1)), generics, depth + 1);
-                return Type::result(std::move(val), std::move(err));
+                Type res = Type::result(std::move(val), std::move(err));
+                if (!type_has_parameter(res)) {
+                    ensure_result_enumeration(res);
+                }
+                return res;
             }
         }
         if (name.starts_with("Simd<") && matching_angle_at_end(name, 4)) {
@@ -1111,6 +1191,47 @@ class TypeRehydrator {
     StringUnorderedMap<Type> by_name;
     StringUnorderedMap<const Structure*> deferred_structures;
     std::vector<std::unique_ptr<Structure>> pending_tuples;
+    StringUnorderedMap<const Enumeration*> deferred_results;
+    std::vector<std::unique_ptr<Enumeration>> pending_results;
+
+    void ensure_result_enumeration(const Type& result_type) {
+        const std::string& name = result_type.name.str();
+        if (parent) {
+            if (parent->deferred_results.find(name) != parent->deferred_results.end()) {
+                return;
+            }
+        }
+        if (deferred_results.find(name) != deferred_results.end()) {
+            return;
+        }
+        if (program.enumerations &&
+            program.enumerations->find(name) != program.enumerations->end()) {
+            return;
+        }
+        auto shape = std::make_unique<Enumeration>();
+        shape->name = result_type.name;
+        shape->type = result_type;
+        shape->public_symbol = true;
+        Variant ok_var{"ok", Span{}, {}}, err_var{"err", Span{}, {}};
+        if (result_type.element && result_type.element->name != "void") {
+            ok_var.fields.push_back({"payload", *result_type.element, Span{}, true});
+        }
+        if (result_type.error) {
+            err_var.fields.push_back({"payload", *result_type.error, Span{}, true});
+        }
+        shape->variants.push_back(std::move(ok_var));
+        shape->variants.push_back(std::move(err_var));
+        if (defer_tuples) {
+            deferred_results.try_emplace(name, shape.get());
+            pending_results.push_back(std::move(shape));
+        } else {
+            if (!program.enumerations) {
+                program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+            }
+            (*program.enumerations)[name] = shape.get();
+            program.result_shapes.push_back(std::move(shape));
+        }
+    }
 
     static bool type_has_parameter(const Type& t) {
         if (t.form == Type::Parameter) {
@@ -1590,6 +1711,12 @@ class TypeRehydrator {
         case 4: // k_scalar
             if (full_name.starts_with("Simd<")) {
                 result = from_name(full_name, generics, 0);
+            } else if (program.target) {
+                if (const char* scalar = c_scalar_type(*program.target, full_name)) {
+                    result = canonical_type(scalar);
+                } else {
+                    result = canonical_type(TypeName(std::string(full_name)));
+                }
             } else {
                 result = canonical_type(TypeName(std::string(full_name)));
             }
@@ -1618,6 +1745,9 @@ class TypeRehydrator {
             break;
         case 12:
             result = Type::result(rehydrate_id(a, generics), rehydrate_id(b, generics));
+            if (!type_has_parameter(result)) {
+                ensure_result_enumeration(result);
+            }
             break;
         case 13: // k_fn
             if (auto parsed = parse_fn_pointer(full_name, generics, 0)) {
@@ -1787,10 +1917,17 @@ bool overlay_stmt(Stmt& st, uint32_t node_idx, const std::vector<FlatNode>& node
 
 void seed_literal_expr(Expr& expr, const Type& expected_type) {
     expr.type = expected_type;
-    if (expr.kind == Expr::Integer) {
-        uint64_t val = 0;
-        if (parse_u64(expr.text, val)) {
-            expr.constant = static_cast<Wide>(val);
+    if (expr.kind == Expr::Unary && expr.text == "-" && expr.args.size() == 1 && expr.args[0]) {
+        seed_literal_expr(*expr.args[0], expected_type);
+        if (expr.args[0]->constant) {
+            expr.constant = -*expr.args[0]->constant;
+        }
+    } else if (expr.kind == Expr::Integer &&
+               (expr.literal == Expr::Literal::Number || expr.literal == Expr::Literal::Char ||
+                expr.literal == Expr::Literal::Byte)) {
+        Wide val = 0;
+        if (parse_wide(expr.text, val)) {
+            expr.constant = val;
         }
     } else if (expr.kind == Expr::Boolean) {
         expr.constant = Wide(expr.text == "true" ? 1 : 0);
@@ -1804,6 +1941,8 @@ struct ProgramLookup {
     std::vector<StringUnorderedMap<const GlobalDeclaration*>> unit_statics;
     std::vector<StringUnorderedMap<size_t>> unit_aliases;
     std::vector<StringUnorderedMap<const Function*>> unit_imported_fns;
+    std::vector<StringUnorderedMap<const Constant*>> unit_imported_consts;
+    std::vector<StringUnorderedMap<const GlobalDeclaration*>> unit_imported_statics;
 
     explicit ProgramLookup(const Program& program) {
         const size_t n = program.units.size();
@@ -1812,6 +1951,8 @@ struct ProgramLookup {
         unit_statics.resize(n);
         unit_aliases.resize(n);
         unit_imported_fns.resize(n);
+        unit_imported_consts.resize(n);
+        unit_imported_statics.resize(n);
         for (size_t u = 0; u < n; ++u) {
             const auto& mod = program.units[u]->module;
             module_to_unit.try_emplace(mod.name, u);
@@ -1842,10 +1983,23 @@ struct ProgramLookup {
                 }
             }
             for (const auto& [alias, sym] : unit.imported_symbols) {
-                if (sym.kind == Unit::ImportedSymbol::Function && sym.unit < n) {
+                if (sym.unit >= n) {
+                    continue;
+                }
+                if (sym.kind == Unit::ImportedSymbol::Function) {
                     if (const auto it = unit_fns[sym.unit].find(sym.name);
                         it != unit_fns[sym.unit].end()) {
                         unit_imported_fns[u].try_emplace(alias, it->second);
+                    }
+                } else if (sym.kind == Unit::ImportedSymbol::Constant) {
+                    if (const auto it = unit_consts[sym.unit].find(sym.name);
+                        it != unit_consts[sym.unit].end()) {
+                        unit_imported_consts[u].try_emplace(alias, it->second);
+                    }
+                } else if (sym.kind == Unit::ImportedSymbol::Static) {
+                    if (const auto it = unit_statics[sym.unit].find(sym.name);
+                        it != unit_statics[sym.unit].end()) {
+                        unit_imported_statics[u].try_emplace(alias, it->second);
                     }
                 }
             }
@@ -1927,6 +2081,7 @@ struct BodyBuilder {
         std::string_view name;
         int symbol = -1;
         bool is_mutable = false;
+        Type type{};
     };
     std::vector<BindingEntry> bindings;
     std::vector<size_t> scope_marks;
@@ -2036,10 +2191,28 @@ struct BodyBuilder {
         } else if (!e->type.name.empty() && e->type.name != "void") {
             e->type = types.from_name(e->type.name.str(), generics);
         }
+        if (e->kind == Expr::Call && (e->text == "ok" || e->text == "err") &&
+            e->type.form == Type::Result) {
+            e->kind = Expr::Variant;
+            e->text = (e->text == "ok") ? ".ok" : ".err";
+        }
         if (e->kind == Expr::Name && (e->type.name.empty() || e->type.name == "void")) {
             if (const auto* fn = find_function(e->text)) {
                 e->type = fn->result;
             }
+        }
+        if (e->kind == Expr::Name && lookup(e->text) < 0 && !find_function(e->text)) {
+            if (e->text.starts_with('.') && e->type.form == Type::Named && program.enumerations) {
+                const auto base_name = strip_generic_args(e->type.name.str());
+                if (program.enumerations->find(base_name) != program.enumerations->end()) {
+                    e->kind = Expr::Variant;
+                }
+            }
+        }
+        const Function* call_callee = (e->kind == Expr::Call) ? find_function(e->text) : nullptr;
+        if (e->kind == Expr::Call && call_callee &&
+            (e->type.name.empty() || e->type.name == "void")) {
+            e->type = call_callee->result;
         }
         for (size_t i = 0; i < e->args.size(); ++i) {
             Type child_hint;
@@ -2048,8 +2221,25 @@ struct BodyBuilder {
                  e->text != "<=" && e->text != ">" && e->text != ">=" && e->text != "&&" &&
                  e->text != "||")) {
                 child_hint = e->type;
+            } else if (e->kind == Expr::Variant && e->type.form == Type::Result && i == 0) {
+                if (e->text == ".ok" && e->type.element) {
+                    child_hint = *e->type.element;
+                } else if (e->text == ".err" && e->type.error) {
+                    child_hint = *e->type.error;
+                }
+            } else if (call_callee && i < call_callee->parameters.size()) {
+                child_hint = call_callee->parameters[i].type;
             }
             e->args[i] = rebuild_expr(src->args[i].get(), child_hint);
+        }
+        if (e->kind == Expr::Binary && e->args.size() == 2 && e->args[0] && e->args[1]) {
+            const bool has0 = !e->args[0]->type.name.empty() && e->args[0]->type.name != "void";
+            const bool has1 = !e->args[1]->type.name.empty() && e->args[1]->type.name != "void";
+            if (has0 && !has1 && src->args[1]) {
+                e->args[1] = rebuild_expr(src->args[1].get(), e->args[0]->type);
+            } else if (!has0 && has1 && src->args[0]) {
+                e->args[0] = rebuild_expr(src->args[0].get(), e->args[1]->type);
+            }
         }
         if ((e->type.name.empty() || e->type.name == "void") && !e->args.empty() &&
             !e->args[0]->type.name.empty() && e->args[0]->type.name != "void") {
@@ -2108,7 +2298,7 @@ struct BodyBuilder {
                 !st->expr->type.name.empty() && st->expr->type.name != "void") {
                 st->type = st->expr->type;
             }
-            st->symbol = declare(st->name, st->mutable_binding);
+            st->symbol = declare(st->name, st->mutable_binding, st->type);
             break;
         case Stmt::Return:
             st->expr = rebuild_expr(src->expr.get(), fn_result);
@@ -2134,7 +2324,7 @@ struct BodyBuilder {
                 st->type = *st->condition->type.element;
             }
             push_scope();
-            st->symbol = declare(st->name);
+            st->symbol = declare(st->name, st->mutable_binding, st->type);
             st->body = rebuild_stmt(src->body.get());
             pop_scope();
             st->otherwise = rebuild_stmt(src->otherwise.get());
@@ -2176,25 +2366,31 @@ struct BodyBuilder {
             scope_marks.pop_back();
         }
     }
-    int declare(std::string_view name, bool is_mutable = false) {
+    int declare(std::string_view name, bool is_mutable = false, const Type& type = Type{}) {
         const int sym = next_symbol++;
         sym_mutable.push_back(is_mutable);
         if (!scope_marks.empty() && !name.empty()) {
-            bindings.push_back({name, sym, is_mutable});
+            bindings.push_back({name, sym, is_mutable, type});
         }
         return sym;
     }
-    int lookup(std::string_view name, bool* mut_out = nullptr) const {
+    int lookup(std::string_view name, bool* mut_out = nullptr, Type* type_out = nullptr) const {
         for (size_t i = bindings.size(); i > 0; --i) {
             if (bindings[i - 1].name == name) {
                 if (mut_out) {
                     *mut_out = bindings[i - 1].is_mutable;
+                }
+                if (type_out) {
+                    *type_out = bindings[i - 1].type;
                 }
                 return bindings[i - 1].symbol;
             }
         }
         if (mut_out) {
             *mut_out = false;
+        }
+        if (type_out) {
+            *type_out = Type{};
         }
         return -1;
     }
@@ -2208,7 +2404,7 @@ struct BodyBuilder {
     }
 
     bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out,
-                              bool& mut_out) const {
+                              bool& mut_out, Type* type_out = nullptr) const {
         auto check_u = [&](size_t uid, std::string_view item) -> bool {
             if (uid < lookup_tables.unit_consts.size()) {
                 if (const auto it = lookup_tables.unit_consts[uid].find(item);
@@ -2216,6 +2412,9 @@ struct BodyBuilder {
                     link_out = it->second->link_name;
                     place_out = false;
                     mut_out = false;
+                    if (type_out) {
+                        *type_out = it->second->type;
+                    }
                     return true;
                 }
                 if (const auto it = lookup_tables.unit_statics[uid].find(item);
@@ -2223,6 +2422,9 @@ struct BodyBuilder {
                     link_out = it->second->link_name;
                     place_out = true;
                     mut_out = it->second->mutable_binding;
+                    if (type_out) {
+                        *type_out = it->second->type;
+                    }
                     return true;
                 }
             }
@@ -2230,6 +2432,30 @@ struct BodyBuilder {
         };
         if (check_u(unit_idx, name)) {
             return true;
+        }
+        if (unit_idx < lookup_tables.unit_imported_consts.size()) {
+            if (const auto it = lookup_tables.unit_imported_consts[unit_idx].find(name);
+                it != lookup_tables.unit_imported_consts[unit_idx].end()) {
+                link_out = it->second->link_name;
+                place_out = false;
+                mut_out = false;
+                if (type_out) {
+                    *type_out = it->second->type;
+                }
+                return true;
+            }
+        }
+        if (unit_idx < lookup_tables.unit_imported_statics.size()) {
+            if (const auto it = lookup_tables.unit_imported_statics[unit_idx].find(name);
+                it != lookup_tables.unit_imported_statics[unit_idx].end()) {
+                link_out = it->second->link_name;
+                place_out = true;
+                mut_out = it->second->mutable_binding;
+                if (type_out) {
+                    *type_out = it->second->type;
+                }
+                return true;
+            }
         }
         if (const auto dots = name.find('.'); dots != std::string_view::npos) {
             if (const auto tu = lookup_tables.target_unit_index(unit_idx, name.substr(0, dots))) {
@@ -2286,6 +2512,17 @@ struct BodyBuilder {
                 }
                 arm->values.push_back(std::move(copied));
             }
+            if (e.text == "if" && e.arms.empty() && !arm->wildcard && arm->values.empty()) {
+                MatchArm::ValuePattern truth;
+                truth.span = arm->span;
+                truth.low = std::make_unique<Expr>();
+                truth.low->kind = Expr::Integer;
+                truth.low->text = "1";
+                truth.low->span = arm->span;
+                truth.low->type = canonical_type("bool");
+                truth.low->constant = Wide{1};
+                arm->values.push_back(std::move(truth));
+            }
             std::string_view vname = arm->variant;
             if (const auto dot = vname.rfind('.'); dot != std::string_view::npos) {
                 vname = vname.substr(dot + 1);
@@ -2331,12 +2568,36 @@ struct BodyBuilder {
                 }
             }
             push_scope();
-            for (const auto& bname : arm->bindings) {
-                arm->symbols.push_back(declare(bname));
+            for (size_t bi = 0; bi < arm->bindings.size(); ++bi) {
+                const Type btype = bi < arm->types.size() ? arm->types[bi] : Type{};
+                arm->symbols.push_back(declare(arm->bindings[bi], false, btype));
             }
             arm->guard = rebuild_expr(src_arm->guard.get(), canonical_type("bool"));
-            arm->expr = rebuild_expr(src_arm->expr.get(), e.type);
-            arm->body = rebuild_stmt(src_arm->body.get(), e.type);
+            if (src_arm->body && src_arm->body->kind == Stmt::Block) {
+                auto block = std::make_unique<Stmt>();
+                block->kind = src_arm->body->kind;
+                block->name = src_arm->body->name;
+                block->op = src_arm->body->op;
+                block->label = src_arm->body->label;
+                block->unsafe_block = src_arm->body->unsafe_block;
+                block->loop_depth = src_arm->body->loop_depth;
+                block->span = src_arm->body->span;
+                block->annotation = src_arm->body->annotation;
+                block->type = types.from_name(src_arm->body->type.name.str(), generics);
+                push_scope();
+                for (size_t si = 0; si < src_arm->body->statements.size(); ++si) {
+                    const bool last =
+                        (si + 1 == src_arm->body->statements.size()) && !src_arm->expr;
+                    block->statements.push_back(
+                        rebuild_stmt(src_arm->body->statements[si].get(), last ? e.type : Type{}));
+                }
+                arm->body = std::move(block);
+                arm->expr = rebuild_expr(src_arm->expr.get(), e.type);
+                pop_scope();
+            } else {
+                arm->body = rebuild_stmt(src_arm->body.get(), src_arm->expr ? Type{} : e.type);
+                arm->expr = rebuild_expr(src_arm->expr.get(), e.type);
+            }
             pop_scope();
             e.arms.push_back(std::move(arm));
         }
@@ -2352,12 +2613,16 @@ struct BodyBuilder {
         } else if (e.kind == Expr::Integer) {
             if (e.type.string_view()) {
                 e.literal = Expr::Literal::Text;
-            } else if (orig && orig->constant) {
-                e.constant = orig->constant;
-            } else {
-                uint64_t val = 0;
-                if (parse_u64(e.text, val)) {
-                    e.constant = static_cast<Wide>(val);
+            } else if (!orig || orig->literal == Expr::Literal::Number ||
+                       orig->literal == Expr::Literal::Char ||
+                       orig->literal == Expr::Literal::Byte) {
+                if (orig && orig->constant) {
+                    e.constant = orig->constant;
+                } else {
+                    Wide val = 0;
+                    if (parse_wide(e.text, val)) {
+                        e.constant = val;
+                    }
                 }
             }
         } else if (e.kind == Expr::Float) {
@@ -2374,11 +2639,21 @@ struct BodyBuilder {
             e.constant = Wide(e.text == "true" ? 1 : 0);
         } else if (e.kind == Expr::Name) {
             bool mut_flag = false;
-            e.symbol = lookup(e.text, &mut_flag);
+            Type sym_type;
+            e.symbol = lookup(e.text, &mut_flag, &sym_type);
             if (e.symbol >= 0) {
                 e.is_place = true;
                 e.mutable_place = mut_flag;
-            } else if (find_static_or_const(e.text, e.link_name, e.is_place, e.mutable_place)) {
+                if ((e.type.name.empty() || e.type.name == "void") && !sym_type.name.empty() &&
+                    sym_type.name != "void") {
+                    e.type = sym_type;
+                }
+            } else if (find_static_or_const(e.text, e.link_name, e.is_place, e.mutable_place,
+                                            &sym_type)) {
+                if ((e.type.name.empty() || e.type.name == "void") && !sym_type.name.empty() &&
+                    sym_type.name != "void") {
+                    e.type = sym_type;
+                }
             } else if (const auto* fn = find_function(e.text)) {
                 e.link_name = fn->link_name;
             }
@@ -2465,6 +2740,12 @@ struct BodyBuilder {
             } else if (e.type.form == Type::Result) {
                 e.result_constructor = true;
                 e.symbol = (vname == "err") ? 1 : 0;
+                e.field_indices.assign(e.args.size(), 0);
+            }
+            if (e.field_indices.size() < e.args.size()) {
+                for (size_t fi = e.field_indices.size(); fi < e.args.size(); ++fi) {
+                    e.field_indices.push_back(fi);
+                }
             }
         } else if (e.kind == Expr::Member && !e.args.empty()) {
             Type base = e.args[0]->type;
@@ -2618,7 +2899,7 @@ struct BodyBuilder {
                 !st->expr->type.name.empty() && st->expr->type.name != "void") {
                 st->type = st->expr->type;
             }
-            st->symbol = declare(st->name, st->mutable_binding);
+            st->symbol = declare(st->name, st->mutable_binding, st->type);
             break;
         case Stmt::Expression:
         case Stmt::Return:
@@ -2642,7 +2923,7 @@ struct BodyBuilder {
                 st->type = *st->condition->type.element;
             }
             push_scope();
-            st->symbol = declare(st->name, st->mutable_binding);
+            st->symbol = declare(st->name, st->mutable_binding, st->type);
             st->body = take_stmt(matched ? matched->body.get() : nullptr);
             pop_scope();
             st->otherwise = take_stmt(matched ? matched->otherwise.get() : nullptr);
@@ -3153,6 +3434,12 @@ bool compute_nominal_layouts(Program& program) {
             return false;
         }
     }
+    for (const auto& shape : program.result_shapes) {
+        if (!shape->type.name.empty() &&
+            !measure_standalone_type(program, active, shape->type, unused, unused_depth)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -3201,6 +3488,10 @@ bool parsed_expr_is_standalone_safe(const Expr* e) {
         return true;
     }
     if (e->kind == Expr::Try || e->kind == Expr::Await) {
+        return false;
+    }
+    if (e->kind == Expr::Move && !e->args.empty() && e->args[0] &&
+        (e->args[0]->kind != Expr::Name || e->args[0]->text.find('.') != std::string::npos)) {
         return false;
     }
     for (const auto& a : e->args) {
@@ -3273,8 +3564,8 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         for (size_t i = 0; i < pt.structs.size(); ++i) {
             const auto& ps = pt.structs[i];
             const auto& s = unit.module.structures[i];
-            if (s.c_enum || ps.poisoned || ps.placeholder || ps.fields_poisoned || !ps.has_fields ||
-                ps.name != s.name || ps.fields.size() != s.fields.size()) {
+            if (s.c_enum || ps.borrows || ps.poisoned || ps.placeholder || ps.fields_poisoned ||
+                !ps.has_fields || ps.name != s.name || ps.fields.size() != s.fields.size()) {
                 return false;
             }
             if (!program.target &&
@@ -3290,8 +3581,8 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         for (size_t i = 0; i < pt.enums.size(); ++i) {
             const auto& pe = pt.enums[i];
             const auto& e = unit.module.enumerations[i];
-            if (pe.poisoned || pe.placeholder || pe.fields_poisoned || !pe.has_fields ||
-                pe.name != e.name || pe.variants.size() != e.variants.size()) {
+            if (pe.borrows || pe.poisoned || pe.placeholder || pe.fields_poisoned ||
+                !pe.has_fields || pe.name != e.name || pe.variants.size() != e.variants.size()) {
                 return false;
             }
             for (size_t vi = 0; vi < pe.variants.size(); ++vi) {
@@ -3314,7 +3605,8 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
                     return false;
                 }
             }
-            if (!is_simple_type_name(pf.result_type)) {
+            if (!is_simple_type_name(pf.result_type) ||
+                pf.result_type.find('&') != std::string_view::npos) {
                 return false;
             }
         }
@@ -3336,7 +3628,7 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         size_t bi = 0;
         for (const auto& f : unit.module.functions) {
             if (f.async_function || f.const_fn || f.test || f.bench || f.default_body_template ||
-                f.builtin) {
+                f.builtin || f.closure || !f.borrow_from.empty() || !f.borrow_from_more.empty()) {
                 return false;
             }
             for (const auto& p : f.parameters) {
@@ -3367,7 +3659,7 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
             }
             if (!node.is_stmt) {
                 if (node.kind == Expr::Try || node.kind == Expr::Await ||
-                    node.kind == Expr::MethodCall) {
+                    node.kind == Expr::MethodCall || node.kind == Expr::PointerMethod) {
                     return false;
                 }
                 if (node.kind == Expr::Call) {
@@ -3687,6 +3979,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     // fallback for any punted body when `had_phases` is true.
     const size_t unit_count = program.units.size();
     std::vector<std::vector<std::unique_ptr<Structure>>> worker_tuples(unit_count);
+    std::vector<std::vector<std::unique_ptr<Enumeration>>> worker_results(unit_count);
     const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
     run_pool(workers, unit_count, [&](size_t u) {
         const auto& pb = bodies_units[u];
@@ -3729,16 +4022,17 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             builder.sort_parsed_exprs();
             builder.push_scope();
             for (auto& p : f.parameters) {
-                p.symbol = builder.declare(p.name, p.mutable_binding);
+                p.symbol = builder.declare(p.name, p.mutable_binding, p.type);
             }
             f.body = builder.build_stmt(body.roots[0], pb.nodes, saved_body.get());
             builder.pop_scope();
         }
         worker_tuples[u] = unit_types.take_pending_tuples();
+        worker_results[u] = unit_types.take_pending_results();
         return true;
     });
 
-    bool added_tuples = false;
+    bool added_nominals = false;
     for (auto& vec : worker_tuples) {
         for (auto& made : vec) {
             if (!made) {
@@ -3749,11 +4043,28 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 found == program.structures->end()) {
                 (*program.structures)[name] = made.get();
                 program.tuple_structures.push_back(std::move(made));
-                added_tuples = true;
+                added_nominals = true;
             }
         }
     }
-    if (!had_phases && added_tuples) {
+    for (auto& vec : worker_results) {
+        for (auto& shape : vec) {
+            if (!shape) {
+                continue;
+            }
+            const std::string& name = shape->name;
+            if (!program.enumerations) {
+                program.enumerations = std::make_unique<StringUnorderedMap<Enumeration*>>();
+            }
+            if (const auto found = program.enumerations->find(name);
+                found == program.enumerations->end()) {
+                (*program.enumerations)[name] = shape.get();
+                program.result_shapes.push_back(std::move(shape));
+                added_nominals = true;
+            }
+        }
+    }
+    if (!had_phases && added_nominals) {
         settle_program_traits(program);
         if (!compute_nominal_layouts(program)) {
             program.phases_complete = false;
