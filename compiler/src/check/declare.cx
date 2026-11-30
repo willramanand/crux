@@ -15825,6 +15825,72 @@ fn self_instance(c: &mut C, n: usize): u8 {
     return r;
 }
 
+/// Resolves `Self` (including `Holder<T>` via `self_instance`) for method/dtor node `f` in unit `u`.
+pub fn fn_self_tid(c: &mut C, v: &View, u: u32, f: u32): u32 {
+    if (u as usize >= c.u_module.len() || f == 0 || f as usize >= v.kinds.len()) {
+        return 0;
+    }
+    let dtarget = view::text(v, view::num(v, f, CxfTag.destructor_target, 0));
+    let fname = view::name(v, f);
+    var first_dot: usize = fname.len();
+    var last_d: usize = fname.len();
+    for (var i: usize = 0; i < fname.len(); i += 1) {
+        if (fname[i] == b'.') {
+            if (first_dot == fname.len()) {
+                first_dot = i;
+            }
+            last_d = i;
+        }
+    }
+    var owner = fname[..0];
+    if (dtarget.len() != 0) {
+        owner = dtarget;
+    } else if (first_dot < fname.len()) {
+        owner = fname[..first_dot];
+    } else {
+        return 0;
+    }
+    var owner_id = c.names.find(owner);
+    if (owner_id == 0 || (registered(c, u, owner_id, 0) == 0 && registered(c, u, owner_id, 1) == 0)) {
+        if (dtarget.len() == 0 && last_d != first_dot && last_d < fname.len()) {
+            owner_id = c.names.find(fname[..last_d]);
+        } else {
+            return 0;
+        }
+    }
+    if (owner_id == 0 || (registered(c, u, owner_id, 0) == 0 && registered(c, u, owner_id, 1) == 0)) {
+        return 0;
+    }
+    let saved_unit = c.unit;
+    let saved_mod = c.module_name;
+    let saved_self = c.s.self_name;
+    let saved_rt = c.rt;
+    let saved_errors = c.errors;
+    let saved_count = c.diag_count;
+    let saved_len = c.diag_text.len();
+    let saved_punt = c.punt;
+    let saved_args = c.g.args.len();
+    c.unit = u;
+    c.module_name = c.u_module[u as usize];
+    c.s.self_name = owner_id;
+    c.punt = false;
+    let r = self_type(c);
+    let out = if (r == ok && !c.punt && c.diag_count == saved_count) { c.rt } else { 0 };
+    c.unit = saved_unit;
+    c.module_name = saved_mod;
+    c.s.self_name = saved_self;
+    c.rt = saved_rt;
+    c.errors = saved_errors;
+    c.diag_count = saved_count;
+    c.diag_text.truncate(saved_len);
+    c.punt = saved_punt;
+    if (!saved_punt) {
+        c.punt_reason.clear();
+    }
+    c.g.args.truncate(saved_args);
+    return out;
+}
+
 // The registered struct (kind 0) / enum (1) `member` of unit `u`: its index + 1 (the last one,
 // as the C++ name map keeps the last registration), 0 = none.
 fn registered(c: &mut C, u: u32, member: u32, kind: u8): usize {
@@ -18071,7 +18137,7 @@ pub fn zero_valid(c: &mut C, t: u32, depth: u32): bool {
     }
     if (k == table::k_optional) {
         let element = c.types.operand(t);
-        return is_pointer(c, element);
+        return is_pointer(c, element) || (c.types.kind(element) == table::k_fn && c_fn(c, element));
     }
     if (k != table::k_struct) {
         return false;

@@ -271,6 +271,7 @@ pub struct B {
     /// The body's fn's pool type parameters (owner + own; declare fn_tparams), g_tp_n = count.
     g_tp: u32;
     g_tp_n: u32;
+    self_tid: u32;
     /// The fn's outcome: stop = failed (a diagnostic) or punted (a reason).
     stop: bool;
     punted: bool;
@@ -433,6 +434,7 @@ pub fn B.new(): B {
         g_linear: false,
         g_tp: 0,
         g_tp_n: 0,
+        self_tid: 0,
         stop: false,
         punted: false,
         spelled: false,
@@ -2306,6 +2308,7 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     b.g_linear = false;
     b.g_tp = 0;
     b.g_tp_n = 0;
+    b.self_tid = declare::fn_self_tid(cx, v, b.unit_index, f);
     let generics = view::count(v, f, CxfTag.generics);
     for (var i: u32 = 0; i < generics; i += 1) {
         let g = view::nth(v, f, CxfTag.generics, i);
@@ -2864,6 +2867,32 @@ fn resolve_expr_type(b: &mut B, cx: &mut C, v: &View, e: u32, prefix: Slice<u8>,
                 b.i_args.push(a);
             }
         }
+    }
+    if (!has_explicit && slice::eq<u8>(prefix, "Self".bytes()) &&
+        (e >= b.n || view::num(v, e, CxfTag.module_segments, 0) == 0) && b.self_tid != 0) {
+        let sk = declare::type_kind(cx, b.self_tid);
+        if (e < b.n && (sk == table::k_struct || sk == table::k_enum) &&
+            v.subs[e as usize] == e_initializer) {
+            var qn = ArrayList<u8>.new();
+            let nid = declare::type_operand(cx, b.self_tid);
+            qn.extend_from_slice(declare::name_text(cx, nid));
+            let qs = qn.as_slice();
+            var cut = qs.len();
+            while (cut > 0 && qs[cut - 1] != b'.') {
+                cut -= 1;
+            }
+            var end_pos = qs.len();
+            for (var j = cut; j < qs.len(); j += 1) {
+                if (qs[j] == b'<') {
+                    end_pos = j;
+                    break;
+                }
+            }
+            let owner_nid = declare::intern_name(cx, qs[cut..end_pos]);
+            touch(b, e);
+            b.n_text[e as usize] = owner_nid + 2;
+        }
+        return b.self_tid;
     }
     var tid = declare::resolve_type_path(cx, b.unit_index, prefix, b.i_args.as_slice()[base..]);
     var status = declare::resolve_type_status(cx);
@@ -4153,9 +4182,6 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         args = view::count(v, e, CxfTag.args);
     } else if (k == e_array_repeat) {
         args = 1;
-        if (repeat_count(v, e) == no_count) {
-            return punt(b, "repeat-count".bytes());
-        }
     } else if (k == e_binary || k == e_index) {
         args = 2;
         if (k == e_index && view::num(v, e, CxfTag.range_index, 0) != 0) {
@@ -4319,6 +4345,19 @@ fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, if_arm: bool): bool {
             if (value as usize > v.string_ends.len()) {
                 return punt(b, "arm-string".bytes());
             }
+        } else if (tag == CxfTag.values.raw()) {
+            if (value == 0 || value as usize >= v.kinds.len() ||
+                v.kinds[value as usize] != ast::k_value_pattern) {
+                return punt(b, "arm-shape".bytes());
+            }
+            let low = view::num(v, value, CxfTag.low, 0);
+            if (!scan_expr(b, cx, v, low)) {
+                return false;
+            }
+            let high = view::num(v, value, CxfTag.high, 0);
+            if (high != 0 && !scan_expr(b, cx, v, high)) {
+                return false;
+            }
         } else if (tag != CxfTag.wildcard.raw() && tag != CxfTag.positional.raw()) {
             return punt_tag(b, "arm-tag-".bytes(), tag);
         }
@@ -4376,7 +4415,8 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         } else if (tag != CxfTag.mutable_binding.raw() && tag != CxfTag.range_for.raw() &&
                    tag != CxfTag.unsafe_block.raw() && tag != CxfTag.destructure_end.raw() &&
                    tag != CxfTag.destructure_part.raw() && tag != CxfTag.for_in.raw() &&
-                   tag != CxfTag.for_exclusive.raw() && tag != CxfTag.for_enumerate.raw()) {
+                   tag != CxfTag.for_exclusive.raw() && tag != CxfTag.for_enumerate.raw() &&
+                   tag != CxfTag.if_let_pattern.raw()) {
             return punt_tag(b, "stmt-tag-".bytes(), tag);
         }
     }
@@ -6802,6 +6842,326 @@ fn check_value_match_block_arm(b: &mut B, cx: &mut C, v: &View, body: u32, termi
     return true;
 }
 
+fn say_ord(b: &mut B, ord: u64, is_signed: bool) {
+    let sign_bit: u64 = 0x8000000000000000;
+    if (is_signed) {
+        if (ord < sign_bit) {
+            say(b, "-".bytes());
+            let v = ord ^ sign_bit;
+            number(&mut b.d_msg, (~v) + 1);
+        } else {
+            number(&mut b.d_msg, ord ^ sign_bit);
+        }
+    } else {
+        number(&mut b.d_msg, ord);
+    }
+}
+
+fn parse_ce_ord(s: Slice<u8>, is_signed: bool): u64 {
+    let sign_bit: u64 = 0x8000000000000000;
+    var i: usize = 0;
+    var neg = false;
+    if (i < s.len() && s[i] == b'-') {
+        neg = true;
+        i += 1;
+    }
+    var mag: u64 = 0;
+    while (i < s.len()) {
+        if (s[i] >= b'0' && s[i] <= b'9') {
+            mag = mag * 10 + (s[i] - b'0') as u64;
+        }
+        i += 1;
+    }
+    if (is_signed) {
+        if (neg) {
+            return ((~mag) + 1) ^ sign_bit;
+        }
+        return mag ^ sign_bit;
+    }
+    return mag;
+}
+
+fn value_pattern_bound(b: &mut B, cx: &mut C, v: &View, val: u32, t: u32, is_signed: bool,
+                       out: &mut u64): bool {
+    let sign_bit: u64 = 0x8000000000000000;
+    expression(b, cx, v, val, t);
+    if (b.stop) {
+        return false;
+    }
+    let vt = ty(b, val);
+    if (vt != t) {
+        say(b, "pattern of type '".bytes());
+        say_type(b, cx, vt);
+        say(b, "' cannot match a '".bytes());
+        say_type(b, cx, t);
+        fail_at(b, cx, v, "E0102".bytes(), val, "' value".bytes());
+        return false;
+    }
+    let cf = cflag(b, val);
+    if (cf != c_int && cf != c_wide) {
+        fail_at(b, cx, v, "E0102".bytes(), val, "a match pattern must be a constant literal".bytes());
+        return false;
+    }
+    let u = i64_bits_u64(cvalue(b, val));
+    *out = if (is_signed) { u ^ sign_bit } else { u };
+    return true;
+}
+
+fn check_value_match(b: &mut B, cx: &mut C, v: &View, e: u32, scrutinee: u32, t: u32,
+                     borrowed: bool, ce_id: u32, ce_dt: u32, expected: u32,
+                     statement_context: bool): bool {
+    if (ce_id == 0 && borrowed) {
+        fail_at(b, cx, v, "E0102".bytes(), scrutinee,
+                "integer and char matches take a value; dereference the scrutinee".bytes());
+        return false;
+    }
+    let is_signed = ce_id == 0 && integer_type(t) && signed(t);
+    let is_ce_signed = ce_id != 0 && integer_type(t) && signed(t);
+    let use_signed = is_signed || is_ce_signed;
+    let sign_bit: u64 = 0x8000000000000000;
+    var iv_lo = ArrayList<u64>.new();
+    var iv_hi = ArrayList<u64>.new();
+    var iv_sp = ArrayList<u32>.new();
+    var iv_se = ArrayList<u32>.new();
+    var iv_arm = ArrayList<u32>.new();
+    var wildcard = false;
+    var all_return = true;
+    var common = expected;
+    var common_set = expected != t_none;
+    let arms = view::count(v, e, CxfTag.arms);
+    for (var i: u32 = 0; i < arms && !b.stop; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        let s = v.starts[arm as usize];
+        let x = v.ends[arm as usize];
+        if (wildcard) {
+            say(b, "a match arm after the catch-all is unreachable".bytes());
+            fail(b, "E0311".bytes(), s, x);
+            return false;
+        }
+        let guarded = view::num(v, arm, CxfTag.guard, 0) != 0;
+        let is_wc = view::num(v, arm, CxfTag.wildcard, 0) != 0;
+        let var_txt = view::num(v, arm, CxfTag.variant, 0);
+        let nv = view::count(v, arm, CxfTag.values);
+        if (is_wc) {
+            wildcard = !guarded;
+        } else if (ce_id != 0 && var_txt != 0) {
+            let written = view::text(v, var_txt);
+            let fc = view::count(v, arm, CxfTag.fields);
+            let mname = if (written.len() > 0 && written[0] == b'.') { written[1..] } else { written };
+            let found = if (written.len() >= 2 && written[0] == b'.' && fc == 0) {
+                declare::c_enum_member_find(cx, ce_id, mname)
+            } else {
+                0
+            };
+            if (found == 0) {
+                say(b, "c enum '".bytes());
+                var qname = ArrayList<u8>.new();
+                let tid_name = declare::type_operand(cx, ce_id);
+                qname.extend_from_slice(declare::name_text(cx, tid_name));
+                let qs = qname.as_slice();
+                var cut = qs.len();
+                while (cut > 0 && qs[cut - 1] != b'.') {
+                    cut -= 1;
+                }
+                say(b, qs[cut..]);
+                say(b, "' has no constant '".bytes());
+                say(b, mname);
+                fail_at(b, cx, v, "E0100".bytes(), arm, "'".bytes());
+                return false;
+            }
+            let val_nid = declare::c_enum_member_val(cx, ce_id, found - 1);
+            let ord = parse_ce_ord(declare::name_text(cx, val_nid), use_signed);
+            if (!guarded) {
+                iv_lo.push(ord);
+                iv_hi.push(ord);
+                iv_sp.push(s);
+                iv_se.push(x);
+                iv_arm.push(i + 1);
+            }
+        } else if (nv == 0) {
+            say(b, "a ".bytes());
+            say_type(b, cx, if (ce_dt != 0) { ce_dt } else { t });
+            fail_at(b, cx, v, "E0102".bytes(), arm,
+                    " match takes literal, `a..=b` range or `_` patterns".bytes());
+            return false;
+        } else {
+            for (var vi: u32 = 0; vi < nv && !b.stop; vi += 1) {
+                let pat = view::nth(v, arm, CxfTag.values, vi);
+                let low_e = follow_replaced(b, view::num(v, pat, CxfTag.low, 0));
+                let high_e_raw = view::num(v, pat, CxfTag.high, 0);
+                let excl = view::num(v, pat, CxfTag.exclusive, 0) != 0;
+                var lo: u64 = 0;
+                if (!value_pattern_bound(b, cx, v, low_e, t, use_signed, &mut lo)) {
+                    return false;
+                }
+                var hi = lo;
+                if (high_e_raw != 0) {
+                    let high_e = follow_replaced(b, high_e_raw);
+                    if (!value_pattern_bound(b, cx, v, high_e, t, use_signed, &mut hi)) {
+                        return false;
+                    }
+                    if (excl) {
+                        if (hi <= lo) {
+                            say(b, "empty range pattern: ".bytes());
+                            say_ord(b, lo, use_signed);
+                            say(b, "..".bytes());
+                            say_ord(b, hi, use_signed);
+                            fail_at(b, cx, v, "E0312".bytes(), pat, " matches no value".bytes());
+                            return false;
+                        }
+                        hi -= 1;
+                    } else if (hi < lo) {
+                        say(b, "empty range pattern: ".bytes());
+                        say_ord(b, lo, use_signed);
+                        say(b, " is above ".bytes());
+                        say_ord(b, hi, use_signed);
+                        fail_node(b, cx, v, "E0312".bytes(), pat);
+                        return false;
+                    }
+                }
+                if (!guarded) {
+                    iv_lo.push(lo);
+                    iv_hi.push(hi);
+                    iv_sp.push(v.starts[pat as usize]);
+                    iv_se.push(v.ends[pat as usize]);
+                    iv_arm.push(i + 1);
+                }
+            }
+        }
+        push_frame(b);
+        let body = view::num(v, arm, CxfTag.body, 0);
+        var arm_type = t_void;
+        var terminates = false;
+        if (body != 0) {
+            terminates = statement(b, cx, v, body, false);
+            if (!statement_context && !b.stop &&
+                !check_value_match_block_arm(b, cx, v, body, terminates, s, x)) {
+                pop_frame(b);
+                return false;
+            }
+        } else {
+            let value = view::num(v, arm, CxfTag.expr, 0);
+            terminates = arm_value(b, cx, v, value, common, statement_context);
+            arm_type = ty(b, value);
+        }
+        pop_frame(b);
+        if (b.stop) {
+            return false;
+        }
+        if (!terminates) {
+            if (!common_set) {
+                common = arm_type;
+                common_set = true;
+            } else if (common != arm_type) {
+                say(b, "match arms must have a common result type".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+        }
+        all_return = all_return && terminates;
+    }
+    if (b.stop) {
+        return false;
+    }
+    // Insertion sort intervals by iv_lo.
+    let ni = iv_lo.len();
+    for (var i: usize = 1; i < ni; i += 1) {
+        let lo = iv_lo[i];
+        let hi = iv_hi[i];
+        let sp = iv_sp[i];
+        let se = iv_se[i];
+        let ar = iv_arm[i];
+        var j = i;
+        while (j > 0 && iv_lo[j - 1] > lo) {
+            iv_lo[j] = iv_lo[j - 1];
+            iv_hi[j] = iv_hi[j - 1];
+            iv_sp[j] = iv_sp[j - 1];
+            iv_se[j] = iv_se[j - 1];
+            iv_arm[j] = iv_arm[j - 1];
+            j -= 1;
+        }
+        iv_lo[j] = lo;
+        iv_hi[j] = hi;
+        iv_sp[j] = sp;
+        iv_se[j] = se;
+        iv_arm[j] = ar;
+    }
+    var has_overlap = false;
+    var ov_lo: u64 = 0;
+    var ov_s: u32 = 0;
+    var ov_e: u32 = 0;
+    if (ni > 1) {
+        var reach: usize = 0;
+        for (var i: usize = 1; i < ni; i += 1) {
+            if (iv_lo[i] <= iv_hi[reach]) {
+                let next_later = iv_sp[i] > iv_sp[reach];
+                let li = if (next_later) { i } else { reach };
+                if (!has_overlap) {
+                    has_overlap = true;
+                    ov_lo = iv_lo[i];
+                    ov_s = iv_sp[li];
+                    ov_e = iv_se[li];
+                }
+            }
+            if (iv_hi[i] > iv_hi[reach]) {
+                reach = i;
+            }
+        }
+    }
+    if (has_overlap) {
+        say(b, "match pattern overlaps an earlier pattern (value ".bytes());
+        say_ord(b, ov_lo, use_signed);
+        fail(b, "E0311".bytes(), ov_s, ov_e);
+        return false;
+    }
+    if (!wildcard) {
+        let is_char = t == t_char;
+        let first_ord = if (is_char) {
+            0 as u64
+        } else if (use_signed) {
+            ((~neg_limit(t)) + 1) ^ sign_bit
+        } else {
+            0 as u64
+        };
+        let last_ord = if (is_char) {
+            0x10ffff as u64
+        } else if (use_signed) {
+            max_u64(t) ^ sign_bit
+        } else {
+            max_u64(t)
+        };
+        var cursor = first_ord;
+        var covered_all = false;
+        for (var i: usize = 0; i < ni; i += 1) {
+            if (iv_lo[i] > cursor) {
+                break;
+            }
+            if (iv_hi[i] >= last_ord) {
+                covered_all = true;
+                break;
+            }
+            if (iv_hi[i] >= cursor) {
+                cursor = iv_hi[i] + 1;
+                if (is_char && cursor >= 0xd800 && cursor <= 0xdfff) {
+                    cursor = 0xe000;
+                }
+            }
+        }
+        if (!covered_all) {
+            say(b, "a ".bytes());
+            say_type(b, cx, t);
+            say(b, " match must cover every value or include a `_` catch-all (first uncovered value ".bytes());
+            say_ord(b, cursor, use_signed);
+            say(b, ")".bytes());
+            fail_node(b, cx, v, "E0310".bytes(), e);
+            return false;
+        }
+    }
+    let res_t = if (common_set) { common } else { t_void };
+    set_type(b, e, res_t);
+    return all_return;
+}
+
 fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement_context: bool): bool {
     if (slice::eq<u8>(view::name(v, e), "if".bytes())) {
         return check_if(b, cx, v, e, expected);
@@ -6829,8 +7189,8 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     }
     if (t < t_ref) {
         if (integer_type(t) || t == t_char) {
-            punt(b, "match-value".bytes());
-            return false;
+            return check_value_match(b, cx, v, e, scrutinee, t, borrowed, 0, 0, expected,
+                                     statement_context);
         }
         fail_at(b, cx, v, "E0102".bytes(), e,
                 "match requires a tagged enum, tuple, or struct scrutinee".bytes());
@@ -6838,6 +7198,67 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     }
     if (rk == table::k_result) {
         return result_match(b, cx, v, e, t, borrowed, rk_form, expected, statement_context);
+    }
+    if (rk == table::k_struct) {
+        let ce_id = b.ty_id[(t - t_ref) as usize];
+        if (declare::is_c_enum(cx, ce_id)) {
+            let arms = view::count(v, e, CxfTag.arms);
+            var fallback = false;
+            for (var i: u32 = 0; i < arms; i += 1) {
+                let arm = view::nth(v, e, CxfTag.arms, i);
+                if (view::num(v, arm, CxfTag.wildcard, 0) != 0 &&
+                    view::num(v, arm, CxfTag.guard, 0) == 0) {
+                    fallback = true;
+                    break;
+                }
+            }
+            let repr_id = declare::distinct_repr(cx, ce_id);
+            let repr_code = code_of(b, cx, repr_id);
+            if (repr_code == t_none) {
+                punt(b, "match-scrutinee".bytes());
+                return false;
+            }
+            if (!fallback) {
+                say(b, "a match on c enum '".bytes());
+                var qname = ArrayList<u8>.new();
+                let tid_name = declare::type_operand(cx, ce_id);
+                qname.extend_from_slice(declare::name_text(cx, tid_name));
+                let qs = qname.as_slice();
+                var cut = qs.len();
+                while (cut > 0 && qs[cut - 1] != b'.') {
+                    cut -= 1;
+                }
+                say(b, qs[cut..]);
+                say(b, "' needs a `_` arm: any ".bytes());
+                say_type(b, cx, repr_code);
+                say(b, " value is a valid '".bytes());
+                say(b, qs[cut..]);
+                fail_at(b, cx, v, "E0604".bytes(), e, "'".bytes());
+                return false;
+            }
+            var inner_arg = scrutinee;
+            let ss = start(b, cx, v, scrutinee);
+            let se = end(b, cx, v, scrutinee);
+            if (borrowed) {
+                let star_id = declare::intern_name(cx, "*".bytes());
+                inner_arg = synth(b, e_dereference, star_id, ss, se, scrutinee, 0, 0, name_id_text);
+                set_type(b, inner_arg, t);
+            }
+            let dr = declare::intern_name(cx, "distinct_repr".bytes());
+            let wrapped = synth(b, e_pointer_method, dr, ss, se, inner_arg, 0, 0, name_id_text);
+            set_type(b, wrapped, repr_code);
+            let af = b.sy_args.len() as u32;
+            b.sy_args.push(wrapped);
+            let rep = synth(b, e_match, 0, v.starts[e as usize], v.ends[e as usize], af, 1, 0,
+                            cc_node_text);
+            let ok_m = check_value_match(b, cx, v, e, scrutinee, repr_code, false, ce_id, t,
+                                         expected, statement_context);
+            let res_t = own_type(b, e);
+            b.n_as[e as usize] = as_replaced;
+            b.n_over[e as usize] = rep;
+            set_type(b, rep, res_t);
+            return ok_m;
+        }
     }
     if (rk != table::k_enum) {
         punt(b, "match-scrutinee".bytes());
@@ -12659,6 +13080,44 @@ fn literal_count(v: &View, n: u32): u64 {
 // checker.cpp ArrayLiteral / ArrayRepeat (D-P3.84): `[a, b]` / `[x; N]` against an expected
 // fixed array T[N], each element checked as T. Simd lanes never reach here (a Simd type has no
 // body type code); a repeat of a non-scalar element punts (copyable / `null` rules).
+fn eval_repeat_count(b: &mut B, cx: &mut C, v: &View, n: u32): u64 {
+    let lit = literal_count(v, n);
+    if (lit != no_count) {
+        return lit;
+    }
+    if (n == 0 || (n as usize) >= v.kinds.len() || v.kinds[n as usize] != ast::k_expr) {
+        return no_count;
+    }
+    if (const_eval(b, cx, v, n, t_usize, 0) && !b.wide && b.value >= 0) {
+        return b.value as u64;
+    }
+    if (v.subs[n as usize] == e_name && view::count(v, n, CxfTag.type_args) == 0) {
+        let name = view::name(v, n);
+        if (!dotted(name)) {
+            let found = constant_named(b, cx, v, name, 0);
+            if (found != 0 && integer_type(constant_type(v, found)) && !b.wide && b.value >= 0) {
+                return b.value as u64;
+            }
+        }
+        let sym = declare::symbol_target(cx, b.unit_index, name);
+        let skind = (sym >> 56) as u32;
+        let target = ((sym >> 32) & 0xffffff) as u32;
+        if (sym != 0xffffffffffffffff && skind == 3 && target != 0xffffff) {
+            var cname = ArrayList<u8>.new();
+            cname.extend_from_slice(declare::name_text(cx, (sym & 0xffffffff) as u32));
+            declare::unit_const_query(cx, b.unit_index, target, cname.as_slice());
+            if (declare::unit_const_status(cx) == 1 && declare::unit_const_kind(cx) == 1 &&
+                !declare::unit_const_neg(cx)) {
+                return declare::unit_const_val(cx);
+            }
+        }
+    }
+    if (const_eval(b, cx, v, n, t_i64, 0) && !b.wide && b.value >= 0) {
+        return b.value as u64;
+    }
+    return no_count;
+}
+
 fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let repeat = v.subs[e as usize] == e_array_repeat;
     if (!repeat && is_simd_code(b, cx, expected)) {
@@ -12704,18 +13163,29 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let given = arg_count(b, cx, v, e);
     if (repeat) {
-        let count = repeat_count(v, e);
+        let n_node = view::num(v, e, CxfTag.count, 0);
+        let count = eval_repeat_count(b, cx, v, n_node);
+        if (count == no_count) {
+            punt(b, "repeat-count".bytes());
+            return;
+        }
         if (count != length as u64) {
             say(b, "repeat literal has ".bytes());
             number(&mut b.d_msg, count);
             say(b, " elements; expected ".bytes());
             number(&mut b.d_msg, length as u64);
-            let n = view::num(v, e, CxfTag.count, 0);
-            fail_node(b, cx, v, "E0102".bytes(), n);
+            fail_node(b, cx, v, "E0102".bytes(), n_node);
             return;
         }
-        if (et >= t_ref) {
-            punt(b, "repeat-element".bytes());
+        let elem0 = arg(b, cx, v, e, 0);
+        if (!declare::settled_copyable(cx, element, b.g_tp, b.g_tp_n) &&
+            !(ref_kind(b, et) == table::k_optional && kind(b, cx, v, elem0) == e_null)) {
+            if (declare::type_parametric(cx, element)) {
+                punt(b, "repeat-element".bytes());
+                return;
+            }
+            fail_at(b, cx, v, "E0102".bytes(), e,
+                    "a repeat literal requires a copyable element type or the constant `null`".bytes());
             return;
         }
     } else if (given != length) {
