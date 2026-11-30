@@ -1111,6 +1111,8 @@ struct Generic {
     tp_marks: ArrayList<u8>;
     tp_if_first: ArrayList<u32>;
     tp_if_count: ArrayList<u32>;
+    tp_fn_sig: ArrayList<u32>;
+    tp_fn_kind: ArrayList<u8>;
     bi_if: ArrayList<u32>;
     bi_arg_first: ArrayList<u32>;
     bi_arg_count: ArrayList<u32>;
@@ -1209,6 +1211,8 @@ fn Generic.new(): Generic {
         tp_marks: ArrayList<u8>.new(),
         tp_if_first: ArrayList<u32>.new(),
         tp_if_count: ArrayList<u32>.new(),
+        tp_fn_sig: ArrayList<u32>.new(),
+        tp_fn_kind: ArrayList<u8>.new(),
         bi_if: ArrayList<u32>.new(),
         bi_arg_first: ArrayList<u32>.new(),
         bi_arg_count: ArrayList<u32>.new(),
@@ -1269,6 +1273,8 @@ fn Generic.reset(self: &mut Generic) {
     self.tp_marks.clear();
     self.tp_if_first.clear();
     self.tp_if_count.clear();
+    self.tp_fn_sig.clear();
+    self.tp_fn_kind.clear();
     self.bi_if.clear();
     self.bi_arg_first.clear();
     self.bi_arg_count.clear();
@@ -4612,6 +4618,8 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
                 c.g.tp_marks.push(0);
                 c.g.tp_if_first.push(c.g.bi_if.len() as u32);
                 c.g.tp_if_count.push(0);
+                c.g.tp_fn_sig.push(0);
+                c.g.tp_fn_kind.push(0);
             } else {
                 record_params(c, v, onode);
             }
@@ -4971,6 +4979,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
             if (sig == 0) {
                 return stop;
             }
+            var fn_params = ArrayList<u32>.new();
             let params = view::count(v, sig, CxfTag.params);
             for (var k: u32 = 0; k < params; k += 1) {
                 let e = child(c, v, sig, CxfTag.params, k, ast::k_type);
@@ -4983,6 +4992,7 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
                 if (r != ok) {
                     return r;
                 }
+                fn_params.push(c.rt);
             }
             let result = sub_type(c, v, sig, CxfTag.element);
             c.depth = 0;
@@ -4990,6 +5000,16 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
             let r = resolve(c, v, result, start, end);
             if (r != ok) {
                 return r;
+            }
+            if (tp != no_index as usize) {
+                var fk: u8 = 1;
+                if (slice::eq<u8>(path, "FnMut".bytes())) {
+                    fk = 2;
+                } else if (slice::eq<u8>(path, "FnOnce".bytes())) {
+                    fk = 3;
+                }
+                c.g.tp_fn_kind[tp] = fk;
+                c.g.tp_fn_sig[tp] = build_fn_tid(c, fn_params.as_slice(), c.rt, false, 0, false);
             }
             closure = true;
             continue;
@@ -5588,6 +5608,8 @@ fn record_params(c: &mut C, v: &View, node: u32) {
         c.g.tp_marks.push(0);
         c.g.tp_if_first.push(c.g.bi_if.len() as u32);
         c.g.tp_if_count.push(0);
+        c.g.tp_fn_sig.push(0);
+        c.g.tp_fn_kind.push(0);
     }
 }
 
@@ -10721,8 +10743,17 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
         return false;
     }
     if (k == table::k_param) {
+        var arg_linear = linear_body;
+        if (scope != no_index && scope_n != 0) {
+            let pname = c.types.operand(arg);
+            for (var i: u32 = scope; i < scope + scope_n; i += 1) {
+                if (c.g.tp_name[i as usize] == pname && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                    arg_linear = (c.g.tp_flags[i as usize] & tp_linear) != 0;
+                }
+            }
+        }
         return (c.types.second(arg) == 0 || (flags & tp_ref) != 0) &&
-               (!linear_body || (flags & tp_linear) != 0);
+               (!arg_linear || (flags & tp_linear) != 0);
     }
     if (k == table::k_dyn && bounded) {
         return false;
@@ -12400,13 +12431,8 @@ pub fn fn_ptr_dyn_kind(c: &mut C, t: u32): u8 {
     if (slice::starts_with<u8>(s, "FnOnce(".bytes())) { return 2; }
     return 0;
 }
-pub fn make_fn_ptr(c: &mut C, tmpl: u32, params: Slice<u32>, result: u32): u32 {
-    let f = fn_of(c, tmpl);
-    if (f == 0) { return 0; }
-    let flags = c.g.f_flags[f - 1];
-    let cabi = (flags & fn_c) != 0;
-    let variadic = (flags & fn_variadic) != 0;
-    let abi = ((flags >> fn_abi_shift) & 7) as u32;
+fn build_fn_tid(c: &mut C, params: Slice<u32>, result: u32, cabi: bool, abi: u32,
+                variadic: bool): u32 {
     var parametric = mentions_param(c, result);
     let base = c.g.args.len();
     for (var i: usize = 0; i < params.len(); i += 1) {
@@ -12443,6 +12469,42 @@ pub fn make_fn_ptr(c: &mut C, tmpl: u32, params: Slice<u32>, result: u32): u32 {
     let tid = intern_fn_tid(c, base, result, cabi, abi, variadic, parametric);
     c.g.args.truncate(base);
     return tid;
+}
+
+pub fn make_fn_ptr(c: &mut C, tmpl: u32, params: Slice<u32>, result: u32): u32 {
+    let f = fn_of(c, tmpl);
+    if (f == 0) { return 0; }
+    let flags = c.g.f_flags[f - 1];
+    let cabi = (flags & fn_c) != 0;
+    let variadic = (flags & fn_variadic) != 0;
+    let abi = ((flags >> fn_abi_shift) & 7) as u32;
+    return build_fn_tid(c, params, result, cabi, abi, variadic);
+}
+
+pub fn param_fn_bound(c: &mut C, scope: u32, scope_n: u32, name_id: u32): u32 {
+    if (scope == no_index || scope_n == 0) {
+        return 0;
+    }
+    for (var i: u32 = 0; i < scope_n; i += 1) {
+        let idx = (scope + i) as usize;
+        if (c.g.tp_name[idx] == name_id && (c.g.tp_flags[idx] & tp_const) == 0) {
+            return c.g.tp_fn_sig[idx];
+        }
+    }
+    return 0;
+}
+
+pub fn param_fn_kind(c: &mut C, scope: u32, scope_n: u32, name_id: u32): u8 {
+    if (scope == no_index || scope_n == 0) {
+        return 0;
+    }
+    for (var i: u32 = 0; i < scope_n; i += 1) {
+        let idx = (scope + i) as usize;
+        if (c.g.tp_name[idx] == name_id && (c.g.tp_flags[idx] & tp_const) == 0) {
+            return c.g.tp_fn_kind[idx];
+        }
+    }
+    return 0;
 }
 
 /// Search conformance methods (`cm_*`) for `target_tid` and `method` (optionally qualified
