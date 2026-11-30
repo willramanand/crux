@@ -18624,6 +18624,10 @@ pub fn type_contains_linear(c: &mut C, t: u32): u8 {
     return walk_contains(c, t, true, &mut seen);
 }
 
+pub fn type_contains_ref_struct(c: &mut C, t: u32): bool {
+    return contains_ref_struct(c, t);
+}
+
 fn walk_contains(c: &mut C, t: u32, check_linear: bool, seen: &mut ArrayList<u32>): u8 {
     if (t == 0 || is_reference(c, t) || is_pointer(c, t)) {
         return 0;

@@ -104,6 +104,7 @@ const s_for: u8 = 7;
 const s_return: u8 = 8;
 const s_break: u8 = 9;
 const s_continue: u8 = 10;
+const s_defer: u8 = 11;
 const s_match: u8 = 12;
 const s_discard: u8 = 13;
 
@@ -2492,6 +2493,9 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
             v.subs[id as usize] == e_name && b.n_over[id as usize] != 0) {
             return 1;
         }
+        if (v.subs[id as usize] == e_new && live(b, id) && b.n_over[id as usize] != 0) {
+            return n + 1;
+        }
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
@@ -2591,6 +2595,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             return b.n_over[id as usize];
         }
         let given = view::count(v, id, CxfTag.args);
+        if (sub == e_new && i == given && live(b, id) && b.n_over[id as usize] != 0) {
+            return b.n_over[id as usize];
+        }
         if (i >= given && defaults_of(b, v, id) != 0) {
             return b.n_over[id as usize] + (i - given);
         }
@@ -2634,7 +2641,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference ||
-               k == e_move || k == e_try || k == e_member || k == e_raw_address) {
+               k == e_move || k == e_try || k == e_member || k == e_raw_address || k == e_new) {
         args = 1;
     } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal ||
                k == e_variant) {
@@ -2670,8 +2677,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             if (k != e_cast || value == 0) {
                 return punt(b, "cast-type".bytes());
             }
-        } else if (tag == CxfTag.field_names.raw() || tag == CxfTag.rest_defaults.raw()) {
-            if (k != e_initializer || value as usize > v.string_ends.len()) {
+        } else if (tag == CxfTag.field_names.raw()) {
+            if ((k != e_initializer && k != e_variant) || value as usize > v.string_ends.len()) {
+                return punt(b, "init-shape".bytes());
+            }
+        } else if (tag == CxfTag.rest_defaults.raw()) {
+            if (k != e_initializer && k != e_variant) {
                 return punt(b, "init-shape".bytes());
             }
         } else if (tag == CxfTag.count.raw()) {
@@ -2716,7 +2727,8 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
         }
     }
     if (seen != args || (k == e_cast && !view::has(v, e, CxfTag.cast_type)) ||
-        (k == e_initializer && view::count(v, e, CxfTag.field_names) != args)) {
+        (k == e_initializer && view::count(v, e, CxfTag.field_names) != args) ||
+        (k == e_variant && args > 0 && view::count(v, e, CxfTag.field_names) != args)) {
         return punt(b, "expr-shape".bytes());
     }
     return true;
@@ -2818,7 +2830,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
         k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
-        k != s_discard && k != s_match) {
+        k != s_defer && k != s_discard && k != s_match) {
         return punt_tag(b, "stmt-kind-".bytes(), k as u32);
     }
     touch(b, s);
@@ -2863,7 +2875,8 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         }
     }
     let has_expr = view::has(v, s, CxfTag.expr);
-    if (((k == s_binding || k == s_expression || k == s_discard || k == s_match) && !has_expr) ||
+    if (((k == s_binding || k == s_expression || k == s_discard || k == s_match || k == s_defer) &&
+         !has_expr) ||
         (k == s_assign && (!has_expr || !view::has(v, s, CxfTag.place))) ||
         ((k == s_if || k == s_if_let) &&
          (!view::has(v, s, CxfTag.condition) || !view::has(v, s, CxfTag.body))) ||
@@ -4198,6 +4211,29 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if (k == s_while || k == s_for) {
         return looping(b, cx, v, s);
     }
+    if (k == s_defer) {
+        let e = view::num(v, s, CxfTag.expr, 0);
+        expression(b, cx, v, e, t_none);
+        if (b.stop) {
+            return false;
+        }
+        let et = ty(b, e);
+        if (et >= t_ref) {
+            let r = declare::type_contains_result(cx, b.ty_id[(et - t_ref) as usize]);
+            if (r == 2) {
+                punt(b, "defer-result".bytes());
+                return false;
+            }
+            if (r == 1) {
+                fail_at(b, cx, v, "E0303".bytes(), s, "a deferred call cannot be fallible".bytes());
+                return false;
+            }
+        }
+        if (kind(b, cx, v, e) != e_call) {
+            fail_at(b, cx, v, "E0106".bytes(), s, "defer requires one call expression".bytes());
+        }
+        return false;
+    }
     if (k == s_break || k == s_continue) {
         jump(b, cx, v, s);
         return false;
@@ -4983,6 +5019,41 @@ fn if_let_parts(b: &mut B, cx: &mut C, v: &View, s: u32, cond: u32, name_kind: u
 // checker.cpp check_match over a plain enum of this unit (D-P3.123): payloadless `.v` / `_`
 // arms (no guards, payload bindings or sub-patterns), block arms in a statement match and
 // expression arms in either; E0311 / E0310 / E0102 in C++ order. Its result: every arm returns.
+fn check_value_match_block_arm(b: &mut B, cx: &mut C, v: &View, body: u32, terminates: bool,
+                                 s: u32, x: u32): bool {
+    var straight = body < b.n && v.subs[body as usize] == s_block;
+    var loop_exit = false;
+    if (straight) {
+        let n = view::count(v, body, CxfTag.statements);
+        for (var i: u32 = 0; i < n; i += 1) {
+            let st = view::nth(v, body, CxfTag.statements, i);
+            let sk = v.subs[st as usize];
+            if (sk == s_binding || sk == s_assign || sk == s_expression || sk == s_discard ||
+                sk == s_return) {
+                continue;
+            }
+            if (sk == s_break || sk == s_continue) {
+                loop_exit = true;
+                straight = false;
+                break;
+            }
+            straight = false;
+            break;
+        }
+    }
+    if (!terminates && !loop_exit) {
+        fail_at(b, cx, v, "E0102".bytes(), s,
+                "a block arm of a value-producing match must leave with `return` or a panic (blocks yield no value); give the value as an expression arm `pattern => value,`".bytes());
+        return false;
+    }
+    if (!straight || !terminates) {
+        fail_at(b, cx, v, "E0901".bytes(), s,
+                "a block arm of a value-producing match supports only straight-line statements ending in `return` or a panic for now (`break` / `continue` / nested control flow: use a match statement)".bytes());
+        return false;
+    }
+    return true;
+}
+
 fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement_context: bool): bool {
     if (slice::eq<u8>(view::name(v, e), "if".bytes())) {
         return check_if(b, cx, v, e, expected);
@@ -5118,12 +5189,13 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         var arm_type = t_void;
         var terminates = false;
         if (body != 0) {
-            if (!statement_context) {
-                // value_match_block_arm (straight-line block arms) is not ported.
-                punt(b, "match-value-block".bytes());
+            terminates = statement(b, cx, v, body, false);
+            if (!statement_context && !b.stop &&
+                !check_value_match_block_arm(b, cx, v, body, terminates, v.starts[arm as usize],
+                                             v.ends[arm as usize])) {
+                pop_frame(b);
                 return false;
             }
-            terminates = statement(b, cx, v, body, false);
         } else {
             let value = view::num(v, arm, CxfTag.expr, 0);
             terminates = arm_value(b, cx, v, value, common, statement_context);
@@ -5301,11 +5373,13 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
         var arm_type = t_void;
         var terminates = false;
         if (body != 0) {
-            if (!statement_context) {
-                punt(b, "match-value-block".bytes());
+            terminates = statement(b, cx, v, body, false);
+            if (!statement_context && !b.stop &&
+                !check_value_match_block_arm(b, cx, v, body, terminates, v.starts[arm as usize],
+                                             v.ends[arm as usize])) {
+                pop_frame(b);
                 return false;
             }
-            terminates = statement(b, cx, v, body, false);
         } else {
             let value = view::num(v, arm, CxfTag.expr, 0);
             terminates = arm_value(b, cx, v, value, common, statement_context);
@@ -6565,7 +6639,11 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     } else if (k == e_variant || (k == e_name && dotted(text(b, cx, v, e)) && !value_root(b, cx, v, e))) {
         let ce = try_c_enum_constant(b, cx, v, e, false);
         if (b.m_inst == 0) {
-            enum_variant(b, cx, v, e, expected);
+            if (k == e_variant && arg_count(b, cx, v, e) > 0) {
+                init_variant(b, cx, v, e, expected);
+            } else {
+                enum_variant(b, cx, v, e, expected);
+            }
         } else if (ce != t_none) {
             // Handled as c_enum constant.
         }
@@ -6624,6 +6702,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         discard check_match(b, cx, v, e, expected, false);
     } else if (k == e_binary) {
         binary(b, cx, v, e, expected);
+    } else if (k == e_new) {
+        new_expr(b, cx, v, e);
     } else if (k != e_place_value) {
         punt_tag(b, "expr-kind-".bytes(), k as u32);
     }
@@ -6715,6 +6795,76 @@ fn result_constructor(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     set_type(b, e, expected);
 }
 
+// checker.cpp Expr::New (`new T { .. }` / `try new T { .. }`).
+fn new_expr(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    let fallible = e < b.n && b.n_text[e as usize] != 0;
+    let a0 = arg(b, cx, v, e, 0);
+    if (kind(b, cx, v, a0) == e_name && starts(text(b, cx, v, a0), "$closure".bytes())) {
+        if (fallible) {
+            fail_at(b, cx, v, "E0901".bytes(), e,
+                    "`try new` of a closure is not supported yet".bytes());
+            return;
+        }
+        punt(b, "new-closure".bytes());
+        return;
+    }
+    expression(b, cx, v, a0, t_none);
+    if (b.stop) {
+        return;
+    }
+    let a0_t = ty(b, a0);
+    let a0_tid = type_id(b, cx, a0_t);
+    if (declare::type_contains_ref_struct(cx, a0_tid)) {
+        fail_at(b, cx, v, "E0207".bytes(), e,
+                "a ref struct cannot be placed in owned storage (`new`)".bytes());
+        return;
+    }
+    let lin = declare::type_contains_linear(cx, a0_tid);
+    if (lin == 2) {
+        punt(b, "new-linear".bytes());
+        return;
+    }
+    if (lin == 1) {
+        if (declare::type_linear_root(cx, a0_tid)) {
+            punt(b, "new-linear".bytes());
+            return;
+        }
+        fail_at(b, cx, v, "E0208".bytes(), e,
+                "a linear value cannot be placed in owned storage (`new`)".bytes());
+        return;
+    }
+    let own_tid = declare::make_type(cx, table::k_owner, a0_tid, 0);
+    let own_code = code_of(b, cx, own_tid);
+    if (own_code == t_none) {
+        punt(b, "new-type".bytes());
+        return;
+    }
+    if (!fallible) {
+        set_type(b, e, own_code);
+        return;
+    }
+    let err_name = declare::find_name(cx, "std.memory.core.AllocError".bytes());
+    let err_tid = if (err_name != 0) { declare::make_type(cx, table::k_enum, err_name, 0) } else { 0 };
+    if (err_tid == 0 || !declare::enum_info_ok(cx, err_tid)) {
+        fail_at(b, cx, v, "E0302".bytes(), e,
+                "`try new` fails `AllocError`: `import std::memory::AllocError;`".bytes());
+        return;
+    }
+    let err_code = code_of(b, cx, err_tid);
+    let res_tid = declare::make_type(cx, table::k_result, own_tid, err_tid);
+    let res_code = code_of(b, cx, res_tid);
+    if (err_code == t_none || res_code == t_none) {
+        punt(b, "new-type".bytes());
+        return;
+    }
+    let om_id = declare::intern_name(cx, ".out_of_memory".bytes());
+    let fail_e = synth(b, e_variant, om_id, v.starts[e as usize], v.ends[e as usize], 0, 0, 0,
+                       name_id_text);
+    set_type(b, fail_e, err_code);
+    b.n_over[e as usize] = fail_e;
+    set_type(b, e, res_code);
+}
+
 // D-P3.88: checker.cpp Try: the enclosing fn fails with the operand's exact error type (an
 // error enum wrapping it punts); the value is the Result's payload.
 fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
@@ -6729,10 +6879,10 @@ fn attempt(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let a = arg(b, cx, v, e, 0);
     let ak = kind(b, cx, v, a);
     if (ak == e_new) {
-        punt(b, "try-new".bytes());
-        return;
-    }
-    if (ak == e_call && a < b.n && result_name(view::name(v, a))) {
+        touch(b, a);
+        b.n_text[a as usize] = declare::intern_name(cx, "try".bytes()) + 2;
+        expression(b, cx, v, a, t_none);
+    } else if (ak == e_call && a < b.n && result_name(view::name(v, a))) {
         var element = declare::type_operand(cx, rid);
         if (expected != t_none) {
             element = type_id(b, cx, expected);
@@ -9957,10 +10107,7 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let id = b.ty_id[(t - t_ref) as usize];
-    if (declare::is_c_union(cx, id)) {
-        punt(b, "init-union".bytes());
-        return;
-    }
+    let is_union = declare::is_c_union(cx, id);
     if (declare::is_distinct(cx, id) || declare::is_c_enum(cx, id)) {
         punt(b, "init-distinct".bytes());
         return;
@@ -10042,6 +10189,15 @@ fn init_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             break;
         }
         expression(b, cx, v, a, ft);
+    }
+    if (is_union && !b.stop) {
+        if (given != 1) {
+            say(b, "c union initializer must name exactly one member, got ".bytes());
+            number(&mut b.d_msg, given as u64);
+            fail_node(b, cx, v, "E0103".bytes(), e);
+        }
+        b.i_seen.truncate(base);
+        return;
     }
     var filled: u32 = 0;
     var top: u32 = 0;
@@ -12105,63 +12261,90 @@ fn generic_record(b: &mut B, rec: u32): bool {
            b.rf_code[rec as usize] == code_generic;
 }
 
-fn resolve_reexported_method(b: &mut B, cx: &mut C, u: u32, prefix: Slice<u8>, member: Slice<u8>,
-                             out_unit: &mut u32): u32 {
+fn resolve_reexported_method(b: &mut B, cx: &mut C, v: &View, e: u32, u: u32, prefix: Slice<u8>,
+                             member: Slice<u8>, out_unit: &mut u32, out_impl: &mut bool): u32 {
+    *out_impl = false;
     var subdot: usize = 0;
     while (subdot < member.len() && member[subdot] != b'.') {
         subdot += 1;
     }
-    if (subdot == 0 || subdot + 1 >= member.len() || dotted(member[subdot + 1..])) {
+    if (subdot == 0 || subdot + 1 >= member.len()) {
         return no_record;
     }
+    let rest = member[subdot + 1..];
     var qpath = ArrayList<u8>.new();
     qpath.extend_from_slice(prefix);
     qpath.push(b'.');
     qpath.extend_from_slice(member[..subdot]);
-    var empty = ArrayList<u32>.new();
-    let tid = declare::resolve_type_path(cx, u, qpath.as_slice(), empty.as_slice());
+    let use_targs = on_type(b, v, e);
+    let tid = resolve_expr_type(b, cx, v, e, qpath.as_slice(), t_none, use_targs, false);
+    if (tid == 0) {
+        return no_record;
+    }
+    if (dotted(rest)) {
+        var rdot = rest.len();
+        while (rdot > 0 && rest[rdot - 1] != b'.') {
+            rdot -= 1;
+        }
+        if (rdot == 0 || rdot + 1 >= rest.len() || dotted(rest[..rdot - 1])) {
+            return no_record;
+        }
+        let qual = rest[..rdot - 1];
+        let meth = rest[rdot..];
+        let irec = declare::impl_method_query(cx, tid, meth, qual);
+        let ok_rec = check_impl_record(b, cx, v, e, irec, 0, member);
+        if (ok_rec != no_record) {
+            *out_impl = true;
+            return ok_rec;
+        }
+        return no_record;
+    }
     let tu = declare::resolve_type_unit(cx);
-    if (tid == 0 || tu == 0xffffffff) {
-        return no_record;
-    }
-    let op = declare::type_operand(cx, tid);
-    var full = ArrayList<u8>.new();
-    full.extend_from_slice(declare::name_text(cx, op));
-    var cut = full.len();
-    for (var ci: usize = 0; ci < full.len(); ci += 1) {
-        if (full[ci] == b'<') {
-            cut = ci;
-            break;
+    if (tu != 0xffffffff) {
+        let op = declare::type_operand(cx, tid);
+        var full = ArrayList<u8>.new();
+        full.extend_from_slice(declare::name_text(cx, op));
+        var cut = full.len();
+        for (var ci: usize = 0; ci < full.len(); ci += 1) {
+            if (full[ci] == b'<') {
+                cut = ci;
+                break;
+            }
+        }
+        var tname = ArrayList<u8>.new();
+        var ldot = cut;
+        for (var ci = cut; ci > 0; ci -= 1) {
+            if (full[ci - 1] == b'.') {
+                ldot = ci - 1;
+                break;
+            }
+        }
+        let fslice = full.as_slice();
+        if (ldot < cut) {
+            tname.extend_from_slice(fslice[ldot + 1..cut]);
+        } else {
+            tname.extend_from_slice(fslice[..cut]);
+        }
+        tname.push(b'.');
+        tname.extend_from_slice(rest);
+        let mnid = declare::find_name(cx, tname.as_slice());
+        if (mnid != 0) {
+            let first = declare::fn_first(cx, tu);
+            let count = declare::fn_count(cx, tu);
+            for (var k = first; k < first + count; k += 1) {
+                if (declare::fn_name(cx, k) == mnid &&
+                    (k as usize >= b.rf_flags.len() || (b.rf_flags[k as usize] & rf_qualified) == 0)) {
+                    *out_unit = tu;
+                    return k;
+                }
+            }
         }
     }
-    var tname = ArrayList<u8>.new();
-    var ldot = cut;
-    for (var ci = cut; ci > 0; ci -= 1) {
-        if (full[ci - 1] == b'.') {
-            ldot = ci - 1;
-            break;
-        }
-    }
-    let fslice = full.as_slice();
-    if (ldot < cut) {
-        tname.extend_from_slice(fslice[ldot + 1..cut]);
-    } else {
-        tname.extend_from_slice(fslice[..cut]);
-    }
-    tname.push(b'.');
-    tname.extend_from_slice(member[subdot + 1..]);
-    let mnid = declare::find_name(cx, tname.as_slice());
-    if (mnid == 0) {
-        return no_record;
-    }
-    let first = declare::fn_first(cx, tu);
-    let count = declare::fn_count(cx, tu);
-    for (var k = first; k < first + count; k += 1) {
-        if (declare::fn_name(cx, k) == mnid &&
-            (k as usize >= b.rf_flags.len() || (b.rf_flags[k as usize] & rf_qualified) == 0)) {
-            *out_unit = tu;
-            return k;
-        }
+    let irec = declare::impl_method_query(cx, tid, rest, "".bytes());
+    let ok_rec = check_impl_record(b, cx, v, e, irec, 0, member);
+    if (ok_rec != no_record) {
+        *out_impl = true;
+        return ok_rec;
     }
     return no_record;
 }
@@ -12194,15 +12377,13 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     let member = name[boundary + 1..];
     let prefix = name[..boundary];
     var member_dotted = false;
+    var member_deep = false;
     if (dotted(member)) {
         var fdot: usize = 0;
         while (fdot < member.len() && member[fdot] != b'.') {
             fdot += 1;
         }
-        if (dotted(member[fdot + 1..])) {
-            punt(b, "module-member-path".bytes());
-            return no_record;
-        }
+        member_deep = dotted(member[fdot + 1..]);
         member_dotted = true;
     }
     let u = b.unit_index;
@@ -12213,13 +12394,24 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     let found = declare::module_member_of(cx, u, prefix, member);
     var target = (found >> 32) as u32;
     var resolved_rec = no_record;
+    var resolved_impl = false;
     if (target == 0xffffffff && member_dotted) {
         var tu: u32 = 0xffffffff;
-        let r = resolve_reexported_method(b, cx, u, prefix, member, &mut tu);
+        let r = resolve_reexported_method(b, cx, v, e, u, prefix, member, &mut tu, &mut resolved_impl);
+        if (b.stop) {
+            return no_record;
+        }
         if (r != no_record) {
+            if (resolved_impl) {
+                return r;
+            }
             resolved_rec = r;
             target = tu;
         }
+    }
+    if (member_deep && resolved_rec == no_record) {
+        punt(b, "module-member-path".bytes());
+        return no_record;
     }
     if (target == 0xffffffff) {
         if (member_dotted) {
@@ -12271,8 +12463,14 @@ fn module_callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     }
     if (rec == no_record && member_dotted) {
         var tu: u32 = 0xffffffff;
-        let r = resolve_reexported_method(b, cx, u, prefix, member, &mut tu);
+        let r = resolve_reexported_method(b, cx, v, e, u, prefix, member, &mut tu, &mut resolved_impl);
+        if (b.stop) {
+            return no_record;
+        }
         if (r != no_record) {
+            if (resolved_impl) {
+                return r;
+            }
             rec = r;
             target = tu;
             module_name = declare::unit_module(cx, tu);
@@ -14329,11 +14527,23 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
     if (k == e_place_value) {
         return own_type(b, e);
     }
+    if (k == e_new) {
+        let a0 = arg(b, cx, v, e, 0);
+        if (kind(b, cx, v, a0) == e_name && starts(text(b, cx, v, a0), "$closure".bytes())) {
+            return t_none;
+        }
+        let inner = hint(b, cx, v, a0);
+        if (inner == t_none) {
+            return t_none;
+        }
+        let inner_tid = type_id(b, cx, inner);
+        let own_tid = declare::make_type(cx, table::k_owner, inner_tid, 0);
+        return code_of(b, cx, own_tid);
+    }
     if (k == e_try) {
         let a = arg(b, cx, v, e, 0);
         if (kind(b, cx, v, a) == e_new) {
-            punt(b, "try-new".bytes());
-            return t_none;
+            return hint(b, cx, v, a);
         }
         let inner = hint(b, cx, v, a);
         if (ref_kind(b, inner) != table::k_result) {
