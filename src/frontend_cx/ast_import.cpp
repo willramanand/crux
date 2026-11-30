@@ -1030,7 +1030,8 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
     } else if (which == "wide-hi" || which == "span-half") {
         const uint32_t new_first = static_cast<uint32_t>(a.extra.size());
         a.extra.insert(a.extra.end(), a.extra.begin() + static_cast<ptrdiff_t>(a.firsts[fn]),
-                       a.extra.begin() + static_cast<ptrdiff_t>(a.firsts[fn] + 2 * a.lens[fn]));
+                       a.extra.begin() + static_cast<ptrdiff_t>(a.firsts[fn]) +
+                           2 * static_cast<ptrdiff_t>(a.lens[fn]));
         a.extra.push_back(which == "wide-hi" ? CxfTag_owner_generics_hi : CxfTag_doc);
         a.extra.push_back(1);
         a.firsts[fn] = new_first;
