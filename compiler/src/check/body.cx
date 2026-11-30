@@ -20800,6 +20800,10 @@ fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unar
             punt(b, "operand-type".bytes());
             return true;
         }
+        if (st0 == 3 && !is_unary &&
+            (declare::is_distinct(cx, left_id) || declare::is_c_enum(cx, left_id))) {
+            return false;
+        }
         say(b, "operator '".bytes());
         say(b, op);
         say(b, "' cannot be overloaded (spec 11 Operators); ".bytes());
@@ -20835,6 +20839,9 @@ fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unar
         return true;
     }
     if (st == 3) {
+        if (!is_unary && (declare::is_distinct(cx, left_id) || declare::is_c_enum(cx, left_id))) {
+            return false;
+        }
         say(b, "operator '".bytes());
         say(b, op);
         say(b, "' needs ".bytes());
@@ -21672,6 +21679,9 @@ fn add_mag(b: &mut B, aneg: bool, amag: u64, bneg: bool, bmag: u64, t: u32): u8 
 fn fold_wide_core(b: &mut B, op: Slice<u8>, fx: u8, x: i64, fy: u8, y: i64, t: u32): u8 {
     b.wide = false;
     let w = bits(t);
+    if (w > 64) {
+        return fold_op;
+    }
     let top: u64 = 9223372036854775807;
     if (is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%")) {
         let x64 = i64_bits_u64(x);

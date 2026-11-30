@@ -3342,35 +3342,34 @@ fn unite_slot(f: &mut F, dst_k: u8, dst_at: usize, a_k: u8, a_at: usize, b_k: u8
         }
         return;
     }
+    var bw: u32[9] = [0; 9];
+    for (var i: usize = 0; i < k_w; i += 1) {
+        bw[i] = slot_word(f, b_k, b_at + i);
+    }
     for (var i: usize = 0; i < k_w; i += 1) {
         let aw = slot_word(f, a_k, a_at + i);
         set_slot_word(f, dst_k, dst_at + i, aw);
     }
-    if (b == absent) {
+    if (bw[0] == absent) {
         return;
     }
-    if (a != b) {
+    if (a != bw[0]) {
         set_slot_word(f, dst_k, dst_at, maybe_moved);
     }
     if (slot_word(f, a_k, a_at + 2) == 0) {
-        let b1 = slot_word(f, b_k, b_at + 1);
-        let b2 = slot_word(f, b_k, b_at + 2);
-        set_slot_word(f, dst_k, dst_at + 1, b1);
-        set_slot_word(f, dst_k, dst_at + 2, b2);
+        set_slot_word(f, dst_k, dst_at + 1, bw[1]);
+        set_slot_word(f, dst_k, dst_at + 2, bw[2]);
     }
     for (var i = w_refs; i < w_tags; i += 1) {
         let av = slot_word(f, a_k, a_at + i);
-        let bv = slot_word(f, b_k, b_at + i);
-        let united = bs_or(f, av, bv);
+        let united = bs_or(f, av, bw[i]);
         set_slot_word(f, dst_k, dst_at + i, united);
     }
     let ta = slot_word(f, a_k, a_at + w_tags);
-    let tb = slot_word(f, b_k, b_at + w_tags);
-    let tags = unite_tags(f, ta, tb);
+    let tags = unite_tags(f, ta, bw[w_tags]);
     set_slot_word(f, dst_k, dst_at + w_tags, tags);
     let ha = slot_word(f, a_k, a_at + w_holes);
-    let hb = slot_word(f, b_k, b_at + w_holes);
-    let holes = unite_holes(f, ha, hb);
+    let holes = unite_holes(f, ha, bw[w_holes]);
     set_slot_word(f, dst_k, dst_at + w_holes, holes);
 }
 
