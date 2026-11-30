@@ -113,6 +113,7 @@ const s_continue: u8 = 10;
 const s_defer: u8 = 11;
 const s_match: u8 = 12;
 const s_discard: u8 = 13;
+const s_const_for: u8 = 14;
 
 // Expr::Literal numbers.
 const lit_number: u32 = 0;
@@ -285,7 +286,31 @@ pub struct B {
     statement_forms: ArrayList<u32>;
     if_form_locals: u32;
     print_handlers: u32;
+    closure_slot: u32;
     if_form_needed: bool;
+    /// Unit-scoped closure scan/env cache (reset in check_unit).
+    cl_fn: ArrayList<u32>;
+    cl_rec: ArrayList<u32>;
+    cl_scanned: ArrayList<u8>;
+    cl_rebound: ArrayList<u32>;
+    cl_cap_first: ArrayList<u32>;
+    cl_cap_count: ArrayList<u32>;
+    cl_env_tid: ArrayList<u32>;
+    cl_env_code: ArrayList<u32>;
+    cl_env_mut: ArrayList<u8>;
+    cl_env_once: ArrayList<u8>;
+    cl_param_code: ArrayList<u32>;
+    cl_tp_first: ArrayList<u32>;
+    cl_tp_n: ArrayList<u32>;
+    cap_name: ArrayList<u32>;
+    cap_flags: ArrayList<u16>;
+    cap_m_first: ArrayList<u32>;
+    cap_m_count: ArrayList<u32>;
+    cap_p_first: ArrayList<u32>;
+    cap_p_count: ArrayList<u32>;
+    cap_methods: ArrayList<u32>;
+    cap_p_callee: ArrayList<u32>;
+    cap_p_arg: ArrayList<u32>;
     unit_punted: bool;
     /// Synthetic statements (id = ss_bit | index) and block child lists (ss_list).
     ss_kind: ArrayList<u8>;
@@ -416,7 +441,30 @@ pub fn B.new(): B {
         statement_forms: ArrayList<u32>.new(),
         if_form_locals: 0,
         print_handlers: 0,
+        closure_slot: 0,
         if_form_needed: false,
+        cl_fn: ArrayList<u32>.new(),
+        cl_rec: ArrayList<u32>.new(),
+        cl_scanned: ArrayList<u8>.new(),
+        cl_rebound: ArrayList<u32>.new(),
+        cl_cap_first: ArrayList<u32>.new(),
+        cl_cap_count: ArrayList<u32>.new(),
+        cl_env_tid: ArrayList<u32>.new(),
+        cl_env_code: ArrayList<u32>.new(),
+        cl_env_mut: ArrayList<u8>.new(),
+        cl_env_once: ArrayList<u8>.new(),
+        cl_param_code: ArrayList<u32>.new(),
+        cl_tp_first: ArrayList<u32>.new(),
+        cl_tp_n: ArrayList<u32>.new(),
+        cap_name: ArrayList<u32>.new(),
+        cap_flags: ArrayList<u16>.new(),
+        cap_m_first: ArrayList<u32>.new(),
+        cap_m_count: ArrayList<u32>.new(),
+        cap_p_first: ArrayList<u32>.new(),
+        cap_p_count: ArrayList<u32>.new(),
+        cap_methods: ArrayList<u32>.new(),
+        cap_p_callee: ArrayList<u32>.new(),
+        cap_p_arg: ArrayList<u32>.new(),
         unit_punted: false,
         ss_kind: ArrayList<u8>.new(),
         ss_name_kind: ArrayList<u8>.new(),
@@ -1030,6 +1078,28 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
     b.next_unit += 1;
     b.if_form_locals = 0;
     b.print_handlers = 0;
+    b.cl_fn.clear();
+    b.cl_rec.clear();
+    b.cl_scanned.clear();
+    b.cl_rebound.clear();
+    b.cl_cap_first.clear();
+    b.cl_cap_count.clear();
+    b.cl_env_tid.clear();
+    b.cl_env_code.clear();
+    b.cl_env_mut.clear();
+    b.cl_env_once.clear();
+    b.cl_param_code.clear();
+    b.cl_tp_first.clear();
+    b.cl_tp_n.clear();
+    b.cap_name.clear();
+    b.cap_flags.clear();
+    b.cap_m_first.clear();
+    b.cap_m_count.clear();
+    b.cap_p_first.clear();
+    b.cap_p_count.clear();
+    b.cap_methods.clear();
+    b.cap_p_callee.clear();
+    b.cap_p_arg.clear();
     b.unit_punted = false;
     b.n = v.kinds.len() as u32;
     if (b.fn_rec.len() < v.kinds.len()) {
@@ -1102,6 +1172,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_len.clear();
     b.sy_args.clear();
     b.statement_forms.clear();
+    b.closure_slot = 0;
     b.if_form_needed = false;
     b.if_left = false;
     b.ss_kind.clear();
@@ -1163,6 +1234,15 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
                 v.starts[p as usize], v.ends[p as usize]);
         }
     }
+    if (b.closure_slot != 0 && !b.stop) {
+        let cslot = (b.closure_slot - 1) as usize;
+        let env_nid = declare::intern_name(cx, "$env".bytes());
+        bind(b, cx, v, env_nid | ss_bit, b.cl_param_code[cslot], false,
+             v.starts[f as usize], v.ends[f as usize]);
+        if (!b.stop) {
+            rewrite_closure_stmt(b, cx, v, cslot, body);
+        }
+    }
     var returns = false;
     if (!b.stop) {
         returns = statement(b, cx, v, body, false);
@@ -1208,6 +1288,998 @@ fn unsupported(b: &mut B) {
 fn is_destructor(v: &View, f: u32): bool {
     let dt = view::text(v, view::num(v, f, CxfTag.destructor_target, 0));
     return dt.len() != 0;
+}
+
+const cap_moved: u16 = 1;
+const cap_assigned: u16 = 2;
+const cap_written_through: u16 = 4;
+const cap_receiver: u16 = 8;
+const cap_called: u16 = 16;
+const cap_consumed: u16 = 32;
+const cap_by_copy: u16 = 64;
+const cap_reborrow_1: u16 = 128;
+const cap_reborrow_2: u16 = 256;
+const cap_merged_only: u16 = 512;
+
+fn cap_has_outer(v: &View, f: u32, root: Slice<u8>): bool {
+    let n = view::count(v, f, CxfTag.closure_outer);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let sid = view::nth(v, f, CxfTag.closure_outer, i);
+        if (slice::eq<u8>(view::text(v, sid), root)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn cap_is_param(v: &View, f: u32, root: Slice<u8>): bool {
+    let n = view::count(v, f, CxfTag.parameters);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let p = view::nth(v, f, CxfTag.parameters, i);
+        if (slice::eq<u8>(view::name(v, p), root)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn scan_cap_add(b: &mut B, cx: &mut C, v: &View, f: u32, first_c: usize,
+                text_s: Slice<u8>, via_merge: bool): usize {
+    var dot: usize = 0;
+    while (dot < text_s.len() && text_s[dot] != b'.') {
+        dot += 1;
+    }
+    let root = text_s[..dot];
+    if (!cap_has_outer(v, f, root) || cap_is_param(v, f, root)) {
+        return no_local;
+    }
+    let nid = declare::intern_name(cx, root);
+    for (var k = first_c; k < b.cap_name.len(); k += 1) {
+        if (b.cap_name[k] == nid) {
+            if (!via_merge) {
+                b.cap_flags[k] &= ~cap_merged_only;
+            }
+            return k;
+        }
+    }
+    let k = b.cap_name.len();
+    b.cap_name.push(nid);
+    b.cap_flags.push(if (via_merge) { cap_merged_only } else { 0 });
+    b.cap_m_first.push(0);
+    b.cap_m_count.push(0);
+    b.cap_p_first.push(0);
+    b.cap_p_count.push(0);
+    return k;
+}
+
+fn scan_cap_place(b: &mut B, cx: &mut C, v: &View, f: u32, first_c: usize, place: u32) {
+    var cur = place;
+    var deref = false;
+    var nested = false;
+    while (cur != 0 && cur < b.n) {
+        let k = v.subs[cur as usize];
+        if ((k == e_member || k == e_index || k == e_dereference) &&
+            view::count(v, cur, CxfTag.args) > 0) {
+            deref = deref || k == e_dereference;
+            nested = true;
+            cur = view::nth(v, cur, CxfTag.args, 0);
+        } else {
+            break;
+        }
+    }
+    if (cur != 0 && cur < b.n && v.subs[cur as usize] == e_name) {
+        let txt = view::name(v, cur);
+        let ci = scan_cap_add(b, cx, v, f, first_c, txt, false);
+        if (ci != no_local) {
+            var d = false;
+            for (var j: usize = 0; j < txt.len(); j += 1) {
+                if (txt[j] == b'.') {
+                    d = true;
+                    break;
+                }
+            }
+            nested = nested || d;
+            if (nested) {
+                b.cap_flags[ci] |= cap_written_through;
+            }
+            if (!deref) {
+                b.cap_flags[ci] |= cap_assigned;
+            }
+        }
+    }
+}
+
+fn scan_cap_expr(b: &mut B, cx: &mut C, v: &View, f: u32, first_c: usize, e: u32,
+                 rebound: &mut ArrayList<u32>, m_idx: &mut ArrayList<u32>,
+                 m_nid: &mut ArrayList<u32>, p_idx: &mut ArrayList<u32>,
+                 p_cal: &mut ArrayList<u32>, p_arg: &mut ArrayList<u32>) {
+    if (e == 0 || e >= b.n) {
+        return;
+    }
+    let k = v.subs[e as usize];
+    if (k == e_name) {
+        let txt = view::name(v, e);
+        if (slice::starts_with<u8>(txt, "$closure".bytes())) {
+            let gid = declare::find_name(cx, txt) as usize;
+            if (gid != 0 && gid < b.fn_by_name.len() && b.fn_by_name[gid] != 0 &&
+                b.fn_by_name[gid] != no_record) {
+                let grec = b.fn_by_name[gid] - 1;
+                let gf = declare::fn_node(cx, grec);
+                if (gf != 0 && gf != f) {
+                    let gslot = scan_closure_rec(b, cx, v, gf, grec);
+                    let gf_c = b.cl_cap_first[gslot] as usize;
+                    let gc_n = b.cl_cap_count[gslot] as usize;
+                    for (var i: usize = 0; i < gc_n; i += 1) {
+                        var nm_buf = ArrayList<u8>.new();
+                        nm_buf.extend_from_slice(declare::name_text(cx, b.cap_name[gf_c + i]));
+                        let ci = scan_cap_add(b, cx, v, f, first_c, nm_buf.as_slice(), true);
+                        if (ci != no_local) {
+                            let gfl = b.cap_flags[gf_c + i];
+                            let prop = gfl & (cap_assigned | cap_receiver | cap_called |
+                                              cap_written_through);
+                            b.cap_flags[ci] |= prop;
+                            if ((gfl & cap_moved) != 0) {
+                                b.cap_flags[ci] |= cap_consumed;
+                            }
+                            let mf = b.cap_m_first[gf_c + i] as usize;
+                            let mc = b.cap_m_count[gf_c + i] as usize;
+                            for (var j = mf; j < mf + mc; j += 1) {
+                                m_idx.push(ci as u32);
+                                m_nid.push(b.cap_methods[j]);
+                            }
+                            let pf = b.cap_p_first[gf_c + i] as usize;
+                            let pc = b.cap_p_count[gf_c + i] as usize;
+                            for (var j = pf; j < pf + pc; j += 1) {
+                                p_idx.push(ci as u32);
+                                p_cal.push(b.cap_p_callee[j]);
+                                p_arg.push(b.cap_p_arg[j]);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            discard scan_cap_add(b, cx, v, f, first_c, txt, false);
+        }
+    } else if (k == e_call) {
+        let txt = view::name(v, e);
+        if (txt.len() != 0) {
+            let ci = scan_cap_add(b, cx, v, f, first_c, txt, false);
+            if (ci != no_local) {
+                var d1: usize = txt.len();
+                var d2: usize = txt.len();
+                for (var j: usize = 0; j < txt.len(); j += 1) {
+                    if (txt[j] == b'.') {
+                        if (d1 == txt.len()) { d1 = j; }
+                        else { d2 = j; break; }
+                    }
+                }
+                if (d1 == txt.len()) {
+                    b.cap_flags[ci] |= cap_called;
+                } else if (d2 == txt.len()) {
+                    m_idx.push(ci as u32);
+                    m_nid.push(declare::intern_name(cx, txt[d1 + 1..]));
+                } else {
+                    b.cap_flags[ci] |= cap_receiver;
+                }
+            }
+            if (!dotted(txt)) {
+                let cal_id = declare::intern_name(cx, txt);
+                let na = view::count(v, e, CxfTag.args);
+                for (var ai: u32 = 0; ai < na; ai += 1) {
+                    let ae = view::nth(v, e, CxfTag.args, ai);
+                    if (ae != 0 && ae < b.n && v.subs[ae as usize] == e_name) {
+                        let ac = scan_cap_add(b, cx, v, f, first_c, view::name(v, ae), false);
+                        if (ac != no_local) {
+                            p_idx.push(ac as u32);
+                            p_cal.push(cal_id);
+                            p_arg.push(ai);
+                        }
+                    }
+                }
+            }
+        }
+    } else if (k == e_borrow && slice::eq<u8>(view::name(v, e), "&mut".bytes()) &&
+               view::count(v, e, CxfTag.args) > 0) {
+        scan_cap_place(b, cx, v, f, first_c, view::nth(v, e, CxfTag.args, 0));
+    } else if (k == e_move && view::count(v, e, CxfTag.args) > 0) {
+        let a0 = view::nth(v, e, CxfTag.args, 0);
+        if (a0 != 0 && a0 < b.n && v.subs[a0 as usize] == e_name) {
+            let ci = scan_cap_add(b, cx, v, f, first_c, view::name(v, a0), false);
+            if (ci != no_local) {
+                b.cap_flags[ci] |= cap_consumed;
+            }
+        }
+    }
+    let na = view::count(v, e, CxfTag.args);
+    for (var i: u32 = 0; i < na; i += 1) {
+        scan_cap_expr(b, cx, v, f, first_c, view::nth(v, e, CxfTag.args, i),
+                      rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    }
+    let narms = view::count(v, e, CxfTag.arms);
+    for (var i: u32 = 0; i < narms; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        scan_cap_expr(b, cx, v, f, first_c, view::num(v, arm, CxfTag.guard, 0),
+                      rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+        scan_cap_expr(b, cx, v, f, first_c, view::num(v, arm, CxfTag.expr, 0),
+                      rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+        let nb = view::count(v, arm, CxfTag.bindings);
+        for (var bi: u32 = 0; bi < nb; bi += 1) {
+            let bn = view::text(v, view::nth(v, arm, CxfTag.bindings, bi));
+            if (bn.len() != 0) {
+                rebound.push(declare::intern_name(cx, bn));
+            }
+        }
+        scan_cap_stmt(b, cx, v, f, first_c, view::num(v, arm, CxfTag.body, 0),
+                      rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    }
+}
+
+fn scan_cap_stmt(b: &mut B, cx: &mut C, v: &View, f: u32, first_c: usize, s: u32,
+                 rebound: &mut ArrayList<u32>, m_idx: &mut ArrayList<u32>,
+                 m_nid: &mut ArrayList<u32>, p_idx: &mut ArrayList<u32>,
+                 p_cal: &mut ArrayList<u32>, p_arg: &mut ArrayList<u32>) {
+    if (s == 0 || s >= b.n) {
+        return;
+    }
+    let k = v.subs[s as usize];
+    if (k == s_assign) {
+        scan_cap_place(b, cx, v, f, first_c, view::num(v, s, CxfTag.place, 0));
+    }
+    if (k == s_binding || k == s_for || k == s_if_let || k == s_const_for) {
+        let sname = view::name(v, s);
+        if (sname.len() != 0) {
+            rebound.push(declare::intern_name(cx, sname));
+        }
+    }
+    scan_cap_expr(b, cx, v, f, first_c, view::num(v, s, CxfTag.expr, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    scan_cap_expr(b, cx, v, f, first_c, view::num(v, s, CxfTag.condition, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    scan_cap_expr(b, cx, v, f, first_c, view::num(v, s, CxfTag.place, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    let ns = view::count(v, s, CxfTag.statements);
+    for (var i: u32 = 0; i < ns; i += 1) {
+        scan_cap_stmt(b, cx, v, f, first_c, view::nth(v, s, CxfTag.statements, i),
+                      rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    }
+    scan_cap_stmt(b, cx, v, f, first_c, view::num(v, s, CxfTag.body, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    scan_cap_stmt(b, cx, v, f, first_c, view::num(v, s, CxfTag.otherwise, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    scan_cap_stmt(b, cx, v, f, first_c, view::num(v, s, CxfTag.init, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+    scan_cap_stmt(b, cx, v, f, first_c, view::num(v, s, CxfTag.increment, 0),
+                  rebound, m_idx, m_nid, p_idx, p_cal, p_arg);
+}
+
+fn scan_closure_rec(b: &mut B, cx: &mut C, v: &View, f: u32, rec: u32): usize {
+    for (var i: usize = 0; i < b.cl_fn.len(); i += 1) {
+        if (b.cl_fn[i] == f) {
+            return i;
+        }
+    }
+    let slot = b.cl_fn.len();
+    b.cl_fn.push(f);
+    b.cl_rec.push(rec);
+    b.cl_scanned.push(1);
+    b.cl_rebound.push(0);
+    b.cl_cap_first.push(b.cap_name.len() as u32);
+    b.cl_cap_count.push(0);
+    b.cl_env_tid.push(0);
+    b.cl_env_code.push(0);
+    b.cl_env_mut.push(0);
+    b.cl_env_once.push(0);
+    b.cl_param_code.push(0);
+    b.cl_tp_first.push(0);
+    b.cl_tp_n.push(0);
+    let first_c = b.cap_name.len();
+    let nmoves = view::count(v, f, CxfTag.closure_moves);
+    for (var i: u32 = 0; i < nmoves; i += 1) {
+        let mtxt = view::text(v, view::nth(v, f, CxfTag.closure_moves, i));
+        let ci = scan_cap_add(b, cx, v, f, first_c, mtxt, false);
+        if (ci != no_local) {
+            b.cap_flags[ci] |= cap_moved;
+        }
+    }
+    var rebound = ArrayList<u32>.new();
+    var m_idx = ArrayList<u32>.new();
+    var m_nid = ArrayList<u32>.new();
+    var p_idx = ArrayList<u32>.new();
+    var p_cal = ArrayList<u32>.new();
+    var p_arg = ArrayList<u32>.new();
+    let body = view::num(v, f, CxfTag.body, 0);
+    scan_cap_stmt(b, cx, v, f, first_c, body, &mut rebound, &mut m_idx, &mut m_nid,
+                  &mut p_idx, &mut p_cal, &mut p_arg);
+    // Drop merged_only entries that are rebound in this closure body.
+    var kept = first_c;
+    for (var ci = first_c; ci < b.cap_name.len(); ci += 1) {
+        let cn = b.cap_name[ci];
+        var is_reb = false;
+        for (var ri: usize = 0; ri < rebound.len(); ri += 1) {
+            if (rebound[ri] == cn) {
+                is_reb = true;
+                break;
+            }
+        }
+        if ((b.cap_flags[ci] & cap_merged_only) != 0 && is_reb) {
+            continue;
+        }
+        if (is_reb && b.cl_rebound[slot] == 0) {
+            b.cl_rebound[slot] = cn;
+        }
+        if (kept != ci) {
+            b.cap_name[kept] = b.cap_name[ci];
+            b.cap_flags[kept] = b.cap_flags[ci];
+        }
+        b.cap_m_first[kept] = b.cap_methods.len() as u32;
+        var mc: u32 = 0;
+        for (var j: usize = 0; j < m_idx.len(); j += 1) {
+            if (m_idx[j] as usize == ci) {
+                b.cap_methods.push(m_nid[j]);
+                mc += 1;
+            }
+        }
+        b.cap_m_count[kept] = mc;
+        b.cap_p_first[kept] = b.cap_p_callee.len() as u32;
+        var pc: u32 = 0;
+        for (var j: usize = 0; j < p_idx.len(); j += 1) {
+            if (p_idx[j] as usize == ci) {
+                b.cap_p_callee.push(p_cal[j]);
+                b.cap_p_arg.push(p_arg[j]);
+                pc += 1;
+            }
+        }
+        b.cap_p_count[kept] = pc;
+        kept += 1;
+    }
+    b.cap_name.truncate(kept);
+    b.cap_flags.truncate(kept);
+    b.cap_m_first.truncate(kept);
+    b.cap_m_count.truncate(kept);
+    b.cap_p_first.truncate(kept);
+    b.cap_p_count.truncate(kept);
+    b.cl_cap_count[slot] = (kept - first_c) as u32;
+    return slot;
+}
+
+fn first_dot_of(s: Slice<u8>): usize {
+    for (var i: usize = 0; i < s.len(); i += 1) {
+        if (s[i] == b'.') {
+            return i;
+        }
+    }
+    return s.len();
+}
+
+fn closure_cap_slot(b: &mut B, cx: &mut C, slot: usize, txt: Slice<u8>): usize {
+    let dot = first_dot_of(txt);
+    let root = txt[..dot];
+    let rid = declare::find_name(cx, root);
+    if (rid == 0) {
+        return no_local;
+    }
+    let first_c = b.cl_cap_first[slot] as usize;
+    let cap_n = b.cl_cap_count[slot] as usize;
+    for (var i: usize = 0; i < cap_n; i += 1) {
+        if (b.cap_name[first_c + i] == rid) {
+            return i;
+        }
+    }
+    return no_local;
+}
+
+fn build_env_read(b: &mut B, cx: &mut C, slot: usize, root: Slice<u8>,
+                  ss: u32, se: u32): u32 {
+    let ci = closure_cap_slot(b, cx, slot, root);
+    var pbuf = ArrayList<u8>.new();
+    pbuf.extend_from_slice("$env.".bytes());
+    pbuf.extend_from_slice(root);
+    let field = build_dotted_receiver(b, cx, pbuf.as_slice(), ss, se);
+    if (ci != no_local) {
+        let first_c = b.cl_cap_first[slot] as usize;
+        if ((b.cap_flags[first_c + ci] & cap_by_copy) != 0) {
+            return field;
+        }
+    }
+    let star_id = declare::intern_name(cx, "*".bytes());
+    return synth(b, e_dereference, star_id, ss, se, field, 0, 0, name_id_text);
+}
+
+fn rewrite_call_arg(b: &mut B, cx: &mut C, v: &View, slot: usize, a: u32): u32 {
+    if (a != 0 && a < b.n && v.subs[a as usize] == e_name) {
+        let txt = view::name(v, a);
+        if (!dotted(txt)) {
+            let ci = closure_cap_slot(b, cx, slot, txt);
+            if (ci != no_local) {
+                let first_c = b.cl_cap_first[slot] as usize;
+                if ((b.cap_flags[first_c + ci] & cap_reborrow_2) != 0) {
+                    let ss = v.starts[a as usize];
+                    let se = v.ends[a as usize];
+                    let er = build_env_read(b, cx, slot, txt, ss, se);
+                    let star_id = declare::intern_name(cx, "*".bytes());
+                    let deref = synth(b, e_dereference, star_id, ss, se, er, 0, 0, name_id_text);
+                    return synth(b, e_borrow, 0, ss, se, deref, 0, 0, amp_mut_text);
+                }
+            }
+        }
+    }
+    rewrite_closure_expr(b, cx, v, slot, a);
+    return a;
+}
+
+fn rewrite_closure_expr(b: &mut B, cx: &mut C, v: &View, slot: usize, e: u32) {
+    if (e == 0 || e >= b.n) {
+        return;
+    }
+    let k = v.subs[e as usize];
+    let ss = v.starts[e as usize];
+    let se = v.ends[e as usize];
+    if (k == e_call) {
+        let txt = view::name(v, e);
+        let na = view::count(v, e, CxfTag.args);
+        if (txt.len() != 0) {
+            let ci = closure_cap_slot(b, cx, slot, txt);
+            if (ci != no_local) {
+                let first_c = b.cl_cap_first[slot] as usize;
+                let flags = b.cap_flags[first_c + ci];
+                let d1 = first_dot_of(txt);
+                if (d1 < txt.len()) {
+                    let rest = txt[d1 + 1..];
+                    let d2 = first_dot_of(rest);
+                    let is_reb2 = (flags & cap_reborrow_2) != 0;
+                    let is_copy = (flags & cap_by_copy) != 0;
+                    if (d2 == rest.len() && (is_reb2 || !is_copy)) {
+                        let root = txt[..d1];
+                        var recv: u32 = 0;
+                        if (is_reb2) {
+                            var pbuf = ArrayList<u8>.new();
+                            pbuf.extend_from_slice("$env.".bytes());
+                            pbuf.extend_from_slice(root);
+                            let field = build_dotted_receiver(b, cx, pbuf.as_slice(), ss, se);
+                            let star_id = declare::intern_name(cx, "*".bytes());
+                            recv = synth(b, e_dereference, star_id, ss, se, field, 0, 0,
+                                         name_id_text);
+                        } else {
+                            recv = build_env_read(b, cx, slot, root, ss, se);
+                        }
+                        var rw = ArrayList<u32>.new();
+                        rw.push(recv);
+                        for (var ai: u32 = 0; ai < na; ai += 1) {
+                            let ra = rewrite_call_arg(b, cx, v, slot, view::nth(v, e, CxfTag.args, ai));
+                            rw.push(ra);
+                        }
+                        let afirst = b.sy_args.len() as u32;
+                        b.sy_args.extend_from_slice(rw.as_slice());
+                        let mid = declare::intern_name(cx, rest);
+                        let rep = synth(b, e_method_call, mid, ss, se, afirst, (na + 1) as u32,
+                                        0, cc_node_text);
+                        touch(b, e);
+                        b.n_as[e as usize] = as_replaced;
+                        b.n_over[e as usize] = rep;
+                        return;
+                    }
+                    var rw = ArrayList<u32>.new();
+                    rw.push(0);
+                    for (var ai: u32 = 0; ai < na; ai += 1) {
+                        let ra = rewrite_call_arg(b, cx, v, slot, view::nth(v, e, CxfTag.args, ai));
+                        rw.push(ra);
+                    }
+                    let afirst = b.sy_args.len() as u32;
+                    b.sy_args.extend_from_slice(rw.as_slice());
+                    var fbuf = ArrayList<u8>.new();
+                    fbuf.extend_from_slice("$env.".bytes());
+                    fbuf.extend_from_slice(txt);
+                    let fnid = declare::intern_name(cx, fbuf.as_slice());
+                    let rep = synth(b, e_call, fnid, ss, se, afirst, (na + 1) as u32,
+                                    0, cc_node_text);
+                    touch(b, e);
+                    b.n_as[e as usize] = as_replaced;
+                    b.n_over[e as usize] = rep;
+                    return;
+                }
+                let er = build_env_read(b, cx, slot, txt, ss, se);
+                var rw = ArrayList<u32>.new();
+                rw.push(er);
+                for (var ai: u32 = 0; ai < na; ai += 1) {
+                    let ra = rewrite_call_arg(b, cx, v, slot, view::nth(v, e, CxfTag.args, ai));
+                    rw.push(ra);
+                }
+                let afirst = b.sy_args.len() as u32;
+                b.sy_args.extend_from_slice(rw.as_slice());
+                let rep = synth(b, e_call, 0, ss, se, afirst, (na + 1) as u32, 0, cc_node_text);
+                touch(b, e);
+                b.n_as[e as usize] = as_replaced;
+                b.n_over[e as usize] = rep;
+                return;
+            }
+        }
+        for (var ai: u32 = 0; ai < na; ai += 1) {
+            let a = view::nth(v, e, CxfTag.args, ai);
+            let ra = rewrite_call_arg(b, cx, v, slot, a);
+            if (ra != a) {
+                touch(b, a);
+                b.n_as[a as usize] = as_replaced;
+                b.n_over[a as usize] = ra;
+            }
+        }
+        return;
+    }
+    if (k == e_name) {
+        let txt = view::name(v, e);
+        if (closure_cap_slot(b, cx, slot, txt) != no_local) {
+            var rep: u32 = 0;
+            if (dotted(txt)) {
+                var pbuf = ArrayList<u8>.new();
+                pbuf.extend_from_slice("$env.".bytes());
+                pbuf.extend_from_slice(txt);
+                rep = build_dotted_receiver(b, cx, pbuf.as_slice(), ss, se);
+            } else {
+                rep = build_env_read(b, cx, slot, txt, ss, se);
+            }
+            touch(b, e);
+            b.n_as[e as usize] = as_replaced;
+            b.n_over[e as usize] = rep;
+            return;
+        }
+    }
+    let na = view::count(v, e, CxfTag.args);
+    for (var ai: u32 = 0; ai < na; ai += 1) {
+        rewrite_closure_expr(b, cx, v, slot, view::nth(v, e, CxfTag.args, ai));
+    }
+    let narms = view::count(v, e, CxfTag.arms);
+    for (var ai: u32 = 0; ai < narms; ai += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, ai);
+        rewrite_closure_expr(b, cx, v, slot, view::num(v, arm, CxfTag.guard, 0));
+        rewrite_closure_expr(b, cx, v, slot, view::num(v, arm, CxfTag.expr, 0));
+        rewrite_closure_stmt(b, cx, v, slot, view::num(v, arm, CxfTag.body, 0));
+    }
+}
+
+fn rewrite_closure_stmt(b: &mut B, cx: &mut C, v: &View, slot: usize, s: u32) {
+    if (s == 0 || s >= b.n) {
+        return;
+    }
+    rewrite_closure_expr(b, cx, v, slot, view::num(v, s, CxfTag.expr, 0));
+    rewrite_closure_expr(b, cx, v, slot, view::num(v, s, CxfTag.condition, 0));
+    rewrite_closure_expr(b, cx, v, slot, view::num(v, s, CxfTag.place, 0));
+    let ns = view::count(v, s, CxfTag.statements);
+    for (var i: u32 = 0; i < ns; i += 1) {
+        rewrite_closure_stmt(b, cx, v, slot, view::nth(v, s, CxfTag.statements, i));
+    }
+    rewrite_closure_stmt(b, cx, v, slot, view::num(v, s, CxfTag.body, 0));
+    rewrite_closure_stmt(b, cx, v, slot, view::num(v, s, CxfTag.otherwise, 0));
+    rewrite_closure_stmt(b, cx, v, slot, view::num(v, s, CxfTag.init, 0));
+    rewrite_closure_stmt(b, cx, v, slot, view::num(v, s, CxfTag.increment, 0));
+}
+
+fn calls_mutably(b: &mut B, cx: &mut C, st: u32): bool {
+    var tid = type_id(b, cx, st);
+    if (declare::type_kind(cx, tid) == table::k_mut) {
+        let el = declare::type_operand(cx, tid);
+        if (declare::type_kind(cx, el) != table::k_dyn) {
+            tid = el;
+        }
+    }
+    let tk = declare::type_kind(cx, tid);
+    if (tk == table::k_owner) {
+        let el = declare::type_operand(cx, tid);
+        if (declare::fn_ptr_is_dyn_fn(cx, el)) {
+            return declare::fn_ptr_dyn_kind(cx, el) == 1;
+        }
+    }
+    if (tk == table::k_param) {
+        let op = declare::type_operand(cx, tid);
+        return declare::param_fn_kind(cx, b.g_tp, b.g_tp_n, op) == 2;
+    }
+    let ci = declare::closure_info(cx, tid);
+    return ci != 0 && declare::closure_is_mut(cx, ci);
+}
+
+fn closure_mutating_method(cx: &mut C, b: &B, tid: u32, method: Slice<u8>): bool {
+    let tk = declare::type_kind(cx, tid);
+    if (tk == table::k_array &&
+        (slice::eq<u8>(method, "len".bytes()) || slice::eq<u8>(method, "slice".bytes()))) {
+        return false;
+    }
+    if (tk != table::k_struct) {
+        return true;
+    }
+    let rec = declare::find_struct_method_rec(cx, tid, method);
+    if (rec == no_record) {
+        return true;
+    }
+    if ((b.rf_flags[rec as usize] & rf_self) == 0 || declare::sig_params(cx, rec) == 0) {
+        return true;
+    }
+    let p0 = declare::sig_param(cx, rec, 0);
+    return declare::type_kind(cx, p0) == table::k_mut;
+}
+
+fn closure_passes_mutably(b: &mut B, cx: &mut C, v: &View, closure_f: u32, closure_rec: u32,
+                          slot: usize, src_types: Slice<u32>, cal_id: u32, arg_idx: u32): bool {
+    let np = view::count(v, closure_f, CxfTag.parameters);
+    for (var j: u32 = 0; j < np; j += 1) {
+        let pn = view::nth(v, closure_f, CxfTag.parameters, j);
+        if (declare::find_name(cx, view::name(v, pn)) == cal_id) {
+            let ptid = declare::sig_param(cx, closure_rec, j);
+            if (declare::type_kind(cx, ptid) != table::k_fn ||
+                arg_idx >= declare::fn_ptr_params(cx, ptid)) {
+                return false;
+            }
+            let ap = declare::fn_ptr_param(cx, ptid, arg_idx);
+            return declare::type_kind(cx, ap) == table::k_mut;
+        }
+    }
+    let first_c = b.cl_cap_first[slot] as usize;
+    let cap_n = b.cl_cap_count[slot] as usize;
+    for (var j: usize = 0; j < cap_n && j < src_types.len(); j += 1) {
+        if (b.cap_name[first_c + j] == cal_id) {
+            var held = type_id(b, cx, src_types[j]);
+            let hk = declare::type_kind(cx, held);
+            if (hk == table::k_shared || hk == table::k_mut) {
+                held = declare::type_operand(cx, held);
+            }
+            if (declare::type_kind(cx, held) != table::k_fn ||
+                arg_idx >= declare::fn_ptr_params(cx, held)) {
+                return false;
+            }
+            let ap = declare::fn_ptr_param(cx, held, arg_idx);
+            return declare::type_kind(cx, ap) == table::k_mut;
+        }
+    }
+    let cid = cal_id as usize;
+    if (cid != 0 && cid < b.fn_by_name.len() && b.fn_by_name[cid] != 0 &&
+        b.fn_by_name[cid] != no_record) {
+        let frec = b.fn_by_name[cid] - 1;
+        if (arg_idx < declare::sig_params(cx, frec)) {
+            let ptid = declare::sig_param(cx, frec, arg_idx);
+            return declare::type_kind(cx, ptid) == table::k_mut;
+        }
+    }
+    return false;
+}
+
+fn closure_value(b: &mut B, cx: &mut C, v: &View, e: u32, slot: usize, expected: u32) {
+    let cf = b.cl_fn[slot];
+    let crec = b.cl_rec[slot];
+    if (b.cl_rebound[slot] != 0) {
+        var rbuf = ArrayList<u8>.new();
+        rbuf.extend_from_slice(declare::name_text(cx, b.cl_rebound[slot]));
+        say(b, "closure rebinds captured name '".bytes());
+        say(b, rbuf.as_slice());
+        say(b, "' in its body; rename the inner binding".bytes());
+        fail(b, "E0901".bytes(), v.starts[cf as usize], v.ends[cf as usize]);
+        return;
+    }
+    let first_c = b.cl_cap_first[slot] as usize;
+    let cap_n = b.cl_cap_count[slot] as usize;
+    if (expected >= t_ref) {
+        let xtid = b.ty_id[(expected - t_ref) as usize];
+        if (declare::type_kind(cx, xtid) == table::k_fn && cap_n > 0) {
+            var fbuf = ArrayList<u8>.new();
+            fbuf.extend_from_slice(declare::name_text(cx, b.cap_name[first_c]));
+            say(b, "a capturing closure cannot become a function pointer ".bytes());
+            say_type(b, cx, expected);
+            say(b, " (it borrows '".bytes());
+            say(b, fbuf.as_slice());
+            fail_at(b, cx, v, "E0423".bytes(), e, "'); call it directly, or capture nothing".bytes());
+            return;
+        }
+    }
+    var src_type = ArrayList<u32>.new();
+    var src_mut = ArrayList<u8>.new();
+    var src_chained = ArrayList<u8>.new();
+    var src_outer_copy = ArrayList<u8>.new();
+    for (var ci: usize = 0; ci < cap_n; ci += 1) {
+        let cnid = b.cap_name[first_c + ci];
+        var cnbuf = ArrayList<u8>.new();
+        cnbuf.extend_from_slice(declare::name_text(cx, cnid));
+        let cname = cnbuf.as_slice();
+        let at = lookup_bytes(b, cx, v, cname);
+        if (at != no_local) {
+            src_type.push(b.sc_type[at]);
+            src_mut.push(b.sc_mut[at]);
+            src_chained.push(0);
+            src_outer_copy.push(0);
+        } else if (b.closure_slot != 0) {
+            let oslot = (b.closure_slot - 1) as usize;
+            let ofirst = b.cl_cap_first[oslot] as usize;
+            let ocount = b.cl_cap_count[oslot] as usize;
+            var found_o: usize = no_local;
+            for (var oci: usize = 0; oci < ocount; oci += 1) {
+                if (b.cap_name[ofirst + oci] == cnid) {
+                    found_o = oci;
+                    break;
+                }
+            }
+            if (found_o == no_local) {
+                say(b, "closure nested in a closure captures '".bytes());
+                say(b, cname);
+                fail_at(b, cx, v, "E0901".bytes(), e,
+                        "' that the enclosing closure does not capture; copy or borrow it into a local of the enclosing closure first".bytes());
+                return;
+            }
+            let f_tid = declare::member_field_type(cx, b.cl_env_tid[oslot], found_o as u32);
+            if ((b.cap_flags[ofirst + found_o] & cap_by_copy) != 0) {
+                let ft = code_of(b, cx, f_tid);
+                if (ft == t_none) { punt(b, "name".bytes()); return; }
+                src_type.push(ft);
+                src_mut.push(0);
+                src_chained.push(1);
+                src_outer_copy.push(1);
+            } else {
+                let inner_id = declare::type_operand(cx, f_tid);
+                let ft = code_of(b, cx, inner_id);
+                if (ft == t_none) { punt(b, "name".bytes()); return; }
+                src_type.push(ft);
+                src_mut.push(if (declare::type_kind(cx, f_tid) == table::k_mut) { 1 } else { 0 });
+                src_chained.push(1);
+                src_outer_copy.push(0);
+            }
+        } else {
+            say(b, "unknown identifier '".bytes());
+            say(b, cname);
+            fail_at(b, cx, v, "E0100".bytes(), e, "'".bytes());
+            return;
+        }
+    }
+    var f_names = ArrayList<u32>.new();
+    var f_types = ArrayList<u32>.new();
+    var f_is_mut = ArrayList<u8>.new();
+    var any_borrow = false;
+    var env_mut = false;
+    var env_once = false;
+    for (var ci: usize = 0; ci < cap_n; ci += 1) {
+        let cnid = b.cap_name[first_c + ci];
+        var cnbuf = ArrayList<u8>.new();
+        cnbuf.extend_from_slice(declare::name_text(cx, cnid));
+        let cname = cnbuf.as_slice();
+        let st = src_type[ci];
+        let st_id = type_id(b, cx, st);
+        let st_kind = declare::type_kind(cx, st_id);
+        let s_mut = src_mut[ci] != 0;
+        let fl = b.cap_flags[first_c + ci];
+        var consumed = (fl & cap_consumed) != 0;
+        let mutating_call = (fl & cap_called) != 0 && calls_mutably(b, cx, st);
+        if ((fl & cap_called) != 0) {
+            if (st_kind == table::k_owner) {
+                let el = declare::type_operand(cx, st_id);
+                if (declare::fn_ptr_is_dyn_fn(cx, el) && declare::fn_ptr_dyn_kind(cx, el) == 2) {
+                    consumed = true;
+                }
+            } else if (st_kind == table::k_param) {
+                let op = declare::type_operand(cx, st_id);
+                if (declare::param_fn_kind(cx, b.g_tp, b.g_tp_n, op) == 3) {
+                    consumed = true;
+                }
+            }
+        }
+        let st_copy = declare::settled_copyable(cx, st_id, b.g_tp, b.g_tp_n);
+        let st_borrows = declare::type_stores_borrow(cx, st_id);
+        if ((fl & cap_moved) != 0) {
+            if (src_chained[ci] != 0 && !st_copy && b.closure_slot != 0 &&
+                b.cl_env_once[(b.closure_slot - 1) as usize] == 0) {
+                say(b, "closure nested in a closure moves '".bytes());
+                say(b, cname);
+                say(b, "', which the enclosing closure captures by reference; move it into the enclosing closure first with `fn [move ".bytes());
+                say(b, cname);
+                fail_at(b, cx, v, "E0901".bytes(), e, "](..)`".bytes());
+                return;
+            }
+            var mut_f = (fl & (cap_assigned | cap_written_through | cap_receiver)) != 0 ||
+                        mutating_call;
+            let mf = b.cap_m_first[first_c + ci] as usize;
+            let mc = b.cap_m_count[first_c + ci] as usize;
+            for (var mi = mf; mi < mf + mc; mi += 1) {
+                var mbuf = ArrayList<u8>.new();
+                mbuf.extend_from_slice(declare::name_text(cx, b.cap_methods[mi]));
+                mut_f = mut_f || closure_mutating_method(cx, &*b, st_id, mbuf.as_slice());
+            }
+            b.cap_flags[first_c + ci] |= cap_by_copy;
+            if (consumed && !st_copy) {
+                env_once = true;
+            }
+            env_mut = env_mut || mut_f;
+            any_borrow = any_borrow || st_borrows;
+            f_names.push(cnid);
+            f_types.push(st_id);
+            f_is_mut.push(0);
+            continue;
+        }
+        let opaque = st_kind == table::k_param && declare::type_second(cx, st_id) == 1 && !st_copy;
+        if (consumed && !st_copy && (!st_borrows || opaque)) {
+            say(b, "closure moves captured '".bytes());
+            say(b, cname);
+            say(b, "' out of its borrow; capture it by value with `fn [move ".bytes());
+            say(b, cname);
+            fail_at(b, cx, v, "E0205".bytes(), e, "](..)`".bytes());
+            return;
+        }
+        any_borrow = true;
+        let st_elem = if (st_kind == table::k_mut) { declare::type_operand(cx, st_id) } else { 0 };
+        let is_mut_ref = st_kind == table::k_mut &&
+                         declare::type_kind(cx, st_elem) != table::k_dyn;
+        if (is_mut_ref) {
+            let pointee_id = declare::type_operand(cx, st_id);
+            if ((fl & cap_assigned) != 0 && (fl & cap_written_through) == 0) {
+                say(b, "closure assigns captured reference '".bytes());
+                say(b, cname);
+                say(b, "' itself; rebinding a captured borrow is not supported, assign through it ('*".bytes());
+                say(b, cname);
+                fail_at(b, cx, v, "E0901".bytes(), e, " = ..') or pass it as a parameter".bytes());
+                return;
+            }
+            var mut_f = (fl & (cap_assigned | cap_written_through | cap_receiver)) != 0 ||
+                        mutating_call;
+            let mf = b.cap_m_first[first_c + ci] as usize;
+            let mc = b.cap_m_count[first_c + ci] as usize;
+            for (var mi = mf; mi < mf + mc; mi += 1) {
+                var mbuf = ArrayList<u8>.new();
+                mbuf.extend_from_slice(declare::name_text(cx, b.cap_methods[mi]));
+                mut_f = mut_f || closure_mutating_method(cx, &*b, pointee_id, mbuf.as_slice());
+            }
+            let pf = b.cap_p_first[first_c + ci] as usize;
+            let pc = b.cap_p_count[first_c + ci] as usize;
+            for (var pi = pf; pi < pf + pc; pi += 1) {
+                mut_f = mut_f || closure_passes_mutably(b, cx, v, cf, crec, slot,
+                                                          src_type.as_slice(),
+                                                          b.cap_p_callee[pi], b.cap_p_arg[pi]);
+            }
+            b.cap_flags[first_c + ci] |= cap_by_copy;
+            if (mut_f) {
+                b.cap_flags[first_c + ci] |= cap_reborrow_2;
+            } else {
+                b.cap_flags[first_c + ci] |= cap_reborrow_1;
+            }
+            env_mut = env_mut || mut_f;
+            let ft_id = if (mut_f) { st_id } else { declare::make_type(cx, table::k_shared, pointee_id, 0) };
+            f_names.push(cnid);
+            f_types.push(ft_id);
+            f_is_mut.push(if (mut_f) { 1 } else { 0 });
+            continue;
+        }
+        if (st_borrows && !opaque) {
+            if (!st_copy) {
+                say(b, "closure captures '".bytes());
+                say(b, cname);
+                say(b, "' of borrowed type ".bytes());
+                say_type(b, cx, st);
+                say(b, ": borrowing a noncopyable ref struct or `&mut` interface reference into a closure is not supported; move it in with `fn [move ".bytes());
+                say(b, cname);
+                fail_at(b, cx, v, "E0901".bytes(), e, "](..)` or pass it as a parameter".bytes());
+                return;
+            }
+            if ((fl & cap_assigned) != 0) {
+                say(b, "closure assigns captured borrow '".bytes());
+                say(b, cname);
+                fail_at(b, cx, v, "E0901".bytes(), e,
+                        "'; rebinding a captured borrow is not supported, pass it as a parameter".bytes());
+                return;
+            }
+            b.cap_flags[first_c + ci] |= cap_by_copy;
+            f_names.push(cnid);
+            f_types.push(st_id);
+            f_is_mut.push(0);
+            continue;
+        }
+        var mut_f = (fl & (cap_assigned | cap_written_through)) != 0 ||
+                    ((fl & cap_receiver) != 0 && s_mut) || (mutating_call && s_mut);
+        let mf = b.cap_m_first[first_c + ci] as usize;
+        let mc = b.cap_m_count[first_c + ci] as usize;
+        for (var mi = mf; mi < mf + mc && s_mut; mi += 1) {
+            var mbuf = ArrayList<u8>.new();
+            mbuf.extend_from_slice(declare::name_text(cx, b.cap_methods[mi]));
+            mut_f = mut_f || closure_mutating_method(cx, &*b, st_id, mbuf.as_slice());
+        }
+        env_mut = env_mut || mut_f;
+        let ft_id = declare::make_type(cx, if (mut_f) { table::k_mut } else { table::k_shared },
+                                       st_id, 0);
+        f_names.push(cnid);
+        f_types.push(ft_id);
+        f_is_mut.push(if (mut_f) { 1 } else { 0 });
+    }
+    var env_short = ArrayList<u8>.new();
+    env_short.extend_from_slice(view::name(v, cf));
+    env_short.extend_from_slice("$env".bytes());
+    let env_tid = declare::register_closure_env(cx, b.unit_index, crec, env_short.as_slice(),
+                                                f_names.as_slice(), f_types.as_slice(),
+                                                any_borrow, env_mut, env_once, b.g_tp, b.g_tp_n);
+    if (env_tid == 0) {
+        punt(b, "fn-tag-52".bytes());
+        return;
+    }
+    let env_code = code_of(b, cx, env_tid);
+    if (env_code == t_none) {
+        punt(b, "fn-tag-52".bytes());
+        return;
+    }
+    let p_tid = if (env_once) {
+        env_tid
+    } else {
+        declare::make_type(cx, if (env_mut) { table::k_mut } else { table::k_shared }, env_tid, 0)
+    };
+    let p_code = code_of(b, cx, p_tid);
+    if (p_code == t_none) {
+        punt(b, "fn-tag-52".bytes());
+        return;
+    }
+    b.cl_env_tid[slot] = env_tid;
+    b.cl_env_code[slot] = env_code;
+    b.cl_env_mut[slot] = if (env_mut) { 1 } else { 0 };
+    b.cl_env_once[slot] = if (env_once) { 1 } else { 0 };
+    b.cl_param_code[slot] = p_code;
+    b.cl_tp_first[slot] = b.g_tp;
+    b.cl_tp_n[slot] = b.g_tp_n;
+    let ss = start(b, cx, v, e);
+    let se = end(b, cx, v, e);
+    var init_args = ArrayList<u32>.new();
+    for (var ci: usize = 0; ci < cap_n; ci += 1) {
+        let cnid = b.cap_name[first_c + ci];
+        var src_p: u32 = 0;
+        if (src_chained[ci] != 0) {
+            var pbuf = ArrayList<u8>.new();
+            pbuf.extend_from_slice("$env.".bytes());
+            pbuf.extend_from_slice(declare::name_text(cx, cnid));
+            let mem = build_dotted_receiver(b, cx, pbuf.as_slice(), ss, se);
+            if (src_outer_copy[ci] != 0) {
+                src_p = mem;
+            } else {
+                let star_id = declare::intern_name(cx, "*".bytes());
+                src_p = synth(b, e_dereference, star_id, ss, se, mem, 0, 0, name_id_text);
+            }
+        } else {
+            src_p = synth(b, e_name, cnid, ss, se, 0, 0, 0, name_id_text);
+        }
+        expression(b, cx, v, src_p, t_none);
+        if (b.stop) {
+            return;
+        }
+        let fl = b.cap_flags[first_c + ci];
+        let st = src_type[ci];
+        let st_id = type_id(b, cx, st);
+        let st_copy = declare::settled_copyable(cx, st_id, b.g_tp, b.g_tp_n);
+        let ft_code = code_of(b, cx, f_types[ci]);
+        var arg_node = src_p;
+        if ((fl & cap_moved) != 0 && !st_copy) {
+            let mv = synth(b, e_move, 0, ss, se, src_p, 0, 0, move_text);
+            set_type(b, mv, st);
+            arg_node = mv;
+        } else if ((fl & (cap_reborrow_1 | cap_reborrow_2)) != 0) {
+            let pt_id = declare::type_operand(cx, st_id);
+            let pointee_code = code_of(b, cx, pt_id);
+            let star_id = declare::intern_name(cx, "*".bytes());
+            let dr = synth(b, e_dereference, star_id, ss, se, src_p, 0, 0, name_id_text);
+            set_type(b, dr, pointee_code);
+            let blen = if ((fl & cap_reborrow_2) != 0) { amp_mut_text } else { amp_text };
+            let bw = synth(b, e_borrow, 0, ss, se, dr, 0, 0, blen);
+            set_type(b, bw, ft_code);
+            arg_node = bw;
+        } else if ((fl & cap_by_copy) == 0) {
+            let blen = if (f_is_mut[ci] != 0) { amp_mut_text } else { amp_text };
+            let bw = synth(b, e_borrow, 0, ss, se, src_p, 0, 0, blen);
+            set_type(b, bw, ft_code);
+            arg_node = bw;
+        }
+        init_args.push(arg_node);
+    }
+    let afirst = b.sy_args.len() as u32;
+    b.sy_args.extend_from_slice(init_args.as_slice());
+    let init_e = synth(b, e_initializer, 0, ss, se, afirst, cap_n as u32, 0, cc_node_text);
+    set_type(b, init_e, env_code);
+    touch(b, e);
+    b.n_as[e as usize] = as_replaced;
+    b.n_over[e as usize] = init_e;
+    set_type(b, e, env_code);
+    if (expected >= t_ref && ref_kind(b, expected) == table::k_owner) {
+        let xop = declare::type_operand(cx, b.ty_id[(expected - t_ref) as usize]);
+        if (declare::fn_ptr_is_dyn_fn(cx, xop)) {
+            say(b, "expected ".bytes());
+            say_type(b, cx, expected);
+            fail_at(b, cx, v, "E0102".bytes(), e,
+                    ", found a closure that borrows its captures; note: write `new fn [..] (..) { .. }`".bytes());
+        }
+    }
 }
 
 fn print_annotation(v: &View, f: u32): u32 {
@@ -1280,6 +2352,15 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     if (rec != no_record) {
         b.g_tp = declare::fn_tparams(cx, rec);
         b.g_tp_n = declare::fn_tparam_count(cx, rec);
+        if (b.g_tp_n == 0) {
+            for (var ci: usize = 0; ci < b.cl_fn.len(); ci += 1) {
+                if (b.cl_fn[ci] == f && b.cl_tp_n[ci] != 0) {
+                    b.g_tp = b.cl_tp_first[ci];
+                    b.g_tp_n = b.cl_tp_n[ci];
+                    break;
+                }
+            }
+        }
         let n = declare::sig_params(cx, rec);
         for (var i: u32 = 0; i < n; i += 1) {
             let id = declare::sig_param(cx, rec, i);
@@ -1324,10 +2405,17 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
                     return punt(b, "result-type".bytes());
                 }
             }
+        } else if (tag == CxfTag.closure.raw() && value != 0) {
+            let cslot = scan_closure_rec(b, cx, v, f, rec);
+            if (b.cl_cap_count[cslot] != 0) {
+                if (b.cl_env_code[cslot] == 0) {
+                    return punt_tag(b, "fn-tag-".bytes(), tag);
+                }
+                b.closure_slot = (cslot + 1) as u32;
+            }
         } else if (value != 0 && ((tag == CxfTag.generics.raw() && rec == no_record) ||
                    tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
-                   tag == CxfTag.closure.raw() ||
                    (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0 &&
                     !declare::unit_std(cx, b.unit_index)) ||
                    tag == CxfTag.target_features.raw() || tag == CxfTag.lazy_body.raw() ||
@@ -1340,7 +2428,8 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
         b.result = t_void;
     }
     let name = view::name(v, f);
-    if (dtarget.len() == 0 || rec == no_record) {
+    let is_closure = view::num(v, f, CxfTag.closure, 0) != 0;
+    if ((dtarget.len() == 0 || rec == no_record) && !is_closure) {
         for (var k: usize = 0; k < name.len(); k += 1) {
             if ((name[k] == b'.' && rec == no_record) || name[k] == b':' || name[k] == b'$') {
                 return punt(b, "method".bytes());
@@ -2847,6 +3936,9 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
     if (len == 0) {
         return "".bytes(); // op may be a synthetic call (an index receiver's `*r`)
     }
+    if (len == cc_node_text) {
+        return "".bytes();
+    }
     if (len != op_text) {
         let off = b.sy_off[(id - b.n) as usize] as usize;
         return view::name(v, op)[off..off + len as usize];
@@ -2958,7 +4050,15 @@ fn synth(b: &mut B, k: u8, op: u32, s: u32, e: u32, a0: u32, a1: u32, off: u32, 
     return id;
 }
 
-fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
+fn follow_replaced(b: &mut B, id: u32): u32 {
+    var cur = id;
+    while (cur != 0 && live(b, cur) && b.n_as[cur as usize] == as_replaced) {
+        cur = b.n_over[cur as usize];
+    }
+    return cur;
+}
+
+fn raw_arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
     if (id < b.n) {
         let r = receiver_of(b, v, id);
         if (r != 0) {
@@ -2992,7 +4092,8 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
         return view::nth(v, id, CxfTag.args, i);
     }
     if (b.sy_len[(id - b.n) as usize] == cc_node_text) {
-        if (i == 0 && b.sy_kind[(id - b.n) as usize] == e_method_call && live(b, id) &&
+        let sk = b.sy_kind[(id - b.n) as usize];
+        if (i == 0 && (sk == e_method_call || sk == e_call) && live(b, id) &&
             b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
         }
@@ -3000,7 +4101,8 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
     }
     if (i == 0) {
         let sk = b.sy_kind[(id - b.n) as usize];
-        if ((sk == e_method_call || sk == e_borrow) && live(b, id) && b.n_over[id as usize] != 0) {
+        if ((sk == e_method_call || sk == e_borrow || sk == e_member) && live(b, id) &&
+            b.n_over[id as usize] != 0) {
             return b.n_over[id as usize];
         }
         return b.sy_a0[(id - b.n) as usize];
@@ -3008,7 +4110,15 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
     return b.sy_a1[(id - b.n) as usize];
 }
 
+fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
+    let raw = raw_arg(b, cx, v, id, i);
+    return follow_replaced(b, raw);
+}
+
 fn literal(v: &View, id: u32): u32 {
+    if ((id as usize) >= v.kinds.len()) {
+        return lit_number;
+    }
     return view::num(v, id, CxfTag.literal, lit_number);
 }
 
@@ -4068,6 +5178,10 @@ fn place_kind(k: u8): bool {
 fn is_place(b: &mut B, cx: &mut C, v: &View, node: u32): bool {
     var at = node;
     while (true) {
+        if (live(b, at) && b.n_as[at as usize] == as_replaced) {
+            at = b.n_over[at as usize];
+            continue;
+        }
         if (at < b.n && (v.subs[at as usize] == e_name || v.subs[at as usize] == e_member) && live(b, at) && b.n_over[at as usize] != 0) {
             at = b.n_over[at as usize];
             continue;
@@ -4084,7 +5198,7 @@ fn is_place(b: &mut B, cx: &mut C, v: &View, node: u32): bool {
 // checker.cpp Member (expr-kind 9): `base.field` over a non-path base (`f().x`, `xs[i].y`):
 // the base dereferenced (n_over[e]), the field's type, the base's place access.
 fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
-    let a0 = view::nth(v, e, CxfTag.args, 0);
+    let a0 = arg(b, cx, v, e, 0);
     place_expression(b, cx, v, a0);
     if (b.stop) {
         return;
@@ -4103,7 +5217,14 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
         b.n_over[e as usize] = node;
     }
     let bt = own_type(b, node);
-    let mname = text(b, cx, v, e);
+    var mbuf = ArrayList<u8>.new();
+    if (e >= b.n && (b.sy_len[(e - b.n) as usize] == name_id_text ||
+                     b.sy_len[(e - b.n) as usize] == cc_node_text)) {
+        mbuf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+    } else {
+        mbuf.extend_from_slice(text(b, cx, v, e));
+    }
+    let mname = mbuf.as_slice();
     let ms = start(b, cx, v, e);
     let me = end(b, cx, v, e);
     let t = field_of(b, cx, bt, mname, ms, me);
@@ -4553,7 +5674,8 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         return check_return_stmt(b, cx, v, s, e, v.starts[s as usize], v.ends[s as usize]);
     }
     if (k == s_if) {
-        expression(b, cx, v, view::num(v, s, CxfTag.condition, 0), t_bool);
+        let cond_e = follow_replaced(b, view::num(v, s, CxfTag.condition, 0));
+        expression(b, cx, v, cond_e, t_bool);
         let a = statement(b, cx, v, view::num(v, s, CxfTag.body, 0), true);
         var c = false;
         let other = view::num(v, s, CxfTag.otherwise, 0);
@@ -5583,7 +6705,9 @@ fn for_in_form(b: &mut B, cx: &mut C, v: &View, s_blk: u32, stmts: &mut ArrayLis
 // checker.cpp Stmt::IfLet (D-P3.87): `if let x = opt { .. }` binds the payload (by value, or as
 // `&T` / `&mut T` through a borrowed `T?`) in a scope the body block shares.
 fn if_let(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
-    return if_let_parts(b, cx, v, s, view::num(v, s, CxfTag.condition, 0), 1, v.texts[s as usize],
+    let cond_e = follow_replaced(b, view::num(v, s, CxfTag.condition, 0));
+    return if_let_parts(b, cx, v, s, cond_e, 1,
+                        v.texts[s as usize],
                         view::num(v, s, CxfTag.body, 0), view::num(v, s, CxfTag.otherwise, 0),
                         v.starts[s as usize], v.ends[s as usize]);
 }
@@ -5685,7 +6809,7 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     if (is_if_let_name(v, e)) {
         return check_if_let_name(b, cx, v, e, expected);
     }
-    let scrutinee = view::nth(v, e, CxfTag.args, 0);
+    let scrutinee = follow_replaced(b, view::nth(v, e, CxfTag.args, 0));
     expression(b, cx, v, scrutinee, t_none);
     if (b.stop) {
         return false;
@@ -6198,7 +7322,7 @@ fn if_arms_done(b: &mut B, cx: &mut C, v: &View, e: u32, common: u32, common_set
 // checker.cpp check_if_expression (D1107 / D1121): an `if` Match: a bool condition, then each arm
 // through match_arm_body's if-arm rules. Its result: every arm leaves.
 fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
-    let cond = view::nth(v, e, CxfTag.args, 0);
+    let cond = follow_replaced(b, view::nth(v, e, CxfTag.args, 0));
     expression(b, cx, v, cond, t_bool);
     if (b.stop) {
         return false;
@@ -6241,7 +7365,7 @@ fn check_if(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
 // checker.cpp check_if_let_name (D1120): `if let name = optional { a } else { b }` binds the
 // optional's payload in the then arm and always takes the statement form (`Stmt::IfLet`).
 fn check_if_let_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32): bool {
-    let scrutinee = view::nth(v, e, CxfTag.args, 0);
+    let scrutinee = follow_replaced(b, view::nth(v, e, CxfTag.args, 0));
     expression(b, cx, v, scrutinee, t_none);
     if (b.stop) {
         return false;
@@ -6590,7 +7714,7 @@ fn arm_block(b: &mut B, cx: &mut C, v: &View, arm: u32, is_discard: bool, name_k
 fn if_statement(b: &mut B, cx: &mut C, v: &View, e: u32, is_discard: bool, name_kind: u8,
                 name_val: u32, target_type: u32): u32 {
     erase_statement_form(b, e);
-    let cond = view::nth(v, e, CxfTag.args, 0);
+    let cond = follow_replaced(b, view::nth(v, e, CxfTag.args, 0));
     let then = view::nth(v, e, CxfTag.arms, 0);
     let otherwise = view::nth(v, e, CxfTag.arms, 1);
     let body = arm_block(b, cx, v, then, is_discard, name_kind, name_val, target_type);
@@ -7061,8 +8185,10 @@ fn assign(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
                         v.starts[s as usize], v.ends[s as usize]);
 }
 
-fn assign_parts(b: &mut B, cx: &mut C, v: &View, s: u32, place: u32, expr_in: u32, is_eq: bool,
+fn assign_parts(b: &mut B, cx: &mut C, v: &View, s: u32, place_in: u32, expr_raw: u32, is_eq: bool,
                 op: u32, op_len: u32, ss: u32, se: u32): bool {
+    let place = follow_replaced(b, place_in);
+    let expr_in = follow_replaced(b, expr_raw);
     place_expression(b, cx, v, place);
     if (b.stop) {
         return false;
@@ -7217,6 +8343,20 @@ fn jump_parts(b: &mut B, cx: &mut C, v: &View, is_break: bool, label: u32, ss: u
 
 fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (b.stop) {
+        return;
+    }
+    let rep = follow_replaced(b, e);
+    if (rep != e) {
+        expression(b, cx, v, rep, expected);
+        if (!b.stop) {
+            touch(b, e);
+            let rt = ty(b, rep);
+            set_type(b, e, rt);
+            b.n_mut[e as usize] = b.n_mut[rep as usize];
+            b.n_thru[e as usize] = b.n_thru[rep as usize];
+            b.n_cflag[e as usize] = b.n_cflag[rep as usize];
+            b.n_const[e as usize] = b.n_const[rep as usize];
+        }
         return;
     }
     touch(b, e);
@@ -7429,7 +8569,52 @@ fn new_expr(b: &mut B, cx: &mut C, v: &View, e: u32) {
                     "`try new` of a closure is not supported yet".bytes());
             return;
         }
-        punt(b, "new-closure".bytes());
+        expression(b, cx, v, a0, t_none);
+        if (b.stop) {
+            return;
+        }
+        let env_t = ty(b, a0);
+        let env_id = type_id(b, cx, env_t);
+        let ci = declare::closure_info(cx, env_id);
+        if (ci == 0) {
+            fail_at(b, cx, v, "E0423".bytes(), e,
+                    "`new fn ..` boxes a capturing closure's env; a closure that captures nothing is a `fn(..)` pointer and needs no box".bytes());
+            return;
+        }
+        let mf = declare::member_fields(cx, env_id);
+        if (mf == 0) {
+            punt(b, "new-closure".bytes());
+            return;
+        }
+        let mc = declare::member_count(cx, env_id);
+        var borrowed = ArrayList<u8>.new();
+        for (var i: u32 = 0; i < mc; i += 1) {
+            let ftid = declare::member_field_type(cx, env_id, i);
+            if (declare::type_stores_borrow(cx, ftid)) {
+                if (borrowed.len() == 0) {
+                    borrowed.push(b'\'');
+                } else {
+                    borrowed.extend_from_slice(", '".bytes());
+                }
+                let fnid = declare::plain_field_name(cx, mf - 1 + i);
+                borrowed.extend_from_slice(declare::name_text(cx, fnid));
+                borrowed.push(b'\'');
+            }
+        }
+        if (borrowed.len() != 0) {
+            say(b, "a boxed closure must own its captures (all-owned rule), but it borrows ".bytes());
+            say(b, borrowed.as_slice());
+            fail_at(b, cx, v, "E0207".bytes(), e,
+                    "; move them in with `fn [move x, ..]`".bytes());
+            return;
+        }
+        let own_tid = declare::make_type(cx, table::k_owner, env_id, 0);
+        let own_code = code_of(b, cx, own_tid);
+        if (own_code == t_none) {
+            punt(b, "new-type".bytes());
+            return;
+        }
+        set_type(b, e, own_code);
         return;
     }
     expression(b, cx, v, a0, t_none);
@@ -7702,7 +8887,74 @@ fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
         }
     }
     if (gk == table::k_owner && tk == table::k_owner) {
-        punt(b, "coerce-closure".bytes()); // owned_closure_coercion
+        let ge = declare::type_operand(cx, b.ty_id[(target - t_ref) as usize]);
+        let te = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+        if (declare::fn_ptr_is_dyn_fn(cx, ge)) {
+            let cdc = declare::closure_dyn_check(cx, te, ge, tk, gk, b.g_tp, b.g_tp_n);
+            if (cdc == 1) {
+                if (is_place(b, cx, v, e) && kind(b, cx, v, e) == e_name) {
+                    let es = start(b, cx, v, e);
+                    let ee = end(b, cx, v, e);
+                    var nbuf = ArrayList<u8>.new();
+                    if (e >= b.n && (b.sy_len[(e - b.n) as usize] == name_id_text ||
+                                     b.sy_len[(e - b.n) as usize] == cc_node_text)) {
+                        nbuf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+                    } else {
+                        nbuf.extend_from_slice(text(b, cx, v, e));
+                    }
+                    let nid = declare::intern_name(cx, nbuf.as_slice());
+                    let inner = synth(b, e_name, nid, es, ee, 0, 0, 0, name_id_text);
+                    set_type(b, inner, t);
+                    let mv = synth(b, e_move, 0, es, ee, inner, 0, 0, move_text);
+                    set_type(b, mv, t);
+                    b.n_wrap[mv as usize] = target;
+                    b.n_as[e as usize] = as_replaced;
+                    b.n_over[e as usize] = mv;
+                    set_type(b, e, target);
+                } else {
+                    b.n_wrap[e as usize] = target;
+                }
+                return;
+            }
+            if (cdc == 4) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0423".bytes(), e, ": the closure's signature differs".bytes());
+                return;
+            }
+            if (cdc == 6) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                say(b, ": only a closure or a `fn(..)` pointer conforms to ".bytes());
+                let gc = code_of(b, cx, ge);
+                say_type(b, cx, gc);
+                fail_node(b, cx, v, "E0423".bytes(), e);
+                return;
+            }
+            if (cdc == 7) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0423".bytes(), e,
+                        ": the closure moves a capture out (FnOnce); call it directly".bytes());
+                return;
+            }
+            if (cdc == 8) {
+                say(b, "expected ".bytes());
+                say_type(b, cx, target);
+                say(b, ", found ".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0423".bytes(), e,
+                        ": the closure mutates its captures (FnMut); take it as `own FnMut(..)`".bytes());
+                return;
+            }
+        }
+        punt(b, "coerce-closure".bytes());
         return;
     }
     if ((gk == table::k_shared || gk == table::k_mut) && (tk == table::k_shared || tk == table::k_mut)) {
@@ -7713,6 +8965,94 @@ fn coerce(b: &mut B, cx: &mut C, v: &View, e: u32, target: u32) {
         let te_slice = declare::type_kind(cx, te) == table::k_array &&
                        declare::type_second(cx, te) == table::unsized;
         if (ge_dyn && !te_dyn && !te_slice) {
+            if (declare::fn_ptr_is_dyn_fn(cx, ge)) {
+                let cdc = declare::closure_dyn_check(cx, te, ge, tk, gk, b.g_tp, b.g_tp_n);
+                if (cdc == 0) {
+                    punt(b, "coerce-interface".bytes());
+                    return;
+                }
+                if (cdc == 3) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    fail_at(b, cx, v, "E0423".bytes(), e,
+                            ": an `extern C fn(..)` pointer does not conform to `Fn`; call it in `unsafe`".bytes());
+                    return;
+                }
+                if (cdc == 4) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    fail_at(b, cx, v, "E0423".bytes(), e, ": the signature differs".bytes());
+                    return;
+                }
+                if (cdc == 5) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    fail_at(b, cx, v, "E0423".bytes(), e,
+                            ": a shared reference cannot give exclusive access".bytes());
+                    return;
+                }
+                if (cdc == 6) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    say(b, ": only a closure or a `fn(..)` pointer conforms to ".bytes());
+                    let gc = code_of(b, cx, ge);
+                    say_type(b, cx, gc);
+                    fail_node(b, cx, v, "E0423".bytes(), e);
+                    return;
+                }
+                if (cdc == 7) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    fail_at(b, cx, v, "E0423".bytes(), e,
+                            ": the closure moves a capture out (FnOnce); call it directly".bytes());
+                    return;
+                }
+                if (cdc == 8) {
+                    say(b, "expected ".bytes());
+                    say_type(b, cx, target);
+                    say(b, ", found ".bytes());
+                    say_type(b, cx, t);
+                    fail_at(b, cx, v, "E0423".bytes(), e,
+                            ": the closure mutates its captures (FnMut); take it as `&mut FnMut(..)`".bytes());
+                    return;
+                }
+                if (cdc == 9) {
+                    punt(b, "coerce-interface".bytes());
+                    return;
+                }
+                if (tk == table::k_mut && gk == table::k_shared && is_place(b, cx, v, e)) {
+                    let ec = code_of(b, cx, te);
+                    let ref_id = declare::make_type(cx, table::k_shared, te, 0);
+                    let ref_code = code_of(b, cx, ref_id);
+                    let inner = clone_receiver_path(b, cx, v, e);
+                    if (ec != t_none && ref_code != t_none && inner != 0) {
+                        let es = start(b, cx, v, e);
+                        let ee = end(b, cx, v, e);
+                        set_type(b, inner, t);
+                        let deref = synth(b, e_dereference, 0, es, ee, inner, 0, 0, 0);
+                        set_type(b, deref, ec);
+                        let bw = synth(b, e_borrow, 0, es, ee, deref, 0, 0, amp_text);
+                        set_type(b, bw, ref_code);
+                        b.n_wrap[bw as usize] = target;
+                        b.n_as[e as usize] = as_replaced;
+                        b.n_over[e as usize] = bw;
+                        set_type(b, e, target);
+                        return;
+                    }
+                }
+                b.n_wrap[e as usize] = target;
+                return;
+            }
             let dc = declare::dyn_check(cx, te, ge, b.g_tp, b.g_tp_n);
             if (dc == 0) {
                 punt(b, "coerce-interface".bytes());
@@ -8122,15 +9462,56 @@ fn fn_sig_call_args(b: &mut B, cx: &mut C, v: &View, e: u32, sig: u32, pt: u32):
     return true;
 }
 
+fn fn_ptr_wrap_call(b: &mut B, cx: &mut C, v: &View, e: u32, name_len: usize, wrapped: u32,
+                    cl_nid: u32, sig: u32, pt: u32): bool {
+    if (e >= b.n && b.sy_len[(e - b.n) as usize] == cc_node_text) {
+        if (cl_nid != 0) {
+            b.sy_op[(e - b.n) as usize] = cl_nid;
+        }
+        b.sy_args[b.sy_a0[(e - b.n) as usize] as usize] = wrapped;
+        return fn_sig_call_args(b, cx, v, e, sig, pt);
+    }
+    if (name_len != 0) {
+        if (cl_nid != 0) {
+            b.n_text[e as usize] = cl_nid + 2;
+        }
+        b.n_over[e as usize] = wrapped;
+        return fn_sig_call_args(b, cx, v, e, sig, pt);
+    }
+    let total = arg_count(b, cx, v, e);
+    var cargs = ArrayList<u32>.new();
+    cargs.push(wrapped);
+    for (var ai: u32 = 1; ai < total; ai += 1) {
+        cargs.push(arg(b, cx, v, e, ai));
+    }
+    let af = b.sy_args.len() as u32;
+    b.sy_args.extend_from_slice(cargs.as_slice());
+    let s = start(b, cx, v, e);
+    let ee = end(b, cx, v, e);
+    let rep = synth(b, e_call, cl_nid, s, ee, af, total, 0, cc_node_text);
+    let r_ok = fn_sig_call_args(b, cx, v, rep, sig, pt);
+    b.n_as[e as usize] = as_replaced;
+    b.n_over[e as usize] = rep;
+    let rt = ty(b, rep);
+    set_type(b, e, rt);
+    return r_ok;
+}
+
 fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool): bool {
-    if (e >= b.n || v.subs[e as usize] != e_call) {
+    if (kind(b, cx, v, e) != e_call) {
         return false;
     }
-    let name = text(b, cx, v, e);
+    var nbuf = ArrayList<u8>.new();
+    if (e < b.n) {
+        nbuf.extend_from_slice(text(b, cx, v, e));
+    } else if (b.sy_len[(e - b.n) as usize] == cc_node_text && b.sy_op[(e - b.n) as usize] != 0) {
+        nbuf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+    }
+    let name = nbuf.as_slice();
     if (name.len() != 0 && (!is_local || dotted(name))) {
         return false;
     }
-    if (name.len() != 0) {
+    if (e < b.n && name.len() != 0) {
         let s = v.starts[e as usize];
         let c = synth(b, e_name, e, s, s + name.len() as u32, 0, 0, 0, name.len() as u32);
         b.n_over[e as usize] = c;
@@ -8212,33 +9593,30 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
                         "calling a closure parameter needs its name (`f(x)`); bind it first".bytes());
                 return true;
             }
-            if (name.len() != 0) {
-                let s = v.starts[e as usize];
-                let ns = s + name.len() as u32;
-                if (fk == 3) {
-                    let mv = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
-                    set_type(b, mv, pt);
-                    b.n_over[e as usize] = mv;
-                } else {
-                    if (fk == 2 && b.n_mut[a0 as usize] == 0 && !mutable_index(b, cx, v, a0)) {
-                        fail_at(b, cx, v, "E0104".bytes(), a0,
-                                "an exclusive borrow requires a mutable place".bytes());
-                        return true;
-                    }
-                    var blen = amp_text;
-                    var bform = table::k_shared;
-                    if (fk == 2) {
-                        blen = amp_mut_text;
-                        bform = table::k_mut;
-                    }
-                    let bw_id = declare::make_type(cx, bform, pid, 0);
-                    let bw_code = code_of(b, cx, bw_id);
-                    let bw = synth(b, e_borrow, 0, s, ns, a0, 0, 0, blen);
-                    set_type(b, bw, bw_code);
-                    b.n_over[e as usize] = bw;
+            let s = start(b, cx, v, e);
+            let ns = if (name.len() != 0) { s + name.len() as u32 } else { end(b, cx, v, a0) };
+            var wrapped: u32 = 0;
+            if (fk == 3) {
+                wrapped = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
+                set_type(b, wrapped, pt);
+            } else {
+                if (fk == 2 && b.n_mut[a0 as usize] == 0 && !mutable_index(b, cx, v, a0)) {
+                    fail_at(b, cx, v, "E0104".bytes(), a0,
+                            "an exclusive borrow requires a mutable place".bytes());
+                    return true;
                 }
+                var blen = amp_text;
+                var bform = table::k_shared;
+                if (fk == 2) {
+                    blen = amp_mut_text;
+                    bform = table::k_mut;
+                }
+                let bw_id = declare::make_type(cx, bform, pid, 0);
+                let bw_code = code_of(b, cx, bw_id);
+                wrapped = synth(b, e_borrow, 0, s, ns, a0, 0, 0, blen);
+                set_type(b, wrapped, bw_code);
             }
-            return fn_sig_call_args(b, cx, v, e, bsig, pt);
+            return fn_ptr_wrap_call(b, cx, v, e, name.len(), wrapped, 0, bsig, pt);
         }
     }
     if (rk == table::k_owner) {
@@ -8249,7 +9627,7 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
                 return true;
             }
             let fk = declare::fn_ptr_dyn_kind(cx, elem);
-            let s = v.starts[e as usize];
+            let s = start(b, cx, v, e);
             let ns = if (name.len() != 0) { s + name.len() as u32 } else { end(b, cx, v, a0) };
             if (!is_place(b, cx, v, a0)) {
                 say(b, "calling an `own ".bytes());
@@ -8259,10 +9637,10 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
                         "` needs a place (`f(x)`); bind it first".bytes());
                 return true;
             }
+            var wrapped: u32 = 0;
             if (fk == 2) {
-                let mv = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
-                set_type(b, mv, pt);
-                b.n_over[e as usize] = mv;
+                wrapped = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
+                set_type(b, wrapped, pt);
             } else {
                 if (fk == 1 && b.n_mut[a0 as usize] == 0 && !mutable_index(b, cx, v, a0)) {
                     fail_at(b, cx, v, "E0104".bytes(), a0,
@@ -8281,12 +9659,49 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
                 set_type(b, bw, bw_code);
                 let ct_id = declare::make_type(cx, bform, elem, 0);
                 let ct_code = code_of(b, cx, ct_id);
-                let ct = synth(b, e_cast, 0, s, ns, bw, 0, 0, 0);
-                set_type(b, ct, ct_code);
-                b.n_over[e as usize] = ct;
+                wrapped = synth(b, e_cast, 0, s, ns, bw, 0, 0, 0);
+                set_type(b, wrapped, ct_code);
             }
-            return fn_sig_call_args(b, cx, v, e, elem, pt);
+            return fn_ptr_wrap_call(b, cx, v, e, name.len(), wrapped, 0, elem, pt);
         }
+    }
+    let ci = declare::closure_info(cx, pid);
+    if (ci != 0) {
+        var cl_rec = no_record;
+        for (var i: usize = 0; i < b.cl_env_tid.len(); i += 1) {
+            if (b.cl_env_tid[i] == pid) {
+                cl_rec = b.cl_rec[i];
+                break;
+            }
+        }
+        if (cl_rec == no_record) {
+            punt(b, "call-local".bytes());
+            return true;
+        }
+        let is_once = declare::closure_is_once(cx, ci);
+        let is_mut = declare::closure_is_mut(cx, ci);
+        let c_sig = declare::closure_sig(cx, ci);
+        let s = start(b, cx, v, e);
+        let ns = if (name.len() != 0) { s + name.len() as u32 } else { end(b, cx, v, a0) };
+        var wrapped: u32 = 0;
+        if (is_once) {
+            wrapped = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
+            set_type(b, wrapped, pt);
+        } else {
+            if (is_mut && b.n_mut[a0 as usize] == 0 && !mutable_index(b, cx, v, a0)) {
+                fail_at(b, cx, v, "E0104".bytes(), a0,
+                        "an exclusive borrow requires a mutable place".bytes());
+                return true;
+            }
+            let blen = if (is_mut) { amp_mut_text } else { amp_text };
+            let bform = if (is_mut) { table::k_mut } else { table::k_shared };
+            let bw_id = declare::make_type(cx, bform, pid, 0);
+            let bw_code = code_of(b, cx, bw_id);
+            wrapped = synth(b, e_borrow, 0, s, ns, a0, 0, 0, blen);
+            set_type(b, wrapped, bw_code);
+        }
+        let cl_nid = declare::fn_name(cx, cl_rec);
+        return fn_ptr_wrap_call(b, cx, v, e, name.len(), wrapped, cl_nid, c_sig, pt);
     }
     if (is_local) {
         punt(b, "call-local".bytes());
@@ -8347,6 +9762,19 @@ fn fn_pointer_hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             let fr = declare::fn_ptr_result(cx, bsig);
             return hint_code(b, cx, fr);
         }
+    }
+    if (rk == table::k_owner) {
+        let elem = declare::type_operand(cx, pid);
+        if (declare::fn_ptr_is_dyn_fn(cx, elem)) {
+            let fr = declare::fn_ptr_result(cx, elem);
+            return hint_code(b, cx, fr);
+        }
+    }
+    let ci = declare::closure_info(cx, pid);
+    if (ci != 0) {
+        let csig = declare::closure_sig(cx, ci);
+        let fr = declare::fn_ptr_result(cx, csig);
+        return hint_code(b, cx, fr);
     }
     return t_none;
 }
@@ -8671,7 +10099,12 @@ fn try_atomic_fence(b: &mut B, cx: &mut C, v: &View, e: u32, hint_only: bool): b
 // variadic, `params`, builtin, async, closure, annotated, target features); its record,
 // else punts and gives no_record. Paths, methods, locals (fn pointers) and imports punt.
 fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
-    let name = text(b, cx, v, e);
+    var cname_buf = ArrayList<u8>.new();
+    let is_cc = e >= b.n && b.sy_len[(e - b.n) as usize] == cc_node_text;
+    if (is_cc && b.sy_op[(e - b.n) as usize] != 0) {
+        cname_buf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+    }
+    let name = if (is_cc) { cname_buf.as_slice() } else { text(b, cx, v, e) };
     if (name.len() == 0) {
         punt(b, "call-pointer".bytes());
         return no_record;
@@ -8690,7 +10123,7 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         punt(b, "call-assert".bytes());
         return no_record;
     }
-    if (lookup(b, cx, v, e) != no_local) {
+    if (lookup_bytes(b, cx, v, name) != no_local) {
         punt(b, "call-local".bytes());
         return no_record;
     }
@@ -9018,7 +10451,6 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
             generic = true;
         } else if (value != 0 && (tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
-                   tag == CxfTag.closure.raw() ||
                    tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() ||
                    (tag == CxfTag.builtin.raw() &&
@@ -9335,9 +10767,26 @@ fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: b
         }
     }
     if (rec != no_record && !builtin_record(b, rec) &&
-        (b.rf_flags[rec as usize] & rf_indexed) != 0 && b.rf_code[rec as usize] == 0 &&
+        (b.rf_flags[rec as usize] & rf_indexed) != 0 &&
         !(e < b.n && type_args(b, v, e) != 0)) {
-        let fid = declare::fn_pointer_type(cx, rec);
+        if (slice::starts_with<u8>(name, "$closure".bytes())) {
+            let cf = declare::fn_node(cx, rec);
+            let cslot = scan_closure_rec(b, cx, v, cf, rec);
+            if (b.cl_cap_count[cslot] != 0) {
+                if (for_hint) {
+                    return t_none;
+                }
+                closure_value(b, cx, v, e, cslot, expected);
+                return ty(b, e);
+            }
+        }
+        var fid: u32 = 0;
+        if (b.rf_code[rec as usize] == 0) {
+            fid = declare::fn_pointer_type(cx, rec);
+        } else if (b.rf_code[rec as usize] == code_generic &&
+                   slice::starts_with<u8>(name, "$closure".bytes()) && b.g_tp_n != 0) {
+            fid = declare::generic_fn_pointer_type(cx, rec);
+        }
         if (fid != 0) {
             let ft = code_of(b, cx, fid);
             if (ft != t_none) {
@@ -11288,8 +12737,8 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
 // Temporary over a non-place), the index checked as usize, a constant one past a fixed length
 // E0501. User ops::Index bases punt.
 fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
-    let a0 = view::nth(v, e, CxfTag.args, 0);
-    let a1 = view::nth(v, e, CxfTag.args, 1);
+    let a0 = follow_replaced(b, view::nth(v, e, CxfTag.args, 0));
+    let a1 = follow_replaced(b, view::nth(v, e, CxfTag.args, 1));
     place_expression(b, cx, v, a0);
     if (b.stop) {
         return;
@@ -11390,7 +12839,7 @@ fn index_read(b: &mut B, cx: &mut C, v: &View, e: u32, bt: u32): u32 {
 // receiver is `a0` (the method's `&self` rules) and whose index is the Index's arg 1.
 // n_call[e] = the IndexMut `index_mut` record + 1 (0 = none) for mutable_index.
 fn index_operator(b: &mut B, cx: &mut C, v: &View, e: u32, a0: u32, bt: u32) {
-    let a1 = view::nth(v, e, CxfTag.args, 1);
+    let a1 = follow_replaced(b, view::nth(v, e, CxfTag.args, 1));
     let rec = index_read(b, cx, v, e, bt);
     if (rec == no_record) {
         return;
@@ -11560,11 +13009,11 @@ fn mutable_index(b: &mut B, cx: &mut C, v: &View, place: u32): bool {
 // range out of bounds.
 fn subslice(b: &mut B, cx: &mut C, v: &View, e: u32, idx: u32, expected: u32, access: i32) {
     touch(b, idx);
-    let a0 = view::nth(v, idx, CxfTag.args, 0);
-    let a1 = view::nth(v, idx, CxfTag.args, 1);
+    let a0 = follow_replaced(b, view::nth(v, idx, CxfTag.args, 0));
+    let a1 = follow_replaced(b, view::nth(v, idx, CxfTag.args, 1));
     var a2: u32 = 0;
     if (view::count(v, idx, CxfTag.args) > 2) {
-        a2 = view::nth(v, idx, CxfTag.args, 2);
+        a2 = follow_replaced(b, view::nth(v, idx, CxfTag.args, 2));
     }
     expression(b, cx, v, a0, t_none);
     if (b.stop) {
@@ -12534,6 +13983,57 @@ fn interpolation_handler(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return true;
 }
 
+fn synthetic_method_call(b: &mut B, cx: &mut C, v: &View, e: u32, cname: Slice<u8>, expected: u32) {
+    let dot = last_dot_of(cname);
+    let ss = start(b, cx, v, e);
+    let se = end(b, cx, v, e);
+    let r = build_dotted_receiver(b, cx, cname[..dot], ss, se);
+    expression(b, cx, v, r, t_none);
+    if (b.stop) {
+        return;
+    }
+    let mname = cname[dot + 1..];
+    b.sy_args[b.sy_a0[(e - b.n) as usize] as usize] = r;
+    b.sy_op[(e - b.n) as usize] = declare::intern_name(cx, mname);
+    b.n_over[e as usize] = r;
+    let rt = ty(b, r);
+    let rk = ref_kind(b, rt);
+    if (try_distinct_method(b, cx, v, e, r, rt, mname, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_atomic_method(b, cx, v, e, rt, mname, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_int_method(b, cx, v, e, rt, mname, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_float_method(b, cx, v, e, rt, mname, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_simd_method(b, cx, v, e, rt, mname, false) != t_none || b.stop) {
+        return;
+    }
+    if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(mname) != 0) {
+        pointer_method(b, cx, v, e, rt, mname);
+        return;
+    }
+    let vp = view_pointer_type(b, cx, rt, mname);
+    if (vp != t_none) {
+        view_pointer(b, cx, v, e, vp, mname, false);
+        return;
+    }
+    if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
+        punt(b, "method-pointer".bytes());
+        return;
+    }
+    let rt2 = unwrap_dyn_receiver(b, cx, v, e);
+    if (b.stop) {
+        return;
+    }
+    let rec = method_of(b, cx, v, e, rt2, mname);
+    method_rest(b, cx, v, e, rec, mname, expected);
+}
+
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     if (e >= b.n && live(b, e) && ty(b, e) != t_none && b.n_call[e as usize] != 0) {
         return;
@@ -12606,6 +14106,20 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         let cname = view::name(v, e);
         let is_loc = cname.len() != 0 && !dotted(cname) && lookup(b, cx, v, e) != no_local;
         if (try_fn_pointer_call(b, cx, v, e, is_loc)) {
+            return;
+        }
+    } else if (kind(b, cx, v, e) == e_call) {
+        var cname_buf = ArrayList<u8>.new();
+        if (b.sy_len[(e - b.n) as usize] == cc_node_text && b.sy_op[(e - b.n) as usize] != 0) {
+            cname_buf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+        }
+        let cname = cname_buf.as_slice();
+        if (cname.len() == 0) {
+            if (try_fn_pointer_call(b, cx, v, e, false)) {
+                return;
+            }
+        } else if (dotted(cname)) {
+            synthetic_method_call(b, cx, v, e, cname, expected);
             return;
         }
     }
@@ -14765,6 +16279,25 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     if (b.stop) {
         return;
     }
+    // R8.1 (D861): `F: FnOnce(): R` bound to a closure or fn pointer tells parameters its
+    // signature mentions (`thread.start(|| ..)` binds R).
+    for (var i: u32 = 0; i < count; i += 1) {
+        if (bound[i as usize] != 0 && declare::fn_bound_kind(cx, tp + i) != 0) {
+            let fsig = declare::fn_bound_sig(cx, tp + i);
+            if (fsig != 0 && g_unbound(cx, tp, count, fsig, bound.as_slice())) {
+                let b_arg = bound[i as usize];
+                let told = declare::fn_argument_sig(cx, b_arg);
+                if (told != 0) {
+                    var trial = ArrayList<u32>.new();
+                    trial.extend_from_slice(bound.as_slice());
+                    if (g_unify(cx, tp, count, fsig, told, &mut trial)) {
+                        bound.clear();
+                        bound.extend_from_slice(trial.as_slice());
+                    }
+                }
+            }
+        }
+    }
     for (var i: u32 = 0; i < count; i += 1) {
         let argument = bound[i as usize];
         if (argument == 0) {
@@ -14783,6 +16316,15 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
                                    b.g_tp_n)) {
             punt(b, "generic-bound".bytes()); // E0414 / E0102 / E0204 / E0607 .. not ported
             return;
+        }
+        if (declare::fn_bound_kind(cx, tp + i) != 0) {
+            let raw_sig = declare::fn_bound_sig(cx, tp + i);
+            let exp_sig = g_subst(cx, tp, count, raw_sig, bound.as_slice(), 0);
+            if (exp_sig == 0 ||
+                !declare::fn_bound_check(cx, tp + i, argument, exp_sig, b.g_tp, b.g_tp_n)) {
+                punt(b, "generic-bound".bytes());
+                return;
+            }
         }
     }
     if (is_reflect || is_dylib) {
@@ -16065,7 +17607,10 @@ fn concatenate(b: &mut B, cx: &mut C, v: &View, e: u32, check: bool) {
 
 // A literal's kind (checker.cpp Expr::literal): a folded `+` is Text.
 fn lit_of(b: &mut B, v: &View, id: u32): u32 {
-    if (id < b.n && live(b, id) && b.n_as[id as usize] == e_integer + 1 &&
+    if (id >= b.n) {
+        return lit_number;
+    }
+    if (live(b, id) && b.n_as[id as usize] == e_integer + 1 &&
         v.subs[id as usize] == e_binary) {
         return lit_text;
     }
@@ -16672,6 +18217,10 @@ fn result_code(b: &mut B, cx: &mut C, rec: u32): u32 {
 
 // checker.cpp `hint` for the c2 kinds (t_none = no hint).
 fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    let rep = follow_replaced(b, e);
+    if (rep != e) {
+        return hint(b, cx, v, rep);
+    }
     let k = kind(b, cx, v, e);
     if (k == e_length) {
         return t_usize;
@@ -16879,15 +18428,20 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         return call_result_hint(b, cx, v, e, rec, rt);
     }
     if (k == e_method_call) {
-        if (view::count(v, e, CxfTag.args) == 0) {
+        if (arg_count(b, cx, v, e) == 0) {
             return t_none;
         }
-        let a0 = view::nth(v, e, CxfTag.args, 0);
+        let a0 = arg(b, cx, v, e, 0);
         let rt = hint(b, cx, v, a0);
         if (rt == t_none || b.stop) {
             return t_none;
         }
-        let name = text(b, cx, v, e);
+        var mname_buf = ArrayList<u8>.new();
+        let is_cc = e >= b.n && b.sy_len[(e - b.n) as usize] == cc_node_text;
+        if (is_cc && b.sy_op[(e - b.n) as usize] != 0) {
+            mname_buf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+        }
+        let name = if (is_cc) { mname_buf.as_slice() } else { text(b, cx, v, e) };
         let dm = try_distinct_method(b, cx, v, e, a0, rt, name, true);
         if (dm != t_none) {
             return dm;
