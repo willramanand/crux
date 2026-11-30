@@ -2243,7 +2243,16 @@ struct BodyBuilder {
         }
         if ((e->type.name.empty() || e->type.name == "void") && !e->args.empty() &&
             !e->args[0]->type.name.empty() && e->args[0]->type.name != "void") {
-            if (e->kind == Expr::Unary && e->text == "-") {
+            if ((e->kind == Expr::Dereference || e->kind == Expr::PlaceValue ||
+                 (e->kind == Expr::Unary && e->text == "*")) &&
+                e->args[0]->type.element) {
+                e->type = *e->args[0]->type.element;
+            } else if (e->kind == Expr::Borrow) {
+                const bool mut_ref =
+                    (src && (src->mutable_place || src->text == "&mut")) || e->text == "&mut";
+                e->type = Type::compose(mut_ref ? Type::MutableReference : Type::SharedReference,
+                                        e->args[0]->type);
+            } else if (e->kind == Expr::Unary && e->text == "-") {
                 e->type = e->args[0]->type;
             } else if (e->kind == Expr::Binary) {
                 if (e->text == "==" || e->text == "!=" || e->text == "<" || e->text == "<=" ||
@@ -2310,7 +2319,26 @@ struct BodyBuilder {
             break;
         case Stmt::Assign:
             st->place = rebuild_expr(src->place.get(), Type{});
-            st->expr = rebuild_expr(src->expr.get(), st->place ? st->place->type : Type{});
+            if (st->place && !st->place->type.name.empty() && st->place->type.name != "void") {
+                st->type = st->place->type;
+            }
+            st->expr = rebuild_expr(src->expr.get(), st->type);
+            if (!st->op.empty() && st->op != "=" && st->expr &&
+                !(st->expr->kind == Expr::Binary && st->expr->args.size() == 2 &&
+                  st->expr->args[0] && st->expr->args[0]->kind == Expr::PlaceValue)) {
+                auto bin = std::make_unique<Expr>();
+                bin->kind = Expr::Binary;
+                bin->text = st->op.substr(0, st->op.size() - 1);
+                bin->span = st->span;
+                bin->type = st->type;
+                auto pv = std::make_unique<Expr>();
+                pv->kind = Expr::PlaceValue;
+                pv->type = st->type;
+                pv->span = st->span;
+                bin->args.push_back(std::move(pv));
+                bin->args.push_back(std::move(st->expr));
+                st->expr = std::move(bin);
+            }
             break;
         case Stmt::If:
             st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
@@ -2475,7 +2503,12 @@ struct BodyBuilder {
         if (!orig || orig->arms.empty() || e.args.empty()) {
             return;
         }
-        const Type scrutinee = e.args[0]->type;
+        const Type scrutinee_raw = e.args[0]->type;
+        const bool borrowed_scrutinee = scrutinee_raw.reference() && scrutinee_raw.element;
+        const Type scrutinee = borrowed_scrutinee ? *scrutinee_raw.element : scrutinee_raw;
+        auto wrap_binding = [&](const Type& field_ty) -> Type {
+            return borrowed_scrutinee ? Type::compose(scrutinee_raw.form, field_ty) : field_ty;
+        };
         const Enumeration* scrutinee_enum = nullptr;
         if (scrutinee.form == Type::Named && program.enumerations) {
             const std::string_view base_name = strip_generic_args(scrutinee.name.str());
@@ -2530,7 +2563,7 @@ struct BodyBuilder {
             if (scrutinee.form == Type::Optional && !arm->wildcard) {
                 arm->variant_index = (vname == "some") ? 1 : 0;
                 if (arm->variant_index == 1 && !arm->bindings.empty() && scrutinee.element) {
-                    arm->types.push_back(*scrutinee.element);
+                    arm->types.push_back(wrap_binding(*scrutinee.element));
                     arm->field_indices.push_back(0);
                 }
             } else if (scrutinee.form == Type::Result && !arm->wildcard) {
@@ -2540,7 +2573,7 @@ struct BodyBuilder {
                         arm->variant_index == 0
                             ? (scrutinee.element ? *scrutinee.element : canonical_type("void"))
                             : (scrutinee.error ? *scrutinee.error : canonical_type("void"));
-                    arm->types.push_back(payload);
+                    arm->types.push_back(wrap_binding(payload));
                     arm->field_indices.push_back(0);
                 }
             } else if (scrutinee_enum && !arm->wildcard) {
@@ -2560,7 +2593,7 @@ struct BodyBuilder {
                             }
                             arm->field_indices.push_back(fi);
                             if (fi < vfields.size()) {
-                                arm->types.push_back(vfields[fi].type);
+                                arm->types.push_back(wrap_binding(vfields[fi].type));
                             }
                         }
                         break;
