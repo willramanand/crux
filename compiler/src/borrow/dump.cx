@@ -496,16 +496,23 @@ fn number(out: &mut ArrayList<u8>, value: u64) {
 fn quote(out: &mut ArrayList<u8>, text: Slice<u8>) {
     let hex = "0123456789abcdef".bytes();
     out.push(b'"');
+    var run_start: usize = 0;
     for (var k: usize = 0; k < text.len(); k += 1) {
         let c = text[k];
         if (c >= 0x20 && c < 0x7f && c != b'"' && c != b'\\') {
-            out.push(c);
-        } else {
-            out.push(b'\\');
-            out.push(b'x');
-            out.push(hex[(c >> 4) as usize]);
-            out.push(hex[(c & 15) as usize]);
+            continue;
         }
+        if (k > run_start) {
+            out.extend_from_slice(text[run_start..k]);
+        }
+        out.push(b'\\');
+        out.push(b'x');
+        out.push(hex[(c >> 4) as usize]);
+        out.push(hex[(c & 15) as usize]);
+        run_start = k + 1;
+    }
+    if (text.len() > run_start) {
+        out.extend_from_slice(text[run_start..text.len()]);
     }
     out.push(b'"');
 }
