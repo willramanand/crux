@@ -7753,7 +7753,7 @@ class Checker {
         {
             MatchArm::ValuePattern truth;
             truth.span = then.span;
-            truth.low = std::make_unique<Expr>();
+            truth.low = make_expr();
             truth.low->kind = Expr::Integer;
             truth.low->text = "1";
             truth.low->span = then.span;
@@ -7841,8 +7841,8 @@ class Checker {
     // D1121: the `if` expressions checked so far that take their statement form, innermost
     // first; the block holding the statement rewrites them (if_statement_form).
     std::vector<Expr*> statement_forms;
-    static E local_name(const std::string& name, int symbol, const Type& type, Span span) {
-        auto e = std::make_unique<Expr>();
+    E local_name(const std::string& name, int symbol, const Type& type, Span span) const {
+        auto e = make_expr();
         e->kind = Expr::Name;
         e->text = name;
         e->symbol = symbol;
@@ -7923,7 +7923,7 @@ class Checker {
             st->otherwise = arm_block(otherwise, target);
             return st;
         }
-        auto match = std::make_unique<Expr>();
+        auto match = make_expr();
         match->kind = Expr::Match;
         match->span = e.span;
         match->type = Type{"void"};
@@ -7993,7 +7993,7 @@ class Checker {
             auto form = if_statement(*slot, target);
             E read = local_name(name, local->symbol, type, span);
             if (!borrowed && (type.needs_cleanup() || !type.copyable())) {
-                auto moved = std::make_unique<Expr>();
+                auto moved = make_expr();
                 moved->kind = Expr::Move;
                 moved->text = "move";
                 moved->type = type;
@@ -8111,7 +8111,7 @@ class Checker {
                 auto form = if_statement(*child.expr, target);
                 E read = local_name(name, local->symbol, type, top->span);
                 if (type.needs_cleanup() || !type.copyable()) {
-                    auto moved = std::make_unique<Expr>();
+                    auto moved = make_expr();
                     moved->kind = Expr::Move;
                     moved->text = "move";
                     moved->type = type;
@@ -8179,7 +8179,7 @@ class Checker {
             const Type repr = d->fields[0].type;
             const Type enum_type = type; // `type` views e.args[0], rewrapped below
             dereference(e.args[0]);
-            auto wrapped = std::make_unique<Expr>();
+            auto wrapped = make_expr();
             wrapped->kind = Expr::PointerMethod;
             wrapped->text = "distinct_repr";
             wrapped->span = e.args[0]->span;
@@ -8777,14 +8777,14 @@ class Checker {
         auto text = e->text;
         auto span = e->span;
         size_t dot = text.find('.');
-        auto base = std::make_unique<Expr>();
+        auto base = make_expr();
         base->kind = Expr::Name;
         base->text = text.substr(0, dot);
         base->span = span;
         while (dot != std::string::npos) {
             size_t start = dot + 1;
             dot = text.find('.', start);
-            auto member = std::make_unique<Expr>();
+            auto member = make_expr();
             member->kind = Expr::Member;
             member->text = text.substr(start, dot - start);
             member->span = span;
@@ -9212,7 +9212,7 @@ class Checker {
         if (!is_static) {
             return;
         }
-        auto chain = std::make_unique<Expr>();
+        auto chain = make_expr();
         chain->kind = Expr::Name;
         chain->text = path;
         chain->module_segments = e.module_segments;
@@ -9227,7 +9227,7 @@ class Checker {
         size_t start = 0;
         while (!rest.empty() && start <= rest.size()) {
             const auto end = std::min(rest.find('.', start), rest.size());
-            auto field = std::make_unique<Expr>();
+            auto field = make_expr();
             field->kind = Expr::Member;
             field->text = rest.substr(start, end - start);
             field->span = e.span;
@@ -9250,7 +9250,7 @@ class Checker {
             (payloadless_variant_receiver(*e) || qualified_constant_receiver(*e))) {
             // RF1.j (F-013): `E.v.m(..)` / `q::E.v.m(..)` calls `m` on the variant value.
             const auto dot = e->text.find_last_of('.');
-            auto object = std::make_unique<Expr>();
+            auto object = make_expr();
             object->kind = Expr::Name;
             object->text = e->text.substr(0, dot);
             object->module_segments = e->module_segments;
@@ -9359,7 +9359,7 @@ class Checker {
                    e->span);
         }
         if (e->type.form == Type::Owner && !e->is_place) {
-            auto temporary = std::make_unique<Expr>();
+            auto temporary = make_expr();
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
@@ -9368,7 +9368,7 @@ class Checker {
             temporary->args.push_back(std::move(e));
             e = std::move(temporary);
         }
-        auto deref = std::make_unique<Expr>();
+        auto deref = make_expr();
         deref->kind = Expr::Dereference;
         deref->span = e->span;
         deref->type = *e->type.element;
@@ -10120,7 +10120,7 @@ class Checker {
             }
         };
         const auto erased_cast = [&](std::string link) {
-            auto cast = std::make_unique<Expr>();
+            auto cast = make_expr();
             cast->kind = Expr::Cast;
             cast->type = target;
             cast->cast_type = target;
@@ -10130,7 +10130,7 @@ class Checker {
             // like any `&mut` argument, so the source stays usable after the call.
             if (e->type.form == Type::MutableReference &&
                 (e->kind == Expr::Name || (e->kind == Expr::Member && e->is_place))) {
-                auto dereference = std::make_unique<Expr>();
+                auto dereference = make_expr();
                 dereference->kind = Expr::Dereference;
                 dereference->span = e->span;
                 dereference->type = *e->type.element;
@@ -10138,7 +10138,7 @@ class Checker {
                 dereference->mutable_place = true;
                 const Type reference = e->type;
                 dereference->args.push_back(std::move(e));
-                auto borrow = std::make_unique<Expr>();
+                auto borrow = make_expr();
                 borrow->kind = Expr::Borrow;
                 borrow->text = "&mut";
                 borrow->span = dereference->span;
@@ -10222,7 +10222,7 @@ class Checker {
         if (!same) {
             s.fail("E0423", mismatch + ": the closure's signature differs", e->span);
         }
-        auto cast = std::make_unique<Expr>();
+        auto cast = make_expr();
         cast->kind = Expr::Cast;
         cast->type = target;
         cast->cast_type = target;
@@ -10273,11 +10273,11 @@ class Checker {
     // data pointer is the box); the source moves into the fat owner.
     void owned_closure_coercion(E& e, const Type& target) {
         if (e->is_place && e->kind == Expr::Name) {
-            auto name = std::make_unique<Expr>();
+            auto name = make_expr();
             name->kind = Expr::Name;
             name->text = e->text;
             name->span = e->span;
-            auto moved = std::make_unique<Expr>();
+            auto moved = make_expr();
             moved->kind = Expr::Move;
             moved->text = "move";
             moved->span = e->span;
@@ -10310,7 +10310,7 @@ class Checker {
                        display(concrete) + " does not implement " + shown,
                    e->span);
         }
-        auto cast = std::make_unique<Expr>();
+        auto cast = make_expr();
         cast->kind = Expr::Cast;
         cast->type = target;
         cast->cast_type = target;
@@ -11500,7 +11500,7 @@ class Checker {
             s.fail("E0102", "receiver type does not match its method", e->span);
         }
         if (!e->is_place) {
-            auto temporary = std::make_unique<Expr>();
+            auto temporary = make_expr();
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
@@ -11513,7 +11513,7 @@ class Checker {
             s.fail("E0104", "exclusive receiver borrow requires a mutable place", e->span);
         }
         refuse_packed_borrow(*e, "the method receiver");
-        auto borrow = std::make_unique<Expr>();
+        auto borrow = make_expr();
         borrow->kind = Expr::Borrow;
         borrow->type = auto_view ? Type::compose(expected.form, e->type) : expected;
         borrow->span = e->span;
@@ -11641,7 +11641,7 @@ class Checker {
             if (e->text.find('.') != std::string::npos || !local_root(e->text)) {
                 return false;
             }
-            auto callee = std::make_unique<Expr>();
+            auto callee = make_expr();
             callee->kind = Expr::Name;
             callee->text = e->text;
             callee->span = {e->span.start, e->span.start + e->text.size()};
@@ -11663,7 +11663,7 @@ class Checker {
         if (const Type& held = e->args[0]->type;
             held.reference() && held.element &&
             (held.element->owned_closure() || closure_referent(held))) {
-            auto dereference = std::make_unique<Expr>();
+            auto dereference = make_expr();
             dereference->kind = Expr::Dereference;
             dereference->span = e->args[0]->span;
             dereference->type = *held.element;
@@ -11686,7 +11686,7 @@ class Checker {
             if (e->args[0]->kind != Expr::Name) {
                 // d4 slice 4 (D756): a captured `f` (`$env.f` / `*$env.f` inside a closure):
                 // wrap the checked place as the Name path's Borrow / Move comes out.
-                auto view = std::make_unique<Expr>();
+                auto view = make_expr();
                 view->span = e->args[0]->span;
                 if (bound->fn_bound_once) {
                     view->kind = Expr::Move;
@@ -11708,7 +11708,7 @@ class Checker {
             }
             if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
-                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
+                e->args.push_back(make_caller(e->span, sig.params->back()));
             }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
@@ -11718,11 +11718,11 @@ class Checker {
                        e->span);
             }
             if (e->args[0]->kind == Expr::Name) {
-                auto name = std::make_unique<Expr>();
+                auto name = make_expr();
                 name->kind = Expr::Name;
                 name->text = e->args[0]->text;
                 name->span = e->args[0]->span;
-                auto borrow = std::make_unique<Expr>();
+                auto borrow = make_expr();
                 // d4 slice 2 (D752): an FnOnce-bounded `f` is passed by value (`move f`).
                 borrow->kind = bound->fn_bound_once ? Expr::Move : Expr::Borrow;
                 borrow->text = bound->fn_bound_once      ? "move"
@@ -11745,7 +11745,7 @@ class Checker {
         if (auto found = program.structures->find(pointer.name.str());
             !pointer.fn_pointer() && pointer.form == Type::Named &&
             found != program.structures->end() && found->second->closure) {
-            auto borrow = std::make_unique<Expr>();
+            auto borrow = make_expr();
             // d4 (D751): an FnOnce closure is passed by value: the call consumes it.
             borrow->kind = found->second->closure_once ? Expr::Move : Expr::Borrow;
             borrow->text = found->second->closure_once      ? "move"
@@ -11790,14 +11790,14 @@ class Checker {
                 e->args[0]->is_place) {
                 // d4 slice 4 (D756): a captured `f: &mut F` (`$env.f`) reborrows as
                 // `&mut *$env.f`, so the env keeps it for the next call.
-                auto dereference = std::make_unique<Expr>();
+                auto dereference = make_expr();
                 dereference->kind = Expr::Dereference;
                 dereference->span = e->args[0]->span;
                 dereference->type = *pointer.element;
                 dereference->is_place = true;
                 dereference->mutable_place = true;
                 dereference->args.push_back(std::move(e->args[0]));
-                auto borrow = std::make_unique<Expr>();
+                auto borrow = make_expr();
                 borrow->kind = Expr::Borrow;
                 borrow->text = "&mut";
                 borrow->span = dereference->span;
@@ -11835,7 +11835,7 @@ class Checker {
             }
             // The callee place is checked already: wrap it as the checker's own Borrow / Move
             // nodes would come out (a closure's `$env.f` capture included).
-            auto view = std::make_unique<Expr>();
+            auto view = make_expr();
             view->span = e->args[0]->span;
             if (sig.fn_interface_once()) {
                 view->kind = Expr::Move;
@@ -11854,7 +11854,7 @@ class Checker {
             }
             view->args.push_back(std::move(e->args[0]));
             if (!sig.fn_interface_once()) {
-                auto cast = std::make_unique<Expr>();
+                auto cast = make_expr();
                 cast->kind = Expr::Cast;
                 cast->type = Type::compose(sig.fn_interface_mutable() ? Type::MutableReference
                                                                       : Type::SharedReference,
@@ -11867,7 +11867,7 @@ class Checker {
             e->args[0] = std::move(view);
             if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
-                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
+                e->args.push_back(make_caller(e->span, sig.params->back()));
             }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
@@ -11898,7 +11898,7 @@ class Checker {
             }
             if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
-                e->args.push_back(synthesize_caller(e->span, sig.params->back(), current_function));
+                e->args.push_back(make_caller(e->span, sig.params->back()));
             }
             if (e->args.size() - 1 != sig.params->size()) {
                 s.fail("E0102",
@@ -11937,7 +11937,7 @@ class Checker {
         const bool variadic = pointer.c_variadic();
         if (!variadic && !params.empty() && is_caller_type(params.back()) &&
             e->args.size() == params.size()) {
-            e->args.push_back(synthesize_caller(e->span, params.back(), current_function));
+            e->args.push_back(make_caller(e->span, params.back()));
         }
         if (variadic ? e->args.size() - 1 < params.size() : e->args.size() - 1 != params.size()) {
             s.fail("E0102",
@@ -12303,7 +12303,7 @@ class Checker {
     // R4d d3: rewrites each captured `x` in a closure body to `*$env.x` (`x.f` / `x.m(..)` to
     // `$env.x.f` / `$env.x.m(..)`, which read through the field's reference; `x(..)` calls
     // `(*$env.x)(..)`).
-    static void rewrite_closure(Function& f) {
+    void rewrite_closure(Function& f) const {
         const auto captured = [&](const std::string& text) {
             const auto root = text.substr(0, text.find('.'));
             return std::ranges::any_of(f.closure_captures,
@@ -12322,14 +12322,14 @@ class Checker {
             });
         };
         const auto env_read = [&](const std::string& name, Span span) -> E {
-            auto field = std::make_unique<Expr>();
+            auto field = make_expr();
             field->kind = Expr::Name;
             field->text = "$env." + name;
             field->span = span;
             if (copied(name)) {
                 return field;
             }
-            auto deref = std::make_unique<Expr>();
+            auto deref = make_expr();
             deref->kind = Expr::Dereference;
             deref->text = "*";
             deref->span = span;
@@ -12347,12 +12347,12 @@ class Checker {
                 for (auto& a : e->args) {
                     if (a && a->kind == Expr::Name && a->text.find('.') == std::string::npos &&
                         reborrowed(a->text)) {
-                        auto place = std::make_unique<Expr>();
+                        auto place = make_expr();
                         place->kind = Expr::Dereference;
                         place->text = "*";
                         place->span = a->span;
                         place->args.push_back(env_read(a->text, a->span));
-                        auto borrow = std::make_unique<Expr>();
+                        auto borrow = make_expr();
                         borrow->kind = Expr::Borrow;
                         borrow->text = "&mut";
                         borrow->span = a->span;
@@ -12374,11 +12374,11 @@ class Checker {
                     reborrowed(e->text)) {
                     // d3 slice 4: `x.m(..)` on an exclusive `&mut T` capture -> `(*$env.x).m(..)`
                     // (the field's `&mut` reborrows; copying it out would move it).
-                    auto field = std::make_unique<Expr>();
+                    auto field = make_expr();
                     field->kind = Expr::Name;
                     field->text = "$env." + e->text.substr(0, dot);
                     field->span = e->span;
-                    auto deref = std::make_unique<Expr>();
+                    auto deref = make_expr();
                     deref->kind = Expr::Dereference;
                     deref->text = "*";
                     deref->span = e->span;
@@ -12527,14 +12527,14 @@ class Checker {
             return {b.type, b.mut, false, false};
         };
         const auto source_place = [&](const Source& src, const std::string& name) -> E {
-            auto field = std::make_unique<Expr>();
+            auto field = make_expr();
             field->kind = Expr::Name;
             field->text = src.chained ? "$env." + name : name;
             field->span = e->span;
             if (!src.chained || src.outer_copy) {
                 return field;
             }
-            auto deref = std::make_unique<Expr>();
+            auto deref = make_expr();
             deref->kind = Expr::Dereference;
             deref->text = "*";
             deref->span = e->span;
@@ -12772,7 +12772,7 @@ class Checker {
             const auto& c = closure.closure_captures[i];
             auto name = source_place(sources[i], c.name);
             if (c.moved && !sources[i].type.copyable()) {
-                auto moved = std::make_unique<Expr>();
+                auto moved = make_expr();
                 moved->kind = Expr::Move;
                 moved->text = "move";
                 moved->span = e->span;
@@ -12782,12 +12782,12 @@ class Checker {
                 continue;
             }
             if (c.by_copy && c.reborrow != 0) {
-                auto deref = std::make_unique<Expr>();
+                auto deref = make_expr();
                 deref->kind = Expr::Dereference;
                 deref->text = "*";
                 deref->span = e->span;
                 deref->args.push_back(std::move(name));
-                auto borrow = std::make_unique<Expr>();
+                auto borrow = make_expr();
                 borrow->kind = Expr::Borrow;
                 borrow->text = c.reborrow == 2 ? "&mut" : "&";
                 borrow->span = e->span;
@@ -12801,7 +12801,7 @@ class Checker {
                 e->args.push_back(std::move(name));
                 continue;
             }
-            auto borrow = std::make_unique<Expr>();
+            auto borrow = make_expr();
             borrow->kind = Expr::Borrow;
             borrow->text = env_type_field_mutable(env_type, i) ? "&mut" : "&";
             borrow->span = e->span;
@@ -12920,7 +12920,7 @@ class Checker {
             return;
         }
         if (widens(e->type, target)) {
-            auto cast = std::make_unique<Expr>();
+            auto cast = make_expr();
             cast->kind = Expr::Cast;
             cast->type = target;
             cast->cast_type = target;
@@ -12956,14 +12956,14 @@ class Checker {
         // writes through the mutable view while the shared one lives.
         if (e->type.slice() && target.slice() && e->type.form == Type::MutableReference &&
             target.form == Type::SharedReference && *e->type.element == *target.element) {
-            auto dereference = std::make_unique<Expr>();
+            auto dereference = make_expr();
             dereference->kind = Expr::Dereference;
             dereference->span = e->span;
             dereference->type = *e->type.element;
             dereference->is_place = true;
             dereference->mutable_place = true;
             dereference->args.push_back(std::move(e));
-            auto borrow = std::make_unique<Expr>();
+            auto borrow = make_expr();
             borrow->kind = Expr::Borrow;
             borrow->text = "&";
             borrow->span = dereference->span;
@@ -13747,7 +13747,7 @@ class Checker {
     }
     // The member's value as a checked literal of the representation (sign kept as a unary).
     E c_enum_literal(const Structure::CEnumMember& member, Span span) {
-        auto value = std::make_unique<Expr>();
+        auto value = make_expr();
         value->kind = Expr::Integer;
         value->span = span;
         const bool negative = member.value.starts_with('-');
@@ -13755,7 +13755,7 @@ class Checker {
         if (!negative) {
             return value;
         }
-        auto unary = std::make_unique<Expr>();
+        auto unary = make_expr();
         unary->kind = Expr::Unary;
         unary->text = "-";
         unary->span = span;
@@ -13880,12 +13880,12 @@ class Checker {
         if (const auto repr = read_suffix(e.text, raw);
             e.kind == Expr::Call && e.args.empty() && repr &&
             (local_root(e.text) || constant_receiver(e.text))) {
-            auto object = std::make_unique<Expr>();
+            auto object = make_expr();
             object->kind = Expr::Name;
             object->text = e.text.substr(0, e.text.size() - repr);
             object->module_segments = e.module_segments; // RF1.j `vk::E.V.raw()`
             object->span = e.span;
-            receiver = hint(object);
+            receiver = hint_uncached(object);
         } else if (e.kind == Expr::MethodCall && (e.text == "repr" || e.text == "raw") &&
                    e.args.size() == 1) {
             raw = e.text == "raw";
@@ -14096,15 +14096,16 @@ class Checker {
         const auto dot = e->text.find_last_of('.');
         if (e->kind == Expr::Call && dot != std::string::npos && !e->type_args &&
             int_method_info(std::string_view(e->text).substr(dot + 1))) {
-            auto object = std::make_unique<Expr>();
+            auto object = make_expr();
             object->kind = Expr::Name;
             object->text = e->text.substr(0, dot);
             object->module_segments = e->module_segments;
             object->span = e->span;
-            const auto self_hint = hint(object);
+            const auto self_hint = hint_uncached(object);
             if (!self_hint || !int_method_type(*self_hint, e->text.substr(dot + 1))) {
                 return false;
             }
+            invalidate_hint(e.get());
             e->text = e->text.substr(dot + 1);
             e->kind = Expr::MethodCall;
             e->args.insert(e->args.begin(), std::move(object));
@@ -14313,7 +14314,7 @@ class Checker {
                    e->span);
         }
         if (scalar != 2) {
-            auto splat = std::make_unique<Expr>();
+            auto splat = make_expr();
             splat->kind = Expr::PointerMethod;
             splat->text = "simd.splat";
             splat->span = e->args[scalar]->span;
@@ -14675,7 +14676,7 @@ class Checker {
         }
         for (auto& arg : e->args) {
             for (const Type& link : chain) {
-                auto wrapped = std::make_unique<Expr>();
+                auto wrapped = make_expr();
                 wrapped->kind = Expr::PointerMethod;
                 wrapped->text = "distinct_repr";
                 wrapped->span = arg->span;
@@ -14687,7 +14688,7 @@ class Checker {
         e->type = Type{"bool"};
         if (bitwise) {
             e->type = repr;
-            auto wrapped = std::make_unique<Expr>();
+            auto wrapped = make_expr();
             wrapped->kind = Expr::PointerMethod;
             wrapped->text = "distinct_repr";
             wrapped->span = e->span;
@@ -15087,7 +15088,7 @@ class Checker {
             if (hit && hit->evaluated) {
                 e->kind = Expr::Present;
                 e->type = opt_type;
-                e->args.push_back(clone_constant_expr(*hit->evaluated, e->span));
+                e->args.push_back(clone_constant(*hit->evaluated, e->span));
             } else {
                 e->kind = Expr::Null;
                 e->type = opt_type;
@@ -15158,7 +15159,7 @@ class Checker {
         if (hit && hit->evaluated) {
             e->kind = Expr::Present;
             e->type = opt_type;
-            e->args.push_back(clone_constant_expr(*hit->evaluated, e->span));
+            e->args.push_back(clone_constant(*hit->evaluated, e->span));
         } else {
             e->kind = Expr::Null;
             e->type = opt_type;
@@ -15307,7 +15308,7 @@ class Checker {
             }
             const Type type_inst =
                 make_instance(program, type_template, nullptr, {t}, &unit, e->span);
-            auto zero = std::make_unique<Expr>();
+            auto zero = make_expr();
             zero->kind = Expr::Integer;
             zero->literal = Expr::Literal::Number;
             zero->text = "0";
@@ -15945,10 +15946,38 @@ class Checker {
     // Set while generic_call infers from an argument's hint: a nested generic call's own
     // parameters then hint nothing (see hint()).
     bool infer_hint = false;
-    std::array<std::unordered_map<const Expr*, std::optional<Type>>, 2> hint_cache;
-    void invalidate_hint(const Expr* e) {
-        hint_cache[0].erase(e);
-        hint_cache[1].erase(e);
+    mutable std::array<std::unordered_map<const Expr*, std::optional<Type>>, 2> hint_cache;
+    void invalidate_hint(const Expr* e) const {
+        if (!hint_cache[0].empty()) {
+            hint_cache[0].erase(e);
+        }
+        if (!hint_cache[1].empty()) {
+            hint_cache[1].erase(e);
+        }
+    }
+    void invalidate_hint_tree(const Expr& e) const {
+        invalidate_hint(&e);
+        for (const auto& arg : e.args) {
+            if (arg) {
+                invalidate_hint_tree(*arg);
+            }
+        }
+    }
+    E make_expr() const {
+        auto out = std::make_unique<Expr>();
+        // Evict any stale cache entry from a previously freed Expr at this same address.
+        invalidate_hint(out.get());
+        return out;
+    }
+    E make_caller(Span span, const Type& caller_type) const {
+        auto out = synthesize_caller(span, caller_type, current_function);
+        invalidate_hint_tree(*out);
+        return out;
+    }
+    E clone_constant(const Expr& e, Span span) const {
+        auto out = clone_constant_expr(e, span);
+        invalidate_hint_tree(*out);
+        return out;
     }
     void clear_hint_cache() {
         hint_cache[0].clear();
@@ -16051,7 +16080,7 @@ class Checker {
         }
         dereference(e->args[0]);
         const Type text = e->args[0]->type;
-        auto bytes = std::make_unique<Expr>();
+        auto bytes = make_expr();
         bytes->kind = Expr::Cast;
         bytes->span = e->args[0]->span;
         bytes->type = Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
@@ -16065,7 +16094,7 @@ class Checker {
         e->kind = Expr::Subslice;
         e->text = "utf8";
         e->type = Type::compose(Type::SharedReference, Type::array(Type{"u8"}, Type::unsized));
-        auto back = std::make_unique<Expr>();
+        auto back = make_expr();
         back->kind = Expr::Cast;
         back->span = e->span;
         back->type = text;
@@ -16112,7 +16141,7 @@ class Checker {
                 }
             }
         }
-        auto literal = std::make_unique<Expr>();
+        auto literal = make_expr();
         literal->kind = Expr::ArrayLiteral;
         literal->span = last < e->args.size()
                             ? Span{e->args[last]->span.start, e->args.back()->span.end}
@@ -16121,7 +16150,7 @@ class Checker {
             literal->args.push_back(std::move(e->args[i]));
         }
         e->args.resize(last);
-        auto pack = std::make_unique<Expr>();
+        auto pack = make_expr();
         pack->kind = Expr::Borrow;
         pack->text = "&";
         pack->span = literal->span;
@@ -16153,7 +16182,7 @@ class Checker {
                    e->span);
         }
         literal->type = Type::array(*element, literal->args.size());
-        auto temporary = std::make_unique<Expr>();
+        auto temporary = make_expr();
         temporary->kind = Expr::Temporary;
         temporary->span = literal->span;
         temporary->type = literal->type;
@@ -16171,7 +16200,7 @@ class Checker {
             s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
         }
         if (!e->is_place) {
-            auto temporary = std::make_unique<Expr>();
+            auto temporary = make_expr();
             temporary->kind = Expr::Temporary;
             temporary->span = e->span;
             temporary->type = e->type;
@@ -16279,11 +16308,11 @@ class Checker {
             return false;
         }
         const auto span = st.expr->span;
-        auto attempt = std::make_unique<Expr>();
+        auto attempt = make_expr();
         attempt->kind = Expr::Try;
         attempt->span = span;
         attempt->args.push_back(std::move(st.expr));
-        auto made = std::make_unique<Expr>();
+        auto made = make_expr();
         made->kind = Expr::Call;
         made->text = "ok";
         made->span = span;
@@ -16798,7 +16827,7 @@ class Checker {
             }
         }
         index_variant(e->text, e->span, enumeration, variant->second);
-        auto bits = std::make_unique<Expr>();
+        auto bits = make_expr();
         bits->kind = Expr::Integer;
         bits->literal = Expr::Literal::Number;
         bits->text = bad ? "0" : std::to_string(uint64_t{1} << variant->second);
@@ -17005,7 +17034,7 @@ class Checker {
                        " (spec 11 Operators); write `a = a " + op + " b`",
                    e->span);
         }
-        auto call = std::make_unique<Expr>();
+        auto call = make_expr();
         call->kind = Expr::MethodCall;
         call->text = std::string(method);
         call->span = e->span;
@@ -17123,7 +17152,7 @@ class Checker {
                    display_type(*base) + ": the ops::IndexMut Output must be the ops::Index one",
                    e->span);
         }
-        auto call = std::make_unique<Expr>();
+        auto call = make_expr();
         call->kind = Expr::MethodCall;
         call->text = "index";
         call->span = e->span;
@@ -17436,7 +17465,7 @@ class Checker {
         if (e->kind == Expr::Call) {
             auto dot = e->text.find_last_of('.');
             if (dot != std::string::npos && local_root(e->text)) {
-                auto object = std::make_unique<Expr>();
+                auto object = make_expr();
                 object->kind = Expr::Name;
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
@@ -17828,11 +17857,11 @@ class Checker {
     }
     // A syntactic copy of a receiver path (`buf`, `self.buf`, `*p`), else nullptr: the handler
     // lowering names the receiver once per step, so only side-effect-free paths qualify.
-    static E receiver_path(const Expr& e) {
+    E receiver_path(const Expr& e) const {
         if (e.kind != Expr::Name && e.kind != Expr::Member && e.kind != Expr::Dereference) {
             return nullptr;
         }
-        auto copy = std::make_unique<Expr>();
+        auto copy = make_expr();
         copy->kind = e.kind;
         copy->text = e.text;
         copy->span = e.span;
@@ -17847,15 +17876,15 @@ class Checker {
         }
         return copy;
     }
-    static E handler_number(uint64_t value, Span span) {
-        auto e = std::make_unique<Expr>();
+    E handler_number(uint64_t value, Span span) const {
+        auto e = make_expr();
         e->kind = Expr::Integer;
         e->text = std::to_string(value);
         e->span = span;
         return e;
     }
-    static E handler_cast(E value, const char* type) {
-        auto cast = std::make_unique<Expr>();
+    E handler_cast(E value, const char* type) const {
+        auto cast = make_expr();
         cast->kind = Expr::Cast;
         cast->span = value->span;
         cast->cast_type = Type{type};
@@ -17972,7 +18001,7 @@ class Checker {
         const auto dot = e->text.find_last_of('.');
         const bool dotted = e->kind == Expr::Call;
         const auto dotted_receiver = [&] {
-            auto receiver = std::make_unique<Expr>();
+            auto receiver = make_expr();
             receiver->kind = Expr::Name;
             receiver->text = e->text.substr(0, dot);
             receiver->span = e->span;
@@ -18023,7 +18052,7 @@ class Checker {
         std::reverse(pieces.begin(), pieces.end());
         const Span span = e->span;
         const auto step = [&](const char* method) {
-            auto call = std::make_unique<Expr>();
+            auto call = make_expr();
             call->kind = Expr::MethodCall;
             call->text = method;
             call->span = span;
@@ -18053,7 +18082,7 @@ class Checker {
                 auto number = handler_number(
                     static_cast<uint64_t>(format.align < 0 ? -format.align : format.align), at);
                 if (format.align < 0) {
-                    auto negate = std::make_unique<Expr>();
+                    auto negate = make_expr();
                     negate->kind = Expr::Unary;
                     negate->text = "-";
                     negate->span = at;
@@ -18124,7 +18153,7 @@ class Checker {
             }
             if (text) {
                 if (described) {
-                    auto view = std::make_unique<Expr>();
+                    auto view = make_expr();
                     view->kind = Expr::MethodCall;
                     view->text = "description";
                     view->span = at;
@@ -18157,14 +18186,14 @@ class Checker {
         }
         // The steps travel as one `Slice<bool>` view of a caller temp array (the R5.8a pack
         // form; std spells no `params`, which tools/fmt-cx does not parse yet).
-        auto literal = std::make_unique<Expr>();
+        auto literal = make_expr();
         literal->kind = Expr::ArrayLiteral;
         literal->span = span;
         for (size_t i = 1; i < finish->args.size(); ++i) {
             literal->args.push_back(std::move(finish->args[i]));
         }
         finish->args.resize(1);
-        auto pack = std::make_unique<Expr>();
+        auto pack = make_expr();
         pack->kind = Expr::Borrow;
         pack->text = "&";
         pack->span = span;
@@ -18240,7 +18269,7 @@ class Checker {
                 (natural && natural->form != Type::Optional) ||
                 (natural && *natural == *expected->element)) {
                 expression(e, *expected->element);
-                auto present = std::make_unique<Expr>();
+                auto present = make_expr();
                 present->kind = Expr::Present;
                 present->span = e->span;
                 present->type = *expected;
@@ -18454,7 +18483,7 @@ class Checker {
                            e->span);
                 }
                 const Type error = found->second->type;
-                auto failure = std::make_unique<Expr>();
+                auto failure = make_expr();
                 failure->kind = Expr::Variant;
                 failure->text = ".out_of_memory";
                 failure->span = e->span;
@@ -18743,7 +18772,7 @@ class Checker {
                     }
                     e->text.resize(dot);
                     for (auto& name : fields) {
-                        auto member = std::make_unique<Expr>();
+                        auto member = make_expr();
                         member->kind = Expr::Member;
                         member->text = std::move(name);
                         member->span = e->span;
@@ -19027,7 +19056,7 @@ class Checker {
             }
             if (e->kind == Expr::Call && e->args.empty() && constant_receiver(e->text)) {
                 const auto dot = e->text.find_last_of('.');
-                auto object = std::make_unique<Expr>();
+                auto object = make_expr();
                 object->kind = Expr::Name;
                 object->text = e->text.substr(0, dot);
                 object->module_segments = e->module_segments; // RF1.j `vk::E.V.raw()`
@@ -19040,10 +19069,11 @@ class Checker {
             if (e->kind == Expr::Call && local_root(e->text) &&
                 e->text.find('.') != std::string::npos) {
                 auto dot = e->text.find_last_of('.');
-                auto object = std::make_unique<Expr>();
+                auto object = make_expr();
                 object->kind = Expr::Name;
                 object->text = e->text.substr(0, dot);
                 object->span = e->span;
+                invalidate_hint(e.get());
                 e->text = e->text.substr(dot + 1);
                 e->kind = Expr::MethodCall;
                 e->args.insert(e->args.begin(), std::move(object));
@@ -19161,7 +19191,7 @@ class Checker {
                 // `(&mut I)?`) calls through the inner one: read it in place, no move.
                 while (e->args[0]->type.reference() && e->args[0]->type.element &&
                        e->args[0]->type.element->interface_reference()) {
-                    auto deref = std::make_unique<Expr>();
+                    auto deref = make_expr();
                     deref->kind = Expr::Dereference;
                     deref->span = e->args[0]->span;
                     deref->type = *e->args[0]->type.element;
@@ -19296,8 +19326,7 @@ class Checker {
                 params_arguments(e, f);
             } else if (!f.parameters.empty() && is_caller_type(f.parameters.back().type) &&
                        e->args.size() + 1 == f.parameters.size()) {
-                e->args.push_back(
-                    synthesize_caller(e->span, f.parameters.back().type, current_function));
+                e->args.push_back(make_caller(e->span, f.parameters.back().type));
             }
             if (f.c_variadic && e->args.size() > f.parameters.size()) {
                 // H9.1a (spec 14): the fixed arguments as usual, the rest by E0870.
@@ -19907,7 +19936,7 @@ class Checker {
         const auto kind = *stream;
         const Span span = call.span;
         const auto name = "$print" + std::to_string(print_handlers++);
-        auto init = std::make_unique<Expr>();
+        auto init = make_expr();
         init->kind = Expr::Call;
         init->text = home + '.' + handler + ".to";
         init->module_segments = 1;
@@ -19919,7 +19948,7 @@ class Checker {
         binding->name = name;
         binding->mutable_binding = true;
         binding->expr = std::move(init);
-        auto write = std::make_unique<Expr>();
+        auto write = make_expr();
         write->kind = Expr::Call;
         write->text = name + ".try_write";
         write->span = span;
@@ -19963,8 +19992,8 @@ class Checker {
         const auto* methods = structure->second->interface_methods.get();
         return methods && methods->contains(name);
     }
-    static E method_call(E receiver, const std::string& method, Span span) {
-        auto call = std::make_unique<Expr>();
+    E method_call(E receiver, const std::string& method, Span span) const {
+        auto call = make_expr();
         call->span = span;
         if (receiver->kind == Expr::Name) {
             call->kind = Expr::Call;
@@ -19991,11 +20020,11 @@ class Checker {
         const Span head = view.span;
         const std::string counter = view.name;
         const auto range_field = [&](const char* name, Span span) {
-            auto base = std::make_unique<Expr>();
+            auto base = make_expr();
             base->kind = Expr::Name;
             base->text = counter;
             base->span = span;
-            auto member = std::make_unique<Expr>();
+            auto member = make_expr();
             member->kind = Expr::Member;
             member->text = name;
             member->span = span;
@@ -20009,7 +20038,7 @@ class Checker {
         if (view.expr->kind == Expr::Borrow && view.expr->text == "&") {
             view.expr = std::move(view.expr->args[0]);
         } else if (borrowed) {
-            auto dereference = std::make_unique<Expr>();
+            auto dereference = make_expr();
             dereference->kind = Expr::Dereference;
             dereference->span = view.expr->span;
             dereference->args.push_back(std::move(view.expr));
@@ -20020,7 +20049,7 @@ class Checker {
             st.statements.erase(st.statements.begin() + static_cast<std::ptrdiff_t>(at) + 1);
         }
         auto& loop = *st.statements.back();
-        auto compare = std::make_unique<Expr>();
+        auto compare = make_expr();
         compare->kind = Expr::Binary;
         compare->text = inclusive ? "<=" : "<";
         compare->span = head;
@@ -20030,11 +20059,11 @@ class Checker {
         loop.increment->place = range_field("start", head);
         auto& element = *loop.body->statements[0];
         if (st.for_enumerate) {
-            auto idx = std::make_unique<Expr>();
+            auto idx = make_expr();
             idx->kind = Expr::Name;
             idx->text = index_name;
             idx->span = element.span;
-            auto pair = std::make_unique<Expr>();
+            auto pair = make_expr();
             pair->kind = Expr::Initializer;
             pair->text = "$tuple";
             pair->span = element.span;
@@ -20046,11 +20075,11 @@ class Checker {
             bump->kind = Stmt::Assign;
             bump->op = "+=";
             bump->span = head;
-            bump->place = std::make_unique<Expr>();
+            bump->place = make_expr();
             bump->place->kind = Expr::Name;
             bump->place->text = index_name;
             bump->place->span = head;
-            bump->expr = std::make_unique<Expr>();
+            bump->expr = make_expr();
             bump->expr->kind = Expr::Integer;
             bump->expr->text = "1";
             bump->expr->span = head;
@@ -20106,7 +20135,7 @@ class Checker {
             if (!exclusive && iterator->kind == Expr::Name && iterator->text.starts_with("$a")) {
                 // `for (v in make())`: the call result lives in the hidden `$aN`; the loop's
                 // iterator takes it over (a noncopyable iterator would otherwise be E0205).
-                auto moved = std::make_unique<Expr>();
+                auto moved = make_expr();
                 moved->kind = Expr::Move;
                 moved->text = "move";
                 moved->span = iterator->span;
@@ -20118,7 +20147,7 @@ class Checker {
                 // each step borrows `w` for its `next()` call only.
                 place = std::move(iterator);
             } else if (exclusive) {
-                auto borrow = std::make_unique<Expr>();
+                auto borrow = make_expr();
                 borrow->kind = Expr::Borrow;
                 borrow->text = "&mut";
                 borrow->span = head;
@@ -20154,7 +20183,7 @@ class Checker {
             }
         }
         auto& loop = *st.statements.back();
-        auto truth = std::make_unique<Expr>();
+        auto truth = make_expr();
         truth->kind = Expr::Boolean;
         truth->text = "true";
         truth->span = head;
@@ -20173,7 +20202,7 @@ class Checker {
         const std::string iter_item = wrap_body ? (view_name + "$it") : element->name;
         step->name = iter_item;
         step->span = {element->span.start, user->span.end};
-        auto name = std::make_unique<Expr>();
+        auto name = make_expr();
         name->kind = Expr::Name;
         name->text = view_name;
         name->span = element->span;
@@ -20183,21 +20212,21 @@ class Checker {
             auto wrapped = std::make_unique<Stmt>();
             wrapped->kind = Stmt::Block;
             wrapped->span = user->span;
-            auto item_name = std::make_unique<Expr>();
+            auto item_name = make_expr();
             item_name->kind = Expr::Name;
             item_name->text = iter_item;
             item_name->span = element->span;
-            auto moved_item = std::make_unique<Expr>();
+            auto moved_item = make_expr();
             moved_item->kind = Expr::Move;
             moved_item->text = "move";
             moved_item->span = element->span;
             moved_item->args.push_back(std::move(item_name));
             if (enumerating) {
-                auto idx = std::make_unique<Expr>();
+                auto idx = make_expr();
                 idx->kind = Expr::Name;
                 idx->text = index_name;
                 idx->span = element->span;
-                auto pair = std::make_unique<Expr>();
+                auto pair = make_expr();
                 pair->kind = Expr::Initializer;
                 pair->text = "$tuple";
                 pair->span = element->span;
@@ -20217,11 +20246,11 @@ class Checker {
                 bump->kind = Stmt::Assign;
                 bump->op = "+=";
                 bump->span = head;
-                bump->place = std::make_unique<Expr>();
+                bump->place = make_expr();
                 bump->place->kind = Expr::Name;
                 bump->place->text = index_name;
                 bump->place->span = head;
-                bump->expr = std::make_unique<Expr>();
+                bump->expr = make_expr();
                 bump->expr->kind = Expr::Integer;
                 bump->expr->text = "1";
                 bump->expr->span = head;
@@ -20296,7 +20325,7 @@ class Checker {
                             part.expr->args[0]->kind == Expr::Member &&
                             part.expr->args[0]->args[0]->kind == Expr::Name &&
                             part.expr->args[0]->args[0]->text == child->name) {
-                            auto borrow = std::make_unique<Expr>();
+                            auto borrow = make_expr();
                             borrow->kind = Expr::Borrow;
                             borrow->text = ref_op;
                             borrow->span = part.expr->span;
@@ -20437,11 +20466,11 @@ class Checker {
             // the loans the referent already holds there; borrowing.cpp checks it (E0204).
             st.value_first = through_index_mut(st.place.get());
             if (st.op != "=") {
-                auto bin = std::make_unique<Expr>();
+                auto bin = make_expr();
                 bin->kind = Expr::Binary;
                 bin->text = st.op.substr(0, st.op.size() - 1);
                 bin->span = st.span;
-                auto name = std::make_unique<Expr>();
+                auto name = make_expr();
                 name->kind = Expr::PlaceValue;
                 name->type = st.type;
                 name->span = st.span;
@@ -20613,7 +20642,7 @@ class Checker {
                                st.expr->span);
                     }
                     if (st.expr->kind == Expr::Call) {
-                        auto obj = std::make_unique<Expr>();
+                        auto obj = make_expr();
                         obj->kind = Expr::Name;
                         obj->text = recv_name;
                         obj->span = recv_span;
@@ -21951,7 +21980,7 @@ class Checker {
             if (found->poisoned) {
                 throw Poisoned{};
             }
-            auto e = std::make_unique<Expr>();
+            auto e = make_expr();
             e->kind = Expr::Name;
             e->text = name;
             e->span = span;
@@ -22018,14 +22047,14 @@ class Checker {
     // PF1.c: a use of a composite constant = a fresh copy of its checked tree at `span`. Scalar
     // leaves become bare folded literals (no symbol, no link name), so the copy refers to
     // nothing of the defining module and reads the same in any function or module.
-    static E composite_use(const Expr& e, Span span) {
-        return clone_constant_expr(e, span);
+    E composite_use(const Expr& e, Span span) const {
+        return clone_constant(e, span);
     }
     // L-7 slice 4b: a const fn's result value of `type` as a checked composite constant tree
     // (ArrayLiteral / Initializer over folded leaves, the PF1.c form). A part the Machine
     // cannot express (an enum, a missing field) becomes a bare Name non_constant_element names.
     E constant_tree(const const_eval::Value& v, const Type& type, Span span) {
-        auto e = std::make_unique<Expr>();
+        auto e = make_expr();
         e->span = span;
         e->type = type;
         const auto leaf_bad = [&] {
@@ -22904,6 +22933,7 @@ class Checker {
                         return;
                     }
                     auto checked_expr = std::make_unique<Expr>(std::move(*ua.init));
+                    invalidate_hint_tree(*checked_expr);
                     const size_t before = s.diagnostics.size();
                     const Unwind restore(*this);
                     const bool ok =
@@ -24761,11 +24791,13 @@ class Phases {
                     auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
                     if (dot != std::string::npos && !f.default_body_template) {
                         auto owner = f.name.substr(0, dot), method = f.name.substr(dot + 1);
-                        auto found = program.structures->find(unit->module.name + '.' + owner);
+                        auto found_it = program.structures->find(unit->module.name + '.' + owner);
+                        Structure* structure =
+                            found_it != program.structures->end() ? found_it->second : nullptr;
                         // c5 slice 4: inherent methods on an enum (generic or not) in its module.
                         const Enumeration* enumeration = nullptr;
                         static const std::vector<Field> no_fields;
-                        if (!f.conformance_statement && found == program.structures->end()) {
+                        if (!f.conformance_statement && !structure) {
                             if (auto e =
                                     program.enumerations->find(unit->module.name + '.' + owner);
                                 e != program.enumerations->end()) {
@@ -24773,9 +24805,8 @@ class Phases {
                             }
                         }
                         const SealedOwner sealed =
-                            f.conformance_statement || f.conformance_qualifier ||
-                                    found != program.structures->end() || enumeration ||
-                                    method.find('.') != std::string::npos
+                            f.conformance_statement || f.conformance_qualifier || structure ||
+                                    enumeration || method.find('.') != std::string::npos
                                 ? SealedOwner::None
                                 : sealed_owner(builtin_owner(*unit, owner));
                         if (sealed != SealedOwner::None) {
@@ -24834,10 +24865,10 @@ class Phases {
                             if (auto target = statement_method_type(*unit, f, method)) {
                                 f.method_type = *target;
                             } else {
-                                found = statement_structure(*unit, f, owner, method);
+                                structure = statement_structure(*unit, f, owner, method);
                             }
                         } else if (method.find('.') != std::string::npos ||
-                                   (found == program.structures->end() && !enumeration)) {
+                                   (!structure && !enumeration)) {
                             if (f.conformance_qualifier) {
                                 // IS1 A6 slice 3 (D721): no statement of the target reads
                                 // like the qualifier.
@@ -24853,7 +24884,7 @@ class Phases {
                                 f.span);
                         }
                         if (!f.method_type) {
-                            f.method_type = enumeration ? enumeration->type : found->second->type;
+                            f.method_type = enumeration ? enumeration->type : structure->type;
                             if (f.owner_generics) {
                                 // D476: the receiver type is the parametric `Pair<A, B>`.
                                 Type shape{owner};
@@ -24866,7 +24897,7 @@ class Phases {
                                 f.method_type = resolve_type(program, *unit, shape, f.span);
                             }
                             for (const auto& field :
-                                 enumeration ? no_fields : found->second->fields) {
+                                 enumeration ? no_fields : structure->fields) {
                                 if (field.name == method) {
                                     unit->source->fail(
                                         "E0101", "field and method names cannot collide", f.span);
@@ -24887,13 +24918,12 @@ class Phases {
                             // DF.4a (D-DF2): a by-value `self` method of a `linear struct`, in
                             // its defining module, is a consumer: it ends `self`.
                             const auto& self_type = f.parameters[0].type;
-                            f.linear_consumer =
-                                !enumeration && found != program.structures->end() &&
-                                found->second->linear &&
-                                found->second->module_name == unit->module.name &&
-                                !self_type.reference() && self_type.form != Type::Owner;
+                            f.linear_consumer = !enumeration && structure && structure->linear &&
+                                                structure->module_name == unit->module.name &&
+                                                !self_type.reference() &&
+                                                self_type.form != Type::Owner;
                             if (f.linear_consumer) {
-                                auto& consumers = found->second->linear_consumers;
+                                auto& consumers = structure->linear_consumers;
                                 if (std::ranges::find(consumers, f.name) == consumers.end()) {
                                     consumers.push_back(f.name);
                                 }
@@ -26017,9 +26047,8 @@ class Phases {
     // check_statements names the statement (non-struct target, alias, self-qualified path).
     // A foreign target (local interface, type elsewhere) registers the method on the struct,
     // one name per type (D566).
-    StringUnorderedMap<Structure*>::iterator statement_structure(Unit& unit, Function& f,
-                                                                    const std::string& owner,
-                                                                    const std::string& method) {
+    Structure* statement_structure(Unit& unit, Function& f, const std::string& owner,
+                                   const std::string& method) {
         auto& impl = unit.module.statement_records[*f.conformance_statement];
         if (impl.poisoned || !impl.resolved_target) {
             throw Poisoned{};
@@ -26033,7 +26062,7 @@ class Phases {
             if (unit.module.name + '.' + owner != conformance_key(program, structure.type)) {
                 throw Poisoned{};
             }
-            return found;
+            return &structure;
         }
         if (!names_struct(unit, owner, structure)) {
             throw Poisoned{}; // check_statements reports the alias
@@ -26059,7 +26088,7 @@ class Phases {
                 methods[method] = {&f, &unit.module};
             }
             methods[key] = {&f, &unit.module};
-            return found;
+            return &structure;
         }
         // is1-a6c review SHOULD: a sole qualified member's plain-name alias never clashes; the
         // plain method takes the name (same result whichever is declared first).
@@ -26086,7 +26115,7 @@ class Phases {
                               f.span);
         }
         (*structure.interface_methods)[method] = {&f, &unit.module};
-        return found;
+        return &structure;
     }
     // An interface reference (`I`, `m::I`, `I<A>`) of an impl or a conformance item: the
     // interface, its module and unit, and its resolved type arguments (D571).
