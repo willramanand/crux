@@ -423,8 +423,7 @@ static void refuse_std_internal(const Program& program, const Unit& from, const 
 // D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
 // bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
 static Type lang_item_type(const Program& program, std::string_view name) {
-    if (const auto found = program.structures->find(name);
-        found != program.structures->end()) {
+    if (const auto found = program.structures->find(name); found != program.structures->end()) {
         return found->second->type;
     }
     return canonical_type(std::string(name));
@@ -6683,6 +6682,13 @@ class Checker {
     bool allow_meta_receiver = false;
     bool user_annotations_checked = false;
     bool if_statement_form_needed = false; // D1121 (value_match_block_arm)
+    bool constant_initializer = false;
+    // Set while generic_call infers from an argument's hint: a nested generic call's own
+    // parameters then hint nothing (see hint()).
+    bool infer_hint = false;
+    // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
+    bool allow_unsized = false;
+    bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
 
   public:
     struct ConstForReq {
@@ -6753,7 +6759,6 @@ class Checker {
         std::string_view label;
     };
     std::vector<LoopFrame> loop_breaks;
-    bool constant_initializer = false;
     // The per-expression state a Stop can leave behind mid-expression, restored on scope exit
     // (a balanced expression already restored it, so restoring again is a no-op).
     class Unwind {
@@ -6783,6 +6788,12 @@ class Checker {
     Type result;
     // The function whose body is being checked (null outside bodies: constants, defaults).
     Function* current_function = nullptr;
+    // The expression statement being checked: the one place a block `static_assert` may sit.
+    const Expr* assert_statement = nullptr;
+    // SO.2 slice 2 (W0921): the argument / returned value being checked against a fixed type
+    // (non-generic parameter, function result). Only there is a written widening `as` redundant:
+    // a generic parameter infers from the cast, an arithmetic operand computes in its type.
+    const Expr* cast_site = nullptr;
     // `scopes` index where the current body's own scopes start (below it: module constants).
     size_t scope_floor = 1;
     // Nesting of `unsafe { }` blocks around the statement being checked (D556).
@@ -7126,8 +7137,6 @@ class Checker {
     // D667: places checked as places, not read as values (assignment targets, borrow / `&raw`
     // operands, member / index bases); any other place rooted at a raw `*p` is a value read.
     std::unordered_set<const Expr*> place_operands;
-    // The expression statement being checked: the one place a block `static_assert` may sit.
-    const Expr* assert_statement = nullptr;
     struct PlaceMark {
         std::unordered_set<const Expr*>& set;
         const Expr* expr;
@@ -15943,9 +15952,6 @@ class Checker {
         e->is_place = false;
         return true;
     }
-    // Set while generic_call infers from an argument's hint: a nested generic call's own
-    // parameters then hint nothing (see hint()).
-    bool infer_hint = false;
     mutable std::array<std::unordered_map<const Expr*, std::optional<Type>>, 2> hint_cache;
     void invalidate_hint(const Expr* e) const {
         if (!hint_cache[0].empty()) {
@@ -15983,8 +15989,6 @@ class Checker {
         hint_cache[0].clear();
         hint_cache[1].clear();
     }
-    // Unsized `T[]` places exist only as the base of an index, length, slice or borrow.
-    bool allow_unsized = false;
     void array_base(E& e) {
         allow_unsized = true;
         expression(e);
@@ -16339,11 +16343,6 @@ class Checker {
     std::unordered_map<const Expr*, Function*> operator_methods;
     // L-6 (D1045): the `Flags<E>` instance a `.a | ..` left variant literal is checked as.
     std::unordered_map<const Expr*, Type> flag_receivers;
-    bool generic_operator = false; // generic_call on an operator's method (`a == b`, generic owner)
-    // SO.2 slice 2 (W0921): the argument / returned value being checked against a fixed type
-    // (non-generic parameter, function result). Only there is a written widening `as` redundant:
-    // a generic parameter infers from the cast, an arithmetic operand computes in its type.
-    const Expr* cast_site = nullptr;
     void site_expression(E& e, const Type& type) {
         const auto* outer = cast_site;
         cast_site = e.get();
@@ -21358,15 +21357,13 @@ class Checker {
                         continue;
                     }
                     auto declared = binding_declarations.find(binding.id);
-                    level.emplace_back(
-                        local, declared != binding_declarations.end()
-                                   ? declared->second.detail
-                                   : std::string(binding.mut ? "var " : "let ") + local + ": " +
-                                         display_type(binding.type));
+                    level.emplace_back(local, declared != binding_declarations.end()
+                                                  ? declared->second.detail
+                                                  : std::string(binding.mut ? "var " : "let ") +
+                                                        local + ": " + display_type(binding.type));
                 }
-                std::ranges::sort(level, [](const auto& a, const auto& b) {
-                    return a.first < b.first;
-                });
+                std::ranges::sort(level,
+                                  [](const auto& a, const auto& b) { return a.first < b.first; });
                 for (auto& [local, detail] : level) {
                     probe->locals.push_back({std::move(local), std::move(detail)});
                 }
@@ -22365,8 +22362,7 @@ class Checker {
             });
         }
         for (auto& g : module.globals) {
-            if (g.is_static && !g.poisoned &&
-                !recover(s, [&] {
+            if (g.is_static && !g.poisoned && !recover(s, [&] {
                     const Unwind restore(*this);
                     static_value(g);
                 })) {
@@ -24896,8 +24892,7 @@ class Phases {
                                 shape.args = std::move(args);
                                 f.method_type = resolve_type(program, *unit, shape, f.span);
                             }
-                            for (const auto& field :
-                                 enumeration ? no_fields : structure->fields) {
+                            for (const auto& field : enumeration ? no_fields : structure->fields) {
                                 if (field.name == method) {
                                     unit->source->fail(
                                         "E0101", "field and method names cannot collide", f.span);

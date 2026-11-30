@@ -821,8 +821,8 @@ bool same_path(const std::filesystem::path& a, const std::filesystem::path& b) {
         return true;
     }
     std::error_code a_err, b_err, eq_err;
-    if (std::filesystem::exists(a, a_err) && !a_err &&
-        std::filesystem::exists(b, b_err) && !b_err) {
+    if (std::filesystem::exists(a, a_err) && !a_err && std::filesystem::exists(b, b_err) &&
+        !b_err) {
         const bool eq = std::filesystem::equivalent(a, b, eq_err);
         if (!eq_err) {
             return eq;

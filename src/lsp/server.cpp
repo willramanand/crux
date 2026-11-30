@@ -1,6 +1,7 @@
 // Crux language server: bounded stdio transport, document store with overlays, frontend
 // analysis without code generation, and editor requests answered from checker data.
 #include "server.hpp"
+
 #include "frontend_cx/bridge.hpp"
 
 namespace crux::lsp {

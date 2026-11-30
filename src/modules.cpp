@@ -1554,8 +1554,8 @@ class Loader final : public LoadHost {
         }
         const auto uline = next_line();
         uint64_t unit_count = 0;
-        if (!uline || !uline->starts_with("units ") ||
-            !parse_u64(uline->substr(6), unit_count) || unit_count != program.units.size()) {
+        if (!uline || !uline->starts_with("units ") || !parse_u64(uline->substr(6), unit_count) ||
+            unit_count != program.units.size()) {
             return false;
         }
         Unit* cur = nullptr;
@@ -1616,9 +1616,8 @@ class Loader final : public LoadHost {
                 const auto reexp_tok = next_word(line);
                 Span dspan{}, ispan{};
                 uint64_t reexp = 0;
-                if (!dspan_tok || !ispan_tok || !reexp_tok ||
-                    !parse_span(*dspan_tok, dspan) || !parse_span(*ispan_tok, ispan) ||
-                    !parse_u64(*reexp_tok, reexp) || reexp > 1) {
+                if (!dspan_tok || !ispan_tok || !reexp_tok || !parse_span(*dspan_tok, dspan) ||
+                    !parse_span(*ispan_tok, ispan) || !parse_u64(*reexp_tok, reexp) || reexp > 1) {
                     return false;
                 }
                 Unit::ImportedSymbol sym{static_cast<Unit::ImportedSymbol::Kind>(kind),

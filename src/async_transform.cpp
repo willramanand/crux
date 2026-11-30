@@ -961,8 +961,7 @@ void remeasure_async_frames(Program& program, const std::vector<const Structure*
             }
         }
     }
-    std::ranges::sort(extra_frames,
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::ranges::sort(extra_frames, [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [name, s] : extra_frames) {
         (void)name;
         frames.emplace_back(s, fallback);
