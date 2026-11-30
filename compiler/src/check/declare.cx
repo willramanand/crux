@@ -294,6 +294,13 @@ pub struct C {
     punt_reason: ArrayList<u8>;
     /// body_type's last resolution set a C++ Type::spelling (body_spelled).
     body_spelled: bool;
+    /// First diagnostic captured during body_type / explain_tparam_fail.
+    bt_has: bool;
+    bt_capture: bool;
+    bt_code: ArrayList<u8>;
+    bt_msg: ArrayList<u8>;
+    bt_start: u32;
+    bt_end: u32;
     /// The unit `declare_one` just ran was declared and written in full.
     declared: bool;
     msg: ArrayList<u8>;
@@ -1518,6 +1525,12 @@ pub fn C.new(): C {
         punt: false,
         punt_reason: ArrayList<u8>.new(),
         body_spelled: false,
+        bt_has: false,
+        bt_capture: false,
+        bt_code: ArrayList<u8>.new(),
+        bt_msg: ArrayList<u8>.new(),
+        bt_start: 0,
+        bt_end: 0,
         declared: false,
         msg: ArrayList<u8>.new(),
         diag_text: ArrayList<u8>.new(),
@@ -1654,6 +1667,12 @@ fn C.reset(self: &mut C) {
     self.bad = false;
     self.escaped = false;
     self.tainted = false;
+    self.bt_has = false;
+    self.bt_capture = false;
+    self.bt_code.clear();
+    self.bt_msg.clear();
+    self.bt_start = 0;
+    self.bt_end = 0;
     self.unsupported = 0;
     self.diag_count = 0;
     self.out.clear();
@@ -4472,6 +4491,15 @@ fn msg_text(c: &mut C, text: StringView) {
 
 // C++ Source::fail: records the diagnostic, then the body stops (the caller returns `stop`).
 fn fail(c: &mut C, code: StringView, start: u32, end: u32): u8 {
+    if (c.bt_capture && !c.bt_has) {
+        c.bt_has = true;
+        c.bt_code.clear();
+        c.bt_code.extend_from_slice(code.bytes());
+        c.bt_msg.clear();
+        c.bt_msg.extend_from_slice(c.msg.as_slice());
+        c.bt_start = start;
+        c.bt_end = end;
+    }
     c.diag_count += 1;
     c.errors += 1;
     c.diag_text.extend_from_slice("  diag ".bytes());
@@ -6035,6 +6063,7 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         c.f_out.extend_from_slice("  sig ".bytes());
         quote(&mut c.f_out, view::name(v, node));
         if (c.s.fn_poison[k] != 0 || r != ok) {
+            c.s.fn_poison[k] = 1;
             c.f_out.extend_from_slice(" 1\n".bytes());
         } else {
             c.f_out.extend_from_slice(" 0\n".bytes());
@@ -10581,6 +10610,18 @@ pub fn fn_node(c: &mut C, k: u32): u32 {
     return c.s.fn_node[k as usize];
 }
 
+/// Whether fn record `k` was poisoned (or failed its signature in `declare`).
+pub fn fn_poisoned(c: &mut C, k: u32): bool {
+    let idx = k as usize;
+    if (idx >= c.s.fn_poison.len()) {
+        return false;
+    }
+    if (c.s.fn_poison[idx] != 0) {
+        return true;
+    }
+    return idx < c.s.fs_first.len() && c.s.fs_first[idx] == no_index;
+}
+
 /// Fn record `k`'s interned name, 0 = none.
 pub fn fn_name(c: &mut C, k: u32): u32 {
     if (k as usize >= c.s.fn_name.len()) {
@@ -10865,6 +10906,212 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
         return false;
     }
     return (flags & tp_linear) != 0 || linear_of(c, arg) == 0;
+}
+
+/// Emits the C++ diagnostic for a failed `tparam_plain` check into `c.bt_*`: returns 0 when
+/// captured (`body_diag_*`), 2 when punted (falls back to `generic-bound` punt).
+pub fn explain_tparam_fail(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, scope: u32,
+                           scope_n: u32, call_name: Slice<u8>, start: u32, end: u32): u8 {
+    let at = p as usize;
+    let flags = c.g.tp_flags[at];
+    let marks = c.g.tp_marks[at];
+    if ((flags & tp_const) != 0) {
+        return 2;
+    }
+    let k = c.types.kind(arg);
+    if (k == table::k_param || k == table::k_dyn) {
+        return 2;
+    }
+    let prev_unit = c.unit;
+    let prev_mod = c.module_name;
+    let prev_errors = c.errors;
+    let prev_count = c.diag_count;
+    let prev_len = c.diag_text.len();
+    let prev_punt = c.punt;
+    let prev_bt_cap = c.bt_capture;
+    if ((unit as usize) < c.u_module.len()) {
+        c.unit = unit;
+        c.module_name = c.u_module[unit as usize];
+    }
+    c.punt = false;
+    c.bt_has = false;
+    c.bt_capture = true;
+    var ok_fail = false;
+    if ((k == table::k_struct || k == table::k_enum) && instance_of(c, arg) == 0) {
+        let a = nominal_of(c, arg);
+        if (a != 0 && c.n_opaque[a - 1] != 0) {
+            msg_start(c);
+            msg_text(c, "c opaque type '");
+            c.msg.extend_from_slice(after_dot(c.names.bytes_of(c.n_name[a - 1])));
+            msg_text(c, "' has no size or value; it cannot bind type parameter '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+            msg_text(c, "' of '");
+            c.msg.extend_from_slice(call_name);
+            msg_text(c, "' (use it behind a pointer)");
+            discard fail(c, "E0607", start, end);
+            ok_fail = true;
+        }
+    }
+    if (!ok_fail && (marks & tpm_copy) != 0 && !copyable(c, arg)) {
+        c.f_tmp.clear();
+        if (copy_reason(c, arg)) {
+            msg_start(c);
+            msg_text(c, "type ");
+            if (display_type(c, arg)) {
+                msg_text(c, " does not implement Copy, required by the bound of '");
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+                msg_text(c, "' in '");
+                c.msg.extend_from_slice(call_name);
+                msg_text(c, "'");
+                if (c.f_tmp.len() != 0) {
+                    msg_text(c, ": ");
+                    c.msg.extend_from_slice(c.f_tmp.as_slice());
+                }
+                discard fail(c, "E0102", start, end);
+                ok_fail = true;
+            }
+        }
+    }
+    if (!ok_fail && (marks & tpm_plain) != 0) {
+        c.f_tmp.clear();
+        let pr = plain_leaf(c, arg);
+        if (pr == 0) {
+            msg_start(c);
+            msg_text(c, "type ");
+            if (display_type(c, arg)) {
+                msg_text(c, " does not implement Plain, required by the bound of '");
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+                msg_text(c, "' in '");
+                c.msg.extend_from_slice(call_name);
+                msg_text(c, "'");
+                if (c.f_tmp.len() != 0) {
+                    msg_text(c, ": ");
+                    c.msg.extend_from_slice(c.f_tmp.as_slice());
+                }
+                discard fail(c, "E0832", start, end);
+                ok_fail = true;
+            }
+        }
+    }
+    if (!ok_fail) {
+        let mkinds: u8[3] = [tpm_share, tpm_transfer, tpm_reload];
+        for (var m: usize = 0; m < 3 && !ok_fail; m += 1) {
+            if ((marks & mkinds[m]) == 0) {
+                continue;
+            }
+            c.f_tmp.clear();
+            let mr = marker_leaf(c, arg, m as u8);
+            if (mr == 0) {
+                msg_start(c);
+                msg_text(c, "type ");
+                if (display_type(c, arg)) {
+                    msg_text(c, " does not implement ");
+                    c.msg.extend_from_slice(marker_kind_name(m as u8));
+                    msg_text(c, ", required by the bound of '");
+                    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+                    msg_text(c, "' in '");
+                    c.msg.extend_from_slice(call_name);
+                    msg_text(c, "'");
+                    if (c.f_tmp.len() != 0) {
+                        msg_text(c, ": ");
+                        c.msg.extend_from_slice(c.f_tmp.as_slice());
+                    }
+                    discard fail(c, marker_kind_code(m as u8), start, end);
+                    ok_fail = true;
+                }
+            }
+        }
+    }
+    if (!ok_fail && (flags & tp_linear) == 0 && linear_of(c, arg) == 1) {
+        msg_start(c);
+        msg_text(c, "type ");
+        if (display_type(c, arg)) {
+            msg_text(c, " is linear, but '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+            msg_text(c, "' in '");
+            c.msg.extend_from_slice(call_name);
+            msg_text(c, "' does not admit linear types (declare `<linear ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+            msg_text(c, ">`)");
+            discard fail(c, "E0102", start, end);
+            ok_fail = true;
+        }
+    }
+    if (!ok_fail && c.g.tp_if_count[at] != 0) {
+        let ifs = c.g.tp_if_first[at] as usize;
+        for (var j = ifs; j < ifs + c.g.tp_if_count[at] as usize && !ok_fail; j += 1) {
+            let met = request_meets(c, arg, j);
+            if (c.punt) {
+                break;
+            }
+            if (!met) {
+                let x = c.g.bi_if[j] as usize;
+                var shown = ArrayList<u8>.new();
+                shown.extend_from_slice(c.names.bytes_of(c.if_name[x]));
+                let af = c.g.bi_arg_first[j] as usize;
+                for (var a = af; a < af + c.g.bi_arg_count[j] as usize; a += 1) {
+                    if (a == af) {
+                        shown.push(b'<');
+                    } else {
+                        shown.extend_from_slice(", ".bytes());
+                    }
+                    shown.extend_from_slice(c.names.bytes_of(c.types.operand(c.g.bi_args[a])));
+                }
+                if (c.g.bi_arg_count[j] != 0) {
+                    shown.push(b'>');
+                }
+                var hint = ArrayList<u8>.new();
+                if (!bound_hint(c, arg, x, &mut hint)) {
+                    break;
+                }
+                msg_start(c);
+                msg_text(c, "type ");
+                if (display_type(c, arg)) {
+                    msg_text(c, " does not implement ");
+                    c.msg.extend_from_slice(shown.as_slice());
+                    msg_text(c, ", required by the bound of '");
+                    c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+                    msg_text(c, "' in '");
+                    c.msg.extend_from_slice(call_name);
+                    msg_text(c, "'");
+                    c.msg.extend_from_slice(hint.as_slice());
+                    discard fail(c, "E0414", start, end);
+                    ok_fail = true;
+                }
+            }
+        }
+    }
+    if (!ok_fail && !c.punt && (flags & tp_ref) == 0 && c.g.tp_fn_kind[at] == 0 &&
+        stores_borrow(c, arg)) {
+        msg_start(c);
+        msg_text(c, "generic type arguments cannot be borrowed references: type ");
+        if (display_type(c, arg)) {
+            msg_text(c, " borrows, but '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+            msg_text(c, "' in '");
+            c.msg.extend_from_slice(call_name);
+            msg_text(c, "' does not admit borrowed types (declare `<ref ");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[at]));
+            msg_text(c, ">`)");
+            discard fail(c, "E0204", start, end);
+            ok_fail = true;
+        }
+    }
+    c.unit = prev_unit;
+    c.module_name = prev_mod;
+    c.errors = prev_errors;
+    c.diag_count = prev_count;
+    c.diag_text.truncate(prev_len);
+    c.punt = prev_punt;
+    if (!prev_punt) {
+        c.punt_reason.clear();
+    }
+    c.bt_capture = prev_bt_cap;
+    if (ok_fail && c.bt_has) {
+        return 0;
+    }
+    c.bt_has = false;
+    return 2;
 }
 
 /// Fn record `k`'s first type parameter in the pool (owner parameters lead), no_index = none.
@@ -16163,11 +16410,14 @@ pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32,
     let args = c.g.args.len();
     let was_punt = c.punt;
     let spelled = c.g.spelled;
+    let was_bt_cap = c.bt_capture;
     c.unit = u;
     c.module_name = c.u_module[u as usize];
     c.s.in_sig = false;
     c.s.req_if = 0;
     c.punt = false;
+    c.bt_has = false;
+    c.bt_capture = true;
     clear_scope(c);
     if (tp_n != 0) {
         push_frame(c, tp_first as usize, tp_n as usize, 0, false);
@@ -16185,7 +16435,11 @@ pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32,
     c.s.req_if = req_if;
     c.g.positions = positions;
     c.pointee = false;
+    c.bt_capture = was_bt_cap;
     if (failed) {
+        if (c.punt || c.q.unit.len() != requests) {
+            c.bt_has = false;
+        }
         c.errors = errors;
         c.diag_count = count;
         c.diag_text.truncate(len);
@@ -16206,11 +16460,34 @@ pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32,
             c.q.end.truncate(requests);
             c.q.made.truncate(requests);
         }
+        c.g.spelled = spelled;
         return 0;
     }
+    c.bt_has = false;
     c.punt = was_punt;
     c.body_spelled = c.g.spelled != spelled;
+    c.g.spelled = spelled;
     return rt;
+}
+
+pub fn body_diag_has(c: &mut C): bool {
+    return c.bt_has;
+}
+
+pub fn body_diag_code(c: &mut C): Slice<u8> from c {
+    return c.bt_code.as_slice();
+}
+
+pub fn body_diag_msg(c: &mut C): Slice<u8> from c {
+    return c.bt_msg.as_slice();
+}
+
+pub fn body_diag_start(c: &mut C): u32 {
+    return c.bt_start;
+}
+
+pub fn body_diag_end(c: &mut C): u32 {
+    return c.bt_end;
 }
 
 /// The last body_type resolution went through an alias or a target C scalar (C++ sets
