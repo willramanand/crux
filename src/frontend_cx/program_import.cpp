@@ -4060,6 +4060,215 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
     return true;
 }
 
+void clear_seeded_literal(Expr& expr) {
+    expr.type = Type{};
+    expr.constant.reset();
+    expr.floating_constant.reset();
+    if (expr.kind == Expr::Unary && expr.text == "-" && expr.args.size() == 1 && expr.args[0]) {
+        clear_seeded_literal(*expr.args[0]);
+    }
+}
+
+struct StandaloneDeclSnapshot {
+    struct StructSave {
+        std::string module_name;
+        Type type;
+        std::vector<GenericParam> generics;
+        Function* destructor = nullptr;
+        std::vector<Type> field_types;
+    };
+    struct EnumSave {
+        std::string module_name;
+        Type type;
+        std::vector<GenericParam> generics;
+        Function* destructor = nullptr;
+        std::vector<std::vector<Type>> variant_field_types;
+    };
+    struct ConstSave {
+        std::string link_name;
+        Type type;
+    };
+    struct GlobalSave {
+        std::string link_name;
+        Type type;
+        size_t unit = 0;
+        bool dllimport = false;
+    };
+    struct FnSave {
+        std::string link_name;
+        std::vector<GenericParam> generics;
+        std::vector<Type> param_types;
+        Type result;
+        std::optional<size_t> borrow_source;
+        bool never_result = false;
+    };
+    struct UnitSave {
+        std::vector<StructSave> structs;
+        std::vector<EnumSave> enums;
+        std::vector<ConstSave> consts;
+        std::vector<GlobalSave> globals;
+        std::vector<FnSave> fns;
+    };
+
+    std::vector<UnitSave> units;
+    size_t tuple_count = 0;
+    size_t result_count = 0;
+    bool active = false;
+    bool had_structures = false;
+    bool had_enumerations = false;
+    bool had_layouts = false;
+    bool had_contains_array = false;
+    bool had_depths = false;
+    bool traits_final = false;
+
+    void capture(const Program& program) {
+        active = true;
+        had_structures = (program.structures != nullptr);
+        had_enumerations = (program.enumerations != nullptr);
+        had_layouts = (program.nominal_layouts != nullptr);
+        had_contains_array = (program.nominal_contains_array != nullptr);
+        had_depths = (program.nominal_depths != nullptr);
+        traits_final = program.traits_final;
+        tuple_count = program.tuple_structures.size();
+        result_count = program.result_shapes.size();
+        units.resize(program.units.size());
+        for (size_t u = 0; u < program.units.size(); ++u) {
+            const auto& m = program.units[u]->module;
+            auto& us = units[u];
+            us.structs.reserve(m.structures.size());
+            for (const auto& s : m.structures) {
+                StructSave ss{s.module_name, s.type, s.generics, s.destructor, {}};
+                ss.field_types.reserve(s.fields.size());
+                for (const auto& f : s.fields) {
+                    ss.field_types.push_back(f.type);
+                }
+                us.structs.push_back(std::move(ss));
+            }
+            us.enums.reserve(m.enumerations.size());
+            for (const auto& e : m.enumerations) {
+                EnumSave es{e.module_name, e.type, e.generics, e.destructor, {}};
+                es.variant_field_types.reserve(e.variants.size());
+                for (const auto& v : e.variants) {
+                    std::vector<Type> ftypes;
+                    ftypes.reserve(v.fields.size());
+                    for (const auto& f : v.fields) {
+                        ftypes.push_back(f.type);
+                    }
+                    es.variant_field_types.push_back(std::move(ftypes));
+                }
+                us.enums.push_back(std::move(es));
+            }
+            us.consts.reserve(m.constants.size());
+            for (const auto& c : m.constants) {
+                us.consts.push_back({c.link_name, c.type});
+            }
+            us.globals.reserve(m.globals.size());
+            for (const auto& g : m.globals) {
+                us.globals.push_back({g.link_name, g.type, g.unit, g.dllimport});
+            }
+            us.fns.reserve(m.functions.size());
+            for (const auto& f : m.functions) {
+                FnSave fs{f.link_name, f.generics, {}, f.result, f.borrow_source, f.never_result};
+                fs.param_types.reserve(f.parameters.size());
+                for (const auto& p : f.parameters) {
+                    fs.param_types.push_back(p.type);
+                }
+                us.fns.push_back(std::move(fs));
+            }
+        }
+    }
+
+    void restore(Program& program) {
+        if (!active) {
+            return;
+        }
+        for (size_t u = 0; u < program.units.size() && u < units.size(); ++u) {
+            auto& m = program.units[u]->module;
+            auto& us = units[u];
+            for (size_t i = 0; i < m.structures.size() && i < us.structs.size(); ++i) {
+                auto& s = m.structures[i];
+                auto& ss = us.structs[i];
+                s.module_name = std::move(ss.module_name);
+                s.type = std::move(ss.type);
+                s.generics = std::move(ss.generics);
+                s.destructor = ss.destructor;
+                for (size_t fi = 0; fi < s.fields.size() && fi < ss.field_types.size(); ++fi) {
+                    s.fields[fi].type = std::move(ss.field_types[fi]);
+                }
+            }
+            for (size_t i = 0; i < m.enumerations.size() && i < us.enums.size(); ++i) {
+                auto& e = m.enumerations[i];
+                auto& es = us.enums[i];
+                e.module_name = std::move(es.module_name);
+                e.type = std::move(es.type);
+                e.generics = std::move(es.generics);
+                e.destructor = es.destructor;
+                for (size_t vi = 0; vi < e.variants.size() && vi < es.variant_field_types.size();
+                     ++vi) {
+                    auto& v = e.variants[vi];
+                    auto& vf = es.variant_field_types[vi];
+                    for (size_t fi = 0; fi < v.fields.size() && fi < vf.size(); ++fi) {
+                        v.fields[fi].type = std::move(vf[fi]);
+                    }
+                }
+            }
+            for (size_t i = 0; i < m.constants.size() && i < us.consts.size(); ++i) {
+                m.constants[i].link_name = std::move(us.consts[i].link_name);
+                m.constants[i].type = std::move(us.consts[i].type);
+                if (m.constants[i].expr) {
+                    clear_seeded_literal(*m.constants[i].expr);
+                }
+            }
+            for (size_t i = 0; i < m.globals.size() && i < us.globals.size(); ++i) {
+                m.globals[i].link_name = std::move(us.globals[i].link_name);
+                m.globals[i].type = std::move(us.globals[i].type);
+                m.globals[i].unit = us.globals[i].unit;
+                m.globals[i].dllimport = us.globals[i].dllimport;
+                if (m.globals[i].initializer) {
+                    clear_seeded_literal(*m.globals[i].initializer);
+                }
+            }
+            for (size_t i = 0; i < m.functions.size() && i < us.fns.size(); ++i) {
+                auto& f = m.functions[i];
+                auto& fs = us.fns[i];
+                f.link_name = std::move(fs.link_name);
+                f.generics = std::move(fs.generics);
+                for (size_t pi = 0; pi < f.parameters.size() && pi < fs.param_types.size(); ++pi) {
+                    f.parameters[pi].type = std::move(fs.param_types[pi]);
+                }
+                f.result = std::move(fs.result);
+                f.borrow_source = fs.borrow_source;
+                f.never_result = fs.never_result;
+            }
+        }
+        if (!had_structures) {
+            program.structures.reset();
+        }
+        if (!had_enumerations) {
+            program.enumerations.reset();
+        }
+        if (!had_layouts) {
+            program.nominal_layouts.reset();
+        }
+        if (!had_contains_array) {
+            program.nominal_contains_array.reset();
+        }
+        if (!had_depths) {
+            program.nominal_depths.reset();
+        }
+        program.interface_surfaces.reset();
+        program.deep_interface_hashes.reset();
+        if (program.tuple_structures.size() > tuple_count) {
+            program.tuple_structures.resize(tuple_count);
+        }
+        if (program.result_shapes.size() > result_count) {
+            program.result_shapes.resize(result_count);
+        }
+        program.traits_final = traits_final;
+        program.phases_complete = false;
+    }
+};
+
 } // namespace
 
 bool import_program_from_tables(Program& program, const CxfTables& tables, std::string& error) {
@@ -4087,6 +4296,11 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
         // Standalone Crux build cannot cover this program cleanly yet (generics/interfaces/traits
         // /diagnostics/unsupported construct): leave Program unmutated so C++ check() runs clean.
         return true;
+    }
+
+    StandaloneDeclSnapshot decl_snapshot;
+    if (!had_phases && program.body_summaries && !program.body_summaries->used.empty()) {
+        decl_snapshot.capture(program);
     }
 
     ensure_nominal_maps(program);
@@ -4360,17 +4574,19 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             }
         }
         if (!compute_nominal_layouts(program)) {
+            decl_snapshot.restore(program);
             return true;
         }
         // P2 b4 / P3.7: evaluate incremental unit summaries once declarations + layouts are
         // rehydrated, skipping unchanged units' bodies cleanly. If any downstream stale unit had
-        // lazy bodies parsed on demand (`lazy_parsed > 0`), return before mutating any bodies so
+        // lazy bodies parsed on demand (`lazy_parsed > 0`), restore pre-check declarations so
         // `rehydrate_hook` can re-run Crux checking on those newly parsed bodies cleanly.
         if (program.body_summaries && !program.body_summaries->used.empty()) {
             for (const size_t idx : program.order) {
                 program.body_summaries->enter_unit(program, idx);
             }
             if (program.body_summaries->lazy_parsed > 0) {
+                decl_snapshot.restore(program);
                 return true;
             }
         }
