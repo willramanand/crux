@@ -198,6 +198,8 @@ pub struct C {
     /// Per entry of ound_ifs: its written args (TypeIds) from ound_arg_first on.
     bound_args: ArrayList<u32>;
     bound_arg_first: ArrayList<u32>;
+    bound_record: bool;
+    bound_enum: bool;
     /// The index pass (before any declare): per unit its interface names (first, count;
     /// count = no_index for a unit without an arena), so a path names another unit's interface
     /// before that unit declares.
@@ -1195,6 +1197,8 @@ const tpm_plain: u8 = 2;
 const tpm_share: u8 = 4;
 const tpm_transfer: u8 = 8;
 const tpm_reload: u8 = 16;
+const tpm_record: u8 = 32;
+const tpm_enum: u8 = 64;
 
 const al_unresolved: u8 = 0;
 const al_active: u8 = 1;
@@ -1430,6 +1434,8 @@ pub fn C.new(): C {
         bound_ifs: ArrayList<u32>.new(),
         bound_args: ArrayList<u32>.new(),
         bound_arg_first: ArrayList<u32>.new(),
+        bound_record: false,
+        bound_enum: false,
         next_index: 0,
         x_first: ArrayList<u32>.new(),
         x_count: ArrayList<u32>.new(),
@@ -4915,6 +4921,8 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
     c.bound_ifs.clear();
     c.bound_args.clear();
     c.bound_arg_first.clear();
+    c.bound_record = false;
+    c.bound_enum = false;
     if (view::has(v, g, CxfTag.default_type)) {
         msg_start(c);
         msg_text(c, "type parameter '");
@@ -5097,6 +5105,12 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
     if (reload) {
         c.g.tp_marks[tp] |= tpm_reload;
     }
+    if (c.bound_record) {
+        c.g.tp_marks[tp] |= tpm_record;
+    }
+    if (c.bound_enum) {
+        c.g.tp_marks[tp] |= tpm_enum;
+    }
     c.b_out.extend_from_slice("    bound ".bytes());
     quote(&mut c.b_out, name);
     let marks: bool[5] = [copy, plain, share, transfer, linear];
@@ -5263,6 +5277,25 @@ fn interface_bound(c: &mut C, v: &View, root: u32, g: u32, bnode: u32, b: u32, p
         msg_text(c, "' is private to module ");
         c.msg.extend_from_slice(c.names.bytes_of(c.u_module[home as usize]));
         return fail(c, "E0111", start, end);
+    }
+    // `std.meta.Record` / `std.meta.Enum` are marker-like structural bounds (checker.cpp
+    // `resolve_bounds`), stored on the parameter rather than pushed into `interfaces`.
+    if (slice::eq<u8>(c.names.bytes_of(c.u_module[home as usize]), "std.meta".bytes())) {
+        let iname = c.names.bytes_of(c.if_name[i]);
+        if (slice::eq<u8>(iname, "Record".bytes())) {
+            if (c.bound_record) {
+                return duplicate_bound(c, "Record".bytes(), start, end);
+            }
+            c.bound_record = true;
+            return ok;
+        }
+        if (slice::eq<u8>(iname, "Enum".bytes())) {
+            if (c.bound_enum) {
+                return duplicate_bound(c, "Enum".bytes(), start, end);
+            }
+            c.bound_enum = true;
+            return ok;
+        }
     }
     // Written interface args: their count, then each a type (resolve_type: P3.4a carry (b)).
     var given: u32 = 0;
@@ -10690,6 +10723,14 @@ pub fn instance_arity(c: &mut C, t: u32): u32 {
 pub fn instance_arg(c: &mut C, t: u32, j: u32): u32 {
     let i = instance_of(c, t);
     return c.g.i_arg_pool[c.g.i_arg_first[i - 1] as usize + j as usize];
+}
+
+pub fn instance_tp(c: &mut C, t: u32, j: u32): u32 {
+    let n = instance_template(c, t) as usize;
+    if (n == 0 || j >= c.g.n_tp_count[n - 1]) {
+        return no_index;
+    }
+    return c.g.n_tp_first[n - 1] + j;
 }
 
 /// instance_template TypeId `t` binds its template's parameters with no bound to check
@@ -17709,6 +17750,202 @@ fn assoc_find(c: &mut C, x: usize, key: u32, match_args: bool, args: Slice<u32>)
         return k as u32;
     }
     return no_index;
+}
+
+fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, depth: u32): u32 {
+    if (t == 0 || depth > 32) {
+        return 0;
+    }
+    if (!mentions_param(c, t)) {
+        return t;
+    }
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        let name = c.names.bytes_of(c.types.operand(t));
+        var dot: usize = 0;
+        while (dot < name.len() && name[dot] != b'.') {
+            dot += 1;
+        }
+        let prefix = c.names.find(name[..dot]);
+        let arg_first = c.g.i_arg_first[inst - 1] as usize;
+        for (var i: u32 = 0; i < tp_count; i += 1) {
+            if (c.g.tp_name[(tp_first + i) as usize] == prefix) {
+                let bound_arg = c.g.i_arg_pool[arg_first + i as usize];
+                if (dot < name.len()) {
+                    return project_assoc(c, tp_first + i, bound_arg, t);
+                }
+                return bound_arg;
+            }
+        }
+        return t;
+    }
+    if (k == table::k_struct || k == table::k_enum) {
+        if (is_tuple_type(c, t)) {
+            let tc = tuple_elem_count(c, t);
+            var elems = ArrayList<u32>.new();
+            for (var j: u32 = 0; j < tc; j += 1) {
+                let te = tuple_elem_type(c, t, j);
+                let mapped = map_assoc_type(c, tp_first, tp_count, inst, te, depth + 1);
+                if (mapped == 0) {
+                    return 0;
+                }
+                elems.push(mapped);
+            }
+            return make_tuple_type(c, elems.as_slice());
+        }
+        let n = instance_arity(c, t);
+        if (n == 0) {
+            return 0;
+        }
+        var args = ArrayList<u32>.new();
+        for (var j: u32 = 0; j < n; j += 1) {
+            let ia = instance_arg(c, t, j);
+            let mapped = map_assoc_type(c, tp_first, tp_count, inst, ia, depth + 1);
+            if (mapped == 0) {
+                return 0;
+            }
+            args.push(mapped);
+        }
+        return ensure_instance(c, t, args.as_slice());
+    }
+    if (k == table::k_fn) {
+        let pc = fn_ptr_params(c, t);
+        var params = ArrayList<u32>.new();
+        for (var j: u32 = 0; j < pc; j += 1) {
+            let fp = fn_ptr_param(c, t, j);
+            let mapped = map_assoc_type(c, tp_first, tp_count, inst, fp, depth + 1);
+            if (mapped == 0) {
+                return 0;
+            }
+            params.push(mapped);
+        }
+        let fr = fn_ptr_result(c, t);
+        let rr = map_assoc_type(c, tp_first, tp_count, inst, fr, depth + 1);
+        if (rr == 0) {
+            return 0;
+        }
+        return make_fn_ptr(c, t, params.as_slice(), rr);
+    }
+    let elem = c.types.operand(t);
+    let sec = c.types.second(t);
+    if (k == table::k_result) {
+        let m1 = map_assoc_type(c, tp_first, tp_count, inst, elem, depth + 1);
+        let m2 = map_assoc_type(c, tp_first, tp_count, inst, sec, depth + 1);
+        if (m1 == 0 || m2 == 0) {
+            return 0;
+        }
+        return c.types.make(k, m1, m2);
+    }
+    if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
+        k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
+        let m1 = map_assoc_type(c, tp_first, tp_count, inst, elem, depth + 1);
+        if (m1 == 0) {
+            return 0;
+        }
+        return c.types.make(k, m1, sec);
+    }
+    return 0;
+}
+
+/// checker.cpp project_associated: resolve projection `proj_tid` (`P.Assoc`) on parameter
+/// `p` when bound to `arg`. Returns resolved TypeId (or `proj_tid` when unresolved).
+pub fn project_assoc(c: &mut C, p: u32, arg: u32, proj_tid: u32): u32 {
+    if (arg == 0 || p == no_index || (p as usize) >= c.g.tp_if_count.len()) {
+        return proj_tid;
+    }
+    var pname = ArrayList<u8>.new();
+    let proj_op = c.types.operand(proj_tid);
+    pname.extend_from_slice(c.names.bytes_of(proj_op));
+    let ps = pname.as_slice();
+    var dot: usize = 0;
+    while (dot < ps.len() && ps[dot] != b'.') {
+        dot += 1;
+    }
+    if (dot >= ps.len() || dot + 1 >= ps.len()) {
+        return proj_tid;
+    }
+    let assoc = ps[dot + 1..];
+    if (c.types.kind(arg) == table::k_param) {
+        c.tname.clear();
+        let arg_op = c.types.operand(arg);
+        c.tname.extend_from_slice(c.names.bytes_of(arg_op));
+        c.tname.push(b'.');
+        c.tname.extend_from_slice(assoc);
+        let id = c.names.intern(c.tname.as_slice());
+        let sec = c.types.second(proj_tid);
+        return c.types.make(table::k_param, id, sec);
+    }
+    let aid = c.names.intern(assoc);
+    let is_output = slice::eq<u8>(assoc, "Output".bytes());
+    let first = c.g.tp_if_first[p as usize] as usize;
+    let count = c.g.tp_if_count[p as usize] as usize;
+    for (var j = first; j < first + count; j += 1) {
+        let x = c.g.bi_if[j] as usize;
+        if (is_output && builtin_operator(c, arg, x)) {
+            let af = c.g.bi_arg_first[j] as usize;
+            let an = c.g.bi_arg_count[j] as usize;
+            var all_same = true;
+            for (var a = af; a < af + an; a += 1) {
+                all_same = all_same && c.g.bi_args[a] == arg;
+            }
+            if (all_same) {
+                return arg;
+            }
+        }
+    }
+    let inst = instance_of(c, arg);
+    let template = inst != 0 && c.g.i_nom[inst - 1] != tuple_nom;
+    let saved_punt = c.punt;
+    var saved_reason = ArrayList<u8>.new();
+    saved_reason.extend_from_slice(c.punt_reason.as_slice());
+    let saved_rt = c.rt;
+    var out = proj_tid;
+    for (var j = first; j < first + count; j += 1) {
+        let x = c.g.bi_if[j] as usize;
+        var found = no_index;
+        if (c.if_generics[x] != 0 && !template) {
+            var want = ArrayList<u32>.new();
+            c.punt = false;
+            if (bound_want(c, arg, j, &mut want) && !c.punt) {
+                found = assoc_find(c, x, arg, true, want.as_slice());
+            }
+        }
+        var none = ArrayList<u32>.new();
+        if (found == no_index) {
+            found = assoc_find(c, x, arg, false, none.as_slice());
+        }
+        if (found == no_index && template) {
+            let key = conform_key(c, arg);
+            found = assoc_find(c, x, key, false, none.as_slice());
+        }
+        if (found == no_index) {
+            continue;
+        }
+        let af = c.cf.as_first[found as usize] as usize;
+        let ac = c.cf.as_count[found as usize] as usize;
+        for (var q = af; q < af + ac; q += 1) {
+            if (c.cf.as_name[q] == aid) {
+                var res = c.cf.as_type[q];
+                if (template && mentions_param(c, res)) {
+                    let ni = c.g.i_nom[inst - 1] as usize;
+                    let mapped = map_assoc_type(c, c.g.n_tp_first[ni], c.g.n_tp_count[ni], inst as u32, res, 0);
+                    if (mapped != 0) {
+                        res = mapped;
+                    }
+                }
+                out = res;
+                break;
+            }
+        }
+        if (out != proj_tid) {
+            break;
+        }
+    }
+    c.punt = saved_punt;
+    c.punt_reason.clear();
+    c.punt_reason.extend_from_slice(saved_reason.as_slice());
+    c.rt = saved_rt;
+    return out;
 }
 
 // checker.cpp check_output_is_self for request `k`'s concrete `arg` meeting bound `j` of

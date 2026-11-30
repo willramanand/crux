@@ -84,6 +84,7 @@ const if_name_text: u32 = 0xfffffff8;
 const ok_variant_text: u32 = 0xfffffff7;
 const op_text_id: u32 = 0xfffffff6;
 const name_id_text: u32 = 0xfffffff5;
+const cc_node_text: u32 = 0xfffffff4;
 // Synthetic statement id tag (bit 31 set, lower bits index ss_*).
 const ss_bit: u32 = 0x80000000;
 // ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
@@ -182,6 +183,18 @@ pub struct B {
     /// A path node's text: bytes [off, off + len) of node sy_op's name (len op_text = the op).
     sy_off: ArrayList<u32>;
     sy_len: ArrayList<u32>;
+    sy_args: ArrayList<u32>;
+    /// Indexed literal composite constants (`const A: T[N] = [...]` etc.) across units.
+    cc_unit: ArrayList<u32>;
+    cc_name: ArrayList<u32>;
+    cc_type: ArrayList<u32>;
+    cc_root: ArrayList<u32>;
+    cn_kind: ArrayList<u8>;
+    cn_text: ArrayList<u32>;
+    cn_type: ArrayList<u32>;
+    cn_first: ArrayList<u32>;
+    cn_count: ArrayList<u32>;
+    cn_children: ArrayList<u32>;
     /// The unit being checked (declare's unit index).
     unit_index: u32;
     /// Scopes: (name string id, type, mutable) + frame starts.
@@ -336,6 +349,17 @@ pub fn B.new(): B {
         sy_a1: ArrayList<u32>.new(),
         sy_off: ArrayList<u32>.new(),
         sy_len: ArrayList<u32>.new(),
+        sy_args: ArrayList<u32>.new(),
+        cc_unit: ArrayList<u32>.new(),
+        cc_name: ArrayList<u32>.new(),
+        cc_type: ArrayList<u32>.new(),
+        cc_root: ArrayList<u32>.new(),
+        cn_kind: ArrayList<u8>.new(),
+        cn_text: ArrayList<u32>.new(),
+        cn_type: ArrayList<u32>.new(),
+        cn_first: ArrayList<u32>.new(),
+        cn_count: ArrayList<u32>.new(),
+        cn_children: ArrayList<u32>.new(),
         unit_index: 0,
         sc_name: ArrayList<u32>.new(),
         sc_type: ArrayList<u32>.new(),
@@ -446,6 +470,16 @@ pub fn begin(b: &mut B) {
     b.ix_name.clear();
     b.ix_mod.clear();
     b.ix_kind.clear();
+    b.cc_unit.clear();
+    b.cc_name.clear();
+    b.cc_type.clear();
+    b.cc_root.clear();
+    b.cn_kind.clear();
+    b.cn_text.clear();
+    b.cn_type.clear();
+    b.cn_first.clear();
+    b.cn_count.clear();
+    b.cn_children.clear();
 }
 
 /// A unit the host passed no arena for.
@@ -588,6 +622,300 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         b.rf_flags[k as usize] = flags;
     }
     index_conformances(b, cx, v, u);
+    index_composite_consts(b, cx, v, u);
+}
+
+fn cc_record_node(b: &mut B, cx: &mut C, v: &View, u: u32, ex: u32, expected: u32, depth: u32): u32 {
+    if (ex == 0 || (ex as usize) >= v.kinds.len() || v.kinds[ex as usize] != ast::k_expr || depth > 16 ||
+        expected == t_none) {
+        return 0;
+    }
+    let sub = v.subs[ex as usize];
+    if (sub == e_integer) {
+        let lit = literal(v, ex);
+        var nt = t_none;
+        if (lit == lit_text) {
+            nt = string_view(b, cx);
+        } else if (lit == lit_char) {
+            nt = t_char;
+        } else if (lit == lit_byte) {
+            nt = t_u8;
+        } else if (lit == lit_number) {
+            nt = expected;
+        }
+        if (nt == t_none) {
+            return 0;
+        }
+        let nid = declare::intern_name(cx, view::name(v, ex));
+        b.cn_kind.push(e_integer);
+        b.cn_text.push(nid);
+        b.cn_type.push(nt);
+        b.cn_first.push(0);
+        b.cn_count.push(0);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_float) {
+        if (!floating(expected)) {
+            return 0;
+        }
+        let nid = declare::intern_name(cx, view::name(v, ex));
+        b.cn_kind.push(e_float);
+        b.cn_text.push(nid);
+        b.cn_type.push(expected);
+        b.cn_first.push(0);
+        b.cn_count.push(0);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_boolean) {
+        if (expected != t_bool) {
+            return 0;
+        }
+        let nid = declare::intern_name(cx, view::name(v, ex));
+        b.cn_kind.push(e_boolean);
+        b.cn_text.push(nid);
+        b.cn_type.push(t_bool);
+        b.cn_first.push(0);
+        b.cn_count.push(0);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_null) {
+        if (ref_kind(b, expected) != table::k_optional) {
+            return 0;
+        }
+        b.cn_kind.push(e_null);
+        b.cn_text.push(0);
+        b.cn_type.push(expected);
+        b.cn_first.push(0);
+        b.cn_count.push(0);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_unary) {
+        if (!slice::eq<u8>(view::name(v, ex), "-".bytes())) {
+            return 0;
+        }
+        let a0 = view::nth(v, ex, CxfTag.args, 0);
+        let c0 = cc_record_node(b, cx, v, u, a0, expected, depth + 1);
+        if (c0 == 0) {
+            return 0;
+        }
+        let nid = declare::intern_name(cx, "-".bytes());
+        // checker.cpp `clone_constant_expr` collapses folded scalar constants to a leaf literal.
+        if (floating(expected) || integer_type(expected)) {
+            let k = if (floating(expected)) { e_float } else { e_integer };
+            b.cn_kind.push(k);
+            b.cn_text.push(nid);
+            b.cn_type.push(expected);
+            b.cn_first.push(0);
+            b.cn_count.push(0);
+            return b.cn_kind.len() as u32;
+        }
+        let cf = b.cn_children.len() as u32;
+        b.cn_children.push(c0 - 1);
+        b.cn_kind.push(e_unary);
+        b.cn_text.push(nid);
+        b.cn_type.push(expected);
+        b.cn_first.push(cf);
+        b.cn_count.push(1);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_name) {
+        let nm = view::name(v, ex);
+        if (dotted(nm)) {
+            return 0;
+        }
+        declare::unit_const_query(cx, u, u, nm);
+        if (declare::unit_const_status(cx) != 1) {
+            return 0;
+        }
+        let uct = declare::unit_const_type(cx);
+        let ct = code_of(b, cx, uct);
+        if (ct == t_none) {
+            return 0;
+        }
+        let nid = declare::intern_name(cx, nm);
+        var k = e_name;
+        if (ct == t_bool) {
+            k = e_boolean;
+        } else if (floating(ct)) {
+            k = e_float;
+        } else if (integer_type(ct)) {
+            k = e_integer;
+        }
+        b.cn_kind.push(k);
+        b.cn_text.push(nid);
+        b.cn_type.push(ct);
+        b.cn_first.push(0);
+        b.cn_count.push(0);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_array_literal || sub == e_array_repeat) {
+        if (ref_kind(b, expected) != table::k_array) {
+            return 0;
+        }
+        let tid = b.ty_id[(expected - t_ref) as usize];
+        let elem_id = declare::type_operand(cx, tid);
+        let elem_t = code_of(b, cx, elem_id);
+        if (elem_t == t_none) {
+            return 0;
+        }
+        let n = view::count(v, ex, CxfTag.args);
+        var kids = ArrayList<u32>.new();
+        for (var i: u32 = 0; i < n; i += 1) {
+            let c_i = cc_record_node(b, cx, v, u, view::nth(v, ex, CxfTag.args, i), elem_t, depth + 1);
+            if (c_i == 0) {
+                return 0;
+            }
+            kids.push(c_i - 1);
+        }
+        let cf = b.cn_children.len() as u32;
+        for (var i: usize = 0; i < kids.len(); i += 1) {
+            b.cn_children.push(kids[i]);
+        }
+        b.cn_kind.push(sub);
+        b.cn_text.push(0);
+        b.cn_type.push(expected);
+        b.cn_first.push(cf);
+        b.cn_count.push(kids.len() as u32);
+        return b.cn_kind.len() as u32;
+    }
+    if (sub == e_initializer) {
+        if (expected < t_ref) {
+            return 0;
+        }
+        let tid = b.ty_id[(expected - t_ref) as usize];
+        let name = view::name(v, ex);
+        let given = view::count(v, ex, CxfTag.args);
+        var kids = ArrayList<u32>.new();
+        if (slice::eq<u8>(name, "$tuple".bytes())) {
+            if (!declare::is_tuple_type(cx, tid) || declare::tuple_elem_count(cx, tid) != given) {
+                return 0;
+            }
+            for (var i: u32 = 0; i < given; i += 1) {
+                let et_id = declare::tuple_elem_type(cx, tid, i);
+                let et = code_of(b, cx, et_id);
+                let c_i = cc_record_node(b, cx, v, u, view::nth(v, ex, CxfTag.args, i), et, depth + 1);
+                if (c_i == 0) {
+                    return 0;
+                }
+                kids.push(c_i - 1);
+            }
+        } else {
+            if (ref_kind(b, expected) != table::k_struct || declare::is_distinct(cx, tid) ||
+                declare::is_c_enum(cx, tid) || declare::is_c_union(cx, tid)) {
+                return 0;
+            }
+            let first = declare::struct_init_fields(cx, tid);
+            let mcount = declare::member_count(cx, tid);
+            if (first == 0 || mcount != given || view::count(v, ex, CxfTag.field_names) != given) {
+                return 0;
+            }
+            for (var i: u32 = 0; i < given; i += 1) {
+                let fn_node = view::nth(v, ex, CxfTag.field_names, i);
+                let want = declare::find_name(cx, view::text(v, fn_node));
+                var slot = mcount;
+                for (var f: u32 = 0; f < mcount && want != 0; f += 1) {
+                    if (declare::plain_field_name(cx, first - 1 + f) == want) {
+                        slot = f;
+                        break;
+                    }
+                }
+                if (slot == mcount || declare::field_bits(cx, first - 1 + slot) != 0) {
+                    return 0;
+                }
+                let ft_id = declare::member_field_type(cx, tid, slot);
+                let ft = code_of(b, cx, ft_id);
+                let c_i = cc_record_node(b, cx, v, u, view::nth(v, ex, CxfTag.args, i), ft, depth + 1);
+                if (c_i == 0) {
+                    return 0;
+                }
+                kids.push(c_i - 1);
+            }
+        }
+        let cf = b.cn_children.len() as u32;
+        for (var i: usize = 0; i < kids.len(); i += 1) {
+            b.cn_children.push(kids[i]);
+        }
+        let nid = if (name.len() != 0) { declare::intern_name(cx, name) } else { 0 };
+        b.cn_kind.push(e_initializer);
+        b.cn_text.push(nid);
+        b.cn_type.push(expected);
+        b.cn_first.push(cf);
+        b.cn_count.push(kids.len() as u32);
+        return b.cn_kind.len() as u32;
+    }
+    return 0;
+}
+
+fn index_composite_consts(b: &mut B, cx: &mut C, v: &View, u: u32) {
+    let n = view::count(v, v.root, CxfTag.constants);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let k = view::nth(v, v.root, CxfTag.constants, i);
+        if (k == 0 || view::num(v, k, CxfTag.placeholder, 0) != 0) {
+            continue;
+        }
+        let tn = view::num(v, k, CxfTag.type_, 0);
+        let ex = view::num(v, k, CxfTag.expr, 0);
+        if (tn == 0 || ex == 0 || (ex as usize) >= v.subs.len()) {
+            continue;
+        }
+        let sub = v.subs[ex as usize];
+        if (sub != e_array_literal && sub != e_array_repeat && sub != e_initializer) {
+            continue;
+        }
+        let tid = declare::body_type(cx, v, u, 0, 0, tn, false);
+        let code = code_of(b, cx, tid);
+        if (code == t_none) {
+            continue;
+        }
+        let saved_nodes = b.cn_kind.len();
+        let saved_kids = b.cn_children.len();
+        let root = cc_record_node(b, cx, v, u, ex, code, 0);
+        if (root == 0) {
+            b.cn_kind.truncate(saved_nodes);
+            b.cn_text.truncate(saved_nodes);
+            b.cn_type.truncate(saved_nodes);
+            b.cn_first.truncate(saved_nodes);
+            b.cn_count.truncate(saved_nodes);
+            b.cn_children.truncate(saved_kids);
+            continue;
+        }
+        let nid = declare::intern_name(cx, view::name(v, k));
+        b.cc_unit.push(u);
+        b.cc_name.push(nid);
+        b.cc_type.push(code);
+        b.cc_root.push(root - 1);
+    }
+}
+
+fn cc_find(b: &mut B, u: u32, name_id: u32): u32 {
+    if (name_id == 0) {
+        return no_record;
+    }
+    for (var i: usize = 0; i < b.cc_unit.len(); i += 1) {
+        if (b.cc_unit[i] == u && b.cc_name[i] == name_id) {
+            return i as u32;
+        }
+    }
+    return no_record;
+}
+
+fn cc_clone(b: &mut B, v: &View, e: u32, node_idx: u32): u32 {
+    let ni = node_idx as usize;
+    let first = b.cn_first[ni] as usize;
+    let count = b.cn_count[ni] as usize;
+    var cloned = ArrayList<u32>.new();
+    for (var i: usize = 0; i < count; i += 1) {
+        cloned.push(cc_clone(b, v, e, b.cn_children[first + i]));
+    }
+    let a0 = b.sy_args.len() as u32;
+    for (var i: usize = 0; i < cloned.len(); i += 1) {
+        b.sy_args.push(cloned[i]);
+    }
+    let s = v.starts[e as usize];
+    let x = v.ends[e as usize];
+    let out = synth(b, b.cn_kind[ni], b.cn_text[ni], s, x, a0, count as u32, 0, cc_node_text);
+    set_type(b, out, b.cn_type[ni]);
+    return out;
 }
 
 // The unit's ops::Index / IndexMut conformance decls (checker.cpp index_method reads
@@ -750,6 +1078,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_a1.clear();
     b.sy_off.clear();
     b.sy_len.clear();
+    b.sy_args.clear();
     b.statement_forms.clear();
     b.if_form_needed = false;
     b.if_left = false;
@@ -1780,6 +2109,15 @@ fn module_name_expr(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_
             return apply_unit_const(b, cx, e, for_hint);
         }
         if (cstat == 3) {
+            let cc = cc_find(b, target, mid);
+            if (cc != no_record) {
+                let ct = b.cc_type[cc as usize];
+                if (!for_hint) {
+                    b.n_over[e as usize] = cc_clone(b, v, e, b.cc_root[cc as usize]);
+                    set_type(b, e, ct);
+                }
+                return ct;
+            }
             if (!for_hint) {
                 punt(b, "name-path".bytes());
             }
@@ -2499,6 +2837,9 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         return n + defaults_of(b, v, id);
     }
     let k = b.sy_kind[(id - b.n) as usize];
+    if (b.sy_len[(id - b.n) as usize] == cc_node_text) {
+        return b.sy_a1[(id - b.n) as usize];
+    }
     if (k == e_binary || k == e_initializer) {
         return 2;
     }
@@ -2602,6 +2943,9 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
             return b.n_over[id as usize] + (i - given);
         }
         return view::nth(v, id, CxfTag.args, i);
+    }
+    if (b.sy_len[(id - b.n) as usize] == cc_node_text) {
+        return b.sy_args[(b.sy_a0[(id - b.n) as usize] + i) as usize];
     }
     if (i == 0) {
         let sk = b.sy_kind[(id - b.n) as usize];
@@ -3668,10 +4012,19 @@ fn place_kind(k: u8): bool {
 }
 
 // checker.cpp `is_place`: a Name / Dereference / Index, or a Member of a place.
+// Follow `n_over` for constant-folded Name/Member nodes (e.g. cloned array/struct constants).
 fn is_place(b: &mut B, cx: &mut C, v: &View, node: u32): bool {
     var at = node;
-    while (kind(b, cx, v, at) == e_member) {
-        at = arg(b, cx, v, at, 0);
+    while (true) {
+        if (at < b.n && (v.subs[at as usize] == e_name || v.subs[at as usize] == e_member) && live(b, at) && b.n_over[at as usize] != 0) {
+            at = b.n_over[at as usize];
+            continue;
+        }
+        if (kind(b, cx, v, at) == e_member) {
+            at = arg(b, cx, v, at, 0);
+            continue;
+        }
+        break;
     }
     return place_kind(kind(b, cx, v, at));
 }
@@ -7300,37 +7653,81 @@ fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): boo
     return true;
 }
 
-// checker.cpp `floating`'s decimal path, checked (E0003 separators) but not valued: c2 keeps
-// only that a float constant exists. An exponent, a 0x / 0b form or more than 30 digits punts.
+// checker.cpp `floating` syntax validation (decimal with optional exponent, or 0x/0b):
+// c2 keeps only that a float constant exists (c_float, 0).
 fn float_text(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     let t = view::name(v, e);
     if (t.len() >= 2 && t[0] == b'0' && (t[1] == b'x' || t[1] == b'b')) {
-        return punt(b, "float-literal".bytes());
+        let binary = t[1] == b'b';
+        var digits: u32 = 0;
+        var prev = false;
+        for (var i: usize = 2; i < t.len(); i += 1) {
+            let c = t[i];
+            if (c == b'_') {
+                if (!prev || i + 1 == t.len()) {
+                    fail_at(b, cx, v, "E0003".bytes(), e,
+                            "numeric separators must occur between digits".bytes());
+                    return false;
+                }
+                prev = false;
+                continue;
+            }
+            let ok = if (binary) {
+                c == b'0' || c == b'1'
+            } else {
+                (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f') || (c >= b'A' && c <= b'F')
+            };
+            if (!ok) {
+                fail_at(b, cx, v, "E0003".bytes(), e, "invalid integer literal digit".bytes());
+                return false;
+            }
+            digits += 1;
+            prev = true;
+        }
+        if (digits == 0) {
+            fail_at(b, cx, v, "E0003".bytes(), e, "integer literal requires digits".bytes());
+            return false;
+        }
+        return true;
     }
     var digits: u32 = 0;
     var dot = false;
-    var last_digit = false;
+    var in_exp = false;
+    var exp_digits: u32 = 0;
+    var prev_digit = false;
     for (var i: usize = 0; i < t.len(); i += 1) {
         let c = t[i];
         if (c == b'_') {
-            if (i == 0 || i + 1 == t.len() || t[i - 1] < b'0' || t[i - 1] > b'9' ||
-                t[i + 1] < b'0' || t[i + 1] > b'9') {
+            if (!prev_digit || i + 1 == t.len() || t[i + 1] < b'0' || t[i + 1] > b'9') {
                 fail_at(b, cx, v, "E0003".bytes(), e,
                         "numeric separators must occur between digits".bytes());
                 return false;
             }
+            prev_digit = false;
         } else if (c >= b'0' && c <= b'9') {
-            digits += 1;
-            last_digit = true;
-        } else if (c == b'.' && !dot && last_digit) {
+            if (in_exp) {
+                exp_digits += 1;
+            } else {
+                digits += 1;
+            }
+            prev_digit = true;
+        } else if (c == b'.' && !dot && !in_exp && prev_digit) {
             dot = true;
-            last_digit = false;
+            prev_digit = false;
+        } else if ((c == b'e' || c == b'E') && !in_exp && prev_digit) {
+            in_exp = true;
+            prev_digit = false;
+            if (i + 1 < t.len() && (t[i + 1] == b'+' || t[i + 1] == b'-')) {
+                i += 1;
+            }
         } else {
-            return punt(b, "float-literal".bytes());
+            fail_at(b, cx, v, "E0003".bytes(), e, "invalid floating literal".bytes());
+            return false;
         }
     }
-    if (digits == 0 || digits > 30 || !last_digit) {
-        return punt(b, "float-literal".bytes());
+    if (digits == 0 || (in_exp && exp_digits == 0) || !prev_digit) {
+        fail_at(b, cx, v, "E0003".bytes(), e, "invalid floating literal".bytes());
+        return false;
     }
     return true;
 }
@@ -8421,10 +8818,19 @@ fn generic_type_ok(cx: &mut C, t: u32, depth: u32): bool {
     }
     let k = declare::type_kind(cx, t);
     if (k == table::k_param) {
-        let pname = declare::type_operand(cx, t);
-        return !dotted(declare::name_text(cx, pname));
+        return true;
     }
     if (k == table::k_struct || k == table::k_enum) {
+        if (declare::is_tuple_type(cx, t)) {
+            let tc = declare::tuple_elem_count(cx, t);
+            for (var j: u32 = 0; j < tc; j += 1) {
+                let te = declare::tuple_elem_type(cx, t, j);
+                if (!generic_type_ok(cx, te, depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
         let n = declare::instance_arity(cx, t);
         if (n == 0) {
             return false;
@@ -8483,8 +8889,20 @@ fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: b
     let name = text(b, cx, v, e);
     if (!declare::has_symbol(cx, b.unit_index, name)) {
         declare::unit_const_query(cx, b.unit_index, b.unit_index, name);
-        if (declare::unit_const_status(cx) == 1) {
+        let cstat = declare::unit_const_status(cx);
+        if (cstat == 1) {
             return apply_unit_const(b, cx, e, for_hint);
+        }
+        if (cstat == 3) {
+            let cc = cc_find(b, b.unit_index, declare::find_name(cx, name));
+            if (cc != no_record) {
+                let ct = b.cc_type[cc as usize];
+                if (!for_hint) {
+                    b.n_over[e as usize] = cc_clone(b, v, e, b.cc_root[cc as usize]);
+                    set_type(b, e, ct);
+                }
+                return ct;
+            }
         }
     }
     let gid = declare::unit_global(cx, b.unit_index, name);
@@ -8545,6 +8963,17 @@ fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: b
                 }
                 if (cstat == 1) {
                     return apply_unit_const(b, cx, e, for_hint);
+                }
+                if (cstat == 3) {
+                    let cc = cc_find(b, target, mid);
+                    if (cc != no_record) {
+                        let ct = b.cc_type[cc as usize];
+                        if (!for_hint) {
+                            b.n_over[e as usize] = cc_clone(b, v, e, b.cc_root[cc as usize]);
+                            set_type(b, e, ct);
+                        }
+                        return ct;
+                    }
                 }
             } else if (skind == 6) {
                 var gname = ArrayList<u8>.new();
@@ -9061,12 +9490,25 @@ fn subst(cx: &mut C, t: u32, inst: u32, pat: u32): u32 {
     }
     if (k == table::k_param) {
         let name = declare::type_operand(cx, t);
+        var nbuf = ArrayList<u8>.new();
+        nbuf.extend_from_slice(declare::name_text(cx, name));
+        let ns = nbuf.as_slice();
+        var dot: usize = 0;
+        while (dot < ns.len() && ns[dot] != b'.') {
+            dot += 1;
+        }
+        let prefix = if (dot < ns.len()) { declare::find_name(cx, ns[..dot]) } else { name };
         let n = declare::instance_arity(cx, pat);
         for (var j: u32 = 0; j < n; j += 1) {
             let a = declare::instance_arg(cx, pat, j);
-            if (declare::type_kind(cx, a) == table::k_param && declare::type_operand(cx, a) == name &&
-                declare::type_second(cx, a) == declare::type_second(cx, t)) {
-                return declare::instance_arg(cx, inst, j);
+            if (declare::type_kind(cx, a) == table::k_param && declare::type_operand(cx, a) == prefix &&
+                (dot < ns.len() || declare::type_second(cx, a) == declare::type_second(cx, t))) {
+                let bound_arg = declare::instance_arg(cx, inst, j);
+                if (dot < ns.len()) {
+                    let tp_idx = declare::instance_tp(cx, pat, j);
+                    return declare::project_assoc(cx, tp_idx, bound_arg, t);
+                }
+                return bound_arg;
             }
         }
         return 0;
@@ -12814,10 +13256,6 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
             return;
         }
     }
-    if (declare::type_kind(cx, result) == table::k_result && declare::type_parametric(cx, result)) {
-        punt(b, "generic-result".bytes()); // result_shape registers the new Result shape
-        return;
-    }
     let made = g_subst(cx, tp, count, result, bound.as_slice(), 0);
     if (made == 0) {
         punt(b, "generic-instance".bytes());
@@ -12918,8 +13356,19 @@ fn result_parametric(cx: &mut C, g: u32): bool {
 // parameter TypeId `t`'s name, else no_record.
 fn g_index(cx: &mut C, tp: u32, count: u32, t: u32): u32 {
     let name = declare::type_operand(cx, t);
+    var nbuf = ArrayList<u8>.new();
+    nbuf.extend_from_slice(declare::name_text(cx, name));
+    let ns = nbuf.as_slice();
+    var dot: usize = 0;
+    while (dot < ns.len() && ns[dot] != b'.') {
+        dot += 1;
+    }
+    let root = if (dot < ns.len()) { declare::find_name(cx, ns[..dot]) } else { name };
+    if (root == 0) {
+        return no_record;
+    }
     for (var j: u32 = 0; j < count; j += 1) {
-        if (declare::tparam_name(cx, tp + j) == name) {
+        if (declare::tparam_name(cx, tp + j) == root) {
             return j;
         }
     }
@@ -12937,6 +13386,16 @@ fn g_unbound(cx: &mut C, tp: u32, count: u32, t: u32, bound: Slice<u32>): bool {
         return j != no_record && bound[j as usize] == 0;
     }
     if (k == table::k_struct || k == table::k_enum) {
+        if (declare::is_tuple_type(cx, t)) {
+            let tc = declare::tuple_elem_count(cx, t);
+            for (var j: u32 = 0; j < tc; j += 1) {
+                let te = declare::tuple_elem_type(cx, t, j);
+                if (g_unbound(cx, tp, count, te, bound)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         let n = declare::instance_arity(cx, t);
         for (var j: u32 = 0; j < n; j += 1) {
             let a = declare::instance_arg(cx, t, j);
@@ -12982,6 +13441,10 @@ fn g_unify(cx: &mut C, tp: u32, count: u32, pattern: u32, actual: u32, bound: &m
         if (j == no_record) {
             return pattern == actual;
         }
+        let pop = declare::type_operand(cx, pattern);
+        if (dotted(declare::name_text(cx, pop))) {
+            return true;
+        }
         if (bound[j as usize] == 0) {
             bound[j as usize] = actual;
             return true;
@@ -12993,6 +13456,23 @@ fn g_unify(cx: &mut C, tp: u32, count: u32, pattern: u32, actual: u32, bound: &m
     }
     let ka = declare::type_kind(cx, actual);
     if (k == table::k_struct || k == table::k_enum) {
+        if (declare::is_tuple_type(cx, pattern)) {
+            if (!declare::is_tuple_type(cx, actual)) {
+                return false;
+            }
+            let tc = declare::tuple_elem_count(cx, pattern);
+            if (declare::tuple_elem_count(cx, actual) != tc) {
+                return false;
+            }
+            for (var j: u32 = 0; j < tc; j += 1) {
+                let want = declare::tuple_elem_type(cx, pattern, j);
+                let got = declare::tuple_elem_type(cx, actual, j);
+                if (!g_unify(cx, tp, count, want, got, bound)) {
+                    return false;
+                }
+            }
+            return true;
+        }
         let template = declare::instance_template(cx, pattern);
         if (template == 0 || declare::instance_template(cx, actual) != template) {
             return false;
@@ -13071,7 +13551,12 @@ fn g_subst(cx: &mut C, tp: u32, count: u32, t: u32, bound: Slice<u32>, depth: u3
         if (j == no_record) {
             return t;
         }
-        return bound[j as usize];
+        let arg = bound[j as usize];
+        let top = declare::type_operand(cx, t);
+        if (dotted(declare::name_text(cx, top))) {
+            return declare::project_assoc(cx, tp + j, arg, t);
+        }
+        return arg;
     }
     if (k == table::k_struct || k == table::k_enum) {
         if (declare::is_tuple_type(cx, t)) {
@@ -15154,10 +15639,16 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
             nbuf.extend_from_slice(declare::name_text(cx, ov - 2));
             expr_line(b, cx, v, e, d, k, nbuf.as_slice(), et);
         }
-    } else if (e >= b.n && b.sy_len[(e - b.n) as usize] == name_id_text) {
-        var tmp = ArrayList<u8>.new();
-        tmp.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
-        expr_line(b, cx, v, e, d, k, tmp.as_slice(), et);
+    } else if (e >= b.n && (b.sy_len[(e - b.n) as usize] == name_id_text ||
+                            b.sy_len[(e - b.n) as usize] == cc_node_text)) {
+        let nid = b.sy_op[(e - b.n) as usize];
+        if (nid == 0) {
+            expr_line(b, cx, v, e, d, k, "".bytes(), et);
+        } else {
+            var tmp = ArrayList<u8>.new();
+            tmp.extend_from_slice(declare::name_text(cx, nid));
+            expr_line(b, cx, v, e, d, k, tmp.as_slice(), et);
+        }
     } else {
         let t = text(b, cx, v, e);
         expr_line(b, cx, v, e, d, k, t, et);
