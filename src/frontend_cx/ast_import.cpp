@@ -46,7 +46,7 @@ template <> constexpr uint32_t enum_max<Expr::Kind>() {
     return Expr::PointerMethod;
 }
 template <> constexpr uint32_t enum_max<Stmt::Kind>() {
-    return Stmt::Discard;
+    return Stmt::ConstFor;
 }
 template <> constexpr uint32_t enum_max<MatchPattern::Kind>() {
     return static_cast<uint32_t>(MatchPattern::Kind::Variant);
@@ -238,6 +238,13 @@ class Reader {
     template <class X> void shared_node(uint32_t tag, std::shared_ptr<const X>& x) {
         if (const auto id = one(tag)) {
             x = shared<X>(*id);
+        }
+    }
+    template <class X> void shared_node(uint32_t tag, std::shared_ptr<X>& x) {
+        if (const auto id = one(tag)) {
+            auto node_val = std::make_shared<X>();
+            read(*id, *node_val);
+            x = std::move(node_val);
         }
     }
     void pattern(uint32_t tag, std::shared_ptr<MatchPattern>& p) {

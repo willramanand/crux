@@ -212,6 +212,11 @@ class Writer {
             put(tag, shared(*x));
         }
     }
+    template <class X> void shared_node(uint32_t tag, std::shared_ptr<X>& x) {
+        if (x) {
+            put(tag, node(*x));
+        }
+    }
     void pattern(uint32_t tag, std::shared_ptr<MatchPattern>& p) {
         if (p) {
             put(tag, node(*p));

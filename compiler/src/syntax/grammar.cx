@@ -67,6 +67,7 @@ const s_continue: u8 = 10;
 const s_defer: u8 = 11;
 const s_match: u8 = 12;
 const s_discard: u8 = 13;
+const s_const_for: u8 = 14;
 
 // C++ `Type::Form` numbers.
 const f_optional: u32 = 1;
@@ -4236,6 +4237,48 @@ fn stmt_inner(g: &mut G): u32 fails Stop {
         add_some(g, st, CxfTag.condition, condition);
         add_some(g, st, CxfTag.increment, increment);
         add(g, st, CxfTag.body, body);
+    } else if (at(g, "const") && next_is(g, 1, "for")) {
+        discard take(g);
+        discard take(g);
+        let bmark = g.list.len();
+        if (at(g, "<")) {
+            discard try generic_params(g);
+            for (var i = bmark; i < g.list.len(); i += 1) {
+                let bp = g.list[i];
+                if (get(g, bp, CxfTag.const_type) != 0 || get(g, bp, CxfTag.default_type) != 0) {
+                    return err(bail(g));
+                }
+            }
+        }
+        discard try need(g, "(");
+        let var_tok = try identifier(g);
+        let var_name = str_at(g, var_tok);
+        let vs = start_at(g, var_tok);
+        let ve = end_at(g, var_tok);
+        if (eat(g, "in") == false) {
+            return err(bail(g));
+        }
+        let iterable = try expr(g, 1, true, false);
+        discard try need(g, ")");
+        let cf = leaf(g, ast::k_const_for, 0, vs, ve, var_name);
+        let t_outer = g.tparams.len();
+        let l_outer = g.locals.len();
+        for (var i = bmark; i < g.list.len(); i += 1) {
+            let bp = g.list[i];
+            let bp_name = text_of(g, bp);
+            g.tparams.push(bp_name);
+            add(g, cf, CxfTag.bounds, bp);
+        }
+        g.list.truncate(bmark);
+        g.locals.push(var_name);
+        let body = try block(g);
+        g.tparams.truncate(t_outer);
+        g.locals.truncate(l_outer);
+        st = stmt_node(g, s_const_for, start, start, 0);
+        add_some(g, st, CxfTag.label, label);
+        add(g, st, CxfTag.expr, iterable);
+        add(g, st, CxfTag.body, body);
+        add(g, st, CxfTag.bound, cf);
     } else if (at(g, "discard") || at(g, "defer")) {
         var kind = s_discard;
         if (at(g, "defer")) {

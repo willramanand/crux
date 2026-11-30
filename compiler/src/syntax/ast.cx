@@ -71,8 +71,13 @@ pub const k_std_only: u8 = 33;
 /// `item` pairs.
 pub const k_match_pattern: u8 = 34;
 pub const k_pattern_entry: u8 = 35;
-/// The last kind (check/view.cx bounds node kinds by it).
+/// A `shared_ptr<vector<X>>` field (Type.args, Expr.type_args, a bound_args entry): repeated
+/// `item` pairs.
 pub const k_list: u8 = 36;
+/// `Stmt::ConstForInfo` (`const for <F: Bounds>(v in expr)`).
+pub const k_const_for: u8 = 37;
+/// The last kind (check/view.cx bounds node kinds by it).
+pub const k_last: u8 = k_const_for;
 
 /// Type node sub-kinds: the C++ constructor the importer replays (D-P3.31).
 pub const ty_named: u8 = 0;

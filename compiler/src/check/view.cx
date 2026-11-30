@@ -38,7 +38,7 @@ pub fn valid(v: &View): bool {
     let strings = v.string_ends.len() as u64;
     let extra = v.extra.len() as u64;
     for (var k: usize = 0; k < n; k += 1) {
-        if (v.kinds[k] > ast::k_list || v.texts[k] as u64 > strings ||
+        if (v.kinds[k] > ast::k_last || v.texts[k] as u64 > strings ||
             v.starts[k] > v.ends[k] || v.firsts[k] as u64 + 2 * (v.lens[k] as u64) > extra) {
             return false;
         }

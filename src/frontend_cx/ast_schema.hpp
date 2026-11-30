@@ -69,8 +69,9 @@ enum Kind : uint8_t {
     k_std_only = 33,
     k_match_pattern = 34,
     k_pattern_entry = 35,
-    k_list = 36, // the last kind (check/view.cx bounds kinds by it)
-    k_last = k_list,
+    k_list = 36,
+    k_const_for = 37, // the last kind (check/view.cx bounds kinds by k_last)
+    k_last = k_const_for,
 };
 // Type node subs (ast.cx ty_*): the constructor the Reader replays.
 enum TypeRecipe : uint8_t {
@@ -124,6 +125,7 @@ CRUX_AST_KIND(Module::EmbedSite, k_embed)
 CRUX_AST_KIND(StdOnly, k_std_only)
 CRUX_AST_KIND(MatchPattern, k_match_pattern)
 CRUX_AST_KIND(MatchPattern::Entry, k_pattern_entry)
+CRUX_AST_KIND(Stmt::ConstForInfo, k_const_for)
 #undef CRUX_AST_KIND
 
 // A Type equal to a default-constructed one: omitted (frontend_dump.cpp plain_default).
@@ -244,6 +246,15 @@ template <class V> void schema(V& v, Stmt::Destructure& d) {
     v.flag(CxfTag_tuple, d.tuple);
     v.flag(CxfTag_allow_ref, d.allow_ref);
 }
+template <class V> void schema(V& v, Stmt::ConstForInfo& c) {
+    v.span(c.var_span);
+    v.text(c.var_name);
+    v.nodes(CxfTag_bounds, c.bounds);
+    v.unencoded(c.kind == Stmt::ConstForInfo::Kind::Fields && c.param_name.empty() &&
+                    plain_type(c.target_type) && plain_type(c.field_type) &&
+                    c.parent_variant_symbol == -1,
+                "ConstForInfo checker state");
+}
 template <class V> void schema(V& v, Stmt& s) {
     v.span(s.span);
     v.text(s.name);
@@ -273,6 +284,7 @@ template <class V> void schema(V& v, Stmt& s) {
     v.stmt(CxfTag_otherwise, s.otherwise);
     v.stmt(CxfTag_init, s.init);
     v.stmt(CxfTag_increment, s.increment);
+    v.shared_node(CxfTag_bound, s.const_for);
 }
 template <class V> void schema(V& v, MatchArm::ValuePattern& p) {
     v.span(p.span);
