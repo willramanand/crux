@@ -810,6 +810,12 @@ struct Sig {
     /// arguments resolve with `Self` a parameter (resolve_self_args; 0 = not).
     cur_if: u32;
     req_if: u32;
+    /// Interface index + 1 while resolving requirement parts (`requirement_type` / `conform_part`),
+    /// caching non-`Self` type AST nodes across conformances and body queries (`requirement_parts`).
+    req_if_part: u32;
+    req_part_if: ArrayList<u32>;
+    req_part_node: ArrayList<u32>;
+    req_part_type: ArrayList<u32>;
     /// Per interface its associated types (`at_*` from `if_at_first`): name id, `ref type`.
     if_at_first: ArrayList<u32>;
     if_at_count: ArrayList<u32>;
@@ -950,6 +956,10 @@ fn Sig.new(): Sig {
         probe_hit: false,
         cur_if: 0,
         req_if: 0,
+        req_if_part: 0,
+        req_part_if: ArrayList<u32>.new(),
+        req_part_node: ArrayList<u32>.new(),
+        req_part_type: ArrayList<u32>.new(),
         if_at_first: ArrayList<u32>.new(),
         if_at_count: ArrayList<u32>.new(),
         if_rts: ArrayList<u8>.new(),
@@ -1062,6 +1072,10 @@ fn Sig.reset(self: &mut Sig) {
     self.im_unknown = false;
     self.cur_if = 0;
     self.req_if = 0;
+    self.req_if_part = 0;
+    self.req_part_if.clear();
+    self.req_part_node.clear();
+    self.req_part_type.clear();
     self.if_at_first.clear();
     self.if_at_count.clear();
     self.if_rts.clear();
@@ -5960,6 +5974,83 @@ fn fields_run(c: &mut C, v: &View, u: u32) {
 // parameter and result types and the method / borrow rules. Lines follow the fields text in
 // the same section (types_dump.cpp end_signatures_unit).
 
+// Resolve default-body template signatures (`synthesized_methods` with `default_body_template`
+// in checker.cpp): runs after regular functions so `c.q` records concrete bounded instance uses
+// inside default method signatures without emitting `sig` lines.
+fn sig_default_templates(c: &mut C, v: &View, u: u32, diags_before: u32): bool {
+    let ifirst = c.u_if_first[u as usize] as usize;
+    for (var i = ifirst; i < ifirst + c.u_if_count[u as usize] as usize; i += 1) {
+        if (c.if_poison[i] != 0) {
+            continue;
+        }
+        let inode = c.s.if_node[i];
+        let reqs = view::count(v, inode, CxfTag.requirements);
+        for (var j: u32 = 0; j < reqs; j += 1) {
+            let rn = child(c, v, inode, CxfTag.requirements, j, ast::k_function);
+            if (rn == 0 || !view::has(v, rn, CxfTag.body)) {
+                continue;
+            }
+            let fstart = v.starts[rn as usize];
+            let fend = v.ends[rn as usize];
+            clear_scope(c);
+            let generics = c.if_generics[i] as usize;
+            let gfirst = c.cf.ig_first[i] as usize;
+            for (var g: usize = 0; g < generics; g += 1) {
+                c.sc_name.push(c.cf.ig_name[gfirst + g]);
+                c.sc_ref.push(0);
+                c.sc_const.push(0);
+                c.g.sc_bound.push(0);
+                c.g.sc_linear.push(0);
+                c.g.sc_tp.push(0);
+            }
+            c.s.in_sig = true;
+            c.s.req_if = (i + 1) as u32;
+            c.s.self_name = 0;
+            c.s.self_type = 0;
+            c.s.self_node = 0;
+            var r = ok;
+            let params = view::count(v, rn, CxfTag.parameters);
+            for (var k: u32 = 0; k < params && r == ok; k += 1) {
+                let p = child(c, v, rn, CxfTag.parameters, k, ast::k_parameter);
+                if (p == 0) {
+                    r = stop;
+                    break;
+                }
+                r = field_type(c, v, p, v.starts[p as usize], v.ends[p as usize]);
+            }
+            if (r == ok) {
+                let rnode = child(c, v, rn, CxfTag.result, 0, ast::k_type);
+                if (view::has(v, rn, CxfTag.result) && rnode == 0) {
+                    r = stop;
+                } else {
+                    var never = flag(v, rn, CxfTag.never_result);
+                    if (rnode != 0 && v.subs[rnode as usize] == ast::ty_named &&
+                        !view::has(v, rnode, CxfTag.args) &&
+                        slice::eq<u8>(view::name(v, rnode), "never".bytes())) {
+                        never = true;
+                    }
+                    if (!never) {
+                        c.depth = 0;
+                        c.pointee = false;
+                        r = resolve(c, v, rnode, fstart, fend);
+                    }
+                }
+            }
+            c.s.in_sig = false;
+            c.s.req_if = 0;
+            clear_scope(c);
+            if (c.punt) {
+                sig_tail(c, diags_before);
+                return false;
+            }
+            if (!recover(c, r)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 fn sigs_run(c: &mut C, v: &View, u: u32) {
     c.diag_text.clear();
     c.punt = false;
@@ -6088,6 +6179,9 @@ fn sigs_run(c: &mut C, v: &View, u: u32) {
         if (!recover(c, r)) {
             return;
         }
+    }
+    if (!sig_default_templates(c, v, u, diags_before)) {
+        return;
     }
     // The globals loop: c_storage + bind_foreign, static_signature + bind_static (`each`).
     let root = v.root;
@@ -9093,7 +9187,10 @@ fn conform_part(c: &mut C, v: &View, x: usize, t: u32, start: u32, end: u32): u8
     c.s.self_node = 0;
     c.depth = 0;
     c.pointee = false;
+    let saved_part = c.s.req_if_part;
+    c.s.req_if_part = (x + 1) as u32;
     let r = resolve(c, v, t, start, end);
+    c.s.req_if_part = saved_part;
     c.s.in_sig = false;
     c.s.self_type = 0;
     if (c.punt) {
@@ -9508,7 +9605,10 @@ fn requirement_type(c: &mut C, v: &View, iface: u32, t: u32, start: u32, end: u3
     if (!mentions_self(c, v, iface, t)) {
         c.depth = 0;
         c.pointee = false;
+        let saved_part = c.s.req_if_part;
+        c.s.req_if_part = c.s.cur_if;
         let r = resolve(c, v, t, start, end);
+        c.s.req_if_part = saved_part;
         if (r == ok) {
             c.s.part = c.rt;
         }
@@ -12031,6 +12131,24 @@ fn is_std_internal(c: &mut C, caller: u32, target: u32, member: u32): bool {
 /// Resolve a nominal struct / enum / alias path (local, imported, or module-qualified) in unit `u`
 /// with optional pre-resolved `args`, without emitting diagnostics; `resolve_type_status` returns
 /// 1=ok, 2=private, 3=pub(std), 4=generic-needs-args, 5=unknown-module-qual, 6=bad-arity, 0=punt.
+// Roll back any deferred instance requests queued since `saved`.
+fn truncate_reqs(c: &mut C, saved: usize) {
+    if (c.q.unit.len() == saved) {
+        return;
+    }
+    let first = c.q.arg_first[saved] as usize;
+    c.q.unit.truncate(saved);
+    c.q.alias.truncate(saved);
+    c.q.tp_first.truncate(saved);
+    c.q.tp_count.truncate(saved);
+    c.q.name.truncate(saved);
+    c.q.arg_first.truncate(saved);
+    c.q.args.truncate(first);
+    c.q.start.truncate(saved);
+    c.q.end.truncate(saved);
+    c.q.made.truncate(saved);
+}
+
 pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): u32 {
     c.s.rt_status = 0;
     c.s.rt_unit = no_unit;
@@ -12218,19 +12336,7 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
     if (!saved_punt) {
         c.punt_reason.clear();
     }
-    if (c.q.unit.len() != saved_reqs) {
-        let first = c.q.arg_first[saved_reqs] as usize;
-        c.q.unit.truncate(saved_reqs);
-        c.q.alias.truncate(saved_reqs);
-        c.q.tp_first.truncate(saved_reqs);
-        c.q.tp_count.truncate(saved_reqs);
-        c.q.name.truncate(saved_reqs);
-        c.q.arg_first.truncate(saved_reqs);
-        c.q.args.truncate(first);
-        c.q.start.truncate(saved_reqs);
-        c.q.end.truncate(saved_reqs);
-        c.q.made.truncate(saved_reqs);
-    }
+    truncate_reqs(c, saved_reqs);
     c.unit = saved_unit;
     c.module_name = saved_mod;
     return result;
@@ -12722,7 +12828,9 @@ fn iface_req_resolve(c: &mut C, x: usize, target_tid: u32, args: Slice<u32>, met
             c.cf.am_type.push(proj_tid);
         }
     }
+    let saved_reqs = c.q.unit.len();
     let r = at_unit(c, home, job_requirements, x);
+    truncate_reqs(c, saved_reqs);
     var res_code: u8 = 0;
     if (r == ok && !c.punt) {
         res_code = 2;
@@ -15254,9 +15362,44 @@ fn field_type(c: &mut C, v: &View, f: u32, start: u32, end: u32): u8 {
 
 const depth_limit: u32 = 200;
 
+// Cached resolved non-`Self` AST type node for interface `iface_idx`, or 0 if uncached.
+fn req_part_find(c: &mut C, iface_idx: u32, node: u32): u32 {
+    for (var k: usize = 0; k < c.s.req_part_if.len(); k += 1) {
+        if (c.s.req_part_if[k] == iface_idx && c.s.req_part_node[k] == node) {
+            return c.s.req_part_type[k];
+        }
+    }
+    return 0;
+}
+
+// Record a resolved non-`Self` AST type node for interface `iface_idx` (`requirement_parts`).
+fn req_part_store(c: &mut C, iface_idx: u32, node: u32, ty: u32) {
+    if (req_part_find(c, iface_idx, node) != 0) {
+        return;
+    }
+    c.s.req_part_if.push(iface_idx);
+    c.s.req_part_node.push(node);
+    c.s.req_part_type.push(ty);
+}
+
 fn resolve(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let pointee = c.pointee;
     c.pointee = false;
+    var cache_part = false;
+    var cache_if: u32 = 0;
+    if (c.s.req_if_part != 0 && !pointee && t != 0) {
+        let xi = (c.s.req_if_part - 1) as usize;
+        if (!mentions_self(c, v, c.s.if_node[xi], t)) {
+            let cached = req_part_find(c, xi as u32, t);
+            if (cached != 0) {
+                c.rt = cached;
+                return ok;
+            }
+            cache_part = true;
+            cache_if = xi as u32;
+        }
+    }
+    let before_diags = c.diag_count;
     if (c.depth >= depth_limit) {
         return punt(c, "type-depth");
     }
@@ -15279,6 +15422,9 @@ fn resolve(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             msg_text(c, "*')");
             return fail(c, "E0607", start, end);
         }
+    }
+    if (cache_part && c.diag_count == before_diags && !c.punt) {
+        req_part_store(c, cache_if, t, c.rt);
     }
     return ok;
 }
@@ -16650,19 +16796,7 @@ pub fn body_type(c: &mut C, v: &View, u: u32, tp_first: u32, tp_n: u32, t: u32,
         if (!was_punt) {
             c.punt_reason.clear();
         }
-        if (c.q.unit.len() != requests) {
-            let first = c.q.arg_first[requests] as usize;
-            c.q.unit.truncate(requests);
-            c.q.alias.truncate(requests);
-            c.q.tp_first.truncate(requests);
-            c.q.tp_count.truncate(requests);
-            c.q.name.truncate(requests);
-            c.q.arg_first.truncate(requests);
-            c.q.args.truncate(first);
-            c.q.start.truncate(requests);
-            c.q.end.truncate(requests);
-            c.q.made.truncate(requests);
-        }
+        truncate_reqs(c, requests);
         c.g.spelled = spelled;
         return 0;
     }
@@ -16852,8 +16986,10 @@ fn at_unit(c: &mut C, u: u32, job: u8, x: usize): u8 {
 fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
     let unit = c.unit;
     let module_name = c.module_name;
+    let saved_req_part = c.s.req_if_part;
     c.unit = u;
     c.module_name = c.u_module[u as usize];
+    c.s.req_if_part = 0;
     var r = ok;
     if (job == job_alias) {
         r = alias_target(c, v, x);
@@ -16874,6 +17010,7 @@ fn in_unit(c: &mut C, v: &View, u: u32, job: u8, x: usize): u8 {
     }
     c.unit = unit;
     c.module_name = module_name;
+    c.s.req_if_part = saved_req_part;
     return r;
 }
 
