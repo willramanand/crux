@@ -31,20 +31,18 @@ pub const k_fn: u8 = 13;
 pub const k_dyn: u8 = 14;
 pub const unsized: u32 = 0xffffffff;
 
-/// TypeId k (1-based) = (kinds[k - 1], a[k - 1], b[k - 1]); 0 = no type. Open addressing over
-/// `slots` (0 = empty, else an id), kept at most half full.
+/// TypeId k (1-based) = (kinds[k - 1], ab[k - 1] >> 32, ab[k - 1] & 0xffffffff); 0 = no type.
+/// Open addressing over `slots` (0 = empty, else an id), kept at most half full.
 pub struct Table {
     kinds: ArrayList<u8>;
-    a: ArrayList<u32>;
-    b: ArrayList<u32>;
+    ab: ArrayList<u64>;
     slots: ArrayList<u32>;
 }
 
 pub fn Table.new(): Table {
     return Table {
         kinds: ArrayList<u8>.new(),
-        a: ArrayList<u32>.new(),
-        b: ArrayList<u32>.new(),
+        ab: ArrayList<u64>.new(),
         slots: ArrayList<u32>.new(),
     };
 }
@@ -52,8 +50,7 @@ pub fn Table.new(): Table {
 /// Empties the table (capacity kept): one compilation's types per session call.
 pub fn Table.reset(self: &mut Table) {
     self.kinds.clear();
-    self.a.clear();
-    self.b.clear();
+    self.ab.clear();
     self.slots.clear();
     self.slots.resize_zeroed(256);
 }
@@ -66,21 +63,21 @@ pub fn Table.count(self: &Table): usize {
 /// The id of (kind, a, b), made on first sight.
 pub fn Table.make(self: &mut Table, kind: u8, a: u32, b: u32): u32 {
     let mask = self.slots.len() - 1;
-    var i = slot(kind, a, b) & mask;
+    let packed = ((a as u64) << 32) | (b as u64);
+    var i = slot_packed(kind, packed) & mask;
     while (true) {
         let id = self.slots[i];
         if (id == 0) {
             break;
         }
         let k = (id - 1) as usize;
-        if (self.kinds[k] == kind && self.a[k] == a && self.b[k] == b) {
+        if (self.ab[k] == packed && self.kinds[k] == kind) {
             return id;
         }
         i = (i + 1) & mask;
     }
     self.kinds.push(kind);
-    self.a.push(a);
-    self.b.push(b);
+    self.ab.push(packed);
     let id = self.kinds.len() as u32;
     self.slots[i] = id;
     if (self.kinds.len() * 2 > self.slots.len()) {
@@ -99,18 +96,18 @@ pub fn Table.kind(self: &Table, id: u32): u8 {
 
 /// Type `id`'s first operand (0 for no type).
 pub fn Table.operand(self: &Table, id: u32): u32 {
-    if (id == 0 || id as usize > self.kinds.len()) {
+    if (id == 0 || id as usize > self.ab.len()) {
         return 0;
     }
-    return self.a[(id - 1) as usize];
+    return (self.ab[(id - 1) as usize] >> 32) as u32;
 }
 
 /// Type `id`'s second operand (0 for no type).
 pub fn Table.second(self: &Table, id: u32): u32 {
-    if (id == 0 || id as usize > self.kinds.len()) {
+    if (id == 0 || id as usize > self.ab.len()) {
         return 0;
     }
-    return self.b[(id - 1) as usize];
+    return (self.ab[(id - 1) as usize] & 0xffffffff) as u32;
 }
 
 fn Table.grow(self: &mut Table) {
@@ -119,7 +116,7 @@ fn Table.grow(self: &mut Table) {
     self.slots.resize_zeroed(size);
     let mask = size - 1;
     for (var k: usize = 0; k < self.kinds.len(); k += 1) {
-        var i = slot(self.kinds[k], self.a[k], self.b[k]) & mask;
+        var i = slot_packed(self.kinds[k], self.ab[k]) & mask;
         while (self.slots[i] != 0) {
             i = (i + 1) & mask;
         }
@@ -127,7 +124,7 @@ fn Table.grow(self: &mut Table) {
     }
 }
 
-fn slot(kind: u8, a: u32, b: u32): usize {
-    let key = ((kind as u64) << 56) ^ ((a as u64) << 24) ^ (b as u64);
+fn slot_packed(kind: u8, packed: u64): usize {
+    let key = ((kind as u64) << 48) ^ packed ^ (packed >> 23);
     return ((key *% 0x9e3779b97f4a7c15) >> 32) as usize;
 }

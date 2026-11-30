@@ -27,7 +27,8 @@ namespace {
 std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t to,
                                            const std::vector<Span>* skips) {
     CxfSession* session = thread_session();
-    std::vector<uint32_t> flat;
+    thread_local std::vector<uint32_t> flat;
+    flat.clear();
     if (skips) {
         flat.reserve(skips->size() * 2);
         for (const auto& skip : *skips) {
@@ -40,8 +41,10 @@ std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t t
     }
     static constexpr uint32_t no_skips = 0;
     CxfTokens out{};
-    const auto status = cxf_lex(session, reinterpret_cast<const uint8_t*>(source.text.data()),
-                                source.text.size(), from, to, depth_limits().nesting,
+    const char* text_data = source.text.data();
+    const size_t text_len = source.text.size();
+    const auto status = cxf_lex(session, reinterpret_cast<const uint8_t*>(text_data), text_len,
+                                from, to, depth_limits().nesting,
                                 flat.empty() ? &no_skips : flat.data(), flat.size() / 2, &out);
     if (status == CxfLexStatus_refused && skips) {
         return std::nullopt;
@@ -68,17 +71,16 @@ std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t t
     for (uint32_t k = 0; k < out.count; ++k) {
         const uint32_t start = out.starts[k], end = out.ends[k];
         const uint8_t kind = out.kinds[k];
-        if (start > end || end > source.text.size() || kind > 7) {
+        if (start > end || end > text_len || kind > 7) {
             refused(source, CxfLexStatus_invalid);
         }
         if (kind == 7) {
-            tokens.push_back({std::string(lazy_body_text), {start, end}, Token::Symbol});
+            tokens.emplace_back(std::string(lazy_body_text), Span{start, end}, Token::Symbol);
         } else if (kind == Token::End) {
-            tokens.push_back({"<eof>", {start, end}, Token::End});
+            tokens.emplace_back(std::string("<eof>", 5), Span{start, end}, Token::End);
         } else {
-            tokens.push_back({source.text.substr(start, end - start),
-                              {start, end},
-                              static_cast<Token::Kind>(kind)});
+            tokens.emplace_back(std::string(text_data + start, end - start), Span{start, end},
+                                static_cast<Token::Kind>(kind));
         }
     }
     return tokens;
