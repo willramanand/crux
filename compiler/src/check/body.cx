@@ -4601,7 +4601,7 @@ fn check_destructure(b: &mut B, cx: &mut C, v: &View, s: u32, d: u32, t: u32, e:
         let fname = view::text(v, view::nth(v, d, CxfTag.fields, i));
         var idx = fcount;
         for (var f: u32 = 0; f < fcount; f += 1) {
-            let fnid = declare::plain_field_name(cx, fields_at + f);
+            let fnid = declare::plain_field_name(cx, fields_at - 1 + f);
             if (slice::eq<u8>(declare::name_text(cx, fnid), fname)) {
                 idx = f;
                 break;
