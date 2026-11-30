@@ -7,7 +7,7 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 10,
+    current = 11,
 }
 
 /// `cxf_tables` results (P3.6): exports Crux checker declaration and body tables for lowering
@@ -37,6 +37,8 @@ pub c struct CxfTables {
     pub type_b: (const u32*)?;
     pub type_name_offs: (const u32*)?;
     pub type_name_lens: (const u32*)?;
+    /// Per-TypeId trait/shape bits: 1=tuple, 2=c_union, 4=distinct, 8=c_enum, 16=parametric.
+    pub type_flags: (const u8*)?;
     /// Function declaration & signature records in unit order.
     pub fn_count: u32;
     pub fn_units: (const u32*)?;
@@ -47,6 +49,12 @@ pub c struct CxfTables {
     pub fn_nevers: (const u8*)?;
     pub fn_param_type_count: u32;
     pub fn_param_types: (const u32*)?;
+    pub fn_tparam_firsts: (const u32*)?;
+    pub fn_tparam_counts: (const u32*)?;
+    pub tparam_count: u32;
+    pub tparam_name_offs: (const u32*)?;
+    pub tparam_name_lens: (const u32*)?;
+    pub tparam_shapes: (const u32*)?;
     pub unit_name_offs: (const u32*)?;
     pub unit_name_lens: (const u32*)?;
     pub fn_name_offs: (const u32*)?;

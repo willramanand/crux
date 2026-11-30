@@ -64,6 +64,7 @@ struct TablesCache {
     type_b: ArrayList<u32>;
     type_name_offs: ArrayList<u32>;
     type_name_lens: ArrayList<u32>;
+    type_flags: ArrayList<u8>;
     fn_units: ArrayList<u32>;
     fn_nodes: ArrayList<u32>;
     fn_param_firsts: ArrayList<u32>;
@@ -71,6 +72,11 @@ struct TablesCache {
     fn_results: ArrayList<u32>;
     fn_nevers: ArrayList<u8>;
     fn_param_types: ArrayList<u32>;
+    fn_tparam_firsts: ArrayList<u32>;
+    fn_tparam_counts: ArrayList<u32>;
+    tparam_name_offs: ArrayList<u32>;
+    tparam_name_lens: ArrayList<u32>;
+    tparam_shapes: ArrayList<u32>;
     unit_name_offs: ArrayList<u32>;
     unit_name_lens: ArrayList<u32>;
     fn_name_offs: ArrayList<u32>;
@@ -87,6 +93,7 @@ fn TablesCache.new(): TablesCache {
         type_b: ArrayList<u32>.new(),
         type_name_offs: ArrayList<u32>.new(),
         type_name_lens: ArrayList<u32>.new(),
+        type_flags: ArrayList<u8>.new(),
         fn_units: ArrayList<u32>.new(),
         fn_nodes: ArrayList<u32>.new(),
         fn_param_firsts: ArrayList<u32>.new(),
@@ -94,6 +101,11 @@ fn TablesCache.new(): TablesCache {
         fn_results: ArrayList<u32>.new(),
         fn_nevers: ArrayList<u8>.new(),
         fn_param_types: ArrayList<u32>.new(),
+        fn_tparam_firsts: ArrayList<u32>.new(),
+        fn_tparam_counts: ArrayList<u32>.new(),
+        tparam_name_offs: ArrayList<u32>.new(),
+        tparam_name_lens: ArrayList<u32>.new(),
+        tparam_shapes: ArrayList<u32>.new(),
         unit_name_offs: ArrayList<u32>.new(),
         unit_name_lens: ArrayList<u32>.new(),
         fn_name_offs: ArrayList<u32>.new(),
@@ -108,6 +120,7 @@ fn TablesCache.clear(self: &mut TablesCache) {
     self.type_b.clear();
     self.type_name_offs.clear();
     self.type_name_lens.clear();
+    self.type_flags.clear();
     self.fn_units.clear();
     self.fn_nodes.clear();
     self.fn_param_firsts.clear();
@@ -115,6 +128,11 @@ fn TablesCache.clear(self: &mut TablesCache) {
     self.fn_results.clear();
     self.fn_nevers.clear();
     self.fn_param_types.clear();
+    self.fn_tparam_firsts.clear();
+    self.fn_tparam_counts.clear();
+    self.tparam_name_offs.clear();
+    self.tparam_name_lens.clear();
+    self.tparam_shapes.clear();
     self.unit_name_offs.clear();
     self.unit_name_lens.clear();
     self.fn_name_offs.clear();
@@ -889,6 +907,7 @@ export C fn cxf_tables(session: CxfSession*?, out: CxfTables*?): CxfTablesStatus
                     type_b: (*p).tc.type_b.as_slice().as_ptr(),
                     type_name_offs: (*p).tc.type_name_offs.as_slice().as_ptr(),
                     type_name_lens: (*p).tc.type_name_lens.as_slice().as_ptr(),
+                    type_flags: (*p).tc.type_flags.as_slice().as_ptr(),
                     fn_count: (*p).tc.fn_units.len() as u32,
                     fn_units: (*p).tc.fn_units.as_slice().as_ptr(),
                     fn_nodes: (*p).tc.fn_nodes.as_slice().as_ptr(),
@@ -898,6 +917,12 @@ export C fn cxf_tables(session: CxfSession*?, out: CxfTables*?): CxfTablesStatus
                     fn_nevers: (*p).tc.fn_nevers.as_slice().as_ptr(),
                     fn_param_type_count: (*p).tc.fn_param_types.len() as u32,
                     fn_param_types: (*p).tc.fn_param_types.as_slice().as_ptr(),
+                    fn_tparam_firsts: (*p).tc.fn_tparam_firsts.as_slice().as_ptr(),
+                    fn_tparam_counts: (*p).tc.fn_tparam_counts.as_slice().as_ptr(),
+                    tparam_count: (*p).tc.tparam_shapes.len() as u32,
+                    tparam_name_offs: (*p).tc.tparam_name_offs.as_slice().as_ptr(),
+                    tparam_name_lens: (*p).tc.tparam_name_lens.as_slice().as_ptr(),
+                    tparam_shapes: (*p).tc.tparam_shapes.as_slice().as_ptr(),
                     unit_name_offs: (*p).tc.unit_name_offs.as_slice().as_ptr(),
                     unit_name_lens: (*p).tc.unit_name_lens.as_slice().as_ptr(),
                     fn_name_offs: (*p).tc.fn_name_offs.as_slice().as_ptr(),
@@ -932,11 +957,22 @@ fn build_tables_cache(tc: &mut TablesCache, c: &mut C) {
         let tname = declare::type_name_text(c, tid);
         let tlen = tname.len() as u32;
         let toff = push_table_str(tc, tname);
+        var flags: u8 = 0;
+        if (kind == 1) {
+            if (declare::is_tuple_type(c, tid)) { flags |= 1; }
+            if (declare::is_c_union(c, tid)) { flags |= 2; }
+            if (declare::is_distinct(c, tid)) { flags |= 4; }
+            if (declare::is_c_enum(c, tid)) { flags |= 8; }
+        }
+        if (declare::type_parametric(c, tid)) {
+            flags |= 16;
+        }
         tc.type_kinds.push(kind);
         tc.type_a.push(a);
         tc.type_b.push(b);
         tc.type_name_offs.push(toff);
         tc.type_name_lens.push(tlen);
+        tc.type_flags.push(flags);
         tid += 1;
     }
     let units = tc.unit_count;
@@ -958,6 +994,26 @@ fn build_tables_cache(tc: &mut TablesCache, c: &mut C) {
             let foff = push_table_str(tc, ftext);
             tc.fn_name_offs.push(foff);
             tc.fn_name_lens.push(flen);
+            let tp_first = declare::fn_tparams(c, k);
+            let tp_cnt = declare::fn_tparam_count(c, k);
+            if (tp_first == 0xffffffff || tp_cnt == 0) {
+                tc.fn_tparam_firsts.push(0);
+                tc.fn_tparam_counts.push(0);
+            } else {
+                let out_tp_first = tc.tparam_shapes.len() as u32;
+                tc.fn_tparam_firsts.push(out_tp_first);
+                tc.fn_tparam_counts.push(tp_cnt);
+                for (var ti: u32 = 0; ti < tp_cnt; ti += 1) {
+                    let tp = tp_first + ti;
+                    let tpname_id = declare::tparam_name(c, tp);
+                    let tptext = declare::name_text(c, tpname_id);
+                    let tplen = tptext.len() as u32;
+                    let tpoff = push_table_str(tc, tptext);
+                    tc.tparam_name_offs.push(tpoff);
+                    tc.tparam_name_lens.push(tplen);
+                    tc.tparam_shapes.push(declare::tparam_shape(c, tp));
+                }
+            }
             let pc = declare::sig_params(c, k);
             if (pc == 0xffffffff) {
                 tc.fn_param_firsts.push(0);

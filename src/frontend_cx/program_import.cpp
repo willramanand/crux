@@ -64,7 +64,8 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
         }
     }
     if (t.type_count > 0) {
-        if (!t.type_kinds || !t.type_a || !t.type_b || !t.type_name_offs || !t.type_name_lens) {
+        if (!t.type_kinds || !t.type_a || !t.type_b || !t.type_name_offs || !t.type_name_lens ||
+            !t.type_flags) {
             return fail_msg(error, "missing type table columns");
         }
         for (uint32_t id = 1; id <= t.type_count; ++id) {
@@ -137,11 +138,15 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
     }
     if (t.fn_count > 0) {
         if (!t.fn_units || !t.fn_nodes || !t.fn_param_firsts || !t.fn_param_counts ||
-            !t.fn_results || !t.fn_nevers || !t.fn_name_offs || !t.fn_name_lens) {
+            !t.fn_results || !t.fn_nevers || !t.fn_name_offs || !t.fn_name_lens ||
+            !t.fn_tparam_firsts || !t.fn_tparam_counts) {
             return fail_msg(error, "missing function table columns");
         }
         if (t.fn_param_type_count > 0 && !t.fn_param_types) {
             return fail_msg(error, "missing function parameter type column");
+        }
+        if (t.tparam_count > 0 && (!t.tparam_name_offs || !t.tparam_name_lens || !t.tparam_shapes)) {
+            return fail_msg(error, "missing function generic parameter columns");
         }
         for (uint32_t k = 0; k < t.fn_count; ++k) {
             if (t.fn_units[k] >= t.unit_count) {
@@ -152,6 +157,15 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
             }
             if (t.fn_results[k] > t.type_count || t.fn_nevers[k] > 1) {
                 return fail_msg(error, "function result type or never flag invalid");
+            }
+            if (!span_ok(t.fn_tparam_firsts[k], t.fn_tparam_counts[k], t.tparam_count)) {
+                return fail_msg(error, "function generic parameter slice out of bounds");
+            }
+            for (uint32_t tp = 0; tp < t.fn_tparam_counts[k]; ++tp) {
+                const uint32_t tidx = t.fn_tparam_firsts[k] + tp;
+                if (!span_ok(t.tparam_name_offs[tidx], t.tparam_name_lens[tidx], t.str_bytes_len)) {
+                    return fail_msg(error, "generic parameter name out of bounds");
+                }
             }
             if (t.fn_param_counts[k] != UINT32_MAX) {
                 if (!span_ok(t.fn_param_firsts[k], t.fn_param_counts[k], t.fn_param_type_count)) {
@@ -742,8 +756,19 @@ class TypeRehydrator {
                 }
             }
         }
+        for (const auto& uptr : program.units) {
+            for (const auto& iface : uptr->module.interfaces) {
+                Type itype;
+                itype.form = Type::Interface;
+                itype.name = TypeName(uptr->module.name + "." + iface.name);
+                by_name.try_emplace(itype.name.str(), std::move(itype));
+            }
+        }
         for (uint32_t id = 1; id <= tables.type_count; ++id) {
-            const Type t = rehydrate_id(id);
+            if (id_mentions_param(id)) {
+                continue;
+            }
+            const Type t = rehydrate_id(id, nullptr);
             const auto name =
                 str_at(tables, tables.type_name_offs[id - 1], tables.type_name_lens[id - 1]);
             if (!name.empty()) {
@@ -752,87 +777,128 @@ class TypeRehydrator {
         }
     }
 
-    Type from_id(uint32_t id) {
+    Type from_id(uint32_t id, const std::vector<GenericParam>* generics = nullptr) {
         if (id == 0 || id > tables.type_count) {
             return Type{};
         }
-        return rehydrate_id(id);
+        return rehydrate_id(id, generics);
     }
 
-    Type from_name(std::string_view name, size_t depth = 0) {
+    Type from_name(std::string_view name, const std::vector<GenericParam>* generics = nullptr,
+                   size_t depth = 0) {
         if (name.empty() || name == "void") {
             return canonical_type("void");
         }
-        if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
-            return found->second;
+        if (generics) {
+            if (auto resolved = resolve_generic_param(name, *generics, false)) {
+                return *resolved;
+            }
+        }
+        if (!generics) {
+            if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
+                return found->second;
+            }
         }
         if (depth > 256) {
             return Type(TypeName(std::string(name)));
         }
-        if (name.starts_with("&mut ")) {
-            return Type::compose(Type::MutableReference, from_name(name.substr(5), depth + 1));
+        name = unwrap_single_parens(name);
+        if (name.empty() || name == "void") {
+            return canonical_type("void");
         }
-        if (name.starts_with("&")) {
-            return Type::compose(Type::SharedReference, from_name(name.substr(1), depth + 1));
+        if (generics) {
+            if (auto resolved = resolve_generic_param(name, *generics, false)) {
+                return *resolved;
+            }
         }
-        if (name.starts_with("own ")) {
-            return Type::compose(Type::Owner, from_name(name.substr(4), depth + 1));
+        if (name.starts_with("Slice<") && matching_angle_at_end(name, 5)) {
+            const auto inner = trim_ws(name.substr(6, name.size() - 7));
+            return Type::compose(Type::SharedReference,
+                                 Type::array(from_name(inner, generics, depth + 1), Type::unsized));
         }
-        if (name.starts_with("const ") && name.ends_with("*")) {
-            return Type::compose(Type::ConstPointer,
-                                 from_name(name.substr(6, name.size() - 7), depth + 1));
+        if (name.starts_with("SliceMut<") && matching_angle_at_end(name, 8)) {
+            const auto inner = trim_ws(name.substr(9, name.size() - 10));
+            return Type::compose(Type::MutableReference,
+                                 Type::array(from_name(inner, generics, depth + 1), Type::unsized));
         }
-        if (name.ends_with("*")) {
-            return Type::compose(Type::Pointer,
-                                 from_name(name.substr(0, name.size() - 1), depth + 1));
+        if (name.starts_with("Result<") && matching_angle_at_end(name, 6)) {
+            const auto inner = name.substr(7, name.size() - 8);
+            const auto comma = split_top_level_comma(inner);
+            if (comma != std::string_view::npos) {
+                auto val = from_name(trim_ws(inner.substr(0, comma)), generics, depth + 1);
+                auto err = from_name(trim_ws(inner.substr(comma + 1)), generics, depth + 1);
+                return Type::result(std::move(val), std::move(err));
+            }
+        }
+        if (name.starts_with("Simd<") && matching_angle_at_end(name, 4)) {
+            const auto inner = name.substr(5, name.size() - 6);
+            const auto comma = split_top_level_comma(inner);
+            uint64_t lanes = 0;
+            if (comma != std::string_view::npos &&
+                parse_u64(trim_ws(inner.substr(comma + 1)), lanes)) {
+                return Type::simd_of(from_name(trim_ws(inner.substr(0, comma)), generics, depth + 1),
+                                     lanes);
+            }
+        }
+        if (name.starts_with("fn(") || name.starts_with("extern ")) {
+            if (auto parsed = parse_fn_pointer(name, generics, depth + 1)) {
+                return *parsed;
+            }
+        }
+        if (name.starts_with("Fn(") || name.starts_with("FnMut(") || name.starts_with("FnOnce(")) {
+            if (auto parsed = parse_fn_interface(name, generics, depth + 1)) {
+                return *parsed;
+            }
         }
         if (name.ends_with("?")) {
-            std::string_view inner = name.substr(0, name.size() - 1);
-            if (inner.size() >= 2 && inner.front() == '(' && inner.back() == ')') {
-                inner = inner.substr(1, inner.size() - 2);
+            return Type::compose(Type::Optional,
+                                 from_name(unwrap_single_parens(name.substr(0, name.size() - 1)),
+                                           generics, depth + 1));
+        }
+        if (name.ends_with("*")) {
+            if (name.starts_with("const ")) {
+                const auto body = name.substr(6, name.size() - 7);
+                const bool wrapped = body.size() >= 2 && body.front() == '(' &&
+                                     find_close_paren(body, 0) == body.size() - 1;
+                if (wrapped || !body.ends_with("*")) {
+                    return Type::compose(Type::ConstPointer,
+                                         from_name(unwrap_single_parens(body), generics, depth + 1));
+                }
             }
-            return Type::compose(Type::Optional, from_name(inner, depth + 1));
+            return Type::compose(Type::Pointer,
+                                 from_name(unwrap_single_parens(name.substr(0, name.size() - 1)),
+                                           generics, depth + 1));
         }
         if (name.ends_with("[]")) {
-            return Type::array(from_name(name.substr(0, name.size() - 2), depth + 1),
-                               Type::unsized);
+            return Type::array(
+                from_name(unwrap_single_parens(name.substr(0, name.size() - 2)), generics, depth + 1),
+                Type::unsized);
         }
         if (name.ends_with("]") && name.rfind('[') != std::string_view::npos) {
             const auto lbrack = find_matching_open(name, '[', ']');
             if (lbrack != std::string_view::npos) {
                 uint64_t len = 0;
                 if (parse_u64(name.substr(lbrack + 1, name.size() - lbrack - 2), len)) {
-                    return Type::array(from_name(name.substr(0, lbrack), depth + 1), len);
+                    return Type::array(
+                        from_name(unwrap_single_parens(name.substr(0, lbrack)), generics, depth + 1),
+                        len);
                 }
             }
         }
-        if (name.starts_with("Result<") && name.ends_with(">")) {
-            const auto inner = name.substr(7, name.size() - 8);
-            const auto comma = split_top_level_comma(inner);
-            if (comma != std::string_view::npos) {
-                auto val = from_name(trim_ws(inner.substr(0, comma)), depth + 1);
-                auto err = from_name(trim_ws(inner.substr(comma + 1)), depth + 1);
-                return Type::result(std::move(val), std::move(err));
-            }
+        // Prefix `&mut`, `&`, `own` must run AFTER suffix `?`/`*`/`[]`/`[N]` because
+        // Type::make_composite prints Optional(&T) as "&(T)?" (ends with '?') rather than
+        // "(&(T))?".
+        if (name.starts_with("&mut ")) {
+            return Type::compose(Type::MutableReference,
+                                 from_name(unwrap_single_parens(name.substr(5)), generics, depth + 1));
         }
-        if (name.starts_with("Simd<") && name.ends_with(">")) {
-            const auto inner = name.substr(5, name.size() - 6);
-            const auto comma = split_top_level_comma(inner);
-            uint64_t lanes = 0;
-            if (comma != std::string_view::npos &&
-                parse_u64(trim_ws(inner.substr(comma + 1)), lanes)) {
-                return Type::simd_of(from_name(trim_ws(inner.substr(0, comma)), depth + 1), lanes);
-            }
+        if (name.starts_with("&")) {
+            return Type::compose(Type::SharedReference,
+                                 from_name(unwrap_single_parens(name.substr(1)), generics, depth + 1));
         }
-        if (name.starts_with("fn(") || name.starts_with("extern ")) {
-            if (auto parsed = parse_fn_pointer(name, depth + 1)) {
-                return *parsed;
-            }
-        }
-        if (name.starts_with("Fn(") || name.starts_with("FnMut(") || name.starts_with("FnOnce(")) {
-            if (auto parsed = parse_fn_interface(name, depth + 1)) {
-                return *parsed;
-            }
+        if (name.starts_with("own ")) {
+            return Type::compose(Type::Owner,
+                                 from_name(unwrap_single_parens(name.substr(4)), generics, depth + 1));
         }
         if (program.structures) {
             if (const auto found = program.structures->find(std::string(name));
@@ -846,6 +912,22 @@ class TypeRehydrator {
                 return found->second->type;
             }
         }
+        if (name.size() >= 2 && name.front() == '(' && find_close_paren(name, 0) == name.size() - 1) {
+            const auto inner = name.substr(1, name.size() - 2);
+            if (split_top_level_comma(inner) != std::string_view::npos) {
+                bool variadic = false;
+                auto elems = parse_type_list(inner, generics, depth + 1, variadic);
+                if (elems.size() >= 2) {
+                    if (!std::ranges::any_of(elems, type_has_parameter)) {
+                        return ensure_tuple_structure(std::move(elems));
+                    }
+                    return Type::tuple(std::move(elems));
+                }
+            }
+        }
+        if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
+            return found->second;
+        }
         return canonical_type(TypeName(std::string(name)));
     }
 
@@ -855,6 +937,193 @@ class TypeRehydrator {
     std::vector<std::optional<Type>> by_id;
     std::unordered_map<std::string, Type> by_name;
 
+    static bool type_has_parameter(const Type& t) {
+        if (t.form == Type::Parameter) {
+            return true;
+        }
+        if (t.element && type_has_parameter(*t.element)) {
+            return true;
+        }
+        if (t.error && type_has_parameter(*t.error)) {
+            return true;
+        }
+        if (t.params) {
+            for (const auto& p : *t.params) {
+                if (type_has_parameter(p)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static bool is_plain_ident(std::string_view s) {
+        if (s.empty()) {
+            return false;
+        }
+        for (char c : s) {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (!std::isalnum(uc) && c != '_') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static Type param_type_of(const GenericParam& gp, bool borrows_hint) {
+        if (gp.type.form == Type::Parameter && gp.type.traits) {
+            return gp.type;
+        }
+        Type t;
+        t.form = Type::Parameter;
+        t.name = TypeName(gp.name);
+        t.traits = std::make_shared<TypeTraits>();
+        t.traits->copyable = gp.copy_bound || gp.plain_bound;
+        t.traits->borrows = gp.ref || borrows_hint;
+        return t;
+    }
+
+    std::optional<Type> resolve_generic_param(std::string_view name,
+                                              const std::vector<GenericParam>& generics,
+                                              bool borrows_hint) const {
+        for (const auto& gp : generics) {
+            if (!gp.const_type && gp.name == name) {
+                return param_type_of(gp, borrows_hint);
+            }
+        }
+        if (const auto dot = name.find('.'); dot != std::string_view::npos) {
+            const auto head = name.substr(0, dot);
+            const auto member = name.substr(dot + 1);
+            if (is_plain_ident(member)) {
+                for (const auto& gp : generics) {
+                    if (gp.const_type || gp.name != head) {
+                        continue;
+                    }
+                    for (const auto& proj : gp.projections) {
+                        if (proj.name == name || proj.name == member) {
+                            return param_type_of(proj, borrows_hint);
+                        }
+                    }
+                    for (const auto& [owner, iface] : gp.interfaces) {
+                        (void)owner;
+                        if (!iface) {
+                            continue;
+                        }
+                        for (const auto& assoc : iface->types) {
+                            if (assoc.name == member) {
+                                Type t{std::string(name)};
+                                t.form = Type::Parameter;
+                                const bool copies =
+                                    !assoc.bound.empty() &&
+                                    std::ranges::any_of(assoc.bound.front().bounds, [](const auto& b) {
+                                        return b == "Copy" || b == "Plain";
+                                    });
+                                const bool borrows = assoc.ref || borrows_hint;
+                                if (borrows || copies) {
+                                    t.traits = std::make_shared<TypeTraits>();
+                                    t.traits->copyable = copies;
+                                    t.traits->borrows = borrows;
+                                    t.traits->mutable_borrows = borrows && !copies;
+                                }
+                                return t;
+                            }
+                        }
+                    }
+                    Type t{std::string(name)};
+                    t.form = Type::Parameter;
+                    if (borrows_hint) {
+                        t.traits = std::make_shared<TypeTraits>();
+                        t.traits->borrows = true;
+                        t.traits->mutable_borrows = true;
+                    }
+                    return t;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    Type ensure_tuple_structure(std::vector<Type> elements) {
+        std::string name = "(";
+        for (size_t i = 0; i < elements.size(); ++i) {
+            if (i != 0) {
+                name += ", ";
+            }
+            name += elements[i].name.str();
+        }
+        name += ')';
+        if (program.structures) {
+            if (const auto found = program.structures->find(name);
+                found != program.structures->end() && found->second) {
+                return found->second->type;
+            }
+        }
+        auto made = std::make_unique<Structure>();
+        auto& instance = *made;
+        instance.name = name;
+        instance.fields.reserve(elements.size());
+        bool borrows = false;
+        bool copyable = true;
+        bool cleanup = false;
+        bool linear = false;
+        bool interior = false;
+        for (size_t i = 0; i < elements.size(); ++i) {
+            borrows = borrows || elements[i].contains_borrow();
+            copyable = copyable && elements[i].copyable();
+            cleanup = cleanup || elements[i].needs_cleanup();
+            linear = linear || elements[i].contains_linear();
+            interior = interior || elements[i].contains_interior_mut();
+            instance.fields.push_back(Field{std::to_string(i), elements[i], Span{}, true});
+        }
+        instance.type = Type{TypeName(name)};
+        instance.type.params = std::make_shared<const std::vector<Type>>(std::move(elements));
+        instance.type.traits = std::make_shared<TypeTraits>();
+        instance.type.traits->borrows = borrows;
+        instance.type.traits->copyable = copyable;
+        instance.type.traits->cleanup = cleanup;
+        instance.type.traits->linear = linear;
+        instance.type.traits->interior = interior;
+        if (!program.structures) {
+            program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+        }
+        (*program.structures)[name] = &instance;
+        program.tuple_structures.push_back(std::move(made));
+        return instance.type;
+    }
+
+    bool id_mentions_param(uint32_t id) const {
+        if (id == 0 || id > tables.type_count) {
+            return false;
+        }
+        const uint32_t idx = id - 1;
+        if ((tables.type_flags[idx] & 16) != 0) {
+            return true;
+        }
+        const uint8_t kind = tables.type_kinds[idx];
+        if (kind == 3) {
+            return true;
+        }
+        if (kind >= 5 && kind <= 12) {
+            if (id_mentions_param(tables.type_a[idx])) {
+                return true;
+            }
+            if (kind == 12 && id_mentions_param(tables.type_b[idx])) {
+                return true;
+            }
+        }
+        if (kind == 1 || kind == 2 || kind == 13 || kind == 14) {
+            const auto name =
+                str_at(tables, tables.type_name_offs[idx], tables.type_name_lens[idx]);
+            // Generic instances/tuples/fn pointers/dyn fns can contain parameter names; skip global
+            // caching if `<` or `(` is present so per-function generic bounds apply cleanly.
+            if (name.find('<') != std::string_view::npos ||
+                name.find('(') != std::string_view::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static std::string_view trim_ws(std::string_view s) {
         while (!s.empty() && s.front() == ' ') {
             s.remove_prefix(1);
@@ -863,6 +1132,52 @@ class TypeRehydrator {
             s.remove_suffix(1);
         }
         return s;
+    }
+
+    static std::string_view unwrap_single_parens(std::string_view s) {
+        while (s.size() >= 2 && s.front() == '(' && find_close_paren(s, 0) == s.size() - 1) {
+            const auto inner = s.substr(1, s.size() - 2);
+            if (split_top_level_comma(inner) != std::string_view::npos) {
+                break; // Tuple `(A, B, ...)`, do not unwrap.
+            }
+            s = inner;
+        }
+        return s;
+    }
+
+    static bool matching_angle_at_end(std::string_view s, size_t open_idx) {
+        if (open_idx >= s.size() || s[open_idx] != '<' || s.back() != '>') {
+            return false;
+        }
+        int angle = 0, paren = 0, brack = 0;
+        for (size_t i = open_idx; i < s.size(); ++i) {
+            switch (s[i]) {
+            case '<':
+                ++angle;
+                break;
+            case '>':
+                --angle;
+                if (angle == 0 && paren == 0 && brack == 0) {
+                    return i == s.size() - 1;
+                }
+                break;
+            case '(':
+                ++paren;
+                break;
+            case ')':
+                if (paren > 0) --paren;
+                break;
+            case '[':
+                ++brack;
+                break;
+            case ']':
+                if (brack > 0) --brack;
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
     }
 
     static size_t find_matching_open(std::string_view s, char open, char close) {
@@ -930,7 +1245,9 @@ class TypeRehydrator {
         return std::string_view::npos;
     }
 
-    std::vector<Type> parse_type_list(std::string_view list, size_t depth, bool& variadic) {
+    std::vector<Type> parse_type_list(std::string_view list,
+                                      const std::vector<GenericParam>* generics, size_t depth,
+                                      bool& variadic) {
         variadic = false;
         std::vector<Type> out;
         list = trim_ws(list);
@@ -941,7 +1258,7 @@ class TypeRehydrator {
             if (item == "...") {
                 variadic = true;
             } else if (!item.empty()) {
-                out.push_back(from_name(item, depth + 1));
+                out.push_back(from_name(item, generics, depth + 1));
             }
             if (comma == std::string_view::npos) {
                 break;
@@ -951,7 +1268,8 @@ class TypeRehydrator {
         return out;
     }
 
-    std::optional<Type> parse_fn_pointer(std::string_view name, size_t depth) {
+    std::optional<Type> parse_fn_pointer(std::string_view name,
+                                         const std::vector<GenericParam>* generics, size_t depth) {
         bool c_abi = false;
         Abi abi = Abi::C;
         std::string_view rest = name;
@@ -982,15 +1300,17 @@ class TypeRehydrator {
             return std::nullopt;
         }
         bool variadic = false;
-        auto params = parse_type_list(rest.substr(3, close - 3), depth, variadic);
+        auto params = parse_type_list(rest.substr(3, close - 3), generics, depth, variadic);
         Type result = canonical_type("void");
-        if (close + 1 < rest.size() && rest.substr(close + 1).starts_with(": ")) {
-            result = from_name(trim_ws(rest.substr(close + 3)), depth + 1);
+        if (close + 1 < rest.size() && rest[close + 1] == ':') {
+            result = from_name(trim_ws(rest.substr(close + 2)), generics, depth + 1);
         }
         return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic, abi);
     }
 
-    std::optional<Type> parse_fn_interface(std::string_view name, size_t depth) {
+    std::optional<Type> parse_fn_interface(std::string_view name,
+                                           const std::vector<GenericParam>* generics,
+                                           size_t depth) {
         const auto open = name.find('(');
         if (open == std::string_view::npos) {
             return std::nullopt;
@@ -1000,20 +1320,22 @@ class TypeRehydrator {
             return std::nullopt;
         }
         bool variadic = false;
-        auto params = parse_type_list(name.substr(open + 1, close - open - 1), depth, variadic);
+        auto params =
+            parse_type_list(name.substr(open + 1, close - open - 1), generics, depth, variadic);
         Type result = canonical_type("void");
-        if (close + 1 < name.size() && name.substr(close + 1).starts_with(": ")) {
-            result = from_name(trim_ws(name.substr(close + 3)), depth + 1);
+        if (close + 1 < name.size() && name[close + 1] == ':') {
+            result = from_name(trim_ws(name.substr(close + 2)), generics, depth + 1);
         }
         return Type::fn_interface_type(std::string(name.substr(0, open)), std::move(params),
                                        std::move(result));
     }
 
-    Type rehydrate_id(uint32_t id) {
+    Type rehydrate_id(uint32_t id, const std::vector<GenericParam>* generics) {
         if (id == 0 || id > tables.type_count) {
             return Type{};
         }
-        if (by_id[id]) {
+        const bool cacheable = !generics && !id_mentions_param(id);
+        if (cacheable && by_id[id]) {
             return *by_id[id];
         }
         const uint32_t idx = id - 1;
@@ -1041,9 +1363,14 @@ class TypeRehydrator {
                     break;
                 }
             }
-            result = Type(TypeName(std::string(full_name)));
+            result = from_name(full_name, generics, 0);
             break;
         case 3: // k_param
+            if (generics) {
+                if (auto resolved = resolve_generic_param(full_name, *generics, b != 0)) {
+                    return *resolved;
+                }
+            }
             result.form = Type::Parameter;
             result.name = TypeName(std::string(full_name));
             if (b != 0) {
@@ -1053,37 +1380,38 @@ class TypeRehydrator {
             break;
         case 4: // k_scalar
             if (full_name.starts_with("Simd<")) {
-                result = from_name(full_name);
+                result = from_name(full_name, generics, 0);
             } else {
                 result = canonical_type(TypeName(std::string(full_name)));
             }
             break;
         case 5:
-            result = Type::compose(Type::Optional, rehydrate_id(a));
+            result = Type::compose(Type::Optional, rehydrate_id(a, generics));
             break;
         case 6:
-            result = Type::compose(Type::SharedReference, rehydrate_id(a));
+            result = Type::compose(Type::SharedReference, rehydrate_id(a, generics));
             break;
         case 7:
-            result = Type::compose(Type::MutableReference, rehydrate_id(a));
+            result = Type::compose(Type::MutableReference, rehydrate_id(a, generics));
             break;
         case 8:
-            result = Type::compose(Type::Owner, rehydrate_id(a));
+            result = Type::compose(Type::Owner, rehydrate_id(a, generics));
             break;
         case 9:
-            result = Type::compose(Type::Pointer, rehydrate_id(a));
+            result = Type::compose(Type::Pointer, rehydrate_id(a, generics));
             break;
         case 10:
-            result = Type::compose(Type::ConstPointer, rehydrate_id(a));
+            result = Type::compose(Type::ConstPointer, rehydrate_id(a, generics));
             break;
         case 11:
-            result = Type::array(rehydrate_id(a), b == UINT32_MAX ? Type::unsized : uint64_t{b});
+            result = Type::array(rehydrate_id(a, generics),
+                                 b == UINT32_MAX ? Type::unsized : uint64_t{b});
             break;
         case 12:
-            result = Type::result(rehydrate_id(a), rehydrate_id(b));
+            result = Type::result(rehydrate_id(a, generics), rehydrate_id(b, generics));
             break;
         case 13: // k_fn
-            if (auto parsed = parse_fn_pointer(full_name, 0)) {
+            if (auto parsed = parse_fn_pointer(full_name, generics, 0)) {
                 result = *parsed;
             } else {
                 result = Type(TypeName(std::string(full_name)));
@@ -1092,7 +1420,7 @@ class TypeRehydrator {
         case 14: // k_dyn
             if (full_name.starts_with("Fn(") || full_name.starts_with("FnMut(") ||
                 full_name.starts_with("FnOnce(")) {
-                if (auto parsed = parse_fn_interface(full_name, 0)) {
+                if (auto parsed = parse_fn_interface(full_name, generics, 0)) {
                     result = *parsed;
                     break;
                 }
@@ -1104,31 +1432,54 @@ class TypeRehydrator {
             result = Type(TypeName(std::string(full_name)));
             break;
         }
-        by_id[id] = result;
+        if (cacheable) {
+            by_id[id] = result;
+        }
         return result;
     }
 };
 
+Type preserve_type_metadata(const Type& existing, Type rehydrated) {
+    if (existing.name == rehydrated.name) {
+        if (rehydrated.spelling.empty() && !existing.spelling.empty()) {
+            rehydrated.spelling = existing.spelling;
+        }
+        rehydrated.self_spelled = rehydrated.self_spelled || existing.self_spelled;
+        if (rehydrated.length_text.empty() && !existing.length_text.empty()) {
+            rehydrated.length_text = existing.length_text;
+        }
+        if (!rehydrated.length_expr && existing.length_expr) {
+            rehydrated.length_expr = existing.length_expr;
+        }
+        if (!rehydrated.args && existing.args) {
+            rehydrated.args = existing.args;
+        }
+    }
+    return rehydrated;
+}
+
 // Rehydrates `Stmt` / `Expr` types in lockstep when the C++ body tree matches Crux's checked
 // tree; returns false if any structural shape differs (triggering fresh tree construction).
-bool overlay_expr(Expr& expr, const ParsedNode& node, TypeRehydrator& types) {
+bool overlay_expr(Expr& expr, const ParsedNode& node, TypeRehydrator& types,
+                  const std::vector<GenericParam>* generics) {
     if (node.is_stmt || static_cast<int>(expr.kind) != static_cast<int>(node.kind) ||
         expr.args.size() != node.children.size()) {
         return false;
     }
-    expr.type = types.from_name(node.type_name);
+    expr.type = preserve_type_metadata(expr.type, types.from_name(node.type_name, generics));
     if (expr.kind == Expr::Cast) {
-        expr.cast_type = expr.type;
+        expr.cast_type = preserve_type_metadata(expr.cast_type, expr.type);
     }
     for (size_t i = 0; i < expr.args.size(); ++i) {
-        if (!expr.args[i] || !overlay_expr(*expr.args[i], node.children[i], types)) {
+        if (!expr.args[i] || !overlay_expr(*expr.args[i], node.children[i], types, generics)) {
             return false;
         }
     }
     return true;
 }
 
-bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types) {
+bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types,
+                  const std::vector<GenericParam>* generics) {
     if (!node.is_stmt || static_cast<int>(st.kind) != static_cast<int>(node.kind)) {
         return false;
     }
@@ -1142,7 +1493,7 @@ bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types) {
         if (idx >= node.children.size() || !node.children[idx].is_stmt) {
             return false;
         }
-        return overlay_stmt(*child, node.children[idx++], types);
+        return overlay_stmt(*child, node.children[idx++], types, generics);
     };
     auto next_expr = [&](Expr* child) -> bool {
         if (!child) {
@@ -1151,7 +1502,7 @@ bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types) {
         if (idx >= node.children.size() || node.children[idx].is_stmt) {
             return false;
         }
-        return overlay_expr(*child, node.children[idx++], types);
+        return overlay_expr(*child, node.children[idx++], types, generics);
     };
     if (!next_stmt(st.init.get()) || !next_expr(st.condition.get()) || !next_expr(st.place.get()) ||
         !next_expr(st.expr.get())) {
@@ -1170,12 +1521,12 @@ bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types) {
         return false;
     }
     if (!node.type_name.empty() && node.type_name != "void") {
-        st.type = types.from_name(node.type_name);
+        st.type = preserve_type_metadata(st.type, types.from_name(node.type_name, generics));
     } else if (st.kind == Stmt::Binding && st.expr && !st.expr->type.name.empty() &&
                st.expr->type.name != "void") {
-        st.type = st.expr->type;
+        st.type = preserve_type_metadata(st.type, st.expr->type);
     } else if (st.type.name.empty()) {
-        st.type = types.from_name(node.type_name);
+        st.type = types.from_name(node.type_name, generics);
     }
     return true;
 }
@@ -1186,6 +1537,7 @@ struct BodyBuilder {
     const Program& program;
     const Unit& unit;
     TypeRehydrator& types;
+    const std::vector<GenericParam>* generics = nullptr;
     std::vector<std::unordered_map<std::string, int>> scopes;
     int next_symbol = 0;
 
@@ -1213,29 +1565,31 @@ struct BodyBuilder {
         return -1;
     }
 
+    const Unit* target_unit(std::string_view mod) const {
+        if (const auto* target = exact_unit(program, unit, std::string(mod))) {
+            return target;
+        }
+        for (const auto& uptr : program.units) {
+            if (uptr->module.name == mod) {
+                return uptr.get();
+            }
+        }
+        return nullptr;
+    }
+
     const Function* find_function(std::string_view callee) const {
-        const auto dots = callee.find('.');
         for (const auto& f : unit.module.functions) {
             if (f.name == callee) {
                 return &f;
             }
         }
-        if (dots != std::string_view::npos) {
-            const auto mod = std::string(callee.substr(0, dots));
+        if (const auto dots = callee.find('.'); dots != std::string_view::npos) {
+            const auto mod = callee.substr(0, dots);
             const auto member = callee.substr(dots + 1);
-            if (const auto* target = exact_unit(program, unit, mod)) {
+            if (const auto* target = target_unit(mod)) {
                 for (const auto& f : target->module.functions) {
                     if (f.name == member) {
                         return &f;
-                    }
-                }
-            }
-            for (const auto& uptr : program.units) {
-                if (uptr->module.name == mod) {
-                    for (const auto& f : uptr->module.functions) {
-                        if (f.name == member) {
-                            return &f;
-                        }
                     }
                 }
             }
@@ -1243,12 +1597,47 @@ struct BodyBuilder {
         return nullptr;
     }
 
+    bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out) const {
+        auto scan_unit = [&](const Unit& u, std::string_view item) -> bool {
+            for (const auto& c : u.module.constants) {
+                if (c.name == item) {
+                    link_out = c.link_name;
+                    place_out = false;
+                    return true;
+                }
+            }
+            for (const auto& g : u.module.globals) {
+                if (g.name == item && (g.is_static || g.c_extern)) {
+                    link_out = g.link_name;
+                    place_out = true;
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (scan_unit(unit, name)) {
+            return true;
+        }
+        if (const auto dots = name.find('.'); dots != std::string_view::npos) {
+            if (const auto* target = target_unit(name.substr(0, dots))) {
+                return scan_unit(*target, name.substr(dots + 1));
+            }
+        }
+        for (const auto& [alias, uidx] : unit.imports) {
+            (void)alias;
+            if (uidx < program.units.size() && scan_unit(*program.units[uidx], name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     E build_expr(const ParsedNode& node) {
         auto e = std::make_unique<Expr>();
         e->kind = static_cast<Expr::Kind>(node.kind);
         e->text = node.text;
         e->span = node.span;
-        e->type = types.from_name(node.type_name);
+        e->type = types.from_name(node.type_name, generics);
         if (e->kind == Expr::Cast) {
             e->cast_type = e->type;
         }
@@ -1270,12 +1659,16 @@ struct BodyBuilder {
             e->constant = Wide(e->text == "true" ? 1 : 0);
         } else if (e->kind == Expr::Name) {
             e->symbol = lookup(e->text);
-            if (e->symbol < 0) {
-                if (const auto* fn = find_function(e->text)) {
-                    e->link_name = fn->link_name;
-                }
+            if (e->symbol >= 0) {
+                e->is_place = true;
+            } else if (find_static_or_const(e->text, e->link_name, e->is_place)) {
+            } else if (const auto* fn = find_function(e->text)) {
+                e->link_name = fn->link_name;
             }
-            e->is_place = (e->symbol >= 0);
+        } else if (e->kind == Expr::Index) {
+            e->is_place = !e->args.empty() && e->args[0]->is_place;
+        } else if (e->kind == Expr::Unary && e->text == "*") {
+            e->is_place = true;
         } else if (e->kind == Expr::Call) {
             if (const auto* fn = find_function(e->text)) {
                 e->link_name = fn->link_name;
@@ -1285,7 +1678,10 @@ struct BodyBuilder {
                 e->field_indices.push_back(fi);
             }
         } else if (e->kind == Expr::Member && !e->args.empty()) {
-            const Type& base = e->args[0]->type;
+            Type base = e->args[0]->type;
+            while (base.reference() && base.element) {
+                base = *base.element;
+            }
             if (base.form == Type::Named && program.structures) {
                 if (const auto found = program.structures->find(base.name.str());
                     found != program.structures->end() && found->second) {
@@ -1297,7 +1693,7 @@ struct BodyBuilder {
                     }
                 }
             }
-            e->is_place = e->args[0]->is_place;
+            e->is_place = e->args[0]->is_place || e->args[0]->type.reference();
         } else if (e->kind == Expr::MethodCall && !e->args.empty()) {
             Type base = e->args[0]->type;
             while (base.reference() && base.element) {
@@ -1327,7 +1723,7 @@ struct BodyBuilder {
         auto st = std::make_unique<Stmt>();
         st->kind = static_cast<Stmt::Kind>(node.kind);
         st->name = node.text;
-        st->type = types.from_name(node.type_name);
+        st->type = types.from_name(node.type_name, generics);
         size_t idx = 0;
         const auto take_stmt = [&]() -> S {
             if (idx < node.children.size() && node.children[idx].is_stmt) {
@@ -1391,6 +1787,16 @@ struct BodyBuilder {
             st->condition = take_expr();
             st->body = take_stmt();
             break;
+        case Stmt::Defer:
+            st->body = take_stmt();
+            if (!st->body) {
+                st->expr = take_expr();
+            }
+            break;
+        case Stmt::Break:
+        case Stmt::Continue:
+            st->expr = take_expr();
+            break;
         case Stmt::For:
             push_scope();
             st->init = take_stmt();
@@ -1435,28 +1841,216 @@ void ensure_nominal_maps(Program& program) {
     }
 }
 
-void ensure_traits(Structure& s, bool borrows, bool linear) {
-    if (!s.type.traits) {
+bool is_memory_module(std::string_view mod) {
+    return mod == "std.memory" || mod.starts_with("std.memory.");
+}
+
+bool drop_fn_releases_field(const TypeTraits& traits, const Type& field) {
+    return traits.destructor && !traits.enumeration && field.form == Type::Optional;
+}
+
+template <typename Fields> void settle_nominal_traits(TypeTraits& traits, const Fields& each_field) {
+    traits.copyable = !traits.destructor && !traits.linear_root;
+    traits.cleanup = traits.destructor;
+    traits.results = false;
+    traits.linear = traits.linear_root;
+    traits.released_linear = false;
+    traits.interior = traits.interior_root;
+    traits.mutable_borrows = false;
+    traits.loan_drop = false;
+    each_field([&](const Type& t) {
+        traits.mutable_borrows = traits.mutable_borrows || t.contains_mutable_borrow();
+        traits.loan_drop = traits.loan_drop || (!traits.never_drops && t.drop_reads_loans());
+        traits.copyable = traits.copyable && t.copyable();
+        traits.cleanup = traits.cleanup || (!traits.never_drops && t.needs_cleanup());
+        traits.results = traits.results || t.contains_result();
+        traits.linear = traits.linear || (!traits.never_drops && t.contains_linear() &&
+                                          !drop_fn_releases_field(traits, t));
+        traits.released_linear =
+            traits.released_linear ||
+            (!traits.never_drops && ((t.contains_linear() && drop_fn_releases_field(traits, t)) ||
+                                     t.contains_released_linear()));
+        traits.interior = traits.interior || t.contains_interior_mut();
+    });
+}
+
+void ensure_traits(Structure& s, bool borrows, bool linear, bool preserve_settled) {
+    const bool fresh = !s.type.traits;
+    if (fresh) {
         s.type.traits = std::make_shared<TypeTraits>();
     }
     s.type.traits->enumeration = false;
     s.type.traits->borrows = borrows || s.ref_struct;
-    s.type.traits->linear = linear || s.linear;
+    s.type.traits->linear_root = linear || s.linear;
     s.type.traits->destructor = (s.destructor != nullptr);
-    s.type.traits->cleanup = s.type.traits->destructor;
-    s.type.traits->copyable = !s.type.traits->linear && !s.type.traits->destructor;
+    s.type.traits->never_drops = is_memory_module(s.module_name) && s.name == "Uninit";
+    s.type.traits->interior_root = is_memory_module(s.module_name) && s.name == "InteriorMut";
+    if (fresh || !preserve_settled) {
+        s.type.traits->linear = s.type.traits->linear_root;
+        s.type.traits->cleanup = s.type.traits->destructor;
+        s.type.traits->interior = s.type.traits->interior_root;
+        s.type.traits->copyable = !s.type.traits->linear_root && !s.type.traits->destructor;
+    }
 }
 
-void ensure_traits(Enumeration& e, bool borrows, bool linear) {
-    if (!e.type.traits) {
+void ensure_traits(Enumeration& e, bool borrows, bool linear, bool preserve_settled) {
+    const bool fresh = !e.type.traits;
+    if (fresh) {
         e.type.traits = std::make_shared<TypeTraits>();
     }
     e.type.traits->enumeration = true;
     e.type.traits->borrows = borrows || e.ref_enum;
-    e.type.traits->linear = linear || e.linear;
+    e.type.traits->linear_root = linear || e.linear;
     e.type.traits->destructor = (e.destructor != nullptr);
-    e.type.traits->cleanup = e.type.traits->destructor;
-    e.type.traits->copyable = !e.type.traits->linear && !e.type.traits->destructor;
+    if (fresh || !preserve_settled) {
+        e.type.traits->linear = e.type.traits->linear_root;
+        e.type.traits->cleanup = e.type.traits->destructor;
+        e.type.traits->copyable = !e.type.traits->linear_root && !e.type.traits->destructor;
+    }
+}
+
+void settle_program_traits(Program& program) {
+    bool changed = false;
+    do {
+        changed = false;
+        for (const auto& uptr : program.units) {
+            for (auto& s : uptr->module.structures) {
+                if (s.poisoned || !s.type.traits) {
+                    continue;
+                }
+                const auto before = *s.type.traits;
+                settle_nominal_traits(*s.type.traits, [&](const auto& visit) {
+                    for (const auto& f : s.fields) {
+                        visit(f.type);
+                    }
+                });
+                if (s.closure_once) {
+                    s.type.traits->copyable = false;
+                }
+                if (s.async_fn) {
+                    s.type.traits->copyable = false;
+                    s.type.traits->cleanup = true;
+                }
+                const auto& after = *s.type.traits;
+                changed = changed || before.copyable != after.copyable ||
+                          before.cleanup != after.cleanup || before.results != after.results ||
+                          before.interior != after.interior ||
+                          before.mutable_borrows != after.mutable_borrows ||
+                          before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.released_linear != after.released_linear;
+            }
+            for (auto& e : uptr->module.enumerations) {
+                if (e.poisoned || !e.type.traits) {
+                    continue;
+                }
+                const auto before = *e.type.traits;
+                settle_nominal_traits(*e.type.traits, [&](const auto& visit) {
+                    for (const auto& v : e.variants) {
+                        for (const auto& f : v.fields) {
+                            visit(f.type);
+                        }
+                    }
+                });
+                e.type.traits->enumeration = true;
+                const auto& after = *e.type.traits;
+                changed = changed || before.copyable != after.copyable ||
+                          before.cleanup != after.cleanup || before.results != after.results ||
+                          before.interior != after.interior ||
+                          before.mutable_borrows != after.mutable_borrows ||
+                          before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                          before.released_linear != after.released_linear;
+            }
+        }
+        for (auto& inst : program.structure_instances) {
+            if (inst->poisoned || !inst->type.traits) {
+                continue;
+            }
+            const auto before = *inst->type.traits;
+            settle_nominal_traits(*inst->type.traits, [&](const auto& visit) {
+                for (const auto& f : inst->fields) {
+                    visit(f.type);
+                }
+            });
+            if (inst->closure_once) {
+                inst->type.traits->copyable = false;
+            }
+            if (inst->async_fn) {
+                inst->type.traits->copyable = false;
+                inst->type.traits->cleanup = true;
+            }
+            const auto& after = *inst->type.traits;
+            changed = changed || before.copyable != after.copyable ||
+                      before.cleanup != after.cleanup || before.results != after.results ||
+                      before.interior != after.interior ||
+                      before.mutable_borrows != after.mutable_borrows ||
+                      before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                      before.released_linear != after.released_linear;
+        }
+        for (auto& inst : program.enumeration_instances) {
+            if (inst->poisoned || !inst->type.traits) {
+                continue;
+            }
+            const auto before = *inst->type.traits;
+            settle_nominal_traits(*inst->type.traits, [&](const auto& visit) {
+                for (const auto& v : inst->variants) {
+                    for (const auto& f : v.fields) {
+                        visit(f.type);
+                    }
+                }
+            });
+            inst->type.traits->enumeration = true;
+            const auto& after = *inst->type.traits;
+            changed = changed || before.copyable != after.copyable ||
+                      before.cleanup != after.cleanup || before.results != after.results ||
+                      before.interior != after.interior ||
+                      before.mutable_borrows != after.mutable_borrows ||
+                      before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                      before.released_linear != after.released_linear;
+        }
+        for (auto& tuple : program.tuple_structures) {
+            if (!tuple->type.traits) {
+                continue;
+            }
+            const auto before = *tuple->type.traits;
+            settle_nominal_traits(*tuple->type.traits, [&](const auto& visit) {
+                for (const auto& f : tuple->fields) {
+                    visit(f.type);
+                }
+            });
+            const auto& after = *tuple->type.traits;
+            changed = changed || before.copyable != after.copyable ||
+                      before.cleanup != after.cleanup || before.results != after.results ||
+                      before.interior != after.interior ||
+                      before.mutable_borrows != after.mutable_borrows ||
+                      before.loan_drop != after.loan_drop || before.linear != after.linear ||
+                      before.released_linear != after.released_linear;
+        }
+    } while (changed);
+}
+
+void init_generic_params(std::vector<GenericParam>& generics) {
+    for (auto& gp : generics) {
+        if (gp.const_type || gp.type.form == Type::Parameter) {
+            continue;
+        }
+        gp.type.form = Type::Parameter;
+        gp.type.name = TypeName(gp.name);
+        gp.type.traits = std::make_shared<TypeTraits>();
+        gp.type.traits->copyable = gp.copy_bound || gp.plain_bound;
+        gp.type.traits->borrows = gp.ref;
+    }
+}
+
+void seed_literal_expr(Expr& expr, const Type& expected_type) {
+    expr.type = expected_type;
+    if (expr.kind == Expr::Integer) {
+        uint64_t val = 0;
+        if (parse_u64(expr.text, val)) {
+            expr.constant = static_cast<Wide>(val);
+        }
+    } else if (expr.kind == Expr::Boolean) {
+        expr.constant = Wide(expr.text == "true" ? 1 : 0);
+    }
 }
 
 } // namespace
@@ -1465,6 +2059,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     if (!validate_tables(tables, program.units.size(), error)) {
         return false;
     }
+    const bool had_phases = program.phases_complete;
     std::vector<ParsedTypesUnit> types_units;
     const std::string_view types_dump(reinterpret_cast<const char*>(tables.types_dump),
                                       static_cast<size_t>(tables.types_dump_len));
@@ -1489,6 +2084,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             if (s.type.name == "void" || s.type.name.empty()) {
                 s.type.name = TypeName(s.module_name + "." + s.name);
             }
+            init_generic_params(s.generics);
             program.structures->try_emplace(s.type.name.str(), &s);
         }
         for (auto& e : uptr->module.enumerations) {
@@ -1498,11 +2094,58 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             if (e.type.name == "void" || e.type.name.empty()) {
                 e.type.name = TypeName(e.module_name + "." + e.name);
             }
+            init_generic_params(e.generics);
             program.enumerations->try_emplace(e.type.name.str(), &e);
+        }
+        if (!had_phases) {
+            for (auto& f : uptr->module.functions) {
+                init_generic_params(f.generics);
+                if (!f.destructor_target.empty()) {
+                    const std::string qname = uptr->module.name + "." + f.destructor_target;
+                    if (const auto sf = program.structures->find(qname);
+                        sf != program.structures->end() && sf->second && !sf->second->destructor) {
+                        sf->second->destructor = &f;
+                    } else if (const auto ef = program.enumerations->find(qname);
+                               ef != program.enumerations->end() && ef->second &&
+                               !ef->second->destructor) {
+                        ef->second->destructor = &f;
+                    }
+                }
+                if (f.link_name.empty()) {
+                    if (f.c_abi != Function::CAbi::None && f.c_abi != Function::CAbi::Local) {
+                        f.link_name = f.name;
+                    } else {
+                        f.link_name = "crux_fn_" + uptr->module.name + '$' + f.name;
+                    }
+                }
+            }
         }
     }
 
     TypeRehydrator types(program, tables);
+
+    if (!had_phases) {
+        for (const auto& uptr : program.units) {
+            for (auto& c : uptr->module.constants) {
+                if (c.link_name.empty()) {
+                    c.link_name = "crux_const_" + uptr->module.name + '$' + c.name;
+                }
+                c.type = preserve_type_metadata(c.type, types.from_name(c.type.name.str()));
+                if (c.expr) {
+                    seed_literal_expr(*c.expr, c.type);
+                }
+            }
+            for (auto& g : uptr->module.globals) {
+                if (g.is_static && g.link_name.empty()) {
+                    g.link_name = "crux_static_" + uptr->module.name + '$' + g.name;
+                }
+                g.type = preserve_type_metadata(g.type, types.from_name(g.type.name.str()));
+                if (g.initializer) {
+                    seed_literal_expr(*g.initializer, g.type);
+                }
+            }
+        }
+    }
 
     // 1. Eager declaration rehydration (structs, enums, fields, variants, functions, globals).
     for (size_t u = 0; u < program.units.size(); ++u) {
@@ -1519,13 +2162,15 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 s.module_name = unit.module.name;
                 s.type.form = Type::Named;
                 s.type.name = TypeName(ps.type_name);
-                ensure_traits(s, ps.borrows, ps.linear);
+                ensure_traits(s, ps.borrows, ps.linear, had_phases);
                 (*program.structures)[ps.type_name] = &s;
                 if (ps.has_fields && !ps.fields_poisoned &&
                     ps.fields.size() == s.fields.size()) {
                     for (size_t fi = 0; fi < s.fields.size(); ++fi) {
                         if (s.fields[fi].name == ps.fields[fi].name) {
-                            s.fields[fi].type = types.from_name(ps.fields[fi].type_name);
+                            s.fields[fi].type = preserve_type_metadata(
+                                s.fields[fi].type,
+                                types.from_name(ps.fields[fi].type_name, &s.generics));
                         }
                     }
                 }
@@ -1540,7 +2185,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 e.module_name = unit.module.name;
                 e.type.form = Type::Named;
                 e.type.name = TypeName(pe.type_name);
-                ensure_traits(e, pe.borrows, pe.linear);
+                ensure_traits(e, pe.borrows, pe.linear, had_phases);
                 (*program.enumerations)[pe.type_name] = &e;
                 if (pe.has_fields && !pe.fields_poisoned &&
                     pe.variants.size() == e.variants.size()) {
@@ -1550,7 +2195,9 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                         if (v.name == pv.name && v.fields.size() == pv.fields.size()) {
                             for (size_t fi = 0; fi < v.fields.size(); ++fi) {
                                 if (v.fields[fi].name == pv.fields[fi].name) {
-                                    v.fields[fi].type = types.from_name(pv.fields[fi].type_name);
+                                    v.fields[fi].type = preserve_type_metadata(
+                                        v.fields[fi].type,
+                                        types.from_name(pv.fields[fi].type_name, &e.generics));
                                 }
                             }
                         }
@@ -1569,7 +2216,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 const auto& ps = pt.storages[st_idx++];
                 if (ps.name == g.name && !ps.poisoned) {
                     g.link_name = ps.link_name;
-                    g.type = types.from_name(ps.type_name);
+                    g.type = preserve_type_metadata(g.type, types.from_name(ps.type_name));
                     g.dllimport = ps.dllimport;
                     g.unit = u;
                 }
@@ -1593,10 +2240,13 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 if (pf.has_sig && !pf.sig_poisoned && pf.params.size() == f.parameters.size()) {
                     for (size_t pi = 0; pi < f.parameters.size(); ++pi) {
                         if (f.parameters[pi].name == pf.params[pi].name) {
-                            f.parameters[pi].type = types.from_name(pf.params[pi].type_name);
+                            f.parameters[pi].type = preserve_type_metadata(
+                                f.parameters[pi].type,
+                                types.from_name(pf.params[pi].type_name, &f.generics));
                         }
                     }
-                    f.result = types.from_name(pf.result_type);
+                    f.result = preserve_type_metadata(f.result,
+                                                      types.from_name(pf.result_type, &f.generics));
                     f.never_result = pf.never;
                 }
             }
@@ -1618,20 +2268,59 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             continue;
         }
         auto& f = fns[cur++];
+        const uint32_t tp_first = tables.fn_tparam_firsts[k];
+        const uint32_t tp_count = tables.fn_tparam_counts[k];
+        if (tp_count > 0 && (f.generics.empty() || f.generics.size() == tp_count)) {
+            if (f.generics.empty()) {
+                f.generics.resize(tp_count);
+            }
+            for (uint32_t ti = 0; ti < tp_count; ++ti) {
+                auto& gp = f.generics[ti];
+                const uint32_t tidx = tp_first + ti;
+                const auto tp_name =
+                    str_at(tables, tables.tparam_name_offs[tidx], tables.tparam_name_lens[tidx]);
+                const uint32_t shape = tables.tparam_shapes[tidx];
+                if (gp.name.empty()) {
+                    gp.name = std::string(tp_name);
+                }
+                gp.ref = (shape & 1u) != 0;
+                if ((shape & 2u) != 0 && !gp.const_type) {
+                    gp.const_type = canonical_type("usize");
+                }
+                gp.linear = (shape & 4u) != 0;
+                const uint32_t marks = (shape >> 8) & 0xffu;
+                gp.copy_bound = gp.copy_bound || ((marks & 1u) != 0);
+                gp.plain_bound = gp.plain_bound || ((marks & 2u) != 0);
+                gp.share_bound = gp.share_bound || ((marks & 4u) != 0);
+                gp.transfer_bound = gp.transfer_bound || ((marks & 8u) != 0);
+                if (!gp.const_type && !had_phases) {
+                    gp.type.form = Type::Parameter;
+                    gp.type.name = TypeName(gp.name);
+                    gp.type.traits = std::make_shared<TypeTraits>();
+                    gp.type.traits->copyable = gp.copy_bound || gp.plain_bound;
+                    gp.type.traits->borrows = gp.ref;
+                }
+            }
+        }
         if (tables.fn_param_counts[k] != UINT32_MAX &&
             tables.fn_param_counts[k] == f.parameters.size()) {
             const uint32_t first = tables.fn_param_firsts[k];
             for (uint32_t pi = 0; pi < tables.fn_param_counts[k]; ++pi) {
-                const Type pt = types.from_id(tables.fn_param_types[first + pi]);
+                const Type pt = types.from_id(tables.fn_param_types[first + pi], &f.generics);
                 if (!pt.name.empty()) {
-                    f.parameters[pi].type = pt;
+                    f.parameters[pi].type = preserve_type_metadata(f.parameters[pi].type, pt);
                 }
             }
             if (tables.fn_results[k] != 0) {
-                f.result = types.from_id(tables.fn_results[k]);
+                f.result = preserve_type_metadata(
+                    f.result, types.from_id(tables.fn_results[k], &f.generics));
             }
             f.never_result = (tables.fn_nevers[k] != 0);
         }
+    }
+
+    if (!had_phases) {
+        settle_program_traits(program);
     }
 
     // 2. Per-body rehydration where Crux body checker succeeded; clean per-body fallback for any
@@ -1658,16 +2347,17 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 // Per-body fallback for `unsupported` / `skipped` / `failed`.
                 continue;
             }
-            if (program.phases_complete && f.body && overlay_stmt(*f.body, body.roots[0], types)) {
+            if (had_phases && f.body &&
+                overlay_stmt(*f.body, body.roots[0], types, &f.generics)) {
                 continue;
             }
-            if (program.phases_complete) {
+            if (had_phases) {
                 // C++ check already produced a valid checked body for a node whose extra side
                 // fields (e.g. MatchArm patterns) aren't in crux-bodies-1 yet: keep it.
                 continue;
             }
             // Standalone rebuild from Crux's checked body tree (pre-check Program).
-            BodyBuilder builder{program, *program.units[u], types, {}, 0};
+            BodyBuilder builder{program, *program.units[u], types, &f.generics, {}, 0};
             builder.push_scope();
             for (auto& p : f.parameters) {
                 p.symbol = builder.declare(p.name);
@@ -1688,7 +2378,7 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
         return false;
     }
     // 1. Standalone multi-module rehydration + lowering without C++ check():
-    //    unit 0 `app` imports `math`, calls `math::make_sum(19, 23)` which binds `Pair` and reads fields.
+    //    covers structs, tuples, constants, destructors, generic params, and binary expressions.
     Program program;
     auto u_app = std::make_unique<Unit>();
     auto src_app = std::make_unique<Source>();
@@ -1705,10 +2395,16 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     auto u_math = std::make_unique<Unit>();
     auto src_math = std::make_unique<Source>();
     src_math->path = "math.cx";
-    src_math->text = "module math;\npub struct Pair { pub x: i32; pub y: i32; }\n"
+    src_math->text = "module math;\n"
+                     "pub const BIAS: i32 = 1;\n"
+                     "pub struct Pair { pub x: i32; pub y: i32; }\n"
+                     "pub struct Guard { pub v: i32; }\n"
+                     "drop fn Guard(self: &mut Guard) { self.v = 0; }\n"
+                     "pub fn id<T: Copy>(x: T): T { return x; }\n"
                      "pub fn make_sum(a: i32, b: i32): i32 {\n"
                      "    let p = Pair { x: a, y: b };\n"
-                     "    return p.x + p.y;\n}\n";
+                     "    let t: (i32, i32) = (p.x, p.y);\n"
+                     "    return t.0 + t.1 + BIAS;\n}\n";
     u_math->source = src_math.get();
     u_math->storage = std::move(src_math);
     {
@@ -1731,10 +2427,29 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     if (cxf_tables(session, &tables) != CxfTablesStatus_ok) {
         return false;
     }
-    if (tables.checked_bodies != 2 || tables.unsupported_bodies != 0) {
+    if (tables.checked_bodies < 4 || tables.unsupported_bodies != 0) {
         return false;
     }
     if (!import_program_from_tables(program, tables, err)) {
+        return false;
+    }
+    // Verify generic params, tuple structures, and destructor traits were populated standalone.
+    if (!program.structures || program.structures->find("(i32, i32)") == program.structures->end()) {
+        return false;
+    }
+    const auto guard_it = program.structures->find("math.Guard");
+    if (guard_it == program.structures->end() || !guard_it->second || !guard_it->second->type.traits ||
+        !guard_it->second->type.traits->destructor || !guard_it->second->type.traits->cleanup) {
+        return false;
+    }
+    bool verified_generic = false;
+    for (const auto& f : program.units[1]->module.functions) {
+        if (f.name == "id") {
+            verified_generic = f.generics.size() == 1 && f.generics[0].copy_bound &&
+                               f.generics[0].type.form == Type::Parameter;
+        }
+    }
+    if (!verified_generic) {
         return false;
     }
     settle_lowering_memos(program);
@@ -1770,6 +2485,30 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
            must_reject("types_dump=null", [](CxfTables& t) { t.types_dump = nullptr; }) &&
            must_reject("bodies_dump=null", [](CxfTables& t) { t.bodies_dump = nullptr; }) &&
            must_reject("unit_name_offs", [&](CxfTables& t) { t.unit_name_offs = &bad_uoff; }) &&
+           must_reject("type_flags=null",
+                       [](CxfTables& t) {
+                           if (t.type_count > 0) {
+                               t.type_flags = nullptr;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
+           must_reject("fn_tparam_firsts=null",
+                       [](CxfTables& t) {
+                           if (t.fn_count > 0) {
+                               t.fn_tparam_firsts = nullptr;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
+           must_reject("tparam_shapes=null",
+                       [](CxfTables& t) {
+                           if (t.tparam_count > 0) {
+                               t.tparam_shapes = nullptr;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
            must_reject("type_kinds", [&](CxfTables& t) {
                if (t.type_count > 0) {
                    t.type_kinds = &bad_kind;
