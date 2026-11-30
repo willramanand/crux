@@ -59,6 +59,8 @@ struct Slot {
 struct TablesCache {
     has_checked: bool;
     unit_count: u32;
+    types_dump_len: u64;
+    diag_count: u32;
     type_kinds: ArrayList<u8>;
     type_a: ArrayList<u32>;
     type_b: ArrayList<u32>;
@@ -88,6 +90,8 @@ fn TablesCache.new(): TablesCache {
     return TablesCache {
         has_checked: false,
         unit_count: 0,
+        types_dump_len: 0,
+        diag_count: 0,
         type_kinds: ArrayList<u8>.new(),
         type_a: ArrayList<u32>.new(),
         type_b: ArrayList<u32>.new(),
@@ -621,6 +625,19 @@ export C fn cxf_check(
     return check_impl(session, input, out, false);
 }
 
+/// Runs the checker + populates `CxfTables` directly without appending `b.out` onto `c.out`
+/// or copying the combined dump (P3.7 fast path).
+export C fn cxf_check_tables(
+    session: CxfSession*?,
+    input: (const CxfCheckInput*)?,
+    out: CxfTables*?
+): CxfTablesStatus {
+    if (check_core(session, input, false, false) == CxfCheckStatus.checked) {
+        return cxf_tables(session, out);
+    }
+    return CxfTablesStatus.invalid;
+}
+
 /// Incremental root recheck for editor overlays (P3.7, D-P3.14): checks declarations across all
 /// units and bodies for the root unit (`units[0]`) only, skipping dependency bodies. Populates
 /// `CxfChecked` and `CxfTables` (`cxf_tables`) identically to `cxf_check`.
@@ -638,62 +655,77 @@ fn check_impl(
     out: CxfChecked*?,
     root_only: bool
 ): CxfCheckStatus {
+    let result = check_core(session, input, root_only, true);
     if let p = session {
         if let table = out {
-            if let given = input {
-                unsafe {
-                    let i = given.read();
-                    if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff &&
-                        i.unit_count < 0xffffffff) {
-                        if let w = i.words {
-                            if let b = i.bytes {
-                                if let u = i.units {
-                                    let words = Slice.from_raw_parts(w, i.word_count as usize);
-                                    let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
-                                    let units = Slice.from_raw_parts(u, i.unit_count as usize);
-                                    var status = declare::invalid;
-                                    (*p).tc.has_checked = false;
-                                    (*p).tc.unit_count = 0;
-                                    if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
-                                        declare::set_units(&mut (*p).c, i.units, i.unit_count);
-                                        // P3.4b: every unit's interface names, then declare, then
-                                        // the template bounds once every unit declared, then the field types,
-                                        // then (every unit's fields in) the signatures.
-                                        for (var pass: u8 = 0; pass < 5; pass += 1) {
-                                            for (var k: usize = 0; k < units.len(); k += 1) {
-                                                check_unit(&mut (*p).c, &mut (*p).b, units[k], pass);
-                                            }
-                                        }
-                                        // Carry (c): the bodies, once every unit's fields + sigs are in.
-                                        body::begin(&mut (*p).b);
+            unsafe {
+                table.write(CxfChecked {
+                    dump: (*p).c.out.as_slice().as_ptr(),
+                    dump_len: (*p).c.out.len() as u64,
+                    unsupported: (*p).c.unsupported,
+                    diag_count: (*p).c.diag_count,
+                });
+            }
+        }
+    }
+    return result;
+}
+
+fn check_core(
+    session: CxfSession*?,
+    input: (const CxfCheckInput*)?,
+    root_only: bool,
+    extend_dump: bool
+): CxfCheckStatus {
+    if let p = session {
+        if let given = input {
+            unsafe {
+                let i = given.read();
+                if (i.word_count < 0xffffffff && i.byte_len < 0xffffffff &&
+                    i.unit_count < 0xffffffff) {
+                    if let w = i.words {
+                        if let b = i.bytes {
+                            if let u = i.units {
+                                let words = Slice.from_raw_parts(w, i.word_count as usize);
+                                let bytes = Slice.from_raw_parts(b, i.byte_len as usize);
+                                let units = Slice.from_raw_parts(u, i.unit_count as usize);
+                                var status = declare::invalid;
+                                (*p).tc.has_checked = false;
+                                (*p).tc.unit_count = 0;
+                                (*p).tc.types_dump_len = 0;
+                                (*p).tc.diag_count = 0;
+                                if (declare::begin(&mut (*p).c, words, bytes, i.unit_count)) {
+                                    declare::set_units(&mut (*p).c, i.units, i.unit_count);
+                                    // P3.4b: every unit's interface names, then declare, then
+                                    // the template bounds once every unit declared, then the field types,
+                                    // then (every unit's fields in) the signatures.
+                                    for (var pass: u8 = 0; pass < 5; pass += 1) {
                                         for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 6);
-                                        }
-                                        body::rewind(&mut (*p).b);
-                                        for (var k: usize = 0; k < units.len(); k += 1) {
-                                            if (root_only && k > 0) {
-                                                body::skip(&mut (*p).b);
-                                            } else {
-                                                check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
-                                            }
-                                        }
-                                        status = declare::finish(&mut (*p).c);
-                                        if (status == declare::checked && !escaped((*p).c.out.as_slice())) {
-                                            (*p).c.out.extend_from_slice((*p).b.out.as_slice());
-                                            (*p).tc.has_checked = true;
-                                            (*p).tc.unit_count = i.unit_count as u32;
-                                        } else if (status == declare::checked) {
-                                            (*p).tc.has_checked = true;
-                                            (*p).tc.unit_count = i.unit_count as u32;
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], pass);
                                         }
                                     }
-                                    table.write(CxfChecked {
-                                        dump: (*p).c.out.as_slice().as_ptr(),
-                                        dump_len: (*p).c.out.len() as u64,
-                                        unsupported: (*p).c.unsupported,
-                                        diag_count: (*p).c.diag_count,
-                                    });
+                                    // Carry (c): the bodies, once every unit's fields + sigs are in.
+                                    body::begin(&mut (*p).b);
+                                    for (var k: usize = 0; k < units.len(); k += 1) {
+                                        check_unit(&mut (*p).c, &mut (*p).b, units[k], 6);
+                                    }
+                                    body::rewind(&mut (*p).b);
+                                    for (var k: usize = 0; k < units.len(); k += 1) {
+                                        if (root_only && k > 0) {
+                                            body::skip(&mut (*p).b);
+                                        } else {
+                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
+                                        }
+                                    }
+                                    status = declare::finish(&mut (*p).c);
                                     if (status == declare::checked) {
+                                        (*p).tc.has_checked = true;
+                                        (*p).tc.unit_count = i.unit_count as u32;
+                                        (*p).tc.types_dump_len = (*p).c.out.len() as u64;
+                                        (*p).tc.diag_count = (*p).c.diag_count;
+                                        if (extend_dump && !escaped((*p).c.out.as_slice())) {
+                                            (*p).c.out.extend_from_slice((*p).b.out.as_slice());
+                                        }
                                         return CxfCheckStatus.checked;
                                     }
                                 }
@@ -908,19 +940,16 @@ export C fn cxf_tables(session: CxfSession*?, out: CxfTables*?): CxfTablesStatus
                 build_tables_cache(&mut (*p).tc, &mut (*p).c);
                 let c_out = (*p).c.out.as_slice();
                 let b_out = (*p).b.out.as_slice();
-                // Note: cxf_check appended b.out onto c.out; types_dump_len stops before b.out when present.
-                var types_len = c_out.len();
-                if (b_out.len() > 0 && types_len >= b_out.len()) {
-                    let tail = c_out[types_len - b_out.len()..types_len];
-                    if (slice::eq<u8>(tail, b_out)) {
-                        types_len -= b_out.len();
-                    }
+                var types_len = (*p).tc.types_dump_len as usize;
+                if (types_len > c_out.len()) {
+                    types_len = c_out.len();
                 }
                 table.write(CxfTables {
                     unit_count: (*p).tc.unit_count,
                     unsupported_units: (*p).c.unsupported,
                     checked_bodies: (*p).b.checked,
                     unsupported_bodies: (*p).b.unsupported,
+                    diag_count: (*p).tc.diag_count,
                     types_dump: c_out.as_ptr(),
                     types_dump_len: types_len as u64,
                     bodies_dump: b_out.as_ptr(),

@@ -3,6 +3,7 @@
 // format) and runs cxf_check, whose `crux-types-3` dump body src/types_dump.cpp writes under
 // --frontend=crux. Shadow mode: the C++ checker still checks; a unit the arena format cannot
 // carry goes over as not exported (the Crux side counts it unsupported).
+#include "codegen/pool.hpp"
 #include "crux.hpp"
 #include "cxf_abi.h"
 #include "frontend_cx/ast_schema.hpp"
@@ -185,11 +186,11 @@ struct CachedUnitArena {
 
 std::shared_ptr<const Exported> cached_dependency_arena(const Program& program, const Unit& unit) {
     thread_local std::unordered_map<std::string, CachedUnitArena> cache;
-    const std::string target_name = program.target ? std::string(program.target->name) : std::string();
+    const std::string target_name =
+        program.target ? std::string(program.target->name) : std::string();
     const Digest digest = hash_bytes(unit.source->text);
     const std::string key = unit.source->path + '\n' + unit.module.name + '\n' + target_name;
-    if (const auto it = cache.find(key);
-        it != cache.end() && it->second.text_digest == digest) {
+    if (const auto it = cache.find(key); it != cache.end() && it->second.text_digest == digest) {
         return it->second.exported;
     }
     if (cache.size() >= 256) {
@@ -222,36 +223,56 @@ std::shared_ptr<const Exported> cached_dependency_arena(const Program& program, 
     return cache.insert_or_assign(key, std::move(entry)).first->second.exported;
 }
 
+thread_local bool g_has_cached_tables = false;
+thread_local CxfTables g_cached_tables{};
+
 bool run_check_program(const Program& program, bool root_only, std::string& body,
-                       std::string& error) {
+                       std::string& error, CxfTables* tables_out = nullptr) {
+    g_has_cached_tables = false;
     CxfSession* session = thread_session();
     if (!session) {
         error = "has no session";
         return false;
     }
-    std::vector<Exported> arenas(program.units.size());
-    std::vector<std::shared_ptr<const Exported>> held(program.units.size());
-    std::vector<CxfAst> views;
-    views.reserve(program.units.size());
-    for (size_t i = 0; i < program.units.size(); ++i) {
+    const size_t unit_count = program.units.size();
+    std::vector<Exported> arenas(unit_count);
+    std::vector<std::shared_ptr<const Exported>> held(unit_count);
+    std::vector<CxfAst> views(unit_count);
+    const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
+    run_pool(workers, unit_count, [&](size_t i) {
         const auto& unit = *program.units[i];
         try {
             // The literal flags are parse results the declare pass never reads.
             ast::export_module(unit.module, false, false, arenas[i].arena);
             arenas[i].exported = true;
-            views.push_back(view_of(arenas[i]));
+            views[i] = view_of(arenas[i]);
         } catch (const ast::Unencodable&) {
             if (root_only && i > 0) {
                 held[i] = cached_dependency_arena(program, unit);
                 arenas[i].exported = held[i]->exported;
-                views.push_back(view_of(*held[i]));
+                views[i] = view_of(*held[i]);
             } else {
                 arenas[i].exported = false;
-                views.push_back(view_of(arenas[i]));
+                views[i] = view_of(arenas[i]);
             }
         }
+        return true;
+    });
+    const Facts facts = program_facts(program, arenas);
+    if (tables_out) {
+        CxfCheckInput input{};
+        input.units = views.data();
+        input.unit_count = views.size();
+        input.words = facts.words.data();
+        input.word_count = facts.words.size();
+        input.bytes = reinterpret_cast<const uint8_t*>(facts.bytes.data());
+        input.byte_len = facts.bytes.size();
+        if (cxf_check_tables(session, &input, tables_out) != CxfTablesStatus_ok) {
+            error = "refused the program";
+            return false;
+        }
+        return true;
     }
-    const auto facts = program_facts(program, arenas);
     CxfChecked out{};
     if (check_facts(session, facts, views, &out, false, false, root_only) !=
             CxfCheckStatus_checked ||
@@ -328,22 +349,61 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&));
 namespace {
 bool prepare_tables_hook(const Program& program, std::string& error) {
     std::string ignored;
-    return check_hook(program, ignored, error);
+    CxfTables tables{};
+    if (!run_check_program(program, false, ignored, error, &tables)) {
+        return false;
+    }
+    g_cached_tables = tables;
+    g_has_cached_tables = true;
+    return true;
 }
 
 bool rehydrate_hook(Program& program, std::string& error) {
-    CxfSession* session = thread_session();
-    if (!session) {
-        error = "has no session";
-        return false;
-    }
     CxfTables tables{};
-    const auto status = cxf_tables(session, &tables);
-    if (status != CxfTablesStatus_ok) {
-        error = status == CxfTablesStatus_empty ? "has no checked tables" : "refused tables export";
+    if (g_has_cached_tables) {
+        tables = g_cached_tables;
+        g_has_cached_tables = false;
+    } else {
+        CxfSession* session = thread_session();
+        if (!session) {
+            error = "has no session";
+            return false;
+        }
+        const CxfTablesStatus status = cxf_tables(session, &tables);
+        if (status != CxfTablesStatus_ok) {
+            error =
+                status == CxfTablesStatus_empty ? "has no checked tables" : "refused tables export";
+            return false;
+        }
+    }
+    const bool had_phases = program.phases_complete;
+    if (!import_program_from_tables(program, tables, error)) {
         return false;
     }
-    return import_program_from_tables(program, tables, error);
+    if (!had_phases && !program.phases_complete && program.body_summaries &&
+        program.body_summaries->lazy_parsed > 0) {
+        auto* s = program.body_summaries;
+        for (size_t i = 0; i < program.units.size(); ++i) {
+            if (i < s->used.size() && s->used[i]) {
+                for (const auto& r : s->used[i]->functions) {
+                    if (r.index < program.units[i]->module.functions.size()) {
+                        program.units[i]->module.functions[r.index].summary_skipped = false;
+                    }
+                }
+                s->used[i] = nullptr;
+            }
+        }
+        s->skipped_units = 0;
+        s->taken.clear();
+        s->lazy_parsed = 0;
+        if (!prepare_tables_hook(program, error)) {
+            return false;
+        }
+        tables = g_cached_tables;
+        g_has_cached_tables = false;
+        return import_program_from_tables(program, tables, error);
+    }
+    return true;
 }
 bool recheck_hook(Program& program, bool executable, bool& needs_full) {
     if (program.units.empty()) {

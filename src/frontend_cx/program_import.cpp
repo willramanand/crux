@@ -3,21 +3,27 @@
 // declarations (eagerly) and Crux-checked bodies (falling back cleanly per-body for any body
 // where the Crux body checker still punts).
 #include "codegen/cgu.hpp"
+#include "codegen/pool.hpp"
 #include "crux.hpp"
 #include "cxf_abi.h"
 #include "frontend_cx/ast_schema.hpp"
 #include "frontend_cx/host.hpp"
+#include "layout.hpp"
 #include "summary.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <charconv>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -146,7 +152,8 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
         if (t.fn_param_type_count > 0 && !t.fn_param_types) {
             return fail_msg(error, "missing function parameter type column");
         }
-        if (t.tparam_count > 0 && (!t.tparam_name_offs || !t.tparam_name_lens || !t.tparam_shapes)) {
+        if (t.tparam_count > 0 &&
+            (!t.tparam_name_offs || !t.tparam_name_lens || !t.tparam_shapes)) {
             return fail_msg(error, "missing function generic parameter columns");
         }
         for (uint32_t k = 0; k < t.fn_count; ++k) {
@@ -254,6 +261,38 @@ bool unquote_text(std::string_view& line, std::string& out) {
     return false;
 }
 
+// Zero-copy fast path for `unquote_text`: returns a slice into `line` when no backslash escapes
+// appear; falls back to decoding into `scratch` otherwise.
+bool unquote_view(std::string_view& line, std::deque<std::string>& scratch, std::string_view& out) {
+    if (line.empty() || line[0] != '"') {
+        return false;
+    }
+    const char* data = line.data() + 1;
+    const size_t rem = line.size() - 1;
+    for (size_t i = 0; i < rem; ++i) {
+        const char c = data[i];
+        if (c == '\\') {
+            std::string& buf = scratch.emplace_back();
+            if (!unquote_text(line, buf)) {
+                scratch.pop_back();
+                return false;
+            }
+            out = buf;
+            return true;
+        }
+        if (c == '"') {
+            out = std::string_view(data, i);
+            size_t adv = 1 + i + 1;
+            if (adv < line.size() && line[adv] == ' ') {
+                ++adv;
+            }
+            line.remove_prefix(adv);
+            return true;
+        }
+    }
+    return false;
+}
+
 std::optional<std::string_view> next_word(std::string_view& line) {
     if (line.empty()) {
         return std::nullopt;
@@ -285,13 +324,13 @@ std::optional<std::string_view> next_line(std::string_view& text) {
 }
 
 struct ParsedField {
-    std::string name;
-    std::string type_name;
+    std::string_view name;
+    std::string_view type_name;
 };
 
 struct ParsedStruct {
-    std::string name;
-    std::string type_name;
+    std::string_view name;
+    std::string_view type_name;
     bool borrows = false;
     bool linear = false;
     bool poisoned = false;
@@ -302,13 +341,13 @@ struct ParsedStruct {
 };
 
 struct ParsedVariant {
-    std::string name;
+    std::string_view name;
     std::vector<ParsedField> fields;
 };
 
 struct ParsedEnum {
-    std::string name;
-    std::string type_name;
+    std::string_view name;
+    std::string_view type_name;
     bool borrows = false;
     bool linear = false;
     bool poisoned = false;
@@ -319,27 +358,27 @@ struct ParsedEnum {
 };
 
 struct ParsedFnDecl {
-    std::string name;
-    std::string link_name;
+    std::string_view name;
+    std::string_view link_name;
     bool poisoned = false;
     bool placeholder = false;
     bool sig_poisoned = false;
     bool has_sig = false;
     std::vector<ParsedField> params;
-    std::string result_type;
+    std::string_view result_type;
     bool never = false;
 };
 
 struct ParsedStorage {
-    std::string name;
+    std::string_view name;
     bool poisoned = false;
-    std::string link_name;
-    std::string type_name;
+    std::string_view link_name;
+    std::string_view type_name;
     bool dllimport = false;
 };
 
 struct ParsedTypesUnit {
-    std::string module_name;
+    std::string_view module_name;
     bool unsupported = false;
     bool tailed = false;
     std::vector<ParsedStruct> structs;
@@ -349,7 +388,8 @@ struct ParsedTypesUnit {
 };
 
 bool parse_types_dump(std::string_view text, uint32_t expected_units,
-                      std::vector<ParsedTypesUnit>& out, std::string& error) {
+                      std::vector<ParsedTypesUnit>& out, std::deque<std::string>& scratch,
+                      std::string& error) {
     out.clear();
     const auto h = next_line(text);
     if (!h || *h != "crux-types-3") {
@@ -389,7 +429,7 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
                 return fail_msg(error, "invalid unit index in types dump");
             }
             cur = &out[static_cast<size_t>(idx)];
-            if (!unquote_text(line, cur->module_name)) {
+            if (!unquote_view(line, scratch, cur->module_name)) {
                 return fail_msg(error, "invalid module name in types dump");
             }
             if (line.starts_with("unsupported")) {
@@ -410,7 +450,8 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
         if (line.starts_with("  struct ")) {
             line.remove_prefix(9);
             ParsedStruct ps;
-            if (!unquote_text(line, ps.name) || !unquote_text(line, ps.type_name)) {
+            if (!unquote_view(line, scratch, ps.name) ||
+                !unquote_view(line, scratch, ps.type_name)) {
                 return fail_msg(error, "malformed struct line in types dump");
             }
             const auto bor = next_word(line);
@@ -428,7 +469,8 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
         } else if (line.starts_with("  enum ")) {
             line.remove_prefix(7);
             ParsedEnum pe;
-            if (!unquote_text(line, pe.name) || !unquote_text(line, pe.type_name)) {
+            if (!unquote_view(line, scratch, pe.name) ||
+                !unquote_view(line, scratch, pe.type_name)) {
                 return fail_msg(error, "malformed enum line in types dump");
             }
             const auto bor = next_word(line);
@@ -446,7 +488,8 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
         } else if (line.starts_with("  fn ")) {
             line.remove_prefix(5);
             ParsedFnDecl pf;
-            if (!unquote_text(line, pf.name) || !unquote_text(line, pf.link_name)) {
+            if (!unquote_view(line, scratch, pf.name) ||
+                !unquote_view(line, scratch, pf.link_name)) {
                 return fail_msg(error, "malformed fn line in types dump");
             }
             const auto pois = next_word(line);
@@ -461,8 +504,8 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
             cur_field_enum = nullptr;
             cur_sig_fn = nullptr;
             line.remove_prefix(16);
-            std::string name;
-            if (!unquote_text(line, name)) {
+            std::string_view name;
+            if (!unquote_view(line, scratch, name)) {
                 return fail_msg(error, "malformed fields struct line");
             }
             cur_field_struct = nullptr;
@@ -480,8 +523,8 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
             cur_field_struct = nullptr;
             cur_sig_fn = nullptr;
             line.remove_prefix(14);
-            std::string name;
-            if (!unquote_text(line, name)) {
+            std::string_view name;
+            if (!unquote_view(line, scratch, name)) {
                 return fail_msg(error, "malformed fields enum line");
             }
             cur_field_enum = nullptr;
@@ -498,14 +541,14 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
         } else if (line.starts_with("    field ") && cur_field_struct) {
             line.remove_prefix(10);
             ParsedField f;
-            if (!unquote_text(line, f.name) || !unquote_text(line, f.type_name)) {
+            if (!unquote_view(line, scratch, f.name) || !unquote_view(line, scratch, f.type_name)) {
                 return fail_msg(error, "malformed struct field line");
             }
-            cur_field_struct->fields.push_back(std::move(f));
+            cur_field_struct->fields.push_back(f);
         } else if (line.starts_with("    variant ") && cur_field_enum) {
             line.remove_prefix(12);
             ParsedVariant v;
-            if (!unquote_text(line, v.name)) {
+            if (!unquote_view(line, scratch, v.name)) {
                 return fail_msg(error, "malformed variant line");
             }
             cur_field_enum->variants.push_back(std::move(v));
@@ -513,16 +556,16 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
                    !cur_field_enum->variants.empty()) {
             line.remove_prefix(12);
             ParsedField f;
-            if (!unquote_text(line, f.name) || !unquote_text(line, f.type_name)) {
+            if (!unquote_view(line, scratch, f.name) || !unquote_view(line, scratch, f.type_name)) {
                 return fail_msg(error, "malformed variant field line");
             }
-            cur_field_enum->variants.back().fields.push_back(std::move(f));
+            cur_field_enum->variants.back().fields.push_back(f);
         } else if (line.starts_with("  sig ")) {
             cur_field_struct = nullptr;
             cur_field_enum = nullptr;
             line.remove_prefix(6);
-            std::string name;
-            if (!unquote_text(line, name)) {
+            std::string_view name;
+            if (!unquote_view(line, scratch, name)) {
                 return fail_msg(error, "malformed sig line");
             }
             cur_sig_fn = nullptr;
@@ -539,13 +582,13 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
         } else if (line.starts_with("    param ") && cur_sig_fn) {
             line.remove_prefix(10);
             ParsedField p;
-            if (!unquote_text(line, p.name) || !unquote_text(line, p.type_name)) {
+            if (!unquote_view(line, scratch, p.name) || !unquote_view(line, scratch, p.type_name)) {
                 return fail_msg(error, "malformed sig param line");
             }
-            cur_sig_fn->params.push_back(std::move(p));
+            cur_sig_fn->params.push_back(p);
         } else if (line.starts_with("    result ") && cur_sig_fn) {
             line.remove_prefix(11);
-            if (!unquote_text(line, cur_sig_fn->result_type)) {
+            if (!unquote_view(line, scratch, cur_sig_fn->result_type)) {
                 return fail_msg(error, "malformed sig result line");
             }
             cur_sig_fn->never = (line == "1");
@@ -555,7 +598,7 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
             cur_sig_fn = nullptr;
             line.remove_prefix(10);
             ParsedStorage st;
-            if (!unquote_text(line, st.name)) {
+            if (!unquote_view(line, scratch, st.name)) {
                 return fail_msg(error, "malformed storage line");
             }
             const auto pois = next_word(line);
@@ -564,12 +607,13 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
             }
             st.poisoned = (*pois == "1");
             if (!st.poisoned) {
-                if (!unquote_text(line, st.link_name) || !unquote_text(line, st.type_name)) {
+                if (!unquote_view(line, scratch, st.link_name) ||
+                    !unquote_view(line, scratch, st.type_name)) {
                     return fail_msg(error, "malformed storage link/type");
                 }
                 st.dllimport = (line == "1");
             }
-            cur->storages.push_back(std::move(st));
+            cur->storages.push_back(st);
         } else if (!line.starts_with("    ")) {
             cur_field_struct = nullptr;
             cur_field_enum = nullptr;
@@ -579,39 +623,77 @@ bool parse_types_dump(std::string_view text, uint32_t expected_units,
     return true;
 }
 
-struct ParsedNode {
+struct FlatNode {
     bool is_stmt = false;
     uint8_t kind = 0;
-    std::string text;
+    std::string_view text;
     Span span{};
-    std::string type_name;
-    std::vector<ParsedNode> children;
+    std::string_view type_name;
+    uint32_t first_child = UINT32_MAX;
+    uint32_t last_child = UINT32_MAX;
+    uint32_t next_sibling = UINT32_MAX;
 };
 
 struct ParsedBody {
     enum class Status { Skipped, Failed, Unsupported, Checked } status = Status::Unsupported;
-    std::string name;
-    std::string reason;
-    std::vector<ParsedNode> roots;
+    std::string_view name;
+    std::string_view reason;
+    std::vector<uint32_t> roots;
 };
 
 struct ParsedBodiesUnit {
     bool unsupported = false;
     std::vector<ParsedBody> bodies;
+    std::vector<FlatNode> nodes;
+    std::deque<std::string> scratch;
 };
 
-bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
-                       std::vector<ParsedBodiesUnit>& out, std::string& error) {
-    out.clear();
-    out.resize(expected_units);
-    const auto h = next_line(text);
-    if (!h || *h != "crux-bodies-1") {
+bool split_bodies_dump_by_unit(std::string_view text, uint32_t expected_units,
+                               std::vector<std::string_view>& slices, std::string& error) {
+    slices.assign(expected_units, {});
+    const auto nl = text.find('\n');
+    const std::string_view first_line = nl == std::string_view::npos ? text : text.substr(0, nl);
+    if (first_line != "crux-bodies-1") {
         return fail_msg(error, "bad crux-bodies-1 header");
     }
-    ParsedBodiesUnit* cur_unit = nullptr;
+    if (nl == std::string_view::npos) {
+        return true;
+    }
+    size_t pos = nl + 1;
+    while (pos < text.size() && text[pos] == '\n') {
+        ++pos;
+    }
+    while (pos < text.size()) {
+        if (!text.substr(pos).starts_with("unit ")) {
+            return fail_msg(error, "unexpected line before unit in bodies dump");
+        }
+        size_t next = text.find("\nunit ", pos + 5);
+        const size_t end = next == std::string_view::npos ? text.size() : next + 1;
+        const std::string_view slice = text.substr(pos, end - pos);
+        const size_t line_end = slice.find('\n');
+        std::string_view header =
+            line_end == std::string_view::npos ? slice : slice.substr(0, line_end);
+        header.remove_prefix(5);
+        const auto idx_tok = next_word(header);
+        uint64_t idx = 0;
+        if (!idx_tok || !parse_u64(*idx_tok, idx) || idx >= expected_units) {
+            return fail_msg(error, "invalid unit index in bodies dump");
+        }
+        slices[static_cast<size_t>(idx)] = slice;
+        pos = end;
+    }
+    return true;
+}
+
+bool parse_bodies_unit_slice(std::string_view text, uint32_t expected_idx, ParsedBodiesUnit& unit,
+                             size_t& unit_nodes, std::string& error) {
+    unit_nodes = 0;
+    if (text.empty()) {
+        return true;
+    }
+    unit.nodes.reserve(text.size() / 24 + 8);
     ParsedBody* cur_body = nullptr;
-    std::vector<std::pair<size_t, ParsedNode*>> stack;
-    size_t total_nodes = 0;
+    std::vector<std::pair<size_t, uint32_t>> stack;
 
     while (auto line_opt = next_line(text)) {
         std::string_view line = *line_opt;
@@ -624,31 +706,30 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
             line.remove_prefix(5);
             const auto idx_tok = next_word(line);
             uint64_t idx = 0;
-            if (!idx_tok || !parse_u64(*idx_tok, idx) || idx >= expected_units) {
+            if (!idx_tok || !parse_u64(*idx_tok, idx) || idx != expected_idx) {
                 return fail_msg(error, "invalid unit index in bodies dump");
             }
-            cur_unit = &out[static_cast<size_t>(idx)];
             if (line == "unsupported") {
-                cur_unit->unsupported = true;
+                unit.unsupported = true;
             } else {
-                std::string mod;
-                if (!unquote_text(line, mod)) {
+                std::string_view mod;
+                if (!unquote_view(line, unit.scratch, mod)) {
                     return fail_msg(error, "malformed unit line in bodies dump");
                 }
                 if (line == "unsupported") {
-                    cur_unit->unsupported = true;
+                    unit.unsupported = true;
                 }
             }
             continue;
         }
-        if (!cur_unit || cur_unit->unsupported) {
+        if (unit.unsupported) {
             continue;
         }
         if (line.starts_with("  body ")) {
             stack.clear();
             line.remove_prefix(7);
             ParsedBody body;
-            if (!unquote_text(line, body.name)) {
+            if (!unquote_view(line, unit.scratch, body.name)) {
                 return fail_msg(error, "malformed body header");
             }
             if (line == "skipped") {
@@ -657,7 +738,7 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
                 body.status = ParsedBody::Status::Failed;
             } else if (line.starts_with("unsupported ")) {
                 body.status = ParsedBody::Status::Unsupported;
-                body.reason = std::string(line.substr(12));
+                body.reason = line.substr(12);
             } else if (line == "unsupported") {
                 body.status = ParsedBody::Status::Unsupported;
             } else if (line.empty()) {
@@ -665,8 +746,8 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
             } else {
                 return fail_msg(error, "unknown body verdict in bodies dump");
             }
-            cur_unit->bodies.push_back(std::move(body));
-            cur_body = &cur_unit->bodies.back();
+            unit.bodies.push_back(std::move(body));
+            cur_body = &unit.bodies.back();
             continue;
         }
         if (!cur_body) {
@@ -686,11 +767,11 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
             return fail_msg(error, "bad indentation in bodies dump");
         }
         const size_t depth = spaces / 2;
-        if (depth > max_body_tree_depth || ++total_nodes > max_parsed_nodes) {
+        if (depth > max_body_tree_depth || ++unit_nodes > max_parsed_nodes) {
             return fail_msg(error, "body tree exceeds depth or node bound");
         }
         line.remove_prefix(spaces);
-        ParsedNode node;
+        FlatNode node;
         if (line.starts_with("s ")) {
             node.is_stmt = true;
             line.remove_prefix(2);
@@ -700,7 +781,8 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
                 return fail_msg(error, "invalid statement kind in bodies dump");
             }
             node.kind = static_cast<uint8_t>(kv);
-            if (!unquote_text(line, node.text) || !unquote_text(line, node.type_name)) {
+            if (!unquote_view(line, unit.scratch, node.text) ||
+                !unquote_view(line, unit.scratch, node.type_name)) {
                 return fail_msg(error, "malformed statement node in bodies dump");
             }
         } else if (line.starts_with("e ")) {
@@ -712,12 +794,12 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
                 return fail_msg(error, "invalid expression kind in bodies dump");
             }
             node.kind = static_cast<uint8_t>(kv);
-            if (!unquote_text(line, node.text)) {
+            if (!unquote_view(line, unit.scratch, node.text)) {
                 return fail_msg(error, "malformed expression text in bodies dump");
             }
             const auto span_tok = next_word(line);
             if (!span_tok || !parse_span(*span_tok, node.span) ||
-                !unquote_text(line, node.type_name)) {
+                !unquote_view(line, unit.scratch, node.type_name)) {
                 return fail_msg(error, "malformed expression span/type in bodies dump");
             }
         } else {
@@ -726,13 +808,57 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
         while (!stack.empty() && stack.back().first >= depth) {
             stack.pop_back();
         }
+        const uint32_t node_idx = static_cast<uint32_t>(unit.nodes.size());
+        unit.nodes.push_back(node);
         if (stack.empty()) {
-            cur_body->roots.push_back(std::move(node));
-            stack.emplace_back(depth, &cur_body->roots.back());
+            cur_body->roots.push_back(node_idx);
         } else {
-            auto* parent = stack.back().second;
-            parent->children.push_back(std::move(node));
-            stack.emplace_back(depth, &parent->children.back());
+            FlatNode& parent = unit.nodes[stack.back().second];
+            if (parent.first_child == UINT32_MAX) {
+                parent.first_child = node_idx;
+            } else {
+                unit.nodes[parent.last_child].next_sibling = node_idx;
+            }
+            parent.last_child = node_idx;
+        }
+        stack.emplace_back(depth, node_idx);
+    }
+    return true;
+}
+
+bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
+                       std::vector<ParsedBodiesUnit>& out, std::string& error) {
+    out.clear();
+    out.resize(expected_units);
+    std::vector<std::string_view> slices;
+    if (!split_bodies_dump_by_unit(text, expected_units, slices, error)) {
+        return false;
+    }
+    std::vector<size_t> node_counts(expected_units, 0);
+    std::vector<std::string> errors(expected_units);
+    std::atomic<bool> ok{true};
+    const size_t workers = expected_units >= 4 ? frontend_workers(expected_units) : 1;
+    run_pool(workers, expected_units, [&](size_t u) {
+        if (!parse_bodies_unit_slice(slices[u], static_cast<uint32_t>(u), out[u], node_counts[u],
+                                     errors[u])) {
+            ok.store(false, std::memory_order_relaxed);
+        }
+        return true;
+    });
+    if (!ok.load(std::memory_order_relaxed)) {
+        for (const auto& msg : errors) {
+            if (!msg.empty()) {
+                error = msg;
+                break;
+            }
+        }
+        return false;
+    }
+    size_t total_nodes = 0;
+    for (size_t c : node_counts) {
+        total_nodes += c;
+        if (total_nodes > max_parsed_nodes) {
+            return fail_msg(error, "body tree exceeds depth or node bound");
         }
     }
     return true;
@@ -778,6 +904,28 @@ class TypeRehydrator {
         }
     }
 
+    // Worker constructor sharing `parent`'s immutable tables for lock-free per-unit rehydration.
+    TypeRehydrator(const TypeRehydrator& parent_cache, Program& program)
+        : program(program), tables(parent_cache.tables), parent(&parent_cache), defer_tuples(true) {
+    }
+
+    const Structure* find_structure(std::string_view name) const {
+        if (const auto found = deferred_structures.find(name); found != deferred_structures.end()) {
+            return found->second;
+        }
+        if (program.structures) {
+            if (const auto found = program.structures->find(name);
+                found != program.structures->end()) {
+                return found->second;
+            }
+        }
+        return nullptr;
+    }
+
+    std::vector<std::unique_ptr<Structure>> take_pending_tuples() {
+        return std::move(pending_tuples);
+    }
+
     Type from_id(uint32_t id, const std::vector<GenericParam>* generics = nullptr) {
         if (id == 0 || id > tables.type_count) {
             return Type{};
@@ -796,10 +944,24 @@ class TypeRehydrator {
             }
         }
         if (!generics) {
-            if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
+            if (parent) {
+                if (const auto found = parent->by_name.find(name); found != parent->by_name.end()) {
+                    return found->second;
+                }
+            }
+            if (const auto found = by_name.find(name); found != by_name.end()) {
                 return found->second;
             }
         }
+        Type result = from_name_uncached(name, generics, depth);
+        if (!generics && depth == 0) {
+            by_name.try_emplace(std::string(name), result);
+        }
+        return result;
+    }
+
+    Type from_name_uncached(std::string_view name, const std::vector<GenericParam>* generics,
+                            size_t depth) {
         if (depth > 256) {
             return Type(TypeName(std::string(name)));
         }
@@ -837,8 +999,8 @@ class TypeRehydrator {
             uint64_t lanes = 0;
             if (comma != std::string_view::npos &&
                 parse_u64(trim_ws(inner.substr(comma + 1)), lanes)) {
-                return Type::simd_of(from_name(trim_ws(inner.substr(0, comma)), generics, depth + 1),
-                                     lanes);
+                return Type::simd_of(
+                    from_name(trim_ws(inner.substr(0, comma)), generics, depth + 1), lanes);
             }
         }
         if (name.starts_with("fn(") || name.starts_with("extern ")) {
@@ -851,19 +1013,19 @@ class TypeRehydrator {
                 return *parsed;
             }
         }
-        if (name.ends_with("?")) {
+        if (name.ends_with('?')) {
             return Type::compose(Type::Optional,
                                  from_name(unwrap_single_parens(name.substr(0, name.size() - 1)),
                                            generics, depth + 1));
         }
-        if (name.ends_with("*")) {
+        if (name.ends_with('*')) {
             if (name.starts_with("const ")) {
                 const auto body = name.substr(6, name.size() - 7);
                 const bool wrapped = body.size() >= 2 && body.front() == '(' &&
                                      find_close_paren(body, 0) == body.size() - 1;
-                if (wrapped || !body.ends_with("*")) {
-                    return Type::compose(Type::ConstPointer,
-                                         from_name(unwrap_single_parens(body), generics, depth + 1));
+                if (wrapped || !body.ends_with('*')) {
+                    return Type::compose(Type::ConstPointer, from_name(unwrap_single_parens(body),
+                                                                       generics, depth + 1));
                 }
             }
             return Type::compose(Type::Pointer,
@@ -871,18 +1033,18 @@ class TypeRehydrator {
                                            generics, depth + 1));
         }
         if (name.ends_with("[]")) {
-            return Type::array(
-                from_name(unwrap_single_parens(name.substr(0, name.size() - 2)), generics, depth + 1),
-                Type::unsized);
+            return Type::array(from_name(unwrap_single_parens(name.substr(0, name.size() - 2)),
+                                         generics, depth + 1),
+                               Type::unsized);
         }
-        if (name.ends_with("]") && name.rfind('[') != std::string_view::npos) {
+        if (name.ends_with(']') && name.rfind('[') != std::string_view::npos) {
             const auto lbrack = find_matching_open(name, '[', ']');
             if (lbrack != std::string_view::npos) {
                 uint64_t len = 0;
                 if (parse_u64(name.substr(lbrack + 1, name.size() - lbrack - 2), len)) {
-                    return Type::array(
-                        from_name(unwrap_single_parens(name.substr(0, lbrack)), generics, depth + 1),
-                        len);
+                    return Type::array(from_name(unwrap_single_parens(name.substr(0, lbrack)),
+                                                 generics, depth + 1),
+                                       len);
                 }
             }
         }
@@ -890,30 +1052,33 @@ class TypeRehydrator {
         // Type::make_composite prints Optional(&T) as "&(T)?" (ends with '?') rather than
         // "(&(T))?".
         if (name.starts_with("&mut ")) {
-            return Type::compose(Type::MutableReference,
-                                 from_name(unwrap_single_parens(name.substr(5)), generics, depth + 1));
+            return Type::compose(
+                Type::MutableReference,
+                from_name(unwrap_single_parens(name.substr(5)), generics, depth + 1));
         }
-        if (name.starts_with("&")) {
-            return Type::compose(Type::SharedReference,
-                                 from_name(unwrap_single_parens(name.substr(1)), generics, depth + 1));
+        if (name.starts_with('&')) {
+            return Type::compose(
+                Type::SharedReference,
+                from_name(unwrap_single_parens(name.substr(1)), generics, depth + 1));
         }
         if (name.starts_with("own ")) {
-            return Type::compose(Type::Owner,
-                                 from_name(unwrap_single_parens(name.substr(4)), generics, depth + 1));
+            return Type::compose(
+                Type::Owner, from_name(unwrap_single_parens(name.substr(4)), generics, depth + 1));
         }
         if (program.structures) {
-            if (const auto found = program.structures->find(std::string(name));
+            if (const auto found = program.structures->find(name);
                 found != program.structures->end() && found->second) {
                 return found->second->type;
             }
         }
         if (program.enumerations) {
-            if (const auto found = program.enumerations->find(std::string(name));
+            if (const auto found = program.enumerations->find(name);
                 found != program.enumerations->end() && found->second) {
                 return found->second->type;
             }
         }
-        if (name.size() >= 2 && name.front() == '(' && find_close_paren(name, 0) == name.size() - 1) {
+        if (name.size() >= 2 && name.front() == '(' &&
+            find_close_paren(name, 0) == name.size() - 1) {
             const auto inner = name.substr(1, name.size() - 2);
             if (split_top_level_comma(inner) != std::string_view::npos) {
                 bool variadic = false;
@@ -926,7 +1091,12 @@ class TypeRehydrator {
                 }
             }
         }
-        if (const auto found = by_name.find(std::string(name)); found != by_name.end()) {
+        if (parent) {
+            if (const auto found = parent->by_name.find(name); found != parent->by_name.end()) {
+                return found->second;
+            }
+        }
+        if (const auto found = by_name.find(name); found != by_name.end()) {
             return found->second;
         }
         return canonical_type(TypeName(std::string(name)));
@@ -935,8 +1105,12 @@ class TypeRehydrator {
   private:
     Program& program;
     const CxfTables& tables;
+    const TypeRehydrator* parent = nullptr;
+    bool defer_tuples = false;
     std::vector<std::optional<Type>> by_id;
-    std::unordered_map<std::string, Type> by_name;
+    StringUnorderedMap<Type> by_name;
+    StringUnorderedMap<const Structure*> deferred_structures;
+    std::vector<std::unique_ptr<Structure>> pending_tuples;
 
     static bool type_has_parameter(const Type& t) {
         if (t.form == Type::Parameter) {
@@ -1020,9 +1194,9 @@ class TypeRehydrator {
                                 t.form = Type::Parameter;
                                 const bool copies =
                                     !assoc.bound.empty() &&
-                                    std::ranges::any_of(assoc.bound.front().bounds, [](const auto& b) {
-                                        return b == "Copy" || b == "Plain";
-                                    });
+                                    std::ranges::any_of(
+                                        assoc.bound.front().bounds,
+                                        [](const auto& b) { return b == "Copy" || b == "Plain"; });
                                 const bool borrows = assoc.ref || borrows_hint;
                                 if (borrows || copies) {
                                     t.traits = std::make_shared<TypeTraits>();
@@ -1057,6 +1231,14 @@ class TypeRehydrator {
             name += elements[i].name.str();
         }
         name += ')';
+        if (parent) {
+            if (const auto found = parent->by_name.find(name); found != parent->by_name.end()) {
+                return found->second;
+            }
+        }
+        if (const auto found = by_name.find(name); found != by_name.end()) {
+            return found->second;
+        }
         if (program.structures) {
             if (const auto found = program.structures->find(name);
                 found != program.structures->end() && found->second) {
@@ -1088,12 +1270,19 @@ class TypeRehydrator {
         instance.type.traits->cleanup = cleanup;
         instance.type.traits->linear = linear;
         instance.type.traits->interior = interior;
-        if (!program.structures) {
-            program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+        const Type result = instance.type;
+        by_name.try_emplace(name, result);
+        if (defer_tuples) {
+            deferred_structures.try_emplace(name, &instance);
+            pending_tuples.push_back(std::move(made));
+        } else {
+            if (!program.structures) {
+                program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
+            }
+            (*program.structures)[name] = &instance;
+            program.tuple_structures.push_back(std::move(made));
         }
-        (*program.structures)[name] = &instance;
-        program.tuple_structures.push_back(std::move(made));
-        return instance.type;
+        return result;
     }
 
     bool id_mentions_param(uint32_t id) const {
@@ -1170,13 +1359,17 @@ class TypeRehydrator {
                 ++paren;
                 break;
             case ')':
-                if (paren > 0) --paren;
+                if (paren > 0) {
+                    --paren;
+                }
                 break;
             case '[':
                 ++brack;
                 break;
             case ']':
-                if (brack > 0) --brack;
+                if (brack > 0) {
+                    --brack;
+                }
                 break;
             default:
                 break;
@@ -1209,19 +1402,25 @@ class TypeRehydrator {
                 ++angle;
                 break;
             case '>':
-                if (angle > 0) --angle;
+                if (angle > 0) {
+                    --angle;
+                }
                 break;
             case '(':
                 ++paren;
                 break;
             case ')':
-                if (paren > 0) --paren;
+                if (paren > 0) {
+                    --paren;
+                }
                 break;
             case '[':
                 ++brack;
                 break;
             case ']':
-                if (brack > 0) --brack;
+                if (brack > 0) {
+                    --brack;
+                }
                 break;
             case ',':
                 if (angle == 0 && paren == 0 && brack == 0) {
@@ -1340,8 +1539,13 @@ class TypeRehydrator {
             return Type{};
         }
         const bool cacheable = !generics && !id_mentions_param(id);
-        if (cacheable && by_id[id]) {
-            return *by_id[id];
+        if (cacheable) {
+            if (parent && id < parent->by_id.size() && parent->by_id[id]) {
+                return *parent->by_id[id];
+            }
+            if (id < by_id.size() && by_id[id]) {
+                return *by_id[id];
+            }
         }
         const uint32_t idx = id - 1;
         const uint8_t kind = tables.type_kinds[idx];
@@ -1355,14 +1559,14 @@ class TypeRehydrator {
         case 1: // k_struct
         case 2: // k_enum
             if (kind == 1 && program.structures) {
-                if (const auto found = program.structures->find(std::string(full_name));
+                if (const auto found = program.structures->find(full_name);
                     found != program.structures->end() && found->second) {
                     result = found->second->type;
                     break;
                 }
             }
             if (kind == 2 && program.enumerations) {
-                if (const auto found = program.enumerations->find(std::string(full_name));
+                if (const auto found = program.enumerations->find(full_name);
                     found != program.enumerations->end() && found->second) {
                     result = found->second->type;
                     break;
@@ -1437,7 +1641,7 @@ class TypeRehydrator {
             result = Type(TypeName(std::string(full_name)));
             break;
         }
-        if (cacheable) {
+        if (cacheable && !by_id.empty()) {
             by_id[id] = result;
         }
         return result;
@@ -1497,49 +1701,62 @@ Type preserve_type_metadata(const Type& existing, Type rehydrated) {
 
 // Rehydrates `Stmt` / `Expr` types in lockstep when the C++ body tree matches Crux's checked
 // tree; returns false if any structural shape differs (triggering fresh tree construction).
-bool overlay_expr(Expr& expr, const ParsedNode& node, TypeRehydrator& types,
-                  const std::vector<GenericParam>* generics) {
-    if (node.is_stmt || static_cast<int>(expr.kind) != static_cast<int>(node.kind) ||
-        expr.args.size() != node.children.size()) {
+bool overlay_expr(Expr& expr, uint32_t node_idx, const std::vector<FlatNode>& nodes,
+                  TypeRehydrator& types, const std::vector<GenericParam>* generics) {
+    const FlatNode& node = nodes[node_idx];
+    if (node.is_stmt || static_cast<int>(expr.kind) != static_cast<int>(node.kind)) {
+        return false;
+    }
+    size_t child_count = 0;
+    for (uint32_t ci = node.first_child; ci != UINT32_MAX; ci = nodes[ci].next_sibling) {
+        ++child_count;
+    }
+    if (expr.args.size() != child_count) {
         return false;
     }
     expr.type = preserve_type_metadata(expr.type, types.from_name(node.type_name, generics));
     if (expr.kind == Expr::Cast) {
         expr.cast_type = preserve_type_metadata(expr.cast_type, expr.type);
     }
-    for (size_t i = 0; i < expr.args.size(); ++i) {
-        if (!expr.args[i] || !overlay_expr(*expr.args[i], node.children[i], types, generics)) {
+    uint32_t ci = node.first_child;
+    for (size_t i = 0; i < expr.args.size(); ++i, ci = nodes[ci].next_sibling) {
+        if (!expr.args[i] || !overlay_expr(*expr.args[i], ci, nodes, types, generics)) {
             return false;
         }
     }
     return true;
 }
 
-bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types,
-                  const std::vector<GenericParam>* generics) {
+bool overlay_stmt(Stmt& st, uint32_t node_idx, const std::vector<FlatNode>& nodes,
+                  TypeRehydrator& types, const std::vector<GenericParam>* generics) {
+    const FlatNode& node = nodes[node_idx];
     if (!node.is_stmt || static_cast<int>(st.kind) != static_cast<int>(node.kind)) {
         return false;
     }
     // Match types_dump.cpp child traversal order: init, condition, place, expr, statements,
     // body, otherwise, increment.
-    size_t idx = 0;
+    uint32_t ci = node.first_child;
     auto next_stmt = [&](Stmt* child) -> bool {
         if (!child) {
             return true;
         }
-        if (idx >= node.children.size() || !node.children[idx].is_stmt) {
+        if (ci == UINT32_MAX || !nodes[ci].is_stmt) {
             return false;
         }
-        return overlay_stmt(*child, node.children[idx++], types, generics);
+        const uint32_t cur = ci;
+        ci = nodes[ci].next_sibling;
+        return overlay_stmt(*child, cur, nodes, types, generics);
     };
     auto next_expr = [&](Expr* child) -> bool {
         if (!child) {
             return true;
         }
-        if (idx >= node.children.size() || node.children[idx].is_stmt) {
+        if (ci == UINT32_MAX || nodes[ci].is_stmt) {
             return false;
         }
-        return overlay_expr(*child, node.children[idx++], types, generics);
+        const uint32_t cur = ci;
+        ci = nodes[ci].next_sibling;
+        return overlay_expr(*child, cur, nodes, types, generics);
     };
     if (!next_stmt(st.init.get()) || !next_expr(st.condition.get()) || !next_expr(st.place.get()) ||
         !next_expr(st.expr.get())) {
@@ -1554,7 +1771,7 @@ bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types,
         !next_stmt(st.increment.get())) {
         return false;
     }
-    if (idx != node.children.size()) {
+    if (ci != UINT32_MAX) {
         return false;
     }
     if (!node.type_name.empty() && node.type_name != "void") {
@@ -1580,15 +1797,140 @@ void seed_literal_expr(Expr& expr, const Type& expected_type) {
     }
 }
 
-// Standalone body builder from Crux's checked `ParsedNode` tree (used when C++ `check()` did not
-// run on the function, e.g. standalone Crux-only lowering tests).
+struct ProgramLookup {
+    StringUnorderedMap<size_t> module_to_unit;
+    std::vector<StringUnorderedMap<const Function*>> unit_fns;
+    std::vector<StringUnorderedMap<const Constant*>> unit_consts;
+    std::vector<StringUnorderedMap<const GlobalDeclaration*>> unit_statics;
+    std::vector<StringUnorderedMap<size_t>> unit_aliases;
+    std::vector<StringUnorderedMap<const Function*>> unit_imported_fns;
+
+    explicit ProgramLookup(const Program& program) {
+        const size_t n = program.units.size();
+        unit_fns.resize(n);
+        unit_consts.resize(n);
+        unit_statics.resize(n);
+        unit_aliases.resize(n);
+        unit_imported_fns.resize(n);
+        for (size_t u = 0; u < n; ++u) {
+            const auto& mod = program.units[u]->module;
+            module_to_unit.try_emplace(mod.name, u);
+            for (const auto& f : mod.functions) {
+                if (!f.default_body_template) {
+                    unit_fns[u].try_emplace(f.name, &f);
+                }
+            }
+            for (const auto& c : mod.constants) {
+                unit_consts[u].try_emplace(c.name, &c);
+            }
+            for (const auto& g : mod.globals) {
+                if (g.is_static || g.c_extern) {
+                    unit_statics[u].try_emplace(g.name, &g);
+                }
+            }
+        }
+        for (size_t u = 0; u < n; ++u) {
+            const auto& unit = *program.units[u];
+            for (const auto& [alias, uidx] : unit.imports) {
+                if (uidx < n) {
+                    unit_aliases[u].try_emplace(alias, uidx);
+                }
+            }
+            for (const auto& [path, uidx] : unit.import_paths) {
+                if (uidx < n) {
+                    unit_aliases[u].try_emplace(path, uidx);
+                }
+            }
+            for (const auto& [alias, sym] : unit.imported_symbols) {
+                if (sym.kind == Unit::ImportedSymbol::Function && sym.unit < n) {
+                    if (const auto it = unit_fns[sym.unit].find(sym.name);
+                        it != unit_fns[sym.unit].end()) {
+                        unit_imported_fns[u].try_emplace(alias, it->second);
+                    }
+                }
+            }
+        }
+    }
+
+    const Unit* target_unit(const Program& program, size_t unit_idx, std::string_view mod) const {
+        if (unit_idx < unit_aliases.size()) {
+            if (const auto it = unit_aliases[unit_idx].find(mod);
+                it != unit_aliases[unit_idx].end()) {
+                return program.units[it->second].get();
+            }
+        }
+        if (const auto it = module_to_unit.find(mod); it != module_to_unit.end()) {
+            return program.units[it->second].get();
+        }
+        return nullptr;
+    }
+
+    std::optional<size_t> target_unit_index(size_t unit_idx, std::string_view mod) const {
+        if (unit_idx < unit_aliases.size()) {
+            if (const auto it = unit_aliases[unit_idx].find(mod);
+                it != unit_aliases[unit_idx].end()) {
+                return it->second;
+            }
+        }
+        if (const auto it = module_to_unit.find(mod); it != module_to_unit.end()) {
+            return it->second;
+        }
+        return std::nullopt;
+    }
+
+    const Function* find_function(const Program& program, size_t unit_idx,
+                                  std::string_view callee) const {
+        if (unit_idx < unit_fns.size()) {
+            if (const auto it = unit_fns[unit_idx].find(callee); it != unit_fns[unit_idx].end()) {
+                return it->second;
+            }
+        }
+        if (unit_idx < unit_imported_fns.size()) {
+            if (const auto it = unit_imported_fns[unit_idx].find(callee);
+                it != unit_imported_fns[unit_idx].end()) {
+                return it->second;
+            }
+        }
+        if (const auto dots = callee.find('.'); dots != std::string_view::npos) {
+            const auto mod = callee.substr(0, dots);
+            const auto member = callee.substr(dots + 1);
+            if (const auto tu = target_unit_index(unit_idx, mod)) {
+                if (const auto it = unit_fns[*tu].find(member); it != unit_fns[*tu].end()) {
+                    return it->second;
+                }
+            }
+            const auto& unit = *program.units[unit_idx];
+            if (const auto sym_it = unit.imported_symbols.find(std::string(mod));
+                sym_it != unit.imported_symbols.end() && sym_it->second.unit < unit_fns.size()) {
+                const std::string qfn = sym_it->second.name + "." + std::string(member);
+                if (const auto it = unit_fns[sym_it->second.unit].find(qfn);
+                    it != unit_fns[sym_it->second.unit].end()) {
+                    return it->second;
+                }
+            }
+        }
+        return nullptr;
+    }
+};
+
+// Standalone body builder from Crux's checked `FlatNode` tree (used when C++ `check()` did not
+// run on the function, or when `overlay_stmt` falls back on shape differences).
 struct BodyBuilder {
     const Program& program;
     const Unit& unit;
+    size_t unit_idx = 0;
+    const ProgramLookup& lookup_tables;
     TypeRehydrator& types;
     const std::vector<GenericParam>* generics = nullptr;
     Type fn_result{};
-    std::vector<std::unordered_map<std::string, int>> scopes;
+    struct BindingEntry {
+        std::string_view name;
+        int symbol = -1;
+        bool is_mutable = false;
+    };
+    std::vector<BindingEntry> bindings;
+    std::vector<size_t> scope_marks;
+    std::vector<bool> sym_mutable;
     int next_symbol = 0;
     std::vector<const Expr*> parsed_exprs;
 
@@ -1625,10 +1967,25 @@ struct BodyBuilder {
         index_parsed_stmt(s->increment.get());
     }
 
+    void sort_parsed_exprs() {
+        std::sort(parsed_exprs.begin(), parsed_exprs.end(), [](const Expr* a, const Expr* b) {
+            if (a->span.start != b->span.start) {
+                return a->span.start < b->span.start;
+            }
+            if (a->span.end != b->span.end) {
+                return a->span.end < b->span.end;
+            }
+            return static_cast<int>(a->kind) < static_cast<int>(b->kind);
+        });
+    }
+
     const Expr* find_parsed_expr(Expr::Kind kind, Span span) const {
-        for (const auto* e : parsed_exprs) {
-            if (e->kind == kind && e->span.start == span.start && e->span.end == span.end) {
-                return e;
+        auto it =
+            std::lower_bound(parsed_exprs.begin(), parsed_exprs.end(), span.start,
+                             [](const Expr* e, size_t start) { return e->span.start < start; });
+        for (; it != parsed_exprs.end() && (*it)->span.start == span.start; ++it) {
+            if ((*it)->kind == kind && (*it)->span.end == span.end) {
+                return *it;
             }
         }
         return nullptr;
@@ -1687,9 +2044,9 @@ struct BodyBuilder {
         for (size_t i = 0; i < e->args.size(); ++i) {
             Type child_hint;
             if ((e->kind == Expr::Unary && e->text == "-") ||
-                (e->kind == Expr::Binary && e->text != "==" && e->text != "!=" &&
-                 e->text != "<" && e->text != "<=" && e->text != ">" && e->text != ">=" &&
-                 e->text != "&&" && e->text != "||")) {
+                (e->kind == Expr::Binary && e->text != "==" && e->text != "!=" && e->text != "<" &&
+                 e->text != "<=" && e->text != ">" && e->text != ">=" && e->text != "&&" &&
+                 e->text != "||")) {
                 child_hint = e->type;
             }
             e->args[i] = rebuild_expr(src->args[i].get(), child_hint);
@@ -1751,7 +2108,7 @@ struct BodyBuilder {
                 !st->expr->type.name.empty() && st->expr->type.name != "void") {
                 st->type = st->expr->type;
             }
-            st->symbol = declare(st->name);
+            st->symbol = declare(st->name, st->mutable_binding);
             break;
         case Stmt::Return:
             st->expr = rebuild_expr(src->expr.get(), fn_result);
@@ -1763,8 +2120,7 @@ struct BodyBuilder {
             break;
         case Stmt::Assign:
             st->place = rebuild_expr(src->place.get(), Type{});
-            st->expr = rebuild_expr(src->expr.get(),
-                                    st->place ? st->place->type : Type{});
+            st->expr = rebuild_expr(src->expr.get(), st->place ? st->place->type : Type{});
             break;
         case Stmt::If:
             st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
@@ -1812,110 +2168,77 @@ struct BodyBuilder {
     }
 
     void push_scope() {
-        scopes.emplace_back();
+        scope_marks.push_back(bindings.size());
     }
     void pop_scope() {
-        if (!scopes.empty()) {
-            scopes.pop_back();
+        if (!scope_marks.empty()) {
+            bindings.resize(scope_marks.back());
+            scope_marks.pop_back();
         }
     }
-    int declare(const std::string& name) {
+    int declare(std::string_view name, bool is_mutable = false) {
         const int sym = next_symbol++;
-        if (!scopes.empty() && !name.empty()) {
-            scopes.back()[name] = sym;
+        sym_mutable.push_back(is_mutable);
+        if (!scope_marks.empty() && !name.empty()) {
+            bindings.push_back({name, sym, is_mutable});
         }
         return sym;
     }
-    int lookup(const std::string& name) const {
-        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-            if (const auto found = it->find(name); found != it->end()) {
-                return found->second;
+    int lookup(std::string_view name, bool* mut_out = nullptr) const {
+        for (size_t i = bindings.size(); i > 0; --i) {
+            if (bindings[i - 1].name == name) {
+                if (mut_out) {
+                    *mut_out = bindings[i - 1].is_mutable;
+                }
+                return bindings[i - 1].symbol;
             }
+        }
+        if (mut_out) {
+            *mut_out = false;
         }
         return -1;
     }
 
     const Unit* target_unit(std::string_view mod) const {
-        if (const auto* target = exact_unit(program, unit, std::string(mod))) {
-            return target;
-        }
-        for (const auto& uptr : program.units) {
-            if (uptr->module.name == mod) {
-                return uptr.get();
-            }
-        }
-        return nullptr;
+        return lookup_tables.target_unit(program, unit_idx, mod);
     }
 
     const Function* find_function(std::string_view callee) const {
-        for (const auto& f : unit.module.functions) {
-            if (f.name == callee) {
-                return &f;
-            }
-        }
-        if (const auto sym_it = unit.imported_symbols.find(std::string(callee));
-            sym_it != unit.imported_symbols.end() &&
-            sym_it->second.kind == Unit::ImportedSymbol::Function &&
-            sym_it->second.unit < program.units.size()) {
-            for (const auto& f : program.units[sym_it->second.unit]->module.functions) {
-                if (f.name == sym_it->second.name) {
-                    return &f;
-                }
-            }
-        }
-        if (const auto dots = callee.find('.'); dots != std::string_view::npos) {
-            const auto mod = callee.substr(0, dots);
-            const auto member = callee.substr(dots + 1);
-            if (const auto* target = target_unit(mod)) {
-                for (const auto& f : target->module.functions) {
-                    if (f.name == member) {
-                        return &f;
-                    }
-                }
-            }
-            if (const auto sym_it = unit.imported_symbols.find(std::string(mod));
-                sym_it != unit.imported_symbols.end() &&
-                sym_it->second.unit < program.units.size()) {
-                const std::string qfn = sym_it->second.name + "." + std::string(member);
-                for (const auto& f : program.units[sym_it->second.unit]->module.functions) {
-                    if (f.name == qfn) {
-                        return &f;
-                    }
-                }
-            }
-        }
-        return nullptr;
+        return lookup_tables.find_function(program, unit_idx, callee);
     }
 
-    bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out) const {
-        auto scan_unit = [&](const Unit& u, std::string_view item) -> bool {
-            for (const auto& c : u.module.constants) {
-                if (c.name == item) {
-                    link_out = c.link_name;
+    bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out,
+                              bool& mut_out) const {
+        auto check_u = [&](size_t uid, std::string_view item) -> bool {
+            if (uid < lookup_tables.unit_consts.size()) {
+                if (const auto it = lookup_tables.unit_consts[uid].find(item);
+                    it != lookup_tables.unit_consts[uid].end()) {
+                    link_out = it->second->link_name;
                     place_out = false;
+                    mut_out = false;
                     return true;
                 }
-            }
-            for (const auto& g : u.module.globals) {
-                if (g.name == item && (g.is_static || g.c_extern)) {
-                    link_out = g.link_name;
+                if (const auto it = lookup_tables.unit_statics[uid].find(item);
+                    it != lookup_tables.unit_statics[uid].end()) {
+                    link_out = it->second->link_name;
                     place_out = true;
+                    mut_out = it->second->mutable_binding;
                     return true;
                 }
             }
             return false;
         };
-        if (scan_unit(unit, name)) {
+        if (check_u(unit_idx, name)) {
             return true;
         }
         if (const auto dots = name.find('.'); dots != std::string_view::npos) {
-            if (const auto* target = target_unit(name.substr(0, dots))) {
-                return scan_unit(*target, name.substr(dots + 1));
+            if (const auto tu = lookup_tables.target_unit_index(unit_idx, name.substr(0, dots))) {
+                return check_u(*tu, name.substr(dots + 1));
             }
         }
         for (const auto& [alias, uidx] : unit.imports) {
             (void)alias;
-            if (uidx < program.units.size() && scan_unit(*program.units[uidx], name)) {
+            if (uidx < program.units.size() && check_u(uidx, name)) {
                 return true;
             }
         }
@@ -1929,7 +2252,7 @@ struct BodyBuilder {
         const Type scrutinee = e.args[0]->type;
         const Enumeration* scrutinee_enum = nullptr;
         if (scrutinee.form == Type::Named && program.enumerations) {
-            const std::string base_name(strip_generic_args(scrutinee.name.str()));
+            const std::string_view base_name = strip_generic_args(scrutinee.name.str());
             if (const auto found = program.enumerations->find(base_name);
                 found != program.enumerations->end()) {
                 scrutinee_enum = found->second;
@@ -1963,14 +2286,18 @@ struct BodyBuilder {
                 }
                 arm->values.push_back(std::move(copied));
             }
+            std::string_view vname = arm->variant;
+            if (const auto dot = vname.rfind('.'); dot != std::string_view::npos) {
+                vname = vname.substr(dot + 1);
+            }
             if (scrutinee.form == Type::Optional && !arm->wildcard) {
-                arm->variant_index = (arm->variant == "some") ? 1 : 0;
+                arm->variant_index = (vname == "some") ? 1 : 0;
                 if (arm->variant_index == 1 && !arm->bindings.empty() && scrutinee.element) {
                     arm->types.push_back(*scrutinee.element);
                     arm->field_indices.push_back(0);
                 }
             } else if (scrutinee.form == Type::Result && !arm->wildcard) {
-                arm->variant_index = (arm->variant == "err") ? 1 : 0;
+                arm->variant_index = (vname == "err") ? 1 : 0;
                 if (!arm->bindings.empty()) {
                     const Type& payload =
                         arm->variant_index == 0
@@ -1981,7 +2308,7 @@ struct BodyBuilder {
                 }
             } else if (scrutinee_enum && !arm->wildcard) {
                 for (size_t vi = 0; vi < scrutinee_enum->variants.size(); ++vi) {
-                    if (scrutinee_enum->variants[vi].name == arm->variant) {
+                    if (scrutinee_enum->variants[vi].name == vname) {
                         arm->variant_index = vi;
                         const auto& vfields = scrutinee_enum->variants[vi].fields;
                         for (size_t bi = 0; bi < arm->bindings.size(); ++bi) {
@@ -2016,11 +2343,17 @@ struct BodyBuilder {
     }
 
     void finalize_expr(Expr& e, const Expr* orig) {
+        if (orig) {
+            e.literal = orig->literal;
+            e.statement_match = orig->statement_match;
+        }
         if (e.kind == Expr::Cast) {
             e.cast_type = e.type;
         } else if (e.kind == Expr::Integer) {
             if (e.type.string_view()) {
                 e.literal = Expr::Literal::Text;
+            } else if (orig && orig->constant) {
+                e.constant = orig->constant;
             } else {
                 uint64_t val = 0;
                 if (parse_u64(e.text, val)) {
@@ -2028,26 +2361,40 @@ struct BodyBuilder {
                 }
             }
         } else if (e.kind == Expr::Float) {
-            char* end_ptr = nullptr;
-            const double fv = std::strtod(e.text.c_str(), &end_ptr);
-            if (end_ptr != e.text.c_str()) {
-                e.floating_constant = fv;
+            if (orig && orig->floating_constant) {
+                e.floating_constant = orig->floating_constant;
+            } else {
+                char* end_ptr = nullptr;
+                const double fv = std::strtod(e.text.c_str(), &end_ptr);
+                if (end_ptr != e.text.c_str()) {
+                    e.floating_constant = fv;
+                }
             }
         } else if (e.kind == Expr::Boolean) {
             e.constant = Wide(e.text == "true" ? 1 : 0);
         } else if (e.kind == Expr::Name) {
-            e.symbol = lookup(e.text);
+            bool mut_flag = false;
+            e.symbol = lookup(e.text, &mut_flag);
             if (e.symbol >= 0) {
                 e.is_place = true;
-            } else if (find_static_or_const(e.text, e.link_name, e.is_place)) {
+                e.mutable_place = mut_flag;
+            } else if (find_static_or_const(e.text, e.link_name, e.is_place, e.mutable_place)) {
             } else if (const auto* fn = find_function(e.text)) {
                 e.link_name = fn->link_name;
             }
         } else if (e.kind == Expr::Index) {
-            e.is_place = !e.args.empty() && e.args[0]->is_place;
+            e.is_place = !e.args.empty() && (e.args[0]->is_place || e.args[0]->type.reference());
+            e.mutable_place =
+                !e.args.empty() &&
+                (e.args[0]->type.reference() ? (e.args[0]->type.form == Type::MutableReference)
+                                             : e.args[0]->mutable_place);
         } else if (e.kind == Expr::Dereference || e.kind == Expr::PlaceValue ||
                    (e.kind == Expr::Unary && e.text == "*")) {
             e.is_place = true;
+            e.mutable_place = !e.args.empty() &&
+                              (e.args[0]->type.form == Type::MutableReference ||
+                               (e.args[0]->type.form == Type::Owner && e.args[0]->mutable_place) ||
+                               e.args[0]->type.form == Type::Pointer);
         } else if (e.kind == Expr::Borrow) {
             e.mutable_place = orig ? orig->mutable_place : (e.type.form == Type::MutableReference);
         } else if (e.kind == Expr::ArrayRepeat) {
@@ -2057,15 +2404,13 @@ struct BodyBuilder {
         } else if (e.kind == Expr::Call) {
             if (const auto* fn = find_function(e.text)) {
                 e.link_name = fn->link_name;
+                e.terminates = fn->never_result;
             }
         } else if (e.kind == Expr::Initializer) {
             const Structure* st = nullptr;
-            if (e.type.form == Type::Named && program.structures) {
-                const std::string base_name(strip_generic_args(e.type.name.str()));
-                if (const auto found = program.structures->find(base_name);
-                    found != program.structures->end()) {
-                    st = found->second;
-                }
+            if (e.type.form == Type::Named) {
+                const std::string_view base_name = strip_generic_args(e.type.name.str());
+                st = types.find_structure(base_name);
             }
             if (orig && orig->field_names.size() == e.args.size()) {
                 e.field_names = orig->field_names;
@@ -2092,7 +2437,7 @@ struct BodyBuilder {
                 vname = vname.substr(dot + 1);
             }
             if (e.type.form == Type::Named && program.enumerations) {
-                const std::string base_name(strip_generic_args(e.type.name.str()));
+                const std::string_view base_name = strip_generic_args(e.type.name.str());
                 if (const auto found = program.enumerations->find(base_name);
                     found != program.enumerations->end() && found->second) {
                     const auto* en = found->second;
@@ -2126,33 +2471,38 @@ struct BodyBuilder {
             while (base.reference() && base.element) {
                 base = *base.element;
             }
-            if (base.form == Type::Named && program.structures) {
-                const std::string base_name(strip_generic_args(base.name.str()));
-                if (const auto found = program.structures->find(base_name);
-                    found != program.structures->end() && found->second) {
-                    for (size_t fi = 0; fi < found->second->fields.size(); ++fi) {
-                        if (found->second->fields[fi].name == e.text) {
+            if (base.form == Type::Named) {
+                const std::string_view base_name = strip_generic_args(base.name.str());
+                if (const Structure* st = types.find_structure(base_name)) {
+                    for (size_t fi = 0; fi < st->fields.size(); ++fi) {
+                        if (st->fields[fi].name == e.text) {
                             e.field_indices.push_back(fi);
                             break;
                         }
                     }
                 }
+                if (e.field_indices.empty() && base_name.starts_with('(')) {
+                    uint64_t fi = 0;
+                    if (parse_u64(e.text, fi)) {
+                        e.field_indices.push_back(static_cast<size_t>(fi));
+                    }
+                }
             }
             e.is_place = e.args[0]->is_place || e.args[0]->type.reference();
+            e.mutable_place = e.args[0]->type.reference()
+                                  ? (e.args[0]->type.form == Type::MutableReference)
+                                  : e.args[0]->mutable_place;
         } else if (e.kind == Expr::MethodCall && !e.args.empty()) {
             Type base = e.args[0]->type;
             while (base.reference() && base.element) {
                 base = *base.element;
             }
             if (base.form == Type::Named) {
-                const std::string base_name(strip_generic_args(base.name.str()));
-                std::string owner_mod, owner_name;
-                if (program.structures) {
-                    if (const auto found = program.structures->find(base_name);
-                        found != program.structures->end() && found->second) {
-                        owner_mod = found->second->module_name;
-                        owner_name = found->second->name;
-                    }
+                const std::string_view base_name = strip_generic_args(base.name.str());
+                std::string_view owner_mod, owner_name;
+                if (const Structure* st = types.find_structure(base_name)) {
+                    owner_mod = st->module_name;
+                    owner_name = st->name;
                 }
                 if (owner_name.empty() && program.enumerations) {
                     if (const auto found = program.enumerations->find(base_name);
@@ -2162,15 +2512,13 @@ struct BodyBuilder {
                     }
                 }
                 if (!owner_name.empty()) {
-                    const std::string mname = owner_name + "." + e.text;
-                    for (const auto& uptr : program.units) {
-                        if (uptr->module.name == owner_mod) {
-                            for (const auto& f : uptr->module.functions) {
-                                if (f.name == mname) {
-                                    e.link_name = f.link_name;
-                                    break;
-                                }
-                            }
+                    if (const auto mod_it = lookup_tables.module_to_unit.find(owner_mod);
+                        mod_it != lookup_tables.module_to_unit.end()) {
+                        const std::string mname = std::string(owner_name) + "." + e.text;
+                        if (const auto fn_it = lookup_tables.unit_fns[mod_it->second].find(mname);
+                            fn_it != lookup_tables.unit_fns[mod_it->second].end()) {
+                            e.link_name = fn_it->second->link_name;
+                            e.terminates = fn_it->second->never_result;
                         }
                     }
                 }
@@ -2180,22 +2528,24 @@ struct BodyBuilder {
         }
     }
 
-    E build_expr(const ParsedNode& node, const Expr* orig = nullptr) {
+    E build_expr(uint32_t node_idx, const std::vector<FlatNode>& nodes,
+                 const Expr* orig = nullptr) {
+        const FlatNode& node = nodes[node_idx];
         auto e = std::make_unique<Expr>();
         e->kind = static_cast<Expr::Kind>(node.kind);
-        e->text = node.text;
+        e->text = std::string(node.text);
         e->span = node.span;
         e->type = types.from_name(node.type_name, generics);
         if (!orig || orig->kind != e->kind) {
             orig = find_parsed_expr(e->kind, e->span);
         }
         size_t expr_child = 0;
-        for (const auto& ch : node.children) {
-            if (!ch.is_stmt) {
-                const Expr* orig_child =
-                    (orig && expr_child < orig->args.size()) ? orig->args[expr_child].get()
-                                                             : nullptr;
-                e->args.push_back(build_expr(ch, orig_child));
+        for (uint32_t ci = node.first_child; ci != UINT32_MAX; ci = nodes[ci].next_sibling) {
+            if (!nodes[ci].is_stmt) {
+                const Expr* orig_child = (orig && expr_child < orig->args.size())
+                                             ? orig->args[expr_child].get()
+                                             : nullptr;
+                e->args.push_back(build_expr(ci, nodes, orig_child));
                 ++expr_child;
             }
         }
@@ -2203,10 +2553,12 @@ struct BodyBuilder {
         return e;
     }
 
-    S build_stmt(const ParsedNode& node, const Stmt* orig = nullptr) {
+    S build_stmt(uint32_t node_idx, const std::vector<FlatNode>& nodes,
+                 const Stmt* orig = nullptr) {
+        const FlatNode& node = nodes[node_idx];
         auto st = std::make_unique<Stmt>();
         st->kind = static_cast<Stmt::Kind>(node.kind);
-        st->name = node.text;
+        st->name = std::string(node.text);
         st->type = types.from_name(node.type_name, generics);
         const Stmt* matched = (orig && orig->kind == st->kind) ? orig : nullptr;
         if (matched) {
@@ -2227,23 +2579,27 @@ struct BodyBuilder {
             st->span = matched->span;
             st->annotation = matched->annotation;
         }
-        size_t idx = 0;
+        uint32_t ci = node.first_child;
         const auto take_stmt = [&](const Stmt* child_orig = nullptr) -> S {
-            if (idx < node.children.size() && node.children[idx].is_stmt) {
-                return build_stmt(node.children[idx++], child_orig);
+            if (ci != UINT32_MAX && nodes[ci].is_stmt) {
+                const uint32_t cur = ci;
+                ci = nodes[ci].next_sibling;
+                return build_stmt(cur, nodes, child_orig);
             }
             return nullptr;
         };
         const auto take_expr = [&](const Expr* child_orig = nullptr) -> E {
-            if (idx < node.children.size() && !node.children[idx].is_stmt) {
-                return build_expr(node.children[idx++], child_orig);
+            if (ci != UINT32_MAX && !nodes[ci].is_stmt) {
+                const uint32_t cur = ci;
+                ci = nodes[ci].next_sibling;
+                return build_expr(cur, nodes, child_orig);
             }
             return nullptr;
         };
         switch (st->kind) {
         case Stmt::Block:
             push_scope();
-            while (idx < node.children.size()) {
+            while (ci != UINT32_MAX) {
                 const Stmt* child_orig =
                     (matched && st->statements.size() < matched->statements.size())
                         ? matched->statements[st->statements.size()].get()
@@ -2262,7 +2618,7 @@ struct BodyBuilder {
                 !st->expr->type.name.empty() && st->expr->type.name != "void") {
                 st->type = st->expr->type;
             }
-            st->symbol = declare(st->name);
+            st->symbol = declare(st->name, st->mutable_binding);
             break;
         case Stmt::Expression:
         case Stmt::Return:
@@ -2286,7 +2642,7 @@ struct BodyBuilder {
                 st->type = *st->condition->type.element;
             }
             push_scope();
-            st->symbol = declare(st->name);
+            st->symbol = declare(st->name, st->mutable_binding);
             st->body = take_stmt(matched ? matched->body.get() : nullptr);
             pop_scope();
             st->otherwise = take_stmt(matched ? matched->otherwise.get() : nullptr);
@@ -2314,15 +2670,13 @@ struct BodyBuilder {
             pop_scope();
             break;
         default:
-            while (idx < node.children.size()) {
-                if (node.children[idx].is_stmt) {
-                    st->statements.push_back(build_stmt(node.children[idx++]));
-                } else {
-                    if (!st->expr) {
-                        st->expr = build_expr(node.children[idx++]);
-                    } else {
-                        ++idx;
-                    }
+            while (ci != UINT32_MAX) {
+                const uint32_t cur = ci;
+                ci = nodes[ci].next_sibling;
+                if (nodes[cur].is_stmt) {
+                    st->statements.push_back(build_stmt(cur, nodes));
+                } else if (!st->expr) {
+                    st->expr = build_expr(cur, nodes);
                 }
             }
             break;
@@ -2357,7 +2711,8 @@ bool drop_fn_releases_field(const TypeTraits& traits, const Type& field) {
     return traits.destructor && !traits.enumeration && field.form == Type::Optional;
 }
 
-template <typename Fields> void settle_nominal_traits(TypeTraits& traits, const Fields& each_field) {
+template <typename Fields>
+void settle_nominal_traits(TypeTraits& traits, const Fields& each_field) {
     traits.copyable = !traits.destructor && !traits.linear_root;
     traits.cleanup = traits.destructor;
     traits.results = false;
@@ -2553,8 +2908,7 @@ void init_generic_params(std::vector<GenericParam>& generics) {
             }
         }
         if (gp.type.form == Type::Parameter && gp.type.traits) {
-            gp.type.traits->copyable =
-                gp.type.traits->copyable || gp.copy_bound || gp.plain_bound;
+            gp.type.traits->copyable = gp.type.traits->copyable || gp.copy_bound || gp.plain_bound;
             gp.type.traits->borrows = gp.type.traits->borrows || gp.ref;
             continue;
         }
@@ -2566,6 +2920,471 @@ void init_generic_params(std::vector<GenericParam>& generics) {
     }
 }
 
+constexpr uint64_t saturated_storage = storage_limit + 1;
+
+uint64_t append_layout_field(StorageLayout& record, StorageLayout field) {
+    const uint64_t align = std::max<uint64_t>(field.align, 1);
+    const uint64_t offset = (record.size + align - 1) / align * align;
+    record.size = std::min(saturated_storage, offset + field.size);
+    record.align = std::max(record.align, align);
+    return offset;
+}
+
+StorageLayout finish_layout_record(StorageLayout record) {
+    const uint64_t align = std::max<uint64_t>(record.align, 1);
+    record.size = (record.size + align - 1) / align * align;
+    record.align = align;
+    return record;
+}
+
+bool measure_standalone_type(const Program& program, std::unordered_set<std::string_view>& active,
+                             const Type& type, StorageLayout& out_layout, size_t& out_depth) {
+    if (type.form == Type::Optional && !type.null_niche()) {
+        if (!type.element) {
+            return false;
+        }
+        StorageLayout inner{};
+        size_t inner_depth = 0;
+        if (!measure_standalone_type(program, active, *type.element, inner, inner_depth)) {
+            return false;
+        }
+        StorageLayout rec{1, 1};
+        append_layout_field(rec, inner);
+        out_layout = finish_layout_record(rec);
+        out_depth = inner_depth + 1;
+        return out_layout.size <= storage_limit && out_depth <= 64;
+    }
+    if (type.form == Type::Result) {
+        if (!type.element || !type.error) {
+            return false;
+        }
+        StorageLayout el{}, err{};
+        size_t d1 = 0, d2 = 0;
+        if (!measure_standalone_type(program, active, *type.element, el, d1) ||
+            !measure_standalone_type(program, active, *type.error, err, d2)) {
+            return false;
+        }
+        StorageLayout rec{4, 4};
+        append_layout_field(rec, el);
+        append_layout_field(rec, err);
+        out_layout = finish_layout_record(rec);
+        out_depth = std::max(d1, d2) + 1;
+        return out_layout.size <= storage_limit && out_depth <= 64;
+    }
+    if (type.slice() || type.interface_reference() || type.owned_closure()) {
+        out_layout = {16, 8};
+        out_depth = 0;
+        return true;
+    }
+    if (type.reference() || type.form == Type::Owner || type.pointer() || type.fn_pointer() ||
+        type.null_niche()) {
+        out_layout = {8, 8};
+        out_depth = 0;
+        return true;
+    }
+    if (type.form == Type::Array) {
+        if (type.length == Type::unsized || !type.element) {
+            out_layout = {};
+            out_depth = 0;
+            return true;
+        }
+        StorageLayout inner{};
+        size_t inner_depth = 0;
+        if (!measure_standalone_type(program, active, *type.element, inner, inner_depth)) {
+            return false;
+        }
+        const uint64_t size = (inner.size != 0 && type.length > saturated_storage / inner.size)
+                                  ? saturated_storage
+                                  : inner.size * type.length;
+        out_layout = {size, inner.align};
+        out_depth = inner_depth + 1;
+        return out_layout.size <= storage_limit && out_depth <= 64;
+    }
+    if (type.name == "void" || type.form == Type::Parameter || type.form == Type::Interface) {
+        out_layout = {0, 1};
+        out_depth = 0;
+        return true;
+    }
+    if (const auto bits = static_cast<uint64_t>(type.bits())) {
+        const uint64_t bytes = (bits + 7) / 8;
+        out_layout = {bytes, bytes};
+        out_depth = 0;
+        return true;
+    }
+    if (type.simd()) {
+        out_layout = simd_layout(type);
+        out_depth = 0;
+        return true;
+    }
+    const std::string_view tname = type.name.str();
+    if (const auto found = program.nominal_layouts->find(tname);
+        found != program.nominal_layouts->end()) {
+        out_layout = found->second;
+        const auto d_it = program.nominal_depths->find(tname);
+        out_depth = d_it != program.nominal_depths->end() ? d_it->second : 0;
+        return true;
+    }
+    if (active.contains(tname)) {
+        return false;
+    }
+    active.insert(tname);
+    size_t depth = 1;
+    auto measure_record = [&](const std::vector<Field>& fields, const Structure* owner,
+                              StorageLayout& rec_out) -> bool {
+        StorageLayout rec{};
+        std::vector<StorageLayout> own;
+        own.reserve(fields.size());
+        for (const auto& field : fields) {
+            StorageLayout inner{};
+            size_t field_depth = 0;
+            if (!measure_standalone_type(program, active, field.type, inner, field_depth)) {
+                return false;
+            }
+            StorageLayout aligned =
+                (owner && program.target)
+                    ? layout::field_layout(inner, *owner, field, *program.target)
+                    : layout::field_aligned(inner, layout::record_alignment(field.annotations));
+            own.push_back(aligned);
+            append_layout_field(rec, aligned);
+            depth = std::max(depth, field_depth + 1);
+            if (rec.size > storage_limit || depth > 64) {
+                return false;
+            }
+        }
+        if (owner && program.target && layout::has_bitfields(*owner)) {
+            rec_out = layout::c_struct_places(*owner, own, *program.target).whole;
+        } else {
+            rec_out = finish_layout_record(rec);
+        }
+        return true;
+    };
+    StorageLayout result{};
+    if (type.traits && type.traits->enumeration) {
+        const auto eit = program.enumerations ? program.enumerations->find(tname)
+                                              : StringUnorderedMap<Enumeration*>::const_iterator{};
+        if (!program.enumerations || eit == program.enumerations->end() || !eit->second ||
+            eit->second->poisoned) {
+            active.erase(tname);
+            return false;
+        }
+        result = {4, 4};
+        for (const auto& variant : eit->second->variants) {
+            StorageLayout vlayout{};
+            if (!measure_record(variant.fields, nullptr, vlayout)) {
+                active.erase(tname);
+                return false;
+            }
+            append_layout_field(result, vlayout);
+            if (result.size > storage_limit) {
+                active.erase(tname);
+                return false;
+            }
+        }
+        result = finish_layout_record(result);
+    } else {
+        const auto sit = program.structures ? program.structures->find(tname)
+                                            : StringUnorderedMap<Structure*>::const_iterator{};
+        if (!program.structures || sit == program.structures->end() || !sit->second ||
+            sit->second->poisoned) {
+            active.erase(tname);
+            return false;
+        }
+        const auto& structure = *sit->second;
+        StorageLayout natural{};
+        if (structure.c_union) {
+            std::vector<StorageLayout> members;
+            members.reserve(structure.fields.size());
+            for (const auto& field : structure.fields) {
+                StorageLayout inner{};
+                size_t field_depth = 0;
+                if (!measure_standalone_type(program, active, field.type, inner, field_depth)) {
+                    active.erase(tname);
+                    return false;
+                }
+                members.push_back(
+                    layout::field_aligned(inner, layout::record_alignment(field.annotations)));
+                depth = std::max(depth, field_depth + 1);
+            }
+            natural = layout::union_of(members);
+        } else if (!measure_record(structure.fields, &structure, natural)) {
+            active.erase(tname);
+            return false;
+        }
+        result = layout::aligned(natural, layout::record_alignment(structure.annotations));
+    }
+    active.erase(tname);
+    if (result.size > storage_limit || depth > 64) {
+        return false;
+    }
+    (*program.nominal_layouts)[std::string(tname)] = result;
+    (*program.nominal_depths)[std::string(tname)] = depth;
+    out_layout = result;
+    out_depth = depth;
+    return true;
+}
+
+bool compute_nominal_layouts(Program& program) {
+    std::unordered_set<std::string_view> active;
+    StorageLayout unused{};
+    size_t unused_depth = 0;
+    for (const auto& uptr : program.units) {
+        for (const auto& s : uptr->module.structures) {
+            if (!s.generics.empty() || s.poisoned) {
+                continue;
+            }
+            if (!measure_standalone_type(program, active, s.type, unused, unused_depth)) {
+                return false;
+            }
+        }
+        for (const auto& e : uptr->module.enumerations) {
+            if (!e.generics.empty() || e.poisoned) {
+                continue;
+            }
+            if (!measure_standalone_type(program, active, e.type, unused, unused_depth)) {
+                return false;
+            }
+        }
+    }
+    for (const auto& tuple : program.tuple_structures) {
+        if (!tuple->generics.empty() && !tuple->type.name.empty()) {
+            continue;
+        }
+        if (!measure_standalone_type(program, active, tuple->type, unused, unused_depth)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_simple_type_name(std::string_view name) {
+    if (name == "<err>") {
+        return false;
+    }
+    size_t pos = 0;
+    while ((pos = name.find('<', pos)) != std::string_view::npos) {
+        const auto is_prefix = [&](std::string_view kw) {
+            if (pos < kw.size() || name.substr(pos - kw.size(), kw.size()) != kw) {
+                return false;
+            }
+            if (pos == kw.size()) {
+                return true;
+            }
+            const unsigned char prev = static_cast<unsigned char>(name[pos - kw.size() - 1]);
+            return !std::isalnum(prev) && prev != '_';
+        };
+        if (!is_prefix("Slice") && !is_prefix("SliceMut") && !is_prefix("Result") &&
+            !is_prefix("Simd")) {
+            return false;
+        }
+        ++pos;
+    }
+    return true;
+}
+
+bool is_simple_const_expr(const Expr* e) {
+    if (!e) {
+        return true;
+    }
+    if (e->kind == Expr::Integer || e->kind == Expr::Float || e->kind == Expr::Boolean) {
+        return true;
+    }
+    if (e->kind == Expr::Unary && e->text == "-" && e->args.size() == 1 && e->args[0]) {
+        return e->args[0]->kind == Expr::Integer || e->args[0]->kind == Expr::Float;
+    }
+    return false;
+}
+
+bool parsed_stmt_is_standalone_safe(const Stmt* s);
+
+bool parsed_expr_is_standalone_safe(const Expr* e) {
+    if (!e) {
+        return true;
+    }
+    if (e->kind == Expr::Try || e->kind == Expr::Await) {
+        return false;
+    }
+    for (const auto& a : e->args) {
+        if (!parsed_expr_is_standalone_safe(a.get())) {
+            return false;
+        }
+    }
+    for (const auto& arm : e->arms) {
+        if (!arm) {
+            continue;
+        }
+        if (!arm->payload_patterns.empty() || arm->is_struct_pattern) {
+            return false;
+        }
+        if (!parsed_expr_is_standalone_safe(arm->guard.get()) ||
+            !parsed_expr_is_standalone_safe(arm->expr.get()) ||
+            !parsed_stmt_is_standalone_safe(arm->body.get())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parsed_stmt_is_standalone_safe(const Stmt* s) {
+    if (!s) {
+        return true;
+    }
+    if (s->for_in) {
+        return false;
+    }
+    if (!parsed_stmt_is_standalone_safe(s->init.get()) ||
+        !parsed_expr_is_standalone_safe(s->condition.get()) ||
+        !parsed_expr_is_standalone_safe(s->place.get()) ||
+        !parsed_expr_is_standalone_safe(s->expr.get()) ||
+        !parsed_stmt_is_standalone_safe(s->body.get()) ||
+        !parsed_stmt_is_standalone_safe(s->otherwise.get()) ||
+        !parsed_stmt_is_standalone_safe(s->increment.get())) {
+        return false;
+    }
+    for (const auto& ch : s->statements) {
+        if (!parsed_stmt_is_standalone_safe(ch.get())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
+                              const std::vector<ParsedTypesUnit>& types_units,
+                              const std::vector<ParsedBodiesUnit>& bodies_units,
+                              const ProgramLookup& lookup_tables) {
+    if (tables.unsupported_units != 0 || tables.unsupported_bodies != 0 || tables.diag_count != 0) {
+        return false;
+    }
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        const auto& unit = *program.units[u];
+        const auto& pt = types_units[u];
+        const auto& pb = bodies_units[u];
+        if (pt.unsupported || pt.tailed || pb.unsupported) {
+            return false;
+        }
+        if (!unit.module.interfaces.empty() || !unit.module.conformances.empty() ||
+            !unit.module.associated_definitions.empty()) {
+            return false;
+        }
+        if (pt.structs.size() != unit.module.structures.size() ||
+            pt.enums.size() != unit.module.enumerations.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < pt.structs.size(); ++i) {
+            const auto& ps = pt.structs[i];
+            const auto& s = unit.module.structures[i];
+            if (s.c_enum || ps.poisoned || ps.placeholder || ps.fields_poisoned ||
+                !ps.has_fields || ps.name != s.name || ps.fields.size() != s.fields.size()) {
+                return false;
+            }
+            if (!program.target &&
+                (s.c_union || layout::packed_cap(s.annotations) != 0 || layout::has_bitfields(s))) {
+                return false;
+            }
+            for (const auto& pf : ps.fields) {
+                if (!is_simple_type_name(pf.type_name)) {
+                    return false;
+                }
+            }
+        }
+        for (size_t i = 0; i < pt.enums.size(); ++i) {
+            const auto& pe = pt.enums[i];
+            const auto& e = unit.module.enumerations[i];
+            if (pe.poisoned || pe.placeholder || pe.fields_poisoned || !pe.has_fields ||
+                pe.name != e.name || pe.variants.size() != e.variants.size()) {
+                return false;
+            }
+            for (size_t vi = 0; vi < pe.variants.size(); ++vi) {
+                if (e.variants[vi].inactive || !e.variants[vi].target_conditions.empty()) {
+                    return false;
+                }
+                for (const auto& pf : pe.variants[vi].fields) {
+                    if (!is_simple_type_name(pf.type_name)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for (const auto& pf : pt.fns) {
+            if (pf.poisoned || pf.placeholder || pf.sig_poisoned || !pf.has_sig) {
+                return false;
+            }
+            for (const auto& p : pf.params) {
+                if (!is_simple_type_name(p.type_name)) {
+                    return false;
+                }
+            }
+            if (!is_simple_type_name(pf.result_type)) {
+                return false;
+            }
+        }
+        for (const auto& pst : pt.storages) {
+            if (pst.poisoned || !is_simple_type_name(pst.type_name)) {
+                return false;
+            }
+        }
+        for (const auto& c : unit.module.constants) {
+            if (!is_simple_type_name(c.type.name.str()) || !is_simple_const_expr(c.expr.get())) {
+                return false;
+            }
+        }
+        for (const auto& g : unit.module.globals) {
+            if ((g.is_static || g.c_extern) && !is_simple_const_expr(g.initializer.get())) {
+                return false;
+            }
+        }
+        size_t bi = 0;
+        for (const auto& f : unit.module.functions) {
+            if (f.async_function || f.const_fn || f.test || f.bench || f.default_body_template ||
+                f.builtin) {
+                return false;
+            }
+            for (const auto& p : f.parameters) {
+                if (p.params) {
+                    return false;
+                }
+            }
+            while (bi < pb.bodies.size() && pb.bodies[bi].name != f.name) {
+                ++bi;
+            }
+            if (bi >= pb.bodies.size()) {
+                return false;
+            }
+            const auto& body = pb.bodies[bi++];
+            if (f.summary_skipped || f.lazy_body.end != 0) {
+                continue;
+            }
+            if (body.status != ParsedBody::Status::Checked || body.roots.size() != 1) {
+                return false;
+            }
+            if (!parsed_stmt_is_standalone_safe(f.body.get())) {
+                return false;
+            }
+        }
+        for (const auto& node : pb.nodes) {
+            if (!is_simple_type_name(node.type_name)) {
+                return false;
+            }
+            if (!node.is_stmt) {
+                if (node.kind == Expr::Try || node.kind == Expr::Await ||
+                    node.kind == Expr::MethodCall) {
+                    return false;
+                }
+                if (node.kind == Expr::Call) {
+                    if (const auto* callee = lookup_tables.find_function(program, u, node.text)) {
+                        if (!callee->generics.empty()) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool import_program_from_tables(Program& program, const CxfTables& tables, std::string& error) {
@@ -2574,9 +3393,10 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
     }
     const bool had_phases = program.phases_complete;
     std::vector<ParsedTypesUnit> types_units;
+    std::deque<std::string> types_scratch;
     const std::string_view types_dump(reinterpret_cast<const char*>(tables.types_dump),
                                       static_cast<size_t>(tables.types_dump_len));
-    if (!parse_types_dump(types_dump, tables.unit_count, types_units, error)) {
+    if (!parse_types_dump(types_dump, tables.unit_count, types_units, types_scratch, error)) {
         return false;
     }
     std::vector<ParsedBodiesUnit> bodies_units;
@@ -2584,6 +3404,14 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                                        static_cast<size_t>(tables.bodies_dump_len));
     if (!parse_bodies_dump(bodies_dump, tables.unit_count, bodies_units, error)) {
         return false;
+    }
+
+    ProgramLookup lookup_tables(program);
+    if (!had_phases &&
+        !can_rehydrate_standalone(program, tables, types_units, bodies_units, lookup_tables)) {
+        // Standalone Crux build cannot cover this program cleanly yet (generics/interfaces/traits
+        // /diagnostics/unsupported construct): leave Program unmutated so C++ check() runs clean.
+        return true;
     }
 
     ensure_nominal_maps(program);
@@ -2595,6 +3423,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 s.module_name = uptr->module.name;
             }
             if (s.type.name == "void" || s.type.name.empty()) {
+                s.type.form = Type::Named;
                 s.type.name = TypeName(s.module_name + "." + s.name);
             }
             init_generic_params(s.generics);
@@ -2605,6 +3434,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 e.module_name = uptr->module.name;
             }
             if (e.type.name == "void" || e.type.name.empty()) {
+                e.type.form = Type::Named;
                 e.type.name = TypeName(e.module_name + "." + e.name);
             }
             init_generic_params(e.generics);
@@ -2674,11 +3504,10 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 }
                 s.module_name = unit.module.name;
                 s.type.form = Type::Named;
-                s.type.name = TypeName(ps.type_name);
+                s.type.name = TypeName(std::string(ps.type_name));
                 ensure_traits(s, ps.borrows, ps.linear, had_phases);
-                (*program.structures)[ps.type_name] = &s;
-                if (ps.has_fields && !ps.fields_poisoned &&
-                    ps.fields.size() == s.fields.size()) {
+                (*program.structures)[std::string(ps.type_name)] = &s;
+                if (ps.has_fields && !ps.fields_poisoned && ps.fields.size() == s.fields.size()) {
                     for (size_t fi = 0; fi < s.fields.size(); ++fi) {
                         if (s.fields[fi].name == ps.fields[fi].name) {
                             s.fields[fi].type = preserve_type_metadata(
@@ -2697,9 +3526,9 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 }
                 e.module_name = unit.module.name;
                 e.type.form = Type::Named;
-                e.type.name = TypeName(pe.type_name);
+                e.type.name = TypeName(std::string(pe.type_name));
                 ensure_traits(e, pe.borrows, pe.linear, had_phases);
-                (*program.enumerations)[pe.type_name] = &e;
+                (*program.enumerations)[std::string(pe.type_name)] = &e;
                 if (pe.has_fields && !pe.fields_poisoned &&
                     pe.variants.size() == e.variants.size()) {
                     for (size_t vi = 0; vi < e.variants.size(); ++vi) {
@@ -2728,7 +3557,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 }
                 const auto& ps = pt.storages[st_idx++];
                 if (ps.name == g.name && !ps.poisoned) {
-                    g.link_name = ps.link_name;
+                    g.link_name = std::string(ps.link_name);
                     g.type = preserve_type_metadata(g.type, types.from_name(ps.type_name));
                     g.dllimport = ps.dllimport;
                     g.unit = u;
@@ -2748,7 +3577,7 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                     continue;
                 }
                 if (!pf.link_name.empty()) {
-                    f.link_name = pf.link_name;
+                    f.link_name = std::string(pf.link_name);
                 }
                 if (pf.has_sig && !pf.sig_poisoned && pf.params.size() == f.parameters.size()) {
                     for (size_t pi = 0; pi < f.parameters.size(); ++pi) {
@@ -2828,8 +3657,8 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 }
             }
             if (tables.fn_results[k] != 0) {
-                f.result = preserve_type_metadata(
-                    f.result, types.from_id(tables.fn_results[k], &f.generics));
+                f.result = preserve_type_metadata(f.result,
+                                                  types.from_id(tables.fn_results[k], &f.generics));
             }
             f.never_result = (tables.fn_nevers[k] != 0);
         }
@@ -2837,15 +3666,34 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
 
     if (!had_phases) {
         settle_program_traits(program);
+        if (!compute_nominal_layouts(program)) {
+            return true;
+        }
+        // P2 b4 / P3.7: evaluate incremental unit summaries once declarations + layouts are
+        // rehydrated, skipping unchanged units' bodies cleanly. If any downstream stale unit had
+        // lazy bodies parsed on demand (`lazy_parsed > 0`), return before mutating any bodies so
+        // `rehydrate_hook` can re-run Crux checking on those newly parsed bodies cleanly.
+        if (program.body_summaries && !program.body_summaries->used.empty()) {
+            for (const size_t idx : program.order) {
+                program.body_summaries->enter_unit(program, idx);
+            }
+            if (program.body_summaries->lazy_parsed > 0) {
+                return true;
+            }
+        }
     }
 
-    // 2. Per-body rehydration where Crux body checker succeeded; clean per-body fallback for any
-    // punted body (and warm summary-skipped / lazily parsed bodies).
-    for (size_t u = 0; u < program.units.size(); ++u) {
+    // 2. Parallel per-unit body rehydration where Crux body checker succeeded; clean per-body
+    // fallback for any punted body when `had_phases` is true.
+    const size_t unit_count = program.units.size();
+    std::vector<std::vector<std::unique_ptr<Structure>>> worker_tuples(unit_count);
+    const size_t workers = unit_count >= 4 ? frontend_workers(unit_count) : 1;
+    run_pool(workers, unit_count, [&](size_t u) {
         const auto& pb = bodies_units[u];
         if (pb.unsupported) {
-            continue;
+            return true;
         }
+        TypeRehydrator unit_types(types, program);
         auto& fns = program.units[u]->module.functions;
         size_t bi = 0;
         for (auto& f : fns) {
@@ -2860,28 +3708,56 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 continue;
             }
             if (body.status != ParsedBody::Status::Checked || body.roots.size() != 1) {
-                // Per-body fallback for `unsupported` / `skipped` / `failed`.
                 continue;
             }
             if (had_phases && f.body &&
-                overlay_stmt(*f.body, body.roots[0], types, &f.generics)) {
+                overlay_stmt(*f.body, body.roots[0], pb.nodes, unit_types, &f.generics)) {
                 continue;
             }
             if (had_phases) {
-                // C++ check already produced a valid checked body for a node whose extra side
-                // fields (e.g. MatchArm patterns) aren't in crux-bodies-1 yet: keep it.
                 continue;
             }
             // Standalone rebuild from Crux's checked body tree (pre-check Program).
             const S saved_body = std::move(f.body);
-            BodyBuilder builder{program, *program.units[u], types, &f.generics, f.result, {}, 0, {}};
+            BodyBuilder builder{program,    *program.units[u],
+                                u,          lookup_tables,
+                                unit_types, &f.generics,
+                                f.result,   {},
+                                {},         {},
+                                0,          {}};
             builder.index_parsed_stmt(saved_body.get());
+            builder.sort_parsed_exprs();
             builder.push_scope();
             for (auto& p : f.parameters) {
-                p.symbol = builder.declare(p.name);
+                p.symbol = builder.declare(p.name, p.mutable_binding);
             }
-            f.body = builder.build_stmt(body.roots[0], saved_body.get());
+            f.body = builder.build_stmt(body.roots[0], pb.nodes, saved_body.get());
             builder.pop_scope();
+        }
+        worker_tuples[u] = unit_types.take_pending_tuples();
+        return true;
+    });
+
+    bool added_tuples = false;
+    for (auto& vec : worker_tuples) {
+        for (auto& made : vec) {
+            if (!made) {
+                continue;
+            }
+            const std::string& name = made->name;
+            if (const auto found = program.structures->find(name);
+                found == program.structures->end()) {
+                (*program.structures)[name] = made.get();
+                program.tuple_structures.push_back(std::move(made));
+                added_tuples = true;
+            }
+        }
+    }
+    if (!had_phases && added_tuples) {
+        settle_program_traits(program);
+        if (!compute_nominal_layouts(program)) {
+            program.phases_complete = false;
+            return true;
         }
     }
 
@@ -2958,12 +3834,14 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
         return false;
     }
     // Verify generic params, tuple structures, and destructor traits were populated standalone.
-    if (!program.structures || program.structures->find("(i32, i32)") == program.structures->end()) {
+    if (!program.structures ||
+        program.structures->find("(i32, i32)") == program.structures->end()) {
         return false;
     }
     const auto guard_it = program.structures->find("math.Guard");
-    if (guard_it == program.structures->end() || !guard_it->second || !guard_it->second->type.traits ||
-        !guard_it->second->type.traits->destructor || !guard_it->second->type.traits->cleanup) {
+    if (guard_it == program.structures->end() || !guard_it->second ||
+        !guard_it->second->type.traits || !guard_it->second->type.traits->destructor ||
+        !guard_it->second->type.traits->cleanup) {
         return false;
     }
     bool verified_generic = false;
@@ -2971,9 +3849,8 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
         if (f.name == "id") {
             verified_generic = f.generics.size() == 1 && f.generics[0].copy_bound &&
                                f.generics[0].type.form == Type::Parameter &&
-                               f.generics[0].type.copyable() &&
-                               f.parameters.size() == 1 && f.parameters[0].type.copyable() &&
-                               f.result.copyable();
+                               f.generics[0].type.copyable() && f.parameters.size() == 1 &&
+                               f.parameters[0].type.copyable() && f.result.copyable();
         }
     }
     if (!verified_generic) {
@@ -3039,55 +3916,62 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
                                t.unit_count = 99;
                            }
                        }) &&
-           must_reject("type_kinds", [&](CxfTables& t) {
-               if (t.type_count > 0) {
-                   t.type_kinds = &bad_kind;
-               } else {
-                   t.unit_count = 99;
-               }
-           }) &&
-           must_reject("type_a", [&](CxfTables& t) {
-               static std::vector<uint8_t> k;
-               static std::vector<uint32_t> a;
-               k.assign(t.type_kinds, t.type_kinds + t.type_count);
-               a.assign(t.type_a, t.type_a + t.type_count);
-               k[0] = 5;
-               a[0] = bad_a;
-               t.type_kinds = k.data();
-               t.type_a = a.data();
-           }) &&
-           must_reject("type_cycle", [&](CxfTables& t) {
-               static std::vector<uint8_t> k;
-               static std::vector<uint32_t> a;
-               k.assign(t.type_kinds, t.type_kinds + t.type_count);
-               a.assign(t.type_a, t.type_a + t.type_count);
-               k[0] = 5;
-               a[0] = self_a;
-               t.type_kinds = k.data();
-               t.type_a = a.data();
-           }) &&
-           must_reject("fn_units", [&](CxfTables& t) {
-               if (t.fn_count > 0) {
-                   t.fn_units = &bad_fn_unit;
-               } else {
-                   t.unit_count = 99;
-               }
-           }) &&
-           must_reject("fn_results", [&](CxfTables& t) {
-               if (t.fn_count > 0) {
-                   t.fn_results = &bad_fn_res;
-               } else {
-                   t.unit_count = 99;
-               }
-           }) &&
-           must_reject("bad_types_dump", [&](CxfTables& t) {
-               t.types_dump = reinterpret_cast<const uint8_t*>(bad_types_dump.data());
-               t.types_dump_len = bad_types_dump.size();
-           }) &&
-           must_reject("bad_bodies_dump", [&](CxfTables& t) {
-               t.bodies_dump = reinterpret_cast<const uint8_t*>(bad_bodies_dump.data());
-               t.bodies_dump_len = bad_bodies_dump.size();
-           }) &&
+           must_reject("type_kinds",
+                       [&](CxfTables& t) {
+                           if (t.type_count > 0) {
+                               t.type_kinds = &bad_kind;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
+           must_reject("type_a",
+                       [&](CxfTables& t) {
+                           static std::vector<uint8_t> k;
+                           static std::vector<uint32_t> a;
+                           k.assign(t.type_kinds, t.type_kinds + t.type_count);
+                           a.assign(t.type_a, t.type_a + t.type_count);
+                           k[0] = 5;
+                           a[0] = bad_a;
+                           t.type_kinds = k.data();
+                           t.type_a = a.data();
+                       }) &&
+           must_reject("type_cycle",
+                       [&](CxfTables& t) {
+                           static std::vector<uint8_t> k;
+                           static std::vector<uint32_t> a;
+                           k.assign(t.type_kinds, t.type_kinds + t.type_count);
+                           a.assign(t.type_a, t.type_a + t.type_count);
+                           k[0] = 5;
+                           a[0] = self_a;
+                           t.type_kinds = k.data();
+                           t.type_a = a.data();
+                       }) &&
+           must_reject("fn_units",
+                       [&](CxfTables& t) {
+                           if (t.fn_count > 0) {
+                               t.fn_units = &bad_fn_unit;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
+           must_reject("fn_results",
+                       [&](CxfTables& t) {
+                           if (t.fn_count > 0) {
+                               t.fn_results = &bad_fn_res;
+                           } else {
+                               t.unit_count = 99;
+                           }
+                       }) &&
+           must_reject("bad_types_dump",
+                       [&](CxfTables& t) {
+                           t.types_dump = reinterpret_cast<const uint8_t*>(bad_types_dump.data());
+                           t.types_dump_len = bad_types_dump.size();
+                       }) &&
+           must_reject("bad_bodies_dump",
+                       [&](CxfTables& t) {
+                           t.bodies_dump = reinterpret_cast<const uint8_t*>(bad_bodies_dump.data());
+                           t.bodies_dump_len = bad_bodies_dump.size();
+                       }) &&
            cxf_tables(nullptr, &tables) == CxfTablesStatus_invalid &&
            cxf_tables(session, nullptr) == CxfTablesStatus_invalid;
 }

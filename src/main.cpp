@@ -100,7 +100,8 @@ void help() {
                  "thread), --no-incremental (build: read no cache, like a clean build; "
                  "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
                  "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
-                 "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; CRUX_FRONTEND), "
+                 "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; "
+                 "CRUX_FRONTEND), "
                  "--progress=auto|always|never (stage progress on stderr; default auto = a "
                  "terminal only; CRUX_PROGRESS)\n";
 }
@@ -1356,7 +1357,8 @@ static int run_compiler(int argc, char** argv) {
                 std::unordered_set<std::string> seen;
                 auto add_always = [&](const fs::path& path) {
                     if (!path.empty() && seen.insert(path.string()).second) {
-                        output_guard_cache.always.push_back({path});
+                        output_guard_cache.always.push_back(
+                            GuardEntry{path, false, false, std::nullopt, std::nullopt});
                     }
                 };
                 add_always(source_plan_path);
@@ -1458,20 +1460,71 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         program.library_build = library;
-        if (frontend == "crux" && command != "check" && command != "doc") {
-            timings.measure("cx.check", [&] {
-                std::string error;
-                if (!prepare_program_tables(program, error)) {
-                    source.fail("E9000",
-                                "internal compiler error: Crux frontend checker " + error +
-                                    "; please report",
-                                {0, 0});
+        const bool is_exec = command != "check" && !test_build && !bench_build && !library;
+        bool has_entry_main = !is_exec;
+        if (is_exec && !program.units.empty()) {
+            for (const auto& f : program.units[0]->module.functions) {
+                if (f.name == "main") {
+                    has_entry_main = f.generics.empty() && f.parameters.empty() &&
+                                     (f.result.name.empty() || f.result.name == "void" ||
+                                      f.result.name == "i32");
+                    break;
                 }
-            });
+            }
         }
-        timings.measure("resolve_and_typecheck", [&] {
-            check(program, command != "check" && !test_build && !bench_build && !library);
-        });
+        const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
+        const bool want_crux_tables = frontend == "crux" && command != "check" && command != "doc";
+        const bool crux_standalone =
+            want_crux_tables && !dump_active && !syntax_failed && !library && !test_build &&
+            !bench_build && has_entry_main && layout_path.empty() && !lint_check && !doc_check &&
+            !doc_command && panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+            !environment_value("CRUX_INTERNAL_BORROW_FACTS");
+        bool rehydrated = false;
+        if (crux_standalone) {
+            timings.measure("resolve_and_typecheck", [&] {
+                {
+                    StageScope decl_scope("resolve_and_typecheck.declare");
+                    timings.measure("cx.check", [&] {
+                        std::string error;
+                        if (!prepare_program_tables(program, error)) {
+                            source.fail("E9000",
+                                        "internal compiler error: Crux frontend checker " + error +
+                                            "; please report",
+                                        {0, 0});
+                        }
+                    });
+                }
+                {
+                    StageScope body_scope("resolve_and_typecheck.bodies");
+                    timings.measure("cx.import", [&] {
+                        std::string error;
+                        if (!rehydrate_program_from_crux(program, error)) {
+                            source.fail("E9000",
+                                        "internal compiler error: Crux program import " + error +
+                                            "; please report",
+                                        {0, 0});
+                        }
+                    });
+                }
+                rehydrated = program.phases_complete;
+            });
+            if (!rehydrated) {
+                timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+            }
+        } else {
+            if (want_crux_tables) {
+                timings.measure("cx.check", [&] {
+                    std::string error;
+                    if (!prepare_program_tables(program, error)) {
+                        source.fail("E9000",
+                                    "internal compiler error: Crux frontend checker " + error +
+                                        "; please report",
+                                    {0, 0});
+                    }
+                });
+            }
+            timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+        }
         timings.counters.modules_checked = program.units.size();
         if (library && !syntax_failed) {
             // RF2.a1 (D-C379): one root, one artifact kind; a library has no entry shim.
@@ -1498,7 +1551,7 @@ static int run_compiler(int argc, char** argv) {
             active.clear();
             throw Stop{};
         }
-        if (frontend == "crux" && command != "check" && command != "doc") {
+        if (want_crux_tables && !rehydrated) {
             timings.measure("cx.import", [&] {
                 std::string error;
                 if (!rehydrate_program_from_crux(program, error)) {

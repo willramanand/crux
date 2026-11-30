@@ -726,7 +726,7 @@ bool summaries_selftest() {
     auto make_digest = [](uint8_t seed) {
         Digest d{};
         for (size_t i = 0; i < d.size(); ++i) {
-            d[i] = static_cast<uint8_t>(seed * 31U + i);
+            d[i] = static_cast<uint8_t>(static_cast<uint64_t>(seed) * 31ULL + i);
         }
         return d;
     };
@@ -779,16 +779,23 @@ bool summaries_selftest() {
         "crux-summary-3\nbad\n",
         "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0", // no trailing newline
         "crux-summary-3\nunit " + std::string(64, 'A') + " " + h64b + " " + h64c + " 0\n",
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 01\n", // leading zero
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 01\n",      // leading zero
         "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1000000\n", // count > bytes/5
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 2\nfn 1 - - 1:a\nfn 1 - - 1:b\n", // non-ascending fn
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 - 10:10 1:a\n", // start >= end
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c +
+            " 2\nfn 1 - - 1:a\nfn 1 - - 1:b\n", // non-ascending fn
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c +
+            " 1\nfn 0 - 10:10 1:a\n", // start >= end
         "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 2 - 1:a\n", // bad bit
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 1\nfn 0 - - 5:a\n", // len mismatch
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64a + " " + h64d + " " + h64e + " 0\n", // dup predict
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64d + " " + h64e + " " + h64c + " 0\n", // dup source
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64a + "\n", // self dep
-        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64f + "\ndep " + h64d + "\n", // descending dep
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c +
+            " 1\nfn 0 - - 5:a\n", // len mismatch
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64a + " " + h64d +
+            " " + h64e + " 0\n", // dup predict
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\nunit " + h64d + " " + h64e +
+            " " + h64c + " 0\n", // dup source
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64a +
+            "\n", // self dep
+        "crux-summary-3\nunit " + h64a + " " + h64b + " " + h64c + " 0\ndep " + h64f + "\ndep " +
+            h64d + "\n", // descending dep
     };
     for (const auto& bad : bad_reads) {
         if (read_status(bad, bad.size() + 64) != CxfSummaryStatus_invalid) {

@@ -7,7 +7,7 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 12,
+    current = 13,
 }
 
 /// `cxf_tables` results (P3.6): exports Crux checker declaration and body tables for lowering
@@ -26,6 +26,7 @@ pub c struct CxfTables {
     pub unsupported_units: u32;
     pub checked_bodies: u32;
     pub unsupported_bodies: u32;
+    pub diag_count: u32;
     pub types_dump: (const u8*)?;
     pub types_dump_len: u64;
     pub bodies_dump: (const u8*)?;

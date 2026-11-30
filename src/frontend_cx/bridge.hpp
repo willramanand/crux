@@ -39,6 +39,8 @@ void install_borrow_checker();
 // P3.7 (D-P3.14): registers the Crux incremental recheck hook (crux.hpp set_recheck_hook) for
 // LSP root rechecks when CRUX_FRONTEND != "cxx". Inlined via install_checker() so absent.cpp stays
 // untouched for cruxc0 and CRUX_FRONTEND_CX=OFF builds.
-inline void install_recheck() { install_checker(); }
+inline void install_recheck() {
+    install_checker();
+}
 } // namespace frontend_cx
 } // namespace crux
