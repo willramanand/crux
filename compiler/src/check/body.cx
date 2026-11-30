@@ -3259,8 +3259,13 @@ fn field_of(b: &mut B, cx: &mut C, t: u32, field: Slice<u8>, s: u32, x: u32): u3
         return t_none;
     }
     if (declare::is_c_union(cx, id)) {
-        punt(b, "member-union".bytes());
-        return t_none;
+        if (b.unsafe_depth == 0) {
+            say(b, "c union member '".bytes());
+            say(b, field);
+            say(b, "' access requires an `unsafe { }` block (no active member is tracked)".bytes());
+            fail(b, "E0612".bytes(), s, x);
+            return t_none;
+        }
     }
     let first = declare::struct_init_fields(cx, id);
     if (first == 0) {
@@ -8425,6 +8430,17 @@ fn generic_type_ok(cx: &mut C, t: u32, depth: u32): bool {
         }
         return true;
     }
+    if (k == table::k_fn) {
+        let pc = declare::fn_ptr_params(cx, t);
+        for (var j: u32 = 0; j < pc; j += 1) {
+            let p = declare::fn_ptr_param(cx, t, j);
+            if (!generic_type_ok(cx, p, depth + 1)) {
+                return false;
+            }
+        }
+        let r = declare::fn_ptr_result(cx, t);
+        return generic_type_ok(cx, r, depth + 1);
+    }
     let element = declare::type_operand(cx, t);
     if (k == table::k_result) {
         let error = declare::type_second(cx, t);
@@ -12888,6 +12904,17 @@ fn g_unbound(cx: &mut C, tp: u32, count: u32, t: u32, bound: Slice<u32>): bool {
         }
         return false;
     }
+    if (k == table::k_fn) {
+        let pc = declare::fn_ptr_params(cx, t);
+        for (var j: u32 = 0; j < pc; j += 1) {
+            let p = declare::fn_ptr_param(cx, t, j);
+            if (g_unbound(cx, tp, count, p, bound)) {
+                return true;
+            }
+        }
+        let r = declare::fn_ptr_result(cx, t);
+        return g_unbound(cx, tp, count, r, bound);
+    }
     let element = declare::type_operand(cx, t);
     if (k == table::k_result) {
         let error = declare::type_second(cx, t);
@@ -12937,6 +12964,25 @@ fn g_unify(cx: &mut C, tp: u32, count: u32, pattern: u32, actual: u32, bound: &m
             }
         }
         return true;
+    }
+    if (k == table::k_fn) {
+        if (ka != table::k_fn) {
+            return false;
+        }
+        let pc = declare::fn_ptr_params(cx, pattern);
+        if (declare::fn_ptr_params(cx, actual) != pc) {
+            return false;
+        }
+        for (var j: u32 = 0; j < pc; j += 1) {
+            let wp = declare::fn_ptr_param(cx, pattern, j);
+            let gp = declare::fn_ptr_param(cx, actual, j);
+            if (!g_unify(cx, tp, count, wp, gp, bound)) {
+                return false;
+            }
+        }
+        let wr = declare::fn_ptr_result(cx, pattern);
+        let gr = declare::fn_ptr_result(cx, actual);
+        return g_unify(cx, tp, count, wr, gr, bound);
     }
     let reborrow = k == table::k_shared && ka == table::k_mut;
     if (k != ka && !reborrow) {
