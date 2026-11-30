@@ -2832,6 +2832,12 @@ void spell_item_paths(const Program& program, Source& root, size_t start);
 // the result may differ from a full check's (a reclaimed shape, D242).
 void forget_root_checking(Program& program);
 void recheck_root(Program& program, bool executable, bool& needs_full);
+// P3.7 (D-P3.14): optional Crux incremental recheck hook for the editor root recheck
+// (behind CRUX_FRONTEND != "cxx"); returns true when handled (setting `needs_full`),
+// false to fall back to C++ `recheck_root`.
+using RecheckHook = bool (*)(Program& program, bool executable, bool& needs_full);
+void set_recheck_hook(RecheckHook hook);
+bool try_recheck_hook(Program& program, bool executable, bool& needs_full);
 // Returns the borrow-check work units spent, summed over function bodies (borrow-stopgap.md).
 // Adds each checked body's work units to `work` (also a body refused over its budget, D100).
 // `root_only` (editor root recheck): borrow-checks units[0] alone, the other units' results

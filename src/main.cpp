@@ -100,7 +100,7 @@ void help() {
                  "thread), --no-incremental (build: read no cache, like a clean build; "
                  "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
                  "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
-                 "--frontend=cxx|crux (default cxx; CRUX_FRONTEND), "
+                 "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; CRUX_FRONTEND), "
                  "--progress=auto|always|never (stage progress on stderr; default auto = a "
                  "terminal only; CRUX_PROGRESS)\n";
 }
@@ -499,8 +499,18 @@ static int run_compiler(int argc, char** argv) {
     // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
     // would; the records are still written.
     bool no_incremental = incremental_disabled_by_environment();
-    // P3.0 (frontend-crux.md): `--frontend=cxx|crux`, else CRUX_FRONTEND, else cxx.
-    std::string frontend = frontend_from_environment();
+    // P3.7 (D-P3.17, D-P3.14): `--frontend=cxx|crux`, else CRUX_FRONTEND, else `crux` for
+    // check/build/run in cruxc (`doc` and `cruxc0` stay on `cxx`).
+    auto default_frontend = [&]() -> std::string {
+        if (const auto env = environment_value("CRUX_FRONTEND"); env && !env->empty()) {
+            if (!frontend_cx::linked() && *env == "crux") {
+                return "cxx";
+            }
+            return *env;
+        }
+        return frontend_cx::linked() && command != "doc" ? "crux" : "cxx";
+    };
+    std::string frontend = default_frontend();
     // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
     // never import, loaded anyway so their tests run.
     std::string test_modules_path;
@@ -1448,7 +1458,7 @@ static int run_compiler(int argc, char** argv) {
         }
         active = "types";
         program.library_build = library;
-        if (frontend == "crux" && command != "check") {
+        if (frontend == "crux" && command != "check" && command != "doc") {
             timings.measure("cx.check", [&] {
                 std::string error;
                 if (!prepare_program_tables(program, error)) {
@@ -1488,7 +1498,7 @@ static int run_compiler(int argc, char** argv) {
             active.clear();
             throw Stop{};
         }
-        if (frontend == "crux" && command != "check") {
+        if (frontend == "crux" && command != "check" && command != "doc") {
             timings.measure("cx.import", [&] {
                 std::string error;
                 if (!rehydrate_program_from_crux(program, error)) {

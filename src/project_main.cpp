@@ -1115,6 +1115,12 @@ std::optional<InProcessHit> noop_in_process(
             return std::nullopt;
         }
         crux::NoopRequest request;
+        // P3.7 (D-P3.17): cruxc defaults to `crux` unless CRUX_FRONTEND overrides it.
+        if (const auto env = crux::environment_value("CRUX_FRONTEND"); env && !env->empty()) {
+            request.frontend = *env;
+        } else {
+            request.frontend = "crux";
+        }
         request.toolchain = crux::noop_toolchain(compiler);
         // As cruxc derives them from `build <entry> --source-plan P --cache-root C -o D`.
         request.source_path = fs::absolute(entry_source).lexically_normal().string();

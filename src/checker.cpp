@@ -29492,6 +29492,13 @@ void forget_root_checking(Program& program) {
     program.alias_targets_resolving = 0;
     program.navigating = false;
 }
+static RecheckHook g_recheck_hook = nullptr;
+void set_recheck_hook(RecheckHook hook) {
+    g_recheck_hook = hook;
+}
+bool try_recheck_hook(Program& program, bool executable, bool& needs_full) {
+    return g_recheck_hook && g_recheck_hook(program, executable, needs_full);
+}
 void recheck_root(Program& program, bool executable, bool& needs_full) {
     needs_full = false;
     const auto reclaimed = [&] {
