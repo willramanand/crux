@@ -8785,7 +8785,9 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
                    tag == CxfTag.closure.raw() ||
                    (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0) ||
                    tag == CxfTag.target_features.raw() ||
-                   tag == CxfTag.c_variadic.raw() || tag == CxfTag.builtin.raw() ||
+                   tag == CxfTag.c_variadic.raw() ||
+                   (tag == CxfTag.builtin.raw() &&
+                    slice::starts_with<u8>(view::name(v, v.root), "std.memory".bytes())) ||
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw())) {
             return code_fn_tag | tag;
         }
@@ -13880,6 +13882,7 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     }
     let is_reflect = slice::eq<u8>(home, "std.reflect".bytes());
     let is_dylib = slice::eq<u8>(home, "std.dylib".bytes());
+    let is_hint = slice::eq<u8>(home, "std.hint".bytes());
     if (instance && on_type(b, v, e)) {
         punt_tag(b, "expr-tag-".bytes(), CxfTag.type_args_on_type.raw());
         return;
@@ -14059,6 +14062,25 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     if (t == t_none) {
         punt(b, "call-type".bytes());
         return;
+    }
+    if (is_reflect) {
+        let fn_nid = declare::fn_name(cx, rec);
+        let fn_leaf = declare::name_text(cx, fn_nid);
+        if (slice::eq<u8>(fn_leaf, "layout_id".bytes()) ||
+            slice::eq<u8>(fn_leaf, "type_id".bytes()) ||
+            slice::eq<u8>(fn_leaf, "type_name".bytes()) ||
+            slice::eq<u8>(fn_leaf, "reflect_descriptor".bytes()) ||
+            slice::eq<u8>(fn_leaf, "reflect_kind".bytes()) ||
+            slice::eq<u8>(fn_leaf, "reflect_type_annotation".bytes()) ||
+            slice::eq<u8>(fn_leaf, "reflect_field_annotation".bytes()) ||
+            slice::eq<u8>(fn_leaf, "reflect_variant_annotation".bytes())) {
+            b.n_as[e as usize] = e_pointer_method + 1;
+        }
+    } else if (is_hint) {
+        let fn_nid = declare::fn_name(cx, rec);
+        if (slice::eq<u8>(declare::name_text(cx, fn_nid), "black_box".bytes())) {
+            b.n_as[e as usize] = e_pointer_method + 1;
+        }
     }
     set_type(b, e, t);
 }

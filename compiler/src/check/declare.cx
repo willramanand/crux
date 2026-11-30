@@ -10794,7 +10794,9 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
                 }
             }
         }
-        return (c.types.second(arg) == 0 || (flags & tp_ref) != 0) &&
+        let accepts_ref = (flags & tp_ref) != 0 ||
+                          (c.g.tp_fn_kind[at] != 0 && (c.g.tp_marks[at] & tpm_transfer) == 0);
+        return (c.types.second(arg) == 0 || accepts_ref) &&
                (!arg_linear || (flags & tp_linear) != 0);
     }
     if (k == table::k_dyn && bounded) {
@@ -10842,8 +10844,18 @@ pub fn type_parametric(c: &mut C, t: u32): bool {
 // output-is-Self bound: false).
 fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32, scope: u32, scope_n: u32): bool {
     let marks = c.g.tp_marks[p];
-    if (c.g.tp_fn_kind[p] != 0 || (marks & (tpm_plain | tpm_share | tpm_transfer | tpm_reload)) != 0) {
+    if (c.g.tp_fn_kind[p] != 0) {
         return false;
+    }
+    if ((marks & tpm_plain) != 0 && (mentions_param(c, arg) || plain_leaf(c, arg) != 1)) {
+        return false;
+    }
+    let mkinds: u8[3] = [tpm_share, tpm_transfer, tpm_reload];
+    for (var m: usize = 0; m < 3; m += 1) {
+        if ((marks & mkinds[m]) != 0 &&
+            (mentions_param(c, arg) || marker_leaf(c, arg, m as u8) != 1)) {
+            return false;
+        }
     }
     if ((marks & tpm_record) != 0) {
         let k = c.types.kind(arg);
@@ -13474,8 +13486,9 @@ fn push_frame(c: &mut C, first: usize, count: usize, base: usize, bound: bool): 
         if ((flags & tp_linear) != 0) {
             linear = 1;
         }
+        let p_closure = c.g.tp_fn_kind[first + i] != 0 && (c.g.tp_marks[first + i] & tpm_transfer) == 0;
         c.sc_name.push(c.g.tp_name[first + i]);
-        c.sc_ref.push(bit((flags & tp_ref) != 0));
+        c.sc_ref.push(bit((flags & tp_ref) != 0 || p_closure));
         c.sc_const.push(bit((flags & tp_const) != 0));
         c.g.sc_bound.push(arg);
         c.g.sc_linear.push(linear);
