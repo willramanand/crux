@@ -3166,7 +3166,7 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
             dot += 1;
         }
         var rk = ref_kind(b, t);
-        while (rk == table::k_shared || rk == table::k_mut) {
+        while (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner) {
             let id = b.ty_id[(t - t_ref) as usize];
             let element = declare::type_operand(cx, id);
             let inner = code_of(b, cx, element);
@@ -3174,13 +3174,20 @@ fn path_of(b: &mut B, cx: &mut C, v: &View, src: u32, limit: usize, target: u32,
                 punt(b, "member-type".bytes());
                 return t_none;
             }
-            mutable = 0;
             if (rk == table::k_mut && !shared) {
                 mutable = 1;
+            } else if (rk == table::k_shared) {
+                mutable = 0;
+                shared = true;
             }
-            shared = rk == table::k_shared;
             t = inner;
             if (build) {
+                let prev = node;
+                node = place_of(b, cx, v, e, node);
+                if (node != prev) {
+                    mutable = 1;
+                    b.n_mut[node as usize] = 1;
+                }
                 node = synth(b, e_dereference, e, s, x, node, 0, 0, 0);
                 set_type(b, node, t);
                 b.n_mut[node as usize] = mutable;
@@ -3679,7 +3686,7 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
     }
     let at = ty(b, a0);
     let ak = ref_kind(b, at);
-    if (ak == table::k_owner || ak == table::k_ptr || ak == table::k_cptr) {
+    if (ak == table::k_ptr || ak == table::k_cptr) {
         punt(b, "member-base".bytes());
         return;
     }
@@ -8100,7 +8107,7 @@ fn static_callee(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 
     let ldot = last_dot_of(name);
     for (var i: u32 = 0; i < b.g_tp_n && rid != 0; i += 1) {
         if (declare::tparam_name(cx, b.g_tp + i) == rid) {
-            if (ldot <= dot || ldot + 1 >= name.len()) {
+            if (dot == 0 || ldot < dot || ldot + 1 >= name.len()) {
                 punt(b, "call-path-target".bytes());
                 return no_record;
             }
@@ -8619,7 +8626,7 @@ fn method_dot(b: &mut B, cx: &mut C, v: &View, e: u32): usize {
     var first: usize = 0;
     var last: usize = 0;
     for (var k: usize = 0; k < name.len(); k += 1) {
-        if (name[k] == b':' || name[k] == b'$') {
+        if (name[k] == b':' || (name[k] == b'$' && k != 0)) {
             return 0;
         }
         if (name[k] == b'.') {
@@ -9779,16 +9786,30 @@ fn deref_one(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
     let t = own_type(b, node);
     let rk = ref_kind(b, t);
     let element = declare::type_operand(cx, b.ty_id[(t - t_ref) as usize]);
+    if (rk == table::k_owner && declare::type_kind(cx, element) == table::k_dyn) {
+        punt(b, "deref-interface".bytes());
+        return node;
+    }
     let inner = code_of(b, cx, element);
     if (inner == t_none) {
         punt(b, "deref-type".bytes());
         return node;
     }
-    let s = start(b, cx, v, node);
-    let x = end(b, cx, v, node);
-    let d = synth(b, e_dereference, e, s, x, node, 0, 0, 0);
+    var base = node;
+    var is_mut = rk == table::k_mut && b.n_thru[node as usize] == 0;
+    if (rk == table::k_owner) {
+        is_mut = b.n_mut[node as usize] != 0;
+        base = place_of(b, cx, v, e, node);
+        if (base != node) {
+            is_mut = true;
+            b.n_mut[base as usize] = 1;
+        }
+    }
+    let s = start(b, cx, v, base);
+    let x = end(b, cx, v, base);
+    let d = synth(b, e_dereference, e, s, x, base, 0, 0, 0);
     set_type(b, d, inner);
-    if (rk == table::k_mut && b.n_thru[node as usize] == 0) {
+    if (is_mut) {
         b.n_mut[d as usize] = 1;
     }
     if (rk == table::k_shared) {
@@ -9802,7 +9823,7 @@ fn deref_all(b: &mut B, cx: &mut C, v: &View, e: u32, node: u32): u32 {
     var at = node;
     var at_type = own_type(b, at);
     var rk = ref_kind(b, at_type);
-    while (!b.stop && (rk == table::k_shared || rk == table::k_mut)) {
+    while (!b.stop && (rk == table::k_shared || rk == table::k_mut || rk == table::k_owner)) {
         at = deref_one(b, cx, v, e, at);
         at_type = own_type(b, at);
         rk = ref_kind(b, at_type);
@@ -12295,6 +12316,27 @@ fn resolve_reexported_method(b: &mut B, cx: &mut C, v: &View, e: u32, u: u32, pr
     let use_targs = on_type(b, v, e);
     let tid = resolve_expr_type(b, cx, v, e, qpath.as_slice(), t_none, use_targs, false);
     if (tid == 0) {
+        if (!dotted(rest) && declare::resolve_type_status(cx) == 4) {
+            let tu = declare::resolve_type_unit(cx);
+            if (tu != 0xffffffff) {
+                var tname = ArrayList<u8>.new();
+                tname.extend_from_slice(member[..subdot]);
+                tname.push(b'.');
+                tname.extend_from_slice(rest);
+                let mnid = declare::find_name(cx, tname.as_slice());
+                if (mnid != 0) {
+                    let first = declare::fn_first(cx, tu);
+                    let count = declare::fn_count(cx, tu);
+                    for (var k = first; k < first + count; k += 1) {
+                        if (declare::fn_name(cx, k) == mnid &&
+                            (k as usize >= b.rf_flags.len() || (b.rf_flags[k as usize] & rf_qualified) == 0)) {
+                            *out_unit = tu;
+                            return k;
+                        }
+                    }
+                }
+            }
+        }
         return no_record;
     }
     if (dotted(rest)) {

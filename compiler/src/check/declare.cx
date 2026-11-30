@@ -11640,6 +11640,10 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                             } else if (settle_alias(c, ai) == ok) {
                                 c.s.rt_status = 1;
                                 result = c.g.al_type[ai];
+                                c.s.rt_unit = nominal_unit(c, result);
+                                if (c.s.rt_unit == no_unit) {
+                                    c.s.rt_unit = c.g.al_unit[ai];
+                                }
                             }
                         } else if (args.len() == 0) {
                             c.s.rt_status = 4;
@@ -11667,6 +11671,10 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                                 if (r == ok && !c.punt) {
                                     c.s.rt_status = 1;
                                     result = c.rt;
+                                    c.s.rt_unit = nominal_unit(c, result);
+                                    if (c.s.rt_unit == no_unit) {
+                                        c.s.rt_unit = c.g.al_unit[ai];
+                                    }
                                 }
                             }
                         }
@@ -11688,9 +11696,11 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                                 } else {
                                     c.s.rt_status = 1;
                                     result = c.n_type[ni];
+                                    c.s.rt_unit = c.g.n_unit[ni];
                                 }
                             } else if (args.len() == 0) {
                                 c.s.rt_status = 4;
+                                c.s.rt_unit = c.g.n_unit[ni];
                             } else {
                                 let tp_n = c.g.n_tp_count[ni] as usize;
                                 if (args.len() != tp_n) {
@@ -11725,6 +11735,7 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                                         if (r == ok && !c.punt) {
                                             c.s.rt_status = 1;
                                             result = c.rt;
+                                            c.s.rt_unit = c.g.n_unit[ni];
                                         }
                                     }
                                 }
