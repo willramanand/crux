@@ -1262,7 +1262,8 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     }
     if (view::num(v, f, CxfTag.poisoned, 0) != 0 || view::num(v, f, CxfTag.partial_body, 0) != 0 ||
         view::num(v, f, CxfTag.c_abi, 0) == abi_extern || view::num(v, f, CxfTag.builtin, 0) != 0 ||
-        view::num(v, f, CxfTag.summary_skipped, 0) != 0 || body == 0 ||
+        view::num(v, f, CxfTag.summary_skipped, 0) != 0 ||
+        view::num(v, f, CxfTag.lazy_body, 0) != 0 || body == 0 ||
         (f_rec != no_record && declare::fn_poisoned(cx, f_rec))) {
         b.out.extend_from_slice(" skipped\n".bytes());
         return;

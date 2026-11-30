@@ -35,7 +35,8 @@ namespace crux::frontend_cx {
 namespace {
 
 constexpr size_t max_body_tree_depth = 4096;
-constexpr size_t max_parsed_nodes = 1U << 22;
+constexpr size_t max_unit_parsed_nodes = 1U << 22;
+constexpr size_t max_total_parsed_nodes = 1U << 26;
 
 bool fail_msg(std::string& error, std::string_view msg) {
     error = std::string(msg);
@@ -832,7 +833,7 @@ bool parse_bodies_unit_slice(std::string_view text, uint32_t expected_idx, Parse
             return fail_msg(error, "bad indentation in bodies dump");
         }
         const size_t depth = spaces / 2;
-        if (depth > max_body_tree_depth || ++unit_nodes > max_parsed_nodes) {
+        if (depth > max_body_tree_depth || ++unit_nodes > max_unit_parsed_nodes) {
             return fail_msg(error, "body tree exceeds depth or node bound");
         }
         line.remove_prefix(spaces);
@@ -922,7 +923,7 @@ bool parse_bodies_dump(std::string_view text, uint32_t expected_units,
     size_t total_nodes = 0;
     for (size_t c : node_counts) {
         total_nodes += c;
-        if (total_nodes > max_parsed_nodes) {
+        if (total_nodes > max_total_parsed_nodes) {
             return fail_msg(error, "body tree exceeds depth or node bound");
         }
     }
