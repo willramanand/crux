@@ -458,8 +458,11 @@ class Reader {
             return {};
         }
         const uint32_t from = id == 1 ? 0 : v.string_ends[id - 2];
-        return std::string(reinterpret_cast<const char*>(v.strings) + from,
-                           v.string_ends[id - 1] - from);
+        const uint32_t to = v.string_ends[id - 1];
+        if (to == from) {
+            return {};
+        }
+        return std::string(reinterpret_cast<const char*>(v.strings) + from, to - from);
     }
     template <class X> void remember(uint32_t id, X* x) {
         if constexpr (std::is_same_v<X, Expr>) {
@@ -616,6 +619,9 @@ std::vector<DiagnosticRecord> read_diagnostics(const CxfAst& v, size_t source_si
         const uint32_t from = word(), to = word();
         if (from > to || to > v.diag_bytes_len) {
             malformed("diagnostic text out of bounds");
+        }
+        if (to == from) {
+            return std::string();
         }
         return std::string(reinterpret_cast<const char*>(v.diag_bytes) + from, to - from);
     };
@@ -1015,6 +1021,20 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
         a.diags[2] = static_cast<uint32_t>(a.diag_bytes.size()) + 1;
     } else if (which == "diag-code") {
         a.diags[0] = 10000;
+    } else if (which == "diag-notes") {
+        a.diags[5] = 99;
+    } else if (which == "diag-span") {
+        a.diags[3] = a.diags[4] + 1;
+    } else if (which == "diag-leftover") {
+        a.diags.push_back(0);
+    } else if (which == "wide-hi" || which == "span-half") {
+        const uint32_t new_first = static_cast<uint32_t>(a.extra.size());
+        a.extra.insert(a.extra.end(), a.extra.begin() + static_cast<ptrdiff_t>(a.firsts[fn]),
+                       a.extra.begin() + static_cast<ptrdiff_t>(a.firsts[fn] + 2 * a.lens[fn]));
+        a.extra.push_back(which == "wide-hi" ? CxfTag_owner_generics_hi : CxfTag_doc);
+        a.extra.push_back(1);
+        a.firsts[fn] = new_first;
+        a.lens[fn] += 1;
     } else if (which != "null-column") {
         return false;
     }
@@ -1028,11 +1048,11 @@ bool tamper(const std::string& which, ast::Arena& a, CxfAst& view, ast::ImportLi
 
 const std::vector<std::string>& ast_selftest_cases() {
     static const std::vector<std::string> cases = {
-        "root",      "kind",        "pairs",       "child",        "child-kind",
-        "string",    "string-ends", "span",        "span-past",    "tag",
-        "tag-range", "duplicate",   "cycle",       "depth",        "enum",
-        "flag",      "type",        "recipe",      "ref",          "diag",
-        "diag-text", "diag-code",   "null-column", "pattern-kind", "tuple-arity"};
+        "root",          "kind",    "pairs",     "child",       "child-kind",   "string",
+        "string-ends",   "span",    "span-past", "tag",         "tag-range",    "duplicate",
+        "cycle",         "depth",   "enum",      "flag",        "type",         "recipe",
+        "ref",           "diag",    "diag-text", "diag-code",   "diag-notes",   "diag-span",
+        "diag-leftover", "wide-hi", "span-half", "null-column", "pattern-kind", "tuple-arity"};
     return cases;
 }
 
@@ -1187,6 +1207,16 @@ bool parse_selftest() {
         return false;
     }
     lazy.local_ends = unordered.data();
+    if (parse_with(session, lazy, out) != CxfParseStatus_invalid) {
+        return false;
+    }
+    lazy.local_ends = ordered.data();
+    lazy.locals = nullptr;
+    if (parse_with(session, lazy, out) != CxfParseStatus_invalid) {
+        return false;
+    }
+    lazy.locals = reinterpret_cast<const uint8_t*>(names.data());
+    lazy.local_ends = nullptr;
     if (parse_with(session, lazy, out) != CxfParseStatus_invalid) {
         return false;
     }

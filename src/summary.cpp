@@ -9,6 +9,7 @@
 #include <exception>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 
@@ -162,7 +163,8 @@ std::string format_summaries(const Digest& secret, const SummaryFile& file) {
     if (summary_write_hook) {
         std::string body;
         if (!summary_write_hook(file, body)) {
-            throw std::runtime_error("internal compiler error: Crux summary writer refused summary facts");
+            throw std::runtime_error(
+                "internal compiler error: Crux summary writer refused summary facts");
         }
         return std::string(summary_header) + "mac " + to_hex(summary_mac(secret, body)) + '\n' +
                body;
@@ -238,7 +240,7 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
         const auto input = parse_digest(*input_text);
         const auto source = parse_digest(*source_text);
         const auto count = parse_count(*line, summary_function_limit);
-        if (!predict || !input || !source || !count ||
+        if (!predict || !input || !source || !count || *count > bytes.size() / 5 ||
             !seen.emplace(digest_bytes(*predict), true).second ||
             !seen_source.emplace(digest_bytes(*source), true).second) {
             return std::nullopt;
@@ -266,7 +268,7 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
                 return std::nullopt;
             }
             if (*bits != "-") {
-                if (bits->size() > summary_parameter_limit) {
+                if (bits->empty() || bits->size() > summary_parameter_limit) {
                     return std::nullopt;
                 }
                 for (const char c : *bits) {
@@ -341,7 +343,7 @@ std::optional<SummaryFile> read_summaries(const Digest& secret, const std::files
             return std::nullopt;
         }
         const auto size = parse_summary_size(secret, sized.text);
-        if (!size) {
+        if (!size || *size > std::numeric_limits<size_t>::max()) {
             return std::nullopt;
         }
         const auto bound = static_cast<size_t>(*size);
@@ -682,9 +684,8 @@ void dump_summaries(Program& program, bool crux_frontend) {
                 {0, 0});
         }
     }
-    const auto block =
-        "file " + program.units[0]->source->path + " summaries " +
-        (crux_frontend ? "crux" : "cxx") + '\n' + text;
+    const auto block = "file " + program.units[0]->source->path + " summaries " +
+                       (crux_frontend ? "crux" : "cxx") + '\n' + text;
     static std::mutex lock;
     const std::lock_guard<std::mutex> held(lock);
     std::ofstream out(path, std::ios::binary | std::ios::app);

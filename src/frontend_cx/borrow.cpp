@@ -26,8 +26,7 @@ struct TransparentHash {
         return std::hash<std::string_view>{}(sv);
     }
 };
-using StringIdMap =
-    std::unordered_map<std::string, uint32_t, TransparentHash, std::equal_to<>>;
+using StringIdMap = std::unordered_map<std::string, uint32_t, TransparentHash, std::equal_to<>>;
 
 uint32_t narrow(size_t value) {
     return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
@@ -454,8 +453,7 @@ class TypeTables {
 // field_indices, a Call whose ref-struct type has plain borrow paths carries them (`fields`).
 class BodyWriter {
   public:
-    BodyWriter(ast::Arena& out, const BorrowPaths& p, TypeTables& t)
-        : a(out), paths(p), types(t) {}
+    BodyWriter(ast::Arena& out, const BorrowPaths& p, TypeTables& t) : a(out), paths(p), types(t) {}
 
     uint32_t root(const std::vector<const Function*>& fns) {
         const uint32_t id = begin(ast::k_module, 0, Span{});
@@ -491,7 +489,7 @@ class BodyWriter {
                (e.carried_view ? 32U : 0U) | (e.scoped_spawn ? 64U : 0U) |
                (e.result_constructor ? 128U : 0U) |
                (!e.borrow_field.empty() || e.borrow_carried ? 256U : 0U) |
-               (index < (1U << 22) ? index << 9 : 0x7fffffffU);
+               (index < (1U << 22) ? index << 9 : 0x7ffffe00U);
     }
     // B4 slice 3 (format 6): a PointerMethod's evaluate case (borrowing.cpp `evaluate`
     // default): 0 = each operand read, 1 = `as_ptr` / `as_mut_ptr` (operands inspected), 2 =
@@ -699,7 +697,8 @@ class BodyWriter {
         }
         if (e.kind == Expr::Member && !e.union_member && !e.args.empty() && e.args[0]) {
             const Type& base_ty = e.args[0]->type;
-            const Type& owner = base_ty.reference() ? *base_ty.element : base_ty;
+            const Type& owner =
+                (base_ty.reference() && base_ty.element) ? *base_ty.element : base_ty;
             const auto& progs = types.prog();
             auto found = owner.form == Type::Owner ? progs.structures->end()
                                                    : progs.structures->find(owner.name);
@@ -776,8 +775,8 @@ class BodyWriter {
         if (e.kind == Expr::Call && e.store_into) {
             for (const auto& entry : *e.store_into) {
                 put(CxfTag_entries, narrow(entry.dest));
-                const uint32_t flags = (entry.whole ? 1U : 0U) | (entry.exact ? 2U : 0U) |
-                                       (entry.opaque ? 4U : 0U);
+                const uint32_t flags =
+                    (entry.whole ? 1U : 0U) | (entry.exact ? 2U : 0U) | (entry.opaque ? 4U : 0U);
                 put(CxfTag_entries, flags);
                 put(CxfTag_entries, narrow(entry.sources.size()));
                 for (const auto& src : entry.sources) {
@@ -907,8 +906,7 @@ void return_facts(const Function* fn, Facts& facts, ReturnScratch& scratch) {
     }
     facts.words.push_back(((fn->fresh_loan || fn->carried_view) ? 1U : 0U) | (source ? 2U : 0U) |
                           (fn->borrow_field.empty() ? 0U : 4U) | (more ? 8U : 0U) |
-                          (fn->linear_consumer ? 16U : 0U) |
-                          (scratch.relaxed.empty() ? 0U : 32U) |
+                          (fn->linear_consumer ? 16U : 0U) | (scratch.relaxed.empty() ? 0U : 32U) |
                           (scratch.mut_params.empty() ? 0U : 64U) | (fn->scope_body ? 128U : 0U));
     scratch.name.clear();
     if (source) {
@@ -1068,6 +1066,9 @@ CxfBorrowStatus borrow_words(CxfSession* session, const Facts& facts, CxfBorrowe
     // Empty columns still pass a pointer (null = a column the host did not send).
     if (!body.extra) {
         body.extra = &no_words;
+    }
+    if (!body.strings) {
+        body.strings = &no_bytes;
     }
     if (!body.string_ends) {
         body.string_ends = &no_words;
@@ -1238,7 +1239,29 @@ bool borrow_selftest() {
         bad_body(make(ret, {}, {CxfTag_body, 2})) && bad_body(make(15, {}, two_fns)) &&
         bad_body(make(static_cast<uint8_t>(Stmt::If), {}, two_fns)) && bad_body(wrong_kind) &&
         loop(5) == CxfBorrowStatus_invalid && bad_body(wrong_root);
-    return refused && body_refused &&
+    // TypeTables & return-facts extension bounds: bt_count/ob_count past words, ob hint past
+    // bytes, borrow_field/relaxed/mut_params counts past words, mut_params inverted byte range.
+    const size_t n = sample.words.size();
+    Facts bad_bt = sample;
+    bad_bt.words[n - 2] = 0x7fffffff;
+    Facts bad_ob = sample;
+    bad_ob.words[n - 1] = 0x7fffffff;
+    Facts bad_ob_hint = sample;
+    bad_ob_hint.words[n - 1] = 1;
+    bad_ob_hint.words.insert(bad_ob_hint.words.end(), {0, 99, 0, 0});
+    Facts bad_ret_fields = sample;
+    bad_ret_fields.words[10] = 4;
+    bad_ret_fields.words.insert(bad_ret_fields.words.begin() + 17, 0x7fffffff);
+    Facts bad_ret_relaxed = sample;
+    bad_ret_relaxed.words[10] = 32;
+    bad_ret_relaxed.words.insert(bad_ret_relaxed.words.begin() + 17, 0x7fffffff);
+    Facts bad_ret_mut = sample;
+    bad_ret_mut.words[10] = 64;
+    bad_ret_mut.words.insert(bad_ret_mut.words.begin() + 17, {1, 0, 99, 0});
+    const bool table_refused = bad_body(bad_bt) && bad_body(bad_ob) && bad_body(bad_ob_hint) &&
+                               bad_body(bad_ret_fields) && bad_body(bad_ret_relaxed) &&
+                               bad_body(bad_ret_mut);
+    return refused && body_refused && table_refused &&
            borrow_words(session, sample, &out) == CxfBorrowStatus_checked;
 }
 } // namespace crux::frontend_cx

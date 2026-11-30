@@ -50,12 +50,18 @@ std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t t
         return std::nullopt;
     }
     if (status == CxfLexStatus_failed) {
+        if (out.error_code > 9999 || out.error_start > out.error_end || out.error_end > text_len ||
+            (out.message_len != 0 && !out.message) || (out.related_len != 0 && !out.related)) {
+            refused(source, CxfLexStatus_invalid);
+        }
         const Span span{out.error_start, out.error_end};
         std::array<char, 16> code{};
         std::snprintf(code.data(), code.size(), "E%04u", out.error_code);
-        Diagnostic diagnostic{
-            code.data(), std::string(reinterpret_cast<const char*>(out.message), out.message_len),
-            span, source.locate(span)};
+        std::string msg =
+            out.message_len == 0
+                ? std::string()
+                : std::string(reinterpret_cast<const char*>(out.message), out.message_len);
+        Diagnostic diagnostic{code.data(), std::move(msg), span, source.locate(span)};
         if (out.related_len != 0) {
             diagnostic.related.emplace_back(
                 source.locate(span),
@@ -66,12 +72,16 @@ std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t t
     if (status != CxfLexStatus_lexed) {
         refused(source, status);
     }
+    if (out.count == 0 || !out.starts || !out.ends || !out.kinds) {
+        refused(source, CxfLexStatus_invalid);
+    }
     std::vector<Token> tokens;
     tokens.reserve(out.count);
     for (uint32_t k = 0; k < out.count; ++k) {
         const uint32_t start = out.starts[k], end = out.ends[k];
         const uint8_t kind = out.kinds[k];
-        if (start > end || end > text_len || kind > 7) {
+        if (start > end || end > text_len || kind > 7 ||
+            (kind == Token::End) != (k + 1 == out.count)) {
             refused(source, CxfLexStatus_invalid);
         }
         if (kind == 7) {
@@ -79,7 +89,9 @@ std::optional<std::vector<Token>> lex_crux(Source& source, size_t from, size_t t
         } else if (kind == Token::End) {
             tokens.emplace_back(std::string("<eof>", 5), Span{start, end}, Token::End);
         } else {
-            tokens.emplace_back(std::string(text_data + start, end - start), Span{start, end},
+            std::string tok_text =
+                start == end ? std::string() : std::string(text_data + start, end - start);
+            tokens.emplace_back(std::move(tok_text), Span{start, end},
                                 static_cast<Token::Kind>(kind));
         }
     }

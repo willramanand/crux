@@ -268,7 +268,7 @@ pub fn read_body(s: &mut S, input: Slice<u8>, max_bytes: u64): u32 {
             var rep_len = no_replaces;
             var rep_off: u32 = 0;
             if (!slice::eq<u8>(bits, "-".bytes())) {
-                if (bits.len() > parameter_limit as usize) {
+                if (bits.len() == 0 || bits.len() > parameter_limit as usize) {
                     s.reset();
                     return status_invalid;
                 }
@@ -439,7 +439,7 @@ pub fn write_body(s: &mut S, w: Slice<u32>, bytes: Slice<u8>): u32 {
             }
 
             if (rep_len != no_replaces) {
-                if (rep_len > parameter_limit || (rep_off as usize) > bytes.len() ||
+                if (rep_len == 0 || rep_len > parameter_limit || (rep_off as usize) > bytes.len() ||
                     (rep_len as usize) > bytes.len() - (rep_off as usize)) {
                     s.reset();
                     return status_invalid;
@@ -561,7 +561,7 @@ fn parse_count(text: Slice<u8>, limit: u64): u64 {
             return 0xffffffffffffffff;
         }
         let digit = (c - b'0') as u64;
-        if (val > (limit - digit) / 10) {
+        if (digit > limit || val > (limit - digit) / 10) {
             return 0xffffffffffffffff;
         }
         val = val * 10 + digit;
