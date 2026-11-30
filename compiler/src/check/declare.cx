@@ -904,6 +904,11 @@ struct Sig {
     cl_sig: ArrayList<u32>;
     cl_mut: ArrayList<u8>;
     cl_once: ArrayList<u8>;
+    /// Async fn flag (`async_function && !generator`) and synthesized `<f>$op` registry.
+    fn_async: ArrayList<u8>;
+    ao_fn: ArrayList<u32>;
+    ao_tid: ArrayList<u32>;
+    ao_res: ArrayList<u32>;
 }
 
 fn Sig.new(): Sig {
@@ -1016,6 +1021,10 @@ fn Sig.new(): Sig {
         cl_sig: ArrayList<u32>.new(),
         cl_mut: ArrayList<u8>.new(),
         cl_once: ArrayList<u8>.new(),
+        fn_async: ArrayList<u8>.new(),
+        ao_fn: ArrayList<u32>.new(),
+        ao_tid: ArrayList<u32>.new(),
+        ao_res: ArrayList<u32>.new(),
     };
 }
 
@@ -1124,6 +1133,10 @@ fn Sig.reset(self: &mut Sig) {
     self.cl_sig.clear();
     self.cl_mut.clear();
     self.cl_once.clear();
+    self.fn_async.clear();
+    self.ao_fn.clear();
+    self.ao_tid.clear();
+    self.ao_res.clear();
 }
 
 /// P3.4b s5 state: every unit's arena (another unit's template or alias resolves in its own
@@ -4650,6 +4663,9 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
         let node = c.d_node[k];
         let poisoned = poisoned_of(c, k);
         c.s.fn_node.push(node);
+        let is_async = node != 0 && view::num(v, node, CxfTag.async_function, 0) != 0 &&
+            view::num(v, node, CxfTag.generator, 0) == 0;
+        c.s.fn_async.push(bit(is_async));
         c.s.fn_poison.push(poisoned);
         var member: u8 = 0;
         if (i < c.f_member.len()) {
@@ -13226,6 +13242,180 @@ pub fn register_closure_env(c: &mut C, unit: u32, fn_rec: u32, env_short: Slice<
     return env_tid;
 }
 
+fn fn_home_unit(c: &mut C, rec: u32): u32 {
+    for (var u: usize = 0; u < c.s.u_fn_first.len(); u += 1) {
+        let first = c.s.u_fn_first[u];
+        let count = c.s.u_fn_count[u];
+        if (rec >= first && rec < first + count) {
+            return u as u32;
+        }
+    }
+    return no_unit;
+}
+
+pub fn fn_is_async(c: &mut C, rec: u32): bool {
+    let idx = rec as usize;
+    return idx < c.s.fn_async.len() && c.s.fn_async[idx] != 0;
+}
+
+fn task_operation_if(c: &mut C): usize {
+    let task_mod = c.names.find("std.task".bytes());
+    let op_name = c.names.find("Operation".bytes());
+    if (task_mod == 0 || op_name == 0) {
+        return no_index as usize;
+    }
+    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
+        let home = if_home(c, x);
+        if (home != no_unit && c.u_module[home as usize] == task_mod && c.if_name[x] == op_name) {
+            return x;
+        }
+    }
+    return no_index as usize;
+}
+
+/// Synthesizes `<module>.<f>$op` (non-copyable, cleanup, `std::task::Operation` conformance with
+/// `Output = f.result`, `ref struct` when a parameter borrows) for non-generic async fn `rec`.
+pub fn async_operation(c: &mut C, rec: u32): u32 {
+    for (var i: usize = 0; i < c.s.ao_fn.len(); i += 1) {
+        if (c.s.ao_fn[i] == rec) {
+            return c.s.ao_tid[i];
+        }
+    }
+    if (!fn_is_async(c, rec) || fn_tparam_count(c, rec) != 0) {
+        return 0;
+    }
+    let fidx = rec as usize;
+    if (fidx >= c.s.fs_first.len() || c.s.fs_first[fidx] == no_index) {
+        return 0;
+    }
+    let unit = fn_home_unit(c, rec);
+    if (unit == no_unit) {
+        return 0;
+    }
+    let op_if = task_operation_if(c);
+    if (op_if == no_index as usize) {
+        return 0;
+    }
+    let fs_f = c.s.fs_first[fidx] as usize;
+    let fs_n = c.s.fs_count[fidx] as usize;
+    let fs_r = c.s.fs_result[fidx];
+    let fname = c.names.bytes_of(c.s.fn_name[fidx]);
+    var short_buf = ArrayList<u8>.new();
+    short_buf.extend_from_slice(fname);
+    short_buf.extend_from_slice("$op".bytes());
+    let short_id = c.names.intern(short_buf.as_slice());
+    let mod_id = c.u_module[unit as usize];
+    c.tname.clear();
+    c.tname.extend_from_slice(c.names.bytes_of(mod_id));
+    c.tname.push(b'.');
+    c.tname.extend_from_slice(short_buf.as_slice());
+    let full_id = c.names.intern(c.tname.as_slice());
+    let op_tid = c.types.make(table::k_struct, full_id, 0);
+    var any_borrow = false;
+    for (var i: usize = 0; i < fs_n; i += 1) {
+        if (stores_borrow(c, c.s.fs_pool[fs_f + i])) {
+            any_borrow = true;
+            break;
+        }
+    }
+    let n = c.n_name.len();
+    c.n_name.push(short_id);
+    c.n_type.push(op_tid);
+    c.n_kind.push(0);
+    c.n_public.push(0);
+    c.n_poison.push(0);
+    c.n_generic.push(0);
+    c.n_opaque.push(0);
+    c.n_c.push(0);
+    c.n_borrows.push(bit(any_borrow));
+    c.n_node.push(0);
+    c.g.n_unit.push(unit);
+    c.g.n_linear.push(0);
+    c.g.n_repr.push(repr_native);
+    c.g.n_tp_first.push(0);
+    c.g.n_tp_count.push(0);
+    while (c.s.nf_at.len() <= n) {
+        c.s.nf_at.push(no_index);
+        c.s.nf_count.push(0);
+        c.s.nf_plain.push(0);
+        c.s.nf_layout.push(0);
+    }
+    while (c.ty_nom.len() <= op_tid as usize) {
+        c.ty_nom.push(0);
+    }
+    c.ty_nom[op_tid as usize] = (n + 1) as u32;
+    c.cf.cl_if.push(op_if as u32);
+    c.cf.cl_type.push(op_tid);
+    c.cf.cl_module.push(mod_id);
+    var saved_an = ArrayList<u32>.new();
+    saved_an.extend_from_slice(c.cf.am_name.as_slice());
+    var saved_at = ArrayList<u32>.new();
+    saved_at.extend_from_slice(c.cf.am_type.as_slice());
+    c.cf.am_name.clear();
+    c.cf.am_type.clear();
+    let out_id = c.names.intern("Output".bytes());
+    c.cf.am_name.push(out_id);
+    c.cf.am_type.push(fs_r);
+    var no_args = ArrayList<u32>.new();
+    assoc_record(c, op_if, op_tid, no_args.as_slice());
+    c.cf.am_name.clear();
+    c.cf.am_name.extend_from_slice(saved_an.as_slice());
+    c.cf.am_type.clear();
+    c.cf.am_type.extend_from_slice(saved_at.as_slice());
+    c.s.ao_fn.push(rec);
+    c.s.ao_tid.push(op_tid);
+    c.s.ao_res.push(fs_r);
+    return op_tid;
+}
+
+pub fn async_op_result(c: &mut C, t: u32): u32 {
+    for (var i: usize = 0; i < c.s.ao_tid.len(); i += 1) {
+        if (c.s.ao_tid[i] == t) {
+            return c.s.ao_res[i];
+        }
+    }
+    return 0;
+}
+
+/// If `op_tid` conforms to `std::task::Operation`, returns its resolved `Output` TypeId, else 0.
+pub fn operation_output(c: &mut C, op_tid: u32): u32 {
+    if (op_tid == 0 || c.types.kind(op_tid) != table::k_struct) {
+        return 0;
+    }
+    let op_if = task_operation_if(c);
+    if (op_if == no_index as usize || !request_meets_if(c, op_tid, op_if)) {
+        return 0;
+    }
+    var none = ArrayList<u32>.new();
+    var found = assoc_find(c, op_if, op_tid, false, none.as_slice());
+    let inst = instance_of(c, op_tid);
+    if (found == no_index && inst != 0) {
+        let key = conform_key(c, op_tid);
+        found = assoc_find(c, op_if, key, false, none.as_slice());
+    }
+    if (found == no_index) {
+        return 0;
+    }
+    let out_id = c.names.intern("Output".bytes());
+    let first = c.cf.as_first[found as usize] as usize;
+    let count = c.cf.as_count[found as usize] as usize;
+    var out: u32 = 0;
+    for (var q = first; q < first + count; q += 1) {
+        if (c.cf.as_name[q] == out_id) {
+            out = c.cf.as_type[q];
+            break;
+        }
+    }
+    if (out == 0) {
+        return 0;
+    }
+    if (inst != 0 && mentions_param(c, out)) {
+        let nom = c.g.i_nom[inst - 1] as usize;
+        return map_assoc_type(c, c.g.n_tp_first[nom], c.g.n_tp_count[nom], inst as u32, out, 0);
+    }
+    return out;
+}
+
 /// Checks substituted Fn/FnMut/FnOnce bound on parameter `tp` with `arg`.
 pub fn fn_bound_check(c: &mut C, tp: u32, arg: u32, expected_sig: u32,
                       scope: u32, scope_n: u32): bool {
@@ -17849,6 +18039,9 @@ fn copyable(c: &mut C, t: u32): bool {
         return false;
     }
     if (k == table::k_struct || k == table::k_enum) {
+        if (async_op_result(c, t) != 0) {
+            return false;
+        }
         if (closure_info(c, t) != 0) {
             return settled_copyable(c, t, no_index, 0);
         }

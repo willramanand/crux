@@ -66,6 +66,7 @@ const e_new: u8 = 19;
 const e_variant: u8 = 20;
 const e_match: u8 = 21;
 const e_try: u8 = 22;
+const e_await: u8 = 23;
 const e_array_literal: u8 = 24;
 const e_array_repeat: u8 = 25;
 const e_index: u8 = 26;
@@ -294,6 +295,7 @@ pub struct B {
     if_form_locals: u32;
     print_handlers: u32;
     closure_slot: u32;
+    is_async: bool;
     if_form_needed: bool;
     /// Unit-scoped closure scan/env cache (reset in check_unit).
     cl_fn: ArrayList<u32>;
@@ -452,6 +454,7 @@ pub fn B.new(): B {
         if_form_locals: 0,
         print_handlers: 0,
         closure_slot: 0,
+        is_async: false,
         if_form_needed: false,
         cl_fn: ArrayList<u32>.new(),
         cl_rec: ArrayList<u32>.new(),
@@ -1192,6 +1195,7 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sy_args.clear();
     b.statement_forms.clear();
     b.closure_slot = 0;
+    b.is_async = false;
     b.if_form_needed = false;
     b.if_left = false;
     b.ss_kind.clear();
@@ -2443,8 +2447,22 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
                 }
                 b.closure_slot = (cslot + 1) as u32;
             }
+        } else if (tag == CxfTag.async_function.raw() && value != 0) {
+            if (view::num(v, f, CxfTag.generator, 0) != 0) {
+                return punt_tag(b, "fn-tag-".bytes(), CxfTag.generator.raw());
+            }
+            if (rec == no_record) {
+                return punt_tag(b, "fn-tag-".bytes(), tag);
+            }
+            if (declare::fn_tparam_count(cx, rec) != 0) {
+                return punt_tag(b, "fn-tag-".bytes(), tag);
+            }
+            if (declare::async_operation(cx, rec) == 0) {
+                return punt_tag(b, "fn-tag-".bytes(), tag);
+            }
+            b.is_async = true;
         } else if (value != 0 && ((tag == CxfTag.generics.raw() && rec == no_record) ||
-                   tag == CxfTag.owner_generics.raw() || tag == CxfTag.async_function.raw() ||
+                   tag == CxfTag.owner_generics.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0 &&
                     !declare::unit_std(cx, b.unit_index)) ||
@@ -2459,7 +2477,8 @@ fn signature(b: &mut B, cx: &mut C, v: &View, f: u32): bool {
     }
     let name = view::name(v, f);
     let is_closure = view::num(v, f, CxfTag.closure, 0) != 0;
-    if ((dtarget.len() == 0 || rec == no_record) && !is_closure) {
+    let is_dollar_main = slice::eq<u8>(name, "$main".bytes());
+    if ((dtarget.len() == 0 || rec == no_record) && !is_closure && !is_dollar_main) {
         for (var k: usize = 0; k < name.len(); k += 1) {
             if ((name[k] == b'.' && rec == no_record) || name[k] == b':' || name[k] == b'$') {
                 return punt(b, "method".bytes());
@@ -4080,7 +4099,7 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
         return 1;
     }
     if (k == e_unary || k == e_cast || k == e_member || k == e_dereference || k == e_borrow ||
-        k == e_temporary || k == e_move || k == e_try ||
+        k == e_temporary || k == e_move || k == e_try || k == e_await ||
         (k == e_pointer_method && b.sy_a0[(id - b.n) as usize] != 0)) {
         return 1;
     }
@@ -4237,7 +4256,7 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
             }
         }
     } else if (k == e_unary || k == e_cast || k == e_borrow || k == e_dereference ||
-               k == e_move || k == e_try || k == e_member || k == e_raw_address || k == e_new) {
+               k == e_move || k == e_try || k == e_await || k == e_member || k == e_raw_address || k == e_new) {
         args = 1;
     } else if (k == e_call || k == e_initializer || k == e_method_call || k == e_array_literal ||
                k == e_variant) {
@@ -8123,7 +8142,7 @@ fn type_needs_move_id(b: &mut B, cx: &mut C, v: &View, id: u32, depth: u32): u8 
         return 2;
     }
     if (k == table::k_struct || k == table::k_enum) {
-        if (declare::nominal_linear(cx, id)) {
+        if (declare::async_op_result(cx, id) != 0 || declare::nominal_linear(cx, id)) {
             return 1;
         }
         if (plain_value(b, cx, v, id, 0)) {
@@ -8170,8 +8189,13 @@ fn type_needs_cleanup_id(b: &mut B, cx: &mut C, v: &View, id: u32, depth: u32): 
         }
         return 2;
     }
-    if ((k == table::k_struct || k == table::k_enum) && plain_value(b, cx, v, id, 0)) {
-        return 0;
+    if (k == table::k_struct || k == table::k_enum) {
+        if (declare::async_op_result(cx, id) != 0) {
+            return 1;
+        }
+        if (plain_value(b, cx, v, id, 0)) {
+            return 0;
+        }
     }
     return 2;
 }
@@ -8953,6 +8977,8 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         call(b, cx, v, e, expected);
     } else if (k == e_try) {
         attempt(b, cx, v, e, expected);
+    } else if (k == e_await) {
+        await_expr(b, cx, v, e);
     } else if (k == e_initializer) {
         init_literal(b, cx, v, e, expected);
     } else if (k == e_index && e < b.n && view::num(v, e, CxfTag.range_index, 0) != 0) {
@@ -9176,6 +9202,37 @@ fn result_constructor(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
     }
     set_type(b, e, expected);
+}
+
+fn await_expr(b: &mut B, cx: &mut C, v: &View, e: u32) {
+    if (!b.is_async) {
+        fail_at(b, cx, v, "E0920".bytes(), e,
+                "`await` is allowed only in an `async fn`; a sync caller runs the operation with an executor (`task::block_on(op)`)".bytes());
+        return;
+    }
+    let a0 = arg(b, cx, v, e, 0);
+    expression(b, cx, v, a0, t_none);
+    if (b.stop) {
+        return;
+    }
+    let opt = ty(b, a0);
+    let op_tid = type_id(b, cx, opt);
+    var res_tid = declare::async_op_result(cx, op_tid);
+    if (res_tid == 0) {
+        res_tid = declare::operation_output(cx, op_tid);
+    }
+    if (res_tid != 0) {
+        let rt = code_of(b, cx, res_tid);
+        if (rt == t_none) {
+            punt(b, "await-type".bytes());
+            return;
+        }
+        set_type(b, e, rt);
+        return;
+    }
+    say(b, "`await` needs an operation (an `async fn` call or a std::task::Operation value), found ".bytes());
+    say_type(b, cx, opt);
+    fail_node(b, cx, v, "E0921".bytes(), a0);
 }
 
 // checker.cpp Expr::New (`new T { .. }` / `try new T { .. }`).
@@ -10728,8 +10785,9 @@ fn callee(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         punt(b, "call-pointer".bytes());
         return no_record;
     }
+    let is_dollar_main = slice::eq<u8>(name, "$main".bytes());
     for (var k: usize = 0; k < name.len(); k += 1) {
-        if (name[k] == b':' || name[k] == b'$') {
+        if (name[k] == b':' || (name[k] == b'$' && !is_dollar_main)) {
             punt(b, "call-path".bytes());
             return no_record;
         }
@@ -11097,6 +11155,7 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
     let pairs = v.lens[f as usize] as usize;
     var owner = false;
     var generic = false;
+    var is_async = false;
     for (var i: usize = 0; i < pairs; i += 1) {
         let tag = v.extra[first + 2 * i];
         let value = v.extra[first + 2 * i + 1];
@@ -11116,14 +11175,18 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
             owner = true;
         } else if (value != 0 && tag == CxfTag.generics.raw()) {
             generic = true;
-        } else if (value != 0 && (tag == CxfTag.async_function.raw() ||
-                   tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
+        } else if (value != 0 && tag == CxfTag.async_function.raw()) {
+            is_async = true;
+        } else if (value != 0 && (tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.target_features.raw() ||
                    (tag == CxfTag.builtin.raw() &&
                     slice::starts_with<u8>(view::name(v, v.root), "std.memory".bytes())) ||
                    tag == CxfTag.poisoned.raw() || tag == CxfTag.destructor_target.raw())) {
             return code_fn_tag | tag;
         }
+    }
+    if (is_async && (generic || owner)) {
+        return code_fn_tag | CxfTag.async_function.raw();
     }
     if (generic && owner) {
         return code_owner_generic;
@@ -17381,7 +17444,16 @@ fn plain_args(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, n: u32) {
             return;
         }
     }
-    let rid = declare::sig_result(cx, rec);
+    let rid = if (declare::fn_is_async(cx, rec)) {
+        let op_tid = declare::async_operation(cx, rec);
+        if (op_tid == 0) {
+            punt_tag(b, "call-fn-tag-".bytes(), CxfTag.async_function.raw());
+            return;
+        }
+        op_tid
+    } else {
+        declare::sig_result(cx, rec)
+    };
     let t = code_of(b, cx, rid);
     if (t == t_none) {
         punt(b, "call-type".bytes());
@@ -18129,6 +18201,13 @@ fn call_result_hint(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, rt: u32):
     }
     if ((generic_record(b, rec) || owner_record(b, rec) || owner_generic_record(b, rec)) && b.m_inst == 0) {
         return generic_hint(b, cx, v, e, rec);
+    }
+    if (declare::fn_is_async(cx, rec)) {
+        let op_tid = declare::async_operation(cx, rec);
+        if (op_tid == 0) {
+            return t_none;
+        }
+        return code_of(b, cx, op_tid);
     }
     return result_code(b, cx, rec);
 }
@@ -19782,6 +19861,22 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             punt(b, "result-type".bytes());
         }
         return t;
+    }
+    if (k == e_await) {
+        let a = arg(b, cx, v, e, 0);
+        let opt = hint(b, cx, v, a);
+        if (opt < t_ref) {
+            return t_none;
+        }
+        let op_tid = b.ty_id[(opt - t_ref) as usize];
+        var res_tid = declare::async_op_result(cx, op_tid);
+        if (res_tid == 0) {
+            res_tid = declare::operation_output(cx, op_tid);
+        }
+        if (res_tid == 0) {
+            return t_none;
+        }
+        return code_of(b, cx, res_tid);
     }
     if (k == e_call && constructor(b, cx, v, e, t_none)) {
         return t_none;
