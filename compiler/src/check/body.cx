@@ -34,6 +34,10 @@ const t_u64: u32 = 11;
 const t_usize: u32 = 12;
 const t_f32: u32 = 13;
 const t_f64: u32 = 14;
+const t_f16: u32 = 15;
+const t_bf16: u32 = 16;
+const t_i128: u32 = 17;
+const t_u128: u32 = 18;
 const t_none: u32 = 255;
 // A non-scalar type (c3): t_ref + its index in B.ty_* (a types/table.cx TypeId + its C++ name).
 const t_ref: u32 = 0x100;
@@ -2413,8 +2417,8 @@ const builtin_len: u32 = 0xfffffffe;
 // method_of / static_callee's answer for an interface requirement (bound_method / dyn_method).
 const iface_method_sentinel: u32 = 0xfffffffd;
 
-// A declare TypeId as a type code: a keyword scalar's code (t_none for the half / 128-bit
-// ones), else t_ref + its ty_* index (made on first sight, with its C++ Type name).
+// A declare TypeId as a type code: a keyword scalar's code, else t_ref + its ty_* index
+// (made on first sight, with its C++ Type name — including `Simd<T, N>`).
 fn code_of(b: &mut B, cx: &mut C, t: u32): u32 {
     if (t == 0) {
         return t_none;
@@ -2423,12 +2427,11 @@ fn code_of(b: &mut B, cx: &mut C, t: u32): u32 {
     if (k == table::k_scalar) {
         let name = declare::type_operand(cx, t);
         let n = declare::name_text(cx, name);
-        for (var s: u32 = t_void; s <= t_f64; s += 1) {
+        for (var s: u32 = t_void; s <= t_u128; s += 1) {
             if (slice::eq<u8>(n, type_name(s))) {
                 return s;
             }
         }
-        return t_none;
     }
     if (b.ty_code.len() <= t as usize) {
         b.ty_code.resize_zeroed(t as usize + 1);
@@ -2502,20 +2505,28 @@ fn type_name(t: u32): Slice<u8> {
         return "f32".bytes();
     } else if (t == t_f64) {
         return "f64".bytes();
+    } else if (t == t_f16) {
+        return "f16".bytes();
+    } else if (t == t_bf16) {
+        return "bf16".bytes();
+    } else if (t == t_i128) {
+        return "i128".bytes();
+    } else if (t == t_u128) {
+        return "u128".bytes();
     }
     return "".bytes();
 }
 
 fn integer_type(t: u32): bool {
-    return t >= t_i8 && t <= t_usize;
+    return (t >= t_i8 && t <= t_usize) || t == t_i128 || t == t_u128;
 }
 
 fn signed(t: u32): bool {
-    return t >= t_i8 && t <= t_isize;
+    return (t >= t_i8 && t <= t_isize) || t == t_i128;
 }
 
 fn floating(t: u32): bool {
-    return t == t_f32 || t == t_f64;
+    return t == t_f32 || t == t_f64 || t == t_f16 || t == t_bf16;
 }
 
 fn numeric(t: u32): bool {
@@ -2525,10 +2536,12 @@ fn numeric(t: u32): bool {
 fn bits(t: u32): u32 {
     if (t == t_i8 || t == t_u8) {
         return 8;
-    } else if (t == t_i16 || t == t_u16) {
+    } else if (t == t_i16 || t == t_u16 || t == t_f16 || t == t_bf16) {
         return 16;
     } else if (t == t_i32 || t == t_u32 || t == t_char || t == t_f32) {
         return 32;
+    } else if (t == t_i128 || t == t_u128) {
+        return 128;
     } else if (t == t_bool) {
         return 1;
     } else if (t == t_void) {
@@ -2547,11 +2560,17 @@ fn widens(from: u32, to: u32): bool {
 fn max_u64(t: u32): u64 {
     let one: u64 = 1;
     let w = bits(t) as u64;
+    if (w >= 64) {
+        if (signed(t)) {
+            if (w > 64) {
+                return 0xffffffffffffffff;
+            }
+            return (one << 63) - 1;
+        }
+        return 0xffffffffffffffff;
+    }
     if (signed(t)) {
         return (one << (w - 1)) - 1;
-    }
-    if (w == 64) {
-        return 0xffffffffffffffff;
     }
     return (one << w) - 1;
 }
@@ -2560,7 +2579,11 @@ fn max_u64(t: u32): u64 {
 fn neg_limit(t: u32): u64 {
     let one: u64 = 1;
     if (signed(t)) {
-        return one << ((bits(t) as u64) - 1);
+        let w = bits(t) as u64;
+        if (w > 64) {
+            return 0xffffffffffffffff;
+        }
+        return one << (w - 1);
     }
     return 0;
 }
@@ -7626,6 +7649,10 @@ fn integer(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, negative: bool): boo
             return false;
         }
         if (d > limit || value > (limit - d) / base) {
+            if (bits(t) > 64) {
+                punt(b, "int-wide".bytes());
+                return false;
+            }
             say(b, "integer literal is outside the range of ".bytes());
             say_scalar(b, (t));
             fail_node(b, cx, v, "E0501".bytes(), e);
@@ -7759,22 +7786,26 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     if (from >= t_ref || t >= t_ref) {
-        let from_id = type_id(b, cx, from);
-        let to_id = type_id(b, cx, t);
-        let from_u = declare::nominal_unit(cx, from_id);
-        let to_u = declare::nominal_unit(cx, to_id);
-        var from_simd = false;
-        if (from_u != 0xffffffff) {
-            let fmn = declare::unit_module(cx, from_u);
-            from_simd = slice::eq<u8>(declare::name_text(cx, fmn), "std.simd".bytes());
-        }
-        var to_simd = false;
-        if (to_u != 0xffffffff) {
-            let tmn = declare::unit_module(cx, to_u);
-            to_simd = slice::eq<u8>(declare::name_text(cx, tmn), "std.simd".bytes());
-        }
+        let from_simd = is_simd_code(b, cx, from);
+        let to_simd = is_simd_code(b, cx, t);
         if (from_simd || to_simd) {
-            punt(b, "cast-simd".bytes());
+            var fl: u64 = 0;
+            if (from_simd) {
+                let fid = type_id(b, cx, from);
+                fl = declare::simd_lane_count(cx, fid);
+            }
+            var tl: u64 = 0;
+            if (to_simd) {
+                let toid = type_id(b, cx, t);
+                tl = declare::simd_lane_count(cx, toid);
+            }
+            if (!from_simd || !to_simd || fl != tl) {
+                say(b, "'as' converts a Simd only to a Simd of the same lane count; found `".bytes());
+                say_type(b, cx, from);
+                say(b, "` as `".bytes());
+                say_type(b, cx, t);
+                fail_at(b, cx, v, "E0102".bytes(), e, "` (memory::bitcast reinterprets bits)".bytes());
+            }
             return;
         }
         fail_at(b, cx, v, "E0102".bytes(), e, "'as' requires numeric types".bytes());
@@ -7812,6 +7843,8 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
             let x = cvalue(b, a);
             set_const(b, e, c_wide, x);
         }
+    } else if (flag == c_float && floating(t)) {
+        set_const(b, e, c_float, 0);
     } else if (flag != c_none) {
         punt(b, "float-cast".bytes());
     }
@@ -9919,6 +9952,12 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u3
     if (try_int_method(b, cx, v, e, rt, name[dot + 1..], false) != t_none || b.stop) {
         return;
     }
+    if (try_float_method(b, cx, v, e, rt, name[dot + 1..], false) != t_none || b.stop) {
+        return;
+    }
+    if (try_simd_method(b, cx, v, e, rt, name[dot + 1..], false) != t_none || b.stop) {
+        return;
+    }
     let rk = ref_kind(b, rt);
     if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name[dot + 1..]) != 0) {
         pointer_method(b, cx, v, e, rt, name[dot + 1..]);
@@ -9962,6 +10001,12 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     if (try_int_method(b, cx, v, e, rt, name, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_float_method(b, cx, v, e, rt, name, false) != t_none || b.stop) {
+        return;
+    }
+    if (try_simd_method(b, cx, v, e, rt, name, false) != t_none || b.stop) {
         return;
     }
     if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name) != 0) {
@@ -10874,6 +10919,25 @@ fn literal_count(v: &View, n: u32): u64 {
 // body type code); a repeat of a non-scalar element punts (copyable / `null` rules).
 fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let repeat = v.subs[e as usize] == e_array_repeat;
+    if (!repeat && is_simd_code(b, cx, expected)) {
+        let tid = b.ty_id[(expected - t_ref) as usize];
+        let length = declare::simd_lane_count(cx, tid);
+        let et = simd_lane_code(b, cx, expected);
+        let given = view::count(v, e, CxfTag.args);
+        if (given as u64 != length) {
+            say(b, "Simd literal has ".bytes());
+            number(&mut b.d_msg, given as u64);
+            say(b, " lanes; expected ".bytes());
+            number(&mut b.d_msg, length);
+            fail_node(b, cx, v, "E0102".bytes(), e);
+            return;
+        }
+        for (var i: u32 = 0; i < given && !b.stop; i += 1) {
+            expression(b, cx, v, view::nth(v, e, CxfTag.args, i), et);
+        }
+        set_type(b, e, expected);
+        return;
+    }
     var length: u32 = table::unsized;
     var id: u32 = 0;
     if (ref_kind(b, expected) == table::k_array) {
@@ -10962,7 +11026,8 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
         index_operator(b, cx, v, e, a0, bt);
         return;
     }
-    if (ref_kind(b, bt) != table::k_array) {
+    let simd_base = is_simd_code(b, cx, bt);
+    if (ref_kind(b, bt) != table::k_array && !simd_base) {
         punt(b, "index-base".bytes());
         return;
     }
@@ -10975,17 +11040,25 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
         return;
     }
     let id = b.ty_id[(bt - t_ref) as usize];
-    let length = declare::type_second(cx, id);
-    if (length != table::unsized &&
+    let length: u64 = if (simd_base) {
+        declare::simd_lane_count(cx, id)
+    } else {
+        declare::type_second(cx, id) as u64
+    };
+    if ((simd_base || length != table::unsized as u64) &&
         (cflag(b, a1) == c_wide ||
          (cflag(b, a1) == c_int && cvalue(b, a1) >= 0 &&
-          cvalue(b, a1) as u64 >= length as u64))) {
+          cvalue(b, a1) as u64 >= length))) {
         say(b, "constant index is out of bounds for ".bytes());
         say_ref(b, bt);
         fail_node(b, cx, v, "E0501".bytes(), a1);
         return;
     }
-    let element = declare::type_operand(cx, id);
+    let element = if (simd_base) {
+        declare::simd_lane_type(cx, id)
+    } else {
+        declare::type_operand(cx, id)
+    };
     let t = code_of(b, cx, element);
     if (t == t_none) {
         punt(b, "index-type".bytes());
@@ -11675,6 +11748,9 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         int_static_call(b, cx, v, e, view::name(v, e));
         return;
     }
+    if (e < b.n && try_simd_static(b, cx, v, e, view::name(v, e), false) != t_none) {
+        return;
+    }
     if (e < b.n && builtin_static(b, cx, v, e)) {
         return;
     }
@@ -11901,6 +11977,634 @@ fn try_int_method(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, method: Slic
     b.n_as[e as usize] = e_pointer_method + 1;
     set_type(b, e, res);
     return res;
+}
+
+fn is_simd_code(b: &mut B, cx: &mut C, t: u32): bool {
+    return t >= t_ref && declare::is_simd_type(cx, b.ty_id[(t - t_ref) as usize]);
+}
+
+fn simd_lane_code(b: &mut B, cx: &mut C, t: u32): u32 {
+    if (!is_simd_code(b, cx, t)) {
+        return t_none;
+    }
+    let tid = b.ty_id[(t - t_ref) as usize];
+    let lane_id = declare::simd_lane_type(cx, tid);
+    return code_of(b, cx, lane_id);
+}
+
+fn unwrap_ref_code(b: &mut B, cx: &mut C, t: u32): u32 {
+    var cur = t;
+    while (ref_kind(b, cur) == table::k_shared || ref_kind(b, cur) == table::k_mut) {
+        let op = declare::type_operand(cx, b.ty_id[(cur - t_ref) as usize]);
+        cur = code_of(b, cx, op);
+        if (cur == t_none) {
+            return t_none;
+        }
+    }
+    return cur;
+}
+
+// 0=none, 1=no args, 2=one Same, 3=two Same, 4=one i32.
+fn float_method_kind(m: Slice<u8>): u8 {
+    if (slice::eq<u8>(m, "sqrt".bytes()) || slice::eq<u8>(m, "cbrt".bytes()) ||
+        slice::eq<u8>(m, "exp".bytes()) || slice::eq<u8>(m, "exp2".bytes()) ||
+        slice::eq<u8>(m, "exp_m1".bytes()) || slice::eq<u8>(m, "ln".bytes()) ||
+        slice::eq<u8>(m, "log2".bytes()) || slice::eq<u8>(m, "log10".bytes()) ||
+        slice::eq<u8>(m, "ln_1p".bytes()) || slice::eq<u8>(m, "sin".bytes()) ||
+        slice::eq<u8>(m, "cos".bytes()) || slice::eq<u8>(m, "tan".bytes()) ||
+        slice::eq<u8>(m, "sin_cos".bytes()) || slice::eq<u8>(m, "asin".bytes()) ||
+        slice::eq<u8>(m, "acos".bytes()) || slice::eq<u8>(m, "atan".bytes()) ||
+        slice::eq<u8>(m, "sinh".bytes()) || slice::eq<u8>(m, "cosh".bytes()) ||
+        slice::eq<u8>(m, "tanh".bytes()) || slice::eq<u8>(m, "asinh".bytes()) ||
+        slice::eq<u8>(m, "acosh".bytes()) || slice::eq<u8>(m, "atanh".bytes()) ||
+        slice::eq<u8>(m, "floor".bytes()) || slice::eq<u8>(m, "ceil".bytes()) ||
+        slice::eq<u8>(m, "round".bytes()) || slice::eq<u8>(m, "round_ties_even".bytes()) ||
+        slice::eq<u8>(m, "trunc".bytes()) || slice::eq<u8>(m, "fract".bytes()) ||
+        slice::eq<u8>(m, "abs".bytes()) || slice::eq<u8>(m, "signum".bytes()) ||
+        slice::eq<u8>(m, "to_radians".bytes()) || slice::eq<u8>(m, "to_degrees".bytes())) {
+        return 1;
+    }
+    if (slice::eq<u8>(m, "hypot".bytes()) || slice::eq<u8>(m, "powf".bytes()) ||
+        slice::eq<u8>(m, "atan2".bytes()) || slice::eq<u8>(m, "copysign".bytes())) {
+        return 2;
+    }
+    if (slice::eq<u8>(m, "clamp".bytes()) || slice::eq<u8>(m, "mul_add".bytes())) {
+        return 3;
+    }
+    if (slice::eq<u8>(m, "powi".bytes())) {
+        return 4;
+    }
+    return 0;
+}
+
+fn try_float_method(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, method: Slice<u8>,
+                    hint_only: bool): u32 {
+    let fk = float_method_kind(method);
+    if (fk == 0) {
+        return t_none;
+    }
+    let base = unwrap_ref_code(b, cx, rt);
+    if (base != t_f32 && base != t_f64) {
+        return t_none;
+    }
+    var res = base;
+    if (slice::eq<u8>(method, "sin_cos".bytes())) {
+        let bid = type_id(b, cx, base);
+        let elems: u32[2] = [bid, bid];
+        let tid = declare::make_tuple_type(cx, elems[..]);
+        res = code_of(b, cx, tid);
+    }
+    if (hint_only) {
+        return res;
+    }
+    if (type_args(b, v, e) != 0) {
+        say(b, "'".bytes());
+        say(b, method);
+        fail_at(b, cx, v, "E0102".bytes(), e, "' is not generic; drop the type arguments".bytes());
+        return res;
+    }
+    var a0 = arg(b, cx, v, e, 0);
+    a0 = deref_all(b, cx, v, e, a0);
+    b.n_over[e as usize] = a0;
+    if (b.stop) {
+        return res;
+    }
+    let count: u32 = if (fk == 1) { 0 } else if (fk == 3) { 2 } else { 1 };
+    let operand = if (fk == 4) { t_i32 } else { base };
+    if (arg_count(b, cx, v, e) != count + 1) {
+        say(b, method);
+        if (count == 0) {
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+        } else {
+            if (count == 1) {
+                say(b, " takes one ".bytes());
+            } else {
+                say(b, " takes two ".bytes());
+            }
+            say_scalar(b, operand);
+            if (count == 1) {
+                fail_at(b, cx, v, "E0102".bytes(), e, " argument".bytes());
+            } else {
+                fail_at(b, cx, v, "E0102".bytes(), e, " arguments".bytes());
+            }
+        }
+        return res;
+    }
+    for (var i: u32 = 1; i <= count; i += 1) {
+        let raw = arg(b, cx, v, e, i);
+        expression(b, cx, v, raw, operand);
+        if (b.stop) {
+            return res;
+        }
+        let got = ty(b, raw);
+        if (got != operand) {
+            say(b, method);
+            say(b, " expects ".bytes());
+            say_scalar(b, operand);
+            say(b, ", found ".bytes());
+            say_type(b, cx, got);
+            fail_node(b, cx, v, "E0102".bytes(), raw);
+            return res;
+        }
+    }
+    var pname = ArrayList<u8>.new();
+    pname.extend_from_slice("float.".bytes());
+    pname.extend_from_slice(method);
+    let pid = declare::intern_name(cx, pname.as_slice());
+    b.n_text[e as usize] = pid + 2;
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, res);
+    return res;
+}
+
+// -1 = not simd_lane_math, 0 = unary, 1 = binary
+fn simd_lane_math(m: Slice<u8>): i32 {
+    if (slice::eq<u8>(m, "cbrt".bytes()) || slice::eq<u8>(m, "exp".bytes()) ||
+        slice::eq<u8>(m, "exp2".bytes()) || slice::eq<u8>(m, "exp_m1".bytes()) ||
+        slice::eq<u8>(m, "ln".bytes()) || slice::eq<u8>(m, "log2".bytes()) ||
+        slice::eq<u8>(m, "log10".bytes()) || slice::eq<u8>(m, "ln_1p".bytes()) ||
+        slice::eq<u8>(m, "sin".bytes()) || slice::eq<u8>(m, "cos".bytes()) ||
+        slice::eq<u8>(m, "tan".bytes()) || slice::eq<u8>(m, "asin".bytes()) ||
+        slice::eq<u8>(m, "acos".bytes()) || slice::eq<u8>(m, "atan".bytes()) ||
+        slice::eq<u8>(m, "sinh".bytes()) || slice::eq<u8>(m, "cosh".bytes()) ||
+        slice::eq<u8>(m, "tanh".bytes()) || slice::eq<u8>(m, "asinh".bytes()) ||
+        slice::eq<u8>(m, "acosh".bytes()) || slice::eq<u8>(m, "atanh".bytes())) {
+        return 0;
+    }
+    if (slice::eq<u8>(m, "hypot".bytes()) || slice::eq<u8>(m, "powf".bytes()) ||
+        slice::eq<u8>(m, "atan2".bytes())) {
+        return 1;
+    }
+    return -1;
+}
+
+fn is_simd_cmp(m: Slice<u8>): bool {
+    return slice::eq<u8>(m, "lanes_eq".bytes()) || slice::eq<u8>(m, "lanes_ne".bytes()) ||
+        slice::eq<u8>(m, "lanes_lt".bytes()) || slice::eq<u8>(m, "lanes_le".bytes()) ||
+        slice::eq<u8>(m, "lanes_gt".bytes()) || slice::eq<u8>(m, "lanes_ge".bytes());
+}
+
+fn simd_mask_code(b: &mut B, cx: &mut C, simd_code: u32): u32 {
+    let tid = b.ty_id[(simd_code - t_ref) as usize];
+    let lanes = declare::simd_lane_count(cx, tid);
+    let lane = simd_lane_code(b, cx, simd_code);
+    let w = bits(lane);
+    var ibuf = ArrayList<u8>.new();
+    ibuf.push(b'i');
+    number(&mut ibuf, w as u64);
+    let m_lane = declare::scalar_type(cx, ibuf.as_slice());
+    let m_tid = declare::simd_of_type(cx, m_lane, lanes);
+    return code_of(b, cx, m_tid);
+}
+
+fn simd_static_target(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>): u32 {
+    if (e >= b.n || type_args(b, v, e) != 0) {
+        return t_none;
+    }
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    if (dot == 0 || dot == name.len() || dotted(name[dot + 1..])) {
+        return t_none;
+    }
+    let root = name[..dot];
+    let op = name[dot + 1..];
+    if (!slice::eq<u8>(op, "splat".bytes()) && !slice::eq<u8>(op, "from_array".bytes()) &&
+        !slice::eq<u8>(op, "load".bytes())) {
+        return t_none;
+    }
+    if (lookup_text(b, v, root) != no_local) {
+        return t_none;
+    }
+    var tid = declare::simd_alias_type(cx, root);
+    if (tid == 0) {
+        tid = resolve_expr_type(b, cx, v, e, root, t_none, false, false);
+    }
+    if (tid == 0 || !declare::is_simd_type(cx, tid)) {
+        return t_none;
+    }
+    return code_of(b, cx, tid);
+}
+
+fn try_simd_static(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>,
+                   hint_only: bool): u32 {
+    let t = simd_static_target(b, cx, v, e, name);
+    if (t == t_none || hint_only) {
+        return t;
+    }
+    var dot: usize = 0;
+    while (dot < name.len() && name[dot] != b'.') {
+        dot += 1;
+    }
+    let op = name[dot + 1..];
+    let tid = b.ty_id[(t - t_ref) as usize];
+    let lane_id = declare::simd_lane_type(cx, tid);
+    let lanes = declare::simd_lane_count(cx, tid);
+    if (slice::eq<u8>(op, "load".bytes())) {
+        let arr = declare::make_type(cx, table::k_array, lane_id, table::unsized);
+        let sv = declare::make_type(cx, table::k_shared, arr, 0);
+        let sv_code = code_of(b, cx, sv);
+        if (arg_count(b, cx, v, e) != 2) {
+            say(b, name);
+            say(b, " takes a ".bytes());
+            say_type(b, cx, sv_code);
+            fail_at(b, cx, v, "E0102".bytes(), e, " and a usize index".bytes());
+            return t;
+        }
+        let l0 = arg(b, cx, v, e, 0);
+        expression(b, cx, v, l0, sv_code);
+        if (b.stop) {
+            return t;
+        }
+        let l1 = arg(b, cx, v, e, 1);
+        expression(b, cx, v, l1, t_usize);
+        if (b.stop) {
+            return t;
+        }
+    } else {
+        let want_id = if (slice::eq<u8>(op, "splat".bytes())) {
+            lane_id
+        } else {
+            declare::make_type(cx, table::k_array, lane_id, lanes as u32)
+        };
+        let want = code_of(b, cx, want_id);
+        if (arg_count(b, cx, v, e) != 1) {
+            say(b, name);
+            say(b, " takes one ".bytes());
+            say_type(b, cx, want);
+            fail_at(b, cx, v, "E0102".bytes(), e, " value".bytes());
+            return t;
+        }
+        let a0 = arg(b, cx, v, e, 0);
+        expression(b, cx, v, a0, want);
+        if (b.stop) {
+            return t;
+        }
+    }
+    var pname = ArrayList<u8>.new();
+    pname.extend_from_slice("simd.".bytes());
+    pname.extend_from_slice(op);
+    let pid = declare::intern_name(cx, pname.as_slice());
+    b.n_text[e as usize] = pid + 2;
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, t);
+    return t;
+}
+
+fn simd_lanes_need(b: &mut B, cx: &mut C, v: &View, e: u32, method: Slice<u8>, t: u32,
+                   lane: u32, ok: bool, what: Slice<u8>): bool {
+    if (ok) {
+        return true;
+    }
+    say(b, method);
+    say(b, " needs ".bytes());
+    say(b, what);
+    say(b, " lanes; `".bytes());
+    say_type(b, cx, t);
+    say(b, "` has ".bytes());
+    say_type(b, cx, lane);
+    fail_at(b, cx, v, "E0102".bytes(), e, " lanes".bytes());
+    return false;
+}
+
+fn try_simd_method(b: &mut B, cx: &mut C, v: &View, e: u32, rt: u32, method: Slice<u8>,
+                   hint_only: bool): u32 {
+    let base = unwrap_ref_code(b, cx, rt);
+    if (!is_simd_code(b, cx, base)) {
+        return t_none;
+    }
+    let lane = simd_lane_code(b, cx, base);
+    let tid = b.ty_id[(base - t_ref) as usize];
+    let lane_id = declare::simd_lane_type(cx, tid);
+    let lanes = declare::simd_lane_count(cx, tid);
+    let extra_math = simd_lane_math(method);
+    let is_cmp = is_simd_cmp(method);
+    var res = t_none;
+    if (slice::eq<u8>(method, "min".bytes()) || slice::eq<u8>(method, "max".bytes()) ||
+        slice::eq<u8>(method, "abs".bytes()) || slice::eq<u8>(method, "sqrt".bytes()) ||
+        slice::eq<u8>(method, "floor".bytes()) || slice::eq<u8>(method, "ceil".bytes()) ||
+        slice::eq<u8>(method, "round".bytes()) || slice::eq<u8>(method, "trunc".bytes()) ||
+        slice::eq<u8>(method, "mul_add".bytes()) || slice::eq<u8>(method, "select".bytes()) ||
+        extra_math >= 0) {
+        res = base;
+    } else if (slice::eq<u8>(method, "shuffle".bytes())) {
+        res = base;
+        let ac = arg_count(b, cx, v, e);
+        if (ac == 2 || ac == 3) {
+            let idx = arg(b, cx, v, e, ac - 1);
+            if (kind(b, cx, v, idx) == e_array_literal) {
+                let m = arg_count(b, cx, v, idx) as u64;
+                if (m >= 1 && m <= 64) {
+                    let st = declare::simd_of_type(cx, lane_id, m);
+                    res = code_of(b, cx, st);
+                }
+            }
+        }
+    } else if (slice::eq<u8>(method, "reduce_add".bytes()) ||
+               slice::eq<u8>(method, "reduce_min".bytes()) ||
+               slice::eq<u8>(method, "reduce_max".bytes()) ||
+               slice::eq<u8>(method, "reduce_and".bytes()) ||
+               slice::eq<u8>(method, "reduce_or".bytes()) ||
+               slice::eq<u8>(method, "reduce_xor".bytes())) {
+        res = lane;
+    } else if (is_cmp) {
+        res = simd_mask_code(b, cx, base);
+    } else if (slice::eq<u8>(method, "any".bytes()) || slice::eq<u8>(method, "all".bytes())) {
+        res = t_bool;
+    } else if (slice::eq<u8>(method, "to_array".bytes())) {
+        let arr = declare::make_type(cx, table::k_array, lane_id, lanes as u32);
+        res = code_of(b, cx, arr);
+    } else if (slice::eq<u8>(method, "store".bytes())) {
+        res = t_void;
+    } else {
+        return t_none;
+    }
+    if (hint_only) {
+        return res;
+    }
+    if (type_args(b, v, e) != 0) {
+        say(b, "'".bytes());
+        say(b, method);
+        fail_at(b, cx, v, "E0102".bytes(), e, "' is not generic; drop the type arguments".bytes());
+        return res;
+    }
+    var a0 = arg(b, cx, v, e, 0);
+    a0 = deref_all(b, cx, v, e, a0);
+    b.n_over[e as usize] = a0;
+    if (b.stop) {
+        return res;
+    }
+    let ac = arg_count(b, cx, v, e);
+    if (is_cmp || slice::eq<u8>(method, "min".bytes()) || slice::eq<u8>(method, "max".bytes()) ||
+        slice::eq<u8>(method, "mul_add".bytes()) || extra_math >= 0) {
+        var need: u32 = 1;
+        if (slice::eq<u8>(method, "mul_add".bytes())) {
+            need = 2;
+            if (!simd_lanes_need(b, cx, v, e, method, base, lane, floating(lane), "float".bytes())) {
+                return res;
+            }
+        } else if (extra_math >= 0) {
+            need = extra_math as u32;
+            let f32_or_f64 = lane == t_f32 || lane == t_f64;
+            if (!simd_lanes_need(b, cx, v, e, method, base, lane, f32_or_f64,
+                                 "f32 or f64".bytes())) {
+                return res;
+            }
+        }
+        if (ac != need + 1) {
+            say(b, method);
+            if (need == 0) {
+                fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            } else {
+                if (need == 1) {
+                    say(b, " takes one ".bytes());
+                } else {
+                    say(b, " takes two ".bytes());
+                }
+                say_type(b, cx, base);
+                if (need == 1) {
+                    fail_at(b, cx, v, "E0102".bytes(), e, " argument".bytes());
+                } else {
+                    fail_at(b, cx, v, "E0102".bytes(), e, " arguments".bytes());
+                }
+            }
+            return res;
+        }
+        for (var i: u32 = 1; i <= need; i += 1) {
+            let ai = arg(b, cx, v, e, i);
+            expression(b, cx, v, ai, base);
+            if (b.stop) {
+                return res;
+            }
+            let got = ty(b, ai);
+            if (got != base) {
+                say(b, method);
+                say(b, " expects ".bytes());
+                say_type(b, cx, base);
+                say(b, ", found ".bytes());
+                say_type(b, cx, got);
+                fail_node(b, cx, v, "E0102".bytes(), ai);
+                return res;
+            }
+        }
+    } else if (slice::eq<u8>(method, "sqrt".bytes()) || slice::eq<u8>(method, "floor".bytes()) ||
+               slice::eq<u8>(method, "ceil".bytes()) || slice::eq<u8>(method, "round".bytes()) ||
+               slice::eq<u8>(method, "trunc".bytes())) {
+        if (!simd_lanes_need(b, cx, v, e, method, base, lane, floating(lane), "float".bytes())) {
+            return res;
+        }
+        if (ac != 1) {
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "abs".bytes())) {
+        if (!simd_lanes_need(b, cx, v, e, method, base, lane, floating(lane) || signed(lane),
+                             "signed integer or float".bytes())) {
+            return res;
+        }
+        if (ac != 1) {
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "reduce_and".bytes()) ||
+               slice::eq<u8>(method, "reduce_or".bytes()) ||
+               slice::eq<u8>(method, "reduce_xor".bytes()) ||
+               slice::eq<u8>(method, "any".bytes()) || slice::eq<u8>(method, "all".bytes())) {
+        let what = if (slice::eq<u8>(method, "any".bytes()) || slice::eq<u8>(method, "all".bytes())) {
+            "integer (mask)".bytes()
+        } else {
+            "integer".bytes()
+        };
+        if (!simd_lanes_need(b, cx, v, e, method, base, lane, integer_type(lane), what)) {
+            return res;
+        }
+        if (ac != 1) {
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "reduce_add".bytes()) ||
+               slice::eq<u8>(method, "reduce_min".bytes()) ||
+               slice::eq<u8>(method, "reduce_max".bytes()) ||
+               slice::eq<u8>(method, "to_array".bytes())) {
+        if (ac != 1) {
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes no arguments".bytes());
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "store".bytes())) {
+        let arr = declare::make_type(cx, table::k_array, lane_id, table::unsized);
+        let mv = declare::make_type(cx, table::k_mut, arr, 0);
+        let mv_code = code_of(b, cx, mv);
+        if (ac != 3) {
+            say(b, method);
+            say(b, " takes a ".bytes());
+            say_type(b, cx, mv_code);
+            fail_at(b, cx, v, "E0102".bytes(), e, " and a usize index".bytes());
+            return res;
+        }
+        let s1 = arg(b, cx, v, e, 1);
+        expression(b, cx, v, s1, mv_code);
+        if (b.stop) {
+            return res;
+        }
+        let s2 = arg(b, cx, v, e, 2);
+        expression(b, cx, v, s2, t_usize);
+        if (b.stop) {
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "select".bytes())) {
+        if (!simd_lanes_need(b, cx, v, e, method, base, lane, integer_type(lane),
+                             "integer (mask)".bytes())) {
+            return res;
+        }
+        if (ac != 3) {
+            say(b, method);
+            fail_at(b, cx, v, "E0102".bytes(), e, " takes two Simd arguments of one type".bytes());
+            return res;
+        }
+        let a1 = arg(b, cx, v, e, 1);
+        expression(b, cx, v, a1, t_none);
+        if (b.stop) {
+            return res;
+        }
+        res = ty(b, a1);
+        let prod_ok = is_simd_code(b, cx, res) &&
+            declare::simd_lane_count(cx, b.ty_id[(res - t_ref) as usize]) == lanes &&
+            bits(simd_lane_code(b, cx, res)) == bits(lane);
+        if (!prod_ok) {
+            say(b, "select on a `".bytes());
+            say_type(b, cx, base);
+            say(b, "` mask needs Simd operands of ".bytes());
+            number(&mut b.d_msg, lanes);
+            say(b, " lanes of ".bytes());
+            number(&mut b.d_msg, bits(lane) as u64);
+            say(b, " bits, found `".bytes());
+            say_type(b, cx, res);
+            fail_at(b, cx, v, "E0102".bytes(), a1, "`".bytes());
+            return res;
+        }
+        let a2 = arg(b, cx, v, e, 2);
+        expression(b, cx, v, a2, res);
+        if (b.stop) {
+            return res;
+        }
+    } else if (slice::eq<u8>(method, "shuffle".bytes())) {
+        if (ac != 2 && ac != 3) {
+            fail_at(b, cx, v, "E0102".bytes(), e,
+                    "shuffle takes `[indices]` or `other, [indices]`".bytes());
+            return res;
+        }
+        let pair = ac == 3;
+        if (pair) {
+            let p1 = arg(b, cx, v, e, 1);
+            expression(b, cx, v, p1, base);
+            if (b.stop) {
+                return res;
+            }
+        }
+        let indices = arg(b, cx, v, e, ac - 1);
+        let m = if (kind(b, cx, v, indices) == e_array_literal) {
+            arg_count(b, cx, v, indices)
+        } else {
+            0
+        };
+        if (kind(b, cx, v, indices) != e_array_literal || m == 0 || m > 64) {
+            fail_at(b, cx, v, "E0852".bytes(), indices,
+                    "shuffle indices must be an array literal of 1 to 64 constant lane numbers".bytes());
+            return res;
+        }
+        let limit = if (pair) { 2 * lanes } else { lanes };
+        for (var i: u32 = 0; i < m; i += 1) {
+            let item = arg(b, cx, v, indices, i);
+            expression(b, cx, v, item, t_usize);
+            if (b.stop) {
+                return res;
+            }
+            let f = cflag(b, item);
+            let cv = cvalue(b, item);
+            if (f != c_int || cv < 0 || (cv as u64) >= limit) {
+                fail_at(b, cx, v, "E0852".bytes(), item,
+                        "shuffle index must be a constant lane number".bytes());
+                return res;
+            }
+        }
+        let usize_id = type_id(b, cx, t_usize);
+        let arr_id = declare::make_type(cx, table::k_array, usize_id, m);
+        let arr_code = code_of(b, cx, arr_id);
+        set_type(b, indices, arr_code);
+        let shuf_id = declare::simd_of_type(cx, lane_id, m as u64);
+        res = code_of(b, cx, shuf_id);
+    }
+    var pname = ArrayList<u8>.new();
+    pname.extend_from_slice("simd.".bytes());
+    pname.extend_from_slice(method);
+    let pid = declare::intern_name(cx, pname.as_slice());
+    b.n_text[e as usize] = pid + 2;
+    b.n_as[e as usize] = e_pointer_method + 1;
+    set_type(b, e, res);
+    return res;
+}
+
+fn simd_binary(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32, op: Slice<u8>,
+               logical: bool, compare: bool, shift: bool) {
+    if (logical || compare) {
+        say(b, "Simd values have no '".bytes());
+        say(b, op);
+        fail_at(b, cx, v, "E0102".bytes(), e,
+                "'; compare lanes with lanes_eq / lanes_ne / lanes_lt / lanes_le / lanes_gt / lanes_ge (a lane mask)".bytes());
+        return;
+    }
+    let tx = ty(b, x);
+    let tr = ty(b, y);
+    let x_simd = is_simd_code(b, cx, tx);
+    let y_simd = is_simd_code(b, cx, tr);
+    let scalar: u32 = if (!x_simd) { 0 } else if (!y_simd) { 1 } else { 2 };
+    let vector = if (scalar == 0) { tr } else { tx };
+    let lane = simd_lane_code(b, cx, vector);
+    let bad = if (scalar == 2) {
+        tr != tx
+    } else {
+        let sc_t = if (scalar == 0) { tx } else { tr };
+        !is_simd_code(b, cx, vector) || sc_t != lane || (shift && scalar == 0)
+    };
+    if (bad) {
+        say(b, "operator '".bytes());
+        say(b, op);
+        fail_at(b, cx, v, "E0102".bytes(), e, "' has incompatible Simd operands".bytes());
+        return;
+    }
+    let wrapping = is_op(op, "+%") || is_op(op, "-%") || is_op(op, "*%");
+    let flt_ok = is_op(op, "+") || is_op(op, "-") || is_op(op, "*") || is_op(op, "/");
+    let int_ok = flt_ok || wrapping || shift || is_op(op, "%") || is_op(op, "&") ||
+                 is_op(op, "|") || is_op(op, "^");
+    let op_ok = if (floating(lane)) { flt_ok } else { int_ok };
+    if (!op_ok) {
+        say(b, "operator '".bytes());
+        say(b, op);
+        say(b, "' does not apply to `".bytes());
+        say_type(b, cx, vector);
+        fail_at(b, cx, v, "E0102".bytes(), e, "` lanes".bytes());
+        return;
+    }
+    if (scalar != 2) {
+        let sc = if (scalar == 0) { x } else { y };
+        let pid = declare::intern_name(cx, "simd.splat".bytes());
+        let ss = start(b, cx, v, sc);
+        let se = end(b, cx, v, sc);
+        let splat = synth(b, e_pointer_method, pid, ss, se, sc, 0, 0, name_id_text);
+        set_type(b, splat, vector);
+        let lhs = if (scalar == 0) { splat } else { x };
+        let rhs = if (scalar == 1) { splat } else { y };
+        let bin = synth(b, e_binary, e, v.starts[e as usize], v.ends[e as usize], lhs, rhs, 0,
+                        op.len() as u32);
+        set_type(b, bin, vector);
+        b.n_over[e as usize] = bin;
+    }
+    set_type(b, e, vector);
 }
 
 // checker.cpp int_static: `T.from_be(..)` / `T.from_le_bytes(..)` .. on an integer type `T`.
@@ -14277,6 +14981,18 @@ fn unary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let t = ty(b, a);
     set_type(b, e, t);
+    if (is_simd_code(b, cx, t)) {
+        let lane = simd_lane_code(b, cx, t);
+        if (not || ((slice::eq<u8>(op, "~".bytes()) || slice::eq<u8>(op, "-%".bytes())) &&
+                    !integer_type(lane))) {
+            say(b, "operator '".bytes());
+            say(b, op);
+            say(b, "' does not apply to `".bytes());
+            say_type(b, cx, t);
+            fail_at(b, cx, v, "E0102".bytes(), e, "` lanes".bytes());
+        }
+        return;
+    }
     if (t >= t_ref) {
         punt(b, "operand-type".bytes());
         return;
@@ -14564,11 +15280,12 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
                 if (b.stop) {
                     return;
                 }
-                if (numeric(ty(b, other))) {
+                let ot = ty(b, other);
+                if (numeric(ot) || is_simd_code(b, cx, ot)) {
                     if (first) {
-                        hb = ty(b, other);
+                        hb = ot;
                     } else {
-                        ha = ty(b, other);
+                        ha = ot;
                     }
                 }
                 if (first) {
@@ -14593,6 +15310,10 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         (signed(ha) == signed(hb) || widens(ha, hb)) && bits(hb) > bits(target)) {
         target = hb;
     }
+    if (!logical && !is_simd_code(b, cx, ha) && is_simd_code(b, cx, hb)) {
+        target = hb;
+    }
+    let simd_target = is_simd_code(b, cx, target);
     let target_kind = ref_kind(b, target);
     if (compare && (target_kind == table::k_ptr || target_kind == table::k_cptr)) {
         // checker.cpp: both sides checked against the one pointer type; an address compare
@@ -14618,23 +15339,55 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let text_view = string_view(b, cx);
-    if (target >= t_ref && !(is_op(op, "+") && text_view != t_none && target == text_view)) {
+    if (!simd_target && target >= t_ref &&
+        !(is_op(op, "+") && text_view != t_none && target == text_view)) {
         // checker.cpp user / pointer / optional operands (operator methods pick their own
         // operand types): never coerce the other side to the hinted one (D-P3.207).
         punt(b, "operand-type".bytes());
         return;
     }
     if (!checked_x) {
-        expression(b, cx, v, x, target);
+        let shifted_simd = shift && is_simd_code(b, cx, ha);
+        var xt = target;
+        if (simd_target && !shifted_simd && !is_simd_code(b, cx, ha)) {
+            xt = simd_lane_code(b, cx, target);
+            if (ha != t_none && !logical && !compare && ha != xt) {
+                say(b, "operator '".bytes());
+                say(b, op);
+                say(b, "' broadcasts a scalar of the lane type `".bytes());
+                say_type(b, cx, xt);
+                say(b, "` only (no implicit conversion); found `".bytes());
+                say_type(b, cx, ha);
+                fail_at(b, cx, v, "E0102".bytes(), e, "`".bytes());
+                return;
+            }
+        }
+        expression(b, cx, v, x, xt);
     }
     if (!checked_y) {
-        if (shift) {
-            expression(b, cx, v, y, t_none);
-        } else {
-            expression(b, cx, v, y, target);
+        var yt = if (shift) { t_none } else { target };
+        if (simd_target && !is_simd_code(b, cx, hb)) {
+            yt = simd_lane_code(b, cx, target);
+            if (hb != t_none && !logical && !compare && hb != yt) {
+                say(b, "operator '".bytes());
+                say(b, op);
+                say(b, "' broadcasts a scalar of the lane type `".bytes());
+                say_type(b, cx, yt);
+                say(b, "` only (no implicit conversion); found `".bytes());
+                say_type(b, cx, hb);
+                fail_at(b, cx, v, "E0102".bytes(), e, "`".bytes());
+                return;
+            }
         }
+        expression(b, cx, v, y, yt);
     }
     if (b.stop) {
+        return;
+    }
+    let bx_t = ty(b, x);
+    let by_t = ty(b, y);
+    if (is_simd_code(b, cx, bx_t) || is_simd_code(b, cx, by_t)) {
+        simd_binary(b, cx, v, e, x, y, op, logical, compare, shift);
         return;
     }
     let view_type = string_view(b, cx);
@@ -15139,6 +15892,10 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         if (int_static(b, v, e, name)) {
             return int_static_code(b, cx, name);
         }
+        let ss = try_simd_static(b, cx, v, e, name, true);
+        if (ss != t_none) {
+            return ss;
+        }
         if (slice::eq<u8>(name, "char.from_u32".bytes())) {
             let ch = type_id(b, cx, t_char);
             let id = declare::make_type(cx, table::k_optional, ch, 0);
@@ -15179,6 +15936,14 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             let im = try_int_method(b, cx, v, e, rt, method, true);
             if (im != t_none) {
                 return im;
+            }
+            let fm = try_float_method(b, cx, v, e, rt, method, true);
+            if (fm != t_none) {
+                return fm;
+            }
+            let sm = try_simd_method(b, cx, v, e, rt, method, true);
+            if (sm != t_none) {
+                return sm;
             }
             let rk = ref_kind(b, rt);
             if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(method) != 0) {
@@ -15222,6 +15987,14 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         let im = try_int_method(b, cx, v, e, rt, name, true);
         if (im != t_none) {
             return im;
+        }
+        let fm = try_float_method(b, cx, v, e, rt, name, true);
+        if (fm != t_none) {
+            return fm;
+        }
+        let sm = try_simd_method(b, cx, v, e, rt, name, true);
+        if (sm != t_none) {
+            return sm;
         }
         let rk = ref_kind(b, rt);
         if ((rk == table::k_ptr || rk == table::k_cptr) && pointer_op(name) != 0) {
@@ -15329,6 +16102,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             }
             return a;
         }
+        if (c != t_none && is_simd_code(b, cx, c) && !is_simd_code(b, cx, a)) {
+            return c;
+        }
         if (a != t_none) {
             return a;
         }
@@ -15366,6 +16142,9 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
             }
             let out = declare::type_operand(cx, b.ty_id[(rt - t_ref) as usize]);
             return code_of(b, cx, out);
+        }
+        if (rk != table::k_array && !ranged && is_simd_code(b, cx, base)) {
+            return simd_lane_code(b, cx, base);
         }
         if (rk != table::k_array) {
             return t_none;

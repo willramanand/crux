@@ -14856,6 +14856,69 @@ fn is_simd(c: &mut C, t: u32): bool {
     return c.types.kind(t) == table::k_scalar && has_prefix(c.names.bytes_of(c.types.operand(t)), "Simd<");
 }
 
+pub fn is_simd_type(c: &mut C, t: u32): bool {
+    return is_simd(c, t);
+}
+
+pub fn simd_lane_type(c: &mut C, t: u32): u32 {
+    if (!is_simd(c, t)) {
+        return 0;
+    }
+    var buf = ArrayList<u8>.new();
+    buf.extend_from_slice(c.names.bytes_of(c.types.operand(t)));
+    let s = buf.as_slice();
+    var comma: usize = 5;
+    while (comma < s.len() && s[comma] != b',') {
+        comma += 1;
+    }
+    if (comma <= 5 || comma >= s.len()) {
+        return 0;
+    }
+    return scalar_type(c, s[5..comma]);
+}
+
+pub fn simd_lane_count(c: &mut C, t: u32): u64 {
+    if (!is_simd(c, t)) {
+        return 0;
+    }
+    let s = c.names.bytes_of(c.types.operand(t));
+    var comma: usize = 5;
+    while (comma < s.len() && s[comma] != b',') {
+        comma += 1;
+    }
+    var i = comma + 1;
+    while (i < s.len() && s[i] == b' ') {
+        i += 1;
+    }
+    var lanes: u64 = 0;
+    while (i < s.len() && s[i] >= b'0' && s[i] <= b'9') {
+        lanes = lanes * 10 + (s[i] - b'0') as u64;
+        i += 1;
+    }
+    return lanes;
+}
+
+pub fn simd_of_type(c: &mut C, lane_id: u32, lanes: u64): u32 {
+    if (lane_id == 0 || c.types.kind(lane_id) != table::k_scalar) {
+        return 0;
+    }
+    var lane = ArrayList<u8>.new();
+    lane.extend_from_slice(c.names.bytes_of(c.types.operand(lane_id)));
+    return simd_of(c, lane.as_slice(), lanes);
+}
+
+pub fn simd_alias_type(c: &mut C, name: Slice<u8>): u32 {
+    let lanes = simd_alias(name);
+    if (lanes == 0) {
+        return 0;
+    }
+    var x: usize = 0;
+    while (x < name.len() && name[x] != b'x') {
+        x += 1;
+    }
+    return simd_of(c, name[0..x], lanes);
+}
+
 // resolve_type_shape's `Simd<T, N>` (H7.3: compiler-known, no import) after simd_type's D-H7.1
 // checks (E0850).
 fn simd_instance(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
