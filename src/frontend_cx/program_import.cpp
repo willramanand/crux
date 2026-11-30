@@ -3273,8 +3273,8 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         for (size_t i = 0; i < pt.structs.size(); ++i) {
             const auto& ps = pt.structs[i];
             const auto& s = unit.module.structures[i];
-            if (s.c_enum || ps.poisoned || ps.placeholder || ps.fields_poisoned ||
-                !ps.has_fields || ps.name != s.name || ps.fields.size() != s.fields.size()) {
+            if (s.c_enum || ps.poisoned || ps.placeholder || ps.fields_poisoned || !ps.has_fields ||
+                ps.name != s.name || ps.fields.size() != s.fields.size()) {
                 return false;
             }
             if (!program.target &&

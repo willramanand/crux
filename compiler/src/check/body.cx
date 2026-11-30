@@ -10277,6 +10277,20 @@ fn assign_parts(b: &mut B, cx: &mut C, v: &View, s: u32, place_in: u32, expr_raw
         e = bin;
     }
     expression(b, cx, v, e, t);
+    if (!is_eq && !b.stop && live(b, e) && b.n_over[e as usize] != 0) {
+        let top = b.n_over[e as usize];
+        if (top >= b.n && b.sy_kind[(top - b.n) as usize] == e_pointer_method &&
+            b.sy_len[(top - b.n) as usize] == name_id_text &&
+            slice::eq<u8>(declare::name_text(cx, b.sy_op[(top - b.n) as usize]),
+                          "distinct_repr".bytes())) {
+            let inner = b.sy_a0[(top - b.n) as usize];
+            if (inner != 0 && kind(b, cx, v, inner) == e_binary) {
+                let it = own_type(b, inner);
+                b.n_over[e as usize] = inner;
+                set_type(b, e, it);
+            }
+        }
+    }
     return false;
 }
 
@@ -20756,11 +20770,13 @@ fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unar
             let rk = ref_kind(b, rh);
             if (rk == table::k_struct || rk == table::k_enum) {
                 let rt_id = b.ty_id[(rh - t_ref) as usize];
-                discard declare::ops_method(cx, rt_id, "Add".bytes(), "add".bytes(), 0, 0);
-                let st = declare::ops_status(cx);
-                if (st != 0 && st != 4) {
-                    punt(b, "operand-type".bytes());
-                    return true;
+                if (!declare::is_distinct(cx, rt_id) && !declare::is_c_enum(cx, rt_id)) {
+                    discard declare::ops_method(cx, rt_id, "Add".bytes(), "add".bytes(), 0, 0);
+                    let st = declare::ops_status(cx);
+                    if (st != 0 && st != 4) {
+                        punt(b, "operand-type".bytes());
+                        return true;
+                    }
                 }
             }
         }
@@ -20770,6 +20786,9 @@ fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unar
         return false;
     }
     let left_id = b.ty_id[(left - t_ref) as usize];
+    if (declare::is_distinct(cx, left_id) || declare::is_c_enum(cx, left_id)) {
+        return false;
+    }
     let code = ops_lookup_spec(op, is_unary);
     if (code == 0) {
         discard declare::ops_method(cx, left_id, "Eq".bytes(), "eq".bytes(), 0, 0);
@@ -21193,6 +21212,138 @@ fn null_default(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32, expecte
     }
 }
 
+fn distinct_operand(b: &mut B, cx: &mut C, v: &View, e: u32, arg_node: u32, h: u32,
+                    target: u32): u32 {
+    var out = arg_node;
+    let hk = ref_kind(b, h);
+    if (hk == table::k_shared || hk == table::k_mut) {
+        expression(b, cx, v, arg_node, t_none);
+        if (!b.stop) {
+            out = deref_all(b, cx, v, e, arg_node);
+        }
+        if (!b.stop) {
+            coerce(b, cx, v, out, target);
+        }
+    } else {
+        expression(b, cx, v, arg_node, target);
+    }
+    if (b.stop) {
+        return out;
+    }
+    return follow_replaced(b, out);
+}
+
+fn wrap_distinct_chain(b: &mut B, cx: &mut C, v: &View, node: u32, chain: Slice<u32>,
+                       dr: u32): u32 {
+    var cur = node;
+    for (var i: usize = 0; i < chain.len(); i += 1) {
+        let ns = start(b, cx, v, cur);
+        let ne = end(b, cx, v, cur);
+        cur = synth(b, e_pointer_method, dr, ns, ne, cur, 0, 0, name_id_text);
+        set_type(b, cur, chain[i]);
+    }
+    return cur;
+}
+
+fn distinct_compare(b: &mut B, cx: &mut C, v: &View, e: u32, x: u32, y: u32, ha: u32, hb: u32,
+                    pointee: u32, pt_tid: u32, is_ce: bool, op: Slice<u8>) {
+    var lhs = distinct_operand(b, cx, v, e, x, ha, pointee);
+    if (b.stop) {
+        return;
+    }
+    var rhs = distinct_operand(b, cx, v, e, y, hb, pointee);
+    if (b.stop) {
+        return;
+    }
+    var chain = ArrayList<u32>.new();
+    var seen = ArrayList<u32>.new();
+    seen.push(pt_tid);
+    var cur_tid = pt_tid;
+    while (true) {
+        let rep_tid = declare::distinct_repr(cx, cur_tid);
+        if (rep_tid == 0) {
+            punt(b, "operand-type".bytes());
+            return;
+        }
+        let rep_code = code_of(b, cx, rep_tid);
+        if (rep_code == t_none) {
+            punt(b, "operand-type".bytes());
+            return;
+        }
+        chain.push(rep_code);
+        if (!declare::is_distinct(cx, rep_tid) && !declare::is_c_enum(cx, rep_tid)) {
+            break;
+        }
+        var dup = false;
+        for (var si: usize = 0; si < seen.len(); si += 1) {
+            if (seen[si] == rep_tid) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            break;
+        }
+        seen.push(rep_tid);
+        cur_tid = rep_tid;
+    }
+    let repr = chain[chain.len() - 1];
+    let bitwise = is_ce && (is_op(op, "&") || is_op(op, "|") || is_op(op, "^"));
+    let sname_id = declare::distinct_short_name(cx, pt_tid);
+    if (!is_op(op, "==") && !is_op(op, "!=") && !bitwise) {
+        say(b, "operator '".bytes());
+        say(b, op);
+        say(b, "' is not defined on distinct type '".bytes());
+        if (sname_id != 0) {
+            var sbuf = ArrayList<u8>.new();
+            sbuf.extend_from_slice(declare::name_text(cx, sname_id));
+            say(b, sbuf.as_slice());
+        }
+        say(b, "' (only == / != come from its representation; use .repr())".bytes());
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let rkind = ref_kind(b, repr);
+    if (!numeric(repr) && repr != t_char && rkind != table::k_ptr && rkind != table::k_cptr &&
+        repr != t_bool) {
+        say(b, "'".bytes());
+        say(b, op);
+        say(b, "' on distinct type '".bytes());
+        if (sname_id != 0) {
+            var sbuf = ArrayList<u8>.new();
+            sbuf.extend_from_slice(declare::name_text(cx, sname_id));
+            say(b, sbuf.as_slice());
+        }
+        say(b, "' needs it on ".bytes());
+        say_type(b, cx, repr);
+        fail_node(b, cx, v, "E0102".bytes(), e);
+        return;
+    }
+    let dr = declare::intern_name(cx, "distinct_repr".bytes());
+    lhs = wrap_distinct_chain(b, cx, v, lhs, chain.as_slice(), dr);
+    rhs = wrap_distinct_chain(b, cx, v, rhs, chain.as_slice(), dr);
+    let es = start(b, cx, v, e);
+    let ee = end(b, cx, v, e);
+    var bin: u32 = 0;
+    if (e < b.n) {
+        bin = synth(b, e_binary, e, es, ee, lhs, rhs, 0, op.len() as u32);
+    } else {
+        let idx = (e - b.n) as usize;
+        bin = synth(b, e_binary, b.sy_op[idx], es, ee, lhs, rhs, b.sy_off[idx], b.sy_len[idx]);
+    }
+    if (bitwise) {
+        set_type(b, bin, repr);
+        let wrapped = synth(b, e_pointer_method, dr, es, ee, bin, 0, 0, name_id_text);
+        set_type(b, wrapped, pointee);
+        b.n_over[e as usize] = wrapped;
+        set_type(b, e, pointee);
+    } else {
+        set_type(b, bin, t_bool);
+        b.n_over[e as usize] = bin;
+        set_type(b, e, t_bool);
+    }
+}
+
 fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let op = text(b, cx, v, e);
     let logical = is_op(op, "&&") || is_op(op, "||");
@@ -21221,6 +21372,19 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     var hb = hint(b, cx, v, y);
     if (b.stop) {
         return;
+    }
+    if (ha != t_none || hb != t_none) {
+        let p_in = if (ha != t_none) { ha } else { hb };
+        let pointee = strip_op_refs(b, cx, p_in);
+        if (pointee >= t_ref) {
+            let pt_tid = b.ty_id[(pointee - t_ref) as usize];
+            let is_d = declare::is_distinct(cx, pt_tid);
+            let is_ce = declare::is_c_enum(cx, pt_tid);
+            if (is_d || is_ce) {
+                distinct_compare(b, cx, v, e, x, y, ha, hb, pointee, pt_tid, is_ce, op);
+                return;
+            }
+        }
     }
     var fallback = t_i32;
     if (floating_literal(b, cx, v, x) || floating_literal(b, cx, v, y)) {

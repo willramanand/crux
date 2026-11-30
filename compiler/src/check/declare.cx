@@ -12013,7 +12013,7 @@ pub fn ops_method(c: &mut C, left_tid: u32, if_name: Slice<u8>, method: Slice<u8
         return no_index;
     }
     let n = nominal_of(c, left_tid);
-    if (n != 0 && c.n_c[n - 1] == n_distinct) {
+    if (n != 0 && (c.n_c[n - 1] == n_distinct || c.n_c[n - 1] == n_c_enum)) {
         c.cf.cm_status = 4;
         return no_index;
     }
@@ -12484,6 +12484,15 @@ pub fn is_c_enum(c: &mut C, t: u32): bool {
     }
     let n = member_nominal(c, t);
     return n != 0 && c.n_c[n - 1] == n_c_enum;
+}
+
+/// Short unqualified name id of a `distinct` or `c enum` nominal `t`, else 0.
+pub fn distinct_short_name(c: &mut C, t: u32): u32 {
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.n_name.len()) {
+        return 0;
+    }
+    return c.n_name[n - 1];
 }
 
 /// Underlying repr type of a `distinct` or `c enum` struct `t`, else 0.
