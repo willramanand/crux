@@ -2772,13 +2772,42 @@ struct BodyBuilder {
                 !e.args.empty() &&
                 (e.args[0]->type.reference() ? (e.args[0]->type.form == Type::MutableReference)
                                              : e.args[0]->mutable_place);
-        } else if (e.kind == Expr::Dereference || e.kind == Expr::PlaceValue ||
-                   (e.kind == Expr::Unary && e.text == "*")) {
+        } else if (e.kind == Expr::Dereference || e.kind == Expr::PlaceValue) {
             e.is_place = true;
             e.mutable_place = !e.args.empty() &&
                               (e.args[0]->type.form == Type::MutableReference ||
                                (e.args[0]->type.form == Type::Owner && e.args[0]->mutable_place) ||
                                e.args[0]->type.form == Type::Pointer);
+        } else if (e.kind == Expr::Unary) {
+            if (e.text == "*") {
+                e.is_place = true;
+                e.mutable_place =
+                    !e.args.empty() &&
+                    (e.args[0]->type.form == Type::MutableReference ||
+                     (e.args[0]->type.form == Type::Owner && e.args[0]->mutable_place) ||
+                     e.args[0]->type.form == Type::Pointer);
+            } else if (e.args.size() == 1 && e.args[0]) {
+                if (e.args[0]->floating_constant) {
+                    if (e.text == "-") {
+                        e.floating_constant =
+                            narrow_float_for_type(-*e.args[0]->floating_constant, e.type);
+                    } else if (e.text == "+") {
+                        e.floating_constant = *e.args[0]->floating_constant;
+                    }
+                } else if (e.args[0]->constant) {
+                    if (e.text == "-" && e.type.integer() &&
+                        ((e.args[0]->kind == Expr::Integer &&
+                          e.args[0]->literal == Expr::Literal::Number) ||
+                         (e.type.signed_int() && e.type.bits() > 0 &&
+                          *e.args[0]->constant != -(Wide(1) << (e.type.bits() - 1))))) {
+                        e.constant = -*e.args[0]->constant;
+                    } else if (e.text == "+" && e.type.integer()) {
+                        e.constant = *e.args[0]->constant;
+                    } else if (e.text == "!" && e.type.name == "bool") {
+                        e.constant = Wide(*e.args[0]->constant == 0 ? 1 : 0);
+                    }
+                }
+            }
         } else if (e.kind == Expr::Borrow) {
             e.mutable_place = orig ? orig->mutable_place : (e.type.form == Type::MutableReference);
         } else if (e.kind == Expr::ArrayRepeat) {
@@ -2966,8 +2995,12 @@ struct BodyBuilder {
         e->text = std::string(node.text);
         e->span = node.span;
         e->type = types.from_name(node.type_name, generics);
-        if (!orig || orig->kind != e->kind) {
+        if (!orig || (orig->kind != e->kind &&
+                      !(e->kind == Expr::Variant && orig->kind == Expr::Initializer))) {
             orig = find_parsed_expr(e->kind, e->span);
+            if (!orig && e->kind == Expr::Variant) {
+                orig = find_parsed_expr(Expr::Initializer, e->span);
+            }
         }
         size_t expr_child = 0;
         for (uint32_t ci = node.first_child; ci != UINT32_MAX; ci = nodes[ci].next_sibling) {
