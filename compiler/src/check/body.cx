@@ -4397,6 +4397,55 @@ fn scan_match(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
     return true;
 }
 
+fn scan_pattern(b: &mut B, cx: &mut C, v: &View, pat: u32): bool {
+    if (pat == 0 || (pat as usize) >= v.kinds.len() ||
+        v.kinds[pat as usize] != ast::k_match_pattern) {
+        return punt(b, "pattern-node".bytes());
+    }
+    let pk = v.subs[pat as usize];
+    if (pk > 6) {
+        return punt(b, "pattern-kind".bytes());
+    }
+    let first = v.firsts[pat as usize] as usize;
+    let pairs = v.lens[pat as usize] as usize;
+    for (var i: usize = 0; i < pairs; i += 1) {
+        let tag = v.extra[first + 2 * i];
+        let value = v.extra[first + 2 * i + 1];
+        if (tag == CxfTag.entries.raw()) {
+            if (value == 0 || (value as usize) >= v.kinds.len() ||
+                v.kinds[value as usize] != ast::k_pattern_entry) {
+                return punt(b, "pattern-entry".bytes());
+            }
+            let sub = view::num(v, value, CxfTag.sub, 0);
+            if (!scan_pattern(b, cx, v, sub)) {
+                return false;
+            }
+        } else if (tag == CxfTag.values.raw()) {
+            if (value == 0 || (value as usize) >= v.kinds.len() ||
+                v.kinds[value as usize] != ast::k_value_pattern) {
+                return punt(b, "pattern-value".bytes());
+            }
+            let low = view::num(v, value, CxfTag.low, 0);
+            if (!scan_expr(b, cx, v, low)) {
+                return false;
+            }
+            let high = view::num(v, value, CxfTag.high, 0);
+            if (high != 0 && !scan_expr(b, cx, v, high)) {
+                return false;
+            }
+        } else if (tag == CxfTag.struct_type.raw()) {
+            if (value == 0 || (value as usize) >= v.kinds.len() ||
+                v.kinds[value as usize] != ast::k_type) {
+                return punt(b, "pattern-type".bytes());
+            }
+        } else if (tag != CxfTag.bool_val.raw() && tag != CxfTag.arity.raw() &&
+                   tag != CxfTag.arity_hi.raw() && tag != CxfTag.rest.raw()) {
+            return punt_tag(b, "pattern-tag-".bytes(), tag);
+        }
+    }
+    return true;
+}
+
 fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, if_arm: bool): bool {
     let first = v.firsts[arm as usize] as usize;
     let pairs = v.lens[arm as usize] as usize;
@@ -4411,9 +4460,15 @@ fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, if_arm: bool): bool {
             if (!scan_stmt(b, cx, v, value)) {
                 return false;
             }
-        } else if (tag == CxfTag.expr.raw()) {
-            tails += 1;
+        } else if (tag == CxfTag.expr.raw() || tag == CxfTag.guard.raw()) {
+            if (tag == CxfTag.expr.raw()) {
+                tails += 1;
+            }
             if (!scan_expr(b, cx, v, value)) {
+                return false;
+            }
+        } else if (tag == CxfTag.pattern.raw() || tag == CxfTag.payload_patterns.raw()) {
+            if (!scan_pattern(b, cx, v, value)) {
                 return false;
             }
         } else if (tag == CxfTag.variant.raw() || tag == CxfTag.fields.raw() || tag == CxfTag.bindings.raw()) {
@@ -4433,7 +4488,8 @@ fn scan_arm(b: &mut B, cx: &mut C, v: &View, arm: u32, if_arm: bool): bool {
             if (high != 0 && !scan_expr(b, cx, v, high)) {
                 return false;
             }
-        } else if (tag != CxfTag.wildcard.raw() && tag != CxfTag.positional.raw()) {
+        } else if (tag != CxfTag.wildcard.raw() && tag != CxfTag.positional.raw() &&
+                   tag != CxfTag.is_struct_pattern.raw()) {
             return punt_tag(b, "arm-tag-".bytes(), tag);
         }
     }
@@ -6992,6 +7048,1229 @@ fn parse_ce_ord(s: Slice<u8>, is_signed: bool): u64 {
     return mag;
 }
 
+const mp_wildcard: u8 = 0;
+const mp_binding: u8 = 1;
+const mp_tuple: u8 = 2;
+const mp_struct: u8 = 3;
+const mp_value: u8 = 4;
+const mp_bool: u8 = 5;
+const mp_variant: u8 = 6;
+
+const ex_wild_kind: u8 = 0;
+const ex_ctor_kind: u8 = 1;
+const ex_range_kind: u8 = 2;
+
+struct ExPat {
+    kind: u8;
+    ctor: u32;
+    range_first: u32;
+    range_count: u32;
+    sub_first: u32;
+    sub_count: u32;
+}
+
+struct ExSpace {
+    pats: ArrayList<ExPat>;
+    r_lo: ArrayList<u64>;
+    r_hi: ArrayList<u64>;
+    subs: ArrayList<u32>;
+}
+
+fn ExSpace.new(): ExSpace {
+    return ExSpace {
+        pats: ArrayList<ExPat>.new(),
+        r_lo: ArrayList<u64>.new(),
+        r_hi: ArrayList<u64>.new(),
+        subs: ArrayList<u32>.new(),
+    };
+}
+
+fn ex_wild(sp: &mut ExSpace): u32 {
+    let idx = sp.pats.len() as u32;
+    sp.pats.push(ExPat {
+        kind: ex_wild_kind,
+        ctor: 0,
+        range_first: 0,
+        range_count: 0,
+        sub_first: 0,
+        sub_count: 0,
+    });
+    return idx;
+}
+
+fn ex_ctor(sp: &mut ExSpace, ctor: u32, kids: Slice<u32>): u32 {
+    let sub_first = sp.subs.len() as u32;
+    sp.subs.extend_from_slice(kids);
+    let idx = sp.pats.len() as u32;
+    sp.pats.push(ExPat {
+        kind: ex_ctor_kind,
+        ctor: ctor,
+        range_first: 0,
+        range_count: 0,
+        sub_first: sub_first,
+        sub_count: kids.len() as u32,
+    });
+    return idx;
+}
+
+fn ex_range(sp: &mut ExSpace, los: Slice<u64>, his: Slice<u64>): u32 {
+    let rf = sp.r_lo.len() as u32;
+    sp.r_lo.extend_from_slice(los);
+    sp.r_hi.extend_from_slice(his);
+    let idx = sp.pats.len() as u32;
+    sp.pats.push(ExPat {
+        kind: ex_range_kind,
+        ctor: 0,
+        range_first: rf,
+        range_count: los.len() as u32,
+        sub_first: 0,
+        sub_count: 0,
+    });
+    return idx;
+}
+
+fn ex_scalar_code(cx: &mut C, tid: u32): u32 {
+    if (tid == 0 || declare::type_kind(cx, tid) != table::k_scalar) {
+        return t_none;
+    }
+    let op_id = declare::type_operand(cx, tid);
+    let n = declare::name_text(cx, op_id);
+    for (var s: u32 = t_void; s <= t_u128; s += 1) {
+        if (slice::eq<u8>(n, type_name(s))) {
+            return s;
+        }
+    }
+    return t_none;
+}
+
+fn struct_short_name(cx: &mut C, tid: u32, out: &mut ArrayList<u8>) {
+    let tpl = declare::instance_template(cx, tid);
+    if (tpl != 0) {
+        let snid = declare::nom_short_name(cx, tpl);
+        out.extend_from_slice(declare::name_text(cx, snid));
+    } else {
+        let op_id = declare::type_operand(cx, tid);
+        let fn_bytes = declare::name_text(cx, op_id);
+        var cut = fn_bytes.len();
+        while (cut > 0 && fn_bytes[cut - 1] != b'.') {
+            cut -= 1;
+        }
+        out.extend_from_slice(fn_bytes[cut..]);
+    }
+}
+
+fn ex_is_product(cx: &mut C, tid: u32): bool {
+    if (tid == 0) {
+        return false;
+    }
+    if (declare::is_tuple_type(cx, tid)) {
+        return true;
+    }
+    return declare::type_kind(cx, tid) == table::k_struct &&
+        !declare::is_c_enum(cx, tid) && !declare::is_distinct(cx, tid) &&
+        declare::member_fields(cx, tid) != 0;
+}
+
+fn ex_fields(cx: &mut C, tid: u32, ctor_idx: u32, out: &mut ArrayList<u32>) {
+    out.clear();
+    if (tid == 0) {
+        return;
+    }
+    if (declare::is_tuple_type(cx, tid)) {
+        let tc = declare::tuple_elem_count(cx, tid);
+        for (var j: u32 = 0; j < tc; j += 1) {
+            out.push(declare::tuple_elem_type(cx, tid, j));
+        }
+        return;
+    }
+    let k = declare::type_kind(cx, tid);
+    if (k == table::k_struct && !declare::is_c_enum(cx, tid) && !declare::is_distinct(cx, tid) &&
+        declare::member_fields(cx, tid) != 0) {
+        let mc = declare::member_count(cx, tid);
+        for (var j: u32 = 0; j < mc; j += 1) {
+            out.push(declare::member_field_type(cx, tid, j));
+        }
+        return;
+    }
+    if (k == table::k_result) {
+        if (ctor_idx == 0) {
+            let op = declare::type_operand(cx, tid);
+            if (ex_scalar_code(cx, op) != t_void) {
+                out.push(op);
+            }
+        } else {
+            out.push(declare::type_second(cx, tid));
+        }
+        return;
+    }
+    if (k == table::k_enum) {
+        let vc = declare::enum_variant_count(cx, tid);
+        if (ctor_idx < vc) {
+            let nf = declare::enum_variant_fields(cx, tid, ctor_idx);
+            let off = declare::enum_variant_offset(cx, tid, ctor_idx);
+            for (var j: u32 = 0; j < nf; j += 1) {
+                out.push(declare::enum_variant_field_type(cx, tid, off, j));
+            }
+        }
+    }
+}
+
+fn ex_covers(sp: &mut ExSpace, pat_idx: u32, ctor_idx: u32, ctor_val: u64): bool {
+    let p = &sp.pats[pat_idx as usize];
+    if (p.kind == ex_range_kind) {
+        let rf = p.range_first as usize;
+        for (var j: usize = 0; j < p.range_count as usize; j += 1) {
+            if (sp.r_lo[rf + j] <= ctor_val && ctor_val <= sp.r_hi[rf + j]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return p.ctor == ctor_idx;
+}
+
+fn ex_constructors(cx: &mut C, sp: &mut ExSpace, tid: u32, rows: Slice<u32>, ncols: usize,
+                   pres_idx: &mut ArrayList<u32>, pres_val: &mut ArrayList<u64>,
+                   abs_idx: &mut ArrayList<u32>, abs_val: &mut ArrayList<u64>): bool {
+    pres_idx.clear();
+    pres_val.clear();
+    abs_idx.clear();
+    abs_val.clear();
+    let nrows = rows.len() / ncols;
+    var heads = ArrayList<u32>.new();
+    for (var r: usize = 0; r < nrows; r += 1) {
+        let hp = rows[r * ncols];
+        if (sp.pats[hp as usize].kind != ex_wild_kind) {
+            heads.push(hp);
+        }
+    }
+    if (heads.len() == 0) {
+        abs_idx.push(0);
+        abs_val.push(0);
+        return false;
+    }
+    var all_idx = ArrayList<u32>.new();
+    var all_val = ArrayList<u64>.new();
+    let sc = ex_scalar_code(cx, tid);
+    if (sc == t_bool) {
+        all_idx.push(0); all_val.push(0);
+        all_idx.push(1); all_val.push(0);
+    } else if (sc == t_char || (sc != t_none && integer_type(sc))) {
+        let is_ch = sc == t_char;
+        let is_sg = !is_ch && signed(sc);
+        let sign_bit: u64 = 0x8000000000000000;
+        let low: u64 = if (is_ch) { 0 } else if (is_sg) { ((~neg_limit(sc)) + 1) ^ sign_bit } else { 0 };
+        let high: u64 = if (is_ch) { 0x10ffff } else if (is_sg) { max_u64(sc) ^ sign_bit } else { max_u64(sc) };
+        var cuts = ArrayList<u64>.new();
+        cuts.push(low);
+        if (is_ch) {
+            cuts.push(0xd800);
+            cuts.push(0xe000);
+        }
+        for (var hi: usize = 0; hi < heads.len(); hi += 1) {
+            let p = &sp.pats[heads[hi] as usize];
+            if (p.kind == ex_range_kind) {
+                let rf = p.range_first as usize;
+                for (var j: usize = 0; j < p.range_count as usize; j += 1) {
+                    cuts.push(sp.r_lo[rf + j]);
+                    let end_v = sp.r_hi[rf + j];
+                    if (end_v < 0xffffffffffffffff) {
+                        cuts.push(end_v + 1);
+                    }
+                }
+            }
+        }
+        for (var i: usize = 1; i < cuts.len(); i += 1) {
+            let key = cuts[i];
+            var j = i;
+            while (j > 0 && cuts[j - 1] > key) {
+                cuts[j] = cuts[j - 1];
+                j -= 1;
+            }
+            cuts[j] = key;
+        }
+        var prev: u64 = 0;
+        var has_prev = false;
+        for (var i: usize = 0; i < cuts.len(); i += 1) {
+            let c = cuts[i];
+            if (has_prev && c == prev) {
+                continue;
+            }
+            prev = c;
+            has_prev = true;
+            let hole = is_ch && c >= 0xd800 && c <= 0xdfff;
+            if (c >= low && c <= high && !hole) {
+                all_idx.push(0);
+                all_val.push(c);
+            }
+        }
+    } else if (ex_is_product(cx, tid)) {
+        all_idx.push(0);
+        all_val.push(0);
+    } else if (declare::type_kind(cx, tid) == table::k_result) {
+        all_idx.push(0); all_val.push(0);
+        all_idx.push(1); all_val.push(0);
+    } else if (declare::type_kind(cx, tid) == table::k_enum) {
+        let vc = declare::enum_variant_count(cx, tid);
+        for (var vi: u32 = 0; vi < vc; vi += 1) {
+            all_idx.push(vi);
+            all_val.push(0);
+        }
+    }
+    if (all_idx.len() == 0) {
+        abs_idx.push(0);
+        abs_val.push(0);
+        return false;
+    }
+    for (var i: usize = 0; i < all_idx.len(); i += 1) {
+        let ci = all_idx[i];
+        let cv = all_val[i];
+        var named = false;
+        for (var h: usize = 0; h < heads.len(); h += 1) {
+            if (ex_covers(sp, heads[h], ci, cv)) {
+                named = true;
+                break;
+            }
+        }
+        if (named) {
+            pres_idx.push(ci);
+            pres_val.push(cv);
+        } else {
+            abs_idx.push(ci);
+            abs_val.push(cv);
+        }
+    }
+    return true;
+}
+
+fn ex_push_ord(out: &mut ArrayList<u8>, ord: u64, is_signed: bool) {
+    let sign_bit: u64 = 0x8000000000000000;
+    if (is_signed) {
+        if (ord < sign_bit) {
+            out.push(b'-');
+            let v = ord ^ sign_bit;
+            number(out, (~v) + 1);
+        } else {
+            number(out, ord ^ sign_bit);
+        }
+    } else {
+        number(out, ord);
+    }
+}
+
+fn ex_push_char(out: &mut ArrayList<u8>, val: u64) {
+    if (val >= 0x20 && val < 0x7f && val != 39 && val != 92) {
+        out.push(39);
+        out.push(val as u8);
+        out.push(39);
+        return;
+    }
+    out.extend_from_slice("'\\u{".bytes());
+    let hex = "0123456789abcdef".bytes();
+    var digits = ArrayList<u8>.new();
+    var v = val;
+    if (v == 0) {
+        digits.push(b'0');
+    } else {
+        while (v != 0) {
+            digits.push(hex[(v & 0xf) as usize]);
+            v = v >> 4;
+        }
+    }
+    var k = digits.len();
+    while (k > 0) {
+        k -= 1;
+        out.push(digits[k]);
+    }
+    out.extend_from_slice("}'".bytes());
+}
+
+fn ex_render(cx: &mut C, tid: u32, ctor_idx: u32, ctor_val: u64,
+             parts_txt: Slice<u8>, parts_off: Slice<u32>, parts_len: Slice<u32>,
+             out: &mut ArrayList<u8>) {
+    let sc = ex_scalar_code(cx, tid);
+    if (sc == t_bool) {
+        if (ctor_idx != 0) {
+            out.extend_from_slice("true".bytes());
+        } else {
+            out.extend_from_slice("false".bytes());
+        }
+        return;
+    }
+    if (sc == t_char) {
+        ex_push_char(out, ctor_val);
+        return;
+    }
+    if (sc != t_none && integer_type(sc)) {
+        ex_push_ord(out, ctor_val, signed(sc));
+        return;
+    }
+    if (declare::is_tuple_type(cx, tid)) {
+        out.push(b'(');
+        for (var i: usize = 0; i < parts_off.len(); i += 1) {
+            if (i != 0) {
+                out.extend_from_slice(", ".bytes());
+            }
+            let s = parts_off[i] as usize;
+            let l = parts_len[i] as usize;
+            out.extend_from_slice(parts_txt[s..s + l]);
+        }
+        out.push(b')');
+        return;
+    }
+    if (ex_is_product(cx, tid)) {
+        let mf = declare::member_fields(cx, tid) - 1;
+        let mc = declare::member_count(cx, tid);
+        var sname_buf = ArrayList<u8>.new();
+        struct_short_name(cx, tid, &mut sname_buf);
+        out.extend_from_slice(sname_buf.as_slice());
+        out.extend_from_slice(" { ".bytes());
+        var first = true;
+        var omitted = false;
+        for (var i: u32 = 0; i < mc && (i as usize) < parts_off.len(); i += 1) {
+            let ps = parts_off[i as usize] as usize;
+            let pl = parts_len[i as usize] as usize;
+            let part = parts_txt[ps..ps + pl];
+            if (slice::eq<u8>(part, "_".bytes())) {
+                omitted = true;
+                continue;
+            }
+            if (!first) {
+                out.extend_from_slice(", ".bytes());
+            }
+            first = false;
+            let fnid = declare::plain_field_name(cx, mf + i);
+            out.extend_from_slice(declare::name_text(cx, fnid));
+            out.extend_from_slice(": ".bytes());
+            out.extend_from_slice(part);
+        }
+        if (omitted) {
+            if (!first) {
+                out.extend_from_slice(", ".bytes());
+            }
+            out.extend_from_slice("..".bytes());
+        }
+        out.extend_from_slice(" }".bytes());
+        return;
+    }
+    let tk = declare::type_kind(cx, tid);
+    if (tk == table::k_result) {
+        if (ctor_idx == 0) {
+            out.extend_from_slice("ok(".bytes());
+        } else {
+            out.extend_from_slice("err(".bytes());
+        }
+        if (parts_off.len() != 0) {
+            let ps = parts_off[0] as usize;
+            let pl = parts_len[0] as usize;
+            out.extend_from_slice(parts_txt[ps..ps + pl]);
+        }
+        out.push(b')');
+        return;
+    }
+    if (tk == table::k_enum) {
+        let vname = declare::enum_variant_name(cx, tid, ctor_idx);
+        var all_wild = true;
+        for (var i: usize = 0; i < parts_off.len(); i += 1) {
+            let ps = parts_off[i] as usize;
+            let pl = parts_len[i] as usize;
+            if (!slice::eq<u8>(parts_txt[ps..ps + pl], "_".bytes())) {
+                all_wild = false;
+                break;
+            }
+        }
+        out.push(b'.');
+        out.extend_from_slice(declare::name_text(cx, vname));
+        if (!all_wild) {
+            let nf = declare::enum_variant_fields(cx, tid, ctor_idx);
+            let off = declare::enum_variant_offset(cx, tid, ctor_idx);
+            out.extend_from_slice(" { ".bytes());
+            var first = true;
+            for (var i: u32 = 0; i < nf && (i as usize) < parts_off.len(); i += 1) {
+                let ps = parts_off[i as usize] as usize;
+                let pl = parts_len[i as usize] as usize;
+                let part = parts_txt[ps..ps + pl];
+                if (slice::eq<u8>(part, "_".bytes())) {
+                    continue;
+                }
+                if (!first) {
+                    out.extend_from_slice(", ".bytes());
+                }
+                first = false;
+                let fnid = declare::enum_variant_field_name(cx, tid, off, i);
+                out.extend_from_slice(declare::name_text(cx, fnid));
+                out.extend_from_slice(": ".bytes());
+                out.extend_from_slice(part);
+            }
+            out.extend_from_slice(" }".bytes());
+        }
+        return;
+    }
+    out.push(b'_');
+}
+
+fn ex_missing(cx: &mut C, sp: &mut ExSpace, rows: Slice<u32>, nrows: usize, cols: Slice<u32>,
+              w_txt: &mut ArrayList<u8>, w_off: &mut ArrayList<u32>, w_len: &mut ArrayList<u32>): bool {
+    let ncols = cols.len();
+    if (ncols == 0) {
+        return nrows == 0;
+    }
+    let head = cols[0];
+    var pres_idx = ArrayList<u32>.new();
+    var pres_val = ArrayList<u64>.new();
+    var abs_idx = ArrayList<u32>.new();
+    var abs_val = ArrayList<u64>.new();
+    let named = ex_constructors(cx, sp, head, rows, ncols, &mut pres_idx, &mut pres_val,
+                                &mut abs_idx, &mut abs_val);
+    if (abs_idx.len() != 0) {
+        var defaults = ArrayList<u32>.new();
+        var def_nrows: usize = 0;
+        for (var r: usize = 0; r < nrows; r += 1) {
+            let hp = rows[r * ncols];
+            if (sp.pats[hp as usize].kind == ex_wild_kind) {
+                def_nrows += 1;
+                for (var c: usize = 1; c < ncols; c += 1) {
+                    defaults.push(rows[r * ncols + c]);
+                }
+            }
+        }
+        var rw_txt = ArrayList<u8>.new();
+        var rw_off = ArrayList<u32>.new();
+        var rw_len = ArrayList<u32>.new();
+        if (ex_missing(cx, sp, defaults.as_slice(), def_nrows, cols[1..], &mut rw_txt, &mut rw_off, &mut rw_len)) {
+            var hd_buf = ArrayList<u8>.new();
+            if (named) {
+                var sub_t = ArrayList<u32>.new();
+                ex_fields(cx, head, abs_idx[0], &mut sub_t);
+                var pt_txt = ArrayList<u8>.new();
+                var pt_off = ArrayList<u32>.new();
+                var pt_len = ArrayList<u32>.new();
+                for (var si: usize = 0; si < sub_t.len(); si += 1) {
+                    pt_off.push(pt_txt.len() as u32);
+                    pt_len.push(1);
+                    pt_txt.push(b'_');
+                }
+                ex_render(cx, head, abs_idx[0], abs_val[0],
+                          pt_txt.as_slice(), pt_off.as_slice(), pt_len.as_slice(), &mut hd_buf);
+            } else {
+                hd_buf.push(b'_');
+            }
+            w_off.push(w_txt.len() as u32);
+            w_len.push(hd_buf.len() as u32);
+            w_txt.extend_from_slice(hd_buf.as_slice());
+            for (var c: usize = 0; c < rw_off.len(); c += 1) {
+                let s = rw_off[c] as usize;
+                let l = rw_len[c] as usize;
+                w_off.push(w_txt.len() as u32);
+                w_len.push(l as u32);
+                w_txt.extend_from_slice(rw_txt.as_slice()[s..s + l]);
+            }
+            return true;
+        }
+        return false;
+    }
+    for (var pi: usize = 0; pi < pres_idx.len(); pi += 1) {
+        let ci = pres_idx[pi];
+        let cv = pres_val[pi];
+        var sub_types = ArrayList<u32>.new();
+        ex_fields(cx, head, ci, &mut sub_types);
+        let arity = sub_types.len();
+        var spec_rows = ArrayList<u32>.new();
+        var spec_nrows: usize = 0;
+        for (var r: usize = 0; r < nrows; r += 1) {
+            let hp = rows[r * ncols];
+            let hk = sp.pats[hp as usize].kind;
+            if (hk == ex_wild_kind) {
+                for (var a: usize = 0; a < arity; a += 1) {
+                    spec_rows.push(ex_wild(sp));
+                }
+            } else if (!ex_covers(sp, hp, ci, cv)) {
+                continue;
+            } else {
+                let sf = sp.pats[hp as usize].sub_first as usize;
+                let sc = sp.pats[hp as usize].sub_count as usize;
+                for (var a: usize = 0; a < arity; a += 1) {
+                    if (a < sc) {
+                        spec_rows.push(sp.subs[sf + a]);
+                    } else {
+                        spec_rows.push(ex_wild(sp));
+                    }
+                }
+            }
+            spec_nrows += 1;
+            for (var c: usize = 1; c < ncols; c += 1) {
+                spec_rows.push(rows[r * ncols + c]);
+            }
+        }
+        var next_cols = ArrayList<u32>.new();
+        next_cols.extend_from_slice(sub_types.as_slice());
+        next_cols.extend_from_slice(cols[1..]);
+        var sw_txt = ArrayList<u8>.new();
+        var sw_off = ArrayList<u32>.new();
+        var sw_len = ArrayList<u32>.new();
+        if (ex_missing(cx, sp, spec_rows.as_slice(), spec_nrows, next_cols.as_slice(),
+                       &mut sw_txt, &mut sw_off, &mut sw_len)) {
+            var hd_buf = ArrayList<u8>.new();
+            ex_render(cx, head, ci, cv,
+                      sw_txt.as_slice(), sw_off.as_slice()[..arity], sw_len.as_slice()[..arity],
+                      &mut hd_buf);
+            w_off.push(w_txt.len() as u32);
+            w_len.push(hd_buf.len() as u32);
+            w_txt.extend_from_slice(hd_buf.as_slice());
+            for (var c = arity; c < sw_off.len(); c += 1) {
+                let s = sw_off[c] as usize;
+                let l = sw_len[c] as usize;
+                w_off.push(w_txt.len() as u32);
+                w_len.push(l as u32);
+                w_txt.extend_from_slice(sw_txt.as_slice()[s..s + l]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn guard_has_move(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
+    if (e == 0) {
+        return 0;
+    }
+    if (kind(b, cx, v, e) == e_move) {
+        return e;
+    }
+    let n = arg_count(b, cx, v, e);
+    for (var i: u32 = 0; i < n; i += 1) {
+        let ai = arg(b, cx, v, e, i);
+        let f = guard_has_move(b, cx, v, ai);
+        if (f != 0) {
+            return f;
+        }
+    }
+    return 0;
+}
+
+fn check_match_guard(b: &mut B, cx: &mut C, v: &View, arm: u32): bool {
+    let g = view::num(v, arm, CxfTag.guard, 0);
+    if (g == 0) {
+        return true;
+    }
+    expression(b, cx, v, g, t_bool);
+    if (b.stop) {
+        return false;
+    }
+    let gt = ty(b, g);
+    if (gt != t_bool) {
+        say(b, "a match guard must be 'bool', found '".bytes());
+        say_type(b, cx, gt);
+        fail_at(b, cx, v, "E0102".bytes(), g, "'".bytes());
+        return false;
+    }
+    let mv = guard_has_move(b, cx, v, g);
+    if (mv != 0) {
+        fail_at(b, cx, v, "E0313".bytes(), mv,
+                "a match guard cannot move a value; borrow it or test a copy instead".bytes());
+        return false;
+    }
+    return true;
+}
+
+fn parse_u32_key(s: Slice<u8>, out: &mut u32): bool {
+    if (s.len() == 0) {
+        return false;
+    }
+    var val: u64 = 0;
+    for (var i: usize = 0; i < s.len(); i += 1) {
+        if (s[i] < b'0' || s[i] > b'9') {
+            return false;
+        }
+        val = val * 10 + (s[i] - b'0') as u64;
+        if (val > 0xffffffff) {
+            return false;
+        }
+    }
+    *out = val as u32;
+    return true;
+}
+
+fn check_variant_subpattern(b: &mut B, cx: &mut C, v: &View, pat: u32, expected_tid: u32,
+                            borrowed: bool, form: u8, refutable: &mut bool,
+                            sp: &mut ExSpace): u32 {
+    let p_s = v.starts[pat as usize];
+    let p_e = v.ends[pat as usize];
+    var name_buf = ArrayList<u8>.new();
+    name_buf.extend_from_slice(view::name(v, pat));
+    let pname = name_buf.as_slice();
+    let positional = pname.len() == 0 || pname[0] != b'.';
+    var written_buf = ArrayList<u8>.new();
+    if (positional) {
+        written_buf.push(b'.');
+    }
+    written_buf.extend_from_slice(pname);
+    let written = written_buf.as_slice();
+    *refutable = true;
+    let ec = code_of(b, cx, expected_tid);
+    if (declare::is_c_enum(cx, expected_tid)) {
+        let fc = view::count(v, pat, CxfTag.entries);
+        let mname = written[1..];
+        let found = if (!positional && fc == 0) {
+            declare::c_enum_member_find(cx, expected_tid, mname)
+        } else {
+            0
+        };
+        if (found == 0) {
+            say(b, "c enum '".bytes());
+            var qname = ArrayList<u8>.new();
+            let tid_name = declare::type_operand(cx, expected_tid);
+            qname.extend_from_slice(declare::name_text(cx, tid_name));
+            let qs = qname.as_slice();
+            var cut = qs.len();
+            while (cut > 0 && qs[cut - 1] != b'.') {
+                cut -= 1;
+            }
+            say(b, qs[cut..]);
+            say(b, "' has no constant '".bytes());
+            say(b, mname);
+            fail_at(b, cx, v, "E0100".bytes(), pat, "'".bytes());
+            return ex_wild(sp);
+        }
+        let repr_id = declare::distinct_repr(cx, expected_tid);
+        let repr_code = code_of(b, cx, repr_id);
+        let val_nid = declare::c_enum_member_val(cx, expected_tid, found - 1);
+        let is_sg = integer_type(repr_code) && signed(repr_code);
+        let ord = parse_ce_ord(declare::name_text(cx, val_nid), is_sg);
+        let los: u64[1] = [ord];
+        let his: u64[1] = [ord];
+        return ex_range(sp, &los, &his);
+    }
+    let tk = declare::type_kind(cx, expected_tid);
+    if (tk != table::k_enum && tk != table::k_result) {
+        say(b, "variant pattern '".bytes());
+        say(b, written[1..]);
+        say(b, "' requires an enum value, found ".bytes());
+        say_type(b, cx, ec);
+        fail(b, "E0102".bytes(), p_s, p_e);
+        return ex_wild(sp);
+    }
+    let is_res = tk == table::k_result;
+    if (is_res != positional) {
+        fail(b, "E0102".bytes(), p_s, p_e);
+        return ex_wild(sp);
+    }
+    if (is_res) {
+        let is_ok = slice::eq<u8>(written, ".ok".bytes());
+        if (!is_ok && !slice::eq<u8>(written, ".err".bytes())) {
+            say(b, "unknown variant '".bytes());
+            say(b, written[1..]);
+            say(b, "'".bytes());
+            fail(b, "E0100".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        let val_tid = declare::type_operand(cx, expected_tid);
+        let err_tid = declare::type_second(cx, expected_tid);
+        var ok_len: u32 = 1;
+        if (code_of(b, cx, val_tid) == t_void) {
+            ok_len = 0;
+        }
+        let want: u32 = if (is_ok) { ok_len } else { 1 };
+        let ecnt = view::count(v, pat, CxfTag.entries);
+        if (ecnt != want) {
+            say(b, "result pattern payload count does not match its variant".bytes());
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        var subs = ArrayList<u32>.new();
+        if (want != 0) {
+            let f_tid = if (is_ok) { val_tid } else { err_tid };
+            let entry = view::nth(v, pat, CxfTag.entries, 0);
+            let sub = view::num(v, entry, CxfTag.sub, 0);
+            var sub_ref = false;
+            subs.push(check_match_subpattern(b, cx, v, sub, f_tid, borrowed, form, &mut sub_ref, sp));
+        }
+        return ex_ctor(sp, if (is_ok) { 0 } else { 1 }, subs.as_slice());
+    }
+    let tag = written[1..];
+    let found_1 = declare::enum_variant_find(cx, expected_tid, tag);
+    if (found_1 == 0) {
+        say(b, "unknown enum variant '".bytes());
+        say(b, tag);
+        say(b, "'".bytes());
+        fail(b, "E0100".bytes(), p_s, p_e);
+        return ex_wild(sp);
+    }
+    if (!borrowed && declare::nominal_has_dtor(cx, expected_tid)) {
+        say(b, "cannot match enum by value: it has a custom destructor (match a borrow instead)".bytes());
+        fail(b, "E0206".bytes(), p_s, p_e);
+        return ex_wild(sp);
+    }
+    let v_idx = found_1 - 1;
+    let nf = declare::enum_variant_fields(cx, expected_tid, v_idx);
+    let off = declare::enum_variant_offset(cx, expected_tid, v_idx);
+    var subs = ArrayList<u32>.new();
+    var listed = ArrayList<u8>.new();
+    listed.resize_zeroed(nf as usize);
+    for (var fi: u32 = 0; fi < nf; fi += 1) {
+        subs.push(ex_wild(sp));
+    }
+    let ecnt = view::count(v, pat, CxfTag.entries);
+    for (var ei: u32 = 0; ei < ecnt && !b.stop; ei += 1) {
+        let entry = view::nth(v, pat, CxfTag.entries, ei);
+        let es = v.starts[entry as usize];
+        let ee = v.ends[entry as usize];
+        var fidx = nf;
+        for (var fi: u32 = 0; fi < nf; fi += 1) {
+            let fnid = declare::enum_variant_field_name(cx, expected_tid, off, fi);
+            if (slice::eq<u8>(declare::name_text(cx, fnid), view::name(v, entry))) {
+                fidx = fi;
+                break;
+            }
+        }
+        if (fidx == nf) {
+            say(b, "unknown enum payload field '".bytes());
+            say(b, view::name(v, entry));
+            say(b, "'".bytes());
+            fail(b, "E0100".bytes(), es, ee);
+            return ex_wild(sp);
+        }
+        if (listed[fidx as usize] != 0) {
+            say(b, "duplicate payload field in match pattern".bytes());
+            fail(b, "E0101".bytes(), es, ee);
+            return ex_wild(sp);
+        }
+        listed[fidx as usize] = 1;
+        let ftid = declare::enum_variant_field_type(cx, expected_tid, off, fidx);
+        let sub = view::num(v, entry, CxfTag.sub, 0);
+        var sub_ref = false;
+        subs[fidx as usize] = check_match_subpattern(b, cx, v, sub, ftid, borrowed, form, &mut sub_ref, sp);
+    }
+    if (!b.stop && !borrowed) {
+        for (var fi: u32 = 0; fi < nf; fi += 1) {
+            if (listed[fi as usize] == 0) {
+                let ftid = declare::enum_variant_field_type(cx, expected_tid, off, fi);
+                if (!check_obligation_tid(b, cx, v, ftid, true,
+                        "a result-bearing payload field cannot be omitted from a match pattern".bytes(),
+                        "a linear payload field cannot be omitted from a match pattern".bytes(),
+                        p_s, p_e, "match-omitted".bytes())) {
+                    return ex_wild(sp);
+                }
+            }
+        }
+    }
+    return ex_ctor(sp, v_idx, subs.as_slice());
+}
+
+fn check_match_subpattern(b: &mut B, cx: &mut C, v: &View, pat: u32, expected_tid: u32,
+                          borrowed: bool, form: u8, refutable: &mut bool,
+                          sp: &mut ExSpace): u32 {
+    let pk = v.subs[pat as usize];
+    let p_s = v.starts[pat as usize];
+    let p_e = v.ends[pat as usize];
+    let ec = code_of(b, cx, expected_tid);
+    if (ec == t_none) {
+        punt(b, "match-pattern-type".bytes());
+        return ex_wild(sp);
+    }
+    if (pk == mp_wildcard) {
+        if (!borrowed) {
+            if (!check_obligation_tid(b, cx, v, expected_tid, true,
+                    "a nested result must be bound and handled or explicitly discarded".bytes(),
+                    "a linear value cannot be bound to `_`".bytes(),
+                    p_s, p_e, "match-wildcard".bytes())) {
+                return ex_wild(sp);
+            }
+        }
+        return ex_wild(sp);
+    }
+    if (pk == mp_binding) {
+        var btid = expected_tid;
+        if (borrowed) {
+            btid = declare::make_type(cx, form, expected_tid, 0);
+        }
+        let bcode = code_of(b, cx, btid);
+        if (bcode == t_none) {
+            punt(b, "match-binding-type".bytes());
+            return ex_wild(sp);
+        }
+        if (!slice::eq<u8>(view::name(v, pat), "_".bytes())) {
+            bind(b, cx, v, v.texts[pat as usize], bcode, false, p_s, p_e);
+        }
+        return ex_wild(sp);
+    }
+    if (pk == mp_bool) {
+        if (ec != t_bool) {
+            say(b, "boolean pattern cannot match a '".bytes());
+            say_type(b, cx, ec);
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        *refutable = true;
+        let bval: u32 = if (view::num(v, pat, CxfTag.bool_val, 0) != 0) { 1 } else { 0 };
+        var empty = ArrayList<u32>.new();
+        return ex_ctor(sp, bval, empty.as_slice());
+    }
+    if (pk == mp_value) {
+        *refutable = true;
+        if (ec != t_char && !integer_type(ec)) {
+            say(b, "value pattern cannot match a '".bytes());
+            say_type(b, cx, ec);
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        let is_signed = ec != t_char && integer_type(ec) && signed(ec);
+        var los = ArrayList<u64>.new();
+        var his = ArrayList<u64>.new();
+        let nv = view::count(v, pat, CxfTag.values);
+        for (var vi: u32 = 0; vi < nv && !b.stop; vi += 1) {
+            let vp = view::nth(v, pat, CxfTag.values, vi);
+            let low_e = follow_replaced(b, view::num(v, vp, CxfTag.low, 0));
+            let high_e_raw = view::num(v, vp, CxfTag.high, 0);
+            let excl = view::num(v, vp, CxfTag.exclusive, 0) != 0;
+            var lo: u64 = 0;
+            if (!value_pattern_bound(b, cx, v, low_e, ec, is_signed, &mut lo)) {
+                return ex_wild(sp);
+            }
+            var hi = lo;
+            if (high_e_raw != 0) {
+                let high_e = follow_replaced(b, high_e_raw);
+                if (!value_pattern_bound(b, cx, v, high_e, ec, is_signed, &mut hi)) {
+                    return ex_wild(sp);
+                }
+                if (excl) {
+                    if (hi <= lo) {
+                        say(b, "empty range pattern".bytes());
+                        fail(b, "E0312".bytes(), v.starts[vp as usize], v.ends[vp as usize]);
+                        return ex_wild(sp);
+                    }
+                    hi -= 1;
+                } else if (hi < lo) {
+                    say(b, "empty range pattern".bytes());
+                    fail(b, "E0312".bytes(), v.starts[vp as usize], v.ends[vp as usize]);
+                    return ex_wild(sp);
+                }
+            }
+            los.push(lo);
+            his.push(hi);
+        }
+        return ex_range(sp, los.as_slice(), his.as_slice());
+    }
+    if (pk == mp_tuple) {
+        if (!declare::is_tuple_type(cx, expected_tid)) {
+            say(b, "tuple pattern requires a tuple value, found ".bytes());
+            say_type(b, cx, ec);
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        let tc = declare::tuple_elem_count(cx, expected_tid);
+        let arity = view::num(v, pat, CxfTag.arity, 0);
+        let rest = view::num(v, pat, CxfTag.rest, 0) != 0;
+        let arity_ok = if (rest) { tc >= arity } else { tc == arity };
+        if (!arity_ok) {
+            say(b, "tuple pattern has ".bytes());
+            number(&mut b.d_msg, arity as u64);
+            if (rest) {
+                say(b, "+ elements".bytes());
+            } else {
+                say(b, " elements".bytes());
+            }
+            say(b, ", but the tuple has ".bytes());
+            number(&mut b.d_msg, tc as u64);
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        var listed = ArrayList<u8>.new();
+        listed.resize_zeroed(tc as usize);
+        var subs = ArrayList<u32>.new();
+        for (var i: u32 = 0; i < tc; i += 1) {
+            subs.push(ex_wild(sp));
+        }
+        let ecnt = view::count(v, pat, CxfTag.entries);
+        for (var ei: u32 = 0; ei < ecnt && !b.stop; ei += 1) {
+            let entry = view::nth(v, pat, CxfTag.entries, ei);
+            var idx: u32 = 0;
+            if (!parse_u32_key(view::name(v, entry), &mut idx) || idx >= tc) {
+                fail(b, "E0102".bytes(), p_s, p_e);
+                return ex_wild(sp);
+            }
+            listed[idx as usize] = 1;
+            let etid = declare::tuple_elem_type(cx, expected_tid, idx);
+            let sub = view::num(v, entry, CxfTag.sub, 0);
+            subs[idx as usize] = check_match_subpattern(b, cx, v, sub, etid, borrowed, form, refutable, sp);
+        }
+        if (!b.stop && !borrowed) {
+            for (var i: u32 = 0; i < tc; i += 1) {
+                if (listed[i as usize] == 0) {
+                    let etid = declare::tuple_elem_type(cx, expected_tid, i);
+                    if (!check_obligation_tid(b, cx, v, etid, true,
+                            "`..` cannot drop a tuple element holding a result; bind it".bytes(),
+                            "`..` cannot drop a linear tuple element; bind it".bytes(),
+                            p_s, p_e, "match-tuple-rest".bytes())) {
+                        return ex_wild(sp);
+                    }
+                }
+            }
+        }
+        return ex_ctor(sp, 0, subs.as_slice());
+    }
+    if (pk == mp_struct) {
+        if (!ex_is_product(cx, expected_tid) || declare::is_tuple_type(cx, expected_tid)) {
+            say(b, "struct pattern requires a struct value, found ".bytes());
+            say_type(b, cx, ec);
+            fail(b, "E0102".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        let mf = declare::member_fields(cx, expected_tid) - 1;
+        let mc = declare::member_count(cx, expected_tid);
+        var sname_buf = ArrayList<u8>.new();
+        struct_short_name(cx, expected_tid, &mut sname_buf);
+        let sname = sname_buf.as_slice();
+        let st_node = view::num(v, pat, CxfTag.struct_type, 0);
+        if (st_node != 0) {
+            let wname = view::name(v, st_node);
+            var wcut = wname.len();
+            while (wcut > 0 && wname[wcut - 1] != b':' && wname[wcut - 1] != b'.') {
+                wcut -= 1;
+            }
+            var same = slice::eq<u8>(wname[wcut..], sname);
+            if (same && view::has(v, st_node, CxfTag.args)) {
+                let wt = written_type(b, cx, v, st_node, false);
+                if (wt == t_none) {
+                    return ex_wild(sp);
+                }
+                same = type_id(b, cx, wt) == expected_tid;
+            }
+            if (!same) {
+                say(b, "this pattern matches '".bytes());
+                say(b, wname);
+                say(b, "', but the value is ".bytes());
+                say_type(b, cx, ec);
+                fail(b, "E0102".bytes(), p_s, p_e);
+                return ex_wild(sp);
+            }
+        }
+        let mod_name = declare::member_module(cx, expected_tid);
+        let my_mod = declare::unit_module(cx, b.unit_index);
+        let foreign = mod_name != 0 && my_mod != 0 && mod_name != my_mod;
+        if (!borrowed && foreign && declare::nominal_linear(cx, expected_tid)) {
+            say(b, "a linear struct can be destructured only in its defining module".bytes());
+            fail(b, "E0208".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        if (!borrowed && foreign && declare::nominal_has_dtor(cx, expected_tid)) {
+            say(b, "destructuring '".bytes());
+            say(b, sname);
+            say(b, "' would skip its destructor; only its defining module may".bytes());
+            fail(b, "E0206".bytes(), p_s, p_e);
+            return ex_wild(sp);
+        }
+        var listed = ArrayList<u8>.new();
+        listed.resize_zeroed(mc as usize);
+        var subs = ArrayList<u32>.new();
+        for (var i: u32 = 0; i < mc; i += 1) {
+            subs.push(ex_wild(sp));
+        }
+        let ecnt = view::count(v, pat, CxfTag.entries);
+        for (var ei: u32 = 0; ei < ecnt && !b.stop; ei += 1) {
+            let entry = view::nth(v, pat, CxfTag.entries, ei);
+            let es = v.starts[entry as usize];
+            let ee = v.ends[entry as usize];
+            var fidx = mc;
+            for (var fi: u32 = 0; fi < mc; fi += 1) {
+                let fnid = declare::plain_field_name(cx, mf + fi);
+                if (slice::eq<u8>(declare::name_text(cx, fnid), view::name(v, entry))) {
+                    fidx = fi;
+                    break;
+                }
+            }
+            if (fidx == mc) {
+                say(b, "struct '".bytes());
+                say(b, sname);
+                say(b, "' has no field '".bytes());
+                say(b, view::name(v, entry));
+                say(b, "'".bytes());
+                fail(b, "E0102".bytes(), es, ee);
+                return ex_wild(sp);
+            }
+            if (foreign && declare::member_field_flags(cx, mf + fidx) == 0) {
+                say(b, "field '".bytes());
+                say(b, view::name(v, entry));
+                say(b, "' is private to module ".bytes());
+                say(b, declare::name_text(cx, mod_name));
+                fail(b, "E0111".bytes(), es, ee);
+                return ex_wild(sp);
+            }
+            if (listed[fidx as usize] != 0) {
+                say(b, "field '".bytes());
+                say(b, view::name(v, entry));
+                say(b, "' is listed twice".bytes());
+                fail(b, "E0102".bytes(), es, ee);
+                return ex_wild(sp);
+            }
+            listed[fidx as usize] = 1;
+            let ftid = declare::member_field_type(cx, expected_tid, fidx);
+            let sub = view::num(v, entry, CxfTag.sub, 0);
+            subs[fidx as usize] = check_match_subpattern(b, cx, v, sub, ftid, borrowed, form, refutable, sp);
+        }
+        let rest = view::num(v, pat, CxfTag.rest, 0) != 0;
+        if (!b.stop) {
+            for (var i: u32 = 0; i < mc; i += 1) {
+                if (listed[i as usize] != 0) {
+                    continue;
+                }
+                if (!rest) {
+                    say(b, "the pattern does not list field '".bytes());
+                    let fnid = declare::plain_field_name(cx, mf + i);
+                    say(b, declare::name_text(cx, fnid));
+                    say(b, "' of '".bytes());
+                    say(b, sname);
+                    say(b, "'; bind it or end with `..`".bytes());
+                    fail(b, "E0102".bytes(), p_s, p_e);
+                    return ex_wild(sp);
+                }
+                if (!borrowed) {
+                    let ftid = declare::member_field_type(cx, expected_tid, i);
+                    if (!check_obligation_tid(b, cx, v, ftid, true,
+                            "`..` cannot drop a field holding a result; bind it".bytes(),
+                            "`..` cannot drop the linear field; bind it".bytes(),
+                            p_s, p_e, "match-struct-rest".bytes())) {
+                        return ex_wild(sp);
+                    }
+                }
+            }
+        }
+        return ex_ctor(sp, 0, subs.as_slice());
+    }
+    if (pk == mp_variant) {
+        return check_variant_subpattern(b, cx, v, pat, expected_tid, borrowed, form, refutable, sp);
+    }
+    punt(b, "match-pattern-kind".bytes());
+    return ex_wild(sp);
+}
+
+fn check_struct_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool, form: u8,
+                      expected: u32, statement_context: bool): bool {
+    let tid = type_id(b, cx, t);
+    let arms = view::count(v, e, CxfTag.arms);
+    var sp = ExSpace.new();
+    var rows = ArrayList<u32>.new();
+    var covered = false;
+    var all_return = true;
+    var common = expected;
+    var common_set = expected != t_none;
+    for (var i: u32 = 0; i < arms && !b.stop; i += 1) {
+        let arm = view::nth(v, e, CxfTag.arms, i);
+        let s = v.starts[arm as usize];
+        let x = v.ends[arm as usize];
+        if (covered) {
+            say(b, "a match arm after an exhaustive pattern is unreachable".bytes());
+            fail(b, "E0311".bytes(), s, x);
+            return false;
+        }
+        let guarded = view::num(v, arm, CxfTag.guard, 0) != 0;
+        let is_wc = view::num(v, arm, CxfTag.wildcard, 0) != 0;
+        push_frame(b);
+        if (is_wc) {
+            if (!borrowed) {
+                if (!check_obligation_tid(b, cx, v, tid, true,
+                        "a catch-all cannot silently discard a result; bind and handle it".bytes(),
+                        "a catch-all cannot drop a linear value; bind it".bytes(),
+                        s, x, "match-wildcard".bytes())) {
+                    pop_frame(b);
+                    return false;
+                }
+            }
+            if (!guarded) {
+                covered = true;
+                rows.push(ex_wild(&mut sp));
+            }
+        } else if (view::num(v, arm, CxfTag.is_struct_pattern, 0) != 0 &&
+                   view::has(v, arm, CxfTag.pattern)) {
+            let pat = view::num(v, arm, CxfTag.pattern, 0);
+            var refutable = false;
+            let ep = check_match_subpattern(b, cx, v, pat, tid, borrowed, form, &mut refutable, &mut sp);
+            if (b.stop) {
+                pop_frame(b);
+                return false;
+            }
+            if (!guarded) {
+                if (!refutable) {
+                    covered = true;
+                }
+                rows.push(ep);
+            }
+        } else {
+            say(b, "a ".bytes());
+            say_type(b, cx, t);
+            say(b, " match expects a tuple, struct, or `_` pattern".bytes());
+            fail(b, "E0102".bytes(), s, x);
+            pop_frame(b);
+            return false;
+        }
+        if (!check_match_guard(b, cx, v, arm)) {
+            pop_frame(b);
+            return false;
+        }
+        let body = view::num(v, arm, CxfTag.body, 0);
+        let value = view::num(v, arm, CxfTag.expr, 0);
+        var arm_type = t_void;
+        var terminates = false;
+        if (body != 0) {
+            terminates = statement(b, cx, v, body, false);
+            if (!statement_context && value == 0 && !b.stop &&
+                !check_value_match_block_arm(b, cx, v, body, terminates, s, x)) {
+                pop_frame(b);
+                return false;
+            }
+        }
+        if (value != 0 && !b.stop) {
+            terminates = arm_value(b, cx, v, value, common, statement_context);
+            arm_type = ty(b, value);
+        }
+        pop_frame(b);
+        if (b.stop) {
+            return false;
+        }
+        if (!terminates) {
+            if (!common_set) {
+                common = arm_type;
+                common_set = true;
+            } else if (common != arm_type) {
+                say(b, "match arms must have a common result type".bytes());
+                fail(b, "E0102".bytes(), s, x);
+                return false;
+            }
+        }
+        all_return = all_return && terminates;
+    }
+    if (b.stop) {
+        return false;
+    }
+    if (!covered) {
+        let cols: u32[1] = [tid];
+        var w_txt = ArrayList<u8>.new();
+        var w_off = ArrayList<u32>.new();
+        var w_len = ArrayList<u32>.new();
+        if (ex_missing(cx, &mut sp, rows.as_slice(), rows.len(), &cols, &mut w_txt, &mut w_off, &mut w_len)) {
+            say(b, "match on '".bytes());
+            say_type(b, cx, t);
+            say(b, "' is not exhaustive (missing `".bytes());
+            if (w_off.len() != 0) {
+                let ws = w_off[0] as usize;
+                let wl = w_len[0] as usize;
+                say(b, w_txt.as_slice()[ws..ws + wl]);
+            } else {
+                say(b, "_".bytes());
+            }
+            say(b, "`); add the missing arm or a `_` arm".bytes());
+            fail_node(b, cx, v, "E0310".bytes(), e);
+            return false;
+        }
+    }
+    if (common_set) {
+        set_type(b, e, common);
+    } else {
+        set_type(b, e, t_void);
+    }
+    return all_return;
+}
+
 fn value_pattern_bound(b: &mut B, cx: &mut C, v: &View, val: u32, t: u32, is_signed: bool,
                        out: &mut u64): bool {
     let sign_bit: u64 = 0x8000000000000000;
@@ -7140,6 +8419,10 @@ fn check_value_match(b: &mut B, cx: &mut C, v: &View, e: u32, scrutinee: u32, t:
             }
         }
         push_frame(b);
+        if (!check_match_guard(b, cx, v, arm)) {
+            pop_frame(b);
+            return false;
+        }
         let body = view::num(v, arm, CxfTag.body, 0);
         var arm_type = t_void;
         var terminates = false;
@@ -7299,6 +8582,9 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         rk = ref_kind(b, t);
     }
     if (t < t_ref) {
+        if (t == t_bool) {
+            return check_struct_match(b, cx, v, e, t, borrowed, rk_form, expected, statement_context);
+        }
         if (integer_type(t) || t == t_char) {
             return check_value_match(b, cx, v, e, scrutinee, t, borrowed, 0, 0, expected,
                                      statement_context);
@@ -7312,6 +8598,9 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     }
     if (rk == table::k_struct) {
         let ce_id = b.ty_id[(t - t_ref) as usize];
+        if (!declare::is_c_enum(cx, ce_id)) {
+            return check_struct_match(b, cx, v, e, t, borrowed, rk_form, expected, statement_context);
+        }
         if (declare::is_c_enum(cx, ce_id)) {
             let arms = view::count(v, e, CxfTag.arms);
             var fallback = false;
@@ -7398,6 +8687,9 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
     // own (base .. base + variants), dropped again once this match is checked.
     let base = b.m_covered.len();
     b.m_covered.resize_zeroed(base + variants as usize);
+    var sp = ExSpace.new();
+    var ex_rows = ArrayList<u32>.new();
+    var any_pp_or_guard = false;
     var wildcard = false;
     var all_return = true;
     var rows: u32 = 0;
@@ -7412,6 +8704,10 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
             fail(b, "E0311".bytes(), s, x);
             return false;
         }
+        let guarded = view::num(v, arm, CxfTag.guard, 0) != 0;
+        if (guarded) {
+            any_pp_or_guard = true;
+        }
         push_frame(b);
         if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
             if (!borrowed && payloads) {
@@ -7425,22 +8721,28 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                                     "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
                                     "a catch-all cannot drop a linear payload; bind it".bytes(),
                                     s, x, "match-wildcard".bytes())) {
+                                pop_frame(b);
                                 return false;
                             }
                         }
                     }
                 }
             }
-            wildcard = true;
+            if (!guarded) {
+                wildcard = true;
+                ex_rows.push(ex_wild(&mut sp));
+            }
         } else {
             if (view::num(v, arm, CxfTag.positional, 0) != 0) {
                 say(b, "result patterns use ok(...) / err(...); enum patterns use .variant".bytes());
                 fail(b, "E0102".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
             let written = view::text(v, view::num(v, arm, CxfTag.variant, 0));
             if (written.len() < 2 || written[0] != b'.') {
                 punt(b, "match-variant".bytes());
+                pop_frame(b);
                 return false;
             }
             let tag = written[1..];
@@ -7450,19 +8752,90 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
                 say(b, tag);
                 say(b, "'".bytes());
                 fail(b, "E0100".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
             let found = found_1 - 1;
+            let nf = declare::enum_variant_fields(cx, enum_id, found);
+            let off = declare::enum_variant_offset(cx, enum_id, found);
+            let pp = view::count(v, arm, CxfTag.payload_patterns);
+            var sub_refutable = false;
+            var arm_subs = ArrayList<u32>.new();
+            for (var fi: u32 = 0; fi < nf; fi += 1) {
+                arm_subs.push(ex_wild(&mut sp));
+            }
+            if (pp != 0) {
+                any_pp_or_guard = true;
+                if (pp != view::count(v, arm, CxfTag.fields)) {
+                    punt(b, "match-bindings".bytes());
+                    pop_frame(b);
+                    return false;
+                }
+                var listed = ArrayList<u8>.new();
+                listed.resize_zeroed(nf as usize);
+                for (var fi: u32 = 0; fi < pp && !b.stop; fi += 1) {
+                    let index = payload_index(cx, v, arm, enum_id, off, fi, nf);
+                    if (index == nf) {
+                        say(b, "unknown enum payload field '".bytes());
+                        say(b, view::text(v, view::nth(v, arm, CxfTag.fields, fi)));
+                        say(b, "'".bytes());
+                        fail(b, "E0100".bytes(), s, x);
+                        pop_frame(b);
+                        return false;
+                    }
+                    if (listed[index as usize] != 0) {
+                        say(b, "duplicate payload field in match pattern".bytes());
+                        fail(b, "E0101".bytes(), s, x);
+                        pop_frame(b);
+                        return false;
+                    }
+                    listed[index as usize] = 1;
+                    let ftid = declare::enum_variant_field_type(cx, enum_id, off, index);
+                    let pat = view::nth(v, arm, CxfTag.payload_patterns, fi);
+                    arm_subs[index as usize] = check_match_subpattern(
+                        b, cx, v, pat, ftid, borrowed, rk_form, &mut sub_refutable, &mut sp);
+                }
+                if (b.stop) {
+                    pop_frame(b);
+                    return false;
+                }
+                if (!borrowed) {
+                    for (var fi: u32 = 0; fi < nf; fi += 1) {
+                        if (listed[fi as usize] == 0) {
+                            let ftid = declare::enum_variant_field_type(cx, enum_id, off, fi);
+                            if (!check_obligation_tid(b, cx, v, ftid, true,
+                                    "a result-bearing payload field cannot be omitted from a match pattern".bytes(),
+                                    "a linear payload field cannot be omitted from a match pattern".bytes(),
+                                    s, x, "match-omitted".bytes())) {
+                                pop_frame(b);
+                                return false;
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (!match_payload(b, cx, v, arm, found, enum_id, borrowed, rk_form)) {
+                    pop_frame(b);
+                    return false;
+                }
+            }
             if (b.m_covered[base + found as usize] != 0) {
                 say(b, "duplicate enum match arm".bytes());
                 fail(b, "E0311".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
-            b.m_covered[base + found as usize] = 1;
+            if (!guarded && !sub_refutable) {
+                b.m_covered[base + found as usize] = 1;
+            }
             rows += 1;
-            if (!match_payload(b, cx, v, arm, found, enum_id, borrowed, rk_form)) {
-                return false;
+            if (!guarded) {
+                ex_rows.push(ex_ctor(&mut sp, found, arm_subs.as_slice()));
             }
+        }
+        if (!check_match_guard(b, cx, v, arm)) {
+            pop_frame(b);
+            return false;
         }
         let body = view::num(v, arm, CxfTag.body, 0);
         let value = view::num(v, arm, CxfTag.expr, 0);
@@ -7503,25 +8876,45 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         return false;
     }
     if (!wildcard) {
-        var missing = variants;
-        for (var j: u32 = 0; j < variants && rows != 0; j += 1) {
-            if (b.m_covered[base + j as usize] == 0) {
-                missing = j;
-                break;
+        if (any_pp_or_guard) {
+            let cols: u32[1] = [enum_id];
+            var w_txt = ArrayList<u8>.new();
+            var w_off = ArrayList<u32>.new();
+            var w_len = ArrayList<u32>.new();
+            if (ex_missing(cx, &mut sp, ex_rows.as_slice(), ex_rows.len(), &cols, &mut w_txt, &mut w_off, &mut w_len)) {
+                say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+                if (w_off.len() != 0) {
+                    let ws = w_off[0] as usize;
+                    let wl = w_len[0] as usize;
+                    say(b, w_txt.as_slice()[ws..ws + wl]);
+                } else {
+                    say(b, "_".bytes());
+                }
+                say(b, "`)".bytes());
+                fail_node(b, cx, v, "E0310".bytes(), e);
+                return false;
             }
-        }
-        if (rows == 0 || missing != variants) {
-            say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
-            if (rows == 0) {
-                say(b, "_".bytes());
-            } else {
-                say(b, ".".bytes());
-                let vname_id = declare::enum_variant_name(cx, enum_id, missing);
-                say(b, declare::name_text(cx, vname_id));
+        } else {
+            var missing = variants;
+            for (var j: u32 = 0; j < variants && rows != 0; j += 1) {
+                if (b.m_covered[base + j as usize] == 0) {
+                    missing = j;
+                    break;
+                }
             }
-            say(b, "`)".bytes());
-            fail_node(b, cx, v, "E0310".bytes(), e);
-            return false;
+            if (rows == 0 || missing != variants) {
+                say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+                if (rows == 0) {
+                    say(b, "_".bytes());
+                } else {
+                    say(b, ".".bytes());
+                    let vname_id = declare::enum_variant_name(cx, enum_id, missing);
+                    say(b, declare::name_text(cx, vname_id));
+                }
+                say(b, "`)".bytes());
+                fail_node(b, cx, v, "E0310".bytes(), e);
+                return false;
+            }
         }
     }
     b.m_covered.truncate(base);
@@ -7549,6 +8942,9 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
         ok_fields = 0;
     }
     let arms = view::count(v, e, CxfTag.arms);
+    var sp = ExSpace.new();
+    var ex_rows = ArrayList<u32>.new();
+    var any_pp_or_guard = false;
     var covered_ok = false;
     var covered_err = false;
     var wildcard = false;
@@ -7565,6 +8961,10 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
             fail(b, "E0311".bytes(), s, x);
             return false;
         }
+        let guarded = view::num(v, arm, CxfTag.guard, 0) != 0;
+        if (guarded) {
+            any_pp_or_guard = true;
+        }
         push_frame(b);
         if (view::num(v, arm, CxfTag.wildcard, 0) != 0) {
             if (!borrowed && !covered_ok && ok_fields != 0) {
@@ -7572,6 +8972,7 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                         "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
                         "a catch-all cannot drop a linear payload; bind it".bytes(),
                         s, x, "match-wildcard".bytes())) {
+                    pop_frame(b);
                     return false;
                 }
             }
@@ -7580,20 +8981,26 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                         "a catch-all cannot silently discard a nested result; bind and handle it or explicitly discard the scrutinee".bytes(),
                         "a catch-all cannot drop a linear payload; bind it".bytes(),
                         s, x, "match-wildcard".bytes())) {
+                    pop_frame(b);
                     return false;
                 }
             }
-            wildcard = true;
+            if (!guarded) {
+                wildcard = true;
+                ex_rows.push(ex_wild(&mut sp));
+            }
         } else {
             if (view::num(v, arm, CxfTag.positional, 0) == 0) {
                 say(b, "result patterns use ok(...) / err(...); enum patterns use .variant".bytes());
                 fail(b, "E0102".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
             let written = view::text(v, view::num(v, arm, CxfTag.variant, 0));
             let is_ok = slice::eq<u8>(written, ".ok".bytes());
             if (!is_ok && !slice::eq<u8>(written, ".err".bytes())) {
                 punt(b, "match-variant".bytes());
+                pop_frame(b);
                 return false;
             }
             var want: u32 = 1;
@@ -7602,26 +9009,38 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                 want = ok_fields;
                 field = value_t;
             }
+            let pp = view::count(v, arm, CxfTag.payload_patterns);
             let k = view::count(v, arm, CxfTag.fields);
-            if (k != want) {
+            if ((pp != 0 && pp != want) || (pp == 0 && k != want)) {
                 say(b, "result pattern payload count does not match its variant".bytes());
                 fail(b, "E0102".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
             if ((is_ok && covered_ok) || (!is_ok && covered_err)) {
                 say(b, "duplicate enum match arm".bytes());
                 fail(b, "E0311".bytes(), s, x);
+                pop_frame(b);
                 return false;
             }
-            if (is_ok) {
-                covered_ok = true;
-            } else {
-                covered_err = true;
-            }
-            rows += 1;
-            if (k != 0) {
+            var sub_refutable = false;
+            var arm_subs = ArrayList<u32>.new();
+            if (pp != 0) {
+                any_pp_or_guard = true;
+                if (want != 0) {
+                    let pat = view::nth(v, arm, CxfTag.payload_patterns, 0);
+                    arm_subs.push(check_match_subpattern(
+                        b, cx, v, pat, field, borrowed, form, &mut sub_refutable, &mut sp));
+                    if (b.stop) {
+                        pop_frame(b);
+                        return false;
+                    }
+                }
+            } else if (k != 0) {
+                arm_subs.push(ex_wild(&mut sp));
                 if (view::count(v, arm, CxfTag.bindings) != 1) {
                     punt(b, "match-bindings".bytes());
+                    pop_frame(b);
                     return false;
                 }
                 let name = view::nth(v, arm, CxfTag.bindings, 0);
@@ -7631,6 +9050,7 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                             "a nested result cannot be discarded inside a match pattern".bytes(),
                             "a linear payload cannot be discarded with `_`; bind it".bytes(),
                             s, x, "match-payload".bytes())) {
+                        pop_frame(b);
                         return false;
                     }
                 }
@@ -7641,15 +9061,33 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
                 let code = code_of(b, cx, bound);
                 if (code == t_none) {
                     punt(b, "match-payload-type".bytes());
+                    pop_frame(b);
                     return false;
                 }
                 if (!ignored) {
                     bind(b, cx, v, name, code, false, s, x);
                     if (b.stop) {
+                        pop_frame(b);
                         return false;
                     }
                 }
             }
+            if (!guarded && !sub_refutable) {
+                if (is_ok) {
+                    covered_ok = true;
+                } else {
+                    covered_err = true;
+                }
+            }
+            rows += 1;
+            if (!guarded) {
+                let ctor_idx: u32 = if (is_ok) { 0 } else { 1 };
+                ex_rows.push(ex_ctor(&mut sp, ctor_idx, arm_subs.as_slice()));
+            }
+        }
+        if (!check_match_guard(b, cx, v, arm)) {
+            pop_frame(b);
+            return false;
         }
         let body = view::num(v, arm, CxfTag.body, 0);
         var arm_type = t_void;
@@ -7686,22 +9124,42 @@ fn result_match(b: &mut B, cx: &mut C, v: &View, e: u32, t: u32, borrowed: bool,
     if (b.stop) {
         return false;
     }
-    if (!wildcard && (!covered_ok || !covered_err)) {
-        say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
-        if (rows == 0) {
-            say(b, "_".bytes());
-        } else if (!covered_ok) {
-            if (ok_fields != 0) {
-                say(b, "ok(_)".bytes());
-            } else {
-                say(b, "ok()".bytes());
+    if (!wildcard) {
+        if (any_pp_or_guard) {
+            let cols: u32[1] = [rid];
+            var w_txt = ArrayList<u8>.new();
+            var w_off = ArrayList<u32>.new();
+            var w_len = ArrayList<u32>.new();
+            if (ex_missing(cx, &mut sp, ex_rows.as_slice(), ex_rows.len(), &cols, &mut w_txt, &mut w_off, &mut w_len)) {
+                say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+                if (w_off.len() != 0) {
+                    let ws = w_off[0] as usize;
+                    let wl = w_len[0] as usize;
+                    say(b, w_txt.as_slice()[ws..ws + wl]);
+                } else {
+                    say(b, "_".bytes());
+                }
+                say(b, "`)".bytes());
+                fail_node(b, cx, v, "E0310".bytes(), e);
+                return false;
             }
-        } else {
-            say(b, "err(_)".bytes());
+        } else if (!covered_ok || !covered_err) {
+            say(b, "enum match must cover every variant or include a catch-all (missing `".bytes());
+            if (rows == 0) {
+                say(b, "_".bytes());
+            } else if (!covered_ok) {
+                if (ok_fields != 0) {
+                    say(b, "ok(_)".bytes());
+                } else {
+                    say(b, "ok()".bytes());
+                }
+            } else {
+                say(b, "err(_)".bytes());
+            }
+            say(b, "`)".bytes());
+            fail_node(b, cx, v, "E0310".bytes(), e);
+            return false;
         }
-        say(b, "`)".bytes());
-        fail_node(b, cx, v, "E0310".bytes(), e);
-        return false;
     }
     if (common_set) {
         set_type(b, e, common);
