@@ -10772,7 +10772,8 @@ pub fn tparam_plain(c: &mut C, p: u32, arg: u32, linear_body: bool, unit: u32, s
                     scope_n: u32): bool {
     let at = p as usize;
     let flags = c.g.tp_flags[at];
-    let bounded = (flags & tp_bounded) != 0 || c.g.tp_marks[at] != 0 || c.g.tp_if_count[at] != 0;
+    let bounded = (flags & tp_bounded) != 0 || c.g.tp_marks[at] != 0 || c.g.tp_if_count[at] != 0 ||
+                  c.g.tp_fn_kind[at] != 0;
     if ((flags & tp_const) != 0) {
         return false;
     }
@@ -10841,8 +10842,24 @@ pub fn type_parametric(c: &mut C, t: u32): bool {
 // output-is-Self bound: false).
 fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32, scope: u32, scope_n: u32): bool {
     let marks = c.g.tp_marks[p];
-    if ((marks & (tpm_plain | tpm_share | tpm_transfer | tpm_reload)) != 0) {
+    if (c.g.tp_fn_kind[p] != 0 || (marks & (tpm_plain | tpm_share | tpm_transfer | tpm_reload)) != 0) {
         return false;
+    }
+    if ((marks & tpm_record) != 0) {
+        let k = c.types.kind(arg);
+        let nom = nominal_of(c, arg);
+        if (k != table::k_struct || is_c_enum(c, arg) || is_c_union(c, arg) ||
+            (nom != 0 && c.n_generic[nom - 1] != 0 && instance_of(c, arg) == 0)) {
+            return false;
+        }
+    }
+    if ((marks & tpm_enum) != 0) {
+        let k = c.types.kind(arg);
+        let nom = nominal_of(c, arg);
+        if (k != table::k_enum || is_c_enum(c, arg) ||
+            (nom != 0 && c.n_generic[nom - 1] != 0 && instance_of(c, arg) == 0)) {
+            return false;
+        }
     }
     if ((marks & tpm_copy) != 0 && (mentions_param(c, arg) || !copyable(c, arg))) {
         return false;
@@ -10887,7 +10904,8 @@ fn scope_bounds_met(c: &mut C, p: usize, arg: u32, scope: u32, n: u32): bool {
     let marks = c.g.tp_marks[p];
     let ifs = c.g.tp_if_first[p] as usize;
     let count = c.g.tp_if_count[p] as usize;
-    if (marks == 0 && count == 0) {
+    let fn_k = c.g.tp_fn_kind[p];
+    if (marks == 0 && count == 0 && fn_k == 0) {
         return false;
     }
     if (scope == no_index || n == 0) {
@@ -10918,6 +10936,18 @@ fn scope_bounds_met(c: &mut C, p: usize, arg: u32, scope: u32, n: u32): bool {
     }
     if ((marks & tpm_reload) != 0 && (dm & tpm_reload) == 0) {
         return false;
+    }
+    if ((marks & tpm_record) != 0 && (dm & tpm_record) == 0) {
+        return false;
+    }
+    if ((marks & tpm_enum) != 0 && (dm & tpm_enum) == 0) {
+        return false;
+    }
+    if (fn_k != 0) {
+        let dfk = c.g.tp_fn_kind[declared as usize];
+        if (dfk == 0 || dfk > fn_k || c.g.tp_fn_sig[declared as usize] != c.g.tp_fn_sig[p]) {
+            return false;
+        }
     }
     for (var j = ifs; j < ifs + count; j += 1) {
         let x = c.g.bi_if[j] as usize;
@@ -13056,6 +13086,28 @@ fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fsta
             return sig_span_fail(c, "E0204", "'from' requires a borrowed result", fstart, fend);
         }
         return ok;
+    }
+    if (!from && c.u_std[c.unit as usize] != 0) {
+        let mod_name = c.names.bytes_of(c.module_name);
+        let fname = view::name(v, node);
+        if (slice::eq<u8>(mod_name, "std.meta".bytes()) && view::num(v, node, CxfTag.builtin, 0) != 0 &&
+            (slice::eq<u8>(fname, "Field.annotation".bytes()) ||
+             slice::eq<u8>(fname, "Variant.annotation".bytes()) ||
+             slice::eq<u8>(fname, "Type.annotation".bytes()) ||
+             slice::eq<u8>(fname, "annotation".bytes()))) {
+            return ok;
+        }
+        if (slice::eq<u8>(mod_name, "std.reflect".bytes()) &&
+            (slice::eq<u8>(fname, "reflect_field_annotation".bytes()) ||
+             slice::eq<u8>(fname, "reflect_type_annotation".bytes()) ||
+             slice::eq<u8>(fname, "reflect_variant_annotation".bytes()) ||
+             slice::eq<u8>(fname, "type_annotation".bytes()) ||
+             slice::eq<u8>(fname, "variant_annotation".bytes()) ||
+             slice::eq<u8>(fname, "fn_annotation".bytes()) ||
+             slice::eq<u8>(fname, "StructInfo.annotation".bytes()) ||
+             slice::eq<u8>(fname, "FieldInfo.annotation".bytes()))) {
+            return ok;
+        }
     }
     var source = no_index;
     c.s.more.clear();
@@ -17402,7 +17454,8 @@ fn lay_body(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 
 /// nor contains_released_linear), walking element / error chains and struct / enum fields
 /// (an instance's bound ones). `linear_params` = the body's scope declares a `linear`
 /// parameter. False = linear or not proven here (the caller punts).
-pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
+pub fn forget_clear(c: &mut C, t: u32, scope: u32, scope_n: u32, linear_params: bool,
+                        depth: u32): bool {
     if (depth > 32 || t == 0) {
         return false;
     }
@@ -17411,6 +17464,15 @@ pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
         return true;
     }
     if (k == table::k_param) {
+        if (scope != no_index && scope_n != 0) {
+            let pname = c.types.operand(t);
+            for (var i: u32 = scope; i < scope + scope_n; i += 1) {
+                if (c.g.tp_name[i as usize] == pname &&
+                    (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                    return (c.g.tp_flags[i as usize] & tp_linear) == 0;
+                }
+            }
+        }
         return !linear_params;
     }
     if (k != table::k_struct && k != table::k_enum) {
@@ -17419,8 +17481,8 @@ pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
         }
         let error = error_of(c, t);
         let element = c.types.operand(t);
-        return forget_clear(c, element, linear_params, depth + 1) &&
-               (error == 0 || forget_clear(c, error, linear_params, depth + 1));
+        return forget_clear(c, element, scope, scope_n, linear_params, depth + 1) &&
+               (error == 0 || forget_clear(c, error, scope, scope_n, linear_params, depth + 1));
     }
     let i = instance_of(c, t);
     var n: usize = 0;
@@ -17430,12 +17492,12 @@ pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
         }
         n = c.g.i_nom[i - 1] as usize;
         // linear_argument: a `linear` parameter bound to a linear arg.
-        let first = c.g.n_tp_first[n] as usize;
+        let tfirst = c.g.n_tp_first[n] as usize;
         let args = c.g.i_arg_first[i - 1] as usize;
         for (var j: usize = 0; j < c.g.n_tp_count[n] as usize; j += 1) {
             let arg = c.g.i_arg_pool[args + j];
-            if ((c.g.tp_flags[first + j] & tp_linear) != 0 &&
-                !forget_clear(c, arg, linear_params, depth + 1)) {
+            if ((c.g.tp_flags[tfirst + j] & tp_linear) != 0 &&
+                !forget_clear(c, arg, scope, scope_n, linear_params, depth + 1)) {
                 return false;
             }
         }
@@ -17487,7 +17549,7 @@ pub fn forget_clear(c: &mut C, t: u32, linear_params: bool, depth: u32): bool {
     }
     for (var j: usize = 0; j < types.len(); j += 1) {
         let field = types[j];
-        if (!forget_clear(c, field, linear_params, depth + 1)) {
+        if (!forget_clear(c, field, scope, scope_n, linear_params, depth + 1)) {
             return false;
         }
     }

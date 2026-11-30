@@ -616,7 +616,7 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
             flags |= rf_self;
         }
         if (view::num(v, f, CxfTag.builtin, 0) != 0 &&
-            !slice::eq<u8>(view::name(v, v.root), "std.meta".bytes())) {
+            slice::starts_with<u8>(view::name(v, v.root), "std.memory".bytes())) {
             flags |= rf_builtin;
         }
         if (view::num(v, f, CxfTag.conformance_qualifier, 0) != 0 ||
@@ -8005,6 +8005,53 @@ fn try_fn_pointer_call(b: &mut B, cx: &mut C, v: &View, e: u32, is_local: bool):
             return fn_sig_call_args(b, cx, v, e, bsig, pt);
         }
     }
+    if (rk == table::k_owner) {
+        let elem = declare::type_operand(cx, pid);
+        if (declare::fn_ptr_is_dyn_fn(cx, elem)) {
+            if (type_args(b, v, e) != 0) {
+                punt(b, "call-type-args".bytes());
+                return true;
+            }
+            let fk = declare::fn_ptr_dyn_kind(cx, elem);
+            let s = v.starts[e as usize];
+            let ns = if (name.len() != 0) { s + name.len() as u32 } else { end(b, cx, v, a0) };
+            if (!is_place(b, cx, v, a0)) {
+                say(b, "calling an `own ".bytes());
+                let ec = code_of(b, cx, elem);
+                say_type(b, cx, ec);
+                fail_at(b, cx, v, "E0901".bytes(), a0,
+                        "` needs a place (`f(x)`); bind it first".bytes());
+                return true;
+            }
+            if (fk == 2) {
+                let mv = synth(b, e_move, 0, s, ns, a0, 0, 0, move_text);
+                set_type(b, mv, pt);
+                b.n_over[e as usize] = mv;
+            } else {
+                if (fk == 1 && b.n_mut[a0 as usize] == 0 && !mutable_index(b, cx, v, a0)) {
+                    fail_at(b, cx, v, "E0104".bytes(), a0,
+                            "an exclusive borrow requires a mutable place".bytes());
+                    return true;
+                }
+                var blen = amp_text;
+                var bform = table::k_shared;
+                if (fk == 1) {
+                    blen = amp_mut_text;
+                    bform = table::k_mut;
+                }
+                let bw_id = declare::make_type(cx, bform, pid, 0);
+                let bw_code = code_of(b, cx, bw_id);
+                let bw = synth(b, e_borrow, 0, s, ns, a0, 0, 0, blen);
+                set_type(b, bw, bw_code);
+                let ct_id = declare::make_type(cx, bform, elem, 0);
+                let ct_code = code_of(b, cx, ct_id);
+                let ct = synth(b, e_cast, 0, s, ns, bw, 0, 0, 0);
+                set_type(b, ct, ct_code);
+                b.n_over[e as usize] = ct;
+            }
+            return fn_sig_call_args(b, cx, v, e, elem, pt);
+        }
+    }
     if (is_local) {
         punt(b, "call-local".bytes());
     } else {
@@ -8772,13 +8819,16 @@ fn generic_fits(cx: &mut C, v: &View, k: u32, f: u32, og: u32, gn: u32): u32 {
     for (var i: u32 = 0; i < gn; i += 1) {
         let g = view::nth(v, f, CxfTag.generics, i);
         if (g == 0 || g as usize >= v.kinds.len() || v.kinds[g as usize] != ast::k_generic ||
-            view::has(v, g, CxfTag.const_type) || view::has(v, g, CxfTag.fn_bound)) {
+            view::has(v, g, CxfTag.const_type)) {
             return 0;
         }
         let shape = declare::tparam_shape(cx, tp + og + i);
         var kept = shape >> 16;
         for (var m: u32 = 8; m < 16; m += 1) {
             kept += (shape >> m) & 1;
+        }
+        if (view::has(v, g, CxfTag.fn_bound)) {
+            kept += 1;
         }
         let pname = declare::tparam_name(cx, tp + og + i);
         if (kept != view::count(v, g, CxfTag.bounds) ||
@@ -10023,10 +10073,6 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
         punt(b, "method-pointer".bytes());
-        return;
-    }
-    if (slice::eq<u8>(name, "as_ptr".bytes()) || slice::eq<u8>(name, "as_mut_ptr".bytes())) {
-        punt(b, "method-view-pointer".bytes());
         return;
     }
     b.n_over[e as usize] = r;
@@ -13330,7 +13376,7 @@ fn memory_intrinsic(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected:
             let fk = ref_kind(b, ft);
             if (ft >= t_ref && fk != table::k_ptr && fk != table::k_cptr) {
                 let fid = type_id(b, cx, ft);
-                if (!declare::forget_clear(cx, fid, b.g_linear, 0)) {
+                if (!declare::forget_clear(cx, fid, b.g_tp, b.g_tp_n, b.g_linear, 0)) {
                     punt(b, "memory-forget".bytes()); // holds_linear / released linear
                     return;
                 }
@@ -13828,12 +13874,12 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     let og = b.rf_owner_gen[rec as usize];
     let home_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
     let home = declare::name_text(cx, home_name);
-    if (slice::starts_with<u8>(home, "std.reflect".bytes()) ||
-        slice::starts_with<u8>(home, "std.meta".bytes()) ||
-        slice::starts_with<u8>(home, "std.dylib".bytes())) {
+    if (slice::starts_with<u8>(home, "std.meta".bytes())) {
         punt(b, "generic-std-query".bytes()); // reflect / meta / foreign symbol checks
         return;
     }
+    let is_reflect = slice::eq<u8>(home, "std.reflect".bytes());
+    let is_dylib = slice::eq<u8>(home, "std.dylib".bytes());
     if (instance && on_type(b, v, e)) {
         punt_tag(b, "expr-tag-".bytes(), CxfTag.type_args_on_type.raw());
         return;
@@ -13934,6 +13980,50 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
                                    b.g_tp_n)) {
             punt(b, "generic-bound".bytes()); // E0414 / E0102 / E0204 / E0607 .. not ported
             return;
+        }
+    }
+    if (is_reflect || is_dylib) {
+        var fn_nm = ArrayList<u8>.new();
+        let fn_nid = declare::fn_name(cx, rec);
+        fn_nm.extend_from_slice(declare::name_text(cx, fn_nid));
+        let fn_leaf = fn_nm.as_slice();
+        if (is_dylib && slice::eq<u8>(fn_leaf, "Library.symbol".bytes()) && og < count) {
+            let arg_f = bound[og as usize];
+            let ak = declare::type_kind(cx, arg_f);
+            if (ak != table::k_param && ak != table::k_ptr && ak != table::k_cptr &&
+                !(ak == table::k_fn && declare::fn_ptr_is_c(cx, arg_f))) {
+                say(b, "type ".bytes());
+                let acode = code_of(b, cx, arg_f);
+                say_type(b, cx, acode);
+                say(b, " cannot be a dylib symbol: '".bytes());
+                say(b, call_name);
+                fail_at(b, cx, v, "E0872".bytes(), e,
+                        "' takes an `extern C fn(..)` pointer type or a raw pointer (`T*` / `const T*`)".bytes());
+                return;
+            }
+        } else if (is_dylib && (slice::eq<u8>(fn_leaf, "Library.load_table".bytes()) ||
+                                slice::eq<u8>(fn_leaf, "resolve_table".bytes())) &&
+                   og < count && declare::type_kind(cx, bound[og as usize]) != table::k_param) {
+            punt(b, "generic-std-query".bytes());
+            return;
+        } else if (is_reflect) {
+            if ((slice::eq<u8>(fn_leaf, "info".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "fields".bytes())) &&
+                count > 0 && declare::type_kind(cx, bound[0]) != table::k_param) {
+                punt(b, "generic-std-query".bytes());
+                return;
+            }
+            if ((slice::eq<u8>(fn_leaf, "variant_annotation".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "type_annotation".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "fn_annotation".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "StructInfo.annotation".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "StructInfo.has".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "FieldInfo.annotation".bytes()) ||
+                 slice::eq<u8>(fn_leaf, "FieldInfo.has".bytes())) &&
+                count > 0 && declare::type_kind(cx, bound[(count - 1) as usize]) != table::k_param) {
+                punt(b, "generic-std-query".bytes());
+                return;
+            }
         }
     }
     for (var i: u32 = 0; i < n; i += 1) {
@@ -16006,10 +16096,6 @@ fn hint(b: &mut B, cx: &mut C, v: &View, e: u32): u32 {
         }
         if (rk == table::k_ptr || rk == table::k_cptr || rk == table::k_fn) {
             punt(b, "method-pointer".bytes());
-            return t_none;
-        }
-        if (slice::eq<u8>(name, "as_ptr".bytes()) || slice::eq<u8>(name, "as_mut_ptr".bytes())) {
-            punt(b, "method-view-pointer".bytes());
             return t_none;
         }
         b.m_inst = 0;
