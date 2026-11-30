@@ -61,6 +61,7 @@ const e_optional_test: u8 = 12;
 const e_borrow: u8 = 13;
 const e_dereference: u8 = 14;
 const e_move: u8 = 15;
+const e_method_call: u8 = 16;
 const e_temporary: u8 = 17;
 const e_new: u8 = 19;
 const e_variant: u8 = 20;
@@ -1659,7 +1660,7 @@ fn supported_expr(f: &mut F, v: &View, e: u32) {
         }
     } else if (k != e_integer && k != e_float && k != e_boolean && k != e_name && k != e_call &&
                k != e_unary && k != e_binary && k != e_cast && k != e_initializer &&
-               k != e_null && k != e_array_literal && k != e_new) {
+               k != e_null && k != e_method_call && k != e_array_literal && k != e_new) {
         f.reason = r_expr;
         return;
     }
