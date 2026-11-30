@@ -10,6 +10,7 @@
 #include "summary.hpp"
 
 #include <charconv>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -971,15 +972,19 @@ class TypeRehydrator {
     }
 
     static Type param_type_of(const GenericParam& gp, bool borrows_hint) {
-        if (gp.type.form == Type::Parameter && gp.type.traits) {
+        const bool copies = gp.copy_bound || gp.plain_bound;
+        const bool borrows = gp.ref || borrows_hint;
+        if (gp.type.form == Type::Parameter && gp.type.traits &&
+            (!copies || gp.type.traits->copyable) && (!borrows || gp.type.traits->borrows)) {
             return gp.type;
         }
-        Type t;
+        Type t = gp.type.form == Type::Parameter ? gp.type : Type{};
         t.form = Type::Parameter;
         t.name = TypeName(gp.name);
-        t.traits = std::make_shared<TypeTraits>();
-        t.traits->copyable = gp.copy_bound || gp.plain_bound;
-        t.traits->borrows = gp.ref || borrows_hint;
+        t.traits = gp.type.traits ? std::make_shared<TypeTraits>(*gp.type.traits)
+                                  : std::make_shared<TypeTraits>();
+        t.traits->copyable = t.traits->copyable || copies;
+        t.traits->borrows = t.traits->borrows || borrows;
         return t;
     }
 
@@ -1440,6 +1445,38 @@ class TypeRehydrator {
 };
 
 Type preserve_type_metadata(const Type& existing, Type rehydrated) {
+    if (existing.form == Type::Parameter && rehydrated.form == Type::Parameter &&
+        existing.name == rehydrated.name && existing.traits) {
+        if (!rehydrated.traits) {
+            rehydrated.traits = existing.traits;
+        } else {
+            auto merged = std::make_shared<TypeTraits>(*rehydrated.traits);
+            merged->copyable = merged->copyable || existing.traits->copyable;
+            merged->borrows = merged->borrows || existing.traits->borrows;
+            merged->mutable_borrows = merged->mutable_borrows || existing.traits->mutable_borrows;
+            rehydrated.traits = std::move(merged);
+        }
+    }
+    if (existing.form == rehydrated.form) {
+        if (existing.element && rehydrated.element) {
+            rehydrated.element = std::make_shared<const Type>(
+                preserve_type_metadata(*existing.element, *rehydrated.element));
+        }
+        if (existing.error && rehydrated.error) {
+            rehydrated.error = std::make_shared<const Type>(
+                preserve_type_metadata(*existing.error, *rehydrated.error));
+        }
+        if (existing.params && rehydrated.params &&
+            existing.params->size() == rehydrated.params->size()) {
+            std::vector<Type> params;
+            params.reserve(rehydrated.params->size());
+            for (size_t i = 0; i < rehydrated.params->size(); ++i) {
+                params.push_back(
+                    preserve_type_metadata((*existing.params)[i], (*rehydrated.params)[i]));
+            }
+            rehydrated.params = std::make_shared<const std::vector<Type>>(std::move(params));
+        }
+    }
     if (existing.name == rehydrated.name) {
         if (rehydrated.spelling.empty() && !existing.spelling.empty()) {
             rehydrated.spelling = existing.spelling;
@@ -1531,6 +1568,18 @@ bool overlay_stmt(Stmt& st, const ParsedNode& node, TypeRehydrator& types,
     return true;
 }
 
+void seed_literal_expr(Expr& expr, const Type& expected_type) {
+    expr.type = expected_type;
+    if (expr.kind == Expr::Integer) {
+        uint64_t val = 0;
+        if (parse_u64(expr.text, val)) {
+            expr.constant = static_cast<Wide>(val);
+        }
+    } else if (expr.kind == Expr::Boolean) {
+        expr.constant = Wide(expr.text == "true" ? 1 : 0);
+    }
+}
+
 // Standalone body builder from Crux's checked `ParsedNode` tree (used when C++ `check()` did not
 // run on the function, e.g. standalone Crux-only lowering tests).
 struct BodyBuilder {
@@ -1538,8 +1587,229 @@ struct BodyBuilder {
     const Unit& unit;
     TypeRehydrator& types;
     const std::vector<GenericParam>* generics = nullptr;
+    Type fn_result{};
     std::vector<std::unordered_map<std::string, int>> scopes;
     int next_symbol = 0;
+    std::vector<const Expr*> parsed_exprs;
+
+    void index_parsed_expr(const Expr* e) {
+        if (!e) {
+            return;
+        }
+        parsed_exprs.push_back(e);
+        for (const auto& a : e->args) {
+            index_parsed_expr(a.get());
+        }
+        for (const auto& arm : e->arms) {
+            if (arm) {
+                index_parsed_expr(arm->guard.get());
+                index_parsed_expr(arm->expr.get());
+                index_parsed_stmt(arm->body.get());
+            }
+        }
+    }
+
+    void index_parsed_stmt(const Stmt* s) {
+        if (!s) {
+            return;
+        }
+        index_parsed_stmt(s->init.get());
+        index_parsed_expr(s->condition.get());
+        index_parsed_expr(s->place.get());
+        index_parsed_expr(s->expr.get());
+        for (const auto& ch : s->statements) {
+            index_parsed_stmt(ch.get());
+        }
+        index_parsed_stmt(s->body.get());
+        index_parsed_stmt(s->otherwise.get());
+        index_parsed_stmt(s->increment.get());
+    }
+
+    const Expr* find_parsed_expr(Expr::Kind kind, Span span) const {
+        for (const auto* e : parsed_exprs) {
+            if (e->kind == kind && e->span.start == span.start && e->span.end == span.end) {
+                return e;
+            }
+        }
+        return nullptr;
+    }
+
+    static std::string_view strip_generic_args(std::string_view name) {
+        const auto angle = name.find('<');
+        return angle == std::string_view::npos ? name : name.substr(0, angle);
+    }
+
+    static E clone_expr(const Expr* src) {
+        if (!src) {
+            return nullptr;
+        }
+        auto e = std::make_unique<Expr>();
+        e->kind = src->kind;
+        e->text = src->text;
+        e->span = src->span;
+        e->type = src->type;
+        e->cast_type = src->cast_type;
+        e->literal = src->literal;
+        e->constant = src->constant;
+        e->floating_constant = src->floating_constant;
+        e->symbol = src->symbol;
+        e->is_place = src->is_place;
+        e->mutable_place = src->mutable_place;
+        e->field_names = src->field_names;
+        e->field_indices = src->field_indices;
+        e->link_name = src->link_name;
+        e->count = src->count;
+        e->result_constructor = src->result_constructor;
+        e->statement_match = src->statement_match;
+        e->terminates = src->terminates;
+        for (const auto& a : src->args) {
+            e->args.push_back(clone_expr(a.get()));
+        }
+        return e;
+    }
+
+    E rebuild_expr(const Expr* src, const Type& hint) {
+        if (!src) {
+            return nullptr;
+        }
+        auto e = clone_expr(src);
+        if ((e->type.name.empty() || e->type.name == "void") && !hint.name.empty() &&
+            hint.name != "void") {
+            e->type = hint;
+        } else if (!e->type.name.empty() && e->type.name != "void") {
+            e->type = types.from_name(e->type.name.str(), generics);
+        }
+        if (e->kind == Expr::Name && (e->type.name.empty() || e->type.name == "void")) {
+            if (const auto* fn = find_function(e->text)) {
+                e->type = fn->result;
+            }
+        }
+        for (size_t i = 0; i < e->args.size(); ++i) {
+            Type child_hint;
+            if ((e->kind == Expr::Unary && e->text == "-") ||
+                (e->kind == Expr::Binary && e->text != "==" && e->text != "!=" &&
+                 e->text != "<" && e->text != "<=" && e->text != ">" && e->text != ">=" &&
+                 e->text != "&&" && e->text != "||")) {
+                child_hint = e->type;
+            }
+            e->args[i] = rebuild_expr(src->args[i].get(), child_hint);
+        }
+        if ((e->type.name.empty() || e->type.name == "void") && !e->args.empty() &&
+            !e->args[0]->type.name.empty() && e->args[0]->type.name != "void") {
+            if (e->kind == Expr::Unary && e->text == "-") {
+                e->type = e->args[0]->type;
+            } else if (e->kind == Expr::Binary) {
+                if (e->text == "==" || e->text == "!=" || e->text == "<" || e->text == "<=" ||
+                    e->text == ">" || e->text == ">=" || e->text == "&&" || e->text == "||") {
+                    e->type = canonical_type("bool");
+                } else {
+                    e->type = e->args[0]->type;
+                }
+            }
+        }
+        finalize_expr(*e, src);
+        return e;
+    }
+
+    S rebuild_stmt(const Stmt* src, const Type& expected_expr_type = Type{}) {
+        if (!src) {
+            return nullptr;
+        }
+        auto st = std::make_unique<Stmt>();
+        st->kind = src->kind;
+        st->name = src->name;
+        st->op = src->op;
+        st->label = src->label;
+        st->mutable_binding = src->mutable_binding;
+        st->value_first = src->value_first;
+        st->unsafe_block = src->unsafe_block;
+        st->if_let_pattern = src->if_let_pattern;
+        st->range_for = src->range_for;
+        st->for_in = src->for_in;
+        st->for_exclusive = src->for_exclusive;
+        st->for_enumerate = src->for_enumerate;
+        st->destructure_part = src->destructure_part;
+        st->destructure_end = src->destructure_end;
+        st->destructure = src->destructure;
+        st->loop_depth = src->loop_depth;
+        st->span = src->span;
+        st->annotation = src->annotation;
+        st->type = types.from_name(src->type.name.str(), generics);
+        switch (st->kind) {
+        case Stmt::Block:
+            push_scope();
+            for (size_t i = 0; i < src->statements.size(); ++i) {
+                const bool last = (i + 1 == src->statements.size());
+                st->statements.push_back(
+                    rebuild_stmt(src->statements[i].get(), last ? expected_expr_type : Type{}));
+            }
+            pop_scope();
+            break;
+        case Stmt::Binding:
+            st->expr = rebuild_expr(src->expr.get(), st->type);
+            if ((st->type.name == "void" || st->type.name.empty()) && st->expr &&
+                !st->expr->type.name.empty() && st->expr->type.name != "void") {
+                st->type = st->expr->type;
+            }
+            st->symbol = declare(st->name);
+            break;
+        case Stmt::Return:
+            st->expr = rebuild_expr(src->expr.get(), fn_result);
+            break;
+        case Stmt::Expression:
+        case Stmt::Discard:
+        case Stmt::Match:
+            st->expr = rebuild_expr(src->expr.get(), expected_expr_type);
+            break;
+        case Stmt::Assign:
+            st->place = rebuild_expr(src->place.get(), Type{});
+            st->expr = rebuild_expr(src->expr.get(),
+                                    st->place ? st->place->type : Type{});
+            break;
+        case Stmt::If:
+            st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
+            st->body = rebuild_stmt(src->body.get(), expected_expr_type);
+            st->otherwise = rebuild_stmt(src->otherwise.get(), expected_expr_type);
+            break;
+        case Stmt::IfLet:
+            st->condition = rebuild_expr(src->condition.get(), Type{});
+            if ((st->type.name == "void" || st->type.name.empty()) && st->condition &&
+                st->condition->type.form == Type::Optional && st->condition->type.element) {
+                st->type = *st->condition->type.element;
+            }
+            push_scope();
+            st->symbol = declare(st->name);
+            st->body = rebuild_stmt(src->body.get());
+            pop_scope();
+            st->otherwise = rebuild_stmt(src->otherwise.get());
+            break;
+        case Stmt::While:
+            st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
+            st->body = rebuild_stmt(src->body.get());
+            break;
+        case Stmt::Defer:
+            st->body = rebuild_stmt(src->body.get());
+            if (!st->body) {
+                st->expr = rebuild_expr(src->expr.get(), Type{});
+            }
+            break;
+        case Stmt::Break:
+        case Stmt::Continue:
+            st->expr = rebuild_expr(src->expr.get(), Type{});
+            break;
+        case Stmt::For:
+            push_scope();
+            st->init = rebuild_stmt(src->init.get());
+            st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
+            st->body = rebuild_stmt(src->body.get());
+            st->increment = rebuild_stmt(src->increment.get());
+            pop_scope();
+            break;
+        default:
+            break;
+        }
+        return st;
+    }
 
     void push_scope() {
         scopes.emplace_back();
@@ -1583,12 +1853,32 @@ struct BodyBuilder {
                 return &f;
             }
         }
+        if (const auto sym_it = unit.imported_symbols.find(std::string(callee));
+            sym_it != unit.imported_symbols.end() &&
+            sym_it->second.kind == Unit::ImportedSymbol::Function &&
+            sym_it->second.unit < program.units.size()) {
+            for (const auto& f : program.units[sym_it->second.unit]->module.functions) {
+                if (f.name == sym_it->second.name) {
+                    return &f;
+                }
+            }
+        }
         if (const auto dots = callee.find('.'); dots != std::string_view::npos) {
             const auto mod = callee.substr(0, dots);
             const auto member = callee.substr(dots + 1);
             if (const auto* target = target_unit(mod)) {
                 for (const auto& f : target->module.functions) {
                     if (f.name == member) {
+                        return &f;
+                    }
+                }
+            }
+            if (const auto sym_it = unit.imported_symbols.find(std::string(mod));
+                sym_it != unit.imported_symbols.end() &&
+                sym_it->second.unit < program.units.size()) {
+                const std::string qfn = sym_it->second.name + "." + std::string(member);
+                for (const auto& f : program.units[sym_it->second.unit]->module.functions) {
+                    if (f.name == qfn) {
                         return &f;
                     }
                 }
@@ -1632,82 +1922,252 @@ struct BodyBuilder {
         return false;
     }
 
-    E build_expr(const ParsedNode& node) {
-        auto e = std::make_unique<Expr>();
-        e->kind = static_cast<Expr::Kind>(node.kind);
-        e->text = node.text;
-        e->span = node.span;
-        e->type = types.from_name(node.type_name, generics);
-        if (e->kind == Expr::Cast) {
-            e->cast_type = e->type;
+    void populate_match_arms(Expr& e, const Expr* orig) {
+        if (!orig || orig->arms.empty() || e.args.empty()) {
+            return;
         }
-        for (const auto& ch : node.children) {
-            if (!ch.is_stmt) {
-                e->args.push_back(build_expr(ch));
+        const Type scrutinee = e.args[0]->type;
+        const Enumeration* scrutinee_enum = nullptr;
+        if (scrutinee.form == Type::Named && program.enumerations) {
+            const std::string base_name(strip_generic_args(scrutinee.name.str()));
+            if (const auto found = program.enumerations->find(base_name);
+                found != program.enumerations->end()) {
+                scrutinee_enum = found->second;
             }
         }
-        if (e->kind == Expr::Integer) {
-            if (e->type.string_view()) {
-                e->literal = Expr::Literal::Text;
-            } else {
-                uint64_t val = 0;
-                if (parse_u64(e->text, val)) {
-                    e->constant = static_cast<Wide>(val);
+        e.arms.reserve(orig->arms.size());
+        for (const auto& src_arm : orig->arms) {
+            if (!src_arm) {
+                continue;
+            }
+            auto arm = std::make_unique<MatchArm>();
+            arm->span = src_arm->span;
+            arm->variant = src_arm->variant;
+            arm->fields = src_arm->fields;
+            arm->bindings = src_arm->bindings;
+            arm->wildcard = src_arm->wildcard;
+            arm->terminates = src_arm->terminates;
+            arm->positional = src_arm->positional;
+            arm->is_struct_pattern = src_arm->is_struct_pattern;
+            arm->pattern = src_arm->pattern;
+            arm->payload_patterns = src_arm->payload_patterns;
+            arm->target_conditions = src_arm->target_conditions;
+            for (const auto& vp : src_arm->values) {
+                MatchValuePattern copied{clone_expr(vp.low.get()), clone_expr(vp.high.get()),
+                                         vp.span, vp.exclusive};
+                if (copied.low) {
+                    seed_literal_expr(*copied.low, scrutinee);
+                }
+                if (copied.high) {
+                    seed_literal_expr(*copied.high, scrutinee);
+                }
+                arm->values.push_back(std::move(copied));
+            }
+            if (scrutinee.form == Type::Optional && !arm->wildcard) {
+                arm->variant_index = (arm->variant == "some") ? 1 : 0;
+                if (arm->variant_index == 1 && !arm->bindings.empty() && scrutinee.element) {
+                    arm->types.push_back(*scrutinee.element);
+                    arm->field_indices.push_back(0);
+                }
+            } else if (scrutinee.form == Type::Result && !arm->wildcard) {
+                arm->variant_index = (arm->variant == "err") ? 1 : 0;
+                if (!arm->bindings.empty()) {
+                    const Type& payload =
+                        arm->variant_index == 0
+                            ? (scrutinee.element ? *scrutinee.element : canonical_type("void"))
+                            : (scrutinee.error ? *scrutinee.error : canonical_type("void"));
+                    arm->types.push_back(payload);
+                    arm->field_indices.push_back(0);
+                }
+            } else if (scrutinee_enum && !arm->wildcard) {
+                for (size_t vi = 0; vi < scrutinee_enum->variants.size(); ++vi) {
+                    if (scrutinee_enum->variants[vi].name == arm->variant) {
+                        arm->variant_index = vi;
+                        const auto& vfields = scrutinee_enum->variants[vi].fields;
+                        for (size_t bi = 0; bi < arm->bindings.size(); ++bi) {
+                            size_t fi = bi;
+                            if (bi < arm->fields.size() && !arm->fields[bi].empty()) {
+                                for (size_t k = 0; k < vfields.size(); ++k) {
+                                    if (vfields[k].name == arm->fields[bi]) {
+                                        fi = k;
+                                        break;
+                                    }
+                                }
+                            }
+                            arm->field_indices.push_back(fi);
+                            if (fi < vfields.size()) {
+                                arm->types.push_back(vfields[fi].type);
+                            }
+                        }
+                        break;
+                    }
                 }
             }
-        } else if (e->kind == Expr::Boolean) {
-            e->constant = Wide(e->text == "true" ? 1 : 0);
-        } else if (e->kind == Expr::Name) {
-            e->symbol = lookup(e->text);
-            if (e->symbol >= 0) {
-                e->is_place = true;
-            } else if (find_static_or_const(e->text, e->link_name, e->is_place)) {
-            } else if (const auto* fn = find_function(e->text)) {
-                e->link_name = fn->link_name;
+            push_scope();
+            for (const auto& bname : arm->bindings) {
+                arm->symbols.push_back(declare(bname));
             }
-        } else if (e->kind == Expr::Index) {
-            e->is_place = !e->args.empty() && e->args[0]->is_place;
-        } else if (e->kind == Expr::Unary && e->text == "*") {
-            e->is_place = true;
-        } else if (e->kind == Expr::Call) {
-            if (const auto* fn = find_function(e->text)) {
-                e->link_name = fn->link_name;
+            arm->guard = rebuild_expr(src_arm->guard.get(), canonical_type("bool"));
+            arm->expr = rebuild_expr(src_arm->expr.get(), e.type);
+            arm->body = rebuild_stmt(src_arm->body.get(), e.type);
+            pop_scope();
+            e.arms.push_back(std::move(arm));
+        }
+    }
+
+    void finalize_expr(Expr& e, const Expr* orig) {
+        if (e.kind == Expr::Cast) {
+            e.cast_type = e.type;
+        } else if (e.kind == Expr::Integer) {
+            if (e.type.string_view()) {
+                e.literal = Expr::Literal::Text;
+            } else {
+                uint64_t val = 0;
+                if (parse_u64(e.text, val)) {
+                    e.constant = static_cast<Wide>(val);
+                }
             }
-        } else if (e->kind == Expr::Initializer) {
-            for (size_t fi = 0; fi < e->args.size(); ++fi) {
-                e->field_indices.push_back(fi);
+        } else if (e.kind == Expr::Float) {
+            char* end_ptr = nullptr;
+            const double fv = std::strtod(e.text.c_str(), &end_ptr);
+            if (end_ptr != e.text.c_str()) {
+                e.floating_constant = fv;
             }
-        } else if (e->kind == Expr::Member && !e->args.empty()) {
-            Type base = e->args[0]->type;
+        } else if (e.kind == Expr::Boolean) {
+            e.constant = Wide(e.text == "true" ? 1 : 0);
+        } else if (e.kind == Expr::Name) {
+            e.symbol = lookup(e.text);
+            if (e.symbol >= 0) {
+                e.is_place = true;
+            } else if (find_static_or_const(e.text, e.link_name, e.is_place)) {
+            } else if (const auto* fn = find_function(e.text)) {
+                e.link_name = fn->link_name;
+            }
+        } else if (e.kind == Expr::Index) {
+            e.is_place = !e.args.empty() && e.args[0]->is_place;
+        } else if (e.kind == Expr::Dereference || e.kind == Expr::PlaceValue ||
+                   (e.kind == Expr::Unary && e.text == "*")) {
+            e.is_place = true;
+        } else if (e.kind == Expr::Borrow) {
+            e.mutable_place = orig ? orig->mutable_place : (e.type.form == Type::MutableReference);
+        } else if (e.kind == Expr::ArrayRepeat) {
+            if (orig && orig->count) {
+                e.count = orig->count;
+            }
+        } else if (e.kind == Expr::Call) {
+            if (const auto* fn = find_function(e.text)) {
+                e.link_name = fn->link_name;
+            }
+        } else if (e.kind == Expr::Initializer) {
+            const Structure* st = nullptr;
+            if (e.type.form == Type::Named && program.structures) {
+                const std::string base_name(strip_generic_args(e.type.name.str()));
+                if (const auto found = program.structures->find(base_name);
+                    found != program.structures->end()) {
+                    st = found->second;
+                }
+            }
+            if (orig && orig->field_names.size() == e.args.size()) {
+                e.field_names = orig->field_names;
+            }
+            e.field_indices.clear();
+            for (size_t fi = 0; fi < e.args.size(); ++fi) {
+                size_t mapped = fi;
+                if (st && fi < e.field_names.size() && !e.field_names[fi].empty()) {
+                    for (size_t k = 0; k < st->fields.size(); ++k) {
+                        if (st->fields[k].name == e.field_names[fi]) {
+                            mapped = k;
+                            break;
+                        }
+                    }
+                }
+                e.field_indices.push_back(mapped);
+            }
+        } else if (e.kind == Expr::Variant) {
+            if (orig && !orig->field_names.empty()) {
+                e.field_names = orig->field_names;
+            }
+            std::string_view vname = e.text;
+            if (const auto dot = vname.rfind('.'); dot != std::string_view::npos) {
+                vname = vname.substr(dot + 1);
+            }
+            if (e.type.form == Type::Named && program.enumerations) {
+                const std::string base_name(strip_generic_args(e.type.name.str()));
+                if (const auto found = program.enumerations->find(base_name);
+                    found != program.enumerations->end() && found->second) {
+                    const auto* en = found->second;
+                    for (size_t vi = 0; vi < en->variants.size(); ++vi) {
+                        if (en->variants[vi].name == vname) {
+                            e.symbol = static_cast<int>(vi);
+                            e.field_indices.clear();
+                            const auto& vfields = en->variants[vi].fields;
+                            for (size_t fi = 0; fi < e.args.size(); ++fi) {
+                                size_t mapped = fi;
+                                if (fi < e.field_names.size() && !e.field_names[fi].empty()) {
+                                    for (size_t k = 0; k < vfields.size(); ++k) {
+                                        if (vfields[k].name == e.field_names[fi]) {
+                                            mapped = k;
+                                            break;
+                                        }
+                                    }
+                                }
+                                e.field_indices.push_back(mapped);
+                            }
+                            break;
+                        }
+                    }
+                }
+            } else if (e.type.form == Type::Result) {
+                e.result_constructor = true;
+                e.symbol = (vname == "err") ? 1 : 0;
+            }
+        } else if (e.kind == Expr::Member && !e.args.empty()) {
+            Type base = e.args[0]->type;
             while (base.reference() && base.element) {
                 base = *base.element;
             }
             if (base.form == Type::Named && program.structures) {
-                if (const auto found = program.structures->find(base.name.str());
+                const std::string base_name(strip_generic_args(base.name.str()));
+                if (const auto found = program.structures->find(base_name);
                     found != program.structures->end() && found->second) {
                     for (size_t fi = 0; fi < found->second->fields.size(); ++fi) {
-                        if (found->second->fields[fi].name == e->text) {
-                            e->field_indices.push_back(fi);
+                        if (found->second->fields[fi].name == e.text) {
+                            e.field_indices.push_back(fi);
                             break;
                         }
                     }
                 }
             }
-            e->is_place = e->args[0]->is_place || e->args[0]->type.reference();
-        } else if (e->kind == Expr::MethodCall && !e->args.empty()) {
-            Type base = e->args[0]->type;
+            e.is_place = e.args[0]->is_place || e.args[0]->type.reference();
+        } else if (e.kind == Expr::MethodCall && !e.args.empty()) {
+            Type base = e.args[0]->type;
             while (base.reference() && base.element) {
                 base = *base.element;
             }
-            if (base.form == Type::Named && program.structures) {
-                if (const auto found = program.structures->find(base.name.str());
-                    found != program.structures->end() && found->second) {
-                    const std::string mname = found->second->name + "." + e->text;
+            if (base.form == Type::Named) {
+                const std::string base_name(strip_generic_args(base.name.str()));
+                std::string owner_mod, owner_name;
+                if (program.structures) {
+                    if (const auto found = program.structures->find(base_name);
+                        found != program.structures->end() && found->second) {
+                        owner_mod = found->second->module_name;
+                        owner_name = found->second->name;
+                    }
+                }
+                if (owner_name.empty() && program.enumerations) {
+                    if (const auto found = program.enumerations->find(base_name);
+                        found != program.enumerations->end() && found->second) {
+                        owner_mod = found->second->module_name;
+                        owner_name = found->second->name;
+                    }
+                }
+                if (!owner_name.empty()) {
+                    const std::string mname = owner_name + "." + e.text;
                     for (const auto& uptr : program.units) {
-                        if (uptr->module.name == found->second->module_name) {
+                        if (uptr->module.name == owner_mod) {
                             for (const auto& f : uptr->module.functions) {
                                 if (f.name == mname) {
-                                    e->link_name = f.link_name;
+                                    e.link_name = f.link_name;
                                     break;
                                 }
                             }
@@ -1715,25 +2175,68 @@ struct BodyBuilder {
                     }
                 }
             }
+        } else if (e.kind == Expr::Match) {
+            populate_match_arms(e, orig);
         }
+    }
+
+    E build_expr(const ParsedNode& node, const Expr* orig = nullptr) {
+        auto e = std::make_unique<Expr>();
+        e->kind = static_cast<Expr::Kind>(node.kind);
+        e->text = node.text;
+        e->span = node.span;
+        e->type = types.from_name(node.type_name, generics);
+        if (!orig || orig->kind != e->kind) {
+            orig = find_parsed_expr(e->kind, e->span);
+        }
+        size_t expr_child = 0;
+        for (const auto& ch : node.children) {
+            if (!ch.is_stmt) {
+                const Expr* orig_child =
+                    (orig && expr_child < orig->args.size()) ? orig->args[expr_child].get()
+                                                             : nullptr;
+                e->args.push_back(build_expr(ch, orig_child));
+                ++expr_child;
+            }
+        }
+        finalize_expr(*e, orig);
         return e;
     }
 
-    S build_stmt(const ParsedNode& node) {
+    S build_stmt(const ParsedNode& node, const Stmt* orig = nullptr) {
         auto st = std::make_unique<Stmt>();
         st->kind = static_cast<Stmt::Kind>(node.kind);
         st->name = node.text;
         st->type = types.from_name(node.type_name, generics);
+        const Stmt* matched = (orig && orig->kind == st->kind) ? orig : nullptr;
+        if (matched) {
+            st->op = matched->op;
+            st->label = matched->label;
+            st->mutable_binding = matched->mutable_binding;
+            st->value_first = matched->value_first;
+            st->unsafe_block = matched->unsafe_block;
+            st->if_let_pattern = matched->if_let_pattern;
+            st->range_for = matched->range_for;
+            st->for_in = matched->for_in;
+            st->for_exclusive = matched->for_exclusive;
+            st->for_enumerate = matched->for_enumerate;
+            st->destructure_part = matched->destructure_part;
+            st->destructure_end = matched->destructure_end;
+            st->destructure = matched->destructure;
+            st->loop_depth = matched->loop_depth;
+            st->span = matched->span;
+            st->annotation = matched->annotation;
+        }
         size_t idx = 0;
-        const auto take_stmt = [&]() -> S {
+        const auto take_stmt = [&](const Stmt* child_orig = nullptr) -> S {
             if (idx < node.children.size() && node.children[idx].is_stmt) {
-                return build_stmt(node.children[idx++]);
+                return build_stmt(node.children[idx++], child_orig);
             }
             return nullptr;
         };
-        const auto take_expr = [&]() -> E {
+        const auto take_expr = [&](const Expr* child_orig = nullptr) -> E {
             if (idx < node.children.size() && !node.children[idx].is_stmt) {
-                return build_expr(node.children[idx++]);
+                return build_expr(node.children[idx++], child_orig);
             }
             return nullptr;
         };
@@ -1741,7 +2244,11 @@ struct BodyBuilder {
         case Stmt::Block:
             push_scope();
             while (idx < node.children.size()) {
-                if (auto child = take_stmt()) {
+                const Stmt* child_orig =
+                    (matched && st->statements.size() < matched->statements.size())
+                        ? matched->statements[st->statements.size()].get()
+                        : nullptr;
+                if (auto child = take_stmt(child_orig)) {
                     st->statements.push_back(std::move(child));
                 } else {
                     break;
@@ -1750,7 +2257,7 @@ struct BodyBuilder {
             pop_scope();
             break;
         case Stmt::Binding:
-            st->expr = take_expr();
+            st->expr = take_expr(matched ? matched->expr.get() : nullptr);
             if ((st->type.name == "void" || st->type.name.empty()) && st->expr &&
                 !st->expr->type.name.empty() && st->expr->type.name != "void") {
                 st->type = st->expr->type;
@@ -1760,49 +2267,50 @@ struct BodyBuilder {
         case Stmt::Expression:
         case Stmt::Return:
         case Stmt::Discard:
-            st->expr = take_expr();
+        case Stmt::Match:
+            st->expr = take_expr(matched ? matched->expr.get() : nullptr);
             break;
         case Stmt::Assign:
-            st->place = take_expr();
-            st->expr = take_expr();
+            st->place = take_expr(matched ? matched->place.get() : nullptr);
+            st->expr = take_expr(matched ? matched->expr.get() : nullptr);
             break;
         case Stmt::If:
-            st->condition = take_expr();
-            st->body = take_stmt();
-            st->otherwise = take_stmt();
+            st->condition = take_expr(matched ? matched->condition.get() : nullptr);
+            st->body = take_stmt(matched ? matched->body.get() : nullptr);
+            st->otherwise = take_stmt(matched ? matched->otherwise.get() : nullptr);
             break;
         case Stmt::IfLet:
-            st->condition = take_expr();
+            st->condition = take_expr(matched ? matched->condition.get() : nullptr);
             if ((st->type.name == "void" || st->type.name.empty()) && st->condition &&
                 st->condition->type.form == Type::Optional && st->condition->type.element) {
                 st->type = *st->condition->type.element;
             }
             push_scope();
             st->symbol = declare(st->name);
-            st->body = take_stmt();
+            st->body = take_stmt(matched ? matched->body.get() : nullptr);
             pop_scope();
-            st->otherwise = take_stmt();
+            st->otherwise = take_stmt(matched ? matched->otherwise.get() : nullptr);
             break;
         case Stmt::While:
-            st->condition = take_expr();
-            st->body = take_stmt();
+            st->condition = take_expr(matched ? matched->condition.get() : nullptr);
+            st->body = take_stmt(matched ? matched->body.get() : nullptr);
             break;
         case Stmt::Defer:
-            st->body = take_stmt();
+            st->body = take_stmt(matched ? matched->body.get() : nullptr);
             if (!st->body) {
-                st->expr = take_expr();
+                st->expr = take_expr(matched ? matched->expr.get() : nullptr);
             }
             break;
         case Stmt::Break:
         case Stmt::Continue:
-            st->expr = take_expr();
+            st->expr = take_expr(matched ? matched->expr.get() : nullptr);
             break;
         case Stmt::For:
             push_scope();
-            st->init = take_stmt();
-            st->condition = take_expr();
-            st->body = take_stmt();
-            st->increment = take_stmt();
+            st->init = take_stmt(matched ? matched->init.get() : nullptr);
+            st->condition = take_expr(matched ? matched->condition.get() : nullptr);
+            st->body = take_stmt(matched ? matched->body.get() : nullptr);
+            st->increment = take_stmt(matched ? matched->increment.get() : nullptr);
             pop_scope();
             break;
         default:
@@ -2030,7 +2538,24 @@ void settle_program_traits(Program& program) {
 
 void init_generic_params(std::vector<GenericParam>& generics) {
     for (auto& gp : generics) {
-        if (gp.const_type || gp.type.form == Type::Parameter) {
+        if (gp.const_type) {
+            continue;
+        }
+        for (const auto& b : gp.bounds) {
+            if (b == "Copy") {
+                gp.copy_bound = true;
+            } else if (b == "Plain") {
+                gp.plain_bound = true;
+            } else if (b == "Share") {
+                gp.share_bound = true;
+            } else if (b == "Transfer") {
+                gp.transfer_bound = true;
+            }
+        }
+        if (gp.type.form == Type::Parameter && gp.type.traits) {
+            gp.type.traits->copyable =
+                gp.type.traits->copyable || gp.copy_bound || gp.plain_bound;
+            gp.type.traits->borrows = gp.type.traits->borrows || gp.ref;
             continue;
         }
         gp.type.form = Type::Parameter;
@@ -2038,18 +2563,6 @@ void init_generic_params(std::vector<GenericParam>& generics) {
         gp.type.traits = std::make_shared<TypeTraits>();
         gp.type.traits->copyable = gp.copy_bound || gp.plain_bound;
         gp.type.traits->borrows = gp.ref;
-    }
-}
-
-void seed_literal_expr(Expr& expr, const Type& expected_type) {
-    expr.type = expected_type;
-    if (expr.kind == Expr::Integer) {
-        uint64_t val = 0;
-        if (parse_u64(expr.text, val)) {
-            expr.constant = static_cast<Wide>(val);
-        }
-    } else if (expr.kind == Expr::Boolean) {
-        expr.constant = Wide(expr.text == "true" ? 1 : 0);
     }
 }
 
@@ -2293,12 +2806,15 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 gp.plain_bound = gp.plain_bound || ((marks & 2u) != 0);
                 gp.share_bound = gp.share_bound || ((marks & 4u) != 0);
                 gp.transfer_bound = gp.transfer_bound || ((marks & 8u) != 0);
-                if (!gp.const_type && !had_phases) {
-                    gp.type.form = Type::Parameter;
-                    gp.type.name = TypeName(gp.name);
-                    gp.type.traits = std::make_shared<TypeTraits>();
-                    gp.type.traits->copyable = gp.copy_bound || gp.plain_bound;
-                    gp.type.traits->borrows = gp.ref;
+                if (!gp.const_type) {
+                    if (!had_phases || gp.type.form != Type::Parameter || !gp.type.traits) {
+                        gp.type.form = Type::Parameter;
+                        gp.type.name = TypeName(gp.name);
+                        gp.type.traits = std::make_shared<TypeTraits>();
+                    }
+                    gp.type.traits->copyable =
+                        gp.type.traits->copyable || gp.copy_bound || gp.plain_bound;
+                    gp.type.traits->borrows = gp.type.traits->borrows || gp.ref;
                 }
             }
         }
@@ -2357,12 +2873,14 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
                 continue;
             }
             // Standalone rebuild from Crux's checked body tree (pre-check Program).
-            BodyBuilder builder{program, *program.units[u], types, &f.generics, {}, 0};
+            const S saved_body = std::move(f.body);
+            BodyBuilder builder{program, *program.units[u], types, &f.generics, f.result, {}, 0, {}};
+            builder.index_parsed_stmt(saved_body.get());
             builder.push_scope();
             for (auto& p : f.parameters) {
                 p.symbol = builder.declare(p.name);
             }
-            f.body = builder.build_stmt(body.roots[0]);
+            f.body = builder.build_stmt(body.roots[0], saved_body.get());
             builder.pop_scope();
         }
     }
@@ -2384,7 +2902,7 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     auto src_app = std::make_unique<Source>();
     src_app->path = "app.cx";
     src_app->text = "module app;\nimport math;\nfn main(): i32 {\n"
-                    "    return math::make_sum(19, 23);\n}\n";
+                    "    return math::make_sum(19, 23) + math::classify(0);\n}\n";
     u_app->source = src_app.get();
     u_app->storage = std::move(src_app);
     {
@@ -2401,6 +2919,12 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
                      "pub struct Guard { pub v: i32; }\n"
                      "drop fn Guard(self: &mut Guard) { self.v = 0; }\n"
                      "pub fn id<T: Copy>(x: T): T { return x; }\n"
+                     "pub fn classify(n: i32): i32 {\n"
+                     "    match n {\n"
+                     "        0 => { return 1; },\n"
+                     "        _ => { return 2; },\n"
+                     "    }\n"
+                     "}\n"
                      "pub fn make_sum(a: i32, b: i32): i32 {\n"
                      "    let p = Pair { x: a, y: b };\n"
                      "    let t: (i32, i32) = (p.x, p.y);\n"
@@ -2446,7 +2970,10 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     for (const auto& f : program.units[1]->module.functions) {
         if (f.name == "id") {
             verified_generic = f.generics.size() == 1 && f.generics[0].copy_bound &&
-                               f.generics[0].type.form == Type::Parameter;
+                               f.generics[0].type.form == Type::Parameter &&
+                               f.generics[0].type.copyable() &&
+                               f.parameters.size() == 1 && f.parameters[0].type.copyable() &&
+                               f.result.copyable();
         }
     }
     if (!verified_generic) {
@@ -2463,7 +2990,8 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     const std::string combined = ir0 + "\n" + ir1;
     if (ir0.find("define") == std::string::npos || ir1.find("define") == std::string::npos ||
         combined.find("crux_fn_app$main") == std::string::npos ||
-        combined.find("crux_fn_math$make_sum") == std::string::npos) {
+        combined.find("crux_fn_math$make_sum") == std::string::npos ||
+        combined.find("crux_fn_math$classify") == std::string::npos) {
         return false;
     }
 #endif
