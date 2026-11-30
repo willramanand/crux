@@ -14,7 +14,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cfloat>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1915,12 +1918,61 @@ bool overlay_stmt(Stmt& st, uint32_t node_idx, const std::vector<FlatNode>& node
     return true;
 }
 
+bool parse_float_text(std::string_view text, double& out, bool& overflow) {
+    overflow = false;
+    std::string clean;
+    clean.reserve(text.size());
+    for (char ch : text) {
+        if (ch != '_') {
+            clean.push_back(ch);
+        }
+    }
+    if (clean.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end_ptr = nullptr;
+    const double fv = std::strtod(clean.c_str(), &end_ptr);
+    if (end_ptr == clean.c_str() + clean.size()) {
+        overflow = (errno == ERANGE) || !std::isfinite(fv);
+        out = fv;
+        return true;
+    }
+    return false;
+}
+
+double narrow_float_for_type(double fv, const Type& type) {
+    return type.name == "f32" ? static_cast<double>(static_cast<float>(fv)) : fv;
+}
+
 void seed_literal_expr(Expr& expr, const Type& expected_type) {
     expr.type = expected_type;
     if (expr.kind == Expr::Unary && expr.text == "-" && expr.args.size() == 1 && expr.args[0]) {
         seed_literal_expr(*expr.args[0], expected_type);
         if (expr.args[0]->constant) {
             expr.constant = -*expr.args[0]->constant;
+        }
+        if (expr.args[0]->floating_constant) {
+            expr.floating_constant =
+                narrow_float_for_type(-*expr.args[0]->floating_constant, expected_type);
+        }
+    } else if (expr.kind == Expr::Float) {
+        double fv = 0.0;
+        bool overflow = false;
+        if (parse_float_text(expr.text, fv, overflow) && !overflow) {
+            expr.floating_constant = narrow_float_for_type(fv, expected_type);
+        }
+    } else if (expr.kind == Expr::Integer && expected_type.floating()) {
+        double fv = 0.0;
+        bool overflow = false;
+        if (parse_float_text(expr.text, fv, overflow) && !overflow) {
+            expr.floating_constant = narrow_float_for_type(fv, expected_type);
+        } else {
+            Wide val = 0;
+            if (parse_wide(expr.text, val)) {
+                expr.floating_constant =
+                    narrow_float_for_type(static_cast<double>(val), expected_type);
+            }
         }
     } else if (expr.kind == Expr::Integer &&
                (expr.literal == Expr::Literal::Number || expr.literal == Expr::Literal::Char ||
@@ -2432,17 +2484,30 @@ struct BodyBuilder {
     }
 
     bool find_static_or_const(std::string_view name, std::string& link_out, bool& place_out,
-                              bool& mut_out, Type* type_out = nullptr) const {
+                              bool& mut_out, Type* type_out = nullptr,
+                              WideConstant* const_out = nullptr,
+                              std::optional<double>* fconst_out = nullptr) const {
+        auto copy_const = [&](const Constant& c) {
+            link_out = c.link_name;
+            place_out = false;
+            mut_out = false;
+            if (type_out) {
+                *type_out = c.type;
+            }
+            if (c.expr) {
+                if (const_out && c.expr->constant) {
+                    *const_out = c.expr->constant;
+                }
+                if (fconst_out && c.expr->floating_constant) {
+                    *fconst_out = c.expr->floating_constant;
+                }
+            }
+        };
         auto check_u = [&](size_t uid, std::string_view item) -> bool {
             if (uid < lookup_tables.unit_consts.size()) {
                 if (const auto it = lookup_tables.unit_consts[uid].find(item);
                     it != lookup_tables.unit_consts[uid].end()) {
-                    link_out = it->second->link_name;
-                    place_out = false;
-                    mut_out = false;
-                    if (type_out) {
-                        *type_out = it->second->type;
-                    }
+                    copy_const(*it->second);
                     return true;
                 }
                 if (const auto it = lookup_tables.unit_statics[uid].find(item);
@@ -2464,12 +2529,7 @@ struct BodyBuilder {
         if (unit_idx < lookup_tables.unit_imported_consts.size()) {
             if (const auto it = lookup_tables.unit_imported_consts[unit_idx].find(name);
                 it != lookup_tables.unit_imported_consts[unit_idx].end()) {
-                link_out = it->second->link_name;
-                place_out = false;
-                mut_out = false;
-                if (type_out) {
-                    *type_out = it->second->type;
-                }
+                copy_const(*it->second);
                 return true;
             }
         }
@@ -2646,6 +2706,22 @@ struct BodyBuilder {
         } else if (e.kind == Expr::Integer) {
             if (e.type.string_view()) {
                 e.literal = Expr::Literal::Text;
+            } else if (e.type.floating()) {
+                if (orig && orig->floating_constant) {
+                    e.floating_constant = narrow_float_for_type(*orig->floating_constant, e.type);
+                } else {
+                    double fv = 0.0;
+                    bool overflow = false;
+                    if (parse_float_text(e.text, fv, overflow) && !overflow) {
+                        e.floating_constant = narrow_float_for_type(fv, e.type);
+                    } else {
+                        Wide val = 0;
+                        if (parse_wide(e.text, val)) {
+                            e.floating_constant =
+                                narrow_float_for_type(static_cast<double>(val), e.type);
+                        }
+                    }
+                }
             } else if (!orig || orig->literal == Expr::Literal::Number ||
                        orig->literal == Expr::Literal::Char ||
                        orig->literal == Expr::Literal::Byte) {
@@ -2660,12 +2736,12 @@ struct BodyBuilder {
             }
         } else if (e.kind == Expr::Float) {
             if (orig && orig->floating_constant) {
-                e.floating_constant = orig->floating_constant;
+                e.floating_constant = narrow_float_for_type(*orig->floating_constant, e.type);
             } else {
-                char* end_ptr = nullptr;
-                const double fv = std::strtod(e.text.c_str(), &end_ptr);
-                if (end_ptr != e.text.c_str()) {
-                    e.floating_constant = fv;
+                double fv = 0.0;
+                bool overflow = false;
+                if (parse_float_text(e.text, fv, overflow)) {
+                    e.floating_constant = narrow_float_for_type(fv, e.type);
                 }
             }
         } else if (e.kind == Expr::Boolean) {
@@ -2682,7 +2758,7 @@ struct BodyBuilder {
                     e.type = sym_type;
                 }
             } else if (find_static_or_const(e.text, e.link_name, e.is_place, e.mutable_place,
-                                            &sym_type)) {
+                                            &sym_type, &e.constant, &e.floating_constant)) {
                 if ((e.type.name.empty() || e.type.name == "void") && !sym_type.name.empty() &&
                     sym_type.name != "void") {
                     e.type = sym_type;
@@ -2837,9 +2913,49 @@ struct BodyBuilder {
                     }
                 }
             }
+        } else if (e.kind == Expr::Temporary) {
+            if ((e.type.name.empty() || e.type.name == "void") && !e.args.empty() && e.args[0]) {
+                e.type = e.args[0]->type;
+            }
+            e.symbol = declare("", false, e.type);
+            e.is_place = true;
+            e.mutable_place = true;
         } else if (e.kind == Expr::Match) {
             populate_match_arms(e, orig);
         }
+    }
+
+    static void wrap_missing_presents(E& e) {
+        if (!e || e->kind != Expr::Present || e->args.size() != 1 || !e->args[0]) {
+            return;
+        }
+        const Type* inner_target = e->type.element.get();
+        if (!inner_target || inner_target->form != Type::Optional) {
+            return;
+        }
+        const std::string_view arg_name = e->args[0]->type.name.str();
+        if (arg_name.empty() || arg_name == inner_target->name.str()) {
+            return;
+        }
+        std::vector<Type> layers;
+        const Type* cur = inner_target;
+        while (cur && cur->form == Type::Optional && cur->element && cur->name.str() != arg_name) {
+            layers.push_back(*cur);
+            cur = cur->element.get();
+        }
+        if (!cur || cur->name.str() != arg_name) {
+            return;
+        }
+        E wrapped = std::move(e->args[0]);
+        for (size_t li = layers.size(); li > 0; --li) {
+            auto inner = std::make_unique<Expr>();
+            inner->kind = Expr::Present;
+            inner->span = e->span;
+            inner->type = layers[li - 1];
+            inner->args.push_back(std::move(wrapped));
+            wrapped = std::move(inner);
+        }
+        e->args[0] = std::move(wrapped);
     }
 
     E build_expr(uint32_t node_idx, const std::vector<FlatNode>& nodes,
@@ -2864,6 +2980,7 @@ struct BodyBuilder {
             }
         }
         finalize_expr(*e, orig);
+        wrap_missing_presents(e);
         return e;
     }
 
@@ -2977,10 +3094,25 @@ struct BodyBuilder {
             break;
         case Stmt::For:
             push_scope();
-            st->init = take_stmt(matched ? matched->init.get() : nullptr);
-            st->condition = take_expr(matched ? matched->condition.get() : nullptr);
-            st->body = take_stmt(matched ? matched->body.get() : nullptr);
-            st->increment = take_stmt(matched ? matched->increment.get() : nullptr);
+            if (matched) {
+                if (matched->init) {
+                    st->init = take_stmt(matched->init.get());
+                }
+                if (matched->condition) {
+                    st->condition = take_expr(matched->condition.get());
+                }
+                if (matched->body) {
+                    st->body = take_stmt(matched->body.get());
+                }
+                if (matched->increment) {
+                    st->increment = take_stmt(matched->increment.get());
+                }
+            } else {
+                st->init = take_stmt(nullptr);
+                st->condition = take_expr(nullptr);
+                st->body = take_stmt(nullptr);
+                st->increment = take_stmt(nullptr);
+            }
             pop_scope();
             break;
         default:
@@ -3498,7 +3630,71 @@ bool is_simple_type_name(std::string_view name) {
         }
         ++pos;
     }
+    // Guard oversized static arrays (> storage_limit bytes) by delegating to C++ layout checks.
+    size_t lbrack = 0;
+    while ((lbrack = name.find('[', lbrack)) != std::string_view::npos) {
+        const size_t rbrack = name.find(']', lbrack + 1);
+        if (rbrack == std::string_view::npos) {
+            break;
+        }
+        const std::string_view len_str = name.substr(lbrack + 1, rbrack - lbrack - 1);
+        if (!len_str.empty()) {
+            uint64_t len = 0;
+            if (!parse_u64(len_str, len) || len > 65536) {
+                return false;
+            }
+        }
+        lbrack = rbrack + 1;
+    }
     return true;
+}
+
+bool contains_borrow_type_text(std::string_view name) {
+    return name.find('&') != std::string_view::npos ||
+           name.find("Slice<") != std::string_view::npos ||
+           name.find("SliceMut<") != std::string_view::npos ||
+           name.find("StringView") != std::string_view::npos;
+}
+
+bool match_arm_expr_is_simple(const Expr* e) {
+    if (!e) {
+        return true;
+    }
+    switch (e->kind) {
+    case Expr::Integer:
+    case Expr::Boolean:
+        return true;
+    case Expr::Float: {
+        double fv = 0.0;
+        bool overflow = false;
+        return !parse_float_text(e->text, fv, overflow) || !overflow;
+    }
+    case Expr::Name:
+        return e->text.find('.') == std::string::npos && !e->text.starts_with('.');
+    case Expr::Unary:
+        return e->args.size() == 1 && match_arm_expr_is_simple(e->args[0].get());
+    case Expr::Binary:
+        return e->args.size() == 2 && match_arm_expr_is_simple(e->args[0].get()) &&
+               match_arm_expr_is_simple(e->args[1].get());
+    default:
+        return false;
+    }
+}
+
+bool match_arm_stmt_is_simple(const Stmt* s) {
+    if (!s) {
+        return true;
+    }
+    switch (s->kind) {
+    case Stmt::Block:
+        return std::all_of(s->statements.begin(), s->statements.end(),
+                           [](const S& ch) { return match_arm_stmt_is_simple(ch.get()); });
+    case Stmt::Return:
+    case Stmt::Expression:
+        return match_arm_expr_is_simple(s->expr.get());
+    default:
+        return false;
+    }
 }
 
 bool is_simple_const_expr(const Expr* e) {
@@ -3523,6 +3719,27 @@ bool parsed_expr_is_standalone_safe(const Expr* e) {
     if (e->kind == Expr::Try || e->kind == Expr::Await) {
         return false;
     }
+    if (e->kind == Expr::Float) {
+        double fv = 0.0;
+        bool overflow = false;
+        if (parse_float_text(e->text, fv, overflow) && overflow) {
+            return false;
+        }
+    }
+    if (e->kind == Expr::Cast && e->cast_type.name == "f32" && !e->args.empty() && e->args[0]) {
+        const Expr* inner = e->args[0].get();
+        if (inner->kind == Expr::Unary && inner->text == "-" && !inner->args.empty()) {
+            inner = inner->args[0].get();
+        }
+        if (inner && inner->kind == Expr::Float) {
+            double fv = 0.0;
+            bool overflow = false;
+            if (parse_float_text(inner->text, fv, overflow) &&
+                (overflow || std::fabs(fv) > static_cast<double>(FLT_MAX))) {
+                return false;
+            }
+        }
+    }
     if (e->kind == Expr::Move && !e->args.empty() && e->args[0] &&
         (e->args[0]->kind != Expr::Name || e->args[0]->text.find('.') != std::string::npos)) {
         return false;
@@ -3536,7 +3753,11 @@ bool parsed_expr_is_standalone_safe(const Expr* e) {
         if (!arm) {
             continue;
         }
-        if (!arm->payload_patterns.empty() || arm->is_struct_pattern) {
+        if (arm->guard || !arm->payload_patterns.empty() || arm->is_struct_pattern) {
+            return false;
+        }
+        if (e->text != "if" && (!match_arm_expr_is_simple(arm->expr.get()) ||
+                                !match_arm_stmt_is_simple(arm->body.get()))) {
             return false;
         }
         if (!parsed_expr_is_standalone_safe(arm->guard.get()) ||
@@ -3586,8 +3807,8 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         if (pt.unsupported || pt.tailed || pb.unsupported) {
             return false;
         }
-        if (!unit.module.interfaces.empty() || !unit.module.conformances.empty() ||
-            !unit.module.associated_definitions.empty()) {
+        if (!unit.module.aliases.empty() || !unit.module.interfaces.empty() ||
+            !unit.module.conformances.empty() || !unit.module.associated_definitions.empty()) {
             return false;
         }
         if (pt.structs.size() != unit.module.structures.size() ||
@@ -3633,14 +3854,27 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
             if (pf.poisoned || pf.placeholder || pf.sig_poisoned || !pf.has_sig) {
                 return false;
             }
+            size_t borrowed_params = 0;
             for (const auto& p : pf.params) {
                 if (!is_simple_type_name(p.type_name)) {
                     return false;
+                }
+                if (contains_borrow_type_text(p.type_name)) {
+                    ++borrowed_params;
                 }
             }
             if (!is_simple_type_name(pf.result_type) ||
                 pf.result_type.find('&') != std::string_view::npos) {
                 return false;
+            }
+            if (contains_borrow_type_text(pf.result_type)) {
+                if (borrowed_params > 1) {
+                    return false;
+                }
+                if (borrowed_params == 0 && pf.result_type != "StringView" &&
+                    pf.result_type != "std.string.view.StringView") {
+                    return false;
+                }
             }
         }
         for (const auto& pst : pt.storages) {
@@ -3695,6 +3929,18 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
                     node.kind == Expr::MethodCall || node.kind == Expr::PointerMethod) {
                     return false;
                 }
+                if (node.kind == Expr::Float && node.type_name == "f32") {
+                    double fv = 0.0;
+                    bool overflow = false;
+                    if (parse_float_text(node.text, fv, overflow) &&
+                        (overflow || std::fabs(fv) > static_cast<double>(FLT_MAX))) {
+                        return false;
+                    }
+                }
+                if (node.kind == Expr::Match &&
+                    (node.type_name.ends_with('?') || node.type_name.starts_with("Result<"))) {
+                    return false;
+                }
                 if (node.kind == Expr::Call) {
                     if (const auto* callee = lookup_tables.find_function(program, u, node.text)) {
                         if (!callee->generics.empty()) {
@@ -3703,6 +3949,76 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
                     } else {
                         return false;
                     }
+                }
+            }
+        }
+        // Guard exponential nested Result<...> expansion (D-C295) by letting C++ check() enforce
+        // charge_nominal_results / charge_value_results budgets when nested result count is high.
+        bool any_result = false;
+        for (const auto& ps : pt.structs) {
+            for (const auto& pf : ps.fields) {
+                if (pf.type_name.find("Result<") != std::string_view::npos) {
+                    any_result = true;
+                    break;
+                }
+            }
+        }
+        for (const auto& pe : pt.enums) {
+            for (const auto& pv : pe.variants) {
+                for (const auto& pf : pv.fields) {
+                    if (pf.type_name.find("Result<") != std::string_view::npos) {
+                        any_result = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (any_result) {
+            std::unordered_map<std::string_view, uint64_t> res_counts;
+            auto lookup_count = [&](std::string_view type_name) -> uint64_t {
+                uint64_t c = type_name.find("Result<") != std::string_view::npos ? 1ULL : 0ULL;
+                if (const auto dot = type_name.rfind('.'); dot != std::string_view::npos) {
+                    type_name = type_name.substr(dot + 1);
+                }
+                if (const auto it = res_counts.find(type_name); it != res_counts.end()) {
+                    c += it->second;
+                }
+                return c;
+            };
+            for (int pass = 0; pass < 32; ++pass) {
+                bool changed = false;
+                for (const auto& ps : pt.structs) {
+                    uint64_t total = 0;
+                    for (const auto& pf : ps.fields) {
+                        total += lookup_count(pf.type_name);
+                        if (total > 4096) {
+                            return false;
+                        }
+                    }
+                    auto& slot = res_counts[ps.name];
+                    if (total > slot) {
+                        slot = total;
+                        changed = true;
+                    }
+                }
+                for (const auto& pe : pt.enums) {
+                    uint64_t total = 0;
+                    for (const auto& pv : pe.variants) {
+                        for (const auto& pf : pv.fields) {
+                            total += lookup_count(pf.type_name);
+                            if (total > 4096) {
+                                return false;
+                            }
+                        }
+                    }
+                    auto& slot = res_counts[pe.name];
+                    if (total > slot) {
+                        slot = total;
+                        changed = true;
+                    }
+                }
+                if (!changed) {
+                    break;
                 }
             }
         }
@@ -3991,6 +4307,24 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
 
     if (!had_phases) {
         settle_program_traits(program);
+        for (const auto& uptr : program.units) {
+            for (auto& f : uptr->module.functions) {
+                if (!f.borrow_source && f.borrow_from.empty() && f.borrow_from_more.empty() &&
+                    f.result.contains_borrow()) {
+                    if (f.receiver && !f.parameters.empty() &&
+                        f.parameters[0].type.contains_borrow()) {
+                        f.borrow_source = 0;
+                    } else {
+                        for (size_t pi = 0; pi < f.parameters.size(); ++pi) {
+                            if (f.parameters[pi].type.contains_borrow()) {
+                                f.borrow_source = pi;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (!compute_nominal_layouts(program)) {
             return true;
         }

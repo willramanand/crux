@@ -2656,7 +2656,47 @@ fn local_type(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32, view_ok: bool
 // paths; the fn's type parameters in scope), else t_none. A resolution through an alias or a
 // target C scalar sets `spelled` (C++ shows `c_int (= i32)`). `void` and a bare `T[]` stay
 // local_type's refusals.
+fn shadowed_array_length(b: &mut B, cx: &mut C, v: &View, t: u32, depth: u32): bool {
+    if (t == 0 || (t as usize) >= v.kinds.len() || v.kinds[t as usize] != ast::k_type ||
+        depth > 32) {
+        return false;
+    }
+    let sub = v.subs[t as usize];
+    if (sub == ast::ty_array) {
+        let le = view::num(v, t, CxfTag.length_expr, 0);
+        if (le != 0 && (le as usize) < v.kinds.len() && v.kinds[le as usize] == ast::k_expr &&
+            v.subs[le as usize] == e_name) {
+            let lname = view::name(v, le);
+            var end_root = lname.len();
+            for (var i: usize = 0; i < lname.len(); i += 1) {
+                if (lname[i] == b'.') {
+                    end_root = i;
+                    break;
+                }
+            }
+            let root = lname[..end_root];
+            if (root.len() > 0 && lookup_bytes(b, cx, v, root) != no_local) {
+                say(b, "array lengths name const items; '".bytes());
+                say(b, root);
+                say(b, "' is a local binding".bytes());
+                fail_node(b, cx, v, "E0102".bytes(), le);
+                return true;
+            }
+        }
+    }
+    if (sub == ast::ty_array || sub == ast::ty_compose) {
+        let element = view::num(v, t, CxfTag.element, 0);
+        if (element != 0 && shadowed_array_length(b, cx, v, element, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn written_type(b: &mut B, cx: &mut C, v: &View, t: u32, view_ok: bool): u32 {
+    if (shadowed_array_length(b, cx, v, t, 0)) {
+        return t_none;
+    }
     let local = local_type(b, cx, v, t, 0, view_ok);
     if (local != t_none) {
         return local;
@@ -5632,6 +5672,11 @@ fn dereference(b: &mut B, cx: &mut C, v: &View, e: u32) {
         punt(b, "deref-interface".bytes());
         return;
     }
+    if (declare::type_kind(cx, element) == table::k_array &&
+        declare::type_second(cx, element) == table::unsized) {
+        fail_at(b, cx, v, "E0102".bytes(), e, "dereferencing requires a safe reference".bytes());
+        return;
+    }
     let t = code_of(b, cx, element);
     if (t == t_none) {
         punt(b, "deref-type".bytes());
@@ -5889,10 +5934,18 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
         if (live(b, s) && b.n_over[s as usize] != 0) {
             e = b.n_over[s as usize];
         }
+        if (s < b.n && view::has(v, s, CxfTag.annotation)) {
+            if (shadowed_array_length(b, cx, v, view::num(v, s, CxfTag.annotation, 0), 0)) {
+                return false;
+            }
+        }
         var want = ann(b, s);
         if (want == t_none && s < b.n && view::has(v, s, CxfTag.annotation)) {
             let ann_node = view::num(v, s, CxfTag.annotation, 0);
             want = written_type(b, cx, v, ann_node, false);
+            if (b.stop) {
+                return false;
+            }
             if (want == t_none) {
                 if (declare::body_diag_has(cx)) {
                     emit_declare_diag(b, cx);
