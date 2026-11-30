@@ -4613,13 +4613,14 @@ class Parser {
                         m.structures.push_back(std::move(structure));
                         continue;
                     }
-                    const auto repr_start = peek().span.start;
+                    Span repr_span = declared.span;
                     Type repr{"c_int"};
                     if (eat(":")) {
+                        const auto repr_start = peek().span.start;
                         repr = type();
+                        repr_span = {repr_start, ts[pos - 1].span.end};
                     }
-                    structure.fields.push_back(
-                        {"repr", repr, {repr_start, ts[pos - 1].span.end}, false});
+                    structure.fields.push_back({"repr", repr, repr_span, false});
                     if (eat("impl")) {
                         conformance_list(m, Type{structure.name}, declared.span, false,
                                          structure.target_conditions, m.structures.size());

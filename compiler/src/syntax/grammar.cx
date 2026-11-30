@@ -5682,16 +5682,18 @@ fn c_record(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, c_enum: bool) 
         m.structures.push(s);
         return ok();
     }
-    let rs = peek_start(g);
+    var rs = start_at(g, word);
+    var re = end_at(g, word);
     var repr: u32 = 0;
     if (eat(g, ":")) {
+        rs = peek_start(g);
         repr = try type_of(g);
+        re = prev_end(g);
     } else {
         let c_int = intern(g, "c_int");
         repr = named_type(g, c_int);
     }
     let repr_name = intern(g, "repr");
-    let re = prev_end(g);
     let f = leaf(g, ast::k_field, 0, rs, re, repr_name);
     add(g, f, CxfTag.type_, repr);
     add(g, s, CxfTag.fields, f);
