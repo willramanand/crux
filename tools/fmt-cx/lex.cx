@@ -178,7 +178,12 @@ fn utf8_width(src: Slice<u8>, at: usize): usize {
 /// else `.end` (empty span at the source end).
 pub fn check_utf8(src: Slice<u8>): Token {
     var i: usize = 0;
-    while (i < src.len()) {
+    let n = src.len();
+    while (i < n) {
+        if (src[i] < 0x80) {
+            i += 1;
+            continue;
+        }
         let width = utf8_width(src, i);
         if (width == 0) {
             return invalid(1, i, i + 1);

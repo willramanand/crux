@@ -203,10 +203,13 @@ fn newlines(src: StringView, left: usize, right: usize, minimum: usize): bool {
 // ---- Writer (C++ `Writer`) ----
 
 fn push(f: &mut Format, c: u8) {
-    layout::room<u8>(&mut f.out, f.len, 0);
-    let at = f.len;
-    f.out[at] = c;
-    f.len += 1;
+    f.out.push(c);
+    f.len = f.out.len();
+}
+
+fn push_bytes(f: &mut Format, bytes: Slice<u8>) {
+    f.out.extend_from_slice(bytes);
+    f.len = f.out.len();
 }
 
 fn last_byte(f: &mut Format): u8 {
@@ -292,21 +295,31 @@ fn write(src: StringView, f: &mut Format, start: usize, end: usize) {
         f.column += 1;
     }
     f.pending_space = false;
+    let slice = src.bytes()[start..end];
+    push_bytes(f, slice);
+    // Single-pass scan for last newline and column count (ASCII tokens have no `\n` or `\r` or >=0x80).
+    var has_nl = false;
+    var newline = start;
+    var col_start = start;
+    var cols: usize = 0;
     var i = start;
-    var newline = end;
     while (i < end) {
         let c = src.byte(i);
-        push(f, c);
         if (c == b'\n') {
+            has_nl = true;
             newline = i;
+            col_start = i + 1;
+            cols = 0;
+        } else if ((c & 0xC0) != 0x80 && c != b'\r') {
+            cols += 1;
         }
         i += 1;
     }
     f.line_ends = 0;
-    if (newline == end) {
-        f.column += columns(src, start, end);
+    if (!has_nl) {
+        f.column += cols;
     } else {
-        f.column = columns(src, newline + 1, end);
+        f.column = cols;
     }
 }
 
@@ -870,8 +883,19 @@ fn match_brackets(f: &mut Format) {
 /// `format_checked`): parses into `p`, renders into `f.out[0, f.len)`. `f.failed` != 0 = refused
 /// (no output).
 pub fn format(src: StringView, p: &mut layout::Layout, f: &mut Format) {
+    if (src.bytes().len() >= none as usize || lex::code(lex::check_utf8(src.bytes()).kind) == 7) {
+        f.failed = 1;
+        f.item_count = 0;
+        f.len = 0;
+        return;
+    }
+    format_valid(src, p, f);
+}
+
+fn format_valid(src: StringView, p: &mut layout::Layout, f: &mut Format) {
     f.failed = 0;
     f.item_count = 0;
+    f.out.clear();
     f.len = 0;
     f.base = 0;
     f.column = 0;
@@ -884,10 +908,6 @@ pub fn format(src: StringView, p: &mut layout::Layout, f: &mut Format) {
     let o = f.options;
     if (o.indent_width < 1 || o.indent_width > 16 || o.line_width < 40 || o.line_width > 240) {
         f.failed = 7;
-        return;
-    }
-    if (src.bytes().len() >= none as usize || lex::code(lex::check_utf8(src.bytes()).kind) == 7) {
-        f.failed = 1;
         return;
     }
     layout::parse(src, p);
@@ -1063,51 +1083,46 @@ fn trusted_text(bytes: Slice<u8>): StringView {
 /// format to itself (fixpoint). Pass: `f.out` holds the output again. Else `f.failed` 6 (C++
 /// E0902, source unchanged) or a depth cap code (3 / 5) the reformat hit.
 pub fn safety_net(src: StringView, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
-    var i: usize = 0;
-    while (i < p.split_count) {
-        layout::room<usize>(&mut c.splits, i, 0);
-        c.splits[i] = p.splits[i];
-        i += 1;
+    // Byte-identical output already parsed cleanly and trivially preserves signature + fixpoint.
+    if (f.len == src.bytes().len() && slice::eq<u8>(src.bytes(), f.out.as_slice()[0..f.len])) {
+        return;
     }
+    c.splits.clear();
+    c.splits.extend_from_slice(p.splits.as_slice()[0..p.split_count]);
     c.split_count = p.split_count;
-    i = 0;
-    while (i < f.len) {
-        layout::room<u8>(&mut c.out, i, 0);
-        c.out[i] = f.out[i];
-        i += 1;
-    }
+    c.out.clear();
+    c.out.extend_from_slice(f.out.as_slice()[0..f.len]);
     c.len = f.len;
     let out = trusted_text(c.out.as_slice()[0..c.len]);
     // Newline `auto` again on the output picks the line end the first pass wrote (C++ `resolve`).
-    format(out, p, f);
+    format_valid(out, p, f);
     if (f.failed != 0) {
         f.failed = net_code(f.failed);
         return;
     }
     let source_splits = c.splits.as_slice()[0..c.split_count];
     let output_splits = p.splits.as_slice()[0..p.split_count];
-    if (same_signature(src, source_splits, out, output_splits) == false || f.len != c.len) {
+    if (same_signature(src, source_splits, out, output_splits) == false || f.len != c.len ||
+        !slice::eq<u8>(f.out.as_slice()[0..f.len], out.bytes())) {
         f.failed = 6;
-        return;
-    }
-    i = 0;
-    while (i < f.len) {
-        if (f.out[i] != out.byte(i)) {
-            f.failed = 6;
-            return;
-        }
-        i += 1;
     }
 }
 
 /// `format_checked` on raw bytes (a file or standard input): they become `StringView` text only
 /// after `check_utf8` passes; else `f.failed` 1 (C++ E0001), no output.
 pub fn format_bytes(bytes: Slice<u8>, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
-    if (lex::code(lex::check_utf8(bytes).kind) == 7) {
+    if (bytes.len() >= none as usize || lex::code(lex::check_utf8(bytes).kind) == 7) {
         f.failed = 1;
+        f.item_count = 0;
+        f.len = 0;
         return;
     }
-    format_checked(trusted_text(bytes), p, f, c);
+    let src = trusted_text(bytes);
+    format_valid(src, p, f);
+    if (f.failed != 0) {
+        return;
+    }
+    safety_net(src, p, f, c);
 }
 
 /// `format` + `safety_net`: C++ `format_source` (refusal = `f.failed` != 0, no output).

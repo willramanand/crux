@@ -834,17 +834,22 @@ fn run_files(
                 return err(.reported);
             }
             try format_one(data.as_slice(), options, path.as_bytes(), p, f, c);
-            let in_start = tool.ins.len();
-            collection::extend_from_slice(&mut tool.ins, data.as_slice());
-            tool.entries[i].in_start = in_start;
-            tool.entries[i].in_end = tool.ins.len();
             let formatted = f.out.as_slice()[0..f.len];
-            let start = tool.outs.len();
-            collection::extend_from_slice(&mut tool.outs, formatted);
-            tool.entries[i].out_start = start;
-            tool.entries[i].out_end = tool.outs.len();
-            tool.entries[i].changed = !slice::eq<u8>(formatted, data.as_slice());
-            changed = changed || tool.entries[i].changed;
+            let is_changed = !slice::eq<u8>(formatted, data.as_slice());
+            tool.entries[i].changed = is_changed;
+            changed = changed || is_changed;
+            if (!tool.check) {
+                let in_start = tool.ins.len();
+                collection::extend_from_slice(&mut tool.ins, data.as_slice());
+                tool.entries[i].in_start = in_start;
+                tool.entries[i].in_end = tool.ins.len();
+                if (is_changed) {
+                    let start = tool.outs.len();
+                    collection::extend_from_slice(&mut tool.outs, formatted);
+                    tool.entries[i].out_start = start;
+                    tool.entries[i].out_end = tool.outs.len();
+                }
+            }
         }
         i += 1;
     }
