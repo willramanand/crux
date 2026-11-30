@@ -15882,9 +15882,21 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
-    for (var i: u32 = 0; i < given && !b.stop; i += 1) {
-        let a = arg(b, cx, v, e, i);
-        expression(b, cx, v, a, et);
+    if (e < b.n) {
+        let first = v.firsts[e as usize] as usize;
+        let pairs = v.lens[e as usize] as usize;
+        let want = CxfTag.args.raw();
+        for (var k: usize = 0; k < pairs && !b.stop; k += 1) {
+            if (v.extra[first + 2 * k] == want) {
+                let a = follow_replaced(b, v.extra[first + 2 * k + 1]);
+                expression(b, cx, v, a, et);
+            }
+        }
+    } else {
+        for (var i: u32 = 0; i < given && !b.stop; i += 1) {
+            let a = arg(b, cx, v, e, i);
+            expression(b, cx, v, a, et);
+        }
     }
     set_type(b, e, expected);
 }
@@ -22710,9 +22722,28 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
     if (n > 1 && assert_node(b, cx, v, e, k)) {
         n = 1;
     }
-    for (var i: u32 = 0; i < n; i += 1) {
-        let child = arg(b, cx, v, e, i);
-        dump_expr(b, cx, v, child, d + 1);
+    if (e < b.n && n > 8 && defaults_of(b, v, e) == 0 && receiver_of(b, v, e) == 0 &&
+        v.subs[e as usize] != e_new && (!live(b, e) || b.n_pp_pack[e as usize] == 0)) {
+        let child0 = arg(b, cx, v, e, 0);
+        dump_expr(b, cx, v, child0, d + 1);
+        let first = v.firsts[e as usize] as usize;
+        let pairs = v.lens[e as usize] as usize;
+        let want = CxfTag.args.raw();
+        var seen: u32 = 0;
+        for (var k: usize = 0; k < pairs && seen < n; k += 1) {
+            if (v.extra[first + 2 * k] == want) {
+                if (seen > 0) {
+                    let child = follow_replaced(b, v.extra[first + 2 * k + 1]);
+                    dump_expr(b, cx, v, child, d + 1);
+                }
+                seen += 1;
+            }
+        }
+    } else {
+        for (var i: u32 = 0; i < n; i += 1) {
+            let child = arg(b, cx, v, e, i);
+            dump_expr(b, cx, v, child, d + 1);
+        }
     }
 }
 
