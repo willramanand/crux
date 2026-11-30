@@ -3,6 +3,7 @@
 // 8 + Trivia::Kind, merged in source order) so tests/test_fmt_cx.py can compare it with the
 // Crux formatter lexer in tools/fmt-cx/. On a lex error: `error <code> <start> <end>`, exit 1.
 #include "crux.hpp"
+#include "stack.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -178,7 +179,7 @@ int main(int argc, char** argv) try {
     }
     crux::Source source{file, std::string(std::istreambuf_iterator<char>(in), {}), {}};
     if (roles) {
-        return dump_roles(source);
+        return crux::run_on_frontend_stack([&] { return dump_roles(source); });
     }
     try {
         source.validate();

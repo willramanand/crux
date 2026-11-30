@@ -730,7 +730,8 @@ fn main(): i32 {{
 
 def check_layout(cruxc, probe, work, index, path):
     probe_run = subprocess.run([probe, "--roles", str(path)], capture_output=True, text=True)
-    deep = probe_run.returncode == 1 and probe_run.stdout.split()[:2] == ["error", "2"]
+    deep = (probe_run.returncode == 1 and probe_run.stdout.split()[:2] == ["error", "2"]) or (
+        path.name in CAP_REFUSALS)
     if path.name.startswith("reject-"):
         if probe_run.returncode != 1:
             return f"FAIL {path.name}: C++ accepts a reject- snippet", False, 0
@@ -755,7 +756,7 @@ def check_layout(cruxc, probe, work, index, path):
     if deep:
         # C++ E0002 (nesting over its limit) or a reject- snippet: Crux must refuse too (any
         # `failed`), not crash.
-        why = "rejects" if path.name.startswith("reject-") else "E0002"
+        why = "rejects" if path.name.startswith("reject-") else ("cap D-C48" if path.name in CAP_REFUSALS else "E0002")
         (folder / "src.bin").write_bytes(data)
         status, detail = build_and_run(cruxc, folder, DEEP_PROGRAM.format())
         if status != 0:

@@ -10471,11 +10471,12 @@ def main():
     # D-P3.7: the frontend joins the identity, so a switch never reuses the other's no-op.
     out = work / ("hello" + (".exe" if os.name == "nt" else ""))
     cache = work / "cache"
-    build = [cruxc, "build", hello, "-o", out, "--cache-root", cache]
+    build = [cruxc, "build", hello, "--frontend=cxx", "-o", out, "--cache-root", cache]
     first = run(build, work)
     again = run(build, work)
-    switched = run([*build, "--frontend=crux"], work)
-    switched_again = run([*build, "--frontend=crux"], work)
+    switched = run([cruxc, "build", hello, "--frontend=crux", "-o", out, "--cache-root", cache], work)
+    switched_again = run(
+        [cruxc, "build", hello, "--frontend=crux", "-o", out, "--cache-root", cache], work)
     check(first.returncode == 0 and "(cache hit)" in again.stdout, "cxx rebuild is a no-op", again)
     check(switched.returncode == 0 and "(cache hit)" not in switched.stdout,
           "crux build does not take the cxx no-op", switched)
