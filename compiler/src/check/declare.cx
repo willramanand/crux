@@ -18389,6 +18389,90 @@ fn request_meets_if(c: &mut C, t: u32, x: usize): bool {
     return false;
 }
 
+/// Returns interface index + 1 for `std::fmt::<if_name>`, or 0 when std::fmt is not loaded.
+pub fn fmt_interface_id(c: &mut C, if_name: Slice<u8>): u32 {
+    let fmt_mod = c.names.find("std.fmt".bytes());
+    let if_id = c.names.find(if_name);
+    if (fmt_mod == 0 || if_id == 0) {
+        return 0;
+    }
+    for (var x: usize = 0; x < c.if_name.len(); x += 1) {
+        let home = if_home(c, x);
+        if (home != no_unit && c.u_module[home as usize] == fmt_mod && c.if_name[x] == if_id) {
+            return x as u32 + 1;
+        }
+    }
+    return 0;
+}
+
+/// Whether `t` (concrete or a parameter in `scope..scope+scope_n`) conforms to `if_1` (fmt_interface_id).
+pub fn satisfies_fmt(c: &mut C, t: u32, scope: u32, scope_n: u32, if_1: u32): bool {
+    if (if_1 == 0 || t == 0) {
+        return false;
+    }
+    let rs = c.s.req_scope;
+    let rn = c.s.req_scope_n;
+    let wp = c.punt;
+    c.s.req_scope = scope;
+    c.s.req_scope_n = scope_n;
+    c.punt = false;
+    let ok_if = request_meets_if(c, t, (if_1 - 1) as usize);
+    let punted = c.punt;
+    c.s.req_scope = rs;
+    c.s.req_scope_n = rn;
+    c.punt = wp;
+    if (!wp && punted) {
+        c.punt_reason.clear();
+    }
+    return ok_if && !punted;
+}
+
+/// Leaf name id of the unique type in `unit` conforming to `std::fmt::Handler`, or 0.
+pub fn print_handler_name(c: &mut C, unit: u32): u32 {
+    let x1 = fmt_interface_id(c, "Handler".bytes());
+    if (x1 == 0 || unit as usize >= c.u_module.len()) {
+        return 0;
+    }
+    let x = (x1 - 1) as usize;
+    let mod_id = c.u_module[unit as usize];
+    var count: u32 = 0;
+    var leaf = ArrayList<u8>.new();
+    for (var k: usize = 0; k < c.cf.cl_if.len(); k += 1) {
+        if (c.cf.cl_if[k] as usize != x || c.cf.cl_module[k] != mod_id) {
+            continue;
+        }
+        let ct = c.cf.cl_type[k];
+        let ck = c.types.kind(ct);
+        if (ck != table::k_struct && ck != table::k_enum) {
+            continue;
+        }
+        let tn = c.names.bytes_of(c.types.operand(ct));
+        let mn = c.names.bytes_of(mod_id);
+        let mlen = mn.len();
+        if (tn.len() <= mlen + 1 || !slice::starts_with<u8>(tn, mn) || tn[mlen] != b'.') {
+            continue;
+        }
+        var has_dot = false;
+        for (var j = mlen + 1; j < tn.len(); j += 1) {
+            if (tn[j] == b'.') {
+                has_dot = true;
+                break;
+            }
+        }
+        if (has_dot) {
+            continue;
+        }
+        count += 1;
+        if (count == 1) {
+            leaf.extend_from_slice(tn[mlen + 1..]);
+        }
+    }
+    if (count == 1) {
+        return c.names.intern(leaf.as_slice());
+    }
+    return 0;
+}
+
 // checker.cpp missing_bound_hint into `out`: for a declared struct / enum lacking interface
 // `x` with requirements, how to declare it. False = a punt.
 fn bound_hint(c: &mut C, t: u32, x: usize, out: &mut ArrayList<u8>): bool {

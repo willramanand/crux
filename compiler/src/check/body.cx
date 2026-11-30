@@ -89,6 +89,7 @@ const ok_variant_text: u32 = 0xfffffff7;
 const op_text_id: u32 = 0xfffffff6;
 const name_id_text: u32 = 0xfffffff5;
 const cc_node_text: u32 = 0xfffffff4;
+const as_replaced: u8 = 250;
 // Synthetic statement id tag (bit 31 set, lower bits index ss_*).
 const ss_bit: u32 = 0x80000000;
 // ix_kind: a conformance to ops::Index / ops::IndexMut (default `usize` index, written
@@ -283,6 +284,7 @@ pub struct B {
     /// arm control-flow flag, and whether an earlier fn in the unit punted.
     statement_forms: ArrayList<u32>;
     if_form_locals: u32;
+    print_handlers: u32;
     if_form_needed: bool;
     unit_punted: bool;
     /// Synthetic statements (id = ss_bit | index) and block child lists (ss_list).
@@ -413,6 +415,7 @@ pub fn B.new(): B {
         if_left: false,
         statement_forms: ArrayList<u32>.new(),
         if_form_locals: 0,
+        print_handlers: 0,
         if_form_needed: false,
         unit_punted: false,
         ss_kind: ArrayList<u8>.new(),
@@ -504,6 +507,8 @@ const rf_self: u16 = 32; // first parameter named `self`
 const rf_builtin: u16 = 64; // `@runtime::builtin` outside std.meta (memory_intrinsic_name)
 const rf_std_only: u16 = 128; // pub(std) / @std::internal
 const rf_qualified: u16 = 256; // conformance_qualifier / conformance_statement member
+const rf_print_bit: u16 = 512; // @runtime::print("kind")
+const rf_print_shift: u16 = 10; // 2-bit stream index (0..3) at bits 10..11
 
 /// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
 /// shape + flags, so a body of any unit can call it (module calls, other units' methods).
@@ -622,6 +627,18 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         if (view::num(v, f, CxfTag.conformance_qualifier, 0) != 0 ||
             view::num(v, f, CxfTag.conformance_statement, 0) != 0) {
             flags |= rf_qualified;
+        }
+        let pa = print_annotation(v, f);
+        if (pa != 0) {
+            let stream_name = view::text(v, view::num(v, pa, CxfTag.text, 0));
+            var stream: u16 = 4;
+            if (slice::eq<u8>(stream_name, "stdout".bytes())) { stream = 0; }
+            else if (slice::eq<u8>(stream_name, "stdout_line".bytes())) { stream = 1; }
+            else if (slice::eq<u8>(stream_name, "stderr".bytes())) { stream = 2; }
+            else if (slice::eq<u8>(stream_name, "stderr_line".bytes())) { stream = 3; }
+            if (stream < 4) {
+                flags |= rf_print_bit | (stream << rf_print_shift);
+            }
         }
         b.rf_flags[k as usize] = flags;
     }
@@ -1012,6 +1029,7 @@ pub fn unit(b: &mut B, cx: &mut C, v: &View) {
     b.unit_index = u;
     b.next_unit += 1;
     b.if_form_locals = 0;
+    b.print_handlers = 0;
     b.unit_punted = false;
     b.n = v.kinds.len() as u32;
     if (b.fn_rec.len() < v.kinds.len()) {
@@ -1607,7 +1625,12 @@ fn param_type(b: &mut B, cx: &mut C, name: Slice<u8>): u32 {
         if ((shape & 2) != 0) {
             continue;
         }
-        let id = declare::make_type(cx, table::k_param, nid, shape & 1);
+        var borrows = shape & 1;
+        if (borrows == 0 && declare::param_fn_kind(cx, b.g_tp, b.g_tp_n, nid) != 0 &&
+            ((shape >> 8) & 8) == 0) {
+            borrows = 1;
+        }
+        let id = declare::make_type(cx, table::k_param, nid, borrows);
         return code_of(b, cx, id);
     }
     return t_none;
@@ -2878,8 +2901,9 @@ fn arg_count(b: &mut B, cx: &mut C, v: &View, id: u32): u32 {
     if (k == e_method_call) {
         return 1;
     }
-    if (k == e_unary || k == e_member || k == e_dereference || k == e_borrow || k == e_temporary ||
-        k == e_move || k == e_try || (k == e_pointer_method && b.sy_a0[(id - b.n) as usize] != 0)) {
+    if (k == e_unary || k == e_cast || k == e_member || k == e_dereference || k == e_borrow ||
+        k == e_temporary || k == e_move || k == e_try ||
+        (k == e_pointer_method && b.sy_a0[(id - b.n) as usize] != 0)) {
         return 1;
     }
     if (k == e_variant) {
@@ -2968,6 +2992,10 @@ fn arg(b: &mut B, cx: &mut C, v: &View, id: u32, i: u32): u32 {
         return view::nth(v, id, CxfTag.args, i);
     }
     if (b.sy_len[(id - b.n) as usize] == cc_node_text) {
+        if (i == 0 && b.sy_kind[(id - b.n) as usize] == e_method_call && live(b, id) &&
+            b.n_over[id as usize] != 0) {
+            return b.n_over[id as usize];
+        }
         return b.sy_args[(b.sy_a0[(id - b.n) as usize] + i) as usize];
     }
     if (i == 0) {
@@ -3083,11 +3111,12 @@ fn scan_expr(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
         } else if (tag == CxfTag.interpolation.raw()) {
-            // `$"..."` (D-P3.169): a `+` chain of constant text folds; formats keep their
-            // link_name tag (punted).
             if (k != e_binary) {
                 return punt_tag(b, "expr-tag-".bytes(), tag);
             }
+        } else if ((tag == CxfTag.link_name.raw() || tag == CxfTag.field_indices.raw()) &&
+                   k == e_binary && view::num(v, e, CxfTag.interpolation, 0) != 0) {
+            // `,align:spec` and span indices on an interpolated hole join
         } else if (tag != CxfTag.literal.raw() && tag != CxfTag.parenthesized.raw() &&
                    tag != CxfTag.tree_depth.raw() && tag != CxfTag.tree_depth_hi.raw()) {
             return punt_tag(b, "expr-tag-".bytes(), tag);
@@ -4473,6 +4502,10 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     if ((s & ss_bit) != 0) {
         return synth_statement(b, cx, v, s, own_scope);
     }
+    var print_ret = false;
+    if (print_statement(b, cx, v, s, own_scope, &mut print_ret)) {
+        return print_ret;
+    }
     let k = v.subs[s as usize];
     if (k == s_block) {
         let unsafe_block = view::num(v, s, CxfTag.unsafe_block, 0) != 0;
@@ -4509,64 +4542,15 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     }
     if (k == s_expression || k == s_discard) {
         let e = view::num(v, s, CxfTag.expr, 0);
-        expression(b, cx, v, e, t_none);
-        let ety = ty(b, e);
-        if (!b.stop && ety >= t_ref) {
-            if (k == s_expression) {
-                if (!check_obligation_code(b, cx, v, ety, true,
-                        "a result must be handled, propagated, returned, or explicitly discarded".bytes(),
-                        "a linear value is never consumed".bytes(),
-                        v.starts[s as usize], v.ends[s as usize], "stmt-value".bytes())) {
-                    return false;
-                }
-            } else if (view::num(v, s, CxfTag.destructure_end, 0) == 0) {
-                if (!check_obligation_code(b, cx, v, ety, false, "".bytes(),
-                        "`discard` cannot end a linear value".bytes(),
-                        v.starts[s as usize], v.ends[s as usize], "stmt-value".bytes())) {
-                    return false;
-                }
-            }
-        }
-        if (b.stop || k == s_discard || kind(b, cx, v, e) != e_call) {
-            return false;
-        }
-        // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
-        if (!live(b, e) || b.n_call[e as usize] == 0) {
-            return false;
-        }
-        let rec = b.n_call[e as usize] - 1;
-        return declare::sig_never(cx, rec);
+        let de = if (k == s_discard) { view::num(v, s, CxfTag.destructure_end, 0) } else { 0 };
+        return check_expr_stmt(b, cx, v, k, e, de, v.starts[s as usize], v.ends[s as usize]);
     }
     if (k == s_assign) {
         return assign(b, cx, v, s);
     }
     if (k == s_return) {
         let e = view::num(v, s, CxfTag.expr, 0);
-        let result = b.result;
-        if (b.never) {
-            fail_at(b, cx, v, "E0815".bytes(), s, "a `never` function cannot return".bytes());
-            return true;
-        }
-        let rk = ref_kind(b, result);
-        if (rk == table::k_result && e != 0 &&
-            !(kind(b, cx, v, e) == e_call && result_name(view::name(v, e)))) {
-            if (wrap_return(b, cx, v, s, e)) {
-                return true;
-            }
-        }
-        if (e != 0) {
-            expression(b, cx, v, e, result);
-        } else if (result != t_void) {
-            say(b, "return requires a ".bytes());
-            if (result >= t_ref) {
-                say_ref(b, result);
-            } else {
-                say_scalar(b, (result));
-            }
-            say(b, " value".bytes());
-            fail(b, "E0102".bytes(), v.starts[s as usize], v.ends[s as usize]);
-        }
-        return true;
+        return check_return_stmt(b, cx, v, s, e, v.starts[s as usize], v.ends[s as usize]);
     }
     if (k == s_if) {
         expression(b, cx, v, view::num(v, s, CxfTag.condition, 0), t_bool);
@@ -4683,11 +4667,263 @@ fn synth_statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bo
         return loop_parts(b, cx, v, k == s_while, 0, b.ss_cond[idx], b.ss_label[idx],
                           b.ss_body[idx], b.ss_inc[idx], b.ss_start[idx], b.ss_end[idx]);
     }
+    if (k == s_expression || k == s_discard) {
+        return check_expr_stmt(b, cx, v, k, b.ss_expr[idx], 0, b.ss_start[idx], b.ss_end[idx]);
+    }
+    if (k == s_return) {
+        return check_return_stmt(b, cx, v, s, b.ss_expr[idx], b.ss_start[idx], b.ss_end[idx]);
+    }
     if (k == s_break || k == s_continue) {
         jump_parts(b, cx, v, k == s_break, 0, b.ss_start[idx], b.ss_end[idx]);
         return false;
     }
     return false;
+}
+
+fn check_expr_stmt(b: &mut B, cx: &mut C, v: &View, k: u8, e: u32, destruct_end: u32,
+                   ss: u32, se: u32): bool {
+    expression(b, cx, v, e, t_none);
+    let ety = ty(b, e);
+    if (!b.stop && ety >= t_ref) {
+        if (k == s_expression) {
+            if (!check_obligation_code(b, cx, v, ety, true,
+                    "a result must be handled, propagated, returned, or explicitly discarded".bytes(),
+                    "a linear value is never consumed".bytes(), ss, se, "stmt-value".bytes())) {
+                return false;
+            }
+        } else if (destruct_end == 0) {
+            if (!check_obligation_code(b, cx, v, ety, false, "".bytes(),
+                    "`discard` cannot end a linear value".bytes(), ss, se, "stmt-value".bytes())) {
+                return false;
+            }
+        }
+    }
+    if (b.stop || k == s_discard || kind(b, cx, v, e) != e_call) {
+        return false;
+    }
+    // H2.1d: a statement call to a `never` fn ends the path, like `while (true)`.
+    if (!live(b, e) || b.n_call[e as usize] == 0) {
+        return false;
+    }
+    let rec = b.n_call[e as usize] - 1;
+    return declare::sig_never(cx, rec);
+}
+
+fn check_return_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, e: u32, ss: u32, se: u32): bool {
+    let result = b.result;
+    if (b.never) {
+        say(b, "a `never` function cannot return".bytes());
+        fail(b, "E0815".bytes(), ss, se);
+        return true;
+    }
+    let rk = ref_kind(b, result);
+    if (rk == table::k_result && e != 0 &&
+        !(e < b.n && kind(b, cx, v, e) == e_call && result_name(view::name(v, e)))) {
+        if (wrap_return(b, cx, v, s, e)) {
+            return true;
+        }
+    }
+    if (e != 0) {
+        expression(b, cx, v, e, result);
+    } else if (result != t_void) {
+        say(b, "return requires a ".bytes());
+        if (result >= t_ref) {
+            say_ref(b, result);
+        } else {
+            say_scalar(b, result);
+        }
+        say(b, " value".bytes());
+        fail(b, "E0102".bytes(), ss, se);
+    }
+    return true;
+}
+
+fn find_print_callee(b: &mut B, cx: &mut C, v: &View, call_e: u32): u32 {
+    if (call_e >= b.n || v.subs[call_e as usize] != e_call ||
+        view::count(v, call_e, CxfTag.args) != 1 || local_root(b, v, call_e)) {
+        return no_record;
+    }
+    let arg0 = view::nth(v, call_e, CxfTag.args, 0);
+    if (!text_operand(b, v, arg0)) {
+        return no_record;
+    }
+    let name = view::name(v, call_e);
+    if (view::num(v, call_e, CxfTag.module_segments, 0) != 0) {
+        let bound = module_boundary(v, call_e);
+        if (bound == 0 || bound + 1 >= name.len()) {
+            return no_record;
+        }
+        let prefix = name[..bound];
+        let member = name[bound + 1..];
+        if (dotted(member)) {
+            return no_record;
+        }
+        let found = declare::module_member_of(cx, b.unit_index, prefix, member);
+        let target = (found >> 32) as u32;
+        let mid = (found & 0xffffffff) as u32;
+        if (target == 0xffffffff || mid == 0) {
+            return no_record;
+        }
+        let first = declare::fn_first(cx, target);
+        let count = declare::fn_count(cx, target);
+        for (var k = first; k < first + count; k += 1) {
+            if (declare::fn_name(cx, k) == mid) {
+                return k;
+            }
+        }
+        return no_record;
+    }
+    if (dotted(name)) {
+        return no_record;
+    }
+    let sym = declare::symbol_target(cx, b.unit_index, name);
+    if (sym != 0xffffffffffffffff) {
+        let skind = (sym >> 56) as u32;
+        let target = ((sym >> 32) & 0xffffff) as u32;
+        let mid = (sym & 0xffffffff) as u32;
+        if (skind == 0 && target != 0xffffff && mid != 0) {
+            let first = declare::fn_first(cx, target);
+            let count = declare::fn_count(cx, target);
+            for (var k = first; k < first + count; k += 1) {
+                if (declare::fn_name(cx, k) == mid) {
+                    return k;
+                }
+            }
+        }
+    }
+    let nid = declare::find_name(cx, name) as usize;
+    if (nid != 0 && nid < b.fn_by_name.len() && b.fn_by_name[nid] != 0 &&
+        b.fn_by_name[nid] != no_record) {
+        return b.fn_by_name[nid] - 1;
+    }
+    return no_record;
+}
+
+fn handler_number(b: &mut B, cx: &mut C, val: u64, t: u32, ss: u32, se: u32): u32 {
+    var buf = ArrayList<u8>.new();
+    number(&mut buf, val);
+    let nid = declare::intern_name(cx, buf.as_slice());
+    let e = synth(b, e_integer, nid, ss, se, 0, 0, 0, name_id_text);
+    set_type(b, e, t);
+    set_const(b, e, c_int, val as i64);
+    return e;
+}
+
+fn print_statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool,
+                   out_ret: &mut bool): bool {
+    let k = v.subs[s as usize];
+    if (k != s_expression && k != s_discard && k != s_return && k != s_match) {
+        return false;
+    }
+    var slot = view::num(v, s, CxfTag.expr, 0);
+    if (k == s_match) {
+        if (slot == 0 || slot >= b.n || v.subs[slot as usize] != e_match ||
+            view::count(v, slot, CxfTag.args) == 0) {
+            return false;
+        }
+        slot = view::nth(v, slot, CxfTag.args, 0);
+    }
+    if (slot == 0) {
+        return false;
+    }
+    var wrapped_try = false;
+    var call_e = slot;
+    if (call_e < b.n && v.subs[call_e as usize] == e_try &&
+        view::count(v, call_e, CxfTag.args) == 1) {
+        wrapped_try = true;
+        call_e = view::nth(v, call_e, CxfTag.args, 0);
+    }
+    let rec = find_print_callee(b, cx, v, call_e);
+    if (rec == no_record || (rec as usize) >= b.rf_flags.len() ||
+        (b.rf_flags[rec as usize] & rf_print_bit) == 0) {
+        return false;
+    }
+    let home_u = b.rf_unit[rec as usize];
+    if (!declare::unit_std(cx, home_u)) {
+        return false;
+    }
+    let hleaf_id = declare::print_handler_name(cx, home_u);
+    if (hleaf_id == 0) {
+        return false;
+    }
+    if (k == s_match) {
+        punt(b, "print-match".bytes());
+        *out_ret = false;
+        return true;
+    }
+    var hleaf = ArrayList<u8>.new();
+    hleaf.extend_from_slice(declare::name_text(cx, hleaf_id));
+    let hmod_id = declare::unit_module(cx, home_u);
+    var mod_txt = ArrayList<u8>.new();
+    mod_txt.extend_from_slice(declare::name_text(cx, hmod_id));
+    var hfull = ArrayList<u8>.new();
+    hfull.extend_from_slice(mod_txt.as_slice());
+    hfull.push(b'.');
+    hfull.extend_from_slice(hleaf.as_slice());
+    let hfull_id = declare::intern_name(cx, hfull.as_slice());
+    let h_tid = declare::make_type(cx, table::k_struct, hfull_id, 0);
+    let h_code = code_of(b, cx, h_tid);
+    if (h_code == t_none) {
+        return false;
+    }
+    var dot_to = ArrayList<u8>.new();
+    dot_to.extend_from_slice(hleaf.as_slice());
+    dot_to.extend_from_slice(".to".bytes());
+    let dot_to_id = declare::intern_name(cx, dot_to.as_slice());
+    var to_rec = no_record;
+    let first = declare::fn_first(cx, home_u);
+    let count = declare::fn_count(cx, home_u);
+    for (var fi = first; fi < first + count; fi += 1) {
+        if (declare::fn_name(cx, fi) == dot_to_id) {
+            to_rec = fi;
+            break;
+        }
+    }
+    if (to_rec == no_record) {
+        return false;
+    }
+    let kind_val = ((b.rf_flags[rec as usize] >> rf_print_shift) & 3) as u64;
+    let ss = v.starts[call_e as usize];
+    let se = v.ends[call_e as usize];
+    var vname = ArrayList<u8>.new();
+    vname.extend_from_slice("$print".bytes());
+    number(&mut vname, b.print_handlers as u64);
+    b.print_handlers += 1;
+    let pname_id = declare::intern_name(cx, vname.as_slice());
+    var cname = ArrayList<u8>.new();
+    cname.extend_from_slice("$print_home".bytes());
+    number(&mut cname, home_u as u64);
+    cname.push(b'.');
+    cname.extend_from_slice(dot_to.as_slice());
+    let cname_id = declare::intern_name(cx, cname.as_slice());
+    let kind_arg = handler_number(b, cx, kind_val, t_u8, ss, se);
+    let ifirst = b.sy_args.len() as u32;
+    b.sy_args.push(kind_arg);
+    let init_e = synth(b, e_call, cname_id, ss, se, ifirst, 1, 0, cc_node_text);
+    touch(b, init_e);
+    b.n_call[init_e as usize] = to_rec + 1;
+    set_type(b, init_e, h_code);
+    let bind_s = synth_stmt_full(b, s_binding, 3, pname_id, h_code, 0, 0, init_e, 0, 0, 0, 0,
+                                 1, 0, 0, ss, se, 0, t_none);
+    let recv_n = synth(b, e_name, pname_id, ss, se, 0, 0, 0, name_id_text);
+    let orig_txt = view::nth(v, call_e, CxfTag.args, 0);
+    let wfirst = b.sy_args.len() as u32;
+    b.sy_args.push(recv_n);
+    b.sy_args.push(orig_txt);
+    let write_e = synth(b, e_method_call, declare::intern_name(cx, "try_write".bytes()), ss, se,
+                        wfirst, 2, 0, cc_node_text);
+    var final_e = write_e;
+    if (wrapped_try) {
+        final_e = synth(b, e_try, 0, v.starts[slot as usize], v.ends[slot as usize], write_e, 0, 0, 0);
+    }
+    let stmt2 = synth_stmt_full(b, k, 0, 0, t_void, 0, 0, final_e, 0, 0, 0, 0, 0, 0, 0,
+                                v.starts[s as usize], v.ends[s as usize], 0, 0);
+    var pair: u32[2] = [bind_s, stmt2];
+    let blk = synth_block(b, pair[..]);
+    touch(b, s);
+    b.n_over[s as usize] = blk;
+    *out_ret = synth_statement(b, cx, v, blk, own_scope);
+    return true;
 }
 
 fn check_block_stmts(b: &mut B, cx: &mut C, v: &View, s_blk: u32, kids: &mut ArrayList<u32>,
@@ -8783,7 +9019,6 @@ fn callable_code(cx: &mut C, v: &View, rec: u32): u32 {
         } else if (value != 0 && (tag == CxfTag.async_function.raw() ||
                    tag == CxfTag.generator.raw() || tag == CxfTag.const_fn.raw() ||
                    tag == CxfTag.closure.raw() ||
-                   (tag == CxfTag.annotations.raw() && print_annotation(v, f) != 0) ||
                    tag == CxfTag.target_features.raw() ||
                    tag == CxfTag.c_variadic.raw() ||
                    (tag == CxfTag.builtin.raw() &&
@@ -10032,6 +10267,9 @@ fn method_call(b: &mut B, cx: &mut C, v: &View, e: u32, dot: usize, expected: u3
 // A parser MethodCall `f().m(..)` / `xs[i].m(..)` (D-P3.83): the receiver (arg 0) checks
 // first, then the method resolves on its type; checked as a Call like method_call.
 fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    if (interpolation_handler(b, cx, v, e)) {
+        return;
+    }
     if (arg_count(b, cx, v, e) == 0) {
         punt(b, "method-shape".bytes());
         return;
@@ -10043,7 +10281,14 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     let rt = ty(b, r);
     let rk = ref_kind(b, rt);
-    let name = text(b, cx, v, e);
+    var name_buf = ArrayList<u8>.new();
+    if (e >= b.n && (b.sy_len[(e - b.n) as usize] == name_id_text ||
+                     b.sy_len[(e - b.n) as usize] == cc_node_text)) {
+        name_buf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+    } else {
+        name_buf.extend_from_slice(text(b, cx, v, e));
+    }
+    let name = name_buf.as_slice();
     if (try_distinct_method(b, cx, v, e, r, rt, name, false) != t_none || b.stop) {
         return;
     }
@@ -10971,7 +11216,7 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         let tid = b.ty_id[(expected - t_ref) as usize];
         let length = declare::simd_lane_count(cx, tid);
         let et = simd_lane_code(b, cx, expected);
-        let given = view::count(v, e, CxfTag.args);
+        let given = arg_count(b, cx, v, e);
         if (given as u64 != length) {
             say(b, "Simd literal has ".bytes());
             number(&mut b.d_msg, given as u64);
@@ -10981,7 +11226,8 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             return;
         }
         for (var i: u32 = 0; i < given && !b.stop; i += 1) {
-            expression(b, cx, v, view::nth(v, e, CxfTag.args, i), et);
+            let ca = arg(b, cx, v, e, i);
+            expression(b, cx, v, ca, et);
         }
         set_type(b, e, expected);
         return;
@@ -11007,7 +11253,7 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         punt(b, "array-type".bytes());
         return;
     }
-    let given = view::count(v, e, CxfTag.args);
+    let given = arg_count(b, cx, v, e);
     if (repeat) {
         let count = repeat_count(v, e);
         if (count != length as u64) {
@@ -11032,7 +11278,7 @@ fn array_literal(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     for (var i: u32 = 0; i < given && !b.stop; i += 1) {
-        let a = view::nth(v, e, CxfTag.args, i);
+        let a = arg(b, cx, v, e, i);
         expression(b, cx, v, a, et);
     }
     set_type(b, e, expected);
@@ -11740,7 +11986,561 @@ fn raw_view(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>) {
     set_type(b, e, t);
 }
 
+fn clone_receiver_path(b: &mut B, cx: &mut C, v: &View, r: u32): u32 {
+    if (r == 0) {
+        return 0;
+    }
+    let k = kind(b, cx, v, r);
+    if (k != e_name && k != e_member && k != e_dereference) {
+        return 0;
+    }
+    let ss = start(b, cx, v, r);
+    let se = end(b, cx, v, r);
+    var nid: u32 = 0;
+    if (r < b.n) {
+        nid = declare::intern_name(cx, view::name(v, r));
+    } else if (b.sy_len[(r - b.n) as usize] == name_id_text ||
+               b.sy_len[(r - b.n) as usize] == cc_node_text) {
+        nid = b.sy_op[(r - b.n) as usize];
+    } else {
+        var rtxt = ArrayList<u8>.new();
+        rtxt.extend_from_slice(text(b, cx, v, r));
+        nid = declare::intern_name(cx, rtxt.as_slice());
+    }
+    if (k == e_name) {
+        return synth(b, e_name, nid, ss, se, 0, 0, 0, name_id_text);
+    }
+    let ca = arg(b, cx, v, r, 0);
+    let child = clone_receiver_path(b, cx, v, ca);
+    if (child == 0) {
+        return 0;
+    }
+    if (k == e_dereference) {
+        return synth(b, e_dereference, 0, ss, se, child, 0, 0, 0);
+    }
+    return synth(b, e_member, nid, ss, se, child, 0, 0, name_id_text);
+}
+
+fn build_dotted_receiver(b: &mut B, cx: &mut C, path: Slice<u8>, ss: u32, se: u32): u32 {
+    var dot: usize = 0;
+    while (dot < path.len() && path[dot] != b'.') {
+        dot += 1;
+    }
+    var cur = synth(b, e_name, declare::intern_name(cx, path[..dot]), ss, se, 0, 0, 0, name_id_text);
+    var pos = dot + 1;
+    while (pos <= path.len()) {
+        var next = pos;
+        while (next < path.len() && path[next] != b'.') {
+            next += 1;
+        }
+        let fid = declare::intern_name(cx, path[pos..next]);
+        cur = synth(b, e_member, fid, ss, se, cur, 0, 0, name_id_text);
+        pos = next + 1;
+    }
+    return cur;
+}
+
+fn handler_align_expr(b: &mut B, cx: &mut C, align: i64, ss: u32, se: u32): u32 {
+    if (align < 0) {
+        let mag = (-align) as u64;
+        let num = handler_number(b, cx, mag, t_i64, ss, se);
+        let neg = synth(b, e_unary, declare::intern_name(cx, "-".bytes()), ss, se, num, 0, 0,
+                        name_id_text);
+        set_type(b, neg, t_i64);
+        return neg;
+    }
+    return handler_number(b, cx, align as u64, t_i64, ss, se);
+}
+
+fn parse_hole_format(b: &mut B, cx: &mut C, v: &View, join: u32, def_s: u32, def_e: u32,
+                     out_align: &mut i64, out_spec: &mut u8, out_digits: &mut u64,
+                     out_has_digits: &mut bool, out_s: &mut u32, out_e: &mut u32): bool {
+    *out_align = 0;
+    *out_spec = 0;
+    *out_digits = 0;
+    *out_has_digits = false;
+    *out_s = def_s;
+    *out_e = def_e;
+    if (join == 0 || join >= b.n) {
+        return true;
+    }
+    let raw = view::text(v, view::num(v, join, CxfTag.link_name, 0));
+    if (raw.len() == 0) {
+        return true;
+    }
+    if (view::count(v, join, CxfTag.field_indices) >= 2) {
+        *out_s = view::nth(v, join, CxfTag.field_indices, 0);
+        *out_e = view::nth(v, join, CxfTag.field_indices, 1);
+    }
+    var colon: usize = raw.len();
+    for (var i: usize = 0; i < raw.len(); i += 1) {
+        if (raw[i] == b':') {
+            colon = i;
+            break;
+        }
+    }
+    var al = raw[..colon];
+    if (al.len() != 0) {
+        var idx: usize = 1; // skip ','
+        while (idx < al.len() && (al[idx] == b' ' || al[idx] == b'\t')) {
+            idx += 1;
+        }
+        var aend = al.len();
+        while (aend > idx && (al[aend - 1] == b' ' || al[aend - 1] == b'\t')) {
+            aend -= 1;
+        }
+        var neg = false;
+        if (idx < aend && (al[idx] == b'-' || al[idx] == b'+')) {
+            neg = al[idx] == b'-';
+            idx += 1;
+        }
+        var mag: u64 = 0;
+        var ok_d = idx < aend;
+        for (var k = idx; k < aend && ok_d; k += 1) {
+            if (al[k] < b'0' || al[k] > b'9') {
+                ok_d = false;
+            } else {
+                mag = mag * 10 + (al[k] - b'0') as u64;
+                if (mag > 999999999) {
+                    ok_d = false;
+                }
+            }
+        }
+        if (!ok_d) {
+            say(b, "interpolation alignment must be an integer literal within +-999999999 (D605)".bytes());
+            fail(b, "E0125".bytes(), *out_s, *out_e);
+            return false;
+        }
+        if (neg) {
+            *out_align = -(mag as i64);
+        } else {
+            *out_align = mag as i64;
+        }
+    }
+    if (colon == raw.len()) {
+        return true;
+    }
+    let fmt = raw[colon + 1..];
+    if (fmt.len() == 0 || (fmt[0] != b'D' && fmt[0] != b'X' && fmt[0] != b'x' &&
+                           fmt[0] != b'B' && fmt[0] != b'F')) {
+        if (fmt.len() != 0 && (fmt[0] == b'E' || fmt[0] == b'e' || fmt[0] == b'G')) {
+            say(b, "float format specifiers `E e G` are not implemented yet; floats take `F[n]` or no specifier (D1116)".bytes());
+            fail(b, "E0901".bytes(), *out_s, *out_e);
+            return false;
+        }
+        say(b, "unknown format specifier; integers take `D`, `X`, `x` or `B`, floats `F` (D611)".bytes());
+        fail(b, "E0125".bytes(), *out_s, *out_e);
+        return false;
+    }
+    *out_spec = fmt[0];
+    let digits = fmt[1..];
+    *out_has_digits = digits.len() != 0;
+    if (digits.len() != 0) {
+        var dv: u64 = 0;
+        var ok_f = true;
+        for (var k: usize = 0; k < digits.len() && ok_f; k += 1) {
+            if (digits[k] < b'0' || digits[k] > b'9') {
+                ok_f = false;
+            } else {
+                dv = dv * 10 + (digits[k] - b'0') as u64;
+                if (dv > 999999999) {
+                    ok_f = false;
+                }
+            }
+        }
+        if (!ok_f) {
+            say(b, "format precision must be a decimal number from 0 to 999999999 (D614)".bytes());
+            fail(b, "E0125".bytes(), *out_s, *out_e);
+            return false;
+        }
+        *out_digits = dv;
+    }
+    return true;
+}
+
+fn make_fmt_step(b: &mut B, cx: &mut C, v: &View, recv_seed: u32, rt2: u32, mname: Slice<u8>,
+                 extra: Slice<u32>, ss: u32, se: u32): u32 {
+    let rc = clone_receiver_path(b, cx, v, recv_seed);
+    if (rc == 0) {
+        punt(b, "fmt-receiver".bytes());
+        return 0;
+    }
+    expression(b, cx, v, rc, t_none);
+    if (b.stop) {
+        return 0;
+    }
+    let sy_first = b.sy_args.len() as u32;
+    b.sy_args.push(rc);
+    b.sy_args.extend_from_slice(extra);
+    let nid = declare::intern_name(cx, mname);
+    let step = synth(b, e_method_call, nid, ss, se, sy_first, 1 + extra.len() as u32, 0,
+                     cc_node_text);
+    let rec = method_of(b, cx, v, step, rt2, mname);
+    if (rec == no_record || (rec as usize) >= b.rf_flags.len()) {
+        if (!b.stop) {
+            punt(b, "fmt-method".bytes());
+        }
+        return 0;
+    }
+    touch(b, step);
+    b.n_call[step as usize] = rec + 1;
+    b.n_as[step as usize] = e_call + 1;
+    let p0_id = declare::sig_param(cx, rec, 0);
+    let p0_code = if (b.m_inst != 0) {
+        let pat = self_pattern(cx, rec, b.m_inst);
+        sig_code(b, cx, p0_id, b.m_inst, pat)
+    } else {
+        code_of(b, cx, p0_id)
+    };
+    if (p0_code == t_none) {
+        punt(b, "call-type".bytes());
+        return 0;
+    }
+    b.n_over[step as usize] = rc;
+    receiver(b, cx, v, step, p0_code);
+    if (b.stop) {
+        return 0;
+    }
+    let r_id = declare::sig_result(cx, rec);
+    let r_code = if (b.m_inst != 0) {
+        let pat = self_pattern(cx, rec, b.m_inst);
+        sig_code(b, cx, r_id, b.m_inst, pat)
+    } else {
+        code_of(b, cx, r_id)
+    };
+    if (r_code == t_none) {
+        punt(b, "call-type".bytes());
+        return 0;
+    }
+    set_type(b, step, r_code);
+    return step;
+}
+
+fn interpolation_handler(b: &mut B, cx: &mut C, v: &View, e: u32): bool {
+    let k = kind(b, cx, v, e);
+    let dotted = k == e_call;
+    var recv_seed: u32 = 0;
+    var chain: u32 = 0;
+    if (dotted) {
+        if (e >= b.n || view::num(v, e, CxfTag.module_segments, 0) != 0 ||
+            arg_count(b, cx, v, e) != 1 || !local_root(b, v, e)) {
+            return false;
+        }
+        let cname = view::name(v, e);
+        let dot = last_dot_of(cname);
+        if (dot == 0 || dot + 1 >= cname.len() ||
+            !slice::eq<u8>(cname[dot + 1..], "try_write".bytes())) {
+            return false;
+        }
+        chain = arg(b, cx, v, e, 0);
+        if (!text_operand(b, v, chain)) {
+            return false;
+        }
+        recv_seed = build_dotted_receiver(b, cx, cname[..dot], v.starts[e as usize],
+                                          v.ends[e as usize]);
+    } else {
+        if (k != e_method_call || arg_count(b, cx, v, e) != 2) {
+            return false;
+        }
+        var ok_name = false;
+        if (e < b.n) {
+            ok_name = slice::eq<u8>(view::name(v, e), "try_write".bytes());
+        } else if (b.sy_len[(e - b.n) as usize] == name_id_text ||
+                   b.sy_len[(e - b.n) as usize] == cc_node_text) {
+            ok_name = slice::eq<u8>(declare::name_text(cx, b.sy_op[(e - b.n) as usize]),
+                                    "try_write".bytes());
+        } else {
+            ok_name = slice::eq<u8>(text(b, cx, v, e), "try_write".bytes());
+        }
+        if (!ok_name) {
+            return false;
+        }
+        chain = arg(b, cx, v, e, 1);
+        if (!text_operand(b, v, chain)) {
+            return false;
+        }
+        recv_seed = arg(b, cx, v, e, 0);
+    }
+    let probe = clone_receiver_path(b, cx, v, recv_seed);
+    if (probe == 0) {
+        return false;
+    }
+    expression(b, cx, v, probe, t_none);
+    if (b.stop) {
+        return true;
+    }
+    let prt = ty(b, probe);
+    var target_id = type_id(b, cx, prt);
+    while (target_id != 0) {
+        let tk = declare::type_kind(cx, target_id);
+        if (tk != table::k_shared && tk != table::k_mut && tk != table::k_owner) {
+            break;
+        }
+        target_id = declare::type_operand(cx, target_id);
+    }
+    let h_if = declare::fmt_interface_id(cx, "Handler".bytes());
+    if (target_id == 0 || declare::type_kind(cx, target_id) != table::k_struct ||
+        !declare::satisfies_fmt(cx, target_id, b.g_tp, b.g_tp_n, h_if)) {
+        return false;
+    }
+    let rt2 = code_of(b, cx, target_id);
+    if (rt2 == t_none) {
+        punt(b, "fmt-handler".bytes());
+        return true;
+    }
+    var p_val = ArrayList<u32>.new();
+    var p_join = ArrayList<u32>.new();
+    var cur = chain;
+    while (cur < b.n && v.subs[cur as usize] == e_binary &&
+           view::num(v, cur, CxfTag.interpolation, 0) != 0) {
+        p_val.push(arg(b, cx, v, cur, 1));
+        p_join.push(cur);
+        cur = arg(b, cx, v, cur, 0);
+    }
+    p_val.push(cur);
+    p_join.push(0);
+    let ss = start(b, cx, v, e);
+    let se = end(b, cx, v, e);
+    var steps = ArrayList<u32>.new();
+    var no_extra: u32[0] = [];
+    let begin_step = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_begin".bytes(), no_extra[..],
+                                   ss, se);
+    if (begin_step == 0 || b.stop) {
+        return true;
+    }
+    steps.push(begin_step);
+    let desc_if = declare::fmt_interface_id(cx, "Describe".bytes());
+    let sv = string_view(b, cx);
+    var idx = p_val.len();
+    while (idx > 0) {
+        idx -= 1;
+        let value = p_val[idx];
+        let join = p_join[idx];
+        var align: i64 = 0;
+        var spec: u8 = 0;
+        var digits: u64 = 0;
+        var has_digits = false;
+        var fs: u32 = ss;
+        var fe: u32 = se;
+        let vs = start(b, cx, v, value);
+        let ve = end(b, cx, v, value);
+        if (!parse_hole_format(b, cx, v, join, vs, ve,
+                               &mut align, &mut spec, &mut digits, &mut has_digits, &mut fs,
+                               &mut fe)) {
+            return true;
+        }
+        if (value < b.n && v.subs[value as usize] == e_integer && literal(v, value) == lit_text &&
+            align == 0 && spec == 0) {
+            if (view::name(v, value).len() != 0) {
+                expression(b, cx, v, value, t_none);
+                if (b.stop) {
+                    return true;
+                }
+                var lit_args: u32[1] = [value];
+                let st = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_literal".bytes(),
+                                       lit_args[..], ss, se);
+                if (st == 0 || b.stop) {
+                    return true;
+                }
+                steps.push(st);
+            }
+            continue;
+        }
+        let at_s = start(b, cx, v, value);
+        let at_e = end(b, cx, v, value);
+        expression(b, cx, v, value, t_none);
+        if (b.stop) {
+            return true;
+        }
+        let vt = ty(b, value);
+        if (integer_type(vt)) {
+            let w = bits(vt);
+            if (w > 64) {
+                say(b, "128-bit interpolation holes are not implemented yet (R5.9a)".bytes());
+                fail(b, "E0901".bytes(), at_s, at_e);
+                return true;
+            }
+            if (spec == b'F') {
+                say(b, "`F` formats float holes; integer holes take `D`, `X`, `x` or `B` (D1116)".bytes());
+                fail(b, "E0125".bytes(), at_s, at_e);
+                return true;
+            }
+            let sp = if (spec != 0) { spec } else { b'D' };
+            let sg = signed(vt);
+            let ct = if (sg) { t_i64 } else { t_u64 };
+            let cast_v = synth(b, e_cast, 0, at_s, at_e, value, 0, 0, 0);
+            set_type(b, cast_v, ct);
+            let al_e = handler_align_expr(b, cx, align, at_s, at_e);
+            let sp_e = handler_number(b, cx, sp as u64, t_u8, at_s, at_e);
+            let dg_e = handler_number(b, cx, digits, t_u64, at_s, at_e);
+            var st: u32 = 0;
+            if (sg) {
+                let b_e = handler_number(b, cx, w as u64, t_u64, at_s, at_e);
+                var sargs: u32[5] = [cast_v, b_e, al_e, sp_e, dg_e];
+                st = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_signed".bytes(), sargs[..],
+                                   ss, se);
+            } else {
+                var uargs: u32[4] = [cast_v, al_e, sp_e, dg_e];
+                st = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_unsigned".bytes(), uargs[..],
+                                   ss, se);
+            }
+            if (st == 0 || b.stop) {
+                return true;
+            }
+            steps.push(st);
+            continue;
+        }
+        if (floating(vt)) {
+            if (spec != 0 && spec != b'F') {
+                say(b, "float holes take `F[n]` or no specifier; `D`, `X`, `x` and `B` format integers (D1116)".bytes());
+                fail(b, "E0125".bytes(), at_s, at_e);
+                return true;
+            }
+            let single = vt == t_f32;
+            var fval = value;
+            if (single) {
+                fval = synth(b, e_cast, 0, at_s, at_e, value, 0, 0, 0);
+                set_type(b, fval, t_f64);
+            }
+            let fbits: u64 = if (single) { 32 } else { 64 };
+            let fdig: u64 = if (spec == b'F' && !has_digits) { 2 } else { digits };
+            let b_e = handler_number(b, cx, fbits, t_u64, at_s, at_e);
+            let al_e = handler_align_expr(b, cx, align, at_s, at_e);
+            let sp_e = handler_number(b, cx, spec as u64, t_u8, at_s, at_e);
+            let dg_e = handler_number(b, cx, fdig, t_u64, at_s, at_e);
+            var fargs: u32[5] = [fval, b_e, al_e, sp_e, dg_e];
+            let st = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_float".bytes(), fargs[..],
+                                   ss, se);
+            if (st == 0 || b.stop) {
+                return true;
+            }
+            steps.push(st);
+            continue;
+        }
+        let vid = type_id(b, cx, vt);
+        let vrk = declare::type_kind(cx, vid);
+        let nameable = vrk == table::k_struct || vrk == table::k_enum || vrk == table::k_param;
+        let described = nameable && desc_if != 0 &&
+                        declare::satisfies_fmt(cx, vid, b.g_tp, b.g_tp_n, desc_if);
+        let is_txt = (vt == sv && sv != t_none) || described;
+        if (spec != 0 && (is_txt || vt == t_bool || vt == t_char)) {
+            say(b, "format specifiers apply to integer and float holes only; bool, char and text holes take an alignment alone (D614)".bytes());
+            fail(b, "E0125".bytes(), at_s, at_e);
+            return true;
+        }
+        if (is_txt) {
+            var tv = value;
+            if (described) {
+                let d_first = b.sy_args.len() as u32;
+                b.sy_args.push(value);
+                let dm = synth(b, e_method_call, declare::intern_name(cx, "description".bytes()),
+                               at_s, at_e, d_first, 1, 0, cc_node_text);
+                let drec = method_of(b, cx, v, dm, vt, "description".bytes());
+                if (drec == no_record) {
+                    if (!b.stop) {
+                        punt(b, "fmt-describe".bytes());
+                    }
+                    return true;
+                }
+                if (drec == iface_method_sentinel) {
+                    if (sv == t_none) {
+                        punt(b, "text-type".bytes());
+                        return true;
+                    }
+                    touch(b, dm);
+                    b.n_as[dm as usize] = e_call + 1;
+                    set_type(b, dm, sv);
+                } else {
+                    touch(b, dm);
+                    b.n_call[dm as usize] = drec + 1;
+                    b.n_as[dm as usize] = e_call + 1;
+                    let dp0_id = declare::sig_param(cx, drec, 0);
+                    let dp0 = code_of(b, cx, dp0_id);
+                    if (dp0 == t_none) {
+                        punt(b, "call-type".bytes());
+                        return true;
+                    }
+                    b.n_over[dm as usize] = value;
+                    receiver(b, cx, v, dm, dp0);
+                    if (b.stop) {
+                        return true;
+                    }
+                    if (sv == t_none) {
+                        punt(b, "text-type".bytes());
+                        return true;
+                    }
+                    set_type(b, dm, sv);
+                }
+                tv = dm;
+            }
+            let al_e = handler_align_expr(b, cx, align, at_s, at_e);
+            var targs: u32[2] = [tv, al_e];
+            let st = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_text".bytes(), targs[..], ss, se);
+            if (st == 0 || b.stop) {
+                return true;
+            }
+            steps.push(st);
+            continue;
+        }
+        if (vt == t_bool || vt == t_char) {
+            let al_e = handler_align_expr(b, cx, align, at_s, at_e);
+            var bargs: u32[2] = [value, al_e];
+            let mn = if (vt == t_char) { "fmt_char".bytes() } else { "fmt_bool".bytes() };
+            let st = make_fmt_step(b, cx, v, recv_seed, rt2, mn, bargs[..], ss, se);
+            if (st == 0 || b.stop) {
+                return true;
+            }
+            steps.push(st);
+            continue;
+        }
+        if (value < b.n && v.subs[value as usize] == e_name &&
+            slice::eq<u8>(view::name(v, value), "$e".bytes())) {
+            say(b, "main's error type cannot be printed: 'fails E' needs an integer, bool, char, text or a type conforming to 'fmt::Describe' (D851, SA.7)".bytes());
+            fail(b, "E0107".bytes(), at_s, at_e);
+            return true;
+        }
+        say(b, "this hole type cannot be formatted: holes take integers, floats, bool, char, StringView or a type conforming to 'fmt::Describe' (D603, SA.7)".bytes());
+        fail(b, "E0102".bytes(), at_s, at_e);
+        return true;
+    }
+    let bool_tid = declare::scalar_type(cx, "bool".bytes());
+    let arr_tid = declare::make_type(cx, table::k_array, bool_tid, steps.len() as u32);
+    let arr_t = code_of(b, cx, arr_tid);
+    let sl_el = declare::make_type(cx, table::k_array, bool_tid, table::unsized);
+    let sl_tid = declare::make_type(cx, table::k_shared, sl_el, 0);
+    let sl_t = code_of(b, cx, sl_tid);
+    if (arr_t == t_none || sl_t == t_none) {
+        punt(b, "fmt-pack".bytes());
+        return true;
+    }
+    let afirst = b.sy_args.len() as u32;
+    b.sy_args.extend_from_slice(steps.as_slice());
+    let arr = synth(b, e_array_literal, 0, ss, se, afirst, steps.len() as u32, 0, cc_node_text);
+    set_type(b, arr, arr_t);
+    let tmp = synth(b, e_temporary, e, ss, se, arr, 0, 0, 0);
+    set_type(b, tmp, arr_t);
+    let pack = synth(b, e_borrow, e, ss, se, tmp, 0, 0, amp_text);
+    set_type(b, pack, sl_t);
+    var fin_args: u32[1] = [pack];
+    let fin = make_fmt_step(b, cx, v, recv_seed, rt2, "fmt_finish".bytes(), fin_args[..], ss, se);
+    if (fin == 0 || b.stop) {
+        return true;
+    }
+    touch(b, e);
+    b.n_as[e as usize] = as_replaced;
+    b.n_over[e as usize] = fin;
+    let fin_t = ty(b, fin);
+    set_type(b, e, fin_t);
+    return true;
+}
+
 fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
+    if (e >= b.n && live(b, e) && ty(b, e) != t_none && b.n_call[e as usize] != 0) {
+        return;
+    }
+    if (interpolation_handler(b, cx, v, e)) {
+        return;
+    }
     if (try_atomic_fence(b, cx, v, e, false)) {
         return;
     }
@@ -16477,6 +17277,10 @@ fn dump_expr(b: &mut B, cx: &mut C, v: &View, e: u32, depth: u32) {
         d += 1;
     }
     let k = kind(b, cx, v, e);
+    if (live(b, e) && b.n_as[e as usize] == as_replaced) {
+        dump_expr(b, cx, v, b.n_over[e as usize], d);
+        return;
+    }
     if ((k == e_name || k == e_match || k == e_unary || k == e_binary) && live(b, e) &&
         b.n_over[e as usize] != 0) {
         let top = b.n_over[e as usize];
