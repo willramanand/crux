@@ -8628,9 +8628,6 @@ fn check_match(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, statement
         rk = ref_kind(b, t);
     }
     if (t < t_ref) {
-        if (t == t_bool) {
-            return check_struct_match(b, cx, v, e, t, borrowed, rk_form, expected, statement_context);
-        }
         if (integer_type(t) || t == t_char) {
             return check_value_match(b, cx, v, e, scrutinee, t, borrowed, 0, 0, expected,
                                      statement_context);
@@ -19379,6 +19376,25 @@ fn call_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32) {
         }
     }
     let ac = arg_count(b, cx, v, e);
+    if ((rec as usize) < b.rf_unit.len()) {
+        let rhome = declare::unit_module(cx, b.rf_unit[rec as usize]);
+        if (slice::eq<u8>(declare::name_text(cx, rhome), "std.reflect".bytes())) {
+            let fn_nid = declare::fn_name(cx, rec);
+            var rbuf = ArrayList<u8>.new();
+            rbuf.extend_from_slice(declare::name_text(cx, fn_nid));
+            let rleaf = rbuf.as_slice();
+            if ((slice::eq<u8>(rleaf, "layout_id".bytes()) ||
+                 slice::eq<u8>(rleaf, "type_id".bytes()) ||
+                 slice::eq<u8>(rleaf, "type_name".bytes()) ||
+                 slice::eq<u8>(rleaf, "reflect_descriptor".bytes()) ||
+                 slice::eq<u8>(rleaf, "reflect_kind".bytes())) &&
+                (ac != 0 || one_type_arg(b, v, e) != 1)) {
+                say(b, rleaf);
+                fail_at(b, cx, v, "E0102".bytes(), e, "<T>() takes one type argument".bytes());
+                return;
+            }
+        }
+    }
     if (if (is_variadic) { ac < n } else { ac != n }) {
         say(b, "wrong argument count for '".bytes());
         say(b, view::name(v, e));

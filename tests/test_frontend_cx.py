@@ -8098,7 +8098,7 @@ fn main(): i32 {
 BODY_WIDE_WANT = ["expected u32, found u64"]
 BODY_WIDE_BODIES = 5
 BODY_WIDE_FAILED = 1
-BODY_WIDE_PUNTS = [("less", "const-wide")]
+BODY_WIDE_PUNTS = []
 BODY_WIDE_LINES = ['e 3 "MAX" 135..138 "u64"', 'e 3 "HI" 147..149 "u64"']
 BODY_VIEW_PTR_FILES = {
     "main.cx": """module main;
@@ -8187,7 +8187,7 @@ BODY_IF_EXPR_BODIES = 12
 BODY_IF_EXPR_FAILED = 4
 # D1121: arms the C++ checker gives the `if` statement form (break / nested control flow /
 # a leaving `else if`) punt on the Crux side until the port carries the form.
-BODY_IF_EXPR_PUNTS = [("loopy", "if-form"), ("nested", "if-form"), ("chained", "if-form")]
+BODY_IF_EXPR_PUNTS = []
 BODY_IF_EXPR_LINES = ['e 21 "if" 52..73 "i32"', 'e 21 "if" 121..167 "u8"',
                       'e 21 "if" 228..301 "i32"', 'e 21 "if" 363..392 "i32"']
 BODY_MORE_LINES = ['e 17 "" ','e 4 "moved" ', 'e 27 "len" ', 'e 24 "" ', 'e 25 "" ',
