@@ -297,6 +297,11 @@ pub struct B {
     closure_slot: u32;
     is_async: bool;
     if_form_needed: bool;
+    allow_meta_receiver: bool;
+    cf_fresh: u32;
+    sc_cf_kind: ArrayList<u8>;
+    sc_cf_target: ArrayList<u32>;
+    sc_cf_param: ArrayList<u32>;
     /// Unit-scoped closure scan/env cache (reset in check_unit).
     cl_fn: ArrayList<u32>;
     cl_rec: ArrayList<u32>;
@@ -456,6 +461,11 @@ pub fn B.new(): B {
         closure_slot: 0,
         is_async: false,
         if_form_needed: false,
+        allow_meta_receiver: false,
+        cf_fresh: 0,
+        sc_cf_kind: ArrayList<u8>.new(),
+        sc_cf_target: ArrayList<u32>.new(),
+        sc_cf_param: ArrayList<u32>.new(),
         cl_fn: ArrayList<u32>.new(),
         cl_rec: ArrayList<u32>.new(),
         cl_scanned: ArrayList<u8>.new(),
@@ -572,6 +582,12 @@ const rf_print_bit: u16 = 512; // @runtime::print("kind")
 const rf_print_shift: u16 = 10; // 2-bit stream index (0..3) at bits 10..11
 const rf_c_variadic: u16 = 4096;
 const rf_params: u16 = 8192;
+const rf_meta_builtin: u16 = 16384;
+
+const cf_none: u8 = 0;
+const cf_variant: u8 = 1;
+const cf_struct_field: u8 = 2;
+const cf_variant_field: u8 = 3;
 
 /// The prepass before the bodies (one call per unit, in unit order): every fn record's callee
 /// shape + flags, so a body of any unit can call it (module calls, other units' methods).
@@ -676,7 +692,9 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
             view::num(v, f, CxfTag.pkg_only, 0) != 0) {
             flags |= rf_internal;
         }
-        if (view::num(v, f, CxfTag.body, 0) == 0) {
+        let is_meta_b = view::num(v, f, CxfTag.builtin, 0) != 0 &&
+            slice::eq<u8>(view::name(v, v.root), "std.meta".bytes());
+        if (view::num(v, f, CxfTag.body, 0) == 0 && !is_meta_b) {
             flags |= rf_bodyless;
         }
         let p0 = view::nth(v, f, CxfTag.parameters, 0);
@@ -686,6 +704,9 @@ pub fn index(b: &mut B, cx: &mut C, v: &View) {
         if (view::num(v, f, CxfTag.builtin, 0) != 0 &&
             slice::starts_with<u8>(view::name(v, v.root), "std.memory".bytes())) {
             flags |= rf_builtin;
+        }
+        if (is_meta_b) {
+            flags |= rf_meta_builtin;
         }
         if (view::num(v, f, CxfTag.conformance_qualifier, 0) != 0 ||
             view::num(v, f, CxfTag.conformance_statement, 0) != 0) {
@@ -1197,6 +1218,8 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.closure_slot = 0;
     b.is_async = false;
     b.if_form_needed = false;
+    b.allow_meta_receiver = false;
+    b.cf_fresh = 0;
     b.if_left = false;
     b.ss_kind.clear();
     b.ss_name_kind.clear();
@@ -1224,6 +1247,9 @@ fn function(b: &mut B, cx: &mut C, v: &View, f: u32) {
     b.sc_name.clear();
     b.sc_type.clear();
     b.sc_mut.clear();
+    b.sc_cf_kind.clear();
+    b.sc_cf_target.clear();
+    b.sc_cf_param.clear();
     b.frames.clear();
     b.lp_label.clear();
     b.lp_broke.clear();
@@ -1559,7 +1585,13 @@ fn scan_cap_stmt(b: &mut B, cx: &mut C, v: &View, f: u32, first_c: usize, s: u32
         scan_cap_place(b, cx, v, f, first_c, view::num(v, s, CxfTag.place, 0));
     }
     if (k == s_binding || k == s_for || k == s_if_let || k == s_const_for) {
-        let sname = view::name(v, s);
+        var sname = view::name(v, s);
+        if (k == s_const_for) {
+            let cf = view::num(v, s, CxfTag.bound, 0);
+            if (cf != 0) {
+                sname = view::name(v, cf);
+            }
+        }
         if (sname.len() != 0) {
             rebound.push(declare::intern_name(cx, sname));
         }
@@ -4506,7 +4538,7 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let k = v.subs[s as usize];
     if (k != s_block && k != s_binding && k != s_expression && k != s_assign && k != s_if &&
         k != s_if_let && k != s_while && k != s_for && k != s_return && k != s_break && k != s_continue &&
-        k != s_defer && k != s_discard && k != s_match) {
+        k != s_defer && k != s_discard && k != s_match && k != s_const_for) {
         return punt_tag(b, "stmt-kind-".bytes(), k as u32);
     }
     touch(b, s);
@@ -4547,6 +4579,10 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
             if (value != 0 && (value as usize >= v.kinds.len() || v.kinds[value as usize] != ast::k_destructure)) {
                 return punt(b, "destructure".bytes());
             }
+        } else if (k == s_const_for && tag == CxfTag.bound.raw()) {
+            if (value == 0 || (value as usize) >= v.kinds.len() || v.kinds[value as usize] != ast::k_const_for) {
+                return punt(b, "stmt-shape".bytes());
+            }
         } else if (tag != CxfTag.mutable_binding.raw() && tag != CxfTag.range_for.raw() &&
                    tag != CxfTag.unsafe_block.raw() && tag != CxfTag.destructure_end.raw() &&
                    tag != CxfTag.destructure_part.raw() && tag != CxfTag.for_in.raw() &&
@@ -4561,7 +4597,8 @@ fn scan_stmt(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
         (k == s_assign && (!has_expr || !view::has(v, s, CxfTag.place))) ||
         ((k == s_if || k == s_if_let) &&
          (!view::has(v, s, CxfTag.condition) || !view::has(v, s, CxfTag.body))) ||
-        ((k == s_while || k == s_for) && !view::has(v, s, CxfTag.body))) {
+        ((k == s_while || k == s_for) && !view::has(v, s, CxfTag.body)) ||
+        (k == s_const_for && (!has_expr || !view::has(v, s, CxfTag.body) || !view::has(v, s, CxfTag.bound)))) {
         return punt(b, "stmt-shape".bytes());
     }
     return true;
@@ -4658,6 +4695,9 @@ fn bind_raw(b: &mut B, cx: &mut C, v: &View, raw_name: u32, t: u32, mutable: boo
     } else {
         b.sc_mut.push(0);
     }
+    b.sc_cf_kind.push(cf_none);
+    b.sc_cf_target.push(0);
+    b.sc_cf_param.push(0);
 }
 
 fn bind(b: &mut B, cx: &mut C, v: &View, name: u32, t: u32, mutable: bool, s: u32, e: u32) {
@@ -5801,6 +5841,9 @@ fn pop_frame(b: &mut B) {
         b.sc_name.truncate(at as usize);
         b.sc_type.truncate(at as usize);
         b.sc_mut.truncate(at as usize);
+        b.sc_cf_kind.truncate(at as usize);
+        b.sc_cf_target.truncate(at as usize);
+        b.sc_cf_param.truncate(at as usize);
     }
 }
 
@@ -5906,6 +5949,9 @@ fn statement(b: &mut B, cx: &mut C, v: &View, s: u32, own_scope: bool): bool {
     }
     if (k == s_while || k == s_for) {
         return looping(b, cx, v, s);
+    }
+    if (k == s_const_for) {
+        return check_const_for(b, cx, v, s);
     }
     if (k == s_defer) {
         let e = view::num(v, s, CxfTag.expr, 0);
@@ -10237,6 +10283,505 @@ fn assign_parts(b: &mut B, cx: &mut C, v: &View, s: u32, place_in: u32, expr_raw
     return false;
 }
 
+fn lookup_cf_handle(b: &mut B, cx: &mut C, v: &View, e: u32): usize {
+    if (e >= b.n) {
+        if (b.sy_len[(e - b.n) as usize] == name_id_text) {
+            var nbuf = ArrayList<u8>.new();
+            nbuf.extend_from_slice(declare::name_text(cx, b.sy_op[(e - b.n) as usize]));
+            return lookup_bytes(b, cx, v, nbuf.as_slice());
+        }
+        return lookup(b, cx, v, e);
+    }
+    if (v.subs[e as usize] == e_name) {
+        let nm = view::name(v, e);
+        if (!dotted(nm)) {
+            return lookup_bytes(b, cx, v, nm);
+        }
+    }
+    return no_local;
+}
+
+fn meta_method_handle(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<u8>): bool {
+    let is_meta = (b.rf_flags[rec as usize] & rf_meta_builtin) != 0;
+    if (arg_count(b, cx, v, e) == 0) {
+        return true;
+    }
+    let a0 = arg(b, cx, v, e, 0);
+    let at = lookup_cf_handle(b, cx, v, a0);
+    let hkind = if (at != no_local) { b.sc_cf_kind[at] } else { cf_none };
+    if (!is_meta) {
+        if (hkind != cf_none) {
+            if (hkind == cf_variant) {
+                fail_at(b, cx, v, "E0805".bytes(), e,
+                        "only `meta::Variant` methods may be called on a `meta::variants` loop handle".bytes());
+            } else {
+                fail_at(b, cx, v, "E0805".bytes(), e,
+                        "only `meta::Field` methods may be called on a `const for` loop handle".bytes());
+            }
+            return false;
+        }
+        return true;
+    }
+    var fn_nm = ArrayList<u8>.new();
+    let fn_nid = declare::fn_name(cx, rec);
+    fn_nm.extend_from_slice(declare::name_text(cx, fn_nid));
+    let fname = fn_nm.as_slice();
+    let is_field = slice::starts_with<u8>(fname, "Field.".bytes());
+    let is_variant = slice::starts_with<u8>(fname, "Variant.".bytes());
+    let is_type = slice::starts_with<u8>(fname, "Type.".bytes());
+    if (is_variant) {
+        if (hkind != cf_variant) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "`meta::Variant` methods must be called directly on the `const for` loop handle".bytes());
+            return false;
+        }
+        if (slice::eq<u8>(fname, "Variant.fields".bytes())) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "'v.fields()' can only appear as the iterable of a `const for` statement".bytes());
+            return false;
+        }
+        return true;
+    }
+    if (is_field) {
+        if (hkind != cf_struct_field && hkind != cf_variant_field) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "`meta::Field` methods must be called directly on the `const for` loop handle".bytes());
+            return false;
+        }
+        let is_in = slice::eq<u8>(fname, "Field.get_in".bytes()) ||
+                    slice::eq<u8>(fname, "Field.get_mut_in".bytes()) ||
+                    slice::eq<u8>(fname, "Field.get_if_in".bytes()) ||
+                    slice::eq<u8>(fname, "Field.get_mut_if_in".bytes());
+        let is_struct = slice::eq<u8>(fname, "Field.get".bytes()) ||
+                        slice::eq<u8>(fname, "Field.get_mut".bytes()) ||
+                        slice::eq<u8>(fname, "Field.get_if".bytes()) ||
+                        slice::eq<u8>(fname, "Field.get_mut_if".bytes()) ||
+                        slice::eq<u8>(fname, "Field.offset".bytes());
+        if (hkind == cf_struct_field && is_in) {
+            say(b, "`meta::".bytes());
+            say(b, fname);
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "` is only valid on enum variant payload fields; use `get` / `get_mut` for struct fields".bytes());
+            return false;
+        }
+        if (hkind == cf_variant_field && is_struct) {
+            say(b, "`meta::".bytes());
+            say(b, fname);
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "` is only valid on struct fields; use `get_in` / `get_mut_in` for enum variant payload fields".bytes());
+            return false;
+        }
+        return true;
+    }
+    if (is_type) {
+        return true;
+    }
+    punt(b, "generic-std-query".bytes());
+    return false;
+}
+
+fn meta_free_builtin(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32) {
+    var fn_nm = ArrayList<u8>.new();
+    let fn_nid = declare::fn_name(cx, rec);
+    fn_nm.extend_from_slice(declare::name_text(cx, fn_nid));
+    let fname = fn_nm.as_slice();
+    if (slice::eq<u8>(fname, "fields".bytes())) {
+        fail_at(b, cx, v, "E0805".bytes(), e,
+                "'meta::fields<T>()' can only appear as the iterable of a `const for` statement".bytes());
+        return;
+    }
+    if (slice::eq<u8>(fname, "variants".bytes())) {
+        fail_at(b, cx, v, "E0805".bytes(), e,
+                "'meta::variants<E>()' can only appear as the iterable of a `const for` statement".bytes());
+        return;
+    }
+    if (slice::eq<u8>(fname, "of".bytes())) {
+        if (arg_count(b, cx, v, e) != 0 || one_type_arg(b, v, e) != 1) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "meta::of<T>() takes one type argument and no arguments".bytes());
+            return;
+        }
+        let t = type_arg(b, cx, v, e, 0);
+        if (b.stop || t == 0) {
+            return;
+        }
+        let meta_u = declare::find_std_meta_unit(cx);
+        let tmpl_nom = if (meta_u != 0xffffffff) {
+            declare::generic_struct_template(cx, meta_u, "Type".bytes())
+        } else {
+            0
+        };
+        if (tmpl_nom == 0) {
+            punt(b, "generic-std-query".bytes());
+            return;
+        }
+        let tmpl_tid = declare::nom_type_id(cx, tmpl_nom);
+        let args: u32[1] = [t];
+        let inst_tid = declare::ensure_instance(cx, tmpl_tid, args[..]);
+        let code = if (inst_tid != 0) { code_of(b, cx, inst_tid) } else { t_none };
+        if (code == t_none) {
+            punt(b, "generic-std-query".bytes());
+            return;
+        }
+        let ss = start(b, cx, v, e);
+        let se = end(b, cx, v, e);
+        let zero = synth(b, e_integer, declare::intern_name(cx, "0".bytes()), ss, se, 0, 0, 0, name_id_text);
+        set_type(b, zero, t_u8);
+        set_const(b, zero, c_int, 0);
+        let afirst = b.sy_args.len() as u32;
+        b.sy_args.push(zero);
+        let tname_id = declare::type_operand(cx, inst_tid);
+        let init_e = synth(b, e_initializer, tname_id, ss, se, afirst, 1, 0, cc_node_text);
+        set_type(b, init_e, code);
+        b.n_as[e as usize] = as_replaced;
+        b.n_over[e as usize] = init_e;
+        return;
+    }
+    if (slice::eq<u8>(fname, "has_hidden".bytes())) {
+        if (arg_count(b, cx, v, e) != 0 || one_type_arg(b, v, e) != 1) {
+            fail_at(b, cx, v, "E0102".bytes(), e, "meta::has_hidden<T>() takes one type argument and no arguments".bytes());
+            return;
+        }
+        let t = type_arg(b, cx, v, e, 0);
+        if (b.stop || t == 0) {
+            return;
+        }
+        if (!declare::is_meta_record(cx, t, b.g_tp, b.g_tp_n)) {
+            let code = code_of(b, cx, t);
+            say(b, "type ".bytes());
+            say_type(b, cx, code);
+            fail_at(b, cx, v, "E0102".bytes(), e,
+                    " does not implement meta::Record (expected a `struct` or `c struct`)".bytes());
+            return;
+        }
+        if (!declare::type_parametric(cx, t)) {
+            let hidden = declare::meta_has_hidden(cx, t, b.unit_index);
+            b.n_as[e as usize] = e_boolean + 1;
+            b.n_text[e as usize] = declare::intern_name(cx, if (hidden) { "true".bytes() } else { "false".bytes() }) + 2;
+            set_type(b, e, t_bool);
+            set_const(b, e, c_int, if (hidden) { 1 } else { 0 });
+            return;
+        }
+        b.n_as[e as usize] = e_pointer_method + 1;
+        b.n_text[e as usize] = declare::intern_name(cx, "meta_has_hidden".bytes()) + 2;
+        set_type(b, e, t_bool);
+        return;
+    }
+    punt(b, "generic-std-query".bytes());
+}
+
+fn check_const_for(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
+    let ss = v.starts[s as usize];
+    let se = v.ends[s as usize];
+    let cf = view::num(v, s, CxfTag.bound, 0);
+    if (cf == 0 || cf as usize >= v.kinds.len() || v.kinds[cf as usize] != ast::k_const_for) {
+        punt(b, "stmt-shape".bytes());
+        return false;
+    }
+    let bounds_count = view::count(v, cf, CxfTag.bounds);
+    if (bounds_count > 1) {
+        let b1 = view::nth(v, cf, CxfTag.bounds, 1);
+        fail_at(b, cx, v, "E0805".bytes(), b1,
+                "`const for` takes at most one field-type parameter `<F: Bounds>`".bytes());
+        return false;
+    }
+    let e = view::num(v, s, CxfTag.expr, 0);
+    if (e == 0 || e >= b.n) {
+        punt(b, "stmt-shape".bytes());
+        return false;
+    }
+    let ek = v.subs[e as usize];
+    let es = v.starts[e as usize];
+    let ee = v.ends[e as usize];
+    var is_variant_fields = false;
+    var found_at: usize = no_local;
+    var recv_buf = ArrayList<u8>.new();
+    if (type_list(b, v, e) == 0) {
+        if (ek == e_method_call && slice::eq<u8>(view::name(v, e), "fields".bytes()) &&
+            view::count(v, e, CxfTag.args) == 1) {
+            let a0 = view::nth(v, e, CxfTag.args, 0);
+            if (a0 != 0 && a0 < b.n && v.subs[a0 as usize] == e_name) {
+                recv_buf.extend_from_slice(view::name(v, a0));
+                is_variant_fields = true;
+            }
+        } else if (ek == e_call && view::count(v, e, CxfTag.args) == 0) {
+            let ename = view::name(v, e);
+            let ldot = last_dot_of(ename);
+            if (ldot > 0 && ldot < ename.len() && slice::eq<u8>(ename[ldot + 1..], "fields".bytes()) &&
+                local_root(b, v, e)) {
+                recv_buf.extend_from_slice(ename[..ldot]);
+                is_variant_fields = true;
+            }
+        }
+    }
+    if (is_variant_fields) {
+        found_at = lookup_bytes(b, cx, v, recv_buf.as_slice());
+        if (found_at == no_local || b.sc_cf_kind[found_at] != cf_variant) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "`const for` iterable must be `meta::fields<T>()`, `meta::variants<E>()`, or `v.fields()`".bytes());
+            return false;
+        }
+        let vtype = b.sc_type[found_at];
+        if (ek == e_call) {
+            let recv_nid = declare::intern_name(cx, recv_buf.as_slice());
+            let fields_nid = declare::intern_name(cx, "fields".bytes());
+            let obj = synth(b, e_name, recv_nid, es, ee, 0, 0, 0, name_id_text);
+            set_type(b, obj, vtype);
+            let mc = synth(b, e_method_call, fields_nid, es, ee, obj, 0, 0, name_id_text);
+            set_type(b, mc, t_void);
+            touch(b, s);
+            b.n_over[s as usize] = mc;
+        } else {
+            let a0 = view::nth(v, e, CxfTag.args, 0);
+            touch(b, a0);
+            set_type(b, a0, vtype);
+            touch(b, e);
+            set_type(b, e, t_void);
+        }
+    }
+    var is_variants = false;
+    var target_tid: u32 = 0;
+    if (is_variant_fields) {
+        target_tid = b.sc_cf_target[found_at];
+    } else {
+        if (ek != e_call || view::count(v, e, CxfTag.args) != 0 || local_root(b, v, e)) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "`const for` iterable must be `meta::fields<T>()`, `meta::variants<E>()`, or `v.fields()`".bytes());
+            return false;
+        }
+        var target_u: u32 = 0xffffffff;
+        var member_buf = ArrayList<u8>.new();
+        let mseg = view::num(v, e, CxfTag.module_segments, 0);
+        if (mseg != 0) {
+            let bound = module_boundary(v, e);
+            if (bound != 0) {
+                let ename = view::name(v, e);
+                let found = declare::module_member_of(cx, b.unit_index, ename[..bound], ename[bound + 1..]);
+                target_u = (found >> 32) as u32;
+                let mid = (found & 0xffffffff) as u32;
+                if (mid != 0) {
+                    member_buf.extend_from_slice(declare::name_text(cx, mid));
+                }
+            }
+        } else {
+            let ename = view::name(v, e);
+            if (!dotted(ename)) {
+                let sym = declare::symbol_target(cx, b.unit_index, ename);
+                let skind = (sym >> 56) as u32;
+                let tu = ((sym >> 32) & 0xffffff) as u32;
+                let mid = (sym & 0xffffffff) as u32;
+                if (sym != 0xffffffffffffffff && skind == 0 && tu != 0xffffff && mid != 0) {
+                    target_u = tu;
+                    member_buf.extend_from_slice(declare::name_text(cx, mid));
+                } else {
+                    let meta_u = declare::find_std_meta_unit(cx);
+                    if (b.unit_index == meta_u) {
+                        target_u = meta_u;
+                        member_buf.extend_from_slice(ename);
+                    }
+                }
+            }
+        }
+        var is_std_meta = false;
+        if (target_u != 0xffffffff && declare::unit_std(cx, target_u)) {
+            let mname = declare::unit_module(cx, target_u);
+            is_std_meta = slice::eq<u8>(declare::name_text(cx, mname), "std.meta".bytes());
+        }
+        let mem = member_buf.as_slice();
+        if (!is_std_meta || (!slice::eq<u8>(mem, "fields".bytes()) && !slice::eq<u8>(mem, "variants".bytes()))) {
+            fail_at(b, cx, v, "E0805".bytes(), e,
+                    "`const for` iterable must be `meta::fields<T>()`, `meta::variants<E>()`, or `v.fields()`".bytes());
+            return false;
+        }
+        is_variants = slice::eq<u8>(mem, "variants".bytes());
+        if (is_variants) {
+            if (bounds_count != 0) {
+                let b0 = view::nth(v, cf, CxfTag.bounds, 0);
+                fail_at(b, cx, v, "E0805".bytes(), b0,
+                        "`const for` over `meta::variants<E>()` takes no field-type parameter".bytes());
+                return false;
+            }
+            if (one_type_arg(b, v, e) != 1) {
+                fail_at(b, cx, v, "E0102".bytes(), e, "meta::variants<E>() takes one type argument".bytes());
+                return false;
+            }
+            target_tid = type_arg(b, cx, v, e, 0);
+            if (b.stop || target_tid == 0) {
+                return false;
+            }
+            if (!declare::is_meta_enum(cx, target_tid, b.g_tp, b.g_tp_n)) {
+                let tcode = code_of(b, cx, target_tid);
+                say(b, "type ".bytes());
+                say_type(b, cx, tcode);
+                fail_at(b, cx, v, "E0102".bytes(), e,
+                        " does not implement meta::Enum (expected an `enum`)".bytes());
+                return false;
+            }
+        } else {
+            if (one_type_arg(b, v, e) != 1) {
+                fail_at(b, cx, v, "E0102".bytes(), e, "meta::fields<T>() takes one type argument".bytes());
+                return false;
+            }
+            target_tid = type_arg(b, cx, v, e, 0);
+            if (b.stop || target_tid == 0) {
+                return false;
+            }
+            if (!declare::is_meta_record(cx, target_tid, b.g_tp, b.g_tp_n)) {
+                let tcode = code_of(b, cx, target_tid);
+                say(b, "type ".bytes());
+                say_type(b, cx, tcode);
+                fail_at(b, cx, v, "E0102".bytes(), e,
+                        " does not implement meta::Record (expected a `struct` or `c struct`)".bytes());
+                return false;
+            }
+        }
+        touch(b, e);
+        set_type(b, e, t_void);
+    }
+    let label = view::num(v, s, CxfTag.label, 0);
+    let lname = view::text(v, label);
+    if (lname.len() > 0) {
+        for (var k: usize = 0; k < b.lp_label.len(); k += 1) {
+            if (slice::eq<u8>(view::text(v, b.lp_label[k]), lname)) {
+                say(b, "label '".bytes());
+                say(b, lname);
+                say(b, "' shadows the label of an enclosing loop".bytes());
+                fail(b, "E0911".bytes(), ss, se);
+                return false;
+            }
+        }
+    }
+    let meta_u = declare::find_std_meta_unit(cx);
+    if (meta_u == 0xffffffff) {
+        punt(b, "stmt-const-for".bytes());
+        return false;
+    }
+    let body = view::num(v, s, CxfTag.body, 0);
+    if (is_variants) {
+        let vtmpl_nom = declare::generic_struct_template(cx, meta_u, "Variant".bytes());
+        if (vtmpl_nom == 0) {
+            punt(b, "stmt-const-for".bytes());
+            return false;
+        }
+        let vtmpl_tid = declare::nom_type_id(cx, vtmpl_nom);
+        let vargs: u32[1] = [target_tid];
+        let var_tid = declare::ensure_instance(cx, vtmpl_tid, vargs[..]);
+        let var_code = if (var_tid != 0) { code_of(b, cx, var_tid) } else { t_none };
+        if (var_code == t_none) {
+            punt(b, "stmt-const-for".bytes());
+            return false;
+        }
+        touch(b, s);
+        set_type(b, s, var_code);
+        push_frame(b);
+        bind(b, cx, v, v.texts[cf as usize], var_code, false, v.starts[cf as usize], v.ends[cf as usize]);
+        if (!b.stop && b.sc_cf_kind.len() > 0) {
+            let last = b.sc_cf_kind.len() - 1;
+            b.sc_cf_kind[last] = cf_variant;
+            b.sc_cf_target[last] = target_tid;
+        }
+        b.lp_label.push(label);
+        b.lp_broke.push(0);
+        b.lp_used.push(0);
+        statement(b, cx, v, body, true);
+        let top = b.lp_label.len() - 1;
+        let used = b.lp_used[top] != 0;
+        b.lp_label.truncate(top);
+        b.lp_broke.truncate(top);
+        b.lp_used.truncate(top);
+        pop_frame(b);
+        if (!b.stop && lname.len() > 0 && !used) {
+            say(b, "label '".bytes());
+            say(b, lname);
+            say(b, "' is never used; remove it or name it in a 'break' / 'continue'".bytes());
+            fail(b, "E0912".bytes(), ss, se);
+        }
+        return false;
+    }
+    var synth_nid: u32 = 0;
+    var g_node: u32 = 0;
+    if (bounds_count != 0) {
+        g_node = view::nth(v, cf, CxfTag.bounds, 0);
+    } else {
+        var sbuf = ArrayList<u8>.new();
+        sbuf.extend_from_slice("$field$".bytes());
+        number(&mut sbuf, b.cf_fresh as u64);
+        b.cf_fresh += 1;
+        synth_nid = declare::intern_name(cx, sbuf.as_slice());
+    }
+    var new_tp_n: u32 = 0;
+    let new_tp = declare::push_const_for_scope(cx, v, b.unit_index, b.g_tp, b.g_tp_n,
+                                               bounds_count != 0, g_node, synth_nid, &mut new_tp_n);
+    if (new_tp == no_record) {
+        if (declare::body_diag_has(cx)) {
+            emit_declare_diag(b, cx);
+            return false;
+        }
+        punt(b, "generic-bound".bytes());
+        return false;
+    }
+    let cf_tp = new_tp + b.g_tp_n;
+    if (bounds_count != 0) {
+        if (!declare::check_const_for_bounds(cx, b.unit_index, b.g_tp, b.g_tp_n, cf_tp, target_tid,
+                                             is_variant_fields, ss, se)) {
+            if (declare::body_diag_has(cx)) {
+                emit_declare_diag(b, cx);
+                return false;
+            }
+            punt(b, "generic-bound".bytes());
+            return false;
+        }
+    }
+    let fp_name = declare::tparam_name(cx, cf_tp);
+    let fp_shape = declare::tparam_shape(cx, cf_tp) & 1;
+    let fp_tid = declare::make_type(cx, table::k_param, fp_name, fp_shape);
+    let ftmpl_nom = declare::generic_struct_template(cx, meta_u, "Field".bytes());
+    if (ftmpl_nom == 0) {
+        punt(b, "stmt-const-for".bytes());
+        return false;
+    }
+    let ftmpl_tid = declare::nom_type_id(cx, ftmpl_nom);
+    let fargs: u32[2] = [target_tid, fp_tid];
+    let field_tid = declare::ensure_instance(cx, ftmpl_tid, fargs[..]);
+    let field_code = if (field_tid != 0) { code_of(b, cx, field_tid) } else { t_none };
+    if (field_code == t_none) {
+        punt(b, "stmt-const-for".bytes());
+        return false;
+    }
+    touch(b, s);
+    set_type(b, s, field_code);
+    let saved_tp = b.g_tp;
+    let saved_tp_n = b.g_tp_n;
+    b.g_tp = new_tp;
+    b.g_tp_n = new_tp_n;
+    push_frame(b);
+    bind(b, cx, v, v.texts[cf as usize], field_code, false, v.starts[cf as usize], v.ends[cf as usize]);
+    if (!b.stop && b.sc_cf_kind.len() > 0) {
+        let last = b.sc_cf_kind.len() - 1;
+        b.sc_cf_kind[last] = if (is_variant_fields) { cf_variant_field } else { cf_struct_field };
+        b.sc_cf_target[last] = target_tid;
+        b.sc_cf_param[last] = fp_tid;
+    }
+    b.lp_label.push(label);
+    b.lp_broke.push(0);
+    b.lp_used.push(0);
+    statement(b, cx, v, body, true);
+    let top = b.lp_label.len() - 1;
+    let used = b.lp_used[top] != 0;
+    b.lp_label.truncate(top);
+    b.lp_broke.truncate(top);
+    b.lp_used.truncate(top);
+    pop_frame(b);
+    b.g_tp = saved_tp;
+    b.g_tp_n = saved_tp_n;
+    if (!b.stop && lname.len() > 0 && !used) {
+        say(b, "label '".bytes());
+        say(b, lname);
+        say(b, "' is never used; remove it or name it in a 'break' / 'continue'".bytes());
+        fail(b, "E0912".bytes(), ss, se);
+    }
+    return false;
+}
+
 fn looping(b: &mut B, cx: &mut C, v: &View, s: u32): bool {
     let is_while = v.subs[s as usize] == s_while;
     let init = view::num(v, s, CxfTag.init, 0);
@@ -10419,6 +10964,19 @@ fn expression(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         if (at == no_local) {
             discard bare_name(b, cx, v, e, expected, false);
         } else {
+            if (!b.allow_meta_receiver && b.sc_cf_kind[at] != cf_none) {
+                let is_var = b.sc_cf_kind[at] == cf_variant;
+                say(b, "compile-time descriptor '".bytes());
+                say(b, view::name(v, e));
+                say(b, "' cannot leave `const for` (call `meta::".bytes());
+                if (is_var) {
+                    say(b, "Variant".bytes());
+                } else {
+                    say(b, "Field".bytes());
+                }
+                fail_at(b, cx, v, "E0805".bytes(), e, "` methods directly on it)".bytes());
+                return;
+            }
             let t = b.sc_type[at];
             set_type(b, e, t);
             b.n_mut[e as usize] = b.sc_mut[at];
@@ -14093,7 +14651,10 @@ fn instance_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         return;
     }
     let r = arg(b, cx, v, e, 0);
+    let prev_meta_recv = b.allow_meta_receiver;
+    b.allow_meta_receiver = true;
     expression(b, cx, v, r, t_none);
+    b.allow_meta_receiver = prev_meta_recv;
     if (b.stop) {
         return;
     }
@@ -14222,6 +14783,9 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         length(b, cx, v, e);
         return;
     }
+    if (!meta_method_handle(b, cx, v, e, rec, method)) {
+        return;
+    }
     let inst = b.m_inst;
     let flags = b.rf_flags[rec as usize];
     if ((flags & rf_self) == 0) {
@@ -14255,7 +14819,8 @@ fn method_rest(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, method: Slice<
         fail_node(b, cx, v, "E0102".bytes(), e);
         return;
     }
-    if (generic_record(b, rec) || owner_generic_record(b, rec)) {
+    if (generic_record(b, rec) || owner_generic_record(b, rec) ||
+        ((flags & rf_meta_builtin) != 0 && owner_record(b, rec))) {
         generic_call(b, cx, v, e, rec, expected, true, method);
         return;
     }
@@ -16600,6 +17165,8 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         let rec = module_callee(b, cx, v, e);
         if (rec != no_record && builtin_record(b, rec)) {
             memory_intrinsic(b, cx, v, e, rec, expected);
+        } else if (rec != no_record && (b.rf_flags[rec as usize] & rf_meta_builtin) != 0) {
+            meta_free_builtin(b, cx, v, e, rec);
         } else if (rec != no_record) {
             call_rest(b, cx, v, e, rec, expected);
         }
@@ -16659,6 +17226,10 @@ fn call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     }
     if (builtin_record(b, rec)) {
         memory_intrinsic(b, cx, v, e, rec, expected);
+        return;
+    }
+    if ((b.rf_flags[rec as usize] & rf_meta_builtin) != 0) {
+        meta_free_builtin(b, cx, v, e, rec);
         return;
     }
     call_rest(b, cx, v, e, rec, expected);
@@ -18944,10 +19515,6 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
     let og = b.rf_owner_gen[rec as usize];
     let home_name = declare::unit_module(cx, b.rf_unit[rec as usize]);
     let home = declare::name_text(cx, home_name);
-    if (slice::starts_with<u8>(home, "std.meta".bytes())) {
-        punt(b, "generic-std-query".bytes()); // reflect / meta / foreign symbol checks
-        return;
-    }
     let is_reflect = slice::eq<u8>(home, "std.reflect".bytes());
     let is_dylib = slice::eq<u8>(home, "std.dylib".bytes());
     let is_hint = slice::eq<u8>(home, "std.hint".bytes());
@@ -19003,6 +19570,15 @@ fn generic_call(b: &mut B, cx: &mut C, v: &View, e: u32, rec: u32, expected: u32
         if (!g_unify(cx, tp, count, p0, a0, &mut bound)) {
             punt(b, "method-instance".bytes());
             return;
+        }
+        if ((b.rf_flags[rec as usize] & rf_meta_builtin) != 0) {
+            let cf_at = lookup_cf_handle(b, cx, v, r0);
+            if (cf_at != no_local && b.sc_cf_kind[cf_at] != cf_none) {
+                bound[0] = b.sc_cf_target[cf_at];
+                if (og > 1 && b.sc_cf_param[cf_at] != 0) {
+                    bound[1] = b.sc_cf_param[cf_at];
+                }
+            }
         }
     }
     let result = declare::sig_result(cx, rec);
@@ -21743,7 +22319,16 @@ fn dump_stmt(b: &mut B, cx: &mut C, v: &View, s: u32, depth: u32) {
     b.out.extend_from_slice("s ".bytes());
     number(&mut b.out, v.subs[s as usize] as u64);
     b.out.push(b' ');
-    quote(&mut b.out, view::name(v, s));
+    if (v.subs[s as usize] == s_const_for) {
+        let cf = view::num(v, s, CxfTag.bound, 0);
+        if (cf != 0) {
+            quote(&mut b.out, view::name(v, cf));
+        } else {
+            quote(&mut b.out, view::name(v, s));
+        }
+    } else {
+        quote(&mut b.out, view::name(v, s));
+    }
     b.out.push(b' ');
     let st = own_type(b, s);
     put_type(b, st);

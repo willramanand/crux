@@ -10138,7 +10138,10 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         slice::eq<u8>(c.names.bytes_of(c.module_name), "std.memory.arena".bytes()) &&
         (slice::eq<u8>(name, "Arena.create".bytes()) || slice::eq<u8>(name, "Arena.try_create".bytes()) ||
         slice::eq<u8>(name, "ArenaList.get".bytes()));
-    if (references_borrowing(c, result) && !carrier) {
+    let meta_field_builtin = c.u_std[c.unit as usize] == 1 &&
+        slice::eq<u8>(c.names.bytes_of(c.module_name), "std.meta".bytes()) &&
+        flag(v, node, CxfTag.builtin) && has_prefix(name, "Field.");
+    if (references_borrowing(c, result) && !carrier && !meta_field_builtin) {
         return sig_span_fail(c, "E0902", "returning a reference to a ref struct is not supported yet", fstart, fend);
     }
     if (cabi) {
@@ -11396,7 +11399,17 @@ pub fn ensure_instance(c: &mut C, t: u32, args: Slice<u32>): u32 {
     if (already != 0) {
         return already;
     }
-    let n = instance_template(c, t) as usize;
+    var n = instance_template(c, t) as usize;
+    if (n == 0) {
+        let nom = nominal_of(c, t) as usize;
+        if (nom != 0 && nom - 1 < c.n_generic.len() && c.n_generic[nom - 1] != 0) {
+            let made = made_instance(c, t, nom, args);
+            if (made != 0) {
+                return made;
+            }
+            n = nom;
+        }
+    }
     if (n == 0 || c.g.n_tp_count[n - 1] != args.len() as u32) {
         return 0;
     }
@@ -21589,4 +21602,234 @@ fn quote(out: &mut ArrayList<u8>, text: Slice<u8>) {
         }
     }
     out.push(b'"');
+}
+
+/// Returns the unit index of `std.meta`, or `no_unit` if not loaded.
+pub fn find_std_meta_unit(c: &mut C): u32 {
+    for (var u: usize = 0; u < c.u_std.len(); u += 1) {
+        if (c.u_std[u] == 1 && slice::eq<u8>(c.names.bytes_of(c.u_module[u]), "std.meta".bytes())) {
+            return u as u32;
+        }
+    }
+    return no_unit;
+}
+
+/// Nominal TypeId for 1-based nominal index `nom_1`.
+pub fn nom_type_id(c: &mut C, nom_1: u32): u32 {
+    return c.n_type[(nom_1 - 1) as usize];
+}
+
+/// True when `t` satisfies `meta::Record` (struct or c struct, or parameter with `Record` bound).
+pub fn is_meta_record(c: &mut C, t: u32, scope: u32, scope_n: u32): bool {
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        if (scope == no_index || scope_n == 0) {
+            return false;
+        }
+        let pname = c.types.operand(t);
+        for (var i = scope; i < scope + scope_n; i += 1) {
+            if (c.g.tp_name[i as usize] == pname && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                return (c.g.tp_marks[i as usize] & tpm_record) != 0;
+            }
+        }
+        return false;
+    }
+    if (k != table::k_struct || is_c_enum(c, t) || is_c_union(c, t) || is_distinct(c, t) ||
+        nominal_opaque(c, t) || closure_info(c, t) != 0) {
+        return false;
+    }
+    let nom = nominal_of(c, t);
+    return !(nom != 0 && c.n_generic[nom - 1] != 0 && instance_of(c, t) == 0);
+}
+
+/// True when `t` satisfies `meta::Enum` (native enum, or parameter with `Enum` bound).
+pub fn is_meta_enum(c: &mut C, t: u32, scope: u32, scope_n: u32): bool {
+    let k = c.types.kind(t);
+    if (k == table::k_param) {
+        if (scope == no_index || scope_n == 0) {
+            return false;
+        }
+        let pname = c.types.operand(t);
+        for (var i = scope; i < scope + scope_n; i += 1) {
+            if (c.g.tp_name[i as usize] == pname && (c.g.tp_flags[i as usize] & tp_const) == 0) {
+                return (c.g.tp_marks[i as usize] & tpm_enum) != 0;
+            }
+        }
+        return false;
+    }
+    if (k != table::k_enum || is_c_enum(c, t)) {
+        return false;
+    }
+    let nom = nominal_of(c, t);
+    return !(nom != 0 && c.n_generic[nom - 1] != 0 && instance_of(c, t) == 0);
+}
+
+/// Extends pool scope `[scope..scope+scope_n)` with one `const for` parameter (`g` or synthetic
+/// `synth_name`), returning the new scope base (and `*out_n`) or `no_index` on bound error/punt.
+pub fn push_const_for_scope(c: &mut C, v: &View, unit: u32, scope: u32, scope_n: u32,
+                            has_bound: bool, g: u32, synth_name: u32, out_n: &mut u32): u32 {
+    let new_base = c.g.tp_name.len() as u32;
+    if (scope != no_index) {
+        for (var i: u32 = 0; i < scope_n; i += 1) {
+            let at = (scope + i) as usize;
+            let tp_n = c.g.tp_name[at];
+            let tp_fl = c.g.tp_flags[at];
+            let tp_mk = c.g.tp_marks[at];
+            let tp_iff = c.g.tp_if_first[at];
+            let tp_ifc = c.g.tp_if_count[at];
+            let tp_fs = c.g.tp_fn_sig[at];
+            let tp_fk = c.g.tp_fn_kind[at];
+            c.g.tp_name.push(tp_n);
+            c.g.tp_flags.push(tp_fl);
+            c.g.tp_marks.push(tp_mk);
+            c.g.tp_if_first.push(tp_iff);
+            c.g.tp_if_count.push(tp_ifc);
+            c.g.tp_fn_sig.push(tp_fs);
+            c.g.tp_fn_kind.push(tp_fk);
+        }
+    }
+    let tp = c.g.tp_name.len();
+    var p_name = synth_name;
+    var flags: u8 = tp_ref | tp_linear;
+    if (has_bound) {
+        p_name = c.names.intern(view::name(v, g));
+        flags = 0;
+        if (flag(v, g, CxfTag.ref)) {
+            flags |= tp_ref;
+        }
+        if (flag(v, g, CxfTag.linear)) {
+            flags |= tp_linear;
+        }
+        if (view::count(v, g, CxfTag.bounds) != 0) {
+            flags |= tp_bounded;
+        }
+    }
+    c.g.tp_name.push(p_name);
+    c.g.tp_flags.push(flags);
+    c.g.tp_marks.push(0);
+    c.g.tp_if_first.push(c.g.bi_if.len() as u32);
+    c.g.tp_if_count.push(0);
+    c.g.tp_fn_sig.push(0);
+    c.g.tp_fn_kind.push(0);
+    *out_n = scope_n + 1;
+    if (!has_bound) {
+        return new_base;
+    }
+    let saved_unit = c.unit;
+    let saved_mod = c.module_name;
+    let saved_punt = c.punt;
+    let saved_out = c.b_out.len();
+    let saved_cap = c.bt_capture;
+    c.unit = unit;
+    c.module_name = c.u_module[unit as usize];
+    c.punt = false;
+    c.bt_has = false;
+    c.bt_capture = true;
+    let r = parameter_bounds(c, v, v.root, g, 0, tp, false);
+    c.b_out.truncate(saved_out);
+    c.bt_capture = saved_cap;
+    c.unit = saved_unit;
+    c.module_name = saved_mod;
+    if (r != ok || c.punt) {
+        c.punt = saved_punt;
+        return no_index;
+    }
+    c.punt = saved_punt;
+    return new_base;
+}
+
+/// Verifies `const for` bound `cf_tp` against every visible field of concrete `target`, recording
+/// `E0806` into `c.bt_*` on mismatch (or returning false with `c.bt_has == false` if punted).
+pub fn check_const_for_bounds(c: &mut C, unit: u32, scope: u32, scope_n: u32, cf_tp: u32,
+                              target: u32, is_variant_fields: bool, start: u32, end: u32): bool {
+    if (mentions_param(c, target)) {
+        return true;
+    }
+    let bname_id = c.g.tp_name[cf_tp as usize];
+    if (is_variant_fields) {
+        let vc = enum_variant_count(c, target);
+        for (var vi: u32 = 0; vi < vc; vi += 1) {
+            let off = enum_variant_offset(c, target, vi);
+            let fc = enum_variant_fields(c, target, vi);
+            for (var fi: u32 = 0; fi < fc; fi += 1) {
+                let ftype = enum_variant_field_type(c, target, off, fi);
+                if (!tparam_plain(c, cf_tp, ftype, false, unit, scope, scope_n)) {
+                    let vname_id = enum_variant_name(c, target, vi);
+                    let fname_id = enum_variant_field_name(c, target, off, fi);
+                    msg_start(c);
+                    msg_text(c, "variant '");
+                    c.msg.extend_from_slice(c.names.bytes_of(vname_id));
+                    msg_text(c, "' field '");
+                    c.msg.extend_from_slice(c.names.bytes_of(fname_id));
+                    msg_text(c, "' of ");
+                    discard display_type(c, target);
+                    msg_text(c, " does not satisfy `const for` bound '");
+                    c.msg.extend_from_slice(c.names.bytes_of(bname_id));
+                    msg_text(c, "'");
+                    c.bt_has = true;
+                    c.bt_code.clear();
+                    c.bt_code.extend_from_slice("E0806".bytes());
+                    c.bt_msg.clear();
+                    c.bt_msg.extend_from_slice(c.msg.as_slice());
+                    c.bt_start = start;
+                    c.bt_end = end;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    let nom = member_nominal(c, target);
+    if (nom == 0 || nom - 1 >= c.s.nf_at.len() || c.s.nf_at[nom - 1] == no_index) {
+        return true;
+    }
+    let nf_first = c.s.nf_at[nom - 1];
+    let nf_count = c.s.nf_count[nom - 1];
+    let same_mod = c.u_module[c.g.n_unit[nom - 1] as usize] == c.u_module[unit as usize];
+    for (var fi: u32 = 0; fi < nf_count; fi += 1) {
+        let idx = nf_first + fi;
+        if (!same_mod && (c.s.nf_pub[idx as usize] & field_public) == 0) {
+            continue;
+        }
+        let ftype = member_field_type(c, target, fi);
+        if (!tparam_plain(c, cf_tp, ftype, false, unit, scope, scope_n)) {
+            let fname_id = c.s.nf_name[idx as usize];
+            msg_start(c);
+            msg_text(c, "field '");
+            c.msg.extend_from_slice(c.names.bytes_of(fname_id));
+            msg_text(c, "' of ");
+            discard display_type(c, target);
+            msg_text(c, " does not satisfy `const for` bound '");
+            c.msg.extend_from_slice(c.names.bytes_of(bname_id));
+            msg_text(c, "'");
+            c.bt_has = true;
+            c.bt_code.clear();
+            c.bt_code.extend_from_slice("E0806".bytes());
+            c.bt_msg.clear();
+            c.bt_msg.extend_from_slice(c.msg.as_slice());
+            c.bt_start = start;
+            c.bt_end = end;
+            return false;
+        }
+    }
+    return true;
+}
+
+/// True when concrete `meta::Record` type `t` has any field hidden from `site_unit`.
+pub fn meta_has_hidden(c: &mut C, t: u32, site_unit: u32): bool {
+    let nom = member_nominal(c, t);
+    if (nom == 0 || nom - 1 >= c.s.nf_at.len() || c.s.nf_at[nom - 1] == no_index) {
+        return false;
+    }
+    if (c.u_module[c.g.n_unit[nom - 1] as usize] == c.u_module[site_unit as usize]) {
+        return false;
+    }
+    let nf_first = c.s.nf_at[nom - 1] as usize;
+    let nf_count = c.s.nf_count[nom - 1] as usize;
+    for (var i: usize = 0; i < nf_count; i += 1) {
+        if ((c.s.nf_pub[nf_first + i] & field_public) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
