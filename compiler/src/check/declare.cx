@@ -16047,6 +16047,10 @@ pub fn fn_self_tid(c: &mut C, v: &View, u: u32, f: u32): u32 {
 // The registered struct (kind 0) / enum (1) `member` of unit `u`: its index + 1 (the last one,
 // as the C++ name map keeps the last registration), 0 = none.
 fn registered(c: &mut C, u: u32, member: u32, kind: u8): usize {
+    if ((u as usize) >= c.u_n_first.len() || (u as usize) >= c.u_n_count.len() ||
+        c.u_n_count[u as usize] == no_index) {
+        return 0;
+    }
     let first = c.u_n_first[u as usize] as usize;
     var found: usize = 0;
     for (var k = first; k < first + c.u_n_count[u as usize] as usize; k += 1) {
