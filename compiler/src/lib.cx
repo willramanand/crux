@@ -618,6 +618,26 @@ export C fn cxf_check(
     input: (const CxfCheckInput*)?,
     out: CxfChecked*?
 ): CxfCheckStatus {
+    return check_impl(session, input, out, false);
+}
+
+/// Incremental root recheck for editor overlays (P3.7, D-P3.14): checks declarations across all
+/// units and bodies for the root unit (`units[0]`) only, skipping dependency bodies. Populates
+/// `CxfChecked` and `CxfTables` (`cxf_tables`) identically to `cxf_check`.
+export C fn cxf_recheck(
+    session: CxfSession*?,
+    input: (const CxfCheckInput*)?,
+    out: CxfChecked*?
+): CxfCheckStatus {
+    return check_impl(session, input, out, true);
+}
+
+fn check_impl(
+    session: CxfSession*?,
+    input: (const CxfCheckInput*)?,
+    out: CxfChecked*?,
+    root_only: bool
+): CxfCheckStatus {
     if let p = session {
         if let table = out {
             if let given = input {
@@ -651,7 +671,11 @@ export C fn cxf_check(
                                         }
                                         body::rewind(&mut (*p).b);
                                         for (var k: usize = 0; k < units.len(); k += 1) {
-                                            check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
+                                            if (root_only && k > 0) {
+                                                body::skip(&mut (*p).b);
+                                            } else {
+                                                check_unit(&mut (*p).c, &mut (*p).b, units[k], 5);
+                                            }
                                         }
                                         status = declare::finish(&mut (*p).c);
                                         if (status == declare::checked && !escaped((*p).c.out.as_slice())) {

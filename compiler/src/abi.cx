@@ -7,7 +7,7 @@ module abi;
 /// The ABI revision. The host passes the value its header was generated with to `cxf_open`;
 /// any other value is refused (the host reports E9000).
 pub c enum CxfAbiVersion: u32 {
-    current = 11,
+    current = 12,
 }
 
 /// `cxf_tables` results (P3.6): exports Crux checker declaration and body tables for lowering

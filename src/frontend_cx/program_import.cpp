@@ -2452,6 +2452,7 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
     if (!verified_generic) {
         return false;
     }
+#ifndef CRUX_FRONTEND_NO_CODEGEN
     settle_lowering_memos(program);
     const auto cgus = partition(program, false);
     if (cgus.cgus.size() < 2) {
@@ -2465,6 +2466,7 @@ bool tables_selftest(bool (*prepare)(const Program&, std::string&)) {
         combined.find("crux_fn_math$make_sum") == std::string::npos) {
         return false;
     }
+#endif
 
     // 2. Boundary checks on `CxfTables` (every bad input must return false, never crash).
     auto must_reject = [&](const char*, auto mutate) {

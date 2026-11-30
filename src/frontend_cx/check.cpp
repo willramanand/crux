@@ -8,12 +8,16 @@
 #include "frontend_cx/ast_schema.hpp"
 #include "frontend_cx/bridge.hpp"
 #include "frontend_cx/host.hpp"
+#include "hash.hpp"
 #include "summary.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace crux::frontend_cx {
@@ -158,7 +162,8 @@ CxfAst view_of(const Exported& unit) {
 
 CxfCheckStatus check_facts(CxfSession* session, const Facts& facts,
                            const std::vector<CxfAst>& units, CxfChecked* out,
-                           bool null_words = false, bool null_units = false) {
+                           bool null_words = false, bool null_units = false,
+                           bool root_only = false) {
     CxfCheckInput input{};
     input.units = null_units ? nullptr : units.data();
     input.unit_count = units.size();
@@ -166,39 +171,100 @@ CxfCheckStatus check_facts(CxfSession* session, const Facts& facts,
     input.word_count = facts.words.size();
     input.bytes = reinterpret_cast<const uint8_t*>(facts.bytes.data());
     input.byte_len = facts.bytes.size();
-    return cxf_check(session, &input, out);
+    return root_only ? cxf_recheck(session, &input, out) : cxf_check(session, &input, out);
 }
 
-bool check_hook(const Program& program, std::string& body, std::string& error) {
+// Bounded per-thread cache of pre-check AST arenas for checked dependency units during LSP
+// root rechecks (D-P3.14). Keyed by canonical path + module name + target + BLAKE3 text hash.
+struct CachedUnitArena {
+    std::string module_name;
+    std::string target_name;
+    Digest text_digest{};
+    std::shared_ptr<const Exported> exported;
+};
+
+std::shared_ptr<const Exported> cached_dependency_arena(const Program& program, const Unit& unit) {
+    thread_local std::unordered_map<std::string, CachedUnitArena> cache;
+    const std::string target_name = program.target ? std::string(program.target->name) : std::string();
+    const Digest digest = hash_bytes(unit.source->text);
+    const std::string key = unit.source->path + '\n' + unit.module.name + '\n' + target_name;
+    if (const auto it = cache.find(key);
+        it != cache.end() && it->second.text_digest == digest) {
+        return it->second.exported;
+    }
+    if (cache.size() >= 256) {
+        cache.clear();
+    }
+    CachedUnitArena entry;
+    entry.module_name = unit.module.name;
+    entry.target_name = target_name;
+    entry.text_digest = digest;
+    auto exp = std::make_shared<Exported>();
+    try {
+        Source copy{unit.source->path, unit.source->text, {}};
+        auto tokens = lex(copy);
+        Module parsed = parse(copy, tokens);
+        parsed.name = unit.module.name;
+        if (program.target) {
+            std::optional<BuildConfig> pkg_build;
+            std::vector<Span> inactive;
+            select_target(copy, parsed, program.build.for_package(unit.package_id, pkg_build),
+                          inactive);
+        }
+        ast::export_module(parsed, false, false, exp->arena);
+        exp->exported = true;
+    } catch (const Stop&) {
+        exp->exported = false;
+    } catch (const ast::Unencodable&) {
+        exp->exported = false;
+    }
+    entry.exported = std::move(exp);
+    return cache.insert_or_assign(key, std::move(entry)).first->second.exported;
+}
+
+bool run_check_program(const Program& program, bool root_only, std::string& body,
+                       std::string& error) {
     CxfSession* session = thread_session();
     if (!session) {
         error = "has no session";
         return false;
     }
     std::vector<Exported> arenas(program.units.size());
+    std::vector<std::shared_ptr<const Exported>> held(program.units.size());
+    std::vector<CxfAst> views;
+    views.reserve(program.units.size());
     for (size_t i = 0; i < program.units.size(); ++i) {
-        const auto& module = program.units[i]->module;
+        const auto& unit = *program.units[i];
         try {
             // The literal flags are parse results the declare pass never reads.
-            ast::export_module(module, false, false, arenas[i].arena);
+            ast::export_module(unit.module, false, false, arenas[i].arena);
             arenas[i].exported = true;
+            views.push_back(view_of(arenas[i]));
         } catch (const ast::Unencodable&) {
-            arenas[i].exported = false;
+            if (root_only && i > 0) {
+                held[i] = cached_dependency_arena(program, unit);
+                arenas[i].exported = held[i]->exported;
+                views.push_back(view_of(*held[i]));
+            } else {
+                arenas[i].exported = false;
+                views.push_back(view_of(arenas[i]));
+            }
         }
-    }
-    std::vector<CxfAst> views;
-    views.reserve(arenas.size());
-    for (const auto& unit : arenas) {
-        views.push_back(view_of(unit));
     }
     const auto facts = program_facts(program, arenas);
     CxfChecked out{};
-    if (check_facts(session, facts, views, &out) != CxfCheckStatus_checked || !out.dump) {
+    if (check_facts(session, facts, views, &out, false, false, root_only) !=
+            CxfCheckStatus_checked ||
+        !out.dump) {
         error = "refused the program";
         return false;
     }
     body.assign(reinterpret_cast<const char*>(out.dump), out.dump_len);
     return true;
+}
+
+bool check_hook(const Program& program, std::string& body, std::string& error) {
+    return run_check_program(program, false, body, error);
 }
 
 // The selftest sample: one unit `m` (module alias `lib`, builtin `Vec` = `Slice`) with
@@ -279,11 +345,27 @@ bool rehydrate_hook(Program& program, std::string& error) {
     }
     return import_program_from_tables(program, tables, error);
 }
+bool recheck_hook(Program& program, bool executable, bool& needs_full) {
+    if (program.units.empty()) {
+        return false;
+    }
+    std::string ignored_body, ignored_error;
+    if (!run_check_program(program, true, ignored_body, ignored_error)) {
+        return false;
+    }
+    recheck_root(program, executable, needs_full);
+    if (!needs_full && program.phases_complete) {
+        std::string rehydrate_err;
+        (void)rehydrate_hook(program, rehydrate_err);
+    }
+    return true;
+}
 } // namespace
 
 void install_checker() {
     set_check_hook(&check_hook);
     set_program_rehydrate_hooks(&prepare_tables_hook, &rehydrate_hook);
+    set_recheck_hook(&recheck_hook);
 }
 
 bool check_selftest() {
@@ -397,6 +479,46 @@ bool check_selftest() {
     if (check_facts(session, unexported, missing, &out) != CxfCheckStatus_checked ||
         out.unsupported != 1) {
         return false;
+    }
+    // P3.7 (D-P3.14): cxf_recheck boundary and root-only body check.
+    if (cxf_recheck(nullptr, &input, &out) != CxfCheckStatus_invalid ||
+        cxf_recheck(session, &input, nullptr) != CxfCheckStatus_invalid ||
+        cxf_recheck(session, nullptr, &out) != CxfCheckStatus_invalid) {
+        return false;
+    }
+    {
+        Program prog;
+        auto u0 = std::make_unique<Unit>();
+        auto s0 = std::make_unique<Source>();
+        s0->path = "root.cx";
+        s0->text = "module root;\nimport dep;\nfn main(): i32 { return dep::val(); }\n";
+        u0->source = s0.get();
+        u0->storage = std::move(s0);
+        auto t0 = lex(*u0->source);
+        u0->module = parse(*u0->source, t0);
+        auto u1 = std::make_unique<Unit>();
+        auto s1 = std::make_unique<Source>();
+        s1->path = "dep.cx";
+        s1->text = "module dep;\npub fn val(): i32 { return 7; }\n";
+        u1->source = s1.get();
+        u1->storage = std::move(s1);
+        auto t1 = lex(*u1->source);
+        u1->module = parse(*u1->source, t1);
+        u0->imports["dep"] = 1;
+        u0->import_paths["dep"] = 1;
+        prog.units.push_back(std::move(u0));
+        prog.units.push_back(std::move(u1));
+        std::string recheck_dump, recheck_err;
+        if (!run_check_program(prog, true, recheck_dump, recheck_err) ||
+            recheck_dump.find("unit 1 unsupported") == std::string::npos ||
+            recheck_dump.find("body \"main\"\n") == std::string::npos) {
+            return false;
+        }
+        CxfTables recheck_tables{};
+        if (cxf_tables(session, &recheck_tables) != CxfTablesStatus_ok ||
+            recheck_tables.checked_bodies != 1) {
+            return false;
+        }
     }
     return check_facts(session, sample, views, &out) == CxfCheckStatus_checked &&
            tables_selftest(&prepare_tables_hook);

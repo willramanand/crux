@@ -443,13 +443,28 @@ endif()
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared
 # with the LSP fuzz harness (tests/fuzz/fuzz_lsp.cpp).
-add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
-  src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
-  src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
-  src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
-  src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
-  src/lsp/workspace.cpp)
-target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
+if(CRUX_FRONTEND_CX)
+  add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
+    src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
+    src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
+    src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
+    src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
+    src/lsp/workspace.cpp
+    src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp src/frontend_cx/ast_export.cpp
+    src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp src/frontend_cx/check.cpp
+    src/frontend_cx/program_import.cpp src/frontend_cx/borrow.cpp "${CRUX_CXF_ABI_H}")
+  add_dependencies(crux_tool cxfront-lib)
+  target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop "${CRUX_CXFRONT_LIB}")
+  target_compile_definitions(crux_tool PRIVATE CRUX_FRONTEND_NO_CODEGEN)
+else()
+  add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
+    src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
+    src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
+    src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
+    src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
+    src/lsp/workspace.cpp src/frontend_cx/absent.cpp)
+  target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
+endif()
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp src/bind_c/overlay.cpp)

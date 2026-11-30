@@ -1,6 +1,7 @@
 // Crux language server: bounded stdio transport, document store with overlays, frontend
 // analysis without code generation, and editor requests answered from checker data.
 #include "server.hpp"
+#include "frontend_cx/bridge.hpp"
 
 namespace crux::lsp {
 // Only ids a request may carry (integer, or a string of at most 256 bytes) are remembered;
@@ -693,6 +694,7 @@ void Server::dispatch(Pending& item) {
     request(*id, method->text(), arguments);
 }
 int Server::run() {
+    frontend_cx::install_recheck();
     while (!exit_code) {
         pull(false);
         if (collect()) {
