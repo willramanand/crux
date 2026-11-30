@@ -325,7 +325,10 @@ class Reader {
             if (uint64_t{v.firsts[k]} + 2 * uint64_t{v.lens[k]} > v.extra_len) {
                 malformed("node " + std::to_string(k) + " pairs out of bounds");
             }
-            if (v.starts[k] > v.ends[k] || v.ends[k] > limits.source_size) {
+            // `c enum E { ... }` without `: T` sets the synthetic `repr` field span to
+            // `{brace.start, name.end}` (src/parser.cpp), so `starts[k] > ends[k]` is valid there.
+            if (v.starts[k] > limits.source_size || v.ends[k] > limits.source_size ||
+                (v.kinds[k] != k_field && v.starts[k] > v.ends[k])) {
                 malformed("node " + std::to_string(k) + " span out of bounds");
             }
             if (v.texts[k] > v.string_count) {

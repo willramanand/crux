@@ -266,6 +266,7 @@ struct Point {
 }
 
 distinct Meters: i32;
+c enum OpenCEnum { A = 1, B = 2 }
 
 interface Sized {
     type Unit;
