@@ -43481,7 +43481,7 @@ fn main(): i32 {
 
         def normalize_asm_jumps(rows):
             cmp_idx = next(i for i, r in enumerate(rows) if re.search(r'(?:0x|#0?x?)3\b', r) and 'cmp' in r)
-            prefix = [re.sub(r'0x[0-9a-fA-F]+ <SELF>', 'TGT <SELF>', r) for r in rows[:cmp_idx + 1]]
+            prefix = [re.sub(r'0x[0-9a-fA-F]+ <', 'TGT <', r) for r in rows[:cmp_idx + 1]]
             tail = [re.sub(r'0x[0-9a-fA-F]+ <', 'TGT <', r) for r in rows[cmp_idx + 2:]]
             branch = rows[cmp_idx + 1].split()[0]
             return prefix, branch, sorted(tail)
