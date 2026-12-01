@@ -37,7 +37,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::env` (3 items, `stdlib/std/env.cx`)
+- `std::env` (4 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
@@ -127,9 +127,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
-- `std::time` (2 items, `stdlib/std/time.cx`)
+- `std::time` (4 items, `stdlib/std/time.cx`)
 - `std::time::duration` (18 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
+- `std::time::system` (24 items, `stdlib/std/time/system.cx`)
 
 ## `std::arch`
 
@@ -673,6 +674,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `args` | fn | `pub fn args(): ArrayList<OsString>` | The process arguments, the program name first. |
 | `var_os` | fn | `pub fn var_os<ref T: Text>(name: T): OsString? fails io::Error` | The value of environment variable `name`, or `null` when it is unset (set but empty is an empty `OsString`). |
 | `current_dir` | fn | `pub fn current_dir(): OsString fails io::Error` | The current working directory (absolute). |
+| `current_exe` | fn | `pub fn current_exe(): OsString fails io::Error` | The full filesystem path of the current running executable. |
 
 ## `std::ffi`
 
@@ -3166,6 +3168,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Duration` | re-export | `pub import std::time::duration::Duration` |  |
 | `Instant` | re-export | `pub import std::time::instant::Instant` |  |
+| `DateTime` | re-export | `pub import std::time::system::DateTime` |  |
+| `SystemTime` | re-export | `pub import std::time::system::SystemTime` |  |
 
 ## `std::time::duration`
 
@@ -3202,3 +3206,32 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Instant.eq` | fn | `pub fn Instant.eq(self: &Self, other: &Instant): bool` | Equality check between two instants. |
 | `Instant.compare` | fn | `pub fn Instant.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two instants. |
 | `Instant.hash` | fn | `pub fn Instant.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the instant's internal nanosecond timestamp into `state`. |
+
+## `std::time::system`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SystemTime` | struct | `pub struct SystemTime impl ops::Eq, ops::Order, hash::Hash` | A measurement of the system wall clock, relative to the Unix epoch (`1970-01-01T00:00:00Z`). |
+| `SystemTime.unix_epoch` | fn | `pub fn SystemTime.unix_epoch(): SystemTime` | Returns the `SystemTime` corresponding to the Unix epoch (`1970-01-01T00:00:00Z`). |
+| `SystemTime.now` | fn | `pub fn SystemTime.now(): SystemTime` | Returns the `SystemTime` corresponding to "now". |
+| `SystemTime.from_unix_secs` | fn | `pub fn SystemTime.from_unix_secs(secs: i64, nanos: u32): SystemTime` | Constructs a `SystemTime` from signed Unix seconds and subsecond nanoseconds (normalized). |
+| `SystemTime.unix_secs` | fn | `pub fn SystemTime.unix_secs(self: &Self): i64` | Whole seconds relative to the Unix epoch (`1970-01-01T00:00:00Z`; negative before 1970). |
+| `SystemTime.subsec_nanos` | fn | `pub fn SystemTime.subsec_nanos(self: &Self): u32` | Subsecond nanoseconds (`0..1_000_000_000`). |
+| `SystemTime.subsec_millis` | fn | `pub fn SystemTime.subsec_millis(self: &Self): u32` | Subsecond milliseconds (`0..1_000`). |
+| `SystemTime.duration_since` | fn | `pub fn SystemTime.duration_since(self: &Self, earlier: SystemTime): Duration?` | Returns the `Duration` from `earlier` to `self`, or `null` if `self < earlier` or the elapsed second difference overflows `u64`. |
+| `SystemTime.duration_since_epoch` | fn | `pub fn SystemTime.duration_since_epoch(self: &Self): Duration?` | Returns the `Duration` elapsed since the Unix epoch, or `null` if before `1970-01-01T00:00:00Z`. |
+| `SystemTime.checked_add` | fn | `pub fn SystemTime.checked_add(self: &Self, duration: Duration): SystemTime?` | Returns `self + duration`, or `null` if the resulting timestamp overflows `i64` seconds. |
+| `SystemTime.checked_sub` | fn | `pub fn SystemTime.checked_sub(self: &Self, duration: Duration): SystemTime?` | Returns `self - duration`, or `null` if the resulting timestamp underflows `i64` seconds. |
+| `SystemTime.to_utc` | fn | `pub fn SystemTime.to_utc(self: &Self): DateTime` | Converts this timestamp to a UTC `DateTime`. |
+| `SystemTime.to_local` | fn | `pub fn SystemTime.to_local(self: &Self): DateTime` | Converts this timestamp to a local-timezone `DateTime` (falling back to UTC if the host cannot represent dates this far from the epoch). |
+| `SystemTime.eq` | fn | `pub fn SystemTime.eq(self: &Self, other: &SystemTime): bool` | Equality check between two system timestamps. |
+| `SystemTime.compare` | fn | `pub fn SystemTime.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two system timestamps. |
+| `SystemTime.hash` | fn | `pub fn SystemTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the system timestamp into `state`. |
+| `DateTime` | struct | `pub struct DateTime impl ops::Eq, ops::Order, hash::Hash` | A calendar date and wall-clock time together with a UTC offset in seconds. |
+| `DateTime.now_utc` | fn | `pub fn DateTime.now_utc(): DateTime` | Returns the current wall-clock date and time in UTC. |
+| `DateTime.now_local` | fn | `pub fn DateTime.now_local(): DateTime` | Returns the current wall-clock date and time in the system's local timezone. |
+| `DateTime.from_unix_secs` | fn | `pub fn DateTime.from_unix_secs(secs: i64, nanos: u32): DateTime` | Converts Unix seconds and subsecond nanoseconds to a UTC `DateTime`. |
+| `DateTime.to_unix_secs` | fn | `pub fn DateTime.to_unix_secs(self: &Self): i64` | Converts this calendar date-time back to whole Unix seconds (accounting for `utc_offset_secs`). |
+| `DateTime.eq` | fn | `pub fn DateTime.eq(self: &Self, other: &DateTime): bool` | Equality check between two `DateTime` values. |
+| `DateTime.compare` | fn | `pub fn DateTime.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two `DateTime` values. |
+| `DateTime.hash` | fn | `pub fn DateTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the `DateTime` fields into `state`. |
