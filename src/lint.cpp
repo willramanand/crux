@@ -363,7 +363,8 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
     }
     const auto& package = program.units[0]->package_id;
     for (const auto& unit : program.units) {
-        if (unit->package_id != package || (only && unit->source != only)) {
+        if (unit->package_id != package || (only && unit->source != only) ||
+            (unit->shipped_std && !program.units[0]->shipped_std)) {
             continue;
         }
         Linter linter{*unit->source, out};
@@ -373,9 +374,7 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
             }
         }
         // The shipped std is linted only when it is the package being checked.
-        if (!unit->shipped_std || program.units[0]->shipped_std) {
-            unused_imports(program, *unit, out);
-        }
+        unused_imports(program, *unit, out);
     }
     return out;
 }

@@ -1373,6 +1373,7 @@ class TypeRehydrator {
         auto made = std::make_unique<Structure>();
         auto& instance = *made;
         instance.name = name;
+        instance.tuple = true;
         instance.fields.reserve(elements.size());
         bool borrows = false;
         bool copyable = true;
@@ -1783,6 +1784,10 @@ class TypeRehydrator {
 };
 
 Type preserve_type_metadata(const Type& existing, Type rehydrated) {
+    if (existing.form == Type::Parameter && rehydrated.form == Type::Named &&
+        existing.name == rehydrated.name) {
+        return existing;
+    }
     if (existing.form == Type::Parameter && rehydrated.form == Type::Parameter &&
         existing.name == rehydrated.name && existing.traits) {
         if (!rehydrated.traits) {
@@ -1901,7 +1906,28 @@ bool overlay_stmt(Stmt& st, uint32_t node_idx, const std::vector<FlatNode>& node
             return false;
         }
     }
-    if (!next_stmt(st.body.get()) || !next_stmt(st.otherwise.get()) ||
+    std::vector<GenericParam> scoped_generics;
+    const std::vector<GenericParam>* body_generics = generics;
+    if (st.kind == Stmt::ConstFor && st.const_for && !st.const_for->bounds.empty()) {
+        if (generics) {
+            scoped_generics = *generics;
+        }
+        scoped_generics.insert(scoped_generics.end(), st.const_for->bounds.begin(),
+                               st.const_for->bounds.end());
+        body_generics = &scoped_generics;
+    }
+    auto next_body_stmt = [&](Stmt* child) -> bool {
+        if (!child) {
+            return true;
+        }
+        if (ci == UINT32_MAX || !nodes[ci].is_stmt) {
+            return false;
+        }
+        const uint32_t cur = ci;
+        ci = nodes[ci].next_sibling;
+        return overlay_stmt(*child, cur, nodes, types, body_generics);
+    };
+    if (!next_body_stmt(st.body.get()) || !next_stmt(st.otherwise.get()) ||
         !next_stmt(st.increment.get())) {
         return false;
     }
@@ -2130,6 +2156,7 @@ struct BodyBuilder {
     TypeRehydrator& types;
     const std::vector<GenericParam>* generics = nullptr;
     Type fn_result{};
+    Function* active_fn = nullptr;
     struct BindingEntry {
         std::string_view name;
         int symbol = -1;
@@ -2141,6 +2168,19 @@ struct BodyBuilder {
     std::vector<bool> sym_mutable;
     int next_symbol = 0;
     std::vector<const Expr*> parsed_exprs;
+    std::vector<std::string> loop_labels;
+
+    int resolve_loop_depth(std::string_view label) const {
+        if (label.empty()) {
+            return -1;
+        }
+        for (size_t i = loop_labels.size(); i > 0; --i) {
+            if (loop_labels[i - 1] == label) {
+                return static_cast<int>(i - 1);
+            }
+        }
+        return -1;
+    }
 
     void index_parsed_expr(const Expr* e) {
         if (!e) {
@@ -2412,7 +2452,9 @@ struct BodyBuilder {
             break;
         case Stmt::While:
             st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
+            loop_labels.push_back(st->label);
             st->body = rebuild_stmt(src->body.get());
+            loop_labels.pop_back();
             break;
         case Stmt::Defer:
             st->body = rebuild_stmt(src->body.get());
@@ -2423,12 +2465,17 @@ struct BodyBuilder {
         case Stmt::Break:
         case Stmt::Continue:
             st->expr = rebuild_expr(src->expr.get(), Type{});
+            if (!st->label.empty()) {
+                st->loop_depth = resolve_loop_depth(st->label);
+            }
             break;
         case Stmt::For:
             push_scope();
             st->init = rebuild_stmt(src->init.get());
             st->condition = rebuild_expr(src->condition.get(), canonical_type("bool"));
+            loop_labels.push_back(st->label);
             st->body = rebuild_stmt(src->body.get());
+            loop_labels.pop_back();
             st->increment = rebuild_stmt(src->increment.get());
             pop_scope();
             break;
@@ -2811,6 +2858,17 @@ struct BodyBuilder {
             }
         } else if (e.kind == Expr::Borrow) {
             e.mutable_place = orig ? orig->mutable_place : (e.type.form == Type::MutableReference);
+        } else if (e.kind == Expr::RawAddress && !e.args.empty() && e.args[0] && active_fn) {
+            const Expr* root = e.args[0].get();
+            while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+                   !root->args.empty() && root->args[0] && !root->args[0]->type.reference()) {
+                root = root->args[0].get();
+            }
+            if (root->kind == Expr::Name && root->link_name.empty()) {
+                for (auto& p : active_fn->parameters) {
+                    p.raw_address = p.raw_address || p.symbol == root->symbol;
+                }
+            }
         } else if (e.kind == Expr::ArrayRepeat) {
             if (orig && orig->count) {
                 e.count = orig->count;
@@ -2826,8 +2884,19 @@ struct BodyBuilder {
                 const std::string_view base_name = strip_generic_args(e.type.name.str());
                 st = types.find_structure(base_name);
             }
-            if (orig && orig->field_names.size() == e.args.size()) {
+            if (orig && !orig->field_names.empty() && orig->field_names.size() <= e.args.size()) {
                 e.field_names = orig->field_names;
+                if (st && e.field_names.size() < e.args.size()) {
+                    for (const auto& f : st->fields) {
+                        if (std::find(orig->field_names.begin(), orig->field_names.end(), f.name) ==
+                            orig->field_names.end()) {
+                            e.field_names.push_back(f.name);
+                            if (e.field_names.size() == e.args.size()) {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             e.field_indices.clear();
             for (size_t fi = 0; fi < e.args.size(); ++fi) {
@@ -3114,7 +3183,9 @@ struct BodyBuilder {
             break;
         case Stmt::While:
             st->condition = take_expr(matched ? matched->condition.get() : nullptr);
+            loop_labels.push_back(st->label);
             st->body = take_stmt(matched ? matched->body.get() : nullptr);
+            loop_labels.pop_back();
             break;
         case Stmt::Defer:
             st->body = take_stmt(matched ? matched->body.get() : nullptr);
@@ -3125,6 +3196,9 @@ struct BodyBuilder {
         case Stmt::Break:
         case Stmt::Continue:
             st->expr = take_expr(matched ? matched->expr.get() : nullptr);
+            if (!st->label.empty()) {
+                st->loop_depth = resolve_loop_depth(st->label);
+            }
             break;
         case Stmt::For:
             push_scope();
@@ -3135,16 +3209,20 @@ struct BodyBuilder {
                 if (matched->condition) {
                     st->condition = take_expr(matched->condition.get());
                 }
+                loop_labels.push_back(st->label);
                 if (matched->body) {
                     st->body = take_stmt(matched->body.get());
                 }
+                loop_labels.pop_back();
                 if (matched->increment) {
                     st->increment = take_stmt(matched->increment.get());
                 }
             } else {
                 st->init = take_stmt(nullptr);
                 st->condition = take_expr(nullptr);
+                loop_labels.push_back(st->label);
                 st->body = take_stmt(nullptr);
+                loop_labels.pop_back();
                 st->increment = take_stmt(nullptr);
             }
             pop_scope();
@@ -3963,6 +4041,10 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
                     node.kind == Expr::MethodCall || node.kind == Expr::PointerMethod) {
                     return false;
                 }
+                if ((node.kind == Expr::Float || node.kind == Expr::Integer) &&
+                    (node.type_name == "f16" || node.type_name == "bf16")) {
+                    return false;
+                }
                 if (node.kind == Expr::Float && node.type_name == "f32") {
                     double fv = 0.0;
                     bool overflow = false;
@@ -4101,6 +4183,7 @@ struct StandaloneDeclSnapshot {
         Type result;
         std::optional<size_t> borrow_source;
         bool never_result = false;
+        bool receiver = false;
     };
     struct UnitSave {
         std::vector<StructSave> structs;
@@ -4168,7 +4251,8 @@ struct StandaloneDeclSnapshot {
             }
             us.fns.reserve(m.functions.size());
             for (const auto& f : m.functions) {
-                FnSave fs{f.link_name, f.generics, {}, f.result, f.borrow_source, f.never_result};
+                FnSave fs{f.link_name,     f.generics,     {},        f.result,
+                          f.borrow_source, f.never_result, f.receiver};
                 fs.param_types.reserve(f.parameters.size());
                 for (const auto& p : f.parameters) {
                     fs.param_types.push_back(p.type);
@@ -4239,6 +4323,7 @@ struct StandaloneDeclSnapshot {
                 f.result = std::move(fs.result);
                 f.borrow_source = fs.borrow_source;
                 f.never_result = fs.never_result;
+                f.receiver = fs.receiver;
             }
         }
         if (!had_structures) {
@@ -4557,6 +4642,9 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
         settle_program_traits(program);
         for (const auto& uptr : program.units) {
             for (auto& f : uptr->module.functions) {
+                if (f.name.find('.') != std::string::npos) {
+                    f.receiver = !f.parameters.empty() && f.parameters[0].name == "self";
+                }
                 if (!f.borrow_source && f.borrow_from.empty() && f.borrow_from_more.empty() &&
                     f.result.contains_borrow()) {
                     if (f.receiver && !f.parameters.empty() &&
@@ -4632,9 +4720,10 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             BodyBuilder builder{program,    *program.units[u],
                                 u,          lookup_tables,
                                 unit_types, &f.generics,
-                                f.result,   {},
+                                f.result,   &f,
                                 {},         {},
-                                0,          {}};
+                                {},         0,
+                                {},         {}};
             builder.index_parsed_stmt(saved_body.get());
             builder.sort_parsed_exprs();
             builder.push_scope();

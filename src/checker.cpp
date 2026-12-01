@@ -22524,12 +22524,9 @@ class Checker {
         };
         const std::vector<std::pair<Function*, Constant*>> order = const_order(const_fns);
         std::unordered_set<std::string> meta_const_fns;
-        for (const auto& [next, constant] : order) {
-            if (next) {
-                check_body(*next);
-                if (next->body && has_meta_stmt(has_meta_stmt, *next->body)) {
-                    meta_const_fns.insert(next->name);
-                }
+        for (const Function* cf : const_fns) {
+            if (cf->body && has_meta_stmt(has_meta_stmt, *cf->body)) {
+                meta_const_fns.insert(cf->name);
             }
         }
         // Transitive closure over calls between const_fns.
@@ -22601,7 +22598,9 @@ class Checker {
             }
         }
         for (const auto& [next, constant] : order) {
-            if (!next && !deferred_constants.contains(constant)) {
+            if (next) {
+                check_body(*next);
+            } else if (!deferred_constants.contains(constant)) {
                 const Unwind restore(*this);
                 check_constant(*constant);
             }

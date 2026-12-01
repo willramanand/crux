@@ -108,8 +108,9 @@ void append_unit(Facts& facts, const Unit& unit, const std::string& name, uint32
         // Visibility word: 0 private, 1 pub, 2 pub(pkg) (D1106).
         auto declare = [&](uint32_t kind, const std::string& name, bool pub, Span span) {
             const uint32_t visibility = !pub ? 0U : module.is_pkg_only(name) ? 2U : 1U;
-            decls.insert(decls.end(),
-                         {kind, table.id(name), visibility, narrow(span.start), narrow(span.end)});
+            const uint32_t start = narrow(span.start);
+            const uint32_t end = std::max(start, narrow(span.end));
+            decls.insert(decls.end(), {kind, table.id(name), visibility, start, end});
             ++decl_count;
         };
         // Loader::symbol's search order; statics last (HX1.4).
