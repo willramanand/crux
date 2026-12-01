@@ -1567,7 +1567,7 @@ fn interpolated(g: &mut G, start: usize, te: usize): u32 fails Stop {
         return err(bail(g));
     }
     var holes = ArrayList<u32>.new();
-    lex::holes(g.src, start, g.nesting, &mut holes);
+    lex::holes_cached(g.src, start, g.nesting, &mut (*g.a).interp, &mut holes);
     g.text_literals = true;
     let n = holes.len() / 3;
     // Each segment's decoded text (string ids) and whether it is empty, n + 1 of each.
@@ -1696,10 +1696,8 @@ fn interpolation_join(g: &mut G, left: u32, right: u32, start: usize, te: usize)
 /// same AST (C++ `lex_range` + `Parser inner`; its state does not flow back).
 fn hole_expression(g: &mut G, open: usize, split: usize): u32 fails Stop {
     var toks = Tokens.new();
-    // FRICTION(P3-F5): no empty Slice value -> a 1-element array sliced to 0.
-    let none: u32[1] = [0];
     let src = g.src;
-    let status = lex::lex(&mut toks, src, open + 1, split, none[0..0], g.nesting);
+    let status = lex::lex_hole(&mut toks, src, open + 1, split, g.nesting, &(*g.a).interp);
     if (status != lex::lexed || toks.kinds.len() <= 1) {
         return err(bail(g));
     }
@@ -5138,6 +5136,9 @@ fn declaration(g: &mut G, m: &mut Lists, module_name: u32, started: &mut bool) f
         let from = g.list.len();
         discard try generic_params(g);
         let generic = g.list.len() > from;
+        if (reflect_struct && generic) {
+            return err(bail(g));
+        }
         var generics = ArrayList<u32>.new();
         for (var i = from; i < g.list.len(); i += 1) {
             let p = g.list[i];
@@ -5953,6 +5954,7 @@ const arg_choice: u32 = 6;
 const arg_embed_path: u32 = 7;
 const arg_symbol: u32 = 8;
 const arg_feature_list: u32 = 9;
+const arg_target_list: u32 = 10;
 
 // C++ `annotations::Target` bits.
 const at_struct: u32 = 2;
@@ -6162,7 +6164,7 @@ fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
             choice.extend_from_slice((*g.a).string_bytes(text));
             valid = registry(g, spelled.as_slice(), choice.as_slice(), 3) == 1;
         }
-    } else if (argument == arg_embed_path) {
+    } else if (argument == arg_embed_path || argument == arg_target_list) {
         valid = false;
     } else if (argument == arg_symbol || argument == arg_feature_list) {
         valid = has_text;

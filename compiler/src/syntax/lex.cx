@@ -212,6 +212,51 @@ pub struct Tokens {
     limit: usize;
 }
 
+/// Pre-scanned interpolated literals in strictly increasing source-start order, shared across
+/// nested `hole_expression` parses so deeply nested `$"{...}"` / `$"""..."""` stay O(N).
+pub struct InterpScans {
+    pub starts: ArrayList<u32>;
+    pub ends: ArrayList<u32>;
+    pub hole_first: ArrayList<u32>;
+    pub hole_count: ArrayList<u32>;
+    pub triples: ArrayList<u32>;
+}
+
+pub fn InterpScans.new(): InterpScans {
+    return InterpScans {
+        starts: ArrayList<u32>.new(),
+        ends: ArrayList<u32>.new(),
+        hole_first: ArrayList<u32>.new(),
+        hole_count: ArrayList<u32>.new(),
+        triples: ArrayList<u32>.new(),
+    };
+}
+
+pub fn InterpScans.clear(self: &mut InterpScans) {
+    self.starts.clear();
+    self.ends.clear();
+    self.hole_first.clear();
+    self.hole_count.clear();
+    self.triples.clear();
+}
+
+fn InterpScans.find(self: &InterpScans, start: u32): i64 {
+    var lo: usize = 0;
+    var hi = self.starts.len();
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        let v = self.starts[mid];
+        if (v < start) {
+            lo = mid + 1;
+        } else if (v > start) {
+            hi = mid;
+        } else {
+            return mid as i64;
+        }
+    }
+    return -1;
+}
+
 pub fn Tokens.new(): Tokens {
     return Tokens {
         kinds: ArrayList<u8>.new(),
@@ -235,6 +280,20 @@ pub fn Tokens.new(): Tokens {
 /// (a skip out of order or bounds, not a `{..}`, or crossed by a comment / literal; C++ nullopt).
 /// The caller bounds `src.len()` to u32 and `from <= to <= src.len()`.
 pub fn lex(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, skips: Slice<u32>, limit: usize): u32 {
+    var empty_scans = InterpScans.new();
+    return lex_impl(t, src, from, to, skips, limit, &empty_scans, false);
+}
+
+/// Lexes an interpolation hole's expression `[from, to)`, reusing `scans` for any nested
+/// interpolated literals so deeply nested `$"{...}"` lex in linear time.
+pub fn lex_hole(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, limit: usize,
+                scans: &InterpScans): u32 {
+    let none: u32[1] = [0];
+    return lex_impl(t, src, from, to, none[0..0], limit, scans, true);
+}
+
+fn lex_impl(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, skips: Slice<u32>, limit: usize,
+            scans: &InterpScans, has_scans: bool): u32 {
     t.kinds.clear();
     t.starts.clear();
     t.ends.clear();
@@ -246,7 +305,8 @@ pub fn lex(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, skips: Slice<
     t.error_end = 0;
     t.limit = limit;
     t.names.reset();
-    let guess = (to - from) / 4 + 1;
+    let raw_guess = (to - from) / 4 + 1;
+    let guess: usize = if (raw_guess > 4096) { 4096 } else { raw_guess };
     t.kinds.reserve(guess);
     t.starts.reserve(guess);
     t.ends.reserve(guess);
@@ -260,7 +320,7 @@ pub fn lex(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, skips: Slice<
             src[stop - 1] != b'}') {
             return refused;
         }
-        if (range(t, src, i, start) == false) {
+        if (range(t, src, i, start, scans, has_scans) == false) {
             return failed;
         }
         // The End token sits where the scan stopped: past the span start means a comment or a
@@ -277,7 +337,7 @@ pub fn lex(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, skips: Slice<
         i = stop;
         k += 2;
     }
-    if (range(t, src, i, to) == false) {
+    if (range(t, src, i, to, scans, has_scans) == false) {
         return failed;
     }
     return lexed;
@@ -762,7 +822,8 @@ fn char_scan(src: Slice<u8>, start: usize): Scan {
 }
 
 // `scan_hole`: the hole from its `{` at `open`; `end` = index of its closing `}`.
-fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize): Scan {
+fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize, scans: &mut InterpScans,
+        collect: bool): Scan {
     let n = src.len();
     var i = open + 1;
     var depth: usize = 0;
@@ -784,7 +845,7 @@ fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize): Scan {
             }
             i = close + 2;
         } else if (c == b'$' && at(src, i + 1) == b'"') {
-            let inner = interpolated(src, i, nesting + 1, limit);
+            let inner = interpolated_collect(src, i, nesting + 1, limit, scans, collect);
             if (bad(inner)) {
                 return inner;
             }
@@ -848,8 +909,23 @@ fn hole(src: Slice<u8>, open: usize, nesting: usize, limit: usize): Scan {
 // `scan_interpolated_body`: `$"..."` / `$"""..."""` from its `$`. `{{` / `}}` = literal
 // braces, a lone `}` = E0007; escapes only in `$"..."`. Nesting deeper than `limit` = E0002.
 fn interpolated(src: Slice<u8>, start: usize, nesting: usize, limit: usize): Scan {
+    var unused = InterpScans.new();
+    return interpolated_collect(src, start, nesting, limit, &mut unused, false);
+}
+
+fn interpolated_collect(src: Slice<u8>, start: usize, nesting: usize, limit: usize,
+                        scans: &mut InterpScans, collect: bool): Scan {
     if (nesting > limit) {
         return fail(.nesting, start, start + 2);
+    }
+    var scan_idx: usize = 0;
+    var local_holes = ArrayList<u32>.new();
+    if (collect) {
+        scan_idx = scans.starts.len();
+        scans.starts.push(start as u32);
+        scans.ends.push(0);
+        scans.hole_first.push(0);
+        scans.hole_count.push(0);
     }
     let n = src.len();
     var i = start + 1;
@@ -858,64 +934,106 @@ fn interpolated(src: Slice<u8>, start: usize, nesting: usize, limit: usize): Sca
         i += 1;
         quotes += 1;
     }
+    var lit_end: usize = n;
     if (quotes == 2) {
-        return ok(i);
-    }
-    let raw = quotes >= 3;
-    while (true) {
-        if (i >= n) {
-            return fail(.interp_unterminated, start, i);
-        }
-        let c = src[i];
-        if (c == b'"') {
-            if (raw == false) {
-                return ok(i + 1);
+        lit_end = i;
+    } else {
+        let raw = quotes >= 3;
+        while (true) {
+            if (i >= n) {
+                return fail(.interp_unterminated, start, i);
             }
-            var run: usize = 0;
-            while (i < n && src[i] == b'"') {
-                i += 1;
-                run += 1;
-            }
-            if (run > quotes) {
-                return fail(.raw_close_run, i - run, i);
-            }
-            if (run == quotes) {
-                return ok(i);
-            }
-        } else if (raw == false && newline(c)) {
-            return fail(.text_newline, start, i);
-        } else if (raw == false && c == b'\\') {
-            i += 1;
-            if (i >= n || newline(src[i])) {
-                return fail(.text_escape_newline, start, i);
-            }
-            if (src[i] == b'u' && at(src, i + 1) == b'{') {
-                while (i < n && src[i] != b'}' && src[i] != b'"' && src[i] != b'\n') {
-                    i += 1;
+            let c = src[i];
+            if (c == b'"') {
+                if (raw == false) {
+                    lit_end = i + 1;
+                    break;
                 }
+                var run: usize = 0;
+                while (i < n && src[i] == b'"') {
+                    i += 1;
+                    run += 1;
+                }
+                if (run > quotes) {
+                    return fail(.raw_close_run, i - run, i);
+                }
+                if (run == quotes) {
+                    lit_end = i;
+                    break;
+                }
+            } else if (raw == false && newline(c)) {
+                return fail(.text_newline, start, i);
+            } else if (raw == false && c == b'\\') {
+                i += 1;
+                if (i >= n || newline(src[i])) {
+                    return fail(.text_escape_newline, start, i);
+                }
+                if (src[i] == b'u' && at(src, i + 1) == b'{') {
+                    while (i < n && src[i] != b'}' && src[i] != b'"' && src[i] != b'\n') {
+                        i += 1;
+                    }
+                }
+                i += 1;
+            } else if ((c == b'{' || c == b'}') && at(src, i + 1) == c) {
+                i += 2;
+            } else if (c == b'}') {
+                return fail(.interp_brace, i, i + 1);
+            } else if (c == b'{') {
+                let inner = hole(src, i, nesting, limit, scans, collect);
+                if (bad(inner)) {
+                    return inner;
+                }
+                if (collect) {
+                    local_holes.push(i as u32);
+                    local_holes.push(inner.from as u32);
+                    local_holes.push(inner.end as u32);
+                }
+                i = inner.end + 1;
+            } else {
+                i += 1;
             }
-            i += 1;
-        } else if ((c == b'{' || c == b'}') && at(src, i + 1) == c) {
-            i += 2;
-        } else if (c == b'}') {
-            return fail(.interp_brace, i, i + 1);
-        } else if (c == b'{') {
-            let inner = hole(src, i, nesting, limit);
-            if (bad(inner)) {
-                return inner;
-            }
-            i = inner.end + 1;
-        } else {
-            i += 1;
         }
     }
-    return fail(.interp_unterminated, start, i);
+    if (collect) {
+        scans.ends[scan_idx] = lit_end as u32;
+        scans.hole_first[scan_idx] = scans.triples.len() as u32;
+        scans.hole_count[scan_idx] = (local_holes.len() / 3) as u32;
+        scans.triples.extend_from_slice(local_holes.as_slice());
+    }
+    return ok(lit_end);
+}
+
+/// The top-level holes of the interpolated literal at `start`, reading/populating `scans` so
+/// nested levels complete in linear time.
+pub fn holes_cached(src: Slice<u8>, start: usize, limit: usize, scans: &mut InterpScans,
+                    out: &mut ArrayList<u32>) {
+    out.clear();
+    var idx = scans.find(start as u32);
+    if (idx < 0) {
+        scans.clear();
+        let res = interpolated_collect(src, start, 0, limit, scans, true);
+        if (bad(res)) {
+            scans.clear();
+            return;
+        }
+        idx = scans.find(start as u32);
+        if (idx < 0) {
+            return;
+        }
+    }
+    let first = scans.hole_first[idx as usize] as usize;
+    let count = scans.hole_count[idx as usize] as usize;
+    let total = count * 3;
+    for (var k: usize = 0; k < total; k += 1) {
+        out.push(scans.triples[first + k]);
+    }
 }
 
 /// The top-level holes of the interpolated literal at `start` (a lexed token, so it scans
 /// clean): one (open `{`, split, close `}`) triple per hole, C++ `scan_interpolated` order;
 /// split = the first depth-0 `,` / `:` (D604), else close.
 pub fn holes(src: Slice<u8>, start: usize, limit: usize, out: &mut ArrayList<u32>) {
+    var empty = InterpScans.new();
     out.clear();
     let n = src.len();
     var i = start + 1;
@@ -953,7 +1071,7 @@ pub fn holes(src: Slice<u8>, start: usize, limit: usize, out: &mut ArrayList<u32
         } else if ((c == b'{' || c == b'}') && at(src, i + 1) == c) {
             i += 2;
         } else if (c == b'{') {
-            let h = hole(src, i, 1, limit);
+            let h = hole(src, i, 1, limit, &mut empty, false);
             if (bad(h)) {
                 return;
             }
@@ -1116,7 +1234,8 @@ fn operator(src: Slice<u8>, i: usize): usize {
 }
 
 // `lex_range`: tokens of src[from..to) then End; false after recording the first error.
-fn range(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize): bool {
+fn range(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize, scans: &InterpScans,
+         has_scans: bool): bool {
     let n = src.len();
     var i = from;
     while (i < to) {
@@ -1158,11 +1277,19 @@ fn range(t: &mut Tokens, src: Slice<u8>, from: usize, to: usize): bool {
         if (c == b'$' && at(src, i + 1) == b'"') {
             // Interpolated `$"..."` / `$"""..."""`: one Text token; the parser splits it.
             kind = text;
-            let s = interpolated(src, start, 0, t.limit);
-            if (bad(s)) {
-                return t.fail(s);
+            var hit_idx: i64 = -1;
+            if (has_scans) {
+                hit_idx = scans.find(start as u32);
             }
-            i = s.end;
+            if (hit_idx >= 0 && scans.ends[hit_idx as usize] as usize <= to) {
+                i = scans.ends[hit_idx as usize] as usize;
+            } else {
+                let s = interpolated(src, start, 0, t.limit);
+                if (bad(s)) {
+                    return t.fail(s);
+                }
+                i = s.end;
+            }
         } else if (c == b'"' && starts(src, i, "\"\"\"")) {
             kind = text;
             let s = raw_text(src, start);
