@@ -326,11 +326,6 @@ std::vector<fs::path> parse_c_source_depfile(std::string_view content, const fs:
                                    std::to_string(max_c_source_depfile_deps) + ")");
         }
         const fs::path raw_dep(token);
-        for (const auto& seg : raw_dep) {
-            if (seg == "..") {
-                fail_cs("PKG0001", "[c-source] depfile contains parent traversal '..'");
-            }
-        }
         const fs::path candidate = raw_dep.is_absolute() ? raw_dep : (source_base / raw_dep);
         std::error_code ec;
         const auto canon = fs::weakly_canonical(candidate, ec);
@@ -344,6 +339,13 @@ std::vector<fs::path> parse_c_source_depfile(std::string_view content, const fs:
         if (!in_source && !in_system) {
             fail_cs("PKG0001",
                     "[c-source] header escapes dependency root: " + sanitize_error_output(token));
+        }
+        if (!raw_dep.is_absolute() || !in_system) {
+            for (const auto& seg : raw_dep) {
+                if (seg == "..") {
+                    fail_cs("PKG0001", "[c-source] depfile contains parent traversal '..'");
+                }
+            }
         }
         if (in_source && std::find(deps.begin(), deps.end(), canon) == deps.end()) {
             deps.push_back(canon);

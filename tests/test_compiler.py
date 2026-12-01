@@ -25241,7 +25241,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         for annotation,code in [('@target::cpu("fast")','E0120'),('@target::os("posix")','E0121'),
                                 ('@target::os("win64")','E0121'),('@target::arch("guess")','E0121'),
                                 ('@target::family("guess")','E0121'),('@target::os(1)','E0122'),
-                                ('@target::os("linux", "windows")','E0003'),('@json::object','E0901')]:
+                                ('@target::os("linux", "windows")','E0003'),('@layout::unknown','E0801')]:
             with self.subTest(annotation=annotation):
                 source=self.fixture('module invalid;@target::os("macos")'+annotation+' fn missing(){}')
                 data=self.envelope(self.invoke('check',source,'--target','windows-x64','--format','json'))
@@ -25475,7 +25475,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                 self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
         record=self.fixture('module record;enum E{@target::os("linux") @layout::align(8) a,b} fn main(){}')
         data=self.envelope(self.invoke('check',record,'--format','json'))
-        self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
+        self.assertEqual(data['diagnostics'][0]['code'],'E0801',data)
         record=self.fixture('module record;struct S{@target::os("linux") a:i32;} fn main(){}')
         data=self.envelope(self.invoke('check',record,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0122',data)
@@ -25600,7 +25600,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                                     'runtime::lang_item',  # D780: shipped std's StringView
                                     'runtime::builtin','runtime::print',  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
                                     'runtime::panic',  # RO.5: process panic hook
-                                    'meta::annotation',  # UA.1: user annotation declarations
+                                    'meta::annotation','meta::fields',  # UA.1 / UA.6: user annotations & field reflection
                                     'codegen::target_feature'})  # H7.4
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
@@ -25611,7 +25611,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                           'build::embed','build::embed_text',
                           'link::dllimport','link::name','runtime::lang_item',
                           'runtime::builtin','runtime::print','runtime::panic',
-                          'meta::annotation','codegen::target_feature'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'meta::annotation','meta::fields','codegen::target_feature'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against

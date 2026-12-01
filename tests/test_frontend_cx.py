@@ -8202,7 +8202,7 @@ def types_parity(cruxc, work, name, files, want, tails=(), std_want=()):
     project = work / name
     project.mkdir()
     for file, text in files.items():
-        (project / file).write_text(text, encoding="utf-8")
+        (project / file).write_text(text, encoding="utf-8", newline="\r\n")
     dumps, results, bodies_of = {}, {}, {}
     for side in ("cxx", "crux"):
         dump = work / f"types-{name}-{side}.dump"
@@ -8456,7 +8456,7 @@ def std_body_project(cruxc, work, name, files, bodies, failed, want, std_bodies)
     project = work / name
     project.mkdir()
     for file, text in files.items():
-        (project / file).write_text(text, encoding="utf-8")
+        (project / file).write_text(text, encoding="utf-8", newline="\r\n")
     texts, results = {}, {}
     for side in ("cxx", "crux"):
         dump = work / f"types-{name}-{side}.dump"
@@ -10195,7 +10195,7 @@ def borrow_fixture_parity(cruxc, work, tag, files, fns):
     project = work / f"borrow-{tag}"
     project.mkdir()
     for file, text in files.items():
-        (project / file).write_text(text, encoding="utf-8")
+        (project / file).write_text(text, encoding="utf-8", newline="\r\n")
     texts = {}
     codes = {code for code in fns.values() if code}
     for side in ("cxx", "crux"):
