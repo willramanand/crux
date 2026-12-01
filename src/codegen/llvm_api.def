@@ -238,5 +238,7 @@ CRUX_LLVM_INIT(LLVMInitializeRISCVAsmPrinter)
 // H6.1: foreign calling conventions (sysv64 / win64 / vectorcall) on fns and calls.
 CRUX_LLVM_FN(LLVMSetFunctionCallConv)
 CRUX_LLVM_FN(LLVMSetInstructionCallConv)
+// UA-11: constant named struct initializers (`%crux_user_* { ... }`) in LlvmSink.
+CRUX_LLVM_FN(LLVMConstNamedStruct)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

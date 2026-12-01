@@ -344,6 +344,10 @@ LLVMValueRef LlvmSink::init_value(IrType ir, const lowering::Init& init) {
         for (size_t i = 0; i < init.elements.size(); ++i) {
             fields.push_back(init_value(init.element->fields[i], init.elements[i]));
         }
+        if (init.element->named) {
+            return api.LLVMConstNamedStruct(type(init.element), fields.data(),
+                                            static_cast<unsigned>(fields.size()));
+        }
         return api.LLVMConstStructInContext(context, fields.data(),
                                             static_cast<unsigned>(fields.size()), 0);
     }

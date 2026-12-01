@@ -236,7 +236,7 @@ class TextSink final : public Sink {
         return globals.str();
     }
     std::string declarations_text() const {
-        return declarations.str();
+        return type_defs.str() + declarations.str();
     }
     std::string code_text() const {
         return code.str();
@@ -333,7 +333,7 @@ class TextSink final : public Sink {
     std::string datalayout, triple;
     // Mach-O has no COMDATs: a `linkonce_odr` definition there carries none.
     bool comdats;
-    std::ostringstream globals, declarations, code, frame, body;
+    std::ostringstream type_defs, globals, declarations, code, frame, body;
     // Every operand's spelling; a deque keeps the addresses Refs hold.
     std::deque<std::string> strings;
     std::unordered_map<std::string, Ref> interned;

@@ -46,7 +46,7 @@ std::string TextSink::finish() const {
     return "; Crux typed value lowering; runtime checks precede optimization\n" +
            (datalayout.empty() ? std::string()
                                : std::string("target datalayout = \"") + datalayout + "\"\n") +
-           std::string("target triple = \"") + triple + "\"\n" + globals.str() +
+           std::string("target triple = \"") + triple + "\"\n" + type_defs.str() + globals.str() +
            "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
            "declare ptr @crux_allocate(i64, i64, ptr, ptr, i32, i32)\n"
            "declare void @crux_deallocate(ptr, i64, i64, ptr)\n"
@@ -91,7 +91,7 @@ Ref TextSink::instruction(const std::string& instruction_text) {
 }
 
 void TextSink::named_type(IrType named_struct, IrType struct_body) {
-    declarations << named_struct.text() << " = type " << struct_body.text() << '\n';
+    type_defs << named_struct.text() << " = type " << struct_body.text() << '\n';
 }
 Ref TextSink::global(const std::string& name, const std::string& linkage, IrType type,
                      const Init& init) {
