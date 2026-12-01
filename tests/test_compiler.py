@@ -43342,7 +43342,10 @@ fn main(): i32 {
         )
 
         # 3. O2 IR gate: optimize the O2 CGUs with clang -O2 and compare normalized LLVM IR.
-        clang_bin = shutil.which('clang')
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang_bin = (benchmark_compile.cache_values(COMPILER.parent).get('CRUX_CLANG')
+                     or shutil.which('clang-23') or shutil.which('clang'))
         if not clang_bin and os.name == 'nt':
             candidate = Path(r'C:\Program Files\LLVM\bin\clang.exe')
             if candidate.exists():
@@ -43350,10 +43353,14 @@ fn main(): i32 {
         self.assertTrue(clang_bin, 'clang not found for O2 IR equivalence gate')
 
         objdump_bin = None
-        for cand in ('llvm-objdump', 'llvm-objdump-19', 'llvm-objdump-18', 'llvm-objdump-17'):
+        for cand in ('llvm-objdump-23', 'llvm-objdump', 'llvm-objdump-19', 'llvm-objdump-18', 'llvm-objdump-17'):
             objdump_bin = shutil.which(cand)
             if objdump_bin:
                 break
+        if not objdump_bin and clang_bin:
+            sibling = Path(clang_bin).with_name('llvm-objdump' + ('.exe' if os.name == 'nt' else ''))
+            if sibling.exists():
+                objdump_bin = str(sibling)
         if not objdump_bin and os.name == 'nt':
             candidate = Path(r'C:\Program Files\LLVM\bin\llvm-objdump.exe')
             if candidate.exists():
