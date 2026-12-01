@@ -154,7 +154,7 @@ def main():
         "-I", str(src_root / "lib" / "includes"),
         "-I", str(src_root / "tests" / "munit"),
         "-D_CRT_SECURE_NO_WARNINGS" if os.name == "nt" else "-D_GNU_SOURCE",
-        *(["-Dssize_t=__int64"] if os.name == "nt" else ["-DHAVE_UNISTD_H=1"]),
+        *(["-Dssize_t=__int64"] if os.name == "nt" else ["-DHAVE_UNISTD_H=1", "-DHAVE_ARPA_INET_H=1", "-DHAVE_NETINET_IN_H=1"]),
     ]
 
     def compile_test(rel):

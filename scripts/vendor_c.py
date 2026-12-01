@@ -408,7 +408,7 @@ COMDAT_CONSTANT = re.compile(r"^(\?\?_C@_|__real@|__xmm@|__ymm@|__zmm@|"
 CXX_SYMBOL = re.compile(r"^(_Z|\?|__cxa_|__gxx_personality|_Unwind_Resume$|_CxxThrowException$|"
                         r"__CxxFrameHandler|__std_terminate$|__C_specific_handler$)")
 SANITIZER_SYMBOL = re.compile(
-    r"^(___?asan_|__sanitizer_|__sancov_|_asan_|__(?:start|stop)___sancov_|__(?:start|stop)_asan_)"
+    r"^(___?asan_|__sanitizer_|__sancov_|_asan_|__odr_asan_gen_|__(?:start|stop)___sancov_|__(?:start|stop)_asan_)"
 )
 # Undefined references every vendored archive may make: C runtime + OS libraries the final link
 # already provides (libc / msvcrt-ucrt / kernel32 / ws2_32 names; zlib-ng + AWS-LC need no more).

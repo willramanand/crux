@@ -3406,10 +3406,9 @@ class BorrowChecker {
             }
         }
     }
-    bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value) const {
-        if (arm.is_struct_pattern || std::any_of(e.arms.begin(), e.arms.end(), [](const auto& a) {
-                return a->is_struct_pattern;
-            })) {
+    bool match_arm_possible(const Expr& e, const MatchArm& arm, const Value& value,
+                            bool has_struct_pattern) const {
+        if (arm.is_struct_pattern || has_struct_pattern) {
             return true;
         }
         auto tags = tags_at(value, {});
@@ -5618,8 +5617,10 @@ class BorrowChecker {
             auto held_results = state.held_results();
             std::optional<State> joined;
             std::optional<Value> value;
+            const bool has_struct_pattern = std::any_of(
+                e.arms.begin(), e.arms.end(), [](const auto& a) { return a->is_struct_pattern; });
             for (const auto& arm : e.arms) {
-                if (!match_arm_possible(e, *arm, scrutinee)) {
+                if (!match_arm_possible(e, *arm, scrutinee, has_struct_pattern)) {
                     continue;
                 }
                 auto branch = state;
@@ -7284,9 +7285,11 @@ class BorrowChecker {
         }
         state.clear_held();
         freeze_guards(e, scrutinee);
+        const bool has_struct_pattern = std::any_of(
+            e.arms.begin(), e.arms.end(), [](const auto& a) { return a->is_struct_pattern; });
         for (size_t index = 0; index < e.arms.size(); ++index) {
             const auto& arm = e.arms[index];
-            if (!match_arm_possible(e, *arm, scrutinee)) {
+            if (!match_arm_possible(e, *arm, scrutinee, has_struct_pattern)) {
                 continue;
             }
             auto branch = state;

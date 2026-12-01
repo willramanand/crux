@@ -76,7 +76,9 @@ void end(Stage stage) noexcept;
 // pointer outlives the units it points into.
 class Scope {
   public:
-    Scope(Stage stage, uint64_t total) : stage_(stage), active_(enabled()) {
+    Scope(Stage stage, uint64_t total)
+        : stage_(stage), active_(enabled() && state.stage.load(std::memory_order_relaxed) !=
+                                                  static_cast<uint8_t>(stage)) {
         if (active_) {
             begin(stage, total);
         }
