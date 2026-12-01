@@ -29111,6 +29111,36 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json")
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    def test_env_current_exe(self):
+        # V-004: std::env::current_exe returns the path of the running executable.
+        source = self.fixture(textwrap.dedent("""\
+            module main;
+            import std::env;
+            import std::io;
+            fn main(): i32 {
+                match env::current_exe() {
+                    ok(p) => {
+                        var out = io::stdout();
+                        discard io::write_all(&mut out, p.as_bytes());
+                        return 0;
+                    },
+                    err(e) => { return 1; },
+                }
+            }
+            """))
+        executable = source.parent / ("cur_exe" + (".exe" if os.name == "nt" else ""))
+        built = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(built.returncode, 0, self.envelope(built))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 0, run)
+        reported = Path(run.stdout.strip())
+        self.assertTrue(reported.is_file(), f"reported exe does not exist: {reported}")
+        self.assertEqual(reported.resolve(), executable.resolve())
+        for target in ("windows-x64", "linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                checked = self.invoke("check", source, "--target", target, "--format", "json")
+                self.assertEqual(checked.returncode, 0, self.envelope(checked))
+
     PATH_PROGRAM = """\
         module main;
         import std::io;
