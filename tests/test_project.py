@@ -1140,6 +1140,28 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(sorted(c['name'] for c in again['test_cases']),
                          ['added later','deep one','entry','never imported'])
 
+    def test_unit_test_cache_invalidation_when_only_test_blocks_change(self):
+        # V-003: editing or adding `test` blocks in a non-entry module must rebuild the entry CGU's
+        # test table even when every public interface is unchanged and `.crux/compiler` is warm.
+        app=self.new('unit-test-cache-v003',library=True)
+        (app/'src/lib.cx').write_text('module app; import sub;\npub fn run(): i32 { return sub::helper(); }\n')
+        (app/'src/sub.cx').write_text('module sub;\npub fn helper(): i32 { return 7; }\n'
+                                      'test "old_name" { assert(helper() == 7); }\n')
+        first=self.invoke('test','old_name','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([(c['module'],c['name'],c['status']) for c in first['test_cases']],
+                         [('sub','old_name','pass')])
+        (app/'src/sub.cx').write_text('module sub;\npub fn helper(): i32 { return 7; }\n'
+                                      'test "new_name" { assert(helper() == 7); }\n'
+                                      'test "added_name" { assert(helper() == 7); }\n')
+        second=self.invoke('test','new_name','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([(c['module'],c['name'],c['status']) for c in second['test_cases']],
+                         [('sub','new_name','pass')])
+        self.assertEqual(second['test_summary']['filtered'],1)
+        shutil.rmtree(app/'.crux/build/dev/tests')
+        third=self.invoke('test','added_name','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([(c['module'],c['name'],c['status']) for c in third['test_cases']],
+                         [('sub','added_name','pass')])
+
     def test_unit_tests_skip_target_gated_modules(self):
         # RF1.b (F-005, D1030): `@target::os(..)` before `module` gates the whole module, so
         # `crux test` (which loads every src/ module) skips one for another OS: its missing

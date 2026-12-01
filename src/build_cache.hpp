@@ -67,6 +67,9 @@ struct CguKeyContext {
     std::string library = {};
     // P2 a3: the O2 CGU strategy (`whole` / `module`); keyed only when optimizing.
     std::string cgus = {};
+    // V-003: --test / --bench builds emit the root-package test/bench table in the entry CGU.
+    bool test_build = false;
+    bool bench_build = false;
 };
 // The per-unit part of cgu_keys (raw 32-byte BLAKE3 of "crux-cgu-unit-4" and the unit's source,
 // path, package, runtime path, module name, embeds, condition inputs, symbol import identities
@@ -92,15 +95,16 @@ class UnitInputs {
     const std::vector<std::string>* precomputed;
     std::vector<std::optional<std::string>> inputs;
 };
-// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-8", the
+// One key per CGU of `cgus`, in CGU order: keyed BLAKE3 under `secret` of "crux-cgu-11", the
 // context (at O2 with the CGU strategy, P2 a3), and per unit the CGU lowers (one, or every unit for
 // the whole-program CGU) its unit input (unit_input_digest: source path, package id, runtime path,
 // module name, source bytes, condition inputs (H5.3a) plus the module name, package id and
 // interface surface hash (P2 b5) of each direct import); for a unit CGU the same for each
-// provider unit and the transitive layout of its instances' type arguments (PF1.a); then the
-// entry flag, bucket and bucket count. Fields are length-prefixed, so no two inputs share an
-// encoding. A CGU of Partition::cross_unit_inline is looked up and stored under copy_key of this
-// key instead (P2 a4). Calls interface_surface_hash (single thread).
+// provider unit and the transitive layout of its instances' type arguments (PF1.a); for the entry
+// CGU under --test/--bench the root-package test/bench table, otherwise the StartupHooks inputs;
+// then the entry flag, bucket and bucket count. Fields are length-prefixed, so no two inputs share
+// an encoding. A CGU of Partition::cross_unit_inline is looked up and stored under copy_key of
+// this key instead (P2 a4). Calls interface_surface_hash (single thread).
 std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus, UnitInputs& inputs);
 // P2 a4 (D-P2.31): the key of a CGU of Partition::cross_unit_inline (O2 per-module, D-P2.30),

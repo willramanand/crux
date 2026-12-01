@@ -1915,7 +1915,7 @@ static int run_compiler(int argc, char** argv) {
                  option, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
-                 o2_cgus_name(o2_cgus())},
+                 o2_cgus_name(o2_cgus()), test_build, bench_build},
                 program, cgus, unit_input);
             // P2 b8: no manifest = no reuse and no early cutoff (its interface-keyed entries are
             // what a cutoff hits); the one this build writes starts fresh, as a clean build's.

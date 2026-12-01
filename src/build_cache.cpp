@@ -417,9 +417,10 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
-    // 10: user annotations (UA.1), 9: owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on
-    // top of b5; a4: copies keyed by copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-10\n");
+    // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
+    // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
+    // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
+    base.update("crux-cgu-11\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -479,6 +480,69 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 }
                 field(hasher, "layouts");
                 field(hasher, hash_bytes(layouts));
+            }
+            if (cgu.entry && !program.units.empty()) {
+                if (context.test_build || context.bench_build) {
+                    const auto& root = *program.units[0];
+                    field(hasher, context.bench_build ? "entry-benches" : "entry-tests");
+                    for (const auto& unit : program.units) {
+                        if (unit->shipped_std || unit->package_id != root.package_id) {
+                            continue;
+                        }
+                        for (const auto& f : unit->module.functions) {
+                            if (context.test_build && f.test) {
+                                field(hasher, "t");
+                                field(hasher, unit->module.name);
+                                field(hasher, f.link_name);
+                                field(hasher, f.test_panics);
+                                field(hasher, f.test_name);
+                            } else if ((context.test_build || context.bench_build) && f.bench) {
+                                field(hasher, "b");
+                                field(hasher, unit->module.name);
+                                field(hasher, f.link_name);
+                                field(hasher, f.test_name);
+                            }
+                        }
+                    }
+                } else if (context.library.empty()) {
+                    const bool posix =
+                        program.target && std::string_view{program.target->os} != "windows";
+                    bool args = false, ignore_sigpipe = false, main_thread = false,
+                         executable = false;
+                    for (const auto& unit : program.units) {
+                        if (unit->shipped_std) {
+                            const std::string_view name = unit->module.name;
+                            args = args || (posix && name == "std.env");
+                            ignore_sigpipe = ignore_sigpipe ||
+                                             (posix && (name == "std.io" ||
+                                                        name.starts_with("std.io.")));
+                            main_thread = main_thread || name == "std.thread";
+                            executable =
+                                executable || name == "std.crash" || name == "std.os.signal";
+                        }
+                    }
+                    std::string panic_hook;
+                    bool panic_hook_external = false;
+                    for (const auto& unit : program.units) {
+                        for (const auto& f : unit->module.functions) {
+                            if (f.panic_hook) {
+                                panic_hook = f.link_name;
+                                panic_hook_external = std::none_of(
+                                    cgu.fns.begin(), cgu.fns.end(),
+                                    [&](const auto& entry) { return entry.function == &f; });
+                                break;
+                            }
+                        }
+                        if (!panic_hook.empty()) {
+                            break;
+                        }
+                    }
+                    field(hasher, "entry-hooks");
+                    field(hasher, std::string(1, args ? '1' : '0') +
+                                      (ignore_sigpipe ? '1' : '0') + (main_thread ? '1' : '0') +
+                                      (executable ? '1' : '0') + (panic_hook_external ? '1' : '0'));
+                    field(hasher, panic_hook);
+                }
             }
         }
         field(hasher, cgu.entry ? "entry=1" : "entry=0");
