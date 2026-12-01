@@ -513,9 +513,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                         if (unit->shipped_std) {
                             const std::string_view name = unit->module.name;
                             args = args || (posix && name == "std.env");
-                            ignore_sigpipe = ignore_sigpipe ||
-                                             (posix && (name == "std.io" ||
-                                                        name.starts_with("std.io.")));
+                            ignore_sigpipe =
+                                ignore_sigpipe ||
+                                (posix && (name == "std.io" || name.starts_with("std.io.")));
                             main_thread = main_thread || name == "std.thread";
                             executable =
                                 executable || name == "std.crash" || name == "std.os.signal";
@@ -538,9 +538,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                         }
                     }
                     field(hasher, "entry-hooks");
-                    field(hasher, std::string(1, args ? '1' : '0') +
-                                      (ignore_sigpipe ? '1' : '0') + (main_thread ? '1' : '0') +
-                                      (executable ? '1' : '0') + (panic_hook_external ? '1' : '0'));
+                    field(hasher, std::string(1, args ? '1' : '0') + (ignore_sigpipe ? '1' : '0') +
+                                      (main_thread ? '1' : '0') + (executable ? '1' : '0') +
+                                      (panic_hook_external ? '1' : '0'));
                     field(hasher, panic_hook);
                 }
             }
