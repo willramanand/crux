@@ -1,0 +1,1391 @@
+{
+ "schema_version": "crux-build-benchmark/1",
+ "label": "p2-b8-classic-100k",
+ "invocation": [
+  "C:\\repos\\cairn\\.claude\\worktrees\\p3-23\\scripts\\benchmark_builds.py",
+  "--crux",
+  "C:/repos/cairn/.claude/worktrees/p3-23/build-release/crux.exe",
+  "--work",
+  "C:\\repos\\tmp\\p2-signoff\\classic-100k",
+  "--out",
+  "C:\\repos\\cairn\\.claude\\worktrees\\p3-23\\benchmarks\\performance\\2026-11-30\\windows-builds-p2-b8-classic-100k.json",
+  "--label",
+  "p2-b8-classic-100k",
+  "--tools",
+  "crux,cpp",
+  "--wait-idle",
+  "25",
+  "--max-wait",
+  "1.0",
+  "--samples",
+  "5",
+  "--samples-1m",
+  "3",
+  "--sizes",
+  "100k",
+  "--opts",
+  "O0",
+  "--scenarios",
+  "noop,link-only,one-body,public,cold",
+  "--include",
+  "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\include|C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\include|C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\VS\\include|C:\\Program Files (x86)\\Windows Kits\\10\\include\\10.0.26100.0\\ucrt|C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\um|C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\shared|C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\winrt|C:\\Program Files (x86)\\Windows Kits\\10\\\\include\\10.0.26100.0\\\\cppwinrt|C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\include\\um",
+  "--lib",
+  "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\ATLMFC\\lib\\x64|C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.51.36231\\lib\\x64|C:\\Program Files (x86)\\Windows Kits\\NETFXSDK\\4.8.1\\lib\\um\\x64|C:\\Program Files (x86)\\Windows Kits\\10\\lib\\10.0.26100.0\\ucrt\\x64|C:\\Program Files (x86)\\Windows Kits\\10\\\\lib\\10.0.26100.0\\\\um\\x64"
+ ],
+ "started_utc": "2026-11-30T22:06:52+00:00",
+ "finished_utc": "2026-11-30T22:15:53+00:00",
+ "harness_sha256": "61e5bb2bc18be9dd6732e0077eff7e60ddbb58c80c7da14aacdcfa5b04a7f542",
+ "host": {
+  "os": "windows",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "logical_cpus": 32,
+  "python": "3.13.14",
+  "wsl": false,
+  "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "memory_bytes": 68387885056
+ },
+ "load": [
+  {
+   "when": "2026-11-30T22:07:12+00:00",
+   "size": "100k",
+   "opt": "O0",
+   "cpu_percent": 18.0,
+   "busy_processes": {
+    "ninja": 1
+   },
+   "contended": true,
+   "waited_s": 15
+  },
+  {
+   "when": "end",
+   "cpu_percent": 6.0,
+   "busy_processes": {
+    "ninja": 1,
+    "crux": 1
+   }
+  }
+ ],
+ "settings": {
+  "seed": 1,
+  "sizes": [
+   "100k"
+  ],
+  "opts": [
+   "O0"
+  ],
+  "opts_1m": [
+   "O0"
+  ],
+  "shape": "classic",
+  "command": "build",
+  "jobs": 32,
+  "scenarios": [
+   "noop",
+   "link-only",
+   "one-body",
+   "public",
+   "cold"
+  ],
+  "samples": 5,
+  "samples_1m": 3,
+  "order_seed": 1729,
+  "timeout_s": null,
+  "wait_idle": 25.0,
+  "max_wait_s": 1.0,
+  "quiet_cpu": 25.0,
+  "lease": null,
+  "measure_version": 1,
+  "baseline_cache": null,
+  "baseline_version": null,
+  "budgets": null,
+  "near_budget": null,
+  "clock": "wall",
+  "max_cpu_ratio": null,
+  "cpu_floor_ms": null,
+  "cpu_method": "windows-process-cycle-time"
+ },
+ "lease_events": [],
+ "contended": [
+  [
+   "100k",
+   "O0",
+   "noop",
+   "crux"
+  ],
+  [
+   "100k",
+   "O0",
+   "noop",
+   "cpp"
+  ],
+  [
+   "100k",
+   "O0",
+   "link-only",
+   "crux"
+  ],
+  [
+   "100k",
+   "O0",
+   "link-only",
+   "cpp"
+  ],
+  [
+   "100k",
+   "O0",
+   "one-body",
+   "crux"
+  ],
+  [
+   "100k",
+   "O0",
+   "one-body",
+   "cpp"
+  ],
+  [
+   "100k",
+   "O0",
+   "public",
+   "crux"
+  ],
+  [
+   "100k",
+   "O0",
+   "public",
+   "cpp"
+  ],
+  [
+   "100k",
+   "O0",
+   "cold",
+   "crux"
+  ],
+  [
+   "100k",
+   "O0",
+   "cold",
+   "cpp"
+  ]
+ ],
+ "generator": {
+  "format_version": 3,
+  "100k": {
+   "lines": 103293,
+   "bytes": 3610347,
+   "modules": 200,
+   "packages": 4,
+   "functions": 2954,
+   "expected_exit": 30
+  }
+ },
+ "tools": {
+  "crux": {
+   "status": "ok",
+   "reason": null,
+   "version": "crux 0.4.1-prototype",
+   "paths": {
+    "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p3-23\\build-release\\crux.exe",
+    "cruxc": "C:\\repos\\cairn\\.claude\\worktrees\\p3-23\\build-release\\cruxc.exe"
+   },
+   "sha256": {
+    "crux": "fa27b9e364654c11b78b1767b2f4f8e4bf85d1d241e221504f7a09531468e786",
+    "cruxc": "d6b8ea45c45f7d1a4758ba6bea2ce164cfe23bde8ca3bf7fed86e4ee2b077ac3"
+   },
+   "command_template": "crux build --manifest-path crux/app/crux.toml --offline [--release]"
+  },
+  "cpp": {
+   "status": "ok",
+   "reason": null,
+   "version": "clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211); ninja 1.13.2",
+   "command_template": "ninja -j 32: clang++.EXE -MD -O0|-O2 -std=c++20 -w -c; link clang++.EXE -fuse-ld=lld",
+   "paths": {
+    "compiler": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\Llvm\\x64\\bin\\clang++.EXE",
+    "ninja": "C:\\Users\\willr\\AppData\\Local\\Microsoft\\WinGet\\Links\\ninja.EXE"
+   },
+   "jobs": 32
+  }
+ },
+ "results": [
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    42.435,
+    39.156,
+    39.536,
+    37.459,
+    38.952
+   ],
+   "cpu_ms": [
+    108.815,
+    107.866,
+    109.227,
+    104.538,
+    104.661
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 39.156,
+   "min_ms": 37.459,
+   "max_ms": 42.435,
+   "cpu_median_ms": 107.866,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "noop",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    15.019,
+    13.699,
+    14.047,
+    14.644,
+    14.03
+   ],
+   "cpu_ms": [
+    9.703,
+    9.486,
+    10.181,
+    9.802,
+    9.7
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 19.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 4.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 14.047,
+   "min_ms": 13.699,
+   "max_ms": 15.019,
+   "cpu_median_ms": 9.703,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    214.734,
+    212.418,
+    216.192,
+    234.623,
+    218.719
+   ],
+   "cpu_ms": [
+    491.775,
+    498.134,
+    510.717,
+    525.679,
+    505.2
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 216.192,
+   "min_ms": 212.418,
+   "max_ms": 234.623,
+   "cpu_median_ms": 505.2,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "link-only",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    132.345,
+    121.999,
+    122.009,
+    128.675,
+    118.765
+   ],
+   "cpu_ms": [
+    168.137,
+    177.509,
+    173.777,
+    191.98,
+    180.563
+   ],
+   "rebuilt": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {
+      "ninja": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 5.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 9.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 122.009,
+   "min_ms": 118.765,
+   "max_ms": 132.345,
+   "cpu_median_ms": 177.509,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    223.04,
+    233.231,
+    216.444,
+    237.332,
+    229.602
+   ],
+   "cpu_ms": [
+    469.644,
+    497.761,
+    438.59,
+    475.832,
+    446.893
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1,
+      "lld-link": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 229.602,
+   "min_ms": 216.444,
+   "max_ms": 237.332,
+   "cpu_median_ms": 469.644,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "one-body",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    362.99,
+    372.676,
+    367.808,
+    403.752,
+    367.662
+   ],
+   "cpu_ms": [
+    403.612,
+    433.692,
+    436.511,
+    454.228,
+    430.785
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    189,
+    21,
+    101,
+    12,
+    85
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 2.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 14.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1,
+      "lld-link": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 1.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 11.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 367.808,
+   "min_ms": 362.99,
+   "max_ms": 403.752,
+   "cpu_median_ms": 433.692,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    260.278,
+    271.334,
+    264.934,
+    261.15,
+    267.036
+   ],
+   "cpu_ms": [
+    731.788,
+    751.268,
+    718.997,
+    735.036,
+    746.64
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 27.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 264.934,
+   "min_ms": 260.278,
+   "max_ms": 271.334,
+   "cpu_median_ms": 735.036,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "public",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    477.793,
+    477.965,
+    502.614,
+    550.34,
+    472.649
+   ],
+   "cpu_ms": [
+    3599.948,
+    3465.86,
+    3545.996,
+    3657.944,
+    3341.323
+   ],
+   "rebuilt": [
+    11,
+    11,
+    11,
+    11,
+    11
+   ],
+   "salts": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "exits": [
+    102,
+    85,
+    119,
+    79,
+    194
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 10.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 23.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 22.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 27.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 477.965,
+   "min_ms": 472.649,
+   "max_ms": 550.34,
+   "cpu_median_ms": 3545.996,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "crux",
+   "status": "ok",
+   "samples_ms": [
+    854.081,
+    794.662,
+    906.961,
+    782.983,
+    845.745
+   ],
+   "cpu_ms": [
+    8767.033,
+    8630.257,
+    8512.667,
+    8538.437,
+    8537.009
+   ],
+   "rebuilt": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 25.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 845.745,
+   "min_ms": 782.983,
+   "max_ms": 906.961,
+   "cpu_median_ms": 8538.437,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  },
+  {
+   "size": "100k",
+   "opt": "O0",
+   "scenario": "cold",
+   "tool": "cpp",
+   "status": "ok",
+   "samples_ms": [
+    4052.935,
+    3936.938,
+    4184.065,
+    4025.486,
+    4446.399
+   ],
+   "cpu_ms": [
+    96478.074,
+    96481.242,
+    97228.67,
+    96721.616,
+    97642.209
+   ],
+   "rebuilt": [
+    201,
+    201,
+    201,
+    201,
+    201
+   ],
+   "salts": [
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "exits": [
+    30,
+    30,
+    30,
+    30,
+    30
+   ],
+   "errors": [],
+   "load": [
+    {
+     "cpu_percent": 25.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1,
+      "cruxc": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 16.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 12.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 13.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 15.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 15
+    },
+    {
+     "cpu_percent": 3.0,
+     "busy_processes": {
+      "ninja": 1,
+      "crux": 1
+     },
+     "contended": true,
+     "waited_s": 0
+    }
+   ],
+   "lease_lapsed": [
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "median_ms": 4052.935,
+   "min_ms": 3936.938,
+   "max_ms": 4446.399,
+   "cpu_median_ms": 96721.616,
+   "sample_contended": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "contended": true
+  }
+ ],
+ "ab": [],
+ "cached_ab": []
+}

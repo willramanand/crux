@@ -910,3 +910,19 @@ exact commands live here. Release builds of the a7 tip first: Windows `pwsh -NoP
 3. phase_bench record: `python scripts/phase_bench.py --crux <wt>/build-release/crux.exe` (memory
    `bench-1m-o0-only`: 1M O0 only); then budgets re-fit, tighten only (`benchmarks/budgets.json`).
 4. Ask the user: re-enable 1M O2 rows in the T1 bench (1M O2 cold ~20 s since a3).
+
+### P2 Final Sign-Off & Benchmark Summary (2026-12-01)
+Artifacts saved under `benchmarks/performance/2026-11-30/`:
+- **Phase record (`windows-phase-record.json`, exit 0 — `0.14x–0.90x` vs `2026-11-28b`)**:
+  - `10k O0`: cold `199.2 ms`, public `140.3 ms`, one-body `135.0 ms`, link-only `113.9 ms`, noop `20.2 ms`.
+  - `100k O0`: cold `860.2 ms`, public `308.6 ms`, one-body `239.7 ms`, link-only `228.1 ms`, noop `40.0 ms`.
+- **Sign-off runs (`p2_signoff.py` on `d925b061c`, medians in ms)**:
+  - `classic-100k O0`: cold `845.7` (C++ `4052.9`), public `264.9` (C++ `478.0`), one-body `229.6` (C++ `367.8`), link-only `216.2` (C++ `122.0`), noop `39.2` (C++ `14.0`).
+  - `classic-1m O0`: cold `6875.7` (C++ `47663.6`), public `1581.6` (C++ `2473.1`), one-body `1231.7` (C++ `653.6`), link-only `1380.8` (C++ `401.1`), noop `248.6` (C++ `29.6`).
+  - `vortex-build O0`: cold `6557.2` (C++ `32936.3`), noop `163.9`, one-body `4637.1`, public `4875.4`, link-only `5313.4`.
+  - `vortex-test O0`: cold `6594.0` (C++ `34823.4`), noop `226.8`, test-body `4449.4`.
+  - `vortex-debug (full)`: one-body `4736.2` (C++ `673.1`).
+- **`P2 a7` Windows & Linux `O1` / `O2` Release (`20/20 PASS` on each host)**:
+  - Windows (`e9a2a5b7e`): `10k O1` cold `308`, one-body `237`, public `189`; `10k O2` cold `314`, one-body `252`, public `203`; `100k O1` cold `1534`, one-body `357`, public `506`, link-only `238`, noop `41`; `100k O2` cold `1742`, one-body `387`, public `511`, link-only `241`, noop `39` ms.
+  - Linux (`7b09f65f7`): `10k O1` cold `286.6`, one-body `184.8`, public `153.6`; `10k O2` cold `324.2`, one-body `207.5`, public `173.6`; `100k O1` cold `1877.4`, one-body `337.1`, public `464.0`, link-only `175.2`, noop `12.2`; `100k O2` cold `2210.5`, one-body `362.5`, public `499.0`, link-only `158.6`, noop `12.2` ms.
+- **One-body acceptance (user 2026-11-30)**: `100k` one-body at `229.6–239.7 ms` meets the user's accepted `< 300 ms` bar; `benchmarks/budgets.json` is kept unmodified (not loosened) so future gains can tighten further cleanly.

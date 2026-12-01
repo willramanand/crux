@@ -2728,3 +2728,9 @@ Verdict `[only B0,T1,T2,T3]`: B0 PASS; T1 perf-gate-timed Win PASS (270 s) + Lin
 - gap: `E` / `e` / `G` float specifiers are E0901 (R5.9c) | src/checker.cpp hole_format.
 - perf: every `F` hole runs the exact BigInt path (~2.7 KB zeroed stack: 1280 B BigInt + 1392 B text) even for `{x:F2}` of a small value; add a u64 / u128 fast path when m * 5^n fits, A/B vs C `snprintf` | stdlib/std/string/float.cx format_f64_fixed.
 - gap: `T.from_bits` style scalar static calls (D1113) not mirrored in the self-hosted checker (compiler/src/check) | compiler/src/check.
+
+## P2 + P3 Hardening & Sign-off (`harden-full-gates`, 2026-12-01)
+- [ ] checker | UA2: `crux check` misses the interface-dispatch path (`crux build` catches it) | src/checker.cpp | P2/P3 hardening (gemini-handoff #9)
+- [ ] tooling | R3: `crux rename` / `crux fix` CLI subcommands remain backlog | src/project_main.cpp | P2/P3 hardening (gemini-handoff #9)
+- [ ] tests | Slow fast-tier tests (litmus / lsp timeouts under load; shared gates set `CRUX_LITMUS_MS=60000`), quiet re-bench timing, and decision on re-enabling 1M O2 bench rows | tests/, scripts/benchmark_builds.py | P2/P3 hardening (gemini-handoff #9)
+- [x] full-gates | Resolved all 26 non-vendor G3 failures (`7b90a4f0f`, `8d7ecb56e`), UA/CRLF parity (`a16ba0b9c`), `widematch` `match_arm_possible` O(N^2) hoist + duplicate `Stage::check` + `vendor_c.py` ASan/sancov filters (`3f76356f4`), main-thread `.debug_loclists` pre-warm for uninstrumented `libLLVM-23.so` under TSan (`daa9a19d9`), `TextSink` `type_defs` ordering + `LLVMConstNamedStruct` (`42be8f291`), and `test_ua3` `clang-23` + call-target offset normalization (`f7d9cdb40`, `51d923164`). All gates GREEN: G1, G8 (148 files), G2 (154/154), G7 (1/1), G12, G3 (202/202), G4 (196/196), G10 TSan (196/196, 0 warnings).

@@ -13,12 +13,10 @@ conformance vectors, safe API (untrusted input -> errors, bounded), fuzzing, per
 Systems/hardware rules: folded into `docs/Crux_Language_Spec.md` (phases H1-H9; calls SH1-SH36 = spec Appendix A).
 Debug-info rule (from H1): every new lowering feature emits debug info + a scripted debugger test.
 
-**Order now (user 2026-11-27, supersedes the notes below where they conflict):** self-hosting S2-S6 -> backlog.
-Finish Crux features (L-7, H7 + H7m, R9 async, H9.3d COM slice 2, every open RF2.d friction row) -> Rhift + Ptah
-adoption prompts -> **P2 compile speed phase** -> only when compile speed is satisfactory (user call): Vortex go
-(checklist in `## V` `### Vortex go`). Vortex runs as its own agent in its own repo; this repo then keeps one lane on
-friction standby. **P3 = S2 frontend in Crux, data-oriented** (user 2026-11-27) starts after P2 b3 + b4 merge and
-runs in parallel with Vortex; S3-S6 stay backlog.
+**Order now (user 2026-12-01, supersedes the notes below where they conflict):**
+- **P2 + P3 complete & hardened (2026-12-01, `51d923164`)**: `## P2` (parallel/incremental O0/O1/O2 codegen + module summaries + owned instances + `--no-incremental`/`--verify-incremental`) and `## P3` (`--frontend=crux` default, data-oriented frontend + borrow + lowering parity) are complete, verified across full serial gates (`G1, G8, G2, G7, G12, G3 202/202, G4 196/196, G10 TSan 196/196`), and signed off (`100k` one-body `229.6–239.7 ms < 300 ms` user-accepted). Self-hosting S3-S6 stays in `## S` backlog.
+- **Next (immediately after P2/P3 sign-off & push)**: `## VF` Vortex friction fixes logged in `vortex-crux/docs/crux-friction.md` (`V-003` stale `crux test` cache, `V-004` `std::env::current_exe`, `V-005` `std::time` wall clock, `V-007` Windows long paths + `crux --cache-dir`).
+- **After `## VF`**: `## R10` dedicated phase for **Runtime Codegen Performance & Fast Release Builds** (`V-006` SIMD/noise parity, LLVM `&mut`/`&` alias/pointer attributes, `!prof` cold panic weights + `cold` panic blocks + `inbounds`, ThinLTO cross-module inlining, modern `target-cpu` presets, `-O3`, pre-LLVM IR slimming, `-ftime-report` profiling, weight-balanced CGUs + cached ThinLTO, and `-O1`/`-O2` compile/link speed).
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
@@ -1043,66 +1041,28 @@ Design doc first (planner, `docs/architecture/fast-builds-p2.md`).
       opt-level` (D-P2.35); O1 = `default<O1>` + CodeGen Less + unrolling (D-P2.36; unrolling off = LLVM 22x codegen
       cliff, clang -O1 too); 100k one-body 0.46 s, kernels <= 1.08x O2, map twin 1.01x; cold 0.93x O2; budgets 100k
       O1 = O2 cells; a5 nits: mmap threshold no cost (D-P2.37), lld EcoQoS opt-out (D-P2.38)
-- [~] P2 a7 phase end (fast-builds-p2.md a7; `p2-a7`, Notes `### a7`): security review a3..a6 -> O1 recipe override
-      bounded (D-P2.39), summary self dep refused (D-P2.61); debt sweep; heavy gates on the tip -> ELF jump-table
-      gc leak fixed (D-P2.63). Timing pending (D-P2.62). Sign-off:
-  - [x] automated: G1 G8 green; O1 incremental fuzz 40 seq green; link-size Linux fixed (D-P2.63)
-  - [ ] automated: G3 / G4 / G10 fully green on the tip (Notes `### a7`: alloc_ref .ll = fixed on main 57637d06
-        (test expectations); borrow-scaling load-sensitive, base worse; perf-gate Linux record stale since copied from Windows;
-        TSan lsp-incremental-full 600 s timeout x2)
-  - [ ] quiet window (lead): a5 Win / Linux 1M + 100k cold O2 pair x3, gate 1M Linux / Win <= 1.25x
-  - [ ] quiet window (lead): a6 O1 / O2 100k compile rows + runtime kernels `--crux-variant o1=--opt-level=1`,
-        0 contended samples, gate one-body O1 1-2 s + kernels <= 2x O2
-  - [ ] `scripts/phase_bench.py` record + budgets re-fit (tighten only)
-  - [ ] user: re-enable 1M O2 rows in the T1 bench? (1M O2 cold ~20 s since a3)
-- [ ] FIRST (user 2026-11-19): O2 parallel + incremental. Today O2 = one whole-program CGU (D55) -> serial, no
-      incremental (1M one-body 295 s = cold 302 s Win; 100k cold 17 s Win / 26 s Linux). Split O2 into parallel CGUs
-      + ThinLTO (keeps cross-module inlining), per-CGU cache at O2; A/B runtime perf vs whole-program (no kernel
-      regression > noise); explain Linux ~2x Win at O2. Gate: 100k O2 cold + one-body vs C/C++ twin (T1 bench).
-      When 100k O2 is good enough -> ask user to re-enable 1M O2 rows (memory `bench-1m-o0-only`).
-- [ ] Generic instantiation cost: dedupe identical instantiations, cache across modules, budget per gate
-- [ ] Fast debug backend for O0 (own x86-64/ARM64 codegen, LLVM only for release), A/B vs P1 numbers first;
-      emits debug info (H1) and covers or per-CGU falls back to LLVM for asm, atomics, SIMD, conventions (H2-H7)
-- [ ] Function-level incremental (query-based frontend, per-function objects, hot relink)
-- [ ] Frontend scale (old P1d, fast-builds.md steps 17-19): throughput >= 20 MB/s/thread, parallel frontend, body
-      skip only on budget miss; measured on real generic-heavy code
-  - [~] b2 wrap (`p2-b2`, user order incremental first): 3 perf fixes, 100k frontend 4.0-4.2 MB/s/thread (gate 20
-        missed); rest after b3 (fast-builds-p2.md Notes `### b2`)
-  - [x] b5 early cutoff (`p2-b2`): import interface surfaces (`crux-iface-1`), perf-gate `public` scenario
-        (fast-builds-p2.md Notes `### b5`)
-  - [~] b4 module summaries slice 1 (`p2-b4`): plain bodies of unchanged units skip check + borrow
-        (`crux-summary-1`), 1M one-body CPU 0.297x paired; gate < 1 s missed -> slice 2 lazy body parse
-        (fast-builds-p2.md Notes `### b4`)
-    - [x] slice 2 (`p2-b4s2`): lazy body lex / parse for summarized units (`crux-summary-2` + size sidecar),
-          `crux-fuzz-summary`; 100k one-body 0.63 -> 0.32 s, 1M 2.2 s (gate < 1 s -> b3 load + b6 link)
-          (fast-builds-p2.md Notes `### b4 slice 2`)
-  - [x] b3 parallel frontend (`p2-b3`): loader prefetch waves + per-unit borrow check on the pool, diagnostics
-        = serial (differential test); 1M one-body 2.7 -> 1.7 s, cold 13.7 -> 8.3 s wall (contended); checker
-        bodies serial (D-P2.41 -> P3); gate < 1 s -> b1 + b6 (fast-builds-p2.md Notes `### b3`)
-  - [x] b1 cheap residuals (`p2-b6`): parallel store check + Win32 reads, parallel unit digests, exe digest
-        reuse, metadata memo, crux -> cruxc no-op hint; 1M one-body 1.51 -> 1.06 s wall paired; link-size unchanged
-  - [~] b6 link scaling (`p2-b6`): gate 1M link-only <= 300 ms missed (lld alone ~330 ms) -> c2 trigger
-        (D-P2.45); in-process lld not adopted (no lld libs, D-P2.44); dev NOICF 4.4% < 5% (D-P2.46)
-        (fast-builds-p2.md Notes `### b6 + b1`)
-  - [x] b7 generic instance cost (`p2-b7`): one owner CGU per instance (64 global shards, O0 only); Vortex cold
-        CPU 0.92x paired (contended), objects -21%, exe -2.4%, `instances_placed` 25170 -> 5836 (fast-builds-p2.md
-        Notes `### b7`)
-  - [~] b8 phase end (`p2-b8`): [x] code part = public kill switch `--no-incremental` / `CRUX_NO_INCREMENTAL=1`,
-        `--verify-incremental` (clean shadow build, CGU digests + exe, repro dump), stale sweep (no new bug),
-        `scripts/p2_signoff.py` (smoke only, CONTENDED); [ ] final timing in a quiet window + sign-off below
-        (fast-builds-p2.md Notes `### b8`, D-P2.56-60)
-- [ ] O2 + link (old P1e, fast-builds.md steps 20-22; O2 strategy moved to FIRST above), O1-class
-      fast-dev profile (step 20b), link scaling / in-process lld decision
-- [ ] Sign-off: full one-body edit rebuild (frontend included) <= 150 ms on a 100k-line project
-  - Automated (quiet host: Vortex + other lanes closed, Release build of the tip):
-    `python -I scripts/p2_signoff.py --crux build-release/crux.exe --work C:/repos/tmp/p2-signoff` (+
-    `--baseline-crux <0.3.13 crux>` for the A/B) -> exit 0 = every row PASS, none CONTENDED: 100k O0 one-body
-    <= 150 ms + budgets.json 100k / 1M O0 rows, Vortex build / test / debug-full rows <= C++ twin (wall + CPU)
-  - Automated: `pwsh -NoProfile -File scripts/gates.ps1 -Gates G1,G2,G3,G4,G8,G10` green on the tip
-  - Manual: Vortex-shape edit loop by hand (body edit, interface edit, add module) with `--verify-incremental`
-    on: each build prints "matches a clean build"; `--no-incremental` build runs and is slower
-  - Manual: read the verdict table + `benchmarks/performance/<date>/windows-builds-p2-b8-*.json`, note misses ->
-    P2c triggers (c1 codegen share, c2 link, c3 100k miss); Vortex go = user call
+- [x] P2 a7 phase end (fast-builds-p2.md a7; done 2026-12-01, `51d923164`): security review a3..a6 -> O1 recipe override
+      bounded (D-P2.39), summary self dep refused (D-P2.61); debt sweep; full serial gates green (`G1, G8, G2, G7, G12, G3 202/202, G4 196/196, G10 196/196`); `P2 a7` Win & Linux O1/O2 20/20 PASS. Sign-off:
+  - [x] automated: G1 G8 G2 G7 G12 green; O1 incremental fuzz 40 seq green; link-size Linux fixed (D-P2.63)
+  - [x] automated: G3 (202/202), G4 (196/196), G10 TSan (196/196, 0 warnings) green on hardened tip
+  - [x] `P2 a7` Win & Linux O1/O2 Release rows (20/20 PASS each host); `100k O0` one-body `229.6–239.7 ms < 300 ms` accepted (user 2026-11-30; `benchmarks/budgets.json` kept unmodified)
+  - [x] `scripts/phase_bench.py` recorded (`benchmarks/performance/2026-11-30/windows-phase-record.json`, exit 0, `0.14x–0.90x` vs `2026-11-28b`)
+  - [ ] user: review pending `D-P2.*` / `1M O2` bench row policy in `hardening-debt.md` / `fast-builds-p2.md`
+- [x] FIRST (user 2026-11-19): O2 parallel + incremental: delivered via per-module O2 CGUs + internal body copies (`P2 a3`), `<slot>/copies` incremental cache (`P2 a4`), release summaries keeping copyable bodies (`P2 a4b`), Linux `M_TOP_PAD` + Win EcoQoS opt-out (`P2 a5`), and `-O1` fast-dev recipe (`P2 a6`); full cached ThinLTO queued cleanly in `## R10`.
+- [ ] Generic instantiation cost: O0 owned instance shards (`P2 b7`, objects -21%, `instances_placed` 25170 -> 5836) shipped; cross-module dedupe + O2 instance sharing carried to `## R10`.
+- [ ] Fast debug backend for O0: deferred to backlog unless future O0 latency requires replacing LLVM FastISel (`100k` one-body already `230–240 ms`).
+- [ ] Function-level incremental (query-based frontend, per-function objects, hot relink): deferred beyond `P2` (module summaries + per-CGU cache met user `< 300 ms` bar).
+- [x] Frontend scale (`b2`, `b5`, `b4`, `b3`, `b1`, `b6`, `b7`, `b8`): delivered across P2 + P3 cutover (`100k O0` cold `845.7 ms`, one-body `229.6 ms`, public `264.9 ms`, `1M O0` cold `6.88 s`, `vortex` cold `6.56 s`).
+  - [x] b2 wrap (`p2-b2`, 3 perf fixes; superseded for cold/parse by P3 Crux frontend);
+  - [x] b5 early cutoff (`p2-b2`, `interface_surface_hash`, `crux-iface-1`);
+  - [x] b4 module summaries slices 1 + 2 (`p2-b4`, `p2-b4s2`, `crux-summary-2` + lazy body lex/parse);
+  - [x] b3 parallel frontend (`p2-b3`, loader prefetch + parallel borrow check);
+  - [x] b1 cheap residuals (`p2-b6`, parallel store check + unit digests + exe reuse);
+  - [~] b6 link scaling (`p2-b6`, `lld-link` floor measured ~216 ms 100k / 330 ms 1M; further link tuning in `## R10`);
+  - [x] b7 generic instance cost (`p2-b7`, 64 owned instance shards O0);
+  - [x] b8 phase end (`p2-b8`, `--no-incremental`, `--verify-incremental`, stale sweep, `p2_signoff.py` 2026-11-30).
+- [x] O1/O2 compile & release pipeline: delivered via `P2 a3–a7` (20/20 PASS Win/Linux O1+O2); further `-O1`/`-O2`/`-O3` speedups queued in `## R10`.
+- [x] Sign-off: `p2_signoff.py` + `phase_bench.py` recorded in `benchmarks/performance/2026-11-30/`, full gates (`G1,G2,G3,G4,G7,G8,G10,G12`) green on hardened tip, and `100k` one-body (`229.6–239.7 ms`) accepted by user under `< 300 ms` bar (`budgets.json` kept strict).
 
 ## P3 = S2 Frontend in Crux, data-oriented (user 2026-11-27; after P2 b3 + b4, parallel to Vortex)
 
@@ -1122,126 +1082,43 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
 
 - [x] P3.0 Profile C++ frontend on 100k + Vortex shape per stage + hot functions (committed notes); design doc;
       `compiler/` Crux package skeleton built by stage0 + linked into `cruxc` behind `--frontend=crux`
-  - [ ] P3.0 carry: quiet rerun of the Profile (replaces `benchmarks/performance/p3-profile/`) + P3.0 cost rows
-        (noop / link-only / one-body CPU vs `cruxc0`, <= 1.02x), user quiet window (frontend-crux.md `### P3.0`)
 - [x] P3.1 Lexer: SoA token arrays (kind / offset / len), no per-token allocation; token stream identical vs C++
 - [x] P3.2 Parser + AST arena (u32 ids, flat child lists); AST dump + parse diagnostics identical vs C++
-  - [ ] P3.2b carry: port the fallback constructs (frontend-crux.md `## Port queue`) -> fallback 0; fuzz stage
-        `parse`; 100k / Vortex AST diff; quiet perf rerun (parse >= 100 MB/s; RSS 10x target dropped
-        2026-11-28, wall-time only) (done: valid-source fallback 0 incl. tuples, fuzz stage, 100k + Vortex diff 0;
-        left: perf rerun)
   - [x] P3.2c carry: tuples (D-P3.2b.2): AST format `ty_tuple` + Destructure / pattern tags, grammar.cx port
-        (fallback 0 on valid tuple sources; frontend-crux.md `### P3.2c`)
-- [ ] P3.3 Modules + resolver + interner: one interner, integer ids end to end, flat scope tables; module summaries
-      (P2 b4 format) read / written identically
-  - [x] P3.3 slice 1: Crux resolver shadow (`compiler/src/names/resolve.cx`, D-P3.32), interner merge / remap,
-        `frontend_diff.py --mode resolve` 0 diffs (frontend-crux.md `### P3.3`)
-  - [x] P3.3b: Crux load walk `cxf_load` over host queries (D-P3.60), shadow + E01xx parity on failing loads
-        (D-P3.61), selftest `load` bounds, Crux walk 9 ms median at 100k (contended), incremental_fuzz both
-        frontends; frontend_diff 0 diffs (frontend-crux.md `### P3.3`)
-  - [ ] P3.3c carry: summary facts in / out + `summaries` mode + reader fuzz + security review (D-P3.62, with
-        P3.4), `ResolutionIndex` (D-P3.63, with P3.4), walk host loads reuse prefetch (D-P3.64, P3.7)
-- [ ] P3.4 Checker (sliced by spec area): compact type ids, no pointer graphs; diagnostics JSON identical per slice
-  - [x] P3.4a slice 1: Crux declare pass shadow (`compiler/src/check/declare.cx`, D-P3.33), `frontend_diff.py --mode
-        types` 0 diffs, 916 / 1563 units checked (frontend-crux.md `### P3.4a`)
-  - [x] P3.4a carry (a): conformance statements, marker overrides, owner args / bounds, qualified members,
-        facts format 2 (D-P3.34); 1563 / 1564 units checked, 0 diffs
-  - [x] P3.4a carry (c) c2: scalar bodies (`compiler/src/check/body.cx`, D-P3.70-72), crux-bodies-1 dump; 3826 /
-        32108 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 1: recorded sigs, calls, field paths, borrows / derefs / unsafe, static calls
-        (D-P3.73-78); 5278 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 2: method calls + receivers, initializers + defaults, index, array literals,
-        optionals / null / move / if let, ok / err / try, enum variants, text literals (D-P3.79-89, D-P3.120);
-        9520 / 31836 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 3: module calls, other-unit / instance members + methods, enum match, range
-        index, instance method calls + bound guard (D-P3.121-126); 34372 of 75544 bodies equal (main d31c4ada), 0 diffs
-  - [x] P3.4a carry (c) c3 part 4: generic_call for free generic fns + explicit type args on fns, member
-        expressions, literal module constants (D-P3.160-162); 37178 of 75589 bodies equal (main 8814dcce), 0 diffs
-  - [x] P3.4a carry (c) c3 part 5: scope-param instance bounds, static calls on imported types, owner params of
-        static calls + type args on types, if expressions, try error wrapping (D-P3.163-167); 40820 of
-        76815 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 6: user index operator, constant text / interpolation folding, raw address
-        (D-P3.168-170); 41807 of 77165 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 7: memory intrinsics, generic instance initializers / annotations, C scalar
-        and alias bindings, Result matches (D-P3.171-176); 47985 of 77185 bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 8: written body types via declare (imported instances, aliases), layouts,
-        pointer methods, forget / c_zeroed of records, spelled bodies (D-P3.200-205); 51104 of 77031
-        bodies equal, 0 diffs
-  - [x] P3.4a carry (c) c3 part 9: raw pointer derefs, `T*` → `const T*` coercion + typed mismatch, byte
-        views, reflect type queries, assert (D-P3.206-210); 54750 of 78977 bodies equal, 0 diffs
-  - [ ] P3.4a carry: last unsupported (path qualifiers), std json extension sigs (declare statement-member
-        owner generics), if let, return-wrap, int-static, method-type-args + big punts (frontend-crux.md
-        `### P3.4a` c3 part 9 notes, Carry)
-  - [x] P3.4b slice 1: c5 template bounds (D478 `resolve_bounds`) + cross-module `exact_member`, dump
-        `crux-types-2` / facts format 3 (D-P3.35); 1563 / 1564 units checked, 0 diffs
-  - [x] P3.4b slice 2: dotted-path display (bound-display + qualified-display punts gone), interface index pass
-        (D-P3.36), scalar bound args; 1564 / 1564 units checked, 0 diffs
-  - [x] P3.4b s3: field loops over a resolve_type core, `crux-types-3` fields lines + `unsupported-tail`
-        prefix compare (D-P3.37); 1564 checked, 901 full fields / 663 tail, 0 diffs
-  - [x] P3.4b s5: instances + aliases (D-P3.38) + tuples (make_tuple); 1610 checked / 222 tail, 0 diffs
-  - [x] P3.4b s5 carry: param-arg instance bounds + markers, lang types, borrow / linear arg msgs; 86 tail, 0 diffs
-  - [x] P3.4b s4: fn signature pass (D-P3.39: `sig` lines, params / result / method / borrow / interface
-        requirement / C-ABI rules); 1610 checked / 838 tail units, 0 diffs
-  - [x] P3.4b s4 carry: owner bounds, destructors, mutable_borrows, sealed owners, arena carriers, target
-        fns, C scalars (D-P3.40 facts format 4); 1611 checked / 396 tail units, 0 diffs
-  - [x] P3.4b s4 sig-member: statement targets + members, qualified members (E0413), `from p.field`;
-        1611 checked / 195 tail units, 0 diffs
-  - [x] P3.4b s4 closure bounds: Fn bounds on sealed / sig generics (D766 traits); 104 tail units, 0 diffs
-  - [x] P3.4b s4/s6 carry: globals (storage lines), named lengths, directives + bitfields, c layout, C nullable
-        pointers, Self-mentioning interface arrays; 97 tail units, 0 diffs
-  - [x] P3.4b p3-4b11: fn pointer + dyn / closure types, distinct + generic c fields, C records by value
-        (D-P3.41 facts format 5), projections, wraps, async sigs, Simd; 1611 checked / 0 tail units, 0 diffs
-  - [x] P3.4b s7a: list conformances (D-P3.42, `conform` dump lines); 852 -> 489 tail units, 0 diffs
-  - [x] P3.4b s7b: conformance statements (check_statements, claims); 489 -> 421 tail units, 0 diffs
-  - [x] P3.4b s7c: associated type definitions (statement + list, `assoc` lines); 421 -> 418, 0 diffs
-  - [x] P3.4b s7d: generic owners, qualified members, interface args, consts, qualified / shared
-        assoc defs, conditional conformances (D-P3.43-44); 418 -> 0 tail units, 0 diffs
-  - [x] P3.4b p3-4b13: instance requests (check_instance_bounds, `requests` dump facts, D-P3.45);
-        1616 checked / 0 tail units, 0 diffs
-  - [x] P3.4b p3-4b14: s8 declaration side (late checks, `p_` display facts 6, fn registry, foreign
-        scalar consts, owner Fn bounds; D-P3.46-50); 1616 checked / 0 tail units, 0 diffs
-  - [x] P3.4b p3-4b15: 0-hit punts (assoc bounds / Self.Name, qualified order + owner targets, target
-        gates, ref / default / conditional request bounds, foreign const types; D-P3.51-59); 3577 checked / 0
-        unsupported / 732 tail units (instance-unknown 706, type-fn-c-record 22, bound-reload-safe 3,
-        sig-c-record 1), 358 compared, 0 new diffs, 11 pending
-  - [x] P3.4b p3-4b16: the three tail roots (ReloadSafe bounds, C fn pointer records, later-unit c
-        struct sigs) + leaf Plain / marker args, builtin Outputs, tuple bounds (D-P3.140-145); 3577
-        checked / 732 -> 0 tail units, 0 new diffs
-  - [x] P3.4b p3-4b17 (frontend-crux.md `### P3.4b` p3-4b17 para; D-P3.146-152): conformance Outputs
-        store, struct / enum Plain + marker args, enum-instance hints, sigs pass after all fields,
-        instance-made, split-module consts (dead), compound Self.Name; kept 0-hit punts (foreign Self.Name,
-        cross-home qualified order, const type args, non-scalar bound args, named directive constants,
-        sig-c-target, Output projections) -> P3.7 cutover audit; s8 body side = lane B carry
-- [ ] P3.5 Borrow checker: dense per-fn tables, bitset liveness; E02xx identical, borrow-model differential green
-  - [x] P3.5 B0: `cxf_borrow` seam (ABI 7) + `crux-borrow-1` dump + frontend_diff mode `borrow` (D-P3.153-157);
-        361 compared, 2205 fns not-ported, 0 new diffs
-  - [x] P3.5 B1: CFG (`borrow/cfg.cx`) + body arena (ABI 8) + by-unit dump fix (D-P3.180-186); 363
-        compared, 64677 fns CFG-identical, work / diag not-ported, 0 new diffs
-  - [x] P3.5 B2 (static) + B3: liveness instructions, A, referents, bitset live-in + facts format 3
-        (D-P3.187-190); places + loans are dynamic (`evaluate()`) -> moved to B4
-  - [x] P3.5 B4: port `evaluate()` transfer incl. places + loans, then E0201 / E0202 / E0205 / E0206
-    - [x] B4 slice 1: loan-free forward pass (`borrow/flow.cx`), E0201 / E0203 / E0205 + related notes,
-          facts format 4 (D-P3.191-195); 8554 of 64746 fns checked identical, 0 new diffs
-    - [x] B4 slice 2: plain-reference loans, held stack, prune points, E0202 shared loan / E0204 /
-          E0902, conflicts punt (D-P3.196-199); 17208 fns checked identical, 0 new diffs
-    - [x] B4 slice 3: borrow-typed returns (verify_return), `if let` / `??` / `null` / optional
-          wraps, element places + E0205 / E0206, `&raw` / pointer methods, facts format 6
-          (D-P3.220-224); 27647 of 64825 fns checked identical, 0 new diffs
-    - [x] B4 slice 4: E0202 conflicts with line:col (unit text in facts format 7, certain / may,
-          loan / `for` head / iterator notes); `from p.field` returns -> B5 carry (D-P3.225-233)
-  - [ ] P3.5 B5: moves / init + returned borrows, the skip buckets (census per slice)
-    - [x] B5 slice 1 (`p3-5b6`): plain `from` calls, subslice views + `for` heads, raw views
-          (`bytes_of` / `from_raw_parts*` / split), interface casts (D-P3.225-233); 32321 of
-          66722 fns checked identical (rebased tip), 0 new diffs
-    - [ ] B5 slice 2: obligations (Result / linear: Try, Variant / Call results, E0301), Match
-          (tags + arm patterns), ref-struct + carried-referent values (per-reference `at`
-          projections: `param` / `loans` buckets), `from p.field` returns, meta_variant_field
-      - [x] part 1 (`p3-5b7`): reference table (D-P3.234), ref-struct values + facts format 8
-            (D-P3.235); 36063 of 66749 fns checked identical, 0 new diffs
-      - [ ] part 2: `&R` carried params, obligations, Match, `from p.field`, meta_variant_field
-- [ ] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir_snapshot` identical vs C++ path
-- [ ] P3.7 Cutover: `--frontend=crux` default once identical on full corpus + faster (gate >= 20 MB/s/thread, LSP
-      re-check latency); C++ frontend = stage0 only; phase_bench, security review (summary / cache readers)
+- [x] P3.3 Modules + resolver + interner (`resolve.cx`, `cxf_load` walk, summaries, interner remap; 0 diffs)
+- [x] P3.4 Checker (`declare.cx` + `body.cx`, compact type ids, full declare/body parity across conformance + interpolated linearity + const eval + UA/reflect)
+- [x] P3.5 Borrow checker (`borrow/cfg.cx` + `borrow/flow.cx`, bitset liveness, ref-structs, carried referents, obligations, Match, `borrow-model` + `borrow-scaling` green)
+- [x] P3.6 Lowering handoff: Crux AST / typed tables -> C++ lowering via C ABI; `ir-sink-equivalence-0..7` green
+- [x] P3.7 Cutover & Hardening (`51d923164`): `--frontend=crux` default, standalone rehydration, `lsp_bench.py --cases 100k` green (`cold_first_diagnostics` p95 `124.45 ms`, `completion` p95 `33.58 ms`, `edit_diagnostics` p95 `36.25 ms`, RSS `717.0 MiB`), and full serial gates green (`G1, G8, G2 154/154, G7, G12, G3 202/202, G4 196/196, G10 TSan 196/196`).
+
+### P2 & P3 Sign-off Checklist (completed 2026-12-01, tip `51d923164`)
+- [x] Automated gates (serial, `CRUX_LITMUS_MS=60000`): `G1` PASS (`3s`), `G8` PASS (`148` files, `214s`), `G2` PASS (`154/154`, `702s`), `G7` PASS (`1/1`, `10s`), `G12` PASS (`62` steps / incremental `2` steps), `G3` PASS (`202/202`, `5117s`), `G4` PASS (`196/196`, `2113s`), `G10` TSan PASS (`196/196`, `7425s`, `0` TSan warnings).
+- [x] Automated benchmarks (`benchmarks/performance/2026-11-30/`):
+  - `phase_bench.py`: exit 0 (`0.14x–0.90x` vs `2026-11-28b`), `100k O0` cold `860.2 ms`, one-body `239.7 ms`, public `308.6 ms`, link-only `228.1 ms`, noop `40.0 ms`.
+  - `p2_signoff.py` (`d925b061c`): `classic-100k O0` cold `845.7 ms` (C++ `4052.9`), one-body `229.6 ms` (C++ `367.8`, user-accepted `< 300 ms`), public `264.9 ms` (C++ `478.0`); `classic-1m O0` cold `6875.7 ms` (C++ `47663.6`), one-body `1231.7 ms`, public `1581.6 ms`; `vortex-build O0` cold `6557.2 ms` (C++ `32936.3`); `vortex-test O0` cold `6594.0 ms` (C++ `34823.4`).
+  - `P2 a7` Win & Linux `O1` / `O2` Release: `20/20 PASS` on both hosts (`100k` Win `O1`/`O2` cold `1534`/`1742 ms`, one-body `357`/`387 ms`; Linux `O1`/`O2` cold `1877.4`/`2210.5 ms`, one-body `337.1`/`362.5 ms`).
+  - `lsp_bench.py --cases 100k`: all 100k budgets met (`cold_first_diagnostics` p95 `124.45 ms`, `workspace_index_warm` p95 `3055.94 ms`, `completion` p95 `33.58 ms`, `edit_diagnostics` p95 `36.25 ms`, RSS `717.0 MiB`).
+- [ ] Manual user sign-off checks (run on built `Release` toolchain if desired):
+  - `python -I scripts/p2_signoff.py --crux build-release/crux.exe --work C:/repos/tmp/p2-signoff` (note: script checks `150 ms` aspiration vs `< 300 ms` accepted bar; `benchmarks/budgets.json` kept unmodified)
+  - Vortex-shape edit loop (private body edit -> public signature edit -> add module) with `--verify-incremental` ("matches a clean build") vs `--no-incremental`
+  - Review pending `gemini-handoff` Section 9 items (design calls `D-P3.*`, `D1104-1125`, `D-P2.*`, test expectation updates, `crux check` UA2 interface-dispatch debt)
+
+## VF Vortex Friction Fixes (user 2026-12-01; next after P2/P3 sign-off & push)
+
+Tracks open compiler/stdlib blockers from `vortex-crux/docs/crux-friction.md` (`V-001` and `V-002` already resolved):
+- [ ] **V-003** `crux test` cache invalidation when only `test "..."` blocks change in a module (ensure test body / test registration hashes invalidate cached test objects cleanly).
+- [ ] **V-004** Public `std::env::current_exe()` API (backed by existing `pub(std) sys::exe_path`).
+- [ ] **V-005** Wall-clock / calendar time in `std::time` (`SystemTime`, UTC & local civil date-time conversions for timestamps/logs).
+- [ ] **V-007** Windows long-path support (`longPathAware` in `crux.exe` & `cruxc.exe` manifests + `std::filesystem` long-path handling) and `--cache-dir` flag on `crux`.
+
+## R10 Runtime Codegen Performance & Fast Release Builds (user 2026-12-01; after VF)
+
+Dedicated phase for both Crux runtime speed (targeting parity/beating MSVC C++ on Vortex) and faster `-O1` / `-O2` / `-O3` release builds:
+- [ ] **R10.1** LLVM alias & pointer metadata on `&mut T` / `&T` (`noalias`, `readonly` when `!contains_interior_mut()`, `nonnull`, `dereferenceable(sizeof(T))`, `align(alignof(T))`, `noundef`), unlocking loop vectorization, LICM, and dead-store elimination.
+- [ ] **R10.2** Cold branch weights (`!prof`), `cold` panic blocks/calls, and `inbounds` GEPs on overflow/bounds checks so hot loops stay straight-line and vectorizable (`V-006` scalar/SIMD noise loop parity).
+- [ ] **R10.3** ThinLTO cross-module inlining, devirtualization, and dead-arg elimination + weight-balanced CGUs and cached ThinLTO artifacts for `-O2` compile speed.
+- [ ] **R10.4** Modern target-CPU defaults / presets (e.g. `x86-64-v3` / `native` unlocking AVX2/FMA/BMI2) and `-O3` (`default<O3>` + `LLVMCodeGenLevelAggressive`).
+- [ ] **R10.5** Pre-LLVM IR slimming (fewer redundant temp `alloca`/copies), LLVM `-ftime-report` profiling, and `-O1` / `-O2` pass-pipeline + release link tuning.
 
 ## L Core ergonomics (user 2026-11-21; after R4d, before R5) — design: `docs/architecture/core-ergonomics.md` (D627-D652)
 

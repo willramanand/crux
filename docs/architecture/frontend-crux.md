@@ -1609,3 +1609,14 @@ part 2): `&R` carried params (`carried_parameters` / `carried_nested`, `deref_ca
 `borrowed_carried`: borrowing.cpp 2245-2268, 2553-2640), bit 128 types, obligations (Try /
 Result / linear, E0301), Match (tags + arm patterns), `from p.field` returns,
 meta_variant_field; then B6-B7.
+
+### P3.7 Cutover & Full-Gate Hardening (`harden-full-gates`, 2026-12-01)
+- `--frontend=crux` is default and hardened across the full matrix (`51d923164`): G1 PASS, G8 PASS (148 files), G2 PASS (154/154), G7 PASS (1/1), G12 PASS, G3 PASS (202/202), G4 PASS (196/196), G10 TSan PASS (196/196, 0 TSan warnings).
+- Key hardening fixes:
+  - Interpolated string collection + concatenation in `compiler/src/syntax/{ast,lex,grammar}.cx` and `compiler/src/check/body.cx` made linear-time (`test_interpolated_nesting_linear` + `test_raw_interpolated_nesting_linear` 1.83s combined).
+  - Standalone `crux` rehydration (`src/frontend_cx/program_import.cpp`, `src/frontend_cx/resolve.cpp`, `src/checker.cpp`, `src/lint.cpp`, `src/main.cpp`) aligned across tuple structures, `Type::Parameter` preservation, `Stmt::ConstFor` bounds, `f16`/`bf16` fallback, receiver snapshots, and deduplicated `Stage::check` progress.
+  - `src/borrowing.cpp`: hoisted `match_arm_possible`'s per-arm struct-pattern scan out of the match-arm loop (`widematch` linear on Linux & Windows).
+  - `src/codegen/emit.cpp` + `src/main.cpp`: added main-thread `warm_llvm_parallel_emit` (emitting a minimal `-O2` `.debug_loclists` module once via `std::call_once` before `run_pool` spawns workers when `workers > 1`), eliminating the `libLLVM-23.so` `DWARFExpression::Operation::extract` 18360-byte heap table initialization warning under TSan.
+  - `src/lowering/{sink.hpp,text_sink.cpp}` + `src/codegen/{llvm_api.def,llvm_sink.cpp}`: `TextSink` now buffers `named_type` into `type_defs` emitted before globals, and `LlvmSink::init_value` uses `LLVMConstNamedStruct` for named structs so `@.reflect.ann.*` constant globals pass `CRUX_INTERNAL_SINK_CHECK=1`.
+- LSP 100k latency gate (`lsp_bench.py --cases 100k`): `cold_first_diagnostics` p95 `124.45 ms`, `workspace_index_warm` p95 `3055.94 ms`, `completion` p95 `33.58 ms`, `edit_diagnostics` p95 `36.25 ms`, RSS `717.0 MiB` (all 100k budgets met).
+- Pending design calls for user review: `D-P3.21-59`, `D-P3.79-89`, `D-P3.120-126`, `D-P3.140-157`, `D-P3.160-176`, `D-P3.180-199`, `D-P3.200-210`, `D-P3.220-235`.
