@@ -5,6 +5,7 @@
 #include "noop.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -334,6 +335,81 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     result.object.assign(api.LLVMGetBufferStart(object.handle),
                          api.LLVMGetBufferSize(object.handle));
     return result;
+}
+void warm_llvm_parallel_emit(const EmitOptions& options) {
+    if (options.triple.find("windows") != std::string::npos) {
+        return;
+    }
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        const LlvmApi& api = llvm_api();
+        if (!initialize_target(api, options.triple)) {
+            return;
+        }
+        const Owned context(api.LLVMContextCreate(), api.LLVMContextDispose);
+        const Owned module(api.LLVMModuleCreateWithNameInContext("__crux_warm", context.handle),
+                           api.LLVMDisposeModule);
+        auto* i32 = api.LLVMInt32TypeInContext(context.handle);
+        const auto add_flag = [&](const char* key, unsigned long long value) {
+            api.LLVMAddModuleFlag(module.handle, LLVMModuleFlagBehaviorWarning, key,
+                                  std::strlen(key),
+                                  api.LLVMValueAsMetadata(api.LLVMConstInt(i32, value, 0)));
+        };
+        add_flag("Dwarf Version", 5);
+        add_flag("Debug Info Version", api.LLVMDebugMetadataVersion());
+
+        const Owned di(api.LLVMCreateDIBuilder(module.handle), api.LLVMDisposeDIBuilder);
+        static constexpr std::string_view file_name = "warm.cx";
+        static constexpr std::string_view dir_name = ".";
+        static constexpr std::string_view producer = "cruxc";
+        auto* di_file = api.LLVMDIBuilderCreateFile(di.handle, file_name.data(), file_name.size(),
+                                                    dir_name.data(), dir_name.size());
+        api.LLVMDIBuilderCreateCompileUnit(di.handle, LLVMDWARFSourceLanguageC11, di_file,
+                                           producer.data(), producer.size(), 0, "", 0, 0, "", 0,
+                                           LLVMDWARFEmissionFull, 0, 0, 0, "", 0, "", 0);
+        static constexpr std::string_view i32_name = "i32";
+        auto* di_i32 = api.LLVMDIBuilderCreateBasicType(di.handle, i32_name.data(), i32_name.size(),
+                                                        32, 0x05, LLVMDIFlagZero);
+        LLVMMetadataRef sig_types[] = {di_i32, di_i32};
+        auto* di_sub =
+            api.LLVMDIBuilderCreateSubroutineType(di.handle, di_file, sig_types, 2, LLVMDIFlagZero);
+
+        LLVMTypeRef params[] = {i32};
+        auto* fn_type = api.LLVMFunctionType(i32, params, 1, 0);
+        auto* fn = api.LLVMAddFunction(module.handle, "__crux_warm", fn_type);
+        auto* bb = api.LLVMAppendBasicBlockInContext(context.handle, fn, "entry");
+        const Owned builder(api.LLVMCreateBuilderInContext(context.handle), api.LLVMDisposeBuilder);
+        api.LLVMPositionBuilderAtEnd(builder.handle, bb);
+
+        static constexpr std::string_view fn_name = "__crux_warm";
+        auto* sp = api.LLVMDIBuilderCreateFunction(
+            di.handle, di_file, fn_name.data(), fn_name.size(), fn_name.data(), fn_name.size(),
+            di_file, 1, di_sub, 1, 1, 1, LLVMDIFlagPrototyped, 0);
+        api.LLVMSetSubprogram(fn, sp);
+        auto* loc1 = api.LLVMDIBuilderCreateDebugLocation(context.handle, 1, 1, sp, nullptr);
+        auto* loc2 = api.LLVMDIBuilderCreateDebugLocation(context.handle, 2, 1, sp, nullptr);
+        api.LLVMSetCurrentDebugLocation2(builder.handle, loc1);
+
+        auto* arg = api.LLVMGetParam(fn, 0);
+        auto* slot = api.LLVMBuildAlloca(builder.handle, i32, "x");
+        api.LLVMBuildStore(builder.handle, arg, slot);
+        static constexpr std::string_view var_name = "x";
+        auto* var =
+            api.LLVMDIBuilderCreateAutoVariable(di.handle, sp, var_name.data(), var_name.size(),
+                                                di_file, 1, di_i32, 1, LLVMDIFlagZero, 0);
+        auto* expr = api.LLVMDIBuilderCreateExpression(di.handle, nullptr, 0);
+        api.LLVMDIBuilderInsertDeclareRecordAtEnd(di.handle, slot, var, expr, loc1, bb);
+
+        api.LLVMSetCurrentDebugLocation2(builder.handle, loc2);
+        auto* next =
+            api.LLVMBuildBinOp(builder.handle, LLVMAdd, arg, api.LLVMConstInt(i32, 1, 0), "b");
+        api.LLVMBuildStore(builder.handle, next, slot);
+        api.LLVMBuildRet(builder.handle, next);
+        api.LLVMDIBuilderFinalize(di.handle);
+
+        (void)emit_object(module.handle, {options.triple, true, true, false, false, false, false,
+                                          options.cpu, options.features, 2});
+    });
 }
 LlvmFatalScope::LlvmFatalScope(const LlvmApi& api) : api(api) {
     api.LLVMInstallFatalErrorHandler(crash_fatal_error);

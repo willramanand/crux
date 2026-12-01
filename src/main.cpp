@@ -2281,6 +2281,11 @@ static int run_compiler(int argc, char** argv) {
                                       [&](size_t cgu) { return cgus.cgus[cgu].instances; });
                 const size_t workers =
                     jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
+                if (workers > 1) {
+                    warm_llvm_parallel_emit({triple, optimize, true, false, address_sanitizer,
+                                             fuzzer, thread_sanitizer, llvm_target_cpu(build),
+                                             llvm_target_features(build), opt_level});
+                }
                 std::vector<std::exception_ptr> escaped;
                 timings.measure("cgu_codegen", [&] {
                     escaped = run_pool(workers, misses.size(), [&](size_t miss) {

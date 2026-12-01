@@ -51,6 +51,10 @@ struct EmitResult {
 // `module`.
 // Throws std::runtime_error only when the LLVM library cannot be loaded (llvm_api()).
 EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options);
+// Warms LLVM's process-global DWARF / target / pass-builder static tables once on the main
+// thread before the CGU worker pool starts (prevents lazy static init races under TSan in an
+// uninstrumented libLLVM). Throws std::runtime_error only when the LLVM library cannot be loaded.
+void warm_llvm_parallel_emit(const EmitOptions& options);
 // Registers the LLVM target for `triple` (X86, AArch64, RISCV; once per process) and returns
 // whether it is available. emit_object calls it too; the driver calls it on the main thread before
 // the CGU pool starts (P1c 13), so workers only read LLVM's target registry. Throws
