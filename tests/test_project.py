@@ -1252,6 +1252,38 @@ class ProjectTests(unittest.TestCase):
                 self.assertNotIn('compiler',failed,failed)
         self.invoke('build','--manifest-path',manifest,'--offline','-j','2')
 
+    def test_cache_dir_option_env_and_windows_long_path_manifest(self):
+        # V-007: `--cache-dir PATH` and `CRUX_CACHE_DIR` move `.crux/compiler` out of the
+        # package tree (avoiding long worktree paths); Windows binaries embed `longPathAware`.
+        project=self.new('cache-dir-v007')
+        manifest=project/'crux.toml'
+        custom=self.root/'ext-cache-flag'
+        built=self.invoke('build','--manifest-path',manifest,'--cache-dir',custom,'--offline')
+        self.assertEqual(built['status'],'success',built)
+        self.assertTrue((custom/'objects').is_dir(),list(custom.rglob('*')))
+        self.assertFalse((project/'.crux/compiler').exists())
+        tested=self.invoke('test','--manifest-path',manifest,'--cache-dir',custom,'--offline')
+        self.assertEqual(tested['status'],'success',tested)
+        self.assertFalse((project/'.crux/compiler').exists())
+
+        env_cache=self.root/'ext-cache-env'
+        env=dict(os.environ,CRUX_CACHE_DIR=str(env_cache))
+        built_env=self.invoke('build','--manifest-path',manifest,'--offline',env=env)
+        self.assertEqual(built_env['status'],'success',built_env)
+        self.assertTrue((env_cache/'objects').is_dir(),list(env_cache.rglob('*')))
+
+        override=self.root/'ext-cache-override'
+        built_ovr=self.invoke('build','--manifest-path',manifest,'--cache-dir',override,'--offline',env=env)
+        self.assertEqual(built_ovr['status'],'success',built_ovr)
+        self.assertTrue((override/'objects').is_dir())
+
+        bad=self.invoke('plan','--manifest-path',manifest,'--cache-dir',custom,expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001',bad)
+
+        if os.name=='nt':
+            for exe in (TOOL,COMPILER):
+                self.assertIn(b'longPathAware',exe.read_bytes(),exe)
+
     def test_metadata_bound_holds_on_read_and_write(self):
         # Manifest, lock and compiler source plan share one metadata bound (256 MiB; lowered here by
         # the test-only override). crux writes the lock and plan itself, so it checks them before

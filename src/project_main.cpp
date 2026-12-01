@@ -1064,6 +1064,8 @@ void help() {
            "function x N, 0 = unlimited)\n"
            "  crux build|run|test [--no-incremental]  (read no build cache: a clean-equivalent "
            "build; env CRUX_NO_INCREMENTAL=1)\n"
+           "  crux check|build|run|test|bench|fuzz|doc [--cache-dir PATH]  (override .crux/compiler "
+           "and c-source cache root; env CRUX_CACHE_DIR)\n"
            "  crux build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
            "dir; a differing object / executable is an error with a repro dump)\n"
            "  crux test [FILTER] [--release]  (`test` declarations whose module::name contains "
@@ -1269,7 +1271,7 @@ int run_project(int argc, char** argv) {
         const auto verify_environment =
             crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
-        std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize;
+        std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize, cache_dir;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
@@ -1433,6 +1435,11 @@ int run_project(int argc, char** argv) {
                 }
             } else if (arg == "-o") {
                 output = value();
+            } else if (arg == "--cache-dir") {
+                cache_dir = value();
+                if (cache_dir.empty()) {
+                    throw cp::Error("PKG0001", "--cache-dir takes a directory");
+                }
             } else if (arg == "--timings") {
                 timings = value();
             } else if (arg == "--path") {
@@ -1540,9 +1547,21 @@ int run_project(int argc, char** argv) {
             ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
              !bench_cmd) ||
             (bench_max_ratio && bench_ab.empty()) || (passthrough && !fuzz) ||
-            ((!doc_out.empty() || open_site) && report.command != "doc")) {
+            ((!doc_out.empty() || open_site) && report.command != "doc") ||
+            (!cache_dir.empty() && !executable_command && report.command != "check" &&
+             report.command != "test" && !bench_cmd && !fuzz && report.command != "doc")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
+        std::string effective_cache_dir = cache_dir;
+        if (effective_cache_dir.empty()) {
+            if (const auto env_cache = crux::environment_value("CRUX_CACHE_DIR");
+                env_cache && !env_cache->empty()) {
+                effective_cache_dir = *env_cache;
+            }
+        }
+        const bool custom_cache = !effective_cache_dir.empty();
+        const fs::path custom_cache_root =
+            custom_cache ? fs::absolute(effective_cache_dir).lexically_normal() : fs::path();
         // Slice 5e (D518): a fuzzer build has no `main` (libFuzzer owns it) and needs a target,
         // so fuzzer sets build only through `crux fuzz`; `crux fuzz` takes only fuzzer sets.
         const bool fuzzer_flag = sanitize.find("fuzzer") != std::string::npos;
@@ -1689,7 +1708,7 @@ int run_project(int argc, char** argv) {
             !prepare         ? cp::GitFetch::unprepared
             : report.offline ? cp::GitFetch::offline
                              : cp::GitFetch::allowed,
-            prepare);
+            prepare, custom_cache ? &custom_cache_root : nullptr);
         if (prepare || !cs_build.lock_rows.empty()) {
             cp::record_c_source_lock(root, cs_build.lock_rows, report.locked);
         }
@@ -1735,9 +1754,11 @@ int run_project(int argc, char** argv) {
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
             // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
-            crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+            if (!custom_cache) {
+                crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+            }
             const auto plan_text = cp::source_plan(graph, feature_sets, profile_chain);
-            const auto cache_root = root / ".crux/compiler";
+            const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
             auto guard_metadata = [&](const fs::path& written, const char* what) {
                 for (const auto& [id, package] : graph.packages) {
                     (void)id;
@@ -2133,7 +2154,10 @@ int run_project(int argc, char** argv) {
             // page over an input.
             const auto& graph = *report.graph;
             const auto& entry = graph.packages.at(graph.entry);
-            crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+            if (!custom_cache) {
+                crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+            }
+            const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
             const auto site = (doc_out.empty() ? root / "build" / "doc" : fs::absolute(doc_out))
                                   .lexically_normal();
             PlanFile plan(cp::source_plan(graph, feature_sets, profile_chain));
@@ -2143,7 +2167,7 @@ int run_project(int argc, char** argv) {
                                              "--source-plan",
                                              plan.path.string(),
                                              "--cache-root",
-                                             (root / ".crux/compiler").string(),
+                                             cache_root.string(),
                                              "--target",
                                              selected->name,
                                              "--format",

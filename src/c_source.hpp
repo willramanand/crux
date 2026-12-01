@@ -32,12 +32,13 @@ std::vector<fs::path> parse_c_source_depfile(std::string_view content, const fs:
                                              const std::vector<fs::path>& system_roots);
 
 // Fetches git `[c-source]` entries (when `fetch != GitFetch::unprepared`), verifies / compiles /
-// caches objects into `<root>/.crux/c-source/<name>` when `compile == true`, checks cross-graph
-// dedup/clash rules, prepares synthetic `[c-import]` specs for any entry declaring `headers`, and
-// collects target-specific `links` + static archives.
+// caches objects into `<cache_dir>/c-source/<name>` (or `<root>/.crux/c-source/<name>` when
+// `cache_dir` is null/empty) when `compile == true`, checks cross-graph dedup/clash rules, prepares
+// synthetic `[c-import]` specs for any entry declaring `headers`, and collects target-specific
+// `links` + static archives.
 CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feature_sets,
                                      const TargetDescription& target, const std::string& profile,
                                      int opt_level, const std::string& debug_level, GitFetch fetch,
-                                     bool compile);
+                                     bool compile, const fs::path* cache_dir = nullptr);
 
 } // namespace crux::project

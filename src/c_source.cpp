@@ -357,14 +357,21 @@ std::vector<fs::path> parse_c_source_depfile(std::string_view content, const fs:
 CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feature_sets,
                                      const TargetDescription& target, const std::string& profile,
                                      int opt_level, const std::string& debug_level, GitFetch fetch,
-                                     bool compile) {
+                                     bool compile, const fs::path* cache_dir) {
     CSourceBuildResult out;
     const auto& entry = graph.packages.at(graph.entry);
     const auto sys_roots = host_system_include_roots();
-    const fs::path cache_root = entry.root / ".crux" / "c-source";
+    const bool custom_cache = cache_dir != nullptr && !cache_dir->empty();
+    const fs::path cache_root =
+        custom_cache ? (*cache_dir / "c-source") : (entry.root / ".crux" / "c-source");
 
     if (compile) {
-        require_no_links(entry.root, fs::path(".crux") / "c-source", "c-source cache");
+        if (custom_cache) {
+            fs::create_directories(*cache_dir);
+            require_no_links(*cache_dir, fs::path("c-source"), "c-source cache");
+        } else {
+            require_no_links(entry.root, fs::path(".crux") / "c-source", "c-source cache");
+        }
         fs::create_directories(cache_root);
     }
 
