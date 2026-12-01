@@ -36761,6 +36761,136 @@ fn main(): i32 {
         ir_text = "".join(slot_ir(slot) for slot in slots)
         self.assertIn("asm sideeffect", ir_text)
 
+    def test_time_system_and_datetime(self):
+        # V-005: std::time::SystemTime and DateTime (Unix epoch, pre-1970, leap/century dates,
+        # post-2038, duration_since, checked_add/checked_sub, now_utc, now_local).
+        program = textwrap.dedent("""\
+            module main;
+            import std::time;
+            import std::time::DateTime;
+            import std::time::Duration;
+            import std::time::SystemTime;
+
+            fn main(): i32 {
+                let epoch = SystemTime.unix_epoch();
+                if (epoch.unix_secs() != 0 || epoch.subsec_nanos() != 0) { return 1; }
+                let epoch_dt = epoch.to_utc();
+                if (epoch_dt.year != 1970 || epoch_dt.month != 1 || epoch_dt.day != 1 ||
+                    epoch_dt.hour != 0 || epoch_dt.minute != 0 || epoch_dt.second != 0 ||
+                    epoch_dt.utc_offset_secs != 0 || epoch_dt.to_unix_secs() != 0) {
+                    return 2;
+                }
+
+                let norm = SystemTime.from_unix_secs(10, 2500000000);
+                if (norm.unix_secs() != 12 || norm.subsec_nanos() != 500000000 ||
+                    norm.subsec_millis() != 500) {
+                    return 3;
+                }
+
+                let pre = SystemTime.from_unix_secs(-1, 500000000);
+                let pre_dt = pre.to_utc();
+                if (pre_dt.year != 1969 || pre_dt.month != 12 || pre_dt.day != 31 ||
+                    pre_dt.hour != 23 || pre_dt.minute != 59 || pre_dt.second != 59 ||
+                    pre_dt.nanosecond != 500000000 || pre_dt.to_unix_secs() != -1) {
+                    return 4;
+                }
+                if let _bad = pre.duration_since_epoch() { return 5; }
+
+                // 1900-02-28T00:00:00Z + 1 day == 1900-03-01 (1900 is not a leap year)
+                let y1900 = DateTime.from_unix_secs(-2203977600, 0);
+                if (y1900.year != 1900 || y1900.month != 2 || y1900.day != 28 ||
+                    y1900.to_unix_secs() != -2203977600) {
+                    return 6;
+                }
+                let y1900_next = DateTime.from_unix_secs(-2203977600 + 86400, 0);
+                if (y1900_next.year != 1900 || y1900_next.month != 3 || y1900_next.day != 1) {
+                    return 7;
+                }
+
+                // 2000-02-29T00:00:00Z (2000 is a leap year)
+                let y2000 = DateTime.from_unix_secs(951782400, 0);
+                if (y2000.year != 2000 || y2000.month != 2 || y2000.day != 29 ||
+                    y2000.to_unix_secs() != 951782400) {
+                    return 8;
+                }
+
+                // 2024-02-29T12:34:56Z and 2026-12-01T00:00:00Z and 2040-01-01T00:00:00Z
+                let d2024 = DateTime.from_unix_secs(1709210096, 123);
+                if (d2024.year != 2024 || d2024.month != 2 || d2024.day != 29 ||
+                    d2024.hour != 12 || d2024.minute != 34 || d2024.second != 56 ||
+                    d2024.nanosecond != 123 || d2024.to_unix_secs() != 1709210096) {
+                    return 9;
+                }
+                let d2026 = DateTime.from_unix_secs(1796083200, 0);
+                if (d2026.year != 2026 || d2026.month != 12 || d2026.day != 1 ||
+                    d2026.to_unix_secs() != 1796083200) {
+                    return 10;
+                }
+                let d2040 = DateTime.from_unix_secs(2208988800, 0);
+                if (d2040.year != 2040 || d2040.month != 1 || d2040.day != 1 ||
+                    d2040.to_unix_secs() != 2208988800) {
+                    return 11;
+                }
+
+                // Arithmetic crossing zero + duration_since
+                let neg10 = SystemTime.from_unix_secs(-10, 250000000);
+                if let crossed = neg10.checked_add(Duration.from_millis(15500)) {
+                    if (crossed.unix_secs() != 5 || crossed.subsec_nanos() != 750000000) {
+                        return 12;
+                    }
+                    if let back = crossed.checked_sub(Duration.from_millis(15500)) {
+                        if (back != neg10) { return 13; }
+                    } else {
+                        return 14;
+                    }
+                    if let span = crossed.duration_since(neg10) {
+                        if (span != Duration.from_millis(15500)) { return 15; }
+                    } else {
+                        return 16;
+                    }
+                } else {
+                    return 17;
+                }
+                if let _ov = SystemTime.from_unix_secs(9223372036854775800, 0).checked_add(Duration.from_secs(100)) {
+                    return 18;
+                }
+                if let _un = SystemTime.from_unix_secs(-9223372036854775800, 0).checked_sub(Duration.from_secs(100)) {
+                    return 19;
+                }
+
+                // Live wall clock checks
+                let t0 = SystemTime.now();
+                let t1 = SystemTime.now();
+                if (t0.unix_secs() < 1704067200 || t0.subsec_nanos() >= 1000000000) {
+                    return 20;
+                }
+                if (t1 < t0) { return 21; }
+                let utc = t0.to_utc();
+                let local = t0.to_local();
+                let live_utc = DateTime.now_utc();
+                let live_local = DateTime.now_local();
+                if (utc.year < 2024 || utc.month < 1 || utc.month > 12 ||
+                    utc.day < 1 || utc.day > 31 || utc.hour > 23 ||
+                    utc.minute > 59 || utc.second > 59 || live_utc.year < 2024) {
+                    return 22;
+                }
+                if (local.utc_offset_secs < -50400 || local.utc_offset_secs > 50400 ||
+                    local.to_unix_secs() != t0.unix_secs() ||
+                    live_local.year < 2024) {
+                    return 23;
+                }
+                return 0;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        src = self.fixture(program)
+        for target in ("windows-x64", "linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                checked = self.invoke("check", src, "--target", target, "--format", "json")
+                self.assertEqual(checked.returncode, 0, self.envelope(checked))
+
     def test_vg_g2a_std_random_core(self):
         # Reference sequence check for SplitMix64 and Xoshiro256** (including jump) plus distributions.
         def sm_mix(x):

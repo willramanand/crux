@@ -374,4 +374,21 @@ void crux_rt_signal_uninstall(void) {
         close(w);
     }
 }
+
+// Converts Unix seconds `secs` to local calendar components `[year, month (1..12), day (1..31),
+// hour, minute, second]`. Returns 1 on success, 0 on failure.
+int crux_rt_localtime(int64_t secs, int32_t out[6]) {
+    time_t t = (time_t)secs;
+    struct tm tm_val;
+    if (localtime_r(&t, &tm_val) == NULL) {
+        return 0;
+    }
+    out[0] = tm_val.tm_year + 1900;
+    out[1] = tm_val.tm_mon + 1;
+    out[2] = tm_val.tm_mday;
+    out[3] = tm_val.tm_hour;
+    out[4] = tm_val.tm_min;
+    out[5] = tm_val.tm_sec;
+    return 1;
+}
 #endif

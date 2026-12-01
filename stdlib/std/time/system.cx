@@ -1,0 +1,390 @@
+/// Wall-clock timestamps (`SystemTime`) and calendar date-time (`DateTime`) (V-005).
+/// Layer: os.
+module std::time::system;
+
+import std::hash as hash;
+import std::ops as ops;
+import std::time::duration::Duration;
+@target::os("windows")
+import std::sys::windows as sys;
+@target::family("posix")
+import std::sys::posix as sys;
+
+const NANOS_PER_SEC_U32: u32 = 1000000000;
+const NANOS_PER_MILLI_U32: u32 = 1000000;
+const I64_MAX: i64 = 9223372036854775807;
+const I64_MIN: i64 = -9223372036854775808;
+
+fn split_unix_secs(secs: i64, out_days: &mut i64, out_sec_of_day: &mut i64) {
+    var days = secs / 86400;
+    var rem = secs % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days -= 1;
+    }
+    *out_days = days;
+    *out_sec_of_day = rem;
+}
+
+// Howard Hinnant's civil calendar conversions (days relative to 1970-01-01).
+fn civil_from_days(z_in: i64, out: &mut i32[3]) {
+    let z = z_in + 719468;
+    let era_num: i64 = if (z >= 0) { z } else { z - 146096 };
+    let era = era_num / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0 = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m: i64 = if (mp < 10) { mp + 3 } else { mp - 9 };
+    let y_off: i64 = if (m <= 2) { 1 } else { 0 };
+    let y = y0 + y_off;
+    out[0] = y as i32;
+    out[1] = m as i32;
+    out[2] = d as i32;
+}
+
+fn days_from_civil(y_in: i32, m_in: u8, d_in: u8): i64 {
+    var y = y_in as i64;
+    let m = m_in as i64;
+    let d = d_in as i64;
+    if (m <= 2) {
+        y -= 1;
+    }
+    let era_num: i64 = if (y >= 0) { y } else { y - 399 };
+    let era = era_num / 400;
+    let yoe = y - era * 400;
+    let m_adj: i64 = if (m > 2) { m - 3 } else { m + 9 };
+    let doy = (153 * m_adj + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+/// A measurement of the system wall clock, relative to the Unix epoch (`1970-01-01T00:00:00Z`).
+///
+/// Users import it through `std::time::SystemTime`.
+pub struct SystemTime impl ops::Eq, ops::Order, hash::Hash {
+    secs: i64;
+    nanos: u32;
+}
+
+/// Returns the `SystemTime` corresponding to the Unix epoch (`1970-01-01T00:00:00Z`).
+pub fn SystemTime.unix_epoch(): SystemTime {
+    return SystemTime { secs: 0, nanos: 0 };
+}
+
+/// Returns the `SystemTime` corresponding to "now".
+pub fn SystemTime.now(): SystemTime {
+    var secs: i64 = 0;
+    var nanos: u32 = 0;
+    sys::wall_unix_time(&mut secs, &mut nanos);
+    return SystemTime { secs: secs, nanos: nanos };
+}
+
+/// Constructs a `SystemTime` from signed Unix seconds and subsecond nanoseconds (normalized).
+pub fn SystemTime.from_unix_secs(secs: i64, nanos: u32): SystemTime {
+    let extra = (nanos / NANOS_PER_SEC_U32) as i64;
+    let rem = nanos % NANOS_PER_SEC_U32;
+    return SystemTime { secs: secs + extra, nanos: rem };
+}
+
+/// Whole seconds relative to the Unix epoch (`1970-01-01T00:00:00Z`; negative before 1970).
+pub fn SystemTime.unix_secs(self: &Self): i64 {
+    return self.secs;
+}
+
+/// Subsecond nanoseconds (`0..1_000_000_000`).
+pub fn SystemTime.subsec_nanos(self: &Self): u32 {
+    return self.nanos;
+}
+
+/// Subsecond milliseconds (`0..1_000`).
+pub fn SystemTime.subsec_millis(self: &Self): u32 {
+    return self.nanos / NANOS_PER_MILLI_U32;
+}
+
+/// Returns the `Duration` from `earlier` to `self`, or `null` if `self < earlier` or the
+/// elapsed second difference overflows `u64`.
+pub fn SystemTime.duration_since(self: &Self, earlier: SystemTime): Duration? {
+    if (self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos)) {
+        return null;
+    }
+    var diff_secs: u64 = 0;
+    if (earlier.secs >= 0) {
+        diff_secs = (self.secs - earlier.secs) as u64;
+    } else if (self.secs < 0) {
+        diff_secs = (self.secs - earlier.secs) as u64;
+    } else {
+        let neg_part = if (earlier.secs == I64_MIN) {
+            (I64_MAX as u64) + 1
+        } else {
+            (-earlier.secs) as u64
+        };
+        diff_secs = (self.secs as u64) + neg_part;
+    }
+    if (self.nanos >= earlier.nanos) {
+        return Duration.from_secs(diff_secs) + Duration.from_nanos(
+            (self.nanos - earlier.nanos) as u64
+        );
+    }
+    return Duration.from_secs(diff_secs - 1) + Duration.from_nanos(
+        ((self.nanos + NANOS_PER_SEC_U32) - earlier.nanos) as u64
+    );
+}
+
+/// Returns the `Duration` elapsed since the Unix epoch, or `null` if before `1970-01-01T00:00:00Z`.
+pub fn SystemTime.duration_since_epoch(self: &Self): Duration? {
+    return self.duration_since(SystemTime.unix_epoch());
+}
+
+/// Returns `self + duration`, or `null` if the resulting timestamp overflows `i64` seconds.
+pub fn SystemTime.checked_add(self: &Self, duration: Duration): SystemTime? {
+    let add_secs = duration.as_secs();
+    let sum_nanos = self.nanos + duration.subsec_nanos();
+    var nanos = sum_nanos;
+    var carry: u64 = 0;
+    if (nanos >= NANOS_PER_SEC_U32) {
+        nanos -= NANOS_PER_SEC_U32;
+        carry = 1;
+    }
+    var step = add_secs;
+    if (step > 18446744073709551615 - carry) {
+        return null;
+    }
+    step += carry;
+    if (self.secs >= 0) {
+        let room = (I64_MAX - self.secs) as u64;
+        if (step > room) {
+            return null;
+        }
+        return SystemTime { secs: self.secs + (step as i64), nanos: nanos };
+    }
+    if (step <= (I64_MAX as u64)) {
+        return SystemTime { secs: self.secs + (step as i64), nanos: nanos };
+    }
+    let after = step - (I64_MAX as u64);
+    let neg_self = if (self.secs == I64_MIN) {
+        (I64_MAX as u64) + 1
+    } else {
+        (-self.secs) as u64
+    };
+    if (after > neg_self) {
+        return null;
+    }
+    let result = (I64_MAX as u64) - (neg_self - after);
+    return SystemTime { secs: result as i64, nanos: nanos };
+}
+
+/// Returns `self - duration`, or `null` if the resulting timestamp underflows `i64` seconds.
+pub fn SystemTime.checked_sub(self: &Self, duration: Duration): SystemTime? {
+    let sub_secs = duration.as_secs();
+    let sub_nanos = duration.subsec_nanos();
+    var nanos: u32 = 0;
+    var borrow: u64 = 0;
+    if (self.nanos >= sub_nanos) {
+        nanos = self.nanos - sub_nanos;
+    } else {
+        nanos = (self.nanos + NANOS_PER_SEC_U32) - sub_nanos;
+        borrow = 1;
+    }
+    var step = sub_secs;
+    if (step > 18446744073709551615 - borrow) {
+        return null;
+    }
+    step += borrow;
+    if (self.secs < 0) {
+        let room = (self.secs - I64_MIN) as u64;
+        if (step > room) {
+            return null;
+        }
+        return SystemTime { secs: self.secs - (step as i64), nanos: nanos };
+    }
+    let zero_room = (self.secs as u64);
+    if (step <= zero_room) {
+        return SystemTime { secs: self.secs - (step as i64), nanos: nanos };
+    }
+    let neg_mag = step - zero_room;
+    let min_mag = (I64_MAX as u64) + 1;
+    if (neg_mag > min_mag) {
+        return null;
+    }
+    if (neg_mag == min_mag) {
+        return SystemTime { secs: I64_MIN, nanos: nanos };
+    }
+    return SystemTime { secs: -(neg_mag as i64), nanos: nanos };
+}
+
+/// Converts this timestamp to a UTC `DateTime`.
+pub fn SystemTime.to_utc(self: &Self): DateTime {
+    return DateTime.from_unix_secs(self.secs, self.nanos);
+}
+
+/// Converts this timestamp to a local-timezone `DateTime` (falling back to UTC if the host
+/// cannot represent dates this far from the epoch).
+pub fn SystemTime.to_local(self: &Self): DateTime {
+    let utc = self.to_utc();
+    var local_cal: i32[6] = [0, 0, 0, 0, 0, 0];
+    if (!sys::wall_local_calendar(
+        self.secs,
+        utc.year,
+        utc.month,
+        utc.day,
+        utc.hour,
+        utc.minute,
+        utc.second,
+        &mut local_cal
+    )) {
+        return utc;
+    }
+    let local_days = days_from_civil(
+        local_cal[0],
+        local_cal[1] as u8,
+        local_cal[2] as u8
+    );
+    let local_hms = (local_cal[3] as i64) * 3600 + (local_cal[4] as i64) * 60 + (local_cal[5] as i64);
+    let offset = (local_days * 86400 + local_hms) - self.secs;
+    return DateTime {
+        year: local_cal[0],
+        month: local_cal[1] as u8,
+        day: local_cal[2] as u8,
+        hour: local_cal[3] as u8,
+        minute: local_cal[4] as u8,
+        second: local_cal[5] as u8,
+        nanosecond: self.nanos,
+        utc_offset_secs: offset as i32,
+    };
+}
+
+/// Equality check between two system timestamps.
+pub fn SystemTime.eq(self: &Self, other: &SystemTime): bool {
+    return self.secs == other.secs && self.nanos == other.nanos;
+}
+
+/// Ordering comparison between two system timestamps.
+pub fn SystemTime.compare(self: &Self, other: &Self): ops::Ordering {
+    if (self.secs < other.secs) {
+        return .less;
+    }
+    if (self.secs > other.secs) {
+        return .greater;
+    }
+    if (self.nanos < other.nanos) {
+        return .less;
+    }
+    if (self.nanos > other.nanos) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Feeds the system timestamp into `state`.
+pub fn SystemTime.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_u64(self.secs as u64);
+    state.write_u32(self.nanos);
+}
+
+/// A calendar date and wall-clock time together with a UTC offset in seconds.
+///
+/// Users import it through `std::time::DateTime`.
+pub struct DateTime impl ops::Eq, ops::Order, hash::Hash {
+    /// Calendar year (for example `2026`).
+    pub year: i32;
+    /// Month of the year (`1..=12`).
+    pub month: u8;
+    /// Day of the month (`1..=31`).
+    pub day: u8;
+    /// Hour of the day (`0..=23`).
+    pub hour: u8;
+    /// Minute of the hour (`0..=59`).
+    pub minute: u8;
+    /// Second of the minute (`0..=59`).
+    pub second: u8;
+    /// Subsecond nanoseconds (`0..1_000_000_000`).
+    pub nanosecond: u32;
+    /// Offset east of UTC in seconds (`0` for UTC).
+    pub utc_offset_secs: i32;
+}
+
+/// Returns the current wall-clock date and time in UTC.
+pub fn DateTime.now_utc(): DateTime {
+    return SystemTime.now().to_utc();
+}
+
+/// Returns the current wall-clock date and time in the system's local timezone.
+pub fn DateTime.now_local(): DateTime {
+    return SystemTime.now().to_local();
+}
+
+/// Converts Unix seconds and subsecond nanoseconds to a UTC `DateTime`.
+pub fn DateTime.from_unix_secs(secs: i64, nanos: u32): DateTime {
+    let normalized = SystemTime.from_unix_secs(secs, nanos);
+    var days: i64 = 0;
+    var sec_of_day: i64 = 0;
+    split_unix_secs(normalized.unix_secs(), &mut days, &mut sec_of_day);
+    var ymd: i32[3] = [0, 0, 0];
+    civil_from_days(days, &mut ymd);
+    let hour = (sec_of_day / 3600) as u8;
+    let rem_min = sec_of_day % 3600;
+    let minute = (rem_min / 60) as u8;
+    let second = (rem_min % 60) as u8;
+    return DateTime {
+        year: ymd[0],
+        month: ymd[1] as u8,
+        day: ymd[2] as u8,
+        hour: hour,
+        minute: minute,
+        second: second,
+        nanosecond: normalized.subsec_nanos(),
+        utc_offset_secs: 0,
+    };
+}
+
+/// Converts this calendar date-time back to whole Unix seconds (accounting for `utc_offset_secs`).
+pub fn DateTime.to_unix_secs(self: &Self): i64 {
+    let days = days_from_civil(self.year, self.month, self.day);
+    let hms = (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64);
+    return (days * 86400 + hms) - (self.utc_offset_secs as i64);
+}
+
+/// Equality check between two `DateTime` values.
+pub fn DateTime.eq(self: &Self, other: &DateTime): bool {
+    return self.year == other.year && self.month == other.month && self.day == other.day && self.hour == other.hour && self.minute == other.minute && self.second == other.second && self.nanosecond == other.nanosecond && self.utc_offset_secs == other.utc_offset_secs;
+}
+
+/// Chronological ordering comparison between two `DateTime` values.
+pub fn DateTime.compare(self: &Self, other: &Self): ops::Ordering {
+    let a_secs = self.to_unix_secs();
+    let b_secs = other.to_unix_secs();
+    if (a_secs < b_secs) {
+        return .less;
+    }
+    if (a_secs > b_secs) {
+        return .greater;
+    }
+    if (self.nanosecond < other.nanosecond) {
+        return .less;
+    }
+    if (self.nanosecond > other.nanosecond) {
+        return .greater;
+    }
+    if (self.utc_offset_secs < other.utc_offset_secs) {
+        return .less;
+    }
+    if (self.utc_offset_secs > other.utc_offset_secs) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Feeds the `DateTime` fields into `state`.
+pub fn DateTime.hash(self: &Self, state: &mut hash::SipHash13) {
+    state.write_u32(self.year as u32);
+    state.write_u8(self.month);
+    state.write_u8(self.day);
+    state.write_u8(self.hour);
+    state.write_u8(self.minute);
+    state.write_u8(self.second);
+    state.write_u32(self.nanosecond);
+    state.write_u32(self.utc_offset_secs as u32);
+}

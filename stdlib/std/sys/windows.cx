@@ -56,6 +56,8 @@ extern C fn DeleteFileW(name: const u16*): c_int;
 extern C fn MoveFileExW(from: const u16*, to: const u16*, flags: u32): c_int;
 extern C fn QueryPerformanceCounter(count: i64*): c_int;
 extern C fn QueryPerformanceFrequency(freq: i64*): c_int;
+extern C fn GetSystemTimePreciseAsFileTime(ft: u32*);
+extern C fn SystemTimeToTzSpecificLocalTime(tz: c_size, utc: const u16*, local: u16*): c_int;
 extern C fn GetCurrentProcess(): c_size;
 extern C fn GetProcessTimes(
     process: c_size,
@@ -110,13 +112,7 @@ pub(std) fn read_handle(handle: usize, buf: SliceMut<u8>): usize fails i32 {
     var code: u32 = 0;
     // SAFETY: `buf` is live and writable for `count` bytes; `done` outlives the call.
     unsafe {
-        status = ReadFile(
-            handle,
-            buf.as_mut_ptr(),
-            count as u32,
-            &raw mut done,
-            0
-        );
+        status = ReadFile(handle, buf.as_mut_ptr(), count as u32, &raw mut done, 0);
         if (status == 0) {
             code = GetLastError();
         }
@@ -142,13 +138,7 @@ pub(std) fn write_handle(handle: usize, bytes: Slice<u8>): usize fails i32 {
     var code: u32 = 0;
     // SAFETY: `bytes` is live and readable for `count` bytes; `done` outlives the call.
     unsafe {
-        status = WriteFile(
-            handle,
-            bytes.as_ptr(),
-            count as u32,
-            &raw mut done,
-            0
-        );
+        status = WriteFile(handle, bytes.as_ptr(), count as u32, &raw mut done, 0);
         if (status == 0) {
             code = GetLastError();
         }
@@ -183,13 +173,7 @@ pub(std) fn write_console(handle: usize, units: Slice<u16>): usize fails i32 {
     var code: u32 = 0;
     // SAFETY: `units` is live and readable for `count` units; `done` outlives the call.
     unsafe {
-        status = WriteConsoleW(
-            handle,
-            units.as_ptr(),
-            count as u32,
-            &raw mut done,
-            0
-        );
+        status = WriteConsoleW(handle, units.as_ptr(), count as u32, &raw mut done, 0);
         if (status == 0) {
             code = GetLastError();
         }
@@ -304,8 +288,14 @@ fn put_wtf8(units: Slice<u16>, out: &mut ArrayList<u8>): bool {
 /// calls is fetched again.
 pub(std) fn env_var(name: Slice<u8>, out: &mut ArrayList<u8>): bool fails i32 {
     var wide = ArrayList<u16>.new();
-    var named = match utf16::from_wtf8(name, &mut wide) { ok() => true, err(e) => false, };
-    named = named && match wide.try_push(0) { ok() => true, err(e) => false, };
+    var named = match utf16::from_wtf8(name, &mut wide) {
+        ok() => true,
+        err(e) => false,
+    };
+    named = named && match wide.try_push(0) {
+        ok() => true,
+        err(e) => false,
+    };
     if (!named) {
         return err(NO_MEMORY);
     }
@@ -434,13 +424,19 @@ fn wide_path(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
     let bytes = normal.as_bytes();
     if (unc) {
         // `\\server\share\..` -> `\\?\UNC\server\share\..`
-        return put_wide("\\\\?\\UNC".bytes(), out) && put_wide(bytes[1..bytes.len()], out);
+        return put_wide("\\\\?\\UNC".bytes(), out) && put_wide(
+            bytes[1..bytes.len()],
+            out
+        );
     }
     return put_wide("\\\\?\\".bytes(), out) && put_wide(bytes, out);
 }
 
 fn put_wide(bytes: Slice<u8>, out: &mut ArrayList<u16>): bool {
-    return match utf16::from_wtf8(bytes, out) { ok() => true, err(e) => false, };
+    return match utf16::from_wtf8(bytes, out) {
+        ok() => true,
+        err(e) => false,
+    };
 }
 
 // `wide_path` plus the NUL.
@@ -448,7 +444,10 @@ fn wide_path_nul(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
     if (!wide_path(path, out)) {
         return false;
     }
-    return match out.try_push(0) { ok() => true, err(e) => false, };
+    return match out.try_push(0) {
+        ok() => true,
+        err(e) => false,
+    };
 }
 
 /// Opens `path` (WTF-8, NUL-free) and returns the handle. `create_new` wins over `create` /
@@ -733,12 +732,7 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
             let into: SliceMut<u8> = &mut tag_info.bytes;
             // SAFETY: FileAttributeTagInfo (class 9) is 8 bytes: attributes, reparse tag.
             unsafe {
-                got = GetFileInformationByHandleEx(
-                    handle,
-                    9,
-                    into.as_mut_ptr(),
-                    8
-                );
+                got = GetFileInformationByHandleEx(handle, 9, into.as_mut_ptr(), 8);
             }
         }
         if (got != 0) {
@@ -1121,7 +1115,12 @@ extern C fn GetCurrentThread(): c_size;
 extern C fn SetThreadDescription(thread: c_size, name: const u16*): i32;
 extern C fn GetThreadDescription(thread: c_size, name: ((const u16*)?)*): i32;
 extern C fn LocalFree(memory: (const u16*)?): c_size;
-extern C fn CreateWaitableTimerExW(attributes: c_size, name: c_size, flags: u32, access: u32): c_size;
+extern C fn CreateWaitableTimerExW(
+    attributes: c_size,
+    name: c_size,
+    flags: u32,
+    access: u32
+): c_size;
 extern C fn SetWaitableTimer(
     timer: c_size,
     due: const i64*,
@@ -1152,7 +1151,14 @@ pub(std) fn thread_create(start: ThreadStart, parameter: void*, stack: usize): u
     // SAFETY: no attributes, no id out-pointer; `start` and `parameter` are the caller's
     // contract (std::thread keeps `parameter` alive until `start` takes it).
     unsafe {
-        handle = CreateThread(0, stack, start, parameter, STACK_SIZE_PARAM_IS_A_RESERVATION, null);
+        handle = CreateThread(
+            0,
+            stack,
+            start,
+            parameter,
+            STACK_SIZE_PARAM_IS_A_RESERVATION,
+            null
+        );
         if (handle == 0) {
             code = GetLastError();
         }
@@ -1235,8 +1241,12 @@ pub(std) fn thread_sleep(secs: u64, nanos: u32) {
     var timer: c_size = 0;
     // SAFETY: no attributes, no name; the flags / access are documented constants.
     unsafe {
-        timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                       TIMER_ALL_ACCESS);
+        timer = CreateWaitableTimerExW(
+            0,
+            0,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS
+        );
     }
     if (timer != 0) {
         // Negative = relative to now.
@@ -1408,7 +1418,10 @@ pub(std) fn thread_name(out: &mut ArrayList<u8>): bool {
         unsafe {
             let units = Slice.from_raw_parts(text, description_len(text));
             if (units.len() > 0) {
-                named = match utf16::to_wtf8(units, out) { ok() => true, err(e) => false, };
+                named = match utf16::to_wtf8(units, out) {
+                    ok() => true,
+                    err(e) => false,
+                };
             }
         }
     }
@@ -1462,8 +1475,12 @@ pub(std) fn processor_count(): usize {
 // Futex words (R8.4, concurrency.md section 6, D-R8.4): WaitOnAddress / WakeByAddress* from
 // Synchronization.lib (the panic runtime names it as a default library; a program that never
 // waits imports nothing from it).
-extern C fn WaitOnAddress(address: const u32*, compare: const u32*, size: c_size, millis: u32):
-    c_int;
+extern C fn WaitOnAddress(
+    address: const u32*,
+    compare: const u32*,
+    size: c_size,
+    millis: u32
+): c_int;
 extern C fn WakeByAddressSingle(address: const u32*);
 extern C fn WakeByAddressAll(address: const u32*);
 
@@ -1734,7 +1751,13 @@ pub(std) fn handles_wait(handles: Slice<usize>, millis: u64): usize? fails i32 {
     // SAFETY: `handles` is a live slice of `count` (at most MAX_WAIT_HANDLES, the caller's
     // bound) handles for the whole call; usize and c_size share one layout.
     unsafe {
-        status = WaitForMultipleObjectsEx(count, handles.as_ptr().cast<c_size>(), 0, limit, 0);
+        status = WaitForMultipleObjectsEx(
+            count,
+            handles.as_ptr().cast<c_size>(),
+            0,
+            limit,
+            0
+        );
         if (status == WAIT_FAILED) {
             code = GetLastError();
         }
@@ -1759,8 +1782,12 @@ pub(std) fn timer_create(): usize fails i32 {
     var code: u32 = 0;
     // SAFETY: no attributes, no name; flags / access are documented constants.
     unsafe {
-        timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION | 1,
-                                       TIMER_ALL_ACCESS);
+        timer = CreateWaitableTimerExW(
+            0,
+            0,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION | 1,
+            TIMER_ALL_ACCESS
+        );
         if (timer == 0) {
             code = GetLastError();
         }
@@ -1889,6 +1916,84 @@ pub(std) fn process_cpu_nanos(): u64 {
     let k = ((kernel[1] as u64) << 32) | (kernel[0] as u64);
     let u = ((user[1] as u64) << 32) | (user[0] as u64);
     return (k + u) * 100;
+}
+
+const WIN_TO_UNIX_EPOCH_TICKS: u64 = 116444736000000000;
+const WIN_TICKS_PER_SEC: u64 = 10000000;
+
+/// Current Unix wall-clock time via `GetSystemTimePreciseAsFileTime`.
+pub(std) fn wall_unix_time(out_secs: &mut i64, out_nanos: &mut u32) {
+    var ft: u32[2] = [0, 0];
+    // SAFETY: `ft` holds two `u32` words matching Win32 `FILETIME`.
+    unsafe {
+        GetSystemTimePreciseAsFileTime(&raw mut ft[0]);
+    }
+    let ticks = ((ft[1] as u64) << 32) | (ft[0] as u64);
+    if (ticks >= WIN_TO_UNIX_EPOCH_TICKS) {
+        let diff = ticks - WIN_TO_UNIX_EPOCH_TICKS;
+        *out_secs = (diff / WIN_TICKS_PER_SEC) as i64;
+        *out_nanos = ((diff % WIN_TICKS_PER_SEC) as u32) * 100;
+        return;
+    }
+    let back = WIN_TO_UNIX_EPOCH_TICKS - ticks;
+    let whole = back / WIN_TICKS_PER_SEC;
+    let rem = back % WIN_TICKS_PER_SEC;
+    if (rem == 0) {
+        *out_secs = -(whole as i64);
+        *out_nanos = 0;
+        return;
+    }
+    *out_secs = -((whole + 1) as i64);
+    *out_nanos = ((WIN_TICKS_PER_SEC - rem) as u32) * 100;
+}
+
+/// Converts UTC calendar components into local `[year, month, day, hour, minute, second]`.
+/// Returns `false` if outside Win32 `SYSTEMTIME` year bounds (`1601..=30827`) or on OS failure.
+pub(std) fn wall_local_calendar(
+    secs: i64,
+    utc_year: i32,
+    utc_month: u8,
+    utc_day: u8,
+    utc_hour: u8,
+    utc_minute: u8,
+    utc_second: u8,
+    out: &mut i32[6]
+): bool {
+    discard secs;
+    if (utc_year < 1601 || utc_year > 30827) {
+        return false;
+    }
+    // Win32 SYSTEMTIME: [wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds].
+    var utc_st: u16[8] = [
+        utc_year as u16,
+        utc_month as u16,
+        0,
+        utc_day as u16,
+        utc_hour as u16,
+        utc_minute as u16,
+        utc_second as u16,
+        0
+    ];
+    var local_st: u16[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    var ok_call: c_int = 0;
+    // SAFETY: `utc_st` and `local_st` match the 8-word Win32 `SYSTEMTIME` layout.
+    unsafe {
+        ok_call = SystemTimeToTzSpecificLocalTime(
+            0,
+            &raw utc_st[0],
+            &raw mut local_st[0]
+        );
+    }
+    if (ok_call == 0) {
+        return false;
+    }
+    out[0] = local_st[0] as i32;
+    out[1] = local_st[1] as i32;
+    out[2] = local_st[3] as i32;
+    out[3] = local_st[4] as i32;
+    out[4] = local_st[5] as i32;
+    out[5] = local_st[6] as i32;
+    return true;
 }
 
 // ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----
@@ -2063,7 +2168,15 @@ fn resolve_child_std(
         raw = GetStdHandle(std_which);
         if (raw != 0 && raw as usize != INVALID_HANDLE) {
             let cur = GetCurrentProcess();
-            dup_ok = DuplicateHandle(cur, raw, cur, &raw mut dup, 0, 1, DUPLICATE_SAME_ACCESS);
+            dup_ok = DuplicateHandle(
+                cur,
+                raw,
+                cur,
+                &raw mut dup,
+                0,
+                1,
+                DUPLICATE_SAME_ACCESS
+            );
         }
     }
     if (dup_ok != 0 && dup != 0) {
@@ -2161,12 +2274,10 @@ fn build_env_block(
     }
     for (var i: usize = 1; i < n; i += 1) {
         var j = i;
-        while (
-            j > 0 && env_key_cmp(
-                pairs[order[j - 1]].key.as_slice(),
-                pairs[order[j]].key.as_slice()
-            ) > 0
-        ) {
+        while (j > 0 && env_key_cmp(
+            pairs[order[j - 1]].key.as_slice(),
+            pairs[order[j]].key.as_slice()
+        ) > 0) {
             let tmp = order[j - 1];
             order[j - 1] = order[j];
             order[j] = tmp;
@@ -2230,20 +2341,46 @@ pub(std) fn spawn_process(
     try build_env_block(env_keys, env_vals, env_set, env_clear, &mut env_block);
 
     var close_after = ArrayList<usize>.new();
-    let h_in = try resolve_child_std(stdin_mode, stdin_handle, STD_INPUT_HANDLE, false, &mut close_after);
+    let h_in = try resolve_child_std(
+        stdin_mode,
+        stdin_handle,
+        STD_INPUT_HANDLE,
+        false,
+        &mut close_after
+    );
     var h_out: usize = 0;
-    match resolve_child_std(stdout_mode, stdout_handle, STD_OUTPUT_HANDLE, true, &mut close_after) {
-        ok(h) => { h_out = h; },
+    match resolve_child_std(
+        stdout_mode,
+        stdout_handle,
+        STD_OUTPUT_HANDLE,
+        true,
+        &mut close_after
+    ) {
+        ok(h) => {
+            h_out = h;
+        },
         err(e) => {
-            for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+            for (var i: usize = 0; i < close_after.len(); i += 1) {
+                close_handle(close_after[i]);
+            }
             return err(e);
         },
     }
     var h_err: usize = 0;
-    match resolve_child_std(stderr_mode, stderr_handle, STD_ERROR_HANDLE, true, &mut close_after) {
-        ok(h) => { h_err = h; },
+    match resolve_child_std(
+        stderr_mode,
+        stderr_handle,
+        STD_ERROR_HANDLE,
+        true,
+        &mut close_after
+    ) {
+        ok(h) => {
+            h_err = h;
+        },
         err(e) => {
-            for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+            for (var i: usize = 0; i < close_after.len(); i += 1) {
+                close_handle(close_after[i]);
+            }
             return err(e);
         },
     }
@@ -2283,7 +2420,9 @@ pub(std) fn spawn_process(
             match attr_buf.try_resize_zeroed(words) {
                 ok() => {},
                 err(_ae) => {
-                    for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+                    for (var i: usize = 0; i < close_after.len(); i += 1) {
+                        close_handle(close_after[i]);
+                    }
                     return err(NO_MEMORY);
                 },
             }
@@ -2314,9 +2453,15 @@ pub(std) fn spawn_process(
                 write_le64(&mut si_bytes, 104, attr_addr as u64);
             } else {
                 if (ok_init != 0) {
-                    unsafe { DeleteProcThreadAttributeList(attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()); }
+                    unsafe {
+                        DeleteProcThreadAttributeList(
+                            attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()
+                        );
+                    }
                 }
-                for (var i: usize = 0; i < close_after.len(); i += 1) { close_handle(close_after[i]); }
+                for (var i: usize = 0; i < close_after.len(); i += 1) {
+                    close_handle(close_after[i]);
+                }
                 return err(win32_code(ERROR_INVALID_PARAMETER));
             }
         }
@@ -2363,7 +2508,11 @@ pub(std) fn spawn_process(
     }
 
     if (has_attr) {
-        unsafe { DeleteProcThreadAttributeList(attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()); }
+        unsafe {
+            DeleteProcThreadAttributeList(
+                attr_buf.as_mut_slice().as_mut_ptr().cast<u8>()
+            );
+        }
     }
     for (var i: usize = 0; i < close_after.len(); i += 1) {
         close_handle(close_after[i]);
@@ -2509,7 +2658,9 @@ pub(std) fn create_pipe_pair(child_writes: bool, seq: u64, rand_bits: u64): Pipe
         return err(NO_MEMORY);
     }
     var pid: u32 = 0;
-    unsafe { pid = GetCurrentProcessId(); }
+    unsafe {
+        pid = GetCurrentProcessId();
+    }
     push_u64_dec_u16(pid as u64, &mut name);
     name.push(45);
     push_u64_dec_u16(seq, &mut name);
@@ -2585,7 +2736,9 @@ pub(std) fn pipe_read_overlapped(handle: usize, buf: SliceMut<u8>): usize fails 
     var code: u32 = 0;
     unsafe {
         ev = CreateEventW(0, 1, 0, 0);
-        if (ev == 0) { code = GetLastError(); }
+        if (ev == 0) {
+            code = GetLastError();
+        }
     }
     if (ev == 0) {
         return err(win32_code(code));
@@ -2615,7 +2768,9 @@ pub(std) fn pipe_read_overlapped(handle: usize, buf: SliceMut<u8>): usize fails 
         var wait_ok: c_int = 0;
         unsafe {
             wait_ok = GetOverlappedResult(handle, ol_s.as_mut_ptr(), &raw mut done, 1);
-            if (wait_ok == 0) { code = GetLastError(); }
+            if (wait_ok == 0) {
+                code = GetLastError();
+            }
         }
         close_handle(ev as usize);
         if (wait_ok != 0) {
@@ -2646,7 +2801,9 @@ pub(std) fn pipe_write_overlapped(handle: usize, bytes: Slice<u8>): usize fails 
     var code: u32 = 0;
     unsafe {
         ev = CreateEventW(0, 1, 0, 0);
-        if (ev == 0) { code = GetLastError(); }
+        if (ev == 0) {
+            code = GetLastError();
+        }
     }
     if (ev == 0) {
         return err(win32_code(code));
@@ -2676,7 +2833,9 @@ pub(std) fn pipe_write_overlapped(handle: usize, bytes: Slice<u8>): usize fails 
         var wait_ok: c_int = 0;
         unsafe {
             wait_ok = GetOverlappedResult(handle, ol_s.as_mut_ptr(), &raw mut done, 1);
-            if (wait_ok == 0) { code = GetLastError(); }
+            if (wait_ok == 0) {
+                code = GetLastError();
+            }
         }
         close_handle(ev as usize);
         if (wait_ok != 0) {
@@ -2720,7 +2879,12 @@ fn issue_pipe_read(
         if (ok_r != 0) {
             if (got == 0) {
                 *done_flag = true;
-            } else if (!match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) { ok() => true, err(_) => false, }) {
+            } else if (
+                !match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) {
+                    ok() => true,
+                    err(_) => false,
+                }
+            ) {
                 return err(NO_MEMORY);
             }
         } else if (code == ERROR_IO_PENDING) {
@@ -2758,7 +2922,12 @@ fn check_pipe_overlapped(
         *pending = false;
         if (got == 0) {
             *done_flag = true;
-        } else if (!match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) { ok() => true, err(_) => false, }) {
+        } else if (
+            !match collection::try_extend_from_slice(out_buf, chunk[0..got as usize]) {
+                ok() => true,
+                err(_) => false,
+            }
+        ) {
             return err(NO_MEMORY);
         }
         return ok();
@@ -2786,14 +2955,18 @@ pub(std) fn drain_two_pipes(
     var code: u32 = 0;
     unsafe {
         ev_out = CreateEventW(0, 1, 0, 0);
-        if (ev_out == 0) { code = GetLastError(); }
+        if (ev_out == 0) {
+            code = GetLastError();
+        }
     }
     if (ev_out == 0) {
         return err(win32_code(code));
     }
     unsafe {
         ev_err = CreateEventW(0, 1, 0, 0);
-        if (ev_err == 0) { code = GetLastError(); }
+        if (ev_err == 0) {
+            code = GetLastError();
+        }
     }
     if (ev_err == 0) {
         close_handle(ev_out as usize);
@@ -2810,7 +2983,15 @@ pub(std) fn drain_two_pipes(
     var err_done = false;
 
     while (!out_done || !err_done) {
-        match issue_pipe_read(out_h, ev_out as usize, &mut ol_out, &mut chunk_out, out_buf, &mut out_pending, &mut out_done) {
+        match issue_pipe_read(
+            out_h,
+            ev_out as usize,
+            &mut ol_out,
+            &mut chunk_out,
+            out_buf,
+            &mut out_pending,
+            &mut out_done
+        ) {
             ok() => {},
             err(ec) => {
                 close_handle(ev_out as usize);
@@ -2818,7 +2999,15 @@ pub(std) fn drain_two_pipes(
                 return err(ec);
             },
         }
-        match issue_pipe_read(err_h, ev_err as usize, &mut ol_err, &mut chunk_err, err_buf, &mut err_pending, &mut err_done) {
+        match issue_pipe_read(
+            err_h,
+            ev_err as usize,
+            &mut ol_err,
+            &mut chunk_err,
+            err_buf,
+            &mut err_pending,
+            &mut err_done
+        ) {
             ok() => {},
             err(ec) => {
                 close_handle(ev_out as usize);
@@ -2831,8 +3020,14 @@ pub(std) fn drain_two_pipes(
         }
         var wait_list: usize[2] = [0, 0];
         var wc: usize = 0;
-        if (out_pending) { wait_list[wc] = ev_out as usize; wc += 1; }
-        if (err_pending) { wait_list[wc] = ev_err as usize; wc += 1; }
+        if (out_pending) {
+            wait_list[wc] = ev_out as usize;
+            wc += 1;
+        }
+        if (err_pending) {
+            wait_list[wc] = ev_err as usize;
+            wc += 1;
+        }
         if (wc > 0) {
             match handles_wait((&wait_list)[0..wc], INFINITE as u64) {
                 ok(_idx) => {},
@@ -2842,7 +3037,14 @@ pub(std) fn drain_two_pipes(
                     return err(ec);
                 },
             }
-            match check_pipe_overlapped(out_h, &mut ol_out, (&chunk_out)[0..16384], out_buf, &mut out_pending, &mut out_done) {
+            match check_pipe_overlapped(
+                out_h,
+                &mut ol_out,
+                (&chunk_out)[0..16384],
+                out_buf,
+                &mut out_pending,
+                &mut out_done
+            ) {
                 ok() => {},
                 err(ec) => {
                     close_handle(ev_out as usize);
@@ -2850,7 +3052,14 @@ pub(std) fn drain_two_pipes(
                     return err(ec);
                 },
             }
-            match check_pipe_overlapped(err_h, &mut ol_err, (&chunk_err)[0..16384], err_buf, &mut err_pending, &mut err_done) {
+            match check_pipe_overlapped(
+                err_h,
+                &mut ol_err,
+                (&chunk_err)[0..16384],
+                err_buf,
+                &mut err_pending,
+                &mut err_done
+            ) {
                 ok() => {},
                 err(ec) => {
                     close_handle(ev_out as usize);

@@ -1,7 +1,9 @@
-/// Time spans (R8.1, D-R8.12): a minimal `Duration` with Rust's names, enough for
-/// `thread::sleep`. Clocks (`Instant`, `SystemTime`) come later.
+/// Time spans (`Duration`), monotonic timestamps (`Instant`), and wall-clock dates (`SystemTime`,
+/// `DateTime`) (R8.1, V-005).
 module std::time;
 
 // SO.1 (D940): items live in the leaves; this facade re-exports them.
 pub import std::time::duration::Duration;
 pub import std::time::instant::Instant;
+pub import std::time::system::DateTime;
+pub import std::time::system::SystemTime;
