@@ -15,8 +15,8 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 
 **Order now (user 2026-12-01, supersedes the notes below where they conflict):**
 - **P2 + P3 complete & hardened (2026-12-01, `51d923164`)**: `## P2` (parallel/incremental O0/O1/O2 codegen + module summaries + owned instances + `--no-incremental`/`--verify-incremental`) and `## P3` (`--frontend=crux` default, data-oriented frontend + borrow + lowering parity) are complete, verified across full serial gates (`G1, G8, G2, G7, G12, G3 202/202, G4 196/196, G10 TSan 196/196`), and signed off (`100k` one-body `229.6–239.7 ms < 300 ms` user-accepted). Self-hosting S3-S6 stays in `## S` backlog.
-- **Next (immediately after P2/P3 sign-off & push)**: `## VF` Vortex friction fixes logged in `vortex-crux/docs/crux-friction.md` (`V-003` stale `crux test` cache, `V-004` `std::env::current_exe`, `V-005` `std::time` wall clock, `V-007` Windows long paths + `crux --cache-dir`).
-- **After `## VF`**: `## R10` dedicated phase for **Runtime Codegen Performance & Fast Release Builds** (`V-006` SIMD/noise parity, LLVM `&mut`/`&` alias/pointer attributes, `!prof` cold panic weights + `cold` panic blocks + `inbounds`, ThinLTO cross-module inlining, modern `target-cpu` presets, `-O3`, pre-LLVM IR slimming, `-ftime-report` profiling, weight-balanced CGUs + cached ThinLTO, and `-O1`/`-O2` compile/link speed).
+- **`## VF` Vortex friction fixes complete (2026-12-01)**: `V-003` (`crux test` entry CGU cache invalidation), `V-004` (`std::env::current_exe`), `V-005` (`std::time::SystemTime` & `DateTime`), and `V-007` (`longPathAware` manifests + `crux --cache-dir` / `CRUX_CACHE_DIR`) implemented and verified on Windows and Linux.
+- **Next**: `## R10` dedicated phase for **Runtime Codegen Performance & Fast Release Builds** (`V-006` SIMD/noise parity, LLVM `&mut`/`&` alias/pointer attributes, `!prof` cold panic weights + `cold` panic blocks + `inbounds`, ThinLTO cross-module inlining, modern `target-cpu` presets, `-O3`, pre-LLVM IR slimming, `-ftime-report` profiling, weight-balanced CGUs + cached ThinLTO, and `-O1`/`-O2` compile/link speed).
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
@@ -1106,10 +1106,10 @@ friction fix lands in both frontends (the differential gate catches drift). Desi
 ## VF Vortex Friction Fixes (user 2026-12-01; next after P2/P3 sign-off & push)
 
 Tracks open compiler/stdlib blockers from `vortex-crux/docs/crux-friction.md` (`V-001` and `V-002` already resolved):
-- [ ] **V-003** `crux test` cache invalidation when only `test "..."` blocks change in a module (ensure test body / test registration hashes invalidate cached test objects cleanly).
-- [ ] **V-004** Public `std::env::current_exe()` API (backed by existing `pub(std) sys::exe_path`).
-- [ ] **V-005** Wall-clock / calendar time in `std::time` (`SystemTime`, UTC & local civil date-time conversions for timestamps/logs).
-- [ ] **V-007** Windows long-path support (`longPathAware` in `crux.exe` & `cruxc.exe` manifests + `std::filesystem` long-path handling) and `--cache-dir` flag on `crux`.
+- [x] **V-003** `crux test` cache invalidation when only `test "..."` blocks change in a module (entry CGU key `crux-cgu-11` folds root-package test/bench table & non-test `StartupHooks`).
+- [x] **V-004** Public `std::env::current_exe()` API (backed by `pub(std) sys::exe_path`).
+- [x] **V-005** Wall-clock / calendar time in `std::time` (`SystemTime` and `DateTime` with UTC & local civil calendar conversions via `clock_gettime`/`crux_rt_localtime` and `GetSystemTimePreciseAsFileTime`/`SystemTimeToTzSpecificLocalTime`).
+- [x] **V-007** Windows long-path support (`longPathAware` embedded in `cruxc`, `cruxc0`, and `crux` manifests) and `--cache-dir` / `CRUX_CACHE_DIR` override on `crux`.
 
 ## R10 Runtime Codegen Performance & Fast Release Builds (user 2026-12-01; after VF)
 
