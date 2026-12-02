@@ -1,0 +1,407 @@
+{
+  "schema_version": "crux-r10-benchmark/1",
+  "timestamp_utc": "2026-12-02T01:45:39.432393+00:00",
+  "crux": "C:\\repos\\cairn\\.claude\\worktrees\\p3-23\\build-release\\crux.exe",
+  "smoke": false,
+  "include_lto": true,
+  "kernels": {
+    "crux-O1": {
+      "build_ms": 393.21160002145916,
+      "kernels_ms": {
+        "ecs_aos": 13.964,
+        "ecs_soa": 10.65,
+        "slice_bounds": 50.06,
+        "map_churn": 13.306,
+        "cross_module": 39.72
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          23.514,
+          13.964,
+          13.884
+        ],
+        "ecs_soa": [
+          10.65,
+          10.716,
+          10.571
+        ],
+        "slice_bounds": [
+          50.06,
+          51.061,
+          50.019
+        ],
+        "map_churn": [
+          13.306,
+          13.376,
+          12.84
+        ],
+        "cross_module": [
+          40.896,
+          39.334,
+          39.72
+        ]
+      }
+    },
+    "crux-O2": {
+      "build_ms": 434.31820010300726,
+      "kernels_ms": {
+        "ecs_aos": 18.223,
+        "ecs_soa": 3.635,
+        "slice_bounds": 10.428,
+        "map_churn": 10.28,
+        "cross_module": 38.902
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          18.58,
+          18.223,
+          18.18
+        ],
+        "ecs_soa": [
+          3.726,
+          3.592,
+          3.635
+        ],
+        "slice_bounds": [
+          10.443,
+          10.428,
+          10.297
+        ],
+        "map_churn": [
+          10.992,
+          10.28,
+          10.159
+        ],
+        "cross_module": [
+          40.083,
+          38.902,
+          38.884
+        ]
+      }
+    },
+    "crux-O2-lto": {
+      "build_ms": 458.41349998954684,
+      "kernels_ms": {
+        "ecs_aos": 18.328,
+        "ecs_soa": 3.606,
+        "slice_bounds": 10.315,
+        "map_churn": 10.194,
+        "cross_module": 39.62
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          18.328,
+          18.3,
+          18.427
+        ],
+        "ecs_soa": [
+          3.549,
+          3.628,
+          3.606
+        ],
+        "slice_bounds": [
+          10.199,
+          10.359,
+          10.315
+        ],
+        "map_churn": [
+          9.721,
+          10.194,
+          10.416
+        ],
+        "cross_module": [
+          39.62,
+          38.752,
+          40.463
+        ]
+      }
+    },
+    "clang-O1": {
+      "build_ms": 849.9381999718025,
+      "kernels_ms": {
+        "ecs_aos": 14.624,
+        "ecs_soa": 10.398,
+        "slice_bounds": 12.152,
+        "map_churn": 17.174,
+        "cross_module": 38.697
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          14.047,
+          14.624,
+          14.653
+        ],
+        "ecs_soa": [
+          10.459,
+          10.334,
+          10.398
+        ],
+        "slice_bounds": [
+          12.165,
+          12.151,
+          12.152
+        ],
+        "map_churn": [
+          17.041,
+          17.174,
+          17.48
+        ],
+        "cross_module": [
+          38.667,
+          38.697,
+          38.82
+        ]
+      }
+    },
+    "clang-O2": {
+      "build_ms": 860.4110999731347,
+      "kernels_ms": {
+        "ecs_aos": 18.006,
+        "ecs_soa": 3.568,
+        "slice_bounds": 10.235,
+        "map_churn": 16.174,
+        "cross_module": 38.548
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          17.99,
+          18.042,
+          18.006
+        ],
+        "ecs_soa": [
+          3.568,
+          3.62,
+          3.539
+        ],
+        "slice_bounds": [
+          10.486,
+          10.235,
+          10.215
+        ],
+        "map_churn": [
+          16.494,
+          16.174,
+          15.578
+        ],
+        "cross_module": [
+          38.414,
+          38.548,
+          38.875
+        ]
+      }
+    },
+    "clang-O2-lto": {
+      "build_ms": 1022.6025999290869,
+      "kernels_ms": {
+        "ecs_aos": 18.034,
+        "ecs_soa": 3.556,
+        "slice_bounds": 10.066,
+        "map_churn": 15.647,
+        "cross_module": 37.597
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          18.034,
+          18.008,
+          18.141
+        ],
+        "ecs_soa": [
+          3.556,
+          3.564,
+          3.549
+        ],
+        "slice_bounds": [
+          10.186,
+          10.062,
+          10.066
+        ],
+        "map_churn": [
+          15.559,
+          15.647,
+          21.043
+        ],
+        "cross_module": [
+          37.597,
+          37.198,
+          49.352
+        ]
+      }
+    },
+    "msvc-O2": {
+      "build_ms": 1134.7436999203637,
+      "kernels_ms": {
+        "ecs_aos": 24.767,
+        "ecs_soa": 3.665,
+        "slice_bounds": 52.531,
+        "map_churn": 15.968,
+        "cross_module": 39.349
+      },
+      "samples_ms": {
+        "ecs_aos": [
+          24.767,
+          25.29,
+          24.13
+        ],
+        "ecs_soa": [
+          3.719,
+          3.665,
+          3.604
+        ],
+        "slice_bounds": [
+          54.063,
+          52.531,
+          46.122
+        ],
+        "map_churn": [
+          22.975,
+          15.968,
+          15.918
+        ],
+        "cross_module": [
+          41.036,
+          39.349,
+          39.188
+        ]
+      }
+    }
+  },
+  "checksums": {
+    "ecs_aos": {
+      "crux-O1": 410034,
+      "crux-O2": 410034,
+      "crux-O2-lto": 410034,
+      "clang-O1": 410034,
+      "clang-O2": 410034,
+      "clang-O2-lto": 410034,
+      "msvc-O2": 410034
+    },
+    "ecs_soa": {
+      "crux-O1": 410110,
+      "crux-O2": 410110,
+      "crux-O2-lto": 410110,
+      "clang-O1": 410110,
+      "clang-O2": 410110,
+      "clang-O2-lto": 410110,
+      "msvc-O2": 410110
+    },
+    "slice_bounds": {
+      "crux-O1": 1099645222912000,
+      "crux-O2": 1099645222912000,
+      "crux-O2-lto": 1099645222912000,
+      "clang-O1": 1099645222912000,
+      "clang-O2": 1099645222912000,
+      "clang-O2-lto": 1099645222912000,
+      "msvc-O2": 1099645222912000
+    },
+    "map_churn": {
+      "crux-O1": 419307520,
+      "crux-O2": 419307520,
+      "crux-O2-lto": 419307520,
+      "clang-O1": 419307520,
+      "clang-O2": 419307520,
+      "clang-O2-lto": 419307520,
+      "msvc-O2": 419307520
+    },
+    "cross_module": {
+      "crux-O1": 3207029962590129375,
+      "crux-O2": 3207029962590129375,
+      "crux-O2-lto": 3207029962590129375,
+      "clang-O1": 3207029962590129375,
+      "clang-O2": 3207029962590129375,
+      "clang-O2-lto": 3207029962590129375,
+      "msvc-O2": 3207029962590129375
+    }
+  },
+  "compile_100k": {
+    "O1": {
+      "cold": {
+        "wall_ms": 1529.843800002709,
+        "link_ms": 74.781,
+        "codegen_ms": 855.63,
+        "cgus_built": 201,
+        "cgus_reused": 0
+      },
+      "one-body": {
+        "wall_ms": 308.0369000090286,
+        "link_ms": 66.7675,
+        "codegen_ms": 74.348,
+        "cgus_built": 1,
+        "cgus_reused": 200
+      },
+      "link-only": {
+        "wall_ms": 236.76980007439852,
+        "link_ms": 71.7251,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      },
+      "noop": {
+        "wall_ms": 51.87690001912415,
+        "link_ms": 0.0,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      }
+    },
+    "O2": {
+      "cold": {
+        "wall_ms": 1499.5014000451192,
+        "link_ms": 67.9157,
+        "codegen_ms": 903.387,
+        "cgus_built": 201,
+        "cgus_reused": 0
+      },
+      "one-body": {
+        "wall_ms": 293.3602000121027,
+        "link_ms": 68.4649,
+        "codegen_ms": 77.3606,
+        "cgus_built": 1,
+        "cgus_reused": 200
+      },
+      "link-only": {
+        "wall_ms": 218.93550001550466,
+        "link_ms": 65.1604,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      },
+      "noop": {
+        "wall_ms": 45.96969997510314,
+        "link_ms": 0.0,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      }
+    },
+    "O2-lto": {
+      "cold": {
+        "wall_ms": 9555.362400016747,
+        "link_ms": 8473.58,
+        "codegen_ms": 513.035,
+        "cgus_built": 201,
+        "cgus_reused": 0
+      },
+      "one-body": {
+        "wall_ms": 8776.542500010692,
+        "link_ms": 8588.24,
+        "codegen_ms": 43.9957,
+        "cgus_built": 1,
+        "cgus_reused": 200
+      },
+      "link-only": {
+        "wall_ms": 8770.357699948363,
+        "link_ms": 8611.27,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      },
+      "noop": {
+        "wall_ms": 123.37919999845326,
+        "link_ms": 0.0,
+        "codegen_ms": 0.0,
+        "cgus_built": 0,
+        "cgus_reused": 201
+      }
+    }
+  }
+}
