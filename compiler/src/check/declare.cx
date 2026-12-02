@@ -14541,15 +14541,11 @@ fn mutable_borrow(c: &mut C, t: u32): u8 {
 }
 
 // An instance's traits.mutable_borrows during Phases::signatures: a struct / enum instance
-// settles only once traits are final (make_instance's build), so false; a tuple settles at
-// make_tuple from its elements (a parametric one read its parameters' traits in the scope it
-// was made in: 2, unknown here).
+// settles only once traits are final (make_instance's build), so false; a tuple walks its
+// elements in `i_field_pool` directly (a parametric one reads its parameters' traits in scope).
 fn instance_mutable(c: &mut C, i: usize): u8 {
     if (c.g.i_nom[i] != tuple_nom) {
         return 0;
-    }
-    if (c.g.i_params[i] == 1) {
-        return 2;
     }
     var state: u8 = 0;
     let first = c.g.i_field_first[i] as usize;
