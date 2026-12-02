@@ -36,7 +36,9 @@ fi
 cxx="${CRUX_CXX:-${COVAL_CXX:-${CAIRN_CXX:-/usr/bin/clang++-23}}}" # rename-crux:keep
 clang="${CRUX_CLANG:-${COVAL_CLANG:-${CAIRN_CLANG:-/usr/bin/clang-23}}}" # rename-crux:keep
 llvm_version="${CRUX_LLVM_VERSION:-${COVAL_LLVM_VERSION:-${CAIRN_LLVM_VERSION:-23.1.6}}}" # rename-crux:keep
-jobs="${CRUX_BUILD_JOBS:-${COVAL_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-4}}}" # rename-crux:keep
+nproc_val="$(nproc 2>/dev/null || echo 4)"
+default_jobs=$(( nproc_val > 16 ? 16 : nproc_val ))
+jobs="${CRUX_BUILD_JOBS:-${COVAL_BUILD_JOBS:-${CAIRN_BUILD_JOBS:-$default_jobs}}}" # rename-crux:keep
 cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   -DCMAKE_BUILD_TYPE="$configuration" \
   -DCMAKE_CXX_COMPILER="$cxx" \
@@ -47,7 +49,12 @@ cmake --build "$build_dir" --parallel "$jobs"
 if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
   # D292: gdb / cdb cases (label debugger-ext) run in their own gate (gates.ps1 G11), not here.
   # perf-target: a known-red perf goal (frontend-scaling until a2b), run on demand with `ctest -L perf-target`.
-  ctest --test-dir "$build_dir" -LE 'debugger-ext|perf-target' --output-on-failure
+  if [[ "$variant" == "tsan" ]]; then
+    ctest_jobs="${CRUX_CTEST_JOBS:-1}"
+  else
+    ctest_jobs="${CRUX_CTEST_JOBS:-$default_jobs}"
+  fi
+  ctest --test-dir "$build_dir" -j "$ctest_jobs" -LE 'debugger-ext|perf-target' --output-on-failure
 fi
 # Second TSan check: a report printed by a test that tolerates stderr noise (exit 0) must still fail G10.
 if [[ "$variant" == "tsan" && "$run_tests" == 1 ]]; then

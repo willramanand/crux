@@ -24415,11 +24415,15 @@ fn main(): i32 {
     def test_std_sources_check_as_root(self):
         # A shipped std file checked as the root unit keeps its std privileges (D556 retype):
         # `cruxc check stdlib/std/string/utf8.cx` once failed E0110 on StringView.from_utf8_unchecked.
+        import concurrent.futures
         sources = sorted((ROOT / 'stdlib').rglob('*.cx'))
         self.assertTrue(any(p.name == 'utf8.cx' for p in sources), sources)
-        for path in sources:
+        workers = min(8, os.cpu_count() or 4, len(sources) or 1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(lambda p: self.invoke('check', p, '--format', 'json'), sources))
+        for path, result in zip(sources, results):
             with self.subTest(path=path.relative_to(ROOT).as_posix()):
-                data = self.envelope(self.invoke('check', path, '--format', 'json'))
+                data = self.envelope(result)
                 self.assertEqual([d for d in data['diagnostics'] if d['severity'] == 'error'], [], data)
         # The privilege follows the canonical path, not the declared name: a user file outside
         # stdlib/ that declares a `std` module (even at stdlib's relative path) gets none.
