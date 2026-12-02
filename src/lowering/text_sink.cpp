@@ -36,6 +36,13 @@ std::string result_text(const Callee& callee) {
                 ? callee.result.text()
                 : attributes_text(callee.result_attributes) + ' ' + callee.result.text());
 }
+std::string sret_text(const Callee& callee) {
+    std::string out = "ptr noalias sret(" + callee.sret.text() + ')';
+    if (!callee.sret_attributes.empty()) {
+        out += ' ' + attributes_text(callee.sret_attributes);
+    }
+    return out;
+}
 // `@name`, or `@"name"` when the name needs quoting (llvm_name).
 std::string function_name(const std::string& name) {
     return llvm_name('@', name);
@@ -43,15 +50,22 @@ std::string function_name(const std::string& name) {
 } // namespace
 
 std::string TextSink::finish() const {
-    return "; Crux typed value lowering; runtime checks precede optimization\n" +
-           (datalayout.empty() ? std::string()
-                               : std::string("target datalayout = \"") + datalayout + "\"\n") +
-           std::string("target triple = \"") + triple + "\"\n" + type_defs.str() + globals.str() +
-           "\ndeclare void @crux_panic(ptr, ptr, i32, i32) noreturn\n" +
-           "declare ptr @crux_allocate(i64, i64, ptr, ptr, i32, i32)\n"
-           "declare void @crux_deallocate(ptr, i64, i64, ptr)\n"
-           "declare void @crux_note_drop(ptr)\n" +
-           declarations.str() + "\n" + code.str();
+    std::string out =
+        "; Crux typed value lowering; runtime checks precede optimization\n" +
+        (datalayout.empty() ? std::string()
+                            : std::string("target datalayout = \"") + datalayout + "\"\n") +
+        std::string("target triple = \"") + triple + "\"\n" + type_defs.str() + globals.str() +
+        "\ndeclare void @crux_panic(ptr, ptr, i32, i32) cold nounwind noreturn\n" +
+        "declare ptr @crux_allocate(i64, i64, ptr, ptr, i32, i32)\n"
+        "declare void @crux_deallocate(ptr, i64, i64, ptr)\n"
+        "declare void @crux_note_drop(ptr)\n" +
+        declarations.str() + "\n" + code.str();
+    for (size_t i = 0; i < branch_weights.size(); ++i) {
+        out += "!" + std::to_string(i) + " = !{!\"branch_weights\", i32 " +
+               std::to_string(branch_weights[i].first) + ", i32 " +
+               std::to_string(branch_weights[i].second) + "}\n";
+    }
+    return out;
 }
 std::string TextSink::take_code() {
     auto result = code.str();
@@ -127,7 +141,7 @@ void TextSink::declare_external(const Callee& callee) {
                  << function_name(symbol_of(callee)) << '(';
     const char* separator = "";
     if (callee.sret) {
-        declarations << "ptr noalias sret(" << callee.sret.text() << ')';
+        declarations << sret_text(callee);
         separator = ", ";
     }
     const size_t count = callee.variadic ? callee.fixed : callee.params.size();
@@ -242,7 +256,7 @@ void TextSink::define(const std::string& linkage, const Callee& callee,
     code << "define " << linkage << ' ' << result_text(callee) << ' ' << name << '(';
     const char* separator = "";
     if (callee.sret) {
-        code << "ptr noalias sret(" << callee.sret.text() << ") %ret";
+        code << sret_text(callee) << " %ret";
         separator = ", ";
     }
     for (size_t i = 0; i < parameters.size(); ++i) {
@@ -489,7 +503,7 @@ Ref TextSink::call_text(const Callee& callee, const std::string& target,
                         const std::vector<Ref>& arguments, Ref sret) {
     std::string args;
     if (callee.sret) {
-        args = "ptr noalias sret(" + callee.sret.text() + ") " + spelling(sret);
+        args = sret_text(callee) + " " + spelling(sret);
     }
     for (size_t i = 0; i < arguments.size(); ++i) {
         args.append(args.empty() ? "" : ", ")
@@ -522,6 +536,16 @@ void TextSink::br(const std::string& target) {
 }
 void TextSink::cond_br(Ref condition, const std::string& yes, const std::string& no) {
     line("br i1 " + spelling(condition) + ", label %" + yes + ", label %" + no);
+}
+void TextSink::cond_br_weighted(Ref condition, const std::string& yes, const std::string& no,
+                                uint32_t yes_weight, uint32_t no_weight) {
+    const auto [it, inserted] =
+        branch_weight_ids.emplace(std::make_pair(yes_weight, no_weight), branch_weights.size());
+    if (inserted) {
+        branch_weights.emplace_back(yes_weight, no_weight);
+    }
+    line("br i1 " + spelling(condition) + ", label %" + yes + ", label %" + no + ", !prof !" +
+         std::to_string(it->second));
 }
 void TextSink::switch_(IrType type, Ref value, const std::string& otherwise,
                        const std::vector<std::pair<Ref, std::string>>& cases) {

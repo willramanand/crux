@@ -31,7 +31,7 @@ std::string simplified_text(const LlvmApi& api, LLVMModuleRef module, std::strin
     api.LLVMDisposePassBuilderOptions(options);
     return take_message(api, api.LLVMPrintModuleToString(module));
 }
-// `line` with every `#N` outside a quoted string replaced by the group's body.
+// `line` with every `#N` or `!N` outside a quoted string replaced by its body.
 std::string inline_groups(const std::string& line,
                           const std::map<std::string, std::string>& groups) {
     std::string out;
@@ -41,7 +41,7 @@ std::string inline_groups(const std::string& line,
         if (c == '"') {
             quoted = !quoted;
         }
-        if (!quoted && c == '#' && i + 1 < line.size() &&
+        if (!quoted && (c == '#' || c == '!') && i + 1 < line.size() &&
             std::isdigit(static_cast<unsigned char>(line[i + 1]))) {
             size_t end = i + 1;
             while (end < line.size() && std::isdigit(static_cast<unsigned char>(line[end]))) {
@@ -151,7 +151,15 @@ Entities entities(const std::string& printed) {
             in_function = line != "}";
             continue;
         }
-        // `!` lines: metadata TextSink never prints (the debug module flags the strip keeps, D75).
+        // `!N = ...`: metadata definitions (branch_weights, etc.) inlined into instructions;
+        // other `!` lines (named metadata like `!llvm.module.flags`) are skipped (D75).
+        if (line.size() > 1 && line[0] == '!' &&
+            std::isdigit(static_cast<unsigned char>(line[1]))) {
+            if (const auto equals = line.find(" = "); equals != std::string::npos) {
+                groups[line.substr(0, equals)] = line.substr(equals + 3);
+            }
+            continue;
+        }
         if (line.empty() || line[0] == ';' || line[0] == '!' ||
             line.rfind("source_filename", 0) == 0) {
             continue;

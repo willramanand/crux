@@ -187,6 +187,8 @@ class Sink {
     // Terminators.
     virtual void br(const std::string& target) = 0;
     virtual void cond_br(Ref condition, const std::string& yes, const std::string& no) = 0;
+    virtual void cond_br_weighted(Ref condition, const std::string& yes, const std::string& no,
+                                  uint32_t yes_weight, uint32_t no_weight) = 0;
     virtual void switch_(IrType type, Ref value, const std::string& otherwise,
                          const std::vector<std::pair<Ref, std::string>>& cases) = 0;
     virtual void ret(IrType type, Ref value) = 0;
@@ -313,6 +315,8 @@ class TextSink final : public Sink {
     Ref function_address(const Callee& callee) override;
     void br(const std::string& target) override;
     void cond_br(Ref condition, const std::string& yes, const std::string& no) override;
+    void cond_br_weighted(Ref condition, const std::string& yes, const std::string& no,
+                          uint32_t yes_weight, uint32_t no_weight) override;
     void switch_(IrType type, Ref value, const std::string& otherwise,
                  const std::vector<std::pair<Ref, std::string>>& cases) override;
     void ret(IrType type, Ref value) override;
@@ -337,6 +341,9 @@ class TextSink final : public Sink {
     // Every operand's spelling; a deque keeps the addresses Refs hold.
     std::deque<std::string> strings;
     std::unordered_map<std::string, Ref> interned;
+    // Deduplicated `!{!"branch_weights", i32 tw, i32 fw}` metadata nodes, emitted at finish().
+    std::map<std::pair<uint32_t, uint32_t>, size_t> branch_weight_ids;
+    std::vector<std::pair<uint32_t, uint32_t>> branch_weights;
     // 64-bit: temporaries number per function, but a function may be any size.
     uint64_t temporary = 0;
 };

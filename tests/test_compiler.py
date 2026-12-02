@@ -4557,10 +4557,10 @@ fn main():i32{
                    if json.loads(path.read_text())["output"] == str(executable)]
         self.assertTrue(records)
         ir = slot_ir(records[0].parent)
-        zero = (r"icmp eq i128 %\w+, 0\n\s*br i1 %\w+, label %(?P<z>\w+), label %(?P<ok>\w+)\n"
+        zero = (r"icmp eq i128 %\w+, 0\n\s*br i1 %\w+, label %(?P<z>\w+), label %(?P<ok>\w+), !prof !\d+\n"
                 r"(?P=z):\n[^\n]*@\.panic\.P0002.*?\n(?P=ok):\n")
         minus = (r".*?icmp eq i128 %\w+, -170141183460469231731687303715884105728\n"
-                 r"[^\n]*icmp eq i128 %\w+, -1\n.*?br i1 %\w+, label %(?P<m>\w+), label %(?P<go>\w+)\n"
+                 r"[^\n]*icmp eq i128 %\w+, -1\n.*?br i1 %\w+, label %(?P<m>\w+), label %(?P<go>\w+), !prof !\d+\n"
                  r"(?P=m):\n[^\n]*@\.panic\.P0001.*?\n(?P=go):\n")
         for name, op, signed in (("sd", "sdiv", True), ("sm", "srem", True), ("ud", "udiv", False),
                                  ("um", "urem", False)):
@@ -15230,7 +15230,7 @@ fn main(): i32 {
                       '{%"crux_user_tests.gtypes.Opt<u8>", i32}\n', text_ir)
         self.assertIn('%"crux_user_tests.gtypes.Opt<u8>" = type { i32, {i8}, {} }\n', text_ir)
         # An instance's fn clone uses the instance made for its substituted args.
-        self.assertIn('getelementptr %"crux_user_tests.gtypes.Pair<i32, u8>", ptr %v0, i32 0, i32 1', text_ir)
+        self.assertIn('getelementptr inbounds %"crux_user_tests.gtypes.Pair<i32, u8>", ptr %v0, i32 0, i32 1', text_ir)
 
     def test_generic_types_cleanup(self):
         # c5 (D471): instances get copy / cleanup traits per arguments: `Pair<own Item, own Item>`
@@ -34371,23 +34371,24 @@ fn main(): i32 { var i: usize = 4; return pick(Holder { n: 1, d: [5, 6, 7, 8] },
         for ir in self.generated_ir(self.AGGREGATE_CALLS):
             self.assert_memory_values(ir)
             self.assert_call_boundaries(ir)
+            ptr_meta = r"nonnull noundef(?: align \d+)? dereferenceable\(\d+\)"
             for signature in (
                     # Direct parameters pass one scalar per leaf (fast-builds step 6 (b)).
                     r"%crux_user_main\.Pair @crux_fn_main\$swap\(i32 %arg0\.0, i32 %arg0\.1\)",
                     r"%crux_user_main\.Trio @crux_fn_main\$spin\(i64 %arg0\.0, i64 %arg0\.1, "
                     r"i64 %arg0\.2\)",
-                    r"void @crux_fn_main\$grow\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
-                    r"ptr noalias %s\d+, i64 %arg1\)",
-                    r"i64 @crux_fn_main\$total\(ptr noalias readonly captures\(none\) %s\d+, "
-                    r"ptr %arg1\)",
-                    r"void @crux_fn_main\$check\(ptr noalias sret\([^)]*\) %ret, i64 %arg0\)",
-                    r"void @crux_fn_main\$bytes\(ptr noalias sret\(\[4 x i8\]\) %ret, "
-                    r"ptr noalias %s\d+\)",
+                    rf"void @crux_fn_main\$grow\(ptr noalias sret\(%crux_user_main\.Big\) {ptr_meta} %ret, "
+                    rf"ptr {ptr_meta} noalias %s\d+, i64 %arg1\)",
+                    rf"i64 @crux_fn_main\$total\(ptr {ptr_meta} noalias readonly captures\(none\) %s\d+, "
+                    rf"ptr noalias {ptr_meta} %arg1\)",
+                    rf"void @crux_fn_main\$check\(ptr noalias sret\([^)]*\) {ptr_meta} %ret, i64 %arg0\)",
+                    rf"void @crux_fn_main\$bytes\(ptr noalias sret\(\[4 x i8\]\) {ptr_meta} %ret, "
+                    rf"ptr {ptr_meta} noalias %s\d+\)",
                     r"\{ i32, i32, i32 \} @crux_fn_main\$half\(i32 %arg0\)",
-                    r"i8 @crux_fn_main\$pick\(ptr noalias readonly captures\(none\) %s\d+, "
+                    rf"i8 @crux_fn_main\$pick\(ptr {ptr_meta} noalias readonly captures\(none\) %s\d+, "
                     r"i64 %arg1\)",
-                    r"void @crux_fn_main\$idv\(ptr noalias sret\(%crux_user_main\.Big\) %ret, "
-                    r"ptr noalias readonly captures\(none\) %s\d+\)"):
+                    rf"void @crux_fn_main\$idv\(ptr noalias sret\(%crux_user_main\.Big\) {ptr_meta} %ret, "
+                    rf"ptr {ptr_meta} noalias readonly captures\(none\) %s\d+\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
         # More than 3 leaves (fast-builds step 6 (d)): Direct parameters stay scalar leaves, the
         # result goes through sret; owned results of deferred calls (sret and Direct) drop at once.
@@ -34407,7 +34408,8 @@ fn main(): i32 { var w = 0; later(&mut w); let h = held(5); return w + h.c + h.i
                                drops=["Duo", "Held", "Duo", "Held", "Held"], mode=mode)
         for ir in self.generated_ir("module resources; " + owned):
             self.assertRegex(ir, r"define internal void @crux_fn_resources\$held\(ptr noalias "
-                                 r"sret\(%crux_user_resources\.Held\) %ret, i32 %arg0\) ")
+                                 r"sret\(%crux_user_resources\.Held\) nonnull noundef align \d+ "
+                                 r"dereferenceable\(\d+\) %ret, i32 %arg0\) ")
             self.assertRegex(ir, r"define internal %crux_user_resources\.Duo "
                                  r"@crux_fn_resources\$duo\(i32 %arg0\) ")
         # The boundary exemption is per function: `%v1` is a call in @a but a load in @b.
@@ -34437,16 +34439,17 @@ fn main(): i32 { var w = 0; later(&mut w); let h = held(5); return w + h.c + h.i
         for ir in self.generated_ir(self.AGGREGATE_LEAVES):
             self.assert_memory_values(ir)
             self.assert_call_boundaries(ir)
+            ptr_meta = r"nonnull noundef(?: align \d+)? dereferenceable\(\d+\)"
             for signature in (
-                    rf"void @crux_fn_main\$quad\(ptr noalias sret\({quad}\) %ret, i64 %arg0\.0, "
+                    rf"void @crux_fn_main\$quad\(ptr noalias sret\({quad}\) {ptr_meta} %ret, i64 %arg0\.0, "
                     r"i64 %arg0\.1, i64 %arg0\.2, i64 %arg0\.3\)",
-                    rf"void @crux_fn_main\$four\(ptr noalias sret\({four}\) %ret, i32 %arg0\.0, "
+                    rf"void @crux_fn_main\$four\(ptr noalias sret\({four}\) {ptr_meta} %ret, i32 %arg0\.0, "
                     r"i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)",
-                    rf"void @crux_fn_main\$nest\(ptr noalias sret\({nest}\) %ret, i32 %arg0\.0, "
+                    rf"void @crux_fn_main\$nest\(ptr noalias sret\({nest}\) {ptr_meta} %ret, i32 %arg0\.0, "
                     r"i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)",
-                    rf"void @crux_fn_main\$res\(ptr noalias sret\({result}\) %ret, i32 %arg0\.0, "
+                    rf"void @crux_fn_main\$res\(ptr noalias sret\({result}\) {ptr_meta} %ret, i32 %arg0\.0, "
                     r"i32 %arg0\.1, i8 zeroext %arg1\)",
-                    rf"void @crux_fn_main\$relay\(ptr noalias sret\({result}\) %ret, "
+                    rf"void @crux_fn_main\$relay\(ptr noalias sret\({result}\) {ptr_meta} %ret, "
                     r"i32 %arg0\.0, i32 %arg0\.1, i32 %arg0\.2, i32 %arg0\.3\)"):
                 self.assertRegex(ir, "define internal " + signature + " ")
         # An argument copy is dead once its call returns: four calls in one expression share
@@ -34531,10 +34534,12 @@ fn main(): i32 {
         for signature in (
                 r"zeroext i1 @crux_fn_main\$pick\(i8 zeroext %arg0, i64 %arg1\)",
                 r"%crux_user_main\.Flag @crux_fn_main\$flip\(i8 zeroext %arg0\.0, i64 %arg0\.1\)",
-                r"void @crux_fn_main\$wide\(ptr noalias sret\(%crux_user_main\.Wide\) %ret, "
+                r"void @crux_fn_main\$wide\(ptr noalias sret\(%crux_user_main\.Wide\) "
+                r"nonnull noundef align 4 dereferenceable\(16\) %ret, "
                 r"i8 zeroext %arg0\.0, i32 %arg0\.1, i8 zeroext %arg0\.2, i32 %arg0\.3\)",
                 r"i32 @crux_fn_main\$take\(i8 zeroext %arg0\.0, i8 zeroext %arg0\.1\)",
-                r"void @crux_fn_main\$mark\(ptr %arg0, i8 zeroext %arg1\.0, i64 %arg1\.1\)",
+                r"void @crux_fn_main\$mark\(ptr noalias nonnull noundef align 4 "
+                r"dereferenceable\(4\) %arg0, i8 zeroext %arg1\.0, i64 %arg1\.1\)",
                 r"i32 @crux_fn_main\$rank\(i32 %arg0\.0, i8 zeroext %arg0\.1, i32 %arg0\.2\)",
                 r"i32 @crux_fn_main\$read\(i32 %arg0\.0, i8 zeroext %arg0\.1, i32 %arg0\.2\)"):
             self.assertRegex(ir, "define internal " + signature + " ")
@@ -44416,6 +44421,7 @@ fn main(): i32 {
                 f'{fname}: {diags}',
             )
 
+
     def test_ua6_const_fn_type_fn_private_and_reflect(self):
         # 1. End-to-end multi-module check:
         #    - const for in const fn (R4-12 vertex_layout<T>() + enum variants in const fn)
@@ -44857,6 +44863,7 @@ fn main(): i32 {
                 any(d.get('code') == want_code and want_sub in d.get('message', '') for d in diags),
                 f'{fname}: {diags}',
             )
+
 
     def test_json_generic_instance_keeps_user_annotations(self):
         # UA review UA1: a generic struct / enum instance carries its template's user
@@ -45498,6 +45505,174 @@ fn main(): i32 {
                 any(d.get('code') == want_code and want_sub in d.get('message', '') for d in diags),
                 f'{fname}: {diags}',
             )
+
+    def test_r10_ir_attributes_and_cold_panics(self):
+        # R10.1 / R10.2: reference & Indirect/sret parameter attributes, exclusions (raw ptrs,
+        # fat interface refs, slices, C ABI), cold/nounwind/noreturn @crux_panic, weighted guard
+        # branches, and -O2 LICM/DSE/cold-panic placement, verified under CRUX_INTERNAL_SINK_CHECK=1.
+        program = self.CELL_PRELUDE + """
+struct Empty {}
+struct Pair { a: i64; b: i32; }
+struct Wrapper { cell: Cell<i32>; }
+struct R10Big { a: i64; b: i64; c: i64; d: i64; e: i64; }
+c struct CBig { a: i64; b: i64; c: i64; d: i64; e: i64; }
+interface Greet { fn code(self: &Self): i32; }
+struct Speaker impl Greet { v: i32; }
+fn Speaker.code(self: &Speaker): i32 { return self.v; }
+
+noinline fn mut_i64(r: &mut i64) { *r += 1; }
+noinline fn mut_u8(r: &mut u8) { *r = 7; }
+noinline fn mut_empty(r: &mut Empty) {}
+noinline fn ref_pair(p: &Pair): i64 { return p.a + (p.b as i64); }
+noinline fn ref_cell(c: &Cell<i32>): i32 { return c.get(); }
+noinline fn ref_wrapper(w: &Wrapper): i32 { return w.cell.get(); }
+noinline fn indirect_and_sret(b: R10Big): R10Big { return b; }
+noinline fn raw_ptrs(p: i32*, q: const i32*): i32 { unsafe { *p = *q + 1; return *p; } }
+noinline fn fat_ref(g: &Greet): i32 { return g.code(); }
+noinline fn slice_ref(s: Slice<i32>): i32 { return s[0]; }
+export C fn c_api_fn(p: i32*, q: const i32*): CBig {
+    unsafe { *p = *q; }
+    return CBig { a: 1, b: 2, c: 3, d: 4, e: 5 };
+}
+noinline fn sum_loop(r: &i64, out: &mut i64, n: i64) {
+    var i: i64 = 0;
+    while (i < n) {
+        *out += *r;
+        i += 1;
+    }
+}
+noinline fn dse_mut(out: &mut i64, v: i64) {
+    *out = 111;
+    *out = v;
+}
+noinline fn checked_add(a: i64, b: i64): i64 { return a + b; }
+
+fn main(): i32 {
+    var x: i64 = 10;
+    mut_i64(&mut x);
+    var b: u8 = 0;
+    mut_u8(&mut b);
+    var e = Empty {};
+    mut_empty(&mut e);
+    let p = Pair { a: 3, b: 4 };
+    let c = Cell.new(5);
+    let w = Wrapper { cell: Cell.new(6) };
+    let big = indirect_and_sret(R10Big { a: 1, b: 2, c: 3, d: 4, e: 5 });
+    var rv: i32 = 2;
+    let rp = raw_ptrs(&raw mut rv, &raw rv);
+    let sp = Speaker { v: 1 };
+    let fr = fat_ref(&sp);
+    let arr: i32[2] = [8, 9];
+    let sr = slice_ref(arr[..]);
+    let cb = c_api_fn(&raw mut rv, &raw rv);
+    var acc: i64 = 0;
+    let k: i64 = 2;
+    sum_loop(&k, &mut acc, 3);
+    var d: i64 = 0;
+    dse_mut(&mut d, 4);
+    let sum = checked_add(x, b as i64);
+    let total = sum + ref_pair(&p) + (ref_cell(&c) as i64) +
+                (ref_wrapper(&w) as i64) + big.a + (rp as i64) + (fr as i64) +
+                (sr as i64) + cb.a + acc + d - 18;
+    return total as i32;
+}
+"""
+        source = self.fixture(program)
+        executable = source.parent / ("r10.exe" if os.name == "nt" else "r10")
+        checked_env = dict(os.environ, CRUX_INTERNAL_SINK_CHECK="1")
+        result = self.invoke("build", source, "-o", executable, "--emit-llvm", "--format", "json",
+                             env=checked_env)
+        self.assertEqual(result.returncode, 0, self.envelope(result))
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 42)
+        slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                 if json.loads(path.read_text())["output"] == str(executable)]
+        self.assertEqual(len(slots), 1)
+        ir = slot_ir(slots[0])
+
+        # R10.2: cold nounwind noreturn on @crux_panic, and branch_weights metadata on guards.
+        self.assertIn("declare void @crux_panic(ptr, ptr, i32, i32) cold nounwind noreturn\n", ir)
+        self.assertRegex(ir, r"br i1 %v\d+, label %b\d+, label %b\d+, !prof !0\n")
+        self.assertIn('!0 = !{!"branch_weights", i32 1, i32 2000}\n', ir)
+
+        def fn_header(name):
+            m = re.search(r"define [^\n]*@" + re.escape(name) + r"\(([^\n]*)\)[^\n]*\{", ir)
+            self.assertIsNotNone(m, f"missing {name} in IR")
+            return m.group(1)
+
+        self.assertEqual(
+            fn_header("crux_fn_main$mut_i64"),
+            "ptr noalias nonnull noundef align 8 dereferenceable(8) %arg0",
+        )
+        self.assertEqual(
+            fn_header("crux_fn_main$mut_u8"),
+            "ptr noalias nonnull noundef dereferenceable(1) %arg0",
+        )
+        self.assertEqual(
+            fn_header("crux_fn_main$mut_empty"),
+            "ptr noalias nonnull noundef %arg0",
+        )
+        self.assertEqual(
+            fn_header("crux_fn_main$ref_pair"),
+            "ptr noalias readonly nonnull noundef align 8 dereferenceable(16) %arg0",
+        )
+        for interior_fn in ("crux_fn_main$ref_cell", "crux_fn_main$ref_wrapper"):
+            hdr = fn_header(interior_fn)
+            self.assertEqual(hdr, "ptr nonnull noundef align 4 dereferenceable(4) %arg0", interior_fn)
+            self.assertNotIn("noalias", hdr, interior_fn)
+            self.assertNotIn("readonly", hdr, interior_fn)
+
+        indirect_hdr = fn_header("crux_fn_main$indirect_and_sret")
+        self.assertRegex(
+            indirect_hdr,
+            r"^ptr noalias sret\(%crux_user_main\.R10Big\) nonnull noundef align 8 "
+            r"dereferenceable\(40\) %ret, ptr nonnull noundef align 8 dereferenceable\(40\) "
+            r"noalias readonly captures\(none\) %s\d+$",
+        )
+        self.assertEqual(fn_header("crux_fn_main$raw_ptrs"), "ptr %arg0, ptr %arg1")
+        self.assertEqual(fn_header("crux_fn_main$fat_ref"), "{ ptr, ptr } %arg0")
+        self.assertEqual(fn_header("crux_fn_main$slice_ref"), "{ ptr, i64 } %arg0")
+        c_hdr = fn_header("c_api_fn")
+        self.assertNotIn("nonnull", c_hdr)
+        self.assertNotIn("noundef", c_hdr)
+        self.assertNotIn("dereferenceable", c_hdr)
+
+        # -O2 check: LICM hoists *r load out of sum_loop; DSE removes dead *out = 111 in dse_mut;
+        # guard's panic block stays cold / out-of-line.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if clang:
+            main_ll = next(p.read_text() for p in (slots[0] / "ir").glob("*.ll")
+                           if "crux_fn_main$dse_mut" in p.read_text())
+            ll_path = source.parent / "r10.ll"
+            ll_path.write_text(main_ll)
+            o2_path = source.parent / "r10.o2.ll"
+            subprocess.run([clang, "-O2", "-S", "-emit-llvm", "-Wno-override-module",
+                            str(ll_path), "-o", str(o2_path)], check=True)
+            o2_ir = o2_path.read_text()
+            dse_body = function_body(o2_ir, '"crux_fn_main$dse_mut"')
+            self.assertNotIn("store i64 111", dse_body, dse_body)
+            sum_body = function_body(o2_ir, '"crux_fn_main$sum_loop"')
+            self.assertLessEqual(sum_body.count("load i64, ptr %arg0"), 1, sum_body)
+            checked_body = function_body(o2_ir, '"crux_fn_main$checked_add"')
+            self.assertIn("!prof !", checked_body, checked_body)
+            self.assertIn("cold", o2_ir)
+            asm_path = source.parent / "r10.s"
+            subprocess.run([clang, "-O2", "-S", "-Wno-override-module",
+                            str(ll_path), "-o", str(asm_path)], check=True)
+            asm_text = asm_path.read_text()
+            asm_fn = re.search(
+                r'crux_fn_main\$checked_add.*?(?=\n\s*\.seh_endproc|\n\s*\.size|\Z)',
+                asm_text,
+                re.S,
+            )
+            self.assertIsNotNone(asm_fn, "missing checked_add in assembly")
+            ret_pos = asm_fn.group(0).find("\tret")
+            panic_pos = asm_fn.group(0).find("crux_panic")
+            self.assertNotEqual(ret_pos, -1, asm_fn.group(0))
+            self.assertNotEqual(panic_pos, -1, asm_fn.group(0))
+            self.assertLess(ret_pos, panic_pos, asm_fn.group(0))
+
 
 
 

@@ -240,5 +240,11 @@ CRUX_LLVM_FN(LLVMSetFunctionCallConv)
 CRUX_LLVM_FN(LLVMSetInstructionCallConv)
 // UA-11: constant named struct initializers (`%crux_user_* { ... }`) in LlvmSink.
 CRUX_LLVM_FN(LLVMConstNamedStruct)
+// R10.2: branch_weights (`!prof`) metadata on weighted conditional branches.
+CRUX_LLVM_FN(LLVMGetMDKindIDInContext)
+CRUX_LLVM_FN(LLVMMDStringInContext2)
+CRUX_LLVM_FN(LLVMMDNodeInContext2)
+CRUX_LLVM_FN(LLVMMetadataAsValue)
+CRUX_LLVM_FN(LLVMSetMetadata)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

@@ -281,12 +281,16 @@ enum class Attribute {
     NoAlias,
     ReadOnly,
     CapturesNone,
+    NonNull,
+    NoUndef,
     ZeroExt,
     SignExt,
     InlineHint,
     NoInline,
     AlwaysInline, // H7.5: vendor intrinsic thunks (clang's always_inline)
     NoReturn,
+    Cold,
+    NoUnwind,
     SanitizeAddress,
     SanitizeThread,
     InReg // H6.1b: a vectorcall HFA / HVA parameter in XMM registers
@@ -302,8 +306,11 @@ struct Attributes {
     IrType byval = {};
     uint64_t byval_align = 0;
     uint64_t stack_align = 0; // R6a.6c: `alignstack(N)` (an AAPCS64 HFA / HVA parameter)
+    uint64_t align = 0;
+    uint64_t dereferenceable = 0;
     bool empty() const {
-        return kinds.empty() && strings.empty() && !byval && stack_align == 0;
+        return kinds.empty() && strings.empty() && !byval && stack_align == 0 && align == 0 &&
+               dereferenceable == 0;
     }
     bool operator==(const Attributes& other) const = default;
 };
@@ -351,6 +358,9 @@ struct Callee {
     // (`zeroext` on a widened bool), or empty. The result's attribute likewise.
     std::vector<Attributes> param_attributes = {};
     Attributes result_attributes = {};
+    // Extra attributes on the leading `sret` parameter (e.g. nonnull noundef align N
+    // dereferenceable(S)).
+    Attributes sret_attributes = {};
     // R6a.1: an `extern C fn`, defined outside Crux (maybe in a shared library): its declaration
     // keeps default visibility, never the hidden cross-CGU form.
     bool foreign = false;
@@ -615,9 +625,9 @@ class FunctionBuilder {
     void bit_store(const Value& value, const Addr& dest);
     void memcpy(const Addr& dest, const Addr& from);
     void memset0(const Addr& dest);
-    // `getelementptr T, ptr base, i32 0, i32 index[, i32 inner]`.
+    // `getelementptr inbounds T, ptr base, i32 0, i32 index[, i32 inner]`.
     Addr field(const Addr& base, size_t index, std::optional<size_t> inner = std::nullopt);
-    // `getelementptr T, ptr base, i32 0, i32 path...`.
+    // `getelementptr inbounds T, ptr base, i32 0, i32 path...`.
     Addr at(const Addr& base, const std::vector<size_t>& path);
     // A struct value moved leaf by leaf (IrTypes::leaves), never as one first-class aggregate
     // load or store: FastISel selects neither and hands the whole block to SelectionDAG.
@@ -692,6 +702,8 @@ class FunctionBuilder {
 
     // Control flow. Terminators end the block.
     void br(const Value& condition, const std::string& yes, const std::string& no);
+    void br_weighted(const Value& condition, const std::string& yes, const std::string& no,
+                     uint32_t yes_weight, uint32_t no_weight);
     // Up to `switch_chain_limit` cases lower as an `icmp eq` + `br` chain, more as a `switch`.
     // FastISel selects no `switch` (its block goes to SelectionDAG); a chain stays on FastISel
     // (fast-builds step 6: lowering_mix ISel 118 -> 63 ms). 4 is chosen, not tuned: a longer

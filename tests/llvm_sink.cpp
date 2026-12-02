@@ -528,6 +528,19 @@ void normalisation() {
     require(known_sink_difference(differs).empty(), "add vs sub classified: " + differs);
     require(check(g, "@a = internal global i32 1\n").find("@b") != std::string::npos,
             "missing global is reported");
+    // Metadata numbering differences (e.g. from debug module flags) match when bodies match,
+    // and differing branch_weights are caught.
+    const std::string br_a =
+        "define internal void @w(i1 %c) {\nentry:\n  br i1 %c, label %a, label %b, !prof !0\n"
+        "a:\n  ret void\nb:\n  ret void\n}\n!0 = !{!\"branch_weights\", i32 1, i32 2000}\n";
+    const std::string br_b =
+        "define internal void @w(i1 %c) {\nentry:\n  br i1 %c, label %a, label %b, !prof !3\n"
+        "a:\n  ret void\nb:\n  ret void\n}\n!3 = !{!\"branch_weights\", i32 1, i32 2000}\n";
+    const std::string br_c =
+        "define internal void @w(i1 %c) {\nentry:\n  br i1 %c, label %a, label %b, !prof !0\n"
+        "a:\n  ret void\nb:\n  ret void\n}\n!0 = !{!\"branch_weights\", i32 5, i32 10}\n";
+    require(check(br_a, br_b).empty(), "metadata node ids renumbered");
+    require(!check(br_a, br_c).empty(), "branch_weights mismatch caught");
 }
 } // namespace
 
@@ -581,6 +594,59 @@ void startup_hooks() {
     }
 }
 
+// R10.1 / R10.2: TextSink and LlvmSink parity for new parameter/sret attributes, cold
+// crux_panic preamble, and weighted branches.
+void r10_attributes_and_weights() {
+    equivalent("r10_attrs_weights", [](IrTypes& t, ModuleBuilder& m, FunctionBuilder& fn) {
+        auto pair = t.named("crux_user_Pair");
+        m.define_type(pair, t.literal({t.i64(), t.i64()}, true));
+        auto msg = m.global("@.panic.P0001", "private unnamed_addr constant", t.array(5, t.i8()),
+                            Init::bytes("boom"));
+        auto source = m.global("@.source.0", "private unnamed_addr constant", t.array(5, t.i8()),
+                               Init::bytes("a.cx"));
+
+        Attributes ref_mut{{Attribute::NoAlias, Attribute::NonNull, Attribute::NoUndef}};
+        ref_mut.align = 8;
+        ref_mut.dereferenceable = 16;
+
+        Attributes ref_shared{
+            {Attribute::NoAlias, Attribute::ReadOnly, Attribute::NonNull, Attribute::NoUndef}};
+        ref_shared.align = 4;
+        ref_shared.dereferenceable = 4;
+
+        Attributes sret_attrs{{Attribute::NonNull, Attribute::NoUndef}};
+        sret_attrs.align = 8;
+        sret_attrs.dereferenceable = 16;
+
+        Callee helper{"helper", t.void_type(), {t.ptr(), t.ptr()},
+                      {{}, {}}, pair,          {ref_mut, ref_shared},
+                      {},       sret_attrs};
+        m.declare(helper);
+        m.declare({"caller", t.i64(), {t.ptr(), t.ptr()}, {{}, {}}, {}});
+
+        fn.define("internal", m.callee("helper"), {{{}, "%arg0"}, {{}, "%arg1"}},
+                  {{Attribute::Cold, Attribute::NoUnwind}});
+        auto cond =
+            fn.icmp(Pred::Eq, fn.load(fn.parameter("%arg1", t.i32())), fn.integer(t.i32(), "0"));
+        fn.guard(cond, msg, source, 1, 2);
+        auto out = fn.parameter("%ret", pair);
+        auto in = fn.parameter("%arg0", pair);
+        fn.memcpy(out, in);
+        fn.ret();
+        fn.close();
+
+        fn.define("internal", m.callee("caller"), {{{}, "%arg0"}, {{}, "%arg1"}}, {});
+        auto slot = fn.stack_slot("%out", pair);
+        Addr sret = slot;
+        fn.call(m.callee("helper"),
+                {Arg{fn.parameter("%arg0", pair).value(t)},
+                 Arg{fn.parameter("%arg1", t.i32()).value(t)}},
+                &sret);
+        fn.ret(fn.load(fn.field(slot, 0)));
+        fn.close();
+    });
+}
+
 int main() {
     try {
         normalisation();
@@ -597,6 +663,7 @@ int main() {
         constant_gep_on_global();
         startup_hooks();
         null_pointer_offsets();
+        r10_attributes_and_weights();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "llvm-sink: %s\n", error.what());
         return 1;

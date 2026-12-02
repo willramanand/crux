@@ -121,6 +121,8 @@ class LlvmSink final : public lowering::Sink {
     lowering::Ref function_address(const lowering::Callee& callee) override;
     void br(const std::string& target) override;
     void cond_br(lowering::Ref condition, const std::string& yes, const std::string& no) override;
+    void cond_br_weighted(lowering::Ref condition, const std::string& yes, const std::string& no,
+                          uint32_t yes_weight, uint32_t no_weight) override;
     void switch_(lowering::IrType type, lowering::Ref value, const std::string& otherwise,
                  const std::vector<std::pair<lowering::Ref, std::string>>& cases) override;
     void ret(lowering::IrType type, lowering::Ref value) override;
@@ -219,6 +221,8 @@ class LlvmSink final : public lowering::Sink {
     std::deque<Record> records;
     std::unordered_map<const lowering::IrTypeNode*, LLVMTypeRef> types;
     std::unordered_map<std::string, unsigned> attribute_kinds;
+    unsigned prof_kind = 0;
+    std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef> branch_weights;
     // The function being built: its parameters by spelled name, its labels (a label is created
     // detached on first reference and appended at begin), its entry block and last slot
     // instruction.

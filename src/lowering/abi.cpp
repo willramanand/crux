@@ -5,6 +5,28 @@
 #include <optional>
 
 namespace crux::lowering {
+namespace {
+Attributes layout_attributes(std::vector<Attribute> kinds, const StorageLayout& layout) {
+    Attributes attributes{std::move(kinds)};
+    if (layout.align > 1) {
+        attributes.align = layout.align;
+    }
+    if (layout.size > 0) {
+        attributes.dereferenceable = layout.size;
+    }
+    return attributes;
+}
+StorageLayout referent_layout(const Program& program, const Type& element) {
+    if (element.form == Type::Named && !element.args && program.structures) {
+        if (const auto found = program.structures->find(element.name.str());
+            found != program.structures->end() && found->second->c_opaque) {
+            return {};
+        }
+    }
+    return storage_layout(program, element);
+}
+} // namespace
+
 Backend::Passing Backend::passing(const Type& type) const {
     if (!memory(type)) {
         return Passing::Scalar;
@@ -43,23 +65,48 @@ Callee Backend::signature(const Function& f) {
     if (callee.result == types.i1()) {
         callee.result_attributes = {{Attribute::ZeroExt}};
     }
-    const auto add = [&](IrType type, IrType pointee) {
+    if (result == Passing::Indirect) {
+        callee.sret_attributes = layout_attributes({Attribute::NonNull, Attribute::NoUndef},
+                                                   storage_layout(program, returned));
+    }
+    const auto add = [&](IrType type, IrType pointee, Attributes attributes) {
         const bool boolean = type == types.i1();
         callee.params.push_back(boolean ? types.i8() : type);
         callee.pointees.push_back(pointee);
-        callee.param_attributes.push_back(boolean ? Attributes{{Attribute::ZeroExt}}
-                                                  : Attributes{});
+        if (boolean) {
+            attributes.kinds.push_back(Attribute::ZeroExt);
+        }
+        callee.param_attributes.push_back(std::move(attributes));
     };
     for (const auto& p : f.parameters) {
         const auto how = passing(p.type);
         if (how == Passing::Direct) {
             for (const auto& leaf : types.leaves(ir(p.type))) {
-                add(leaf.type, IrType());
+                add(leaf.type, IrType(), {});
             }
             continue;
         }
-        const bool indirect = how == Passing::Indirect;
-        add(indirect ? types.ptr() : ir(p.type), indirect ? ir(p.type) : IrType());
+        if (how == Passing::Indirect) {
+            add(types.ptr(), ir(p.type),
+                layout_attributes({Attribute::NonNull, Attribute::NoUndef},
+                                  storage_layout(program, p.type)));
+            continue;
+        }
+        Attributes attributes;
+        if (p.type.reference() && !p.type.interface_reference() && !p.type.slice()) {
+            std::vector<Attribute> kinds;
+            if (p.type.form == Type::MutableReference) {
+                kinds = {Attribute::NoAlias, Attribute::NonNull, Attribute::NoUndef};
+            } else if (!p.type.element->contains_interior_mut()) {
+                kinds = {Attribute::NoAlias, Attribute::ReadOnly, Attribute::NonNull,
+                         Attribute::NoUndef};
+            } else {
+                kinds = {Attribute::NonNull, Attribute::NoUndef};
+            }
+            attributes =
+                layout_attributes(std::move(kinds), referent_layout(program, *p.type.element));
+        }
+        add(ir(p.type), IrType(), std::move(attributes));
     }
     return callee;
 }

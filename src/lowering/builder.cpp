@@ -18,6 +18,10 @@ const char* text(Attribute attribute) {
         return "readonly";
     case Attribute::CapturesNone:
         return "captures(none)";
+    case Attribute::NonNull:
+        return "nonnull";
+    case Attribute::NoUndef:
+        return "noundef";
     case Attribute::ZeroExt:
         return "zeroext";
     case Attribute::SignExt:
@@ -30,6 +34,10 @@ const char* text(Attribute attribute) {
         return "alwaysinline";
     case Attribute::NoReturn:
         return "noreturn";
+    case Attribute::Cold:
+        return "cold";
+    case Attribute::NoUnwind:
+        return "nounwind";
     case Attribute::SanitizeAddress:
         return "sanitize_address";
     case Attribute::SanitizeThread:
@@ -62,6 +70,17 @@ std::string attributes_text(const Attributes& attributes) {
         out.append(out.empty() ? "" : " ")
             .append("alignstack(")
             .append(std::to_string(attributes.stack_align))
+            .append(")");
+    }
+    if (attributes.align != 0) {
+        out.append(out.empty() ? "" : " ")
+            .append("align ")
+            .append(std::to_string(attributes.align));
+    }
+    if (attributes.dereferenceable != 0) {
+        out.append(out.empty() ? "" : " ")
+            .append("dereferenceable(")
+            .append(std::to_string(attributes.dereferenceable))
             .append(")");
     }
     return out;
@@ -1159,7 +1178,7 @@ Addr FunctionBuilder::field(const Addr& base, size_t logical, std::optional<size
         target = (*fields)[*inner];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(*inner)));
     }
-    return {gep(base.pointee, base.ptr, indices, false), target, base.root,
+    return {gep(base.pointee, base.ptr, indices, true), target, base.root,
             inner_align(types, base.align, own, target)};
 }
 Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
@@ -1176,7 +1195,7 @@ Addr FunctionBuilder::at(const Addr& base, const std::vector<size_t>& path) {
         target = (*fields)[index];
         indices.emplace_back(types.i32(), sink.integer(types.i32(), std::to_string(index)));
     }
-    return {gep(base.pointee, base.ptr, indices, false), target, base.root,
+    return {gep(base.pointee, base.ptr, indices, true), target, base.root,
             inner_align(types, base.align, 0, target)};
 }
 void FunctionBuilder::store_leaves(const Value& flat, const Addr& dest) {
@@ -1547,6 +1566,12 @@ void FunctionBuilder::br(const Value& condition, const std::string& yes, const s
     emit().cond_br(condition.ref, yes, no);
     terminated = true;
 }
+void FunctionBuilder::br_weighted(const Value& condition, const std::string& yes,
+                                  const std::string& no, uint32_t yes_weight, uint32_t no_weight) {
+    expect("br", types.i1(), condition.type);
+    emit().cond_br_weighted(condition.ref, yes, no, yes_weight, no_weight);
+    terminated = true;
+}
 void FunctionBuilder::switch_(const Value& value, const std::string& otherwise,
                               const std::vector<std::pair<Value, std::string>>& cases) {
     if (!lowering::integer(value.type)) {
@@ -1601,7 +1626,7 @@ void FunctionBuilder::unreachable() {
 void FunctionBuilder::guard(const Value& failure, const Addr& message, const Addr& source,
                             size_t line_number, size_t column) {
     auto fail = label(), ok = label();
-    br(failure, fail, ok);
+    br_weighted(failure, fail, ok, 1, 2000);
     begin(fail);
     const auto& panic = module.callee("crux_panic");
     call(panic, {Arg(message, types), Arg(source, types),

@@ -172,8 +172,9 @@ LlvmSink::LlvmSink(const LlvmApi& llvm, LLVMContextRef llvm_context, const std::
             api.LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
     };
     auto* panic = declare_runtime("crux_panic", none, {ptr, ptr, i32, i32});
-    api.LLVMAddAttributeAtIndex(panic, static_cast<unsigned>(LLVMAttributeFunctionIndex),
-                                named_attribute("noreturn"));
+    add_attributes(panic, nullptr, static_cast<unsigned>(LLVMAttributeFunctionIndex),
+                   {{lowering::Attribute::Cold, lowering::Attribute::NoUnwind,
+                     lowering::Attribute::NoReturn}});
     declare_runtime("crux_allocate", ptr, {i64, i64, ptr, ptr, i32, i32});
     declare_runtime("crux_deallocate", none, {ptr, i64, i64, ptr});
     declare_runtime("crux_note_drop", none, {ptr});
@@ -457,6 +458,13 @@ void LlvmSink::add_attributes(LLVMValueRef function_value, LLVMValueRef call_val
         add(api.LLVMCreateEnumAttribute(context, attribute_kind("alignstack"),
                                         attributes.stack_align));
     }
+    if (attributes.align != 0) {
+        add(api.LLVMCreateEnumAttribute(context, attribute_kind("align"), attributes.align));
+    }
+    if (attributes.dereferenceable != 0) {
+        add(api.LLVMCreateEnumAttribute(context, attribute_kind("dereferenceable"),
+                                        attributes.dereferenceable));
+    }
 }
 void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRef call_value,
                                         const lowering::Callee& callee) {
@@ -479,6 +487,9 @@ void LlvmSink::add_signature_attributes(LLVMValueRef function_value, LLVMValueRe
             api.LLVMAddCallSiteAttribute(call_value, 1, sret);
         } else {
             api.LLVMAddAttributeAtIndex(function_value, 1, sret);
+        }
+        if (!callee.sret_attributes.empty()) {
+            add_attributes(function_value, call_value, 1, callee.sret_attributes);
         }
     }
     for (size_t i = 0; i < callee.param_attributes.size(); ++i) {
@@ -1480,6 +1491,23 @@ void LlvmSink::br(const std::string& target) {
 }
 void LlvmSink::cond_br(Ref condition, const std::string& yes, const std::string& no) {
     api.LLVMBuildCondBr(builder, value(condition), block(yes), block(no));
+}
+void LlvmSink::cond_br_weighted(Ref condition, const std::string& yes, const std::string& no,
+                                uint32_t yes_weight, uint32_t no_weight) {
+    auto* branch = api.LLVMBuildCondBr(builder, value(condition), block(yes), block(no));
+    auto& md_value = branch_weights[{yes_weight, no_weight}];
+    if (!md_value) {
+        if (prof_kind == 0) {
+            prof_kind = api.LLVMGetMDKindIDInContext(context, "prof", 4);
+        }
+        auto* i32 = api.LLVMIntTypeInContext(context, 32);
+        auto* tag = api.LLVMMDStringInContext2(context, "branch_weights", 14);
+        auto* tw = api.LLVMValueAsMetadata(api.LLVMConstInt(i32, yes_weight, 0));
+        auto* fw = api.LLVMValueAsMetadata(api.LLVMConstInt(i32, no_weight, 0));
+        LLVMMetadataRef operands[] = {tag, tw, fw};
+        md_value = api.LLVMMetadataAsValue(context, api.LLVMMDNodeInContext2(context, operands, 3));
+    }
+    api.LLVMSetMetadata(branch, prof_kind, md_value);
 }
 void LlvmSink::switch_(IrType, Ref operand, const std::string& otherwise,
                        const std::vector<std::pair<Ref, std::string>>& cases) {

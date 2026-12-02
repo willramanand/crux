@@ -133,7 +133,7 @@ void goldens() {
         head + "  %agg0 = alloca %crux_user_P\n  %agg1 = alloca %crux_user_P\n"
                "  call void @llvm.memcpy.p0.p0.i64(ptr %agg0, ptr %agg1, i64 24, i1 false)\n"
                "  call void @llvm.memset.p0.i64(ptr %agg1, i8 0, i64 24, i1 false)\n"
-               "  %v0 = getelementptr %crux_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
+               "  %v0 = getelementptr inbounds %crux_user_P, ptr %agg0, i32 0, i32 1, i32 0\n  "
                "unreachable\n}\n\n",
         "memcpy/memset/field");
     expect_text(
@@ -166,7 +166,7 @@ void goldens() {
         },
         head + "  %v0 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 1, i32 2)\n"
                "  %v1 = extractvalue { i32, i1 } %v0, 0\n  %v2 = extractvalue { i32, i1 } %v0, 1\n"
-               "  br i1 %v2, label %b0, label %b1\nb0:\n"
+               "  br i1 %v2, label %b0, label %b1, !prof !0\nb0:\n"
                "  call void @crux_panic(ptr @.msg0, ptr @.source.0, i32 3, i32 7)\n  "
                "unreachable\nb1:\n"
                "  %v3 = icmp slt i32 %v1, 2\n  %v4 = xor i1 %v3, true\n  %v5 = zext i1 %v4 to i32\n"
@@ -660,6 +660,70 @@ void cgu_linkage() {
                          "  ret void\n}\n\n",
             "Mach-O definition: " + mach_code);
 }
+
+// R10.1 / R10.2: parameter/sret attributes, cold crux_panic preamble, and branch_weights metadata.
+void attributes_and_branch_weights() {
+    IrTypes t;
+    TextSink sink{t};
+    ModuleBuilder module{t, sink};
+    FunctionBuilder fn{t, module};
+    auto ptr = t.ptr(), i32 = t.i32();
+    auto s = t.named("crux_user_Big");
+    module.define_type(s, t.literal({t.i64(), t.i64()}, true));
+    module.declare({"crux_panic", t.void_type(), {ptr, ptr, i32, i32}, {{}, {}, {}, {}}, {}});
+
+    Attributes ref_mut;
+    ref_mut.kinds = {Attribute::NoAlias, Attribute::NonNull, Attribute::NoUndef};
+    ref_mut.align = 8;
+    ref_mut.dereferenceable = 16;
+
+    Attributes ref_shared;
+    ref_shared.kinds = {Attribute::NoAlias, Attribute::ReadOnly, Attribute::NonNull,
+                        Attribute::NoUndef};
+    ref_shared.align = 4;
+    ref_shared.dereferenceable = 4;
+
+    Attributes sret_attrs;
+    sret_attrs.kinds = {Attribute::NonNull, Attribute::NoUndef};
+    sret_attrs.align = 8;
+    sret_attrs.dereferenceable = 16;
+
+    Callee callee{"work", t.void_type(),         {ptr, ptr}, {{}, {}},
+                  s,      {ref_mut, ref_shared}, {},         sret_attrs};
+    module.declare(callee);
+    fn.define("internal", module.callee("work"), {{{}, "%arg0"}, {{}, "%arg1"}},
+              {{Attribute::Cold, Attribute::NoUnwind}});
+    const auto msg = sink.named("@.msg0"), source = sink.named("@.source.0");
+    auto cond = fn.icmp(Pred::Eq, fn.load(fn.parameter("%arg1", i32)), fn.integer(i32, "0"));
+    fn.guard(cond, Addr{msg, t.array(1, t.i8()), msg}, Addr{source, t.array(1, t.i8()), source}, 1,
+             2);
+    auto alt = fn.label(), done = fn.label();
+    fn.br_weighted(cond, alt, done, 7, 13);
+    fn.begin(alt);
+    fn.ret();
+    fn.begin(done);
+    fn.ret();
+    fn.close();
+
+    const auto full = sink.finish();
+    require(full.find("declare void @crux_panic(ptr, ptr, i32, i32) cold nounwind noreturn\n") !=
+                std::string::npos,
+            "cold crux_panic preamble:\n" + full);
+    require(
+        full.find(
+            "define internal void @work("
+            "ptr noalias sret(%crux_user_Big) nonnull noundef align 8 dereferenceable(16) %ret, "
+            "ptr noalias nonnull noundef align 8 dereferenceable(16) %arg0, "
+            "ptr noalias readonly nonnull noundef align 4 dereferenceable(4) %arg1) "
+            "cold nounwind {\n") != std::string::npos,
+        "work header:\n" + full);
+    require(full.find("!prof !0") != std::string::npos &&
+                full.find("!prof !1") != std::string::npos,
+            "weighted branches:\n" + full);
+    require(full.find("!0 = !{!\"branch_weights\", i32 1, i32 2000}\n"
+                      "!1 = !{!\"branch_weights\", i32 7, i32 13}\n") != std::string::npos,
+            "branch_weights metadata:\n" + full);
+}
 } // namespace
 
 int main() {
@@ -669,6 +733,7 @@ int main() {
         mismatches();
         arguments();
         cgu_linkage();
+        attributes_and_branch_weights();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "ir-builder: %s\n", error.what());
         return 1;
