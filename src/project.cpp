@@ -826,9 +826,9 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 if (field.str() == "opt-level") {
                     // P2 a6 (D-P2.35): the code generator's level; value never echoed.
                     const auto* number = value.as_integer();
-                    if (!number || number->get() < 0 || number->get() > 2) {
+                    if (!number || number->get() < 0 || number->get() > 3) {
                         fail("PKG0001", "[profile." + std::string(name.str()) +
-                                            "] opt-level must be 0, 1 or 2");
+                                            "] opt-level must be 0, 1, 2 or 3");
                     }
                     (dev ? package.opt_level_dev : package.opt_level_release) =
                         static_cast<int>(number->get());

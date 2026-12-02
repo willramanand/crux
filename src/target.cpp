@@ -529,7 +529,12 @@ bool valid_target_feature_name(std::string_view name) {
 }
 std::string target_config_error(const TargetDescription& target, std::string_view cpu,
                                 const std::vector<std::string>& changes) {
-    if (!cpu.empty() && !find_cpu(target, cpu)) {
+    if (cpu == "native") {
+        if (!native_target_available(target)) {
+            return "`native` CPU is only supported for the host target (" +
+                   std::string(host_target().name) + ")";
+        }
+    } else if (!cpu.empty() && !find_cpu(target, cpu)) {
         std::string known;
         for (const auto& row : cpu_rows) {
             if (row.arch == target.arch) {
@@ -562,15 +567,9 @@ std::string target_config_error(const TargetDescription& target, std::string_vie
     }
     return {};
 }
-std::vector<std::string> static_target_features(const TargetDescription& target,
-                                                std::string_view cpu,
-                                                const std::vector<std::string>& changes) {
-    std::vector<std::string> set;
-    if (const auto* row = find_cpu(target, cpu.empty() ? default_target_cpu(target) : cpu)) {
-        for (const auto feature : row->features) {
-            enable_feature(target, feature, set);
-        }
-    }
+namespace {
+void apply_feature_changes(const TargetDescription& target, const std::vector<std::string>& changes,
+                           std::vector<std::string>& set) {
     for (const auto& change : changes) {
         const auto name = std::string_view(change).substr(1);
         if (change.front() == '+') {
@@ -581,15 +580,78 @@ std::vector<std::string> static_target_features(const TargetDescription& target,
             });
         }
     }
+}
+std::vector<std::string> resolved_host_feature_set(const TargetDescription& target,
+                                                   std::string_view resolved_features,
+                                                   const std::vector<std::string>& changes) {
+    std::vector<std::string> set;
+    for (size_t at = 0; at < resolved_features.size();) {
+        const size_t comma = std::min(resolved_features.find(',', at), resolved_features.size());
+        const auto token = resolved_features.substr(at, comma - at);
+        if (token.size() > 1 && token.front() == '+' && find_feature(target, token.substr(1))) {
+            enable_feature(target, token.substr(1), set);
+        }
+        at = comma + 1;
+    }
+    apply_feature_changes(target, changes, set);
+    std::sort(set.begin(), set.end());
+    return set;
+}
+void append_explicit_removals(const TargetDescription& target, const std::vector<std::string>& set,
+                              const std::vector<std::string>& changes, std::string& text) {
+    for (const auto& row : feature_rows) {
+        if (row.arch == target.arch && std::find(set.begin(), set.end(), row.name) == set.end() &&
+            std::any_of(changes.begin(), changes.end(), [&](const std::string& change) {
+                const auto removed = std::string_view(change).substr(1);
+                return change.front() == '-' &&
+                       (removed == row.name || implies(target, row.name, removed));
+            })) {
+            text += (text.empty() ? "-" : ",-") + std::string(row.name);
+        }
+    }
+}
+} // namespace
+std::vector<std::string> static_target_features(const TargetDescription& target,
+                                                std::string_view cpu,
+                                                const std::vector<std::string>& changes) {
+    std::vector<std::string> set;
+    if (const auto* row = find_cpu(target, cpu.empty() ? default_target_cpu(target) : cpu)) {
+        for (const auto feature : row->features) {
+            enable_feature(target, feature, set);
+        }
+    }
+    apply_feature_changes(target, changes, set);
     std::sort(set.begin(), set.end());
     return set;
 }
 std::string llvm_target_cpu(const BuildConfig& build) {
+    if (!build.resolved_cpu.empty()) {
+        return build.resolved_cpu;
+    }
     return build.cpu.empty() ? default_target_cpu(*build.target) : build.cpu;
 }
 std::string llvm_target_features(const BuildConfig& build) {
     if (build.cpu.empty() && build.target_feature_changes.empty()) {
         return {};
+    }
+    if (build.cpu == "native" && !build.resolved_features.empty()) {
+        std::string text = build.resolved_features;
+        if (build.target_feature_changes.empty()) {
+            return text;
+        }
+        const auto set = resolved_host_feature_set(*build.target, build.resolved_features,
+                                                   build.target_feature_changes);
+        std::vector<std::string> added;
+        for (const auto& change : build.target_feature_changes) {
+            if (change.front() == '+') {
+                enable_feature(*build.target, std::string_view(change).substr(1), added);
+            }
+        }
+        for (const auto& feature : added) {
+            text += (text.empty() ? "+" : ",+") + feature;
+        }
+        append_explicit_removals(*build.target, set, build.target_feature_changes, text);
+        return text;
     }
     const auto set = static_target_features(*build.target, build.cpu, build.target_feature_changes);
     std::string text;
@@ -597,19 +659,7 @@ std::string llvm_target_features(const BuildConfig& build) {
         text += (text.empty() ? "+" : ",+") + feature;
     }
     // Removals stay explicit: LLVM's CPU model may enable more than the table lists.
-    for (const auto& row : feature_rows) {
-        if (row.arch == build.target->arch &&
-            std::find(set.begin(), set.end(), row.name) == set.end() &&
-            std::any_of(build.target_feature_changes.begin(), build.target_feature_changes.end(),
-                        [&](const std::string& change) {
-                            const auto removed = std::string_view(change).substr(1);
-                            return change.front() == '-' &&
-                                   (removed == row.name ||
-                                    implies(*build.target, row.name, removed));
-                        })) {
-            text += (text.empty() ? "-" : ",-") + std::string(row.name);
-        }
-    }
+    append_explicit_removals(*build.target, set, build.target_feature_changes, text);
     return text;
 }
 std::string llvm_function_features(const BuildConfig& build,
@@ -621,7 +671,10 @@ std::string llvm_function_features(const BuildConfig& build,
     return text;
 }
 bool BuildConfig::target_feature(std::string_view name) const {
-    const auto set = static_target_features(*target, cpu, target_feature_changes);
+    const auto set =
+        (cpu == "native" && !resolved_features.empty())
+            ? resolved_host_feature_set(*target, resolved_features, target_feature_changes)
+            : static_target_features(*target, cpu, target_feature_changes);
     return std::find(set.begin(), set.end(), name) != set.end();
 }
 bool BuildConfig::profile(std::string_view name) const {
@@ -666,6 +719,8 @@ const BuildConfig& BuildConfig::for_package(std::string_view id,
     result.profiles = profiles;
     result.cpu = cpu;
     result.target_feature_changes = target_feature_changes;
+    result.resolved_cpu = resolved_cpu;
+    result.resolved_features = resolved_features;
     result.features_declared = true;
     const auto found = std::lower_bound(
         packages.begin(), packages.end(), id,
@@ -680,7 +735,10 @@ std::string target_config_key(const BuildConfig& build) {
     if (build.cpu.empty() && build.target_feature_changes.empty()) {
         return {};
     }
-    std::string key = "build=cpu:" + llvm_target_cpu(build) + ";target-features:";
+    const std::string_view cpu_name = build.cpu.empty()
+                                          ? std::string_view(default_target_cpu(*build.target))
+                                          : std::string_view(build.cpu);
+    std::string key = "build=cpu:" + std::string(cpu_name) + ";target-features:";
     for (size_t i = 0; i < build.target_feature_changes.size(); ++i) {
         key += (i ? "," : "") + build.target_feature_changes[i];
     }

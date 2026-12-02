@@ -106,8 +106,8 @@ struct NoopToolchain {
 };
 NoopToolchain noop_toolchain(const std::filesystem::path& compiler);
 
-// P2 a6 (D-P2.35): an optimization level (0 / 1 / 2) as cache slots, CGU keys, input manifests
-// and the link identity spell it: "-O0" / "-O1" / "-O2". At level 1 the A/B hook
+// P2 a6 (D-P2.35): an optimization level (0 / 1 / 2 / 3) as cache slots, CGU keys, input manifests
+// and the link identity spell it: "-O0" / "-O1" / "-O2" / "-O3". At level 1 the A/B hook
 // CRUX_INTERNAL_O1_PIPELINE (codegen/emit.cpp) is appended, so a measured recipe never reuses
 // another recipe's objects or executable.
 std::string opt_option(int level);

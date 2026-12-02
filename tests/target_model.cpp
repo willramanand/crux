@@ -99,6 +99,37 @@ void run() {
         require(triple_has_comdats(target.llvm_triple) != (std::string_view(target.os) == "macos"),
                 "every macOS profile and only those lack COMDATs");
     }
+    // R10: `--cpu=native`, `-O3`, and LLVM pass/MC nested timing stages.
+    if (native_target_available(host_target())) {
+        require(target_config_error(host_target(), "native", {}).empty(),
+                "native CPU must be accepted on the native host target");
+    }
+    for (const auto& target : all) {
+        if (!native_target_available(target)) {
+            require(!target_config_error(target, "native", {}).empty(),
+                    "native CPU must be rejected on non-native / cross targets");
+        }
+    }
+    {
+        auto native_build = build_config(host_target(), "", false, {}, {}, false, "native", {});
+        require(target_config_key(native_build) == "build=cpu:native;target-features:",
+                "target_config_key must keep cpu:native before LLVM resolution");
+        native_build.resolved_cpu = "skylake";
+        native_build.resolved_features = "+sse2,+avx,+avx2";
+        require(target_config_key(native_build) == "build=cpu:native;target-features:",
+                "target_config_key must keep cpu:native even after host resolution");
+        require(llvm_target_cpu(native_build) == "skylake",
+                "llvm_target_cpu must prefer resolved_cpu when set");
+        require(native_build.target_feature("avx2") && !native_build.target_feature("avx512f"),
+                "target_feature must evaluate against resolved host features");
+        const auto fn_feats = llvm_function_features(native_build, {"fma"});
+        require(fn_feats.find("+avx2") != std::string::npos &&
+                    fn_feats.find("+fma") != std::string::npos,
+                "llvm_function_features must preserve host features and append added ones");
+    }
+    require(opt_option(3) == "-O3", "opt_option(3) must spell -O3");
+    require(Timings::nested_stage("llvm_passes") && Timings::nested_stage("llvm_mc_emit"),
+            "llvm_passes and llvm_mc_emit must be nested timing stages");
 }
 } // namespace
 int main() {

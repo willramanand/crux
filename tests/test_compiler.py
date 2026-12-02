@@ -2077,7 +2077,7 @@ class CompilerTests(unittest.TestCase):
         # check (no code emitted), is one E0005.
         source = WORK / "opt_level_refusals.cx"
         source.write_text("module opt_level_refusals;\nfn main(): i32 { return 0; }\n")
-        for command, level, message in (("build", "3", "--opt-level must be 0, 1 or 2"),
+        for command, level, message in (("build", "4", "--opt-level must be 0, 1, 2 or 3"),
                                         ("check", "1", "--opt-level is a build option")):
             with self.subTest(command=command, level=level):
                 result = self.envelope(self.invoke(command, source, f"--opt-level={level}",
@@ -25406,6 +25406,53 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
         bad=self.fixture('module bad_feature;@target::feature("AVX2") fn f(){} fn main(){}')
         data=self.envelope(self.invoke('check',bad,'--format','json'))
         self.assertEqual(data['diagnostics'][0]['code'],'E0121',data)
+
+    def test_r10_opt_level_3_cpu_native_and_pass_timings(self):
+        source = WORK / "r10_o3_native.cx"
+        source.write_text(
+            "module r10_o3_native;\n"
+            "@target::feature(\"sse2\") fn base(): i32 { return 10; }\n"
+            "fn main(): i32 {\n"
+            "    var s: i32 = 0;\n"
+            "    var i: i32 = 1;\n"
+            "    while (i <= 5) { s += i; i += 1; }\n"
+            "    return s + base();\n"
+            "}\n"
+        )
+        exe = WORK / ("r10_o3_native" + (".exe" if os.name == "nt" else ""))
+        timing = WORK / "r10_timings.json"
+        cache = WORK / "r10_cache"
+        result = self.envelope(self.invoke(
+            "build", source, "-o", exe, "--opt-level=3", "--cpu=native",
+            "--emit-llvm", "--cache-root", cache, "--timings", timing, "--format", "json"))
+        self.assertEqual(result["diagnostics"], [], result)
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * CPU_FACTOR).returncode, 25)
+
+        data = json.loads(timing.read_text())
+        self.assertIn("object_generation", data["milliseconds"])
+        self.assertIn("llvm_passes", data["milliseconds"])
+        self.assertIn("llvm_mc_emit", data["milliseconds"])
+        self.assertIn("llvm_passes", data["nested_stages"])
+        self.assertIn("llvm_mc_emit", data["nested_stages"])
+
+        records = [path for path in cache.glob("**/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(exe)]
+        self.assertTrue(records)
+        ir_text = "".join(slot_ir(path.parent) for path in records)
+        self.assertIn('"target-cpu"="', ir_text)
+        self.assertNotIn('"target-cpu"="native"', ir_text)
+
+        # Cross-target --cpu=native must fail with E0005.
+        bad = self.envelope(self.invoke(
+            "check", source, "--target", "linux-arm64", "--cpu=native", "--format", "json"))
+        self.assertEqual([d["code"] for d in bad["diagnostics"]], ["E0005"], bad)
+
+        # CRUX_INTERNAL_LLVM_TIME_PASSES=1 wires -time-passes cleanly without failing codegen.
+        exe_tp = WORK / ("r10_tp" + (".exe" if os.name == "nt" else ""))
+        tp_res = self.envelope(self.invoke(
+            "build", source, "-o", exe_tp, "--opt-level=3", "--cache-root", WORK / "r10_tp_cache",
+            "--format", "json", env={"CRUX_INTERNAL_LLVM_TIME_PASSES": "1"}))
+        self.assertEqual(tp_res["diagnostics"], [], tp_res)
 
     def test_target_gated_variants_and_arms(self):
         # H5.4b (Rhift H5-2): gated variants + arms; a match without a catch-all is exhaustive

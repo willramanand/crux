@@ -246,5 +246,8 @@ CRUX_LLVM_FN(LLVMMDStringInContext2)
 CRUX_LLVM_FN(LLVMMDNodeInContext2)
 CRUX_LLVM_FN(LLVMMetadataAsValue)
 CRUX_LLVM_FN(LLVMSetMetadata)
+// R10: `--cpu=native` host CPU / feature query.
+CRUX_LLVM_FN(LLVMGetHostCPUName)
+CRUX_LLVM_FN(LLVMGetHostCPUFeatures)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

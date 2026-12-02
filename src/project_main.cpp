@@ -1074,7 +1074,7 @@ void help() {
            "  crux bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
-           "  crux build|run|test [--opt-level=0|1|2]  (1 = fast-dev; default: "
+           "  crux build|run|test [--opt-level=0|1|2|3]  (1 = fast-dev, 3 = O3; default: "
            "[profile.dev|release] opt-level, else dev 0, release 2)\n"
            "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
            "sanitize, else none; crux capabilities lists the sets)\n"
@@ -1273,7 +1273,7 @@ int run_project(int argc, char** argv) {
             crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize, cache_dir;
-        std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2`; wins over the manifest
+        std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -1372,8 +1372,8 @@ int run_project(int argc, char** argv) {
                 }
             } else if (arg.starts_with("--opt-level=")) {
                 opt_level = arg.substr(12);
-                if (opt_level != "0" && opt_level != "1" && opt_level != "2") {
-                    throw cp::Error("PKG0001", "--opt-level takes 0, 1 or 2");
+                if (opt_level != "0" && opt_level != "1" && opt_level != "2" && opt_level != "3") {
+                    throw cp::Error("PKG0001", "--opt-level takes 0, 1, 2 or 3");
                 }
             } else if (arg.starts_with("--sanitize=")) {
                 // H1.5 slice 5c (D515): a cruxc set name or `none` (off); wins over the

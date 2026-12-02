@@ -29,7 +29,8 @@ struct EmitOptions {
     // H5.2: the target machine's CPU and features (llvm_target_cpu / llvm_target_features).
     std::string cpu = "x86-64";
     std::string features = {};
-    // P2 a6 (D-P2.35): the level `optimize` runs, 1 (fast-dev recipe, o1_recipe) or 2.
+    // P2 a6 (D-P2.35): the level `optimize` runs, 1 (fast-dev recipe, o1_recipe), 2 (O2), or 3
+    // (O3).
     int opt_level = 2;
 };
 // P2 a6: one optimization level's LLVM settings (pass pipeline + PipelineTuningOptions + the
@@ -45,6 +46,8 @@ struct OptRecipe {
 OptRecipe opt_recipe(const EmitOptions& options);
 struct EmitResult {
     std::string object, error; // error non-empty -> object empty
+    double llvm_passes_ms = 0.0;
+    double llvm_mc_emit_ms = 0.0;
 };
 // Initializes the target for `options.triple` once (x86_64 / aarch64 / arm64 / riscv triples), sets
 // the module's triple and data layout, runs the pass pipeline and emits an object file. Mutates
