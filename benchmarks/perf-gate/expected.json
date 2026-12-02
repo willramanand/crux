@@ -19,7 +19,7 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 102256,
+     "ir_instructions": 99319,
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
@@ -28,7 +28,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2523188,
+     "link_input_bytes": 2528684,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -51,7 +51,7 @@
     },
     "one-body": {
      "functions_lowered": 18,
-     "ir_instructions": 5151,
+     "ir_instructions": 5002,
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
@@ -59,15 +59,15 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1654528,
-     "link_input_bytes": 2523308,
+     "object_bytes_rehashed": 1659312,
+     "link_input_bytes": 2528804,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
     },
     "public": {
      "functions_lowered": 36,
-     "ir_instructions": 10170,
+     "ir_instructions": 9876,
      "cgus_built": 2,
      "cgus_reused": 19,
      "processes_spawned": 1,
@@ -75,15 +75,15 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1567448,
-     "link_input_bytes": 2523644,
+     "object_bytes_rehashed": 1571992,
+     "link_input_bytes": 2529140,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-29T09:09:01+00:00",
-   "reason": "VG5: builtins.a gains the lazy runtime/os_random.c member (os_random.o); unreferenced, so not linked into these programs",
+   "recorded_utc": "2026-12-02T02:06:52+00:00",
+   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions)",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -94,7 +94,7 @@
    "counters": {
     "cold": {
      "functions_lowered": 362,
-     "ir_instructions": 102256,
+     "ir_instructions": 99319,
      "cgus_built": 21,
      "cgus_reused": 0,
      "processes_spawned": 1,
@@ -103,7 +103,7 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2115666,
+     "link_input_bytes": 2121178,
      "units_summarized": 0,
      "bodies_unparsed": 0,
      "instances_placed": 0
@@ -126,7 +126,7 @@
     },
     "one-body": {
      "functions_lowered": 18,
-     "ir_instructions": 5151,
+     "ir_instructions": 5002,
      "cgus_built": 1,
      "cgus_reused": 20,
      "processes_spawned": 1,
@@ -134,15 +134,15 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1240254,
-     "link_input_bytes": 2115748,
+     "object_bytes_rehashed": 1245495,
+     "link_input_bytes": 2121261,
      "units_summarized": 20,
      "bodies_unparsed": 342,
      "instances_placed": 0
     },
     "public": {
      "functions_lowered": 36,
-     "ir_instructions": 10170,
+     "ir_instructions": 9876,
      "cgus_built": 2,
      "cgus_reused": 19,
      "processes_spawned": 1,
@@ -150,15 +150,15 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1175287,
-     "link_input_bytes": 2116011,
+     "object_bytes_rehashed": 1180233,
+     "link_input_bytes": 2121525,
      "units_summarized": 18,
      "bodies_unparsed": 306,
      "instances_placed": 0
     }
    },
-   "recorded_utc": "2026-11-29T07:53:07+00:00",
-   "reason": "VG5: builtins.a gains the lazy runtime/os_random.c member (+1106 archive bytes); unreferenced, so not linked into these programs",
+   "recorded_utc": "2026-12-02T02:04:29+00:00",
+   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions, +0.26% O0 link input bytes)",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -462,6 +462,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-11-29T09:09:01+00:00",
    "reason": "VG5: builtins.a gains the lazy runtime/os_random.c member (os_random.o); unreferenced, so not linked into these programs"
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-12-02T02:04:29+00:00",
+   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions, +0.26% O0 link input bytes)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-12-02T02:06:52+00:00",
+   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions)"
   }
  ]
 }
