@@ -5377,12 +5377,12 @@ fn main():i32{
         source = self.fixture(
             "module main;\n"
             "noinline fn sum(xs: Slice<i32>): i32 { var t = 0; for (x in xs) { t +%= *x; } return t; }\n"
-            "fn main(): i32 { let a: i32[3] = [1, 2, 3]; return sum(a[..]) + sum(a[1..]); }\n")
+            "fn main(): i32 { let a: i32[32] = [1; 32]; return sum(a[..]) + sum(a[1..]); }\n")
         executable = source.parent / ("view_for.exe" if os.name == "nt" else "view_for")
         result = self.invoke("build", source, "-o", executable, "--release", "--emit-llvm",
                              "--format", "json")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(subprocess.run([str(executable)]).returncode, 11)
+        self.assertEqual(subprocess.run([str(executable)]).returncode, 63)
         slots = [path.parent for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
                  if json.loads(path.read_text())["output"] == str(executable)]
         self.assertEqual(len(slots), 1)
@@ -43633,10 +43633,12 @@ fn main(): i32 {
         def call_signature(ir_body):
             calls = []
             for line in ir_body.splitlines():
-                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\(([^)]*)\)', line)
+                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\((.*)\)(?:\s*,|\s*$)', line)
                 if not cm:
                     continue
                 callee = cm.group(1)
+                if callee.startswith('llvm.'):
+                    continue
                 args = [a.strip() for a in cm.group(2).split(',')]
                 const_args = [re.sub(r'\s+', ' ', a) for a in args if not a.startswith('ptr ')
                               and '%' not in a]
@@ -44406,10 +44408,12 @@ fn main(): i32 {
         def call_signature(ir_body):
             calls = []
             for line in ir_body.splitlines():
-                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\(([^)]*)\)', line)
+                cm = re.search(r'\bcall void @"?([^\s"(]+)"?\((.*)\)(?:\s*,|\s*$)', line)
                 if not cm:
                     continue
                 callee = cm.group(1)
+                if callee.startswith('llvm.'):
+                    continue
                 args = [a.strip() for a in cm.group(2).split(',')]
                 const_args = [re.sub(r'\s+', ' ', a) for a in args if not a.startswith('ptr ')
                               and '%' not in a]
