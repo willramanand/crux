@@ -1749,7 +1749,7 @@ static int run_compiler(int argc, char** argv) {
             // objects reference the runtime (`crux_panic` ..) undefined; linking them is the
             // caller's (H8 owns cross links). Sequential, one LLVM context per CGU.
             active = "code_generation";
-            const auto cgus = partition(program, optimize);
+            const auto cgus = partition(program, opt_level);
             const LoweringOptions lowering_options{
                 trace_resources, false, false, false, false,
                 debug_level,     remap, false, false, std::string(),
@@ -1839,7 +1839,7 @@ static int run_compiler(int argc, char** argv) {
         }
         // D33: one object per CGU, and under --emit-llvm one `ir/<i>.ll` each (D35).
         const auto cgus =
-            timings.measure("partition", [&] { return partition(program, optimize); });
+            timings.measure("partition", [&] { return partition(program, opt_level); });
         timings.counters.instances = cgus.instances.size();        // R4c c4 (D117)
         timings.counters.instances_placed = cgus.instances_placed; // P2 b7
         const size_t cgu_count = cgus.cgus.size();
@@ -2275,10 +2275,30 @@ static int run_compiler(int argc, char** argv) {
             const progress::Scope codegen_stage(progress::Stage::codegen, misses.size());
             progress::add(progress::state.cached, cgu_count - misses.size());
             if (!misses.empty()) {
-                // P2 b7 (D-P2.53): the instance shards first. Each holds ~5x a unit CGU's
-                // functions, so started last they are the pool's tail.
-                std::stable_partition(misses.begin(), misses.end(),
-                                      [&](size_t cgu) { return cgus.cgus[cgu].instances; });
+                // R10.3: schedule missed CGUs in Longest Processing Time first (LPT) order across
+                // all opt levels so heavy instance shards or large modules never tail the pool.
+                const auto cgu_weight = [&](size_t cgu_index) -> uint64_t {
+                    uint64_t weight = 0;
+                    for (const auto& entry : cgus.cgus[cgu_index].fns) {
+                        const Function& f = *entry.function;
+                        if ((f.test && !test_build) || (f.bench && !bench_build && !test_build) ||
+                            f.c_abi == Function::CAbi::Extern || f.builtin) {
+                            continue;
+                        }
+                        const uint64_t span = f.span.end > f.span.start
+                                                  ? static_cast<uint64_t>(f.span.end - f.span.start)
+                                                  : 0;
+                        weight += span + 64;
+                    }
+                    return weight;
+                };
+                std::vector<uint64_t> miss_weights(cgus.cgus.size(), 0);
+                for (const size_t cgu : misses) {
+                    miss_weights[cgu] = cgu_weight(cgu);
+                }
+                std::stable_sort(misses.begin(), misses.end(), [&](size_t a, size_t b) {
+                    return miss_weights[a] > miss_weights[b];
+                });
                 const size_t workers =
                     jobs ? std::min(jobs, misses.size()) : default_workers(misses.size());
                 if (workers > 1) {

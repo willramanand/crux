@@ -417,10 +417,11 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 12: R10 CGU bucketing + opt-level CGU strategies (cross_unit_inline keyed explicitly).
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-11\n");
+    base.update("crux-cgu-12\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -445,6 +446,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     }
     // P2 b7 (D-P2.49): a CGU calling owned instances declares them instead of holding copies.
     field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");
+    field(base, cgus.cross_unit_inline ? "cross_unit=1" : "cross_unit=0");
     std::vector<Digest> keys;
     keys.reserve(cgus.cgus.size());
     for (const auto& cgu : cgus.cgus) {

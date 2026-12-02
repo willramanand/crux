@@ -14547,19 +14547,23 @@ fn main(): i32 {
         self.assertEqual(names.count("<instances>"), 1, names)
 
     def test_generic_instances_copied_when_optimized(self):
-        # P2 b7 x a3 (D-P2.49 / D-P2.30): owned instances are O0 only. The O2 / O1 per-module
-        # CGUs keep a copy in each caller (cross-unit inlining wants the bodies) and the
-        # whole-program CGU its internal one: no `<instances>` shard in any of them.
+        # R10 / P2 b7 x a3 (D-P2.49 / D-P2.30): per-module CGUs at O1 and O2 own generic
+        # instances in `<instances>` shards (eliminating per-CGU duplicate lowering/optimization;
+        # O2 may still copy small instances `internal` for inlining). `CRUX_INTERNAL_INSTANCES=copies`
+        # and the whole-program CGU place copies without `<instances>` shards.
         source = self.module_fixture({
             "main.cx": "module app; import dep; import other;"
                        " fn main(): i32 { return dep::pick(1, 2) + other::f(); }",
             "other.cx": "module other; import dep; pub fn f(): i32 { return dep::pick(3, 4); }",
             "dep.cx": "module dep; pub fn pick<T: Copy>(a: T, b: T): T { return a; }"})
         timing = source.parent / "t.json"
-        for name, flags, env, placed in (("o2-module", ("--opt-level=2",), None, 2),
-                                         ("o1-module", ("--opt-level=1",), None, 2),
-                                         ("o2-whole", ("--opt-level=2",),
-                                          {**os.environ, "CRUX_INTERNAL_O2_CGUS": "whole"}, 1)):
+        for name, flags, env, placed, has_shard in (
+                ("o2-module", ("--opt-level=2",), None, 1, True),
+                ("o1-module", ("--opt-level=1",), None, 1, True),
+                ("o2-copies", ("--opt-level=2",),
+                 {**os.environ, "CRUX_INTERNAL_INSTANCES": "copies"}, 2, False),
+                ("o2-whole", ("--opt-level=2",),
+                 {**os.environ, "CRUX_INTERNAL_O2_CGUS": "whole"}, 1, False)):
             with self.subTest(name):
                 executable = source.parent / f"{name}.exe"
                 result = self.invoke("build", source, "-o", executable, *flags, "--timings", timing,
@@ -14573,7 +14577,10 @@ fn main(): i32 {
                 names = [c["name"] for m in metadata if m["output"] == str(executable)
                          for c in m["cgus"]]
                 self.assertTrue(names, metadata)
-                self.assertNotIn("<instances>", names)
+                if has_shard:
+                    self.assertIn("<instances>", names)
+                else:
+                    self.assertNotIn("<instances>", names)
 
     def test_early_cutoff_interface_surface(self):
         # P2 b5 (D-P2.3): an importer keys on its direct imports' interface surfaces, not deep
