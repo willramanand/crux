@@ -172,6 +172,60 @@ class ProjectTests(unittest.TestCase):
                 bad=self.invoke('build','--manifest-path',manifest,'--offline',flag,expected=1)
                 self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
 
+    def test_lto_thin_profile_flag_and_cache(self):
+        # R10.3: `[profile.release] lto = "thin"` and `--lto=thin` compile, link, execute,
+        # keep a distinct cache slot / thinlto-cache from non-LTO builds, and survive one-body
+        # rebuilds; invalid values are PKG0001.
+        app=self.new('lto-app')
+        manifest=app/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[profile.release]\nlto = "thin"\n')
+        pad='    // '+('x'*100)+'\n'
+        helper=app/'src/helper.cx'
+        helper.write_text('module helper;\npub fn compute(x: i32): i32 {\n'+pad*12+'    return x + 2;\n}\n')
+        main=app/'src/main.cx'
+        timings=self.root/'lto-timings.json'
+        def build(offset,*flags):
+            main.write_text(f'module main;\nimport helper;\nfn main(): i32 {{\n    return helper::compute(40) - {offset};\n}}\n')
+            self.invoke('build','--manifest-path',manifest,'--offline','--release','--timings',timings,*flags)
+            exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'lto-app'))
+            return subprocess.run([str(exe)],timeout=30*SLOW).returncode, json.loads(timings.read_text())['counters']
+        code,counters=build(42)
+        self.assertEqual(code,0)
+        self.assertEqual(counters['cgus_built'],2,counters)
+        lto_caches=list((app/'.crux/compiler/cache').glob('*/thinlto-cache'))
+        self.assertEqual(len(lto_caches),1,lto_caches)
+        # Non-LTO build must not collide with ThinLTO bitcode objects in the cache.
+        code,counters=build(42,'--lto=off')
+        self.assertEqual(code,0)
+        self.assertEqual(counters['cgus_reused'],0,counters)
+        # Switching back to ThinLTO reuses cached bitcode and hits no-op.
+        code,counters=build(42)
+        self.assertEqual(code,0)
+        self.assertEqual(counters['cgus_built'],0,counters)
+        # One-body edit in main reuses helper's cached bitcode and keeps the same thinlto-cache.
+        code,counters=build(41)
+        self.assertEqual(code,1)
+        self.assertEqual(counters['cgus_built'],1,counters)
+        self.assertEqual(counters['cgus_reused'],1,counters)
+        self.assertEqual(list((app/'.crux/compiler/cache').glob('*/thinlto-cache')),lto_caches)
+        # `crux check --release` works with `[profile.release] lto = "thin"`, while CLI `--lto=thin` on check fails.
+        self.invoke('check','--manifest-path',manifest,'--offline','--release')
+        bad_check=self.invoke('check','--manifest-path',manifest,'--offline','--lto=thin',expected=1)
+        self.assertEqual([d['code'] for d in bad_check['diagnostics']],['PKG0001'],bad_check)
+        # Invalid lto values in manifest / CLI are PKG0001.
+        for flag in ('--lto=','--lto=full','--lto=fat'):
+            with self.subTest(flag=flag):
+                bad=self.invoke('build','--manifest-path',manifest,'--offline','--release',flag,expected=1)
+                self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
+        written='lto = "thin"'
+        for value in ('"full"','"fat"','1','true'):
+            with self.subTest(value=value):
+                manifest.write_text(manifest.read_text().replace(written,f'lto = {value}'))
+                written=f'lto = {value}'
+                bad=self.invoke('build','--manifest-path',manifest,'--offline','--release',expected=1)
+                self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
+                self.assertIn('lto must be "off" or "thin"',bad['diagnostics'][0]['message'])
+
     def test_release_body_edit_reaches_a_transitive_copy(self):
         # P2 a3 (D-P2.30): main's CGU copies mid::get, whose copy pulls in leaf::value (two
         # imports away). Editing leaf's body must rebuild main's CGU, else the stale inlined

@@ -121,7 +121,7 @@ bool o1_pipeline_valid(std::string_view recipe);
 std::filesystem::path cache_slot(const std::string& source_path,
                                  const std::filesystem::path& destination,
                                  const std::string& option, bool trace,
-                                 const std::string& sanitize = {});
+                                 const std::string& sanitize = {}, const std::string& lto = {});
 // Refuses a cache root / slot reached through a link (see main.cpp history: staging is emptied
 // with remove_all and artifacts are renamed into the slot).
 void check_cache_links(const std::filesystem::path& cache_root, const std::filesystem::path& slot);
@@ -165,6 +165,8 @@ struct NoopRequest {
     // VG G3a/G3b (PK.2): compiled host C/C++ archives and C++ runtime flag.
     std::vector<std::string> link_archives = {};
     bool link_cpp = false;
+    // R10.3: `thin` when ThinLTO is active; empty = off (existing manifests stay valid).
+    std::string lto;
 };
 // RF2.a2 / RF2.b1: the sanitize-key part of a library build, the same in cruxc and the driver's
 // in-process check: `library=<kind>`, then ` header=<path>` when a header is emitted.

@@ -16,7 +16,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 **Order now (user 2026-12-01, supersedes the notes below where they conflict):**
 - **P2 + P3 complete & hardened (2026-12-01, `51d923164`)**: `## P2` (parallel/incremental O0/O1/O2 codegen + module summaries + owned instances + `--no-incremental`/`--verify-incremental`) and `## P3` (`--frontend=crux` default, data-oriented frontend + borrow + lowering parity) are complete, verified across full serial gates (`G1, G8, G2, G7, G12, G3 202/202, G4 196/196, G10 TSan 196/196`), and signed off (`100k` one-body `229.6–239.7 ms < 300 ms` user-accepted). Self-hosting S3-S6 stays in `## S` backlog.
 - **`## VF` Vortex friction fixes complete (2026-12-01)**: `V-003` (`crux test` entry CGU cache invalidation), `V-004` (`std::env::current_exe`), `V-005` (`std::time::SystemTime` & `DateTime`), and `V-007` (`longPathAware` manifests + `crux --cache-dir` / `CRUX_CACHE_DIR`) implemented and verified on Windows and Linux.
-- **Next**: `## R10` dedicated phase for **Runtime Codegen Performance & Fast Release Builds** (`V-006` SIMD/noise parity, LLVM `&mut`/`&` alias/pointer attributes, `!prof` cold panic weights + `cold` panic blocks + `inbounds`, ThinLTO cross-module inlining, modern `target-cpu` presets, `-O3`, pre-LLVM IR slimming, `-ftime-report` profiling, weight-balanced CGUs + cached ThinLTO, and `-O1`/`-O2` compile/link speed).
+- **Next**: `## R10` dedicated phase for **Runtime Codegen Performance & Fast Release Builds** (LLVM `&mut`/`&` alias/pointer attributes, `!prof` cold panic weights + `cold` panic blocks + `inbounds`, ThinLTO cross-module inlining, modern `target-cpu` presets, `-O3`, pre-LLVM IR slimming, `-ftime-report` profiling, weight-balanced CGUs + cached ThinLTO, and `-O1`/`-O2` compile/link speed; `V-006` scalar/SIMD noise parity is deferred by user request `2026-12-01` and excluded from `R10`).
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->
@@ -1110,12 +1110,13 @@ Tracks open compiler/stdlib blockers from `vortex-crux/docs/crux-friction.md` (`
 - [x] **V-004** Public `std::env::current_exe()` API (backed by `pub(std) sys::exe_path`).
 - [x] **V-005** Wall-clock / calendar time in `std::time` (`SystemTime` and `DateTime` with UTC & local civil calendar conversions via `clock_gettime`/`crux_rt_localtime` and `GetSystemTimePreciseAsFileTime`/`SystemTimeToTzSpecificLocalTime`).
 - [x] **V-007** Windows long-path support (`longPathAware` embedded in `cruxc`, `cruxc0`, and `crux` manifests) and `--cache-dir` / `CRUX_CACHE_DIR` override on `crux`.
+- [ ] **V-006** Scalar/SIMD noise parity — deferred by user request (`2026-12-01`) and excluded from `## R10`.
 
 ## R10 Runtime Codegen Performance & Fast Release Builds (user 2026-12-01; after VF)
 
-Dedicated phase for both Crux runtime speed (targeting parity/beating MSVC C++ on Vortex) and faster `-O1` / `-O2` / `-O3` release builds:
+Dedicated phase for both Crux runtime speed (targeting parity/beating MSVC C++ on Vortex) and faster `-O1` / `-O2` / `-O3` release builds (`V-006` deferred by user request `2026-12-01` and excluded from `R10`):
 - [ ] **R10.1** LLVM alias & pointer metadata on `&mut T` / `&T` (`noalias`, `readonly` when `!contains_interior_mut()`, `nonnull`, `dereferenceable(sizeof(T))`, `align(alignof(T))`, `noundef`), unlocking loop vectorization, LICM, and dead-store elimination.
-- [ ] **R10.2** Cold branch weights (`!prof`), `cold` panic blocks/calls, and `inbounds` GEPs on overflow/bounds checks so hot loops stay straight-line and vectorizable (`V-006` scalar/SIMD noise loop parity).
+- [ ] **R10.2** Cold branch weights (`!prof`), `cold` panic blocks/calls, and `inbounds` GEPs on overflow/bounds checks so hot loops stay straight-line and vectorizable.
 - [ ] **R10.3** ThinLTO cross-module inlining, devirtualization, and dead-arg elimination + weight-balanced CGUs and cached ThinLTO artifacts for `-O2` compile speed.
 - [ ] **R10.4** Modern target-CPU defaults / presets (e.g. `x86-64-v3` / `native` unlocking AVX2/FMA/BMI2) and `-O3` (`default<O3>` + `LLVMCodeGenLevelAggressive`).
 - [ ] **R10.5** Pre-LLVM IR slimming (fewer redundant temp `alloca`/copies), LLVM `-ftime-report` profiling, and `-O1` / `-O2` pass-pipeline + release link tuning.

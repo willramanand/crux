@@ -444,6 +444,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     if (!context.library.empty()) {
         field(base, "library=" + context.library);
     }
+    if (!context.lto.empty()) {
+        field(base, "lto=" + context.lto);
+    }
     // P2 b7 (D-P2.49): a CGU calling owned instances declares them instead of holding copies.
     field(base, cgus.instances_owned ? "instances=owned" : "instances=copies");
     field(base, cgus.cross_unit_inline ? "cross_unit=1" : "cross_unit=0");

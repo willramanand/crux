@@ -2109,6 +2109,103 @@ class CompilerTests(unittest.TestCase):
                                            env={"CRUX_INTERNAL_O1_PIPELINE": "default<O1>;unroll"}))
         self.assertEqual(result["diagnostics"], [], result)
 
+    def test_lto_thin_refusals_and_link_tuning(self):
+        # R10.3: `--lto=off|thin` validation, `-O1` ICF tuning (`/OPT:NOICF` / `--icf=none`), and
+        # ThinLTO cache/jobs flags on `lld-link` / `ld.lld`.
+        source = WORK / "lto_tuning.cx"
+        source.write_text("module lto_tuning;\nfn main(): i32 { return 0; }\n")
+        for command, lto_val, code, message in (
+                ("build", "full", "E0005", "--lto must be off or thin"),
+                ("check", "thin", "E0005", "--lto is a build option")):
+            with self.subTest(command=command, lto_val=lto_val):
+                result = self.envelope(self.invoke(command, source, f"--lto={lto_val}",
+                                                   "--format", "json"))
+                self.assertEqual([d["code"] for d in result["diagnostics"]], [code], result)
+                self.assertIn(message, result["diagnostics"][0]["message"])
+
+        exe_o1 = WORK / ("lto_o1" + (".exe" if os.name == "nt" else ""))
+        line_o1 = WORK / "lto_o1.link"
+        r1 = self.envelope(self.invoke("build", source, "-o", exe_o1, "--opt-level=1",
+                                       "--format", "json",
+                                       env={"CRUX_INTERNAL_LINK_LINE": str(line_o1)}))
+        self.assertEqual(r1["diagnostics"], [], r1)
+        args_o1 = line_o1.read_text().splitlines()
+        if os.name == "nt":
+            self.assertIn("/OPT:NOICF", args_o1)
+        elif "--icf=safe" in args_o1:
+            self.assertIn("--icf=none", args_o1)
+
+        exe_o2 = WORK / ("lto_o2" + (".exe" if os.name == "nt" else ""))
+        line_o2 = WORK / "lto_o2.link"
+        r2 = self.envelope(self.invoke("build", source, "-o", exe_o2, "--opt-level=2",
+                                       "--lto=thin", "--format", "json",
+                                       env={"CRUX_INTERNAL_LINK_LINE": str(line_o2)}))
+        self.assertEqual(r2["diagnostics"], [], r2)
+        args_o2 = line_o2.read_text().splitlines()
+        if os.name == "nt":
+            self.assertNotIn("/OPT:NOICF", args_o2)
+            self.assertTrue(any(a.startswith("/lldltocache:") and a.endswith("thinlto-cache")
+                                for a in args_o2), args_o2)
+            self.assertIn("/opt:lldlto=2", args_o2)
+            self.assertTrue(any(a.startswith("/opt:lldltojobs=") for a in args_o2), args_o2)
+        elif any("lld" in a for a in args_o2):
+            self.assertTrue(any(a.startswith("--thinlto-cache-dir=") and a.endswith("thinlto-cache")
+                                for a in args_o2), args_o2)
+            self.assertIn("--lto-O2", args_o2)
+            self.assertTrue(any(a.startswith("--thinlto-jobs=") for a in args_o2), args_o2)
+
+    def test_lto_thin_cross_module_inlining_and_cache_isolation(self):
+        # R10.3: `--lto=thin` emits LLVM bitcode, inlines across CGUs beyond the 1 KB AST copy
+        # threshold, reuses cached CGUs + `thinlto-cache` across one-body rebuilds, and stays
+        # isolated from non-LTO `--opt-level=2` caches.
+        pad = "    // " + ("x" * 100) + "\n"
+        source = self.module_fixture({
+            "main.cx": "module app; import helper;\n"
+                       "fn main(): i32 { return helper::compute(40) - 42; }\n",
+            "helper.cx": "module helper;\n"
+                         "pub fn compute(x: i32): i32 {\n" + pad * 12 + "    return x + 2;\n}\n",
+        })
+        cache_root = source.parent / "cache"
+        timing = source.parent / "lto_timing.json"
+
+        exe_off = source.parent / ("app_off" + (".exe" if os.name == "nt" else ""))
+        map_off = source.parent / "off.map"
+        r_off = self.envelope(self.invoke("build", source, "-o", exe_off, "--opt-level=2",
+                                          "--cache-root", cache_root, "--timings", timing,
+                                          "--format", "json",
+                                          env={"CRUX_INTERNAL_LINK_MAP": str(map_off)}))
+        self.assertEqual(r_off["diagnostics"], [], r_off)
+        self.assertEqual(subprocess.run([str(exe_off)], timeout=30 * SCALE).returncode, 0)
+        self.assertIn("compute", map_off.read_text(errors="replace"))
+
+        exe_thin = source.parent / ("app_thin" + (".exe" if os.name == "nt" else ""))
+        map_thin = source.parent / "thin.map"
+        r_thin = self.envelope(self.invoke("build", source, "-o", exe_thin, "--opt-level=2",
+                                           "--lto=thin", "--cache-root", cache_root,
+                                           "--timings", timing, "--format", "json",
+                                           env={"CRUX_INTERNAL_LINK_MAP": str(map_thin)}))
+        self.assertEqual(r_thin["diagnostics"], [], r_thin)
+        self.assertEqual(subprocess.run([str(exe_thin)], timeout=30 * SCALE).returncode, 0)
+        c_thin = json.loads(timing.read_text())["counters"]
+        self.assertEqual(c_thin["cgus_reused"], 0, c_thin)  # isolated from non-LTO objects
+        self.assertNotIn("compute", map_thin.read_text(errors="replace"))  # inlined cross-CGU
+
+        # Emitted CGU artifacts under `--lto=thin` are LLVM bitcode (`BC\xc0\xde`).
+        obj_files = [p for p in (cache_root / "objects").glob("*") if p.is_file()]
+        self.assertTrue(any(p.read_bytes()[:4] == b"BC\xc0\xde" for p in obj_files), obj_files)
+
+        # One-body edit in main reuses helper's bitcode and keeps thinlto-cache.
+        source.write_text("module app; import helper;\n"
+                          "fn main(): i32 { return helper::compute(40) - 41; }\n")
+        r_edit = self.envelope(self.invoke("build", source, "-o", exe_thin, "--opt-level=2",
+                                           "--lto=thin", "--cache-root", cache_root,
+                                           "--timings", timing, "--format", "json"))
+        self.assertEqual(r_edit["diagnostics"], [], r_edit)
+        self.assertEqual(subprocess.run([str(exe_thin)], timeout=30 * SCALE).returncode, 1)
+        c_edit = json.loads(timing.read_text())["counters"]
+        self.assertEqual((c_edit["cgus_built"], c_edit["cgus_reused"]), (1, 1), c_edit)
+        self.assertTrue(list((cache_root / "cache").glob("*/thinlto-cache")))
+
     # Seeds whose feature landed after the advertised list was written: they run against their
     # expected outcome (the capabilities list is not part of this pin).
     LANDED_SEED_CASES = {"c_scalar_export"}  # R6a.1 `export C fn` + C scalars

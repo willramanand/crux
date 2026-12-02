@@ -8,6 +8,7 @@
 #include "codegen/link.hpp"
 #include "codegen/llvm_api.hpp"
 #include "codegen/llvm_sink.hpp"
+#include "codegen/lto.hpp"
 #include "codegen/panic_gate.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/sink_check.hpp"
@@ -70,6 +71,8 @@ void help() {
            "  cruxc run FILE.cx [--release]\n"
            "  cruxc build|run FILE.cx [--opt-level=0|1|2|3] (default 0, 2 with --release; "
            "1 = fast-dev, 3 = O3)\n"
+           "  cruxc build|run FILE.cx [--lto=off|thin] (ThinLTO bitcode + cross-CGU link; "
+           "optimizing builds)\n"
            "  cruxc build|run FILE.cx [--debug=none|lines|full] "
            "[--remap-path-prefix=FROM=TO]...\n"
            "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
@@ -522,6 +525,7 @@ static int run_compiler(int argc, char** argv) {
     // the code generator's recipe; --release keeps picking the profile (unsafe-checks default,
     // source-plan chain, @build::profile).
     int opt_level = -1;
+    std::string lto;
     std::optional<bool> unsafe_checks_flag;
     // R6a-5: `--deny-panic-from=SYM,..` / `--panic-allowlist=FILE` (codegen/panic_gate.hpp).
     PanicGateOptions panic_gate;
@@ -679,6 +683,11 @@ static int run_compiler(int argc, char** argv) {
                     source.fail("E0005", "--opt-level must be 0, 1, 2 or 3", {0, 0});
                 }
                 opt_level = level[0] - '0';
+            } else if (arg.starts_with("--lto=")) {
+                lto = arg.substr(6);
+                if (lto != "off" && lto != "thin") {
+                    source.fail("E0005", "--lto must be off or thin", {0, 0});
+                }
             } else if (arg.starts_with("--unsafe-checks=")) {
                 const auto setting = arg.substr(16);
                 if (setting != "on" && setting != "off") {
@@ -844,6 +853,9 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check" && opt_level >= 0) {
             source.fail("E0005", "--opt-level is a build option (check emits no code)", {0, 0});
         }
+        if (command == "check" && !lto.empty()) {
+            source.fail("E0005", "--lto is a build option (check emits no code)", {0, 0});
+        }
         if (command == "check" && !sanitize.empty()) {
             source.fail("E0005", "--sanitize is a build option (check emits no code)", {0, 0});
         }
@@ -924,6 +936,8 @@ static int run_compiler(int argc, char** argv) {
         // P2 a6: every code-generation choice (CGU strategy + copies, runtime variant, keys,
         // recipe) follows the level, not the profile.
         const bool optimize = opt_level > 0;
+        const bool thin_lto = (lto == "thin") && optimize;
+        const std::string lto_key = thin_lto ? std::string("thin") : std::string();
         if (const auto error = target_config_error(*selected, cpu, target_feature_changes);
             !error.empty()) {
             source.fail("E0005", "--cpu / --target-feature: " + error, {0, 0});
@@ -1148,9 +1162,13 @@ static int run_compiler(int argc, char** argv) {
             if (link_cpp) {
                 link_identity += "\ncpp=1";
             }
+            if (!lto_key.empty()) {
+                link_identity += "\nlto=" + lto_key;
+            }
         }
         const auto slot_for = [&](const fs::path& destination) {
-            return cache_slot(source.path, destination, option, trace_resources, sanitize_key);
+            return cache_slot(source.path, destination, option, trace_resources, sanitize_key,
+                              lto_key);
         };
         std::optional<FileLock> output_lock;
         std::optional<Digest> secret_value;
@@ -1191,6 +1209,7 @@ static int run_compiler(int argc, char** argv) {
         request.header = header_path.string();
         request.link_archives = link_archives;
         request.link_cpp = link_cpp;
+        request.lto = lto_key;
         // P2 b1: `crux build` ran this same check in its own process to a miss just before
         // spawning cruxc: not repeated here. Removed, so nothing cruxc spawns inherits it.
         const bool noop_checked =
@@ -1316,7 +1335,8 @@ static int run_compiler(int argc, char** argv) {
                 (bench_build ? " bench" : "") + "\nconditions=" + build_conditions_key(build) +
                 "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
                 "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
-                (opt_level == 1 || opt_level == 3 ? "\nopt=" + option : std::string());
+                (opt_level == 1 || opt_level == 3 ? "\nopt=" + option : std::string()) +
+                (lto_key.empty() ? std::string() : "\nlto=" + lto_key);
             // Every input-manifest context field too (borrow-work-scale, limits, stack size):
             // what can change a check's outcome must change the prediction.
             for (const auto& field : noop_context_fields(request)) {
@@ -1793,9 +1813,10 @@ static int run_compiler(int argc, char** argv) {
                 } else if (message) {
                     built.api.LLVMDisposeMessage(message);
                 }
-                const auto emitted = emit_object(
-                    built.module, {triple, optimize, true, false, false, false, false,
-                                   llvm_target_cpu(build), llvm_target_features(build), opt_level});
+                const auto emitted =
+                    emit_object(built.module, {triple, optimize, true, false, false, false, false,
+                                               llvm_target_cpu(build), llvm_target_features(build),
+                                               opt_level, thin_lto});
                 if (!emitted.error.empty()) {
                     source.fail("E9001", "LLVM object generation failed: " + emitted.error, {0, 0});
                 }
@@ -1930,7 +1951,7 @@ static int run_compiler(int argc, char** argv) {
                  option, trace_resources, emit_llvm, debug_name, remap_text, sanitize_key,
                  unsafe_checks_key,
                  header_abi_symbol.empty() ? library_kind : library_kind + " " + header_abi_symbol,
-                 o2_cgus_name(o2_cgus()), test_build, bench_build},
+                 o2_cgus_name(o2_cgus()), test_build, bench_build, lto_key},
                 program, cgus, unit_input);
             // P2 b8: no manifest = no reuse and no early cutoff (its interface-keyed entries are
             // what a cutoff hits); the one this build writes starts fresh, as a clean build's.
@@ -2277,7 +2298,7 @@ static int run_compiler(int argc, char** argv) {
                 const auto emitted = emit_object(
                     built->module, {triple, optimize, true, check_sinks_enabled, address_sanitizer,
                                     fuzzer, thread_sanitizer, llvm_target_cpu(build),
-                                    llvm_target_features(build), opt_level});
+                                    llvm_target_features(build), opt_level, thin_lto});
                 outcome.llvm_passes_ms = emitted.llvm_passes_ms;
                 outcome.llvm_mc_emit_ms = emitted.llvm_mc_emit_ms;
                 if (emitted.error.empty()) {
@@ -2322,7 +2343,7 @@ static int run_compiler(int argc, char** argv) {
                 if (workers > 1) {
                     warm_llvm_parallel_emit({triple, optimize, true, false, address_sanitizer,
                                              fuzzer, thread_sanitizer, llvm_target_cpu(build),
-                                             llvm_target_features(build), opt_level});
+                                             llvm_target_features(build), opt_level, thin_lto});
                 }
                 std::vector<std::exception_ptr> escaped;
                 timings.measure("cgu_codegen", [&] {
@@ -2558,6 +2579,17 @@ static int run_compiler(int argc, char** argv) {
                     write_file(exports, script);
                     link_extra.push_back("-soname=" + output.filename().string());
                     link_extra.push_back("--version-script=" + exports.string());
+                }
+            }
+            if (library_kind != "static") {
+                const auto tuned = release_link_arguments(opt_level);
+                link_extra.insert(link_extra.end(), tuned.begin(), tuned.end());
+                if (thin_lto) {
+                    const auto thinlto_cache = cache / "thinlto-cache";
+                    fs::create_directories(thinlto_cache);
+                    const auto lto_args =
+                        thin_lto_link_arguments(selected->os, thinlto_cache, opt_level, jobs);
+                    link_extra.insert(link_extra.end(), lto_args.begin(), lto_args.end());
                 }
             }
             const auto link_args =

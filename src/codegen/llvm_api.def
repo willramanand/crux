@@ -249,5 +249,7 @@ CRUX_LLVM_FN(LLVMSetMetadata)
 // R10: `--cpu=native` host CPU / feature query.
 CRUX_LLVM_FN(LLVMGetHostCPUName)
 CRUX_LLVM_FN(LLVMGetHostCPUFeatures)
+// R10.3: ThinLTO bitcode emission.
+CRUX_LLVM_FN(LLVMWriteBitcodeToMemoryBuffer)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

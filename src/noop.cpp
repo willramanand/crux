@@ -230,12 +230,15 @@ std::string opt_option(int level) {
 }
 
 fs::path cache_slot(const std::string& source_path, const fs::path& destination,
-                    const std::string& option, bool trace, const std::string& sanitize) {
+                    const std::string& option, bool trace, const std::string& sanitize,
+                    const std::string& lto) {
     // H1.5 (D509): a sanitizer set gets its own slot; off keeps the slot name it always had.
+    // R10.3: `--lto=thin` gets its own slot and ThinLTO cache dir.
     return fs::path("cache") /
            fingerprint("crux-cache-5\n" + source_path + '\n' + destination.string() + '\n' +
                        option + "\ntrace=" + (trace ? "1" : "0") +
-                       (sanitize.empty() ? std::string() : "\nsanitize=" + sanitize));
+                       (sanitize.empty() ? std::string() : "\nsanitize=" + sanitize) +
+                       (lto.empty() ? std::string() : "\nlto=" + lto));
 }
 
 // The default cache root is relative to the working directory, possibly an untrusted checkout
@@ -246,7 +249,8 @@ fs::path cache_slot(const std::string& source_path, const fs::path& destination,
 // absolute (user-chosen) root from its own last component. The slot's ir/ directory
 // (--emit-llvm, D35) and the object store `objects/` (D40) are written through the same way.
 void check_cache_links(const fs::path& cache_root, const fs::path& slot) {
-    for (const auto& leaf : {slot / "staging", slot / "ir", fs::path("objects")}) {
+    for (const auto& leaf :
+         {slot / "staging", slot / "ir", slot / "thinlto-cache", fs::path("objects")}) {
         auto root = cache_root.lexically_normal();
         if (!root.has_filename() && root.has_relative_path()) {
             root = root.parent_path(); // "dir/" -> "dir"
@@ -321,6 +325,9 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
     if (request.link_cpp) {
         fields.push_back("cpp=1");
     }
+    if (!request.lto.empty()) {
+        fields.push_back("lto=" + request.lto);
+    }
     if (const auto* plan = request.source_plan) {
         fields.push_back(plan->identity);
         fields.push_back(plan->entry_package);
@@ -347,7 +354,7 @@ std::vector<std::string> noop_context_fields(const NoopRequest& request) {
 fs::path noop_manifest_file(const NoopRequest& request) {
     return fs::absolute(request.cache_root /
                         cache_slot(request.source_path, request.requested_output, request.option,
-                                   request.trace, request.sanitize) /
+                                   request.trace, request.sanitize, request.lto) /
                         "input-manifest");
 }
 

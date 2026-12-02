@@ -17,6 +17,10 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <string>
 
+// R10.3: vendored third_party/llvm/MANIFEST omits llvm-c/BitWriter.h, while LLVM-C.lib /
+// libLLVM-23.so already export LLVMWriteBitcodeToMemoryBuffer.
+extern "C" LLVMMemoryBufferRef LLVMWriteBitcodeToMemoryBuffer(LLVMModuleRef M);
+
 namespace crux {
 struct LlvmApi {
 // The argument names a member and a global function: it cannot be parenthesized.

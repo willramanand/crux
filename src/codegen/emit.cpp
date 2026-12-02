@@ -1,6 +1,7 @@
 #include "codegen/emit.hpp"
 
 #include "codegen/llvm_api.hpp"
+#include "codegen/lto.hpp"
 #include "crash.hpp"
 #include "noop.hpp"
 
@@ -225,11 +226,18 @@ OptRecipe opt_recipe(const EmitOptions& options) {
     if (!options.optimize) {
         return {"default<O0>"};
     }
-    if (options.opt_level == 3) {
-        return {"default<O3>", LLVMCodeGenLevelAggressive, true, true, true, true};
-    }
     if (options.opt_level != 1) {
-        return {"default<O2>", LLVMCodeGenLevelDefault, true, true, true, true};
+        const auto codegen =
+            options.opt_level >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault;
+        if (options.thin_lto) {
+            return {thin_lto_pipeline(options.opt_level), codegen, true, true, true, true};
+        }
+        return {options.opt_level >= 3 ? "default<O3>" : "default<O2>",
+                codegen,
+                true,
+                true,
+                true,
+                true};
     }
     const std::string text = o1_pipeline_override();
     if (!o1_pipeline_valid(text)) {
@@ -239,7 +247,12 @@ OptRecipe opt_recipe(const EmitOptions& options) {
         // D-P2.36: O1 IR + CodeGenOpt::Less + loop unrolling. Unrolling off made the 100k
         // codegen 22x slower (SelectionDAG on the O1 IR) and SIMD loops 1.5x slower; the
         // vectorizers bought nothing on the kernels (fast-builds-p2.md Notes `### a6`).
-        return {"default<O1>", LLVMCodeGenLevelLess, false, false, false, true};
+        return {options.thin_lto ? thin_lto_pipeline(1) : std::string("default<O1>"),
+                LLVMCodeGenLevelLess,
+                false,
+                false,
+                false,
+                true};
     }
     // A/B hook: `<pipeline>;cg=..;vec;slp;interleave;unroll` (unknown tokens -> malformed).
     OptRecipe recipe{text.substr(0, text.find(';')), LLVMCodeGenLevelLess};
@@ -362,11 +375,14 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     result.llvm_passes_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passes_start)
             .count();
-    if ((options.fuzzer_coverage || options.address_sanitizer || options.thread_sanitizer) &&
-        options.triple.find("linux") != std::string::npos) {
-        ctors_to_init_array(api, module);
+    const bool emit_bitcode = options.thin_lto && options.optimize;
+    if (!emit_bitcode) {
+        if ((options.fuzzer_coverage || options.address_sanitizer || options.thread_sanitizer) &&
+            options.triple.find("linux") != std::string::npos) {
+            ctors_to_init_array(api, module);
+        }
+        function_sections(api, module, object_format(options.triple));
     }
-    function_sections(api, module, object_format(options.triple));
     if (options.verify_after_passes) {
         char* verify_message = nullptr;
         const bool broken = api.LLVMVerifyModule(module, LLVMReturnStatusAction, &verify_message);
@@ -378,8 +394,14 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     }
     const auto mc_start = std::chrono::steady_clock::now();
     LLVMMemoryBufferRef buffer = nullptr;
-    if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile, &message,
-                                                &buffer)) {
+    if (emit_bitcode) {
+        buffer = api.LLVMWriteBitcodeToMemoryBuffer(module);
+        if (!buffer) {
+            result.error = "LLVMWriteBitcodeToMemoryBuffer failed";
+            return result;
+        }
+    } else if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile,
+                                                       &message, &buffer)) {
         result.error = take_message(api, message);
         return result;
     }
