@@ -834,9 +834,20 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                         static_cast<int>(number->get());
                     continue;
                 }
+                if (field.str() == "lto") {
+                    // R10.3: `"off"` or `"thin"`; value never echoed.
+                    const auto* text = value.as_string();
+                    if (!text || (text->get() != "off" && text->get() != "thin")) {
+                        fail("PKG0001", "[profile." + std::string(name.str()) +
+                                            "] lto must be \"off\" or \"thin\"");
+                    }
+                    (dev ? package.lto_dev : package.lto_release) = text->get();
+                    continue;
+                }
                 if (field.str() != "debug") {
                     fail("PKG0001", "[profile." + std::string(name.str()) +
-                                        "] supports only the debug, opt-level and sanitize keys");
+                                        "] supports only the debug, lto, opt-level and sanitize "
+                                        "keys");
                 }
                 const auto* level = value.as_string();
                 if (!level ||

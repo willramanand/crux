@@ -31,6 +31,9 @@ struct EmitOptions {
     std::string features = {};
     // P2 a6 (D-P2.35): the level `optimize` runs, 1 (fast-dev recipe, o1_recipe) or 2.
     int opt_level = 2;
+    // R10.3: pre-link with thinlto-pre-link<Ox> and emit LLVM bitcode via
+    // LLVMWriteBitcodeToMemoryBuffer instead of a native object (only when `optimize` is true).
+    bool thin_lto = false;
 };
 // P2 a6: one optimization level's LLVM settings (pass pipeline + PipelineTuningOptions + the
 // target machine's codegen level).

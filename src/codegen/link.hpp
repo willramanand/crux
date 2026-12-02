@@ -40,6 +40,10 @@ std::vector<std::string> archive_command(const std::vector<std::string>& members
 // H1.5 (D82): the link arguments `--sanitize=<set>` appends (`address`, `fuzzer`,
 // `address,fuzzer`; empty: that set's runtime was not captured on this host).
 std::vector<std::string> sanitizer_link_arguments(std::string_view set);
+// R10.3: release link tuning per optimization level. At -O1 (fast dev release), disables ICF
+// (/OPT:NOICF on Windows, --icf=none on Linux) when the base link line enables it; -O2/-O3 keep
+// /OPT:REF,ICF / --icf=safe.
+std::vector<std::string> release_link_arguments(int opt_level);
 // H1.5 (D510): the configured ASan runtime DLL (absolute; empty off Windows / without ASan).
 std::filesystem::path asan_runtime_dll();
 // 30000 (headroom under Windows' 32767); test-only CRUX_INTERNAL_LINK_RSP_THRESHOLD=N

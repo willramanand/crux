@@ -70,6 +70,8 @@ struct CguKeyContext {
     // V-003: --test / --bench builds emit the root-package test/bench table in the entry CGU.
     bool test_build = false;
     bool bench_build = false;
+    // R10.3: LTO mode (`thin` when ThinLTO bitcode is emitted); empty = off (existing keys intact).
+    std::string lto = {};
 };
 // The per-unit part of cgu_keys (raw 32-byte BLAKE3 of "crux-cgu-unit-4" and the unit's source,
 // path, package, runtime path, module name, embeds, condition inputs, symbol import identities

@@ -240,5 +240,7 @@ CRUX_LLVM_FN(LLVMSetFunctionCallConv)
 CRUX_LLVM_FN(LLVMSetInstructionCallConv)
 // UA-11: constant named struct initializers (`%crux_user_* { ... }`) in LlvmSink.
 CRUX_LLVM_FN(LLVMConstNamedStruct)
+// R10.3: ThinLTO bitcode emission.
+CRUX_LLVM_FN(LLVMWriteBitcodeToMemoryBuffer)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

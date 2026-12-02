@@ -1076,6 +1076,8 @@ void help() {
            "default: [profile.dev|release] debug, else dev full, release none)\n"
            "  crux build|run|test [--opt-level=0|1|2]  (1 = fast-dev; default: "
            "[profile.dev|release] opt-level, else dev 0, release 2)\n"
+           "  crux build|run|test [--lto=off|thin]  (default: [profile.dev|release] lto, else "
+           "off)\n"
            "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
            "sanitize, else none; crux capabilities lists the sets)\n"
            "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
@@ -1105,13 +1107,15 @@ struct InProcessHit {
     crux::ProcessOutput output;
     fs::path executable;
 };
-std::optional<InProcessHit> noop_in_process(
-    const fs::path& compiler, const std::string& plan_text, const fs::path& entry_source,
-    const fs::path& cache_root, const fs::path& destination, const fs::path& timings_path,
-    const std::string& option, const std::string& debug, const std::string& sanitize,
-    const std::string& jobs, const std::string& borrow_scale, const crux::TargetDescription& target,
-    bool json, const std::string& library, const std::string& header,
-    const std::vector<std::string>& link_archives, bool link_cpp, bool& checked_miss) {
+std::optional<InProcessHit>
+noop_in_process(const fs::path& compiler, const std::string& plan_text,
+                const fs::path& entry_source, const fs::path& cache_root,
+                const fs::path& destination, const fs::path& timings_path,
+                const std::string& option, const std::string& debug, const std::string& sanitize,
+                const std::string& jobs, const std::string& borrow_scale,
+                const crux::TargetDescription& target, bool json, const std::string& library,
+                const std::string& header, const std::vector<std::string>& link_archives,
+                bool link_cpp, const std::string& lto, bool& checked_miss) {
     checked_miss = false;
     try {
         if (crux::environment_value("CRUX_INTERNAL_NOOP") == std::optional<std::string>("spawn")) {
@@ -1142,6 +1146,7 @@ std::optional<InProcessHit> noop_in_process(
         request.header = header;
         request.link_archives = link_archives;
         request.link_cpp = link_cpp;
+        request.lto = lto;
         request.jobs = jobs.empty() ? 0 : crux::parse_count(jobs).value_or(0);
         if (!borrow_scale.empty()) {
             const auto scale = crux::parse_count(borrow_scale);
@@ -1274,6 +1279,7 @@ int run_project(int argc, char** argv) {
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
         std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize, cache_dir;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2`; wins over the manifest
+        std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
@@ -1374,6 +1380,11 @@ int run_project(int argc, char** argv) {
                 opt_level = arg.substr(12);
                 if (opt_level != "0" && opt_level != "1" && opt_level != "2") {
                     throw cp::Error("PKG0001", "--opt-level takes 0, 1 or 2");
+                }
+            } else if (arg.starts_with("--lto=")) {
+                lto = arg.substr(6);
+                if (lto != "off" && lto != "thin") {
+                    throw cp::Error("PKG0001", "--lto takes off or thin");
                 }
             } else if (arg.starts_with("--sanitize=")) {
                 // H1.5 slice 5c (D515): a cruxc set name or `none` (off); wins over the
@@ -1543,8 +1554,8 @@ int run_project(int argc, char** argv) {
             // release build does (cruxc check --release; the panic gate sees release lowering).
             ((release && report.command != "check" && !executable_command &&
               report.command != "test" && !bench_cmd && !fuzz) ||
-             ((!debug.empty() || !sanitize.empty() || !opt_level.empty()) && !executable_command &&
-              report.command != "test" && !bench_cmd && !fuzz)) ||
+             ((!debug.empty() || !sanitize.empty() || !opt_level.empty() || !lto.empty()) &&
+              !executable_command && report.command != "test" && !bench_cmd && !fuzz)) ||
             ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
              !bench_cmd) ||
             (bench_max_ratio && bench_ab.empty()) || (passthrough && !fuzz) ||
@@ -1838,6 +1849,12 @@ int run_project(int argc, char** argv) {
             const int opt = !opt_level.empty()  ? opt_level[0] - '0'
                             : manifest_opt >= 0 ? manifest_opt
                                                 : default_opt;
+            const auto& manifest_lto = release ? profiles.lto_release : profiles.lto_dev;
+            const std::string lto_mode = !lto.empty()            ? lto
+                                         : !manifest_lto.empty() ? manifest_lto
+                                                                 : "off";
+            const std::string effective_lto =
+                (lto_mode == "thin" && opt >= 1) ? "thin" : std::string();
             // H1.5 slice 5c: the same order for the sanitizer set; default off. `check` never
             // forwards it (cruxc check: E0005), like a manifest debug level (D505).
             const auto& manifest_sanitize =
@@ -1954,11 +1971,11 @@ int run_project(int argc, char** argv) {
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
-                if (auto hit = noop_in_process(compiler, plan_text, entry.entry, cache_root,
-                                               destination, report_path, crux::opt_option(opt),
-                                               debug_level, sanitize_key, jobs, borrow_scale,
-                                               *selected, report.json, library_kind, header,
-                                               link_archives, cs_build.used_cpp, noop_missed)) {
+                if (auto hit = noop_in_process(
+                        compiler, plan_text, entry.entry, cache_root, destination, report_path,
+                        crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
+                        *selected, report.json, library_kind, header, link_archives,
+                        cs_build.used_cpp, effective_lto, noop_missed)) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
@@ -1980,6 +1997,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (opt != default_opt && !checking) {
                     command.push_back("--opt-level=" + std::to_string(opt));
+                }
+                if (!effective_lto.empty() && !checking) {
+                    command.push_back("--lto=" + effective_lto);
                 }
                 if (!cpu.empty()) {
                     command.push_back("--cpu=" + cpu); // H5.2

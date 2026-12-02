@@ -141,6 +141,46 @@ std::vector<std::string> sanitizer_link_arguments(std::string_view set) {
     return arguments;
 }
 
+std::vector<std::string> release_link_arguments(int opt_level) {
+    if (opt_level != 1) {
+        return {};
+    }
+    static const char* const base[] = {CRUX_LINK_ARGUMENTS nullptr};
+#ifdef _WIN32
+    auto ascii_iequals = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const auto ca = static_cast<unsigned char>(a[i]);
+            const auto cb = static_cast<unsigned char>(b[i]);
+            const char la = (ca >= 'A' && ca <= 'Z') ? static_cast<char>(ca + ('a' - 'A'))
+                                                     : static_cast<char>(ca);
+            const char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<char>(cb + ('a' - 'A'))
+                                                     : static_cast<char>(cb);
+            if (la != lb) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const bool has_icf = std::any_of(std::begin(base), std::end(base) - 1, [&](const char* a) {
+        return ascii_iequals(a, "/OPT:ICF") || ascii_iequals(a, "-OPT:ICF");
+    });
+    if (has_icf) {
+        return {"/OPT:NOICF"};
+    }
+#else
+    const bool has_icf = std::any_of(std::begin(base), std::end(base) - 1, [](const char* a) {
+        return std::string_view(a) == "--icf=safe";
+    });
+    if (has_icf) {
+        return {"--icf=none"};
+    }
+#endif
+    return {};
+}
+
 fs::path asan_runtime_dll() {
     return fs::path(CRUX_ASAN_DLL);
 }
