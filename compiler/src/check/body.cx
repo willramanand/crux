@@ -15436,10 +15436,18 @@ fn infer_struct_literal(b: &mut B, cx: &mut C, v: &View, e: u32, name: Slice<u8>
             return 0;
         }
         if (!declare::tparam_plain(cx, tp + i, bound[i as usize], b.g_linear, b.unit_index, b.g_tp,
-                                   b.g_tp_n) ||
-            declare::fn_bound_kind(cx, tp + i) != 0) {
+                                   b.g_tp_n)) {
             punt(b, "init-type".bytes());
             return 0;
+        }
+        if (declare::fn_bound_kind(cx, tp + i) != 0) {
+            let raw_sig = declare::fn_bound_sig(cx, tp + i);
+            let exp_sig = g_subst(cx, tp, count, raw_sig, bound.as_slice(), 0);
+            if (exp_sig == 0 ||
+                !declare::fn_bound_check(cx, tp + i, bound[i as usize], exp_sig, b.g_tp, b.g_tp_n)) {
+                punt(b, "init-type".bytes());
+                return 0;
+            }
         }
     }
     let made = declare::resolve_type_path(cx, b.unit_index, name, bound.as_slice());

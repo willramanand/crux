@@ -4992,16 +4992,29 @@ fn template_bounds(c: &mut C, v: &View, root: u32, node: u32, tp: usize): u8 {
     if (v.kinds[node as usize] == ast::k_conformance) {
         tag = CxfTag.statement_generics;
     }
+    let is_ref_struct = v.kinds[node as usize] == ast::k_structure && flag(v, node, CxfTag.ref_struct);
+    if (is_ref_struct && !template_scope(c, v, node, tp as u32, false)) {
+        return stop;
+    }
     let count = view::count(v, node, tag);
     for (var i: u32 = 0; i < count; i += 1) {
         let g = child(c, v, node, tag, i, ast::k_generic);
         if (g == 0) {
+            if (is_ref_struct) {
+                clear_scope(c);
+            }
             return stop;
         }
-        let r = parameter_bounds(c, v, root, g, 0, tp + i as usize, false);
+        let r = parameter_bounds(c, v, root, g, 0, tp + i as usize, false, is_ref_struct);
         if (r != ok) {
+            if (is_ref_struct) {
+                clear_scope(c);
+            }
             return r;
         }
+    }
+    if (is_ref_struct) {
+        clear_scope(c);
     }
     return ok;
 }
@@ -5011,7 +5024,8 @@ const traits_none: u8 = 255;
 
 // `w` (0 = none) = merge_owner_bounds' written re-spell of owner param `g` (`fn Owner<T: B>.m`):
 // its bounds follow g's, its `linear` replaces g's (D1071); name and span stay g's.
-fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, fn_bounds: bool): u8 {
+fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, fn_bounds: bool,
+                    allow_fn_bounds: bool): u8 {
     let name = view::name(v, g);
     let start = v.starts[g as usize];
     let end = v.ends[g as usize];
@@ -5064,7 +5078,20 @@ fn parameter_bounds(c: &mut C, v: &View, root: u32, g: u32, w: u32, tp: usize, f
                 msg_text(c, "(A): R`");
                 return fail(c, "E0102", start, end);
             }
-            if (!fn_bounds) {
+            var has_transfer = false;
+            for (var k: u32 = 0; k < bounds; k += 1) {
+                var knode = g;
+                var kb = k;
+                if (k >= g_bounds) {
+                    knode = w;
+                    kb = k - g_bounds;
+                }
+                let bpath = view::text(v, view::str_of(v, view::nth(v, knode, CxfTag.bounds, kb), &mut c.bad));
+                if (slice::eq<u8>(bpath, "Transfer".bytes()) && !scope_item(c, v, root, bpath)) {
+                    has_transfer = true;
+                }
+            }
+            if (!fn_bounds && (!allow_fn_bounds || (!flag(v, g, CxfTag.ref) && !has_transfer))) {
                 msg_text(c, "a closure bound on a type's parameter is not implemented (a borrowing closure cannot be stored; owned closures are R4d d4); bound a generic fn's parameter");
                 return fail(c, "E0901", start, end);
             }
@@ -6627,7 +6654,7 @@ fn conform_conditions(c: &mut C, v: &View, root: u32, d: u32): u8 {
         if (g == 0) {
             return punt(c, "conform-node");
         }
-        let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false);
+        let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false, false);
         if (r != ok) {
             return r;
         }
@@ -6660,7 +6687,7 @@ fn quiet_bounds(c: &mut C, v: &View, g: u32, out: &mut ArrayList<u32>): u8 {
     let count = c.diag_count;
     let len = c.diag_text.len();
     let root = v.root;
-    let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false);
+    let r = parameter_bounds(c, v, root, g, 0, no_index as usize, false, false);
     if (c.punt) {
         return stop;
     }
@@ -9516,7 +9543,7 @@ fn sig_interface(c: &mut C, v: &View, i: usize): u8 {
             return stop;
         }
         clear_scope(c);
-        let r = parameter_bounds(c, v, v.root, g, 0, no_index as usize, false);
+        let r = parameter_bounds(c, v, v.root, g, 0, no_index as usize, false, false);
         if (r != ok) {
             return r;
         }
@@ -10133,7 +10160,7 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
                 let mark = c.b_out.len();
                 var r = ok;
                 if (w != 0) {
-                    r = parameter_bounds(c, v, v.root, w, 0, (tp + i) as usize, true);
+                    r = parameter_bounds(c, v, v.root, w, 0, (tp + i) as usize, true, false);
                 } else {
                     c.bound_ifs.clear();
                     keep_bounds(c, (tp + i) as usize, false, false, false, false);
@@ -10164,11 +10191,12 @@ fn sig_body(c: &mut C, v: &View, k: usize): u8 {
         if (g == 0) {
             return stop;
         }
-        // An owner's closure bound (its template is E0901) adopted by a method: the adopted
-        // copy has no signature, so the bound is E0102 (needs its signature).
-        c.fn_sig_dropped = i < owners && view::has(v, g, CxfTag.fn_bound);
+        let owner_ref = onode != 0 && onode != sealed_onode &&
+                        v.kinds[onode as usize] == ast::k_structure &&
+                        flag(v, onode, CxfTag.ref_struct);
+        c.fn_sig_dropped = i < owners && view::has(v, g, CxfTag.fn_bound) && !owner_ref;
         let mark = c.b_out.len();
-        let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize, true);
+        let r = parameter_bounds(c, v, v.root, g, w, (tp + i) as usize, true, false);
         c.fn_sig_dropped = false;
         c.f_tmp.extend_from_slice(c.b_out.as_slice()[mark..c.b_out.len()]);
         c.b_out.truncate(mark);
@@ -10956,12 +10984,16 @@ pub fn instance_plain(c: &mut C, t: u32, linear_body: bool, unit: u32, scope: u3
     let first = c.g.n_tp_first[n - 1] as usize;
     let count = c.g.n_tp_count[n - 1] as usize;
     for (var j: usize = 0; j < count; j += 1) {
-        if (c.g.tp_fn_kind[first + j] != 0) {
-            return false;
-        }
         let arg = instance_arg(c, t, j as u32);
         if (!tparam_plain(c, (first + j) as u32, arg, linear_body, unit, scope, scope_n)) {
             return false;
+        }
+        if (c.g.tp_fn_kind[first + j] != 0) {
+            let inst = instance_of(c, t);
+            let exp_sig = map_assoc_type(c, first as u32, count as u32, inst as u32, c.g.tp_fn_sig[first + j], 0);
+            if (exp_sig == 0 || !fn_bound_check(c, (first + j) as u32, arg, exp_sig, scope, scope_n)) {
+                return false;
+            }
         }
     }
     return true;
@@ -12304,9 +12336,19 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                                             ((flags & tp_bounded) != 0 && !self_args &&
                                              !tparam_plain(c, (first + j) as u32, arg, true, u,
                                                            no_index, 0)) ||
-                                            ((flags & tp_ref) == 0 && stores_borrow(c, arg)) ||
+                                            ((flags & tp_ref) == 0 && c.g.tp_fn_kind[first + j] == 0 &&
+                                             stores_borrow(c, arg)) ||
+                                            ((flags & tp_ref) == 0 && c.g.tp_fn_kind[first + j] != 0 &&
+                                             (c.g.tp_marks[first + j] & tpm_transfer) != 0 &&
+                                             stores_borrow(c, arg)) ||
                                             ((flags & tp_linear) == 0 && linear_of(c, arg) != 0)) {
                                             can_inst = false;
+                                        }
+                                        if (can_inst && c.g.tp_fn_kind[first + j] != 0 && !self_args) {
+                                            let exp_sig = subst_args(c, first as u32, tp_n as u32, args, 3, 0, c.g.tp_fn_sig[first + j], 0);
+                                            if (exp_sig == 0 || !fn_bound_check(c, (first + j) as u32, arg, exp_sig, no_index, 0)) {
+                                                can_inst = false;
+                                            }
                                         }
                                     }
                                     if (can_inst) {
@@ -14355,6 +14397,9 @@ fn sig_borrows(c: &mut C, v: &View, node: u32, receiver: bool, result: u32, fsta
         if (r != ok) {
             return r;
         }
+        if (view::count(v, node, CxfTag.borrow_from_fields) != 0) {
+            return ok;
+        }
     } else if (receiver && contains_borrow(c, first)) {
         source = 0;
     } else {
@@ -14574,6 +14619,57 @@ fn param_mutable(c: &mut C, name: u32): u8 {
             }
             return 1;
         }
+    }
+    var head = ArrayList<u8>.new();
+    var tail = ArrayList<u8>.new();
+    {
+        let raw = c.names.bytes_of(name);
+        var dot = raw.len();
+        for (var i: usize = 0; i < raw.len(); i += 1) {
+            if (raw[i] == b'.') {
+                dot = i;
+                break;
+            }
+        }
+        if (dot >= raw.len()) {
+            return 2;
+        }
+        head.extend_from_slice(raw[0..dot]);
+        tail.extend_from_slice(raw[dot + 1..raw.len()]);
+    }
+    let pid = c.names.find(head.as_slice());
+    let aid = c.names.find(tail.as_slice());
+    if (pid == 0 || aid == 0) {
+        return 2;
+    }
+    var j = c.sc_name.len();
+    while (j > c.g.sc_base) {
+        j -= 1;
+        if (c.sc_name[j] != pid) {
+            continue;
+        }
+        let tp = c.g.sc_tp[j] as usize;
+        if (tp >= c.g.tp_if_count.len()) {
+            return 2;
+        }
+        let first = c.g.tp_if_first[tp] as usize;
+        let count = c.g.tp_if_count[tp] as usize;
+        for (var b = first; b < first + count; b += 1) {
+            let iface = c.g.bi_if[b] as usize;
+            let at = c.s.if_at_first[iface] as usize;
+            for (var a = at; a < at + c.s.if_at_count[iface] as usize; a += 1) {
+                if (c.s.at_name[a] == aid) {
+                    if (c.s.at_bnd[a] != 0) {
+                        return 2;
+                    }
+                    if (c.s.at_ref[a] != 0) {
+                        return 1;
+                    }
+                    return 0;
+                }
+            }
+        }
+        return 2;
     }
     return 2;
 }
@@ -17520,7 +17616,7 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             msg_text(c, "a type argument must be a value type");
             return fail(c, "E0102", ws, we);
         }
-        if ((flags & tp_ref) == 0 && stores_borrow(c, arg)) {
+        if ((flags & tp_ref) == 0 && c.g.tp_fn_kind[first + i] == 0 && stores_borrow(c, arg)) {
             // borrowed_argument_message
             msg_start(c);
             msg_text(c, "generic type arguments cannot be borrowed references: type ");
@@ -17534,6 +17630,15 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             msg_text(c, "' does not admit borrowed types (declare `<ref ");
             c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
             msg_text(c, ">`)");
+            return fail(c, "E0204", ws, we);
+        } else if ((flags & tp_ref) == 0 && c.g.tp_fn_kind[first + i] != 0 &&
+                   (c.g.tp_marks[first + i] & tpm_transfer) != 0 && stores_borrow(c, arg)) {
+            msg_start(c);
+            msg_text(c, "closure for '");
+            c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[first + i]));
+            msg_text(c, "' in '");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "' borrows its captures, but a Transfer closure may outlive this frame (move them in with `fn [move x, ..]`)");
             return fail(c, "E0204", ws, we);
         }
         if ((flags & tp_linear) == 0) {
@@ -17620,6 +17725,27 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
 // bound of template parameter `first + i` through its own declaration in the scope, a
 // parametric composite waits for its concrete instance; a concrete arg needs conformances (s7:
 // a punt). `template` = the template's declared name (the message's "in <name>").
+fn format_fn_bound(c: &mut C, p: usize, exp_sig: u32, out: &mut ArrayList<u8>): bool {
+    let kind = c.g.tp_fn_kind[p];
+    if (kind == 3) {
+        out.extend_from_slice("FnOnce".bytes());
+    } else if (kind == 2) {
+        out.extend_from_slice("FnMut".bytes());
+    } else {
+        out.extend_from_slice("Fn".bytes());
+    }
+    let saved = c.msg.len();
+    if (!display_type(c, exp_sig)) {
+        c.msg.truncate(saved);
+        return false;
+    }
+    if (c.msg.len() >= saved + 2) {
+        out.extend_from_slice(c.msg.as_slice()[saved + 2..c.msg.len()]);
+    }
+    c.msg.truncate(saved);
+    return true;
+}
+
 fn instance_bounds(c: &mut C, first: usize, count: usize, base: usize, template: u32, start: u32, end: u32): u8 {
     for (var i: usize = 0; i < count; i += 1) {
         let p = first + i;
@@ -17627,21 +17753,57 @@ fn instance_bounds(c: &mut C, first: usize, count: usize, base: usize, template:
             continue;
         }
         let arg = c.g.args[base + i];
-        if (c.types.kind(arg) != table::k_param) {
+        let is_param = c.types.kind(arg) == table::k_param;
+        var id: u32 = 0;
+        var d: u32 = no_index;
+        if (is_param) {
+            id = c.types.operand(arg);
+            d = scope_param(c, id);
+            if (d == no_index) {
+                continue;
+            }
+        } else {
             if (mentions_param(c, arg)) {
                 continue;
             }
-            return punt(c, "instance-bounds");
+            if (c.g.tp_fn_kind[p] == 0 || c.g.tp_if_count[p] != 0 || (c.g.tp_marks[p] & ~tpm_transfer) != 0) {
+                return punt(c, "instance-bounds");
+            }
         }
-        let id = c.types.operand(arg);
-        let d = scope_param(c, id);
-        if (d == no_index) {
-            continue;
-        }
-        let marks = c.g.tp_marks[p];
-        let held = c.g.tp_marks[d as usize];
+        let marks = if (is_param) { c.g.tp_marks[p] } else { 0 as u8 };
+        let held = if (is_param) { c.g.tp_marks[d as usize] } else { 0 as u8 };
         if ((marks & tpm_copy) != 0 && (held & (tpm_copy | tpm_plain)) == 0) {
             return unmet_bound(c, id, "Copy".bytes(), p, template, "E0102", start, end);
+        }
+        if (c.g.tp_fn_kind[p] != 0) {
+            let empty_args: u32[1] = [0];
+            let exp_sig = subst_args(c, first as u32, count as u32, empty_args[0..0], 1, base, c.g.tp_fn_sig[p], 0);
+            let sc = if (is_param) { d } else { no_index };
+            let sn: u32 = if (is_param) { 1 } else { 0 };
+            if (exp_sig == 0 || !fn_bound_check(c, p as u32, arg, exp_sig, sc, sn)) {
+                var shown = ArrayList<u8>.new();
+                if (exp_sig == 0 || !format_fn_bound(c, p, exp_sig, &mut shown)) {
+                    return punt(c, "type-display");
+                }
+                if (is_param) {
+                    return unmet_bound(c, id, shown.as_slice(), p, template, "E0414", start, end);
+                }
+                msg_start(c);
+                msg_text(c, "type ");
+                if (!display_type(c, arg)) {
+                    return punt(c, "type-display");
+                }
+                msg_text(c, " does not implement ");
+                c.msg.extend_from_slice(shown.as_slice());
+                msg_text(c, ", required by the bound of '");
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.tp_name[p]));
+                msg_text(c, "' in ");
+                c.msg.extend_from_slice(c.names.bytes_of(template));
+                return fail(c, "E0414", start, end);
+            }
+        }
+        if (!is_param) {
+            continue;
         }
         if ((marks & tpm_plain) != 0 && (held & tpm_plain) == 0) {
             return unmet_bound(c, id, "Plain".bytes(), p, template, "E0832", start, end);
@@ -18089,6 +18251,17 @@ fn request_check(c: &mut C, k: usize): u8 {
                 why.extend_from_slice(c.f_tmp.as_slice());
             }
             return request_unmet(c, k, arg, "Copy".bytes(), p, "E0102", why.as_slice());
+        }
+        if (c.g.tp_fn_kind[p] != 0) {
+            let empty_args: u32[1] = [0];
+            let exp_sig = subst_args(c, first as u32, c.q.tp_count[k], empty_args[0..0], 2, base, c.g.tp_fn_sig[p], 0);
+            if (exp_sig == 0 || !fn_bound_check(c, p as u32, arg, exp_sig, no_index, 0)) {
+                var shown = ArrayList<u8>.new();
+                if (exp_sig == 0 || !format_fn_bound(c, p, exp_sig, &mut shown)) {
+                    return punt(c, "type-display");
+                }
+                return request_unmet(c, k, arg, shown.as_slice(), p, "E0414", "".bytes());
+            }
         }
         if ((marks & tpm_plain) != 0) {
             c.f_tmp.clear();
@@ -19362,7 +19535,8 @@ fn assoc_find(c: &mut C, x: usize, key: u32, match_args: bool, args: Slice<u32>)
     return no_index;
 }
 
-fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, depth: u32): u32 {
+fn subst_args(c: &mut C, tp_first: u32, tp_count: u32, args: Slice<u32>, src_kind: u8,
+              base: usize, t: u32, depth: u32): u32 {
     if (t == 0 || depth > 32) {
         return 0;
     }
@@ -19377,10 +19551,18 @@ fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, de
             dot += 1;
         }
         let prefix = c.names.find(name[..dot]);
-        let arg_first = c.g.i_arg_first[inst - 1] as usize;
         for (var i: u32 = 0; i < tp_count; i += 1) {
             if (c.g.tp_name[(tp_first + i) as usize] == prefix) {
-                let bound_arg = c.g.i_arg_pool[arg_first + i as usize];
+                var bound_arg: u32 = 0;
+                if (src_kind == 0) {
+                    bound_arg = c.g.i_arg_pool[base + i as usize];
+                } else if (src_kind == 1) {
+                    bound_arg = c.g.args[base + i as usize];
+                } else if (src_kind == 2) {
+                    bound_arg = c.q.args[base + i as usize];
+                } else {
+                    bound_arg = args[i as usize];
+                }
                 if (dot < name.len()) {
                     return project_assoc(c, tp_first + i, bound_arg, t);
                 }
@@ -19395,7 +19577,7 @@ fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, de
             var elems = ArrayList<u32>.new();
             for (var j: u32 = 0; j < tc; j += 1) {
                 let te = tuple_elem_type(c, t, j);
-                let mapped = map_assoc_type(c, tp_first, tp_count, inst, te, depth + 1);
+                let mapped = subst_args(c, tp_first, tp_count, args, src_kind, base, te, depth + 1);
                 if (mapped == 0) {
                     return 0;
                 }
@@ -19407,30 +19589,30 @@ fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, de
         if (n == 0) {
             return 0;
         }
-        var args = ArrayList<u32>.new();
+        var next_args = ArrayList<u32>.new();
         for (var j: u32 = 0; j < n; j += 1) {
             let ia = instance_arg(c, t, j);
-            let mapped = map_assoc_type(c, tp_first, tp_count, inst, ia, depth + 1);
+            let mapped = subst_args(c, tp_first, tp_count, args, src_kind, base, ia, depth + 1);
             if (mapped == 0) {
                 return 0;
             }
-            args.push(mapped);
+            next_args.push(mapped);
         }
-        return ensure_instance(c, t, args.as_slice());
+        return ensure_instance(c, t, next_args.as_slice());
     }
     if (k == table::k_fn) {
         let pc = fn_ptr_params(c, t);
         var params = ArrayList<u32>.new();
         for (var j: u32 = 0; j < pc; j += 1) {
             let fp = fn_ptr_param(c, t, j);
-            let mapped = map_assoc_type(c, tp_first, tp_count, inst, fp, depth + 1);
+            let mapped = subst_args(c, tp_first, tp_count, args, src_kind, base, fp, depth + 1);
             if (mapped == 0) {
                 return 0;
             }
             params.push(mapped);
         }
         let fr = fn_ptr_result(c, t);
-        let rr = map_assoc_type(c, tp_first, tp_count, inst, fr, depth + 1);
+        let rr = subst_args(c, tp_first, tp_count, args, src_kind, base, fr, depth + 1);
         if (rr == 0) {
             return 0;
         }
@@ -19439,8 +19621,8 @@ fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, de
     let elem = c.types.operand(t);
     let sec = c.types.second(t);
     if (k == table::k_result) {
-        let m1 = map_assoc_type(c, tp_first, tp_count, inst, elem, depth + 1);
-        let m2 = map_assoc_type(c, tp_first, tp_count, inst, sec, depth + 1);
+        let m1 = subst_args(c, tp_first, tp_count, args, src_kind, base, elem, depth + 1);
+        let m2 = subst_args(c, tp_first, tp_count, args, src_kind, base, sec, depth + 1);
         if (m1 == 0 || m2 == 0) {
             return 0;
         }
@@ -19448,13 +19630,19 @@ fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, de
     }
     if (k == table::k_shared || k == table::k_mut || k == table::k_owner || k == table::k_optional ||
         k == table::k_ptr || k == table::k_cptr || k == table::k_array) {
-        let m1 = map_assoc_type(c, tp_first, tp_count, inst, elem, depth + 1);
+        let m1 = subst_args(c, tp_first, tp_count, args, src_kind, base, elem, depth + 1);
         if (m1 == 0) {
             return 0;
         }
         return c.types.make(k, m1, sec);
     }
     return 0;
+}
+
+fn map_assoc_type(c: &mut C, tp_first: u32, tp_count: u32, inst: u32, t: u32, depth: u32): u32 {
+    let arg_first = c.g.i_arg_first[inst - 1] as usize;
+    let empty_args: u32[1] = [0];
+    return subst_args(c, tp_first, tp_count, empty_args[0..0], 0, arg_first, t, depth);
 }
 
 /// checker.cpp project_associated: resolve projection `proj_tid` (`P.Assoc`) on parameter
@@ -21873,7 +22061,7 @@ pub fn push_const_for_scope(c: &mut C, v: &View, unit: u32, scope: u32, scope_n:
     c.punt = false;
     c.bt_has = false;
     c.bt_capture = true;
-    let r = parameter_bounds(c, v, v.root, g, 0, tp, false);
+    let r = parameter_bounds(c, v, v.root, g, 0, tp, false, false);
     c.b_out.truncate(saved_out);
     c.bt_capture = saved_cap;
     c.unit = saved_unit;

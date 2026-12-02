@@ -1958,25 +1958,30 @@ bool mentions_type_parameter(const Type& t) {
            (t.params && std::ranges::any_of(
                             *t.params, [](const Type& p) { return mentions_type_parameter(p); }));
 }
-std::optional<size_t> generic_parameter_index(const Function& f, const Type& t) {
+std::optional<size_t> generic_parameter_index(const std::vector<GenericParam>& generics,
+                                              const Type& t) {
     // A projection `T.Name` belongs to T (bound once T is; never bound by itself).
     const auto parts = projection_parts(t);
     const std::string name = parts ? parts->first : t.name.str();
-    for (size_t i = 0; i < f.generics.size(); ++i) {
-        if (f.generics[i].name == name) {
+    for (size_t i = 0; i < generics.size(); ++i) {
+        if (generics[i].name == name) {
             return i;
         }
     }
     return std::nullopt;
 }
-Type substitute_generic(Program& program, const Function& f, const Type& t, const Bindings& bound) {
+std::optional<size_t> generic_parameter_index(const Function& f, const Type& t) {
+    return generic_parameter_index(f.generics, t);
+}
+Type substitute_generic_params(Program& program, const std::vector<GenericParam>& generics,
+                               const Type& t, const Bindings& bound) {
     if (t.form == Type::Parameter) {
-        auto index = generic_parameter_index(f, t);
+        auto index = generic_parameter_index(generics, t);
         if (!index || !bound[*index]) {
             return t;
         }
         return projection_parts(t)
-                   ? project_associated(program, f.generics[*index], *bound[*index], t)
+                   ? project_associated(program, generics[*index], *bound[*index], t)
                    : *bound[*index];
     }
     if (!mentions_type_parameter(t)) {
@@ -1984,21 +1989,33 @@ Type substitute_generic(Program& program, const Function& f, const Type& t, cons
     }
     if (t.form == Type::Named) {
         return substitute_instance_type(program, t, [&](const Type& arg) {
-            return substitute_generic(program, f, arg, bound);
+            return substitute_generic_params(program, generics, arg, bound);
         });
     }
     if (t.signature_leaf()) { // RF2.d.2 (F-035): `fn(&mut Boxed<T>)` / `Fn(T): R`
         return t.map_signature(
-            [&](const Type& p) { return substitute_generic(program, f, p, bound); });
+            [&](const Type& p) { return substitute_generic_params(program, generics, p, bound); });
     }
-    auto element = substitute_generic(program, f, *t.element, bound);
+    auto element = substitute_generic_params(program, generics, *t.element, bound);
     if (t.form == Type::Result) {
-        return Type::result(std::move(element), substitute_generic(program, f, *t.error, bound));
+        return Type::result(std::move(element),
+                            substitute_generic_params(program, generics, *t.error, bound));
     }
     if (t.form == Type::Array) {
         return Type::array(std::move(element), t.length, t.length_text);
     }
     return Type::compose(t.form, std::move(element));
+}
+Type substitute_type_params(Program& program, const std::vector<GenericParam>& generics,
+                            const std::vector<Type>& args, const Type& t) {
+    Bindings bound(generics.size());
+    for (size_t i = 0; i < bound.size() && i < args.size(); ++i) {
+        bound[i] = args[i];
+    }
+    return substitute_generic_params(program, generics, t, bound);
+}
+Type substitute_generic(Program& program, const Function& f, const Type& t, const Bindings& bound) {
+    return substitute_generic_params(program, f.generics, t, bound);
 }
 // The const_eval resolvers: `any` = every const fn (the v1 subset check of a body), else only
 // one whose checked body passed it (evaluation).
@@ -3525,8 +3542,14 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         if (arg.name == "void") {
             unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
         }
-        if (!param.ref && stores_borrow(arg)) {
+        if (!param.ref && !param.fn_signature && stores_borrow(arg)) {
             unit.source->fail("E0204", borrowed_argument_message(param, arg, type.name.str()),
+                              written[i].span);
+        } else if (!param.ref && param.fn_signature && param.transfer_bound && stores_borrow(arg)) {
+            unit.source->fail("E0204",
+                              "closure for '" + param.name + "' in '" + type.name.str() +
+                                  "' borrows its captures, but a Transfer closure may outlive this "
+                                  "frame (move them in with `fn [move x, ..]`)",
                               written[i].span);
         }
         // HX1.4 (L1418): a `<linear U>` parameter of the enclosing body counts too
@@ -3551,7 +3574,8 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         // args before every conformance is known wait in Program::alias_bound_checks.
         const bool bounded = std::ranges::any_of(generics, [](const GenericParam& p) {
             return p.copy_bound || p.plain_bound || p.share_bound || p.transfer_bound ||
-                   p.reload_safe_bound || p.record_bound || p.enum_bound || !p.interfaces.empty();
+                   p.reload_safe_bound || p.record_bound || p.enum_bound ||
+                   p.fn_signature.has_value() || !p.interfaces.empty();
         });
         const bool concrete =
             std::ranges::none_of(args, [](const Type& a) { return type_mentions_parameter(a); });
@@ -3838,6 +3862,67 @@ void check_output_is_self(const Program& program, const GenericParam& p, size_t 
                     " in the generic body; use a type whose Output is itself",
                 span);
 }
+struct FnConformance {
+    Type signature; // as a native `fn(A): R` pointer type
+    bool mutable_body = false;
+    bool once_body = false;
+};
+std::optional<FnConformance> closure_fn_conformance(const Program& program, const Type& argument) {
+    if (argument.fn_pointer()) {
+        if (argument.c_fn_pointer()) {
+            return std::nullopt;
+        }
+        return FnConformance{argument};
+    }
+    const auto found = program.structures->find(argument.name.str());
+    if (argument.form != Type::Named || found == program.structures->end() ||
+        !found->second->closure) {
+        return std::nullopt;
+    }
+    const Function& closure = *found->second->closure;
+    std::vector<Type> params;
+    for (size_t i = 1; i < closure.parameters.size(); ++i) {
+        params.push_back(closure.parameters[i].type);
+    }
+    return FnConformance{Type::function_pointer(std::move(params), closure.result, false),
+                         found->second->closure_mutable, found->second->closure_once};
+}
+bool satisfies_fn_bound(const Program& program, const GenericParam& p, const Type& sig,
+                        const Type& argument, const GenericParam* own = nullptr) {
+    const auto same = [&](const std::vector<Type>& params, const Type& result) {
+        if (params.size() != sig.params->size() || result != *sig.element) {
+            return false;
+        }
+        for (size_t i = 0; i < params.size(); ++i) {
+            if (params[i] != (*sig.params)[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto kind_meets = [&](bool mutable_closure, bool once_closure) {
+        return p.fn_bound_once || (!once_closure && (p.fn_bound_mutable || !mutable_closure));
+    };
+    if (const auto conforms = closure_fn_conformance(program, argument)) {
+        return kind_meets(conforms->mutable_body, conforms->once_body) &&
+               same(*conforms->signature.params, *conforms->signature.element);
+    }
+    if (argument.interface_reference() && argument.element->fn_interface()) {
+        const auto& fn = *argument.element;
+        const bool mutable_closure =
+            fn.fn_interface_mutable() || argument.form == Type::MutableReference;
+        return kind_meets(mutable_closure, false) && same(*fn.params, *fn.element);
+    }
+    if (argument.form == Type::Parameter) {
+        const GenericParam* resolved = own ? own : scope_type_parameter(program, argument);
+        if (resolved && !resolved->fn_signature) {
+            resolved = nullptr;
+        }
+        return resolved && kind_meets(resolved->fn_bound_mutable, resolved->fn_bound_once) &&
+               same(*resolved->fn_signature->params, *resolved->fn_signature->element);
+    }
+    return false;
+}
 // R4c c5 slice 3 (D478): an instance's args meet its template's bounds. A parameter arg
 // (`S<T>` in generic code) needs the same bound on its own declaration; a concrete one needs
 // Copy / a conformance (checked once every impl is known: Program::instance_bound_checks).
@@ -3868,6 +3953,16 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         if (p.copy_bound &&
             !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
             unmet("Copy", "E0102");
+        }
+        if (p.fn_signature) {
+            const Type expected = substitute_type_params(program, generics, args, *p.fn_signature);
+            if (!satisfies_fn_bound(program, p, expected, argument, declared)) {
+                unmet(std::string(p.fn_bound_once      ? "FnOnce"
+                                  : p.fn_bound_mutable ? "FnMut"
+                                                       : "Fn") +
+                          display_type(expected).substr(2),
+                      "E0414");
+            }
         }
         if (p.plain_bound && !(declared ? declared->plain_bound : plain_type(program, argument))) {
             unmet("Plain", "E0832");
@@ -3991,7 +4086,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         for (const auto& p : generics) {
             bounded = bounded || p.copy_bound || p.plain_bound || p.share_bound ||
                       p.transfer_bound || p.reload_safe_bound || p.record_bound || p.enum_bound ||
-                      !p.interfaces.empty();
+                      p.fn_signature.has_value() || !p.interfaces.empty();
         }
         bool concrete = true;
         for (const auto& a : args) {
@@ -8926,9 +9021,17 @@ class Checker {
                 message += " { .. }";
                 s.fail("E0102", message, e->span);
             }
-            if (!shape.generics[i].ref && stores_borrow(*bound[i])) {
+            if (!shape.generics[i].ref && !shape.generics[i].fn_signature &&
+                stores_borrow(*bound[i])) {
                 s.fail("E0204",
                        borrowed_argument_message(shape.generics[i], *bound[i], template_name),
+                       e->span);
+            } else if (!shape.generics[i].ref && shape.generics[i].fn_signature &&
+                       shape.generics[i].transfer_bound && stores_borrow(*bound[i])) {
+                s.fail("E0204",
+                       "closure for '" + shape.generics[i].name + "' in '" + template_name +
+                           "' borrows its captures, but a Transfer closure may outlive this frame "
+                           "(move them in with `fn [move x, ..]`)",
                        e->span);
             }
             args.push_back(*bound[i]);
@@ -10522,69 +10625,16 @@ class Checker {
     // type of that signature (an FnMut closure only for FnMut), a plain `fn(sig)` pointer, or an
     // enclosing generic fn's own Fn-bounded parameter of the same signature.
     bool meets_fn_bound(const GenericParam& p, const Type& sig, const Type& argument) {
-        const auto same = [&](const std::vector<Type>& params, const Type& result) {
-            if (params.size() != sig.params->size() || result != *sig.element) {
-                return false;
-            }
-            for (size_t i = 0; i < params.size(); ++i) {
-                if (params[i] != (*sig.params)[i]) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        // d4 slice 2 (D752): Fn implies FnMut implies FnOnce: an FnOnce bound takes any closure.
-        const auto kind_meets = [&](bool mutable_closure, bool once_closure) {
-            return p.fn_bound_once || (!once_closure && (p.fn_bound_mutable || !mutable_closure));
-        };
-        // SA.9: a closure type or a native `fn(A): R` pointer conforms (fn_conformance).
-        if (const auto conforms = fn_conformance(argument)) {
-            return kind_meets(conforms->mutable_body, conforms->once_body) &&
-                   same(*conforms->signature.params, *conforms->signature.element);
-        }
-        // d3 slice 5 (D750): a `&Fn(sig)` meets Fn and FnMut, a `&mut FnMut(sig)` FnMut only;
-        // instances call through the vtable (Instantiator::closure_call).
-        if (argument.interface_reference() && argument.element->fn_interface()) {
-            const auto& fn = *argument.element;
-            const bool mutable_closure =
-                fn.fn_interface_mutable() || argument.form == Type::MutableReference;
-            return kind_meets(mutable_closure, false) && same(*fn.params, *fn.element);
-        }
-        if (argument.form == Type::Parameter) {
-            const auto* own = fn_bounded(argument);
-            return own && kind_meets(own->fn_bound_mutable, own->fn_bound_once) &&
-                   same(*own->fn_signature->params, *own->fn_signature->element);
-        }
-        return false;
+        return satisfies_fn_bound(program, p, sig, argument,
+                                  argument.form == Type::Parameter ? fn_bounded(argument)
+                                                                   : nullptr);
     }
     // SA.9 (spec 11): the call-interface conformance of a concrete type. A closure type conforms
     // to `Fn` / `FnMut` / `FnOnce` by its body (D752); a native `fn(A): R` pointer conforms to
     // `Fn(A): R` (so to FnMut and FnOnce too): no conversion rule, the pointer is one more
     // conforming type. An `extern C fn(..)` pointer does not conform.
-    struct FnConformance {
-        Type signature; // as a native `fn(A): R` pointer type
-        bool mutable_body = false;
-        bool once_body = false;
-    };
     std::optional<FnConformance> fn_conformance(const Type& argument) const {
-        if (argument.fn_pointer()) {
-            if (argument.c_fn_pointer()) {
-                return std::nullopt;
-            }
-            return FnConformance{argument};
-        }
-        const auto found = program.structures->find(argument.name.str());
-        if (argument.form != Type::Named || found == program.structures->end() ||
-            !found->second->closure) {
-            return std::nullopt;
-        }
-        const Function& closure = *found->second->closure;
-        std::vector<Type> params;
-        for (size_t i = 1; i < closure.parameters.size(); ++i) {
-            params.push_back(closure.parameters[i].type);
-        }
-        return FnConformance{Type::function_pointer(std::move(params), closure.result, false),
-                             found->second->closure_mutable, found->second->closure_once};
+        return closure_fn_conformance(program, argument);
     }
     // The native `fn(..)` signature a conforming closure type or fn pointer carries (D861).
     std::optional<Type> fn_argument_signature(const Type& argument) const {
@@ -23591,10 +23641,12 @@ class Phases {
             f.destructor_target.empty() ? f.name.substr(0, dot) : f.destructor_target;
         const std::vector<GenericParam>* owner_params = nullptr;
         bool local_owner = false;
+        bool owner_ref_struct = false;
         for (const auto& s : module.structures) {
             local_owner = local_owner || s.name == owner;
             if (s.name == owner && !s.generics.empty()) {
                 owner_params = &s.generics;
+                owner_ref_struct = s.ref_struct;
             }
         }
         for (const auto& e : module.enumerations) {
@@ -23739,6 +23791,9 @@ class Phases {
             copy.span = p.span;
             copy.bounds = p.bounds;
             copy.bound_args = p.bound_args;
+            if (owner_ref_struct) {
+                copy.fn_bound = p.fn_bound;
+            }
             copy.const_type = p.const_type;
             copy.linear = p.linear; // D824: `struct S<linear T>` methods admit linear T too
             copy.ref = p.ref;       // DF.3a: and `struct S<ref T>` methods borrowed T
@@ -24376,8 +24431,14 @@ class Phases {
             auto& unit = program.units[index];
             for (auto& structure : unit->module.structures) {
                 if (!structure.generics.empty()) {
-                    each(*unit->source, structure,
-                         [&] { resolve_bounds(*unit, structure.generics); });
+                    each(*unit->source, structure, [&] {
+                        if (structure.ref_struct) {
+                            const TypeParameters scope(program, structure.generics);
+                            resolve_bounds(*unit, structure.generics, false, true);
+                        } else {
+                            resolve_bounds(*unit, structure.generics);
+                        }
+                    });
                 }
             }
             for (auto& enumeration : unit->module.enumerations) {
@@ -25186,19 +25247,21 @@ class Phases {
                         }
                     }
                     // R4-14 (D949): with `from a, b`, any listed exclusive input will do.
-                    bool exclusive_source =
-                        f.parameters[*f.borrow_source].type.contains_mutable_borrow();
-                    if (f.borrow_sources_more) {
-                        for (const size_t i : *f.borrow_sources_more) {
-                            exclusive_source =
-                                exclusive_source || f.parameters[i].type.contains_mutable_borrow();
+                    if (f.borrow_from_fields.empty()) {
+                        bool exclusive_source =
+                            f.parameters[*f.borrow_source].type.contains_mutable_borrow();
+                        if (f.borrow_sources_more) {
+                            for (const size_t i : *f.borrow_sources_more) {
+                                exclusive_source = exclusive_source ||
+                                                   f.parameters[i].type.contains_mutable_borrow();
+                            }
                         }
-                    }
-                    if (f.result.contains_mutable_borrow() && !f.fresh_loan && !f.carried_view &&
-                        !exclusive_source) {
-                        unit->source->fail("E0204",
-                                           "a mutable returned borrow requires an exclusive input",
-                                           f.span);
+                        if (f.result.contains_mutable_borrow() && !f.fresh_loan &&
+                            !f.carried_view && !exclusive_source) {
+                            unit->source->fail(
+                                "E0204", "a mutable returned borrow requires an exclusive input",
+                                f.span);
+                        }
                     }
                 });
             };
@@ -25378,7 +25441,7 @@ class Phases {
     // the closure past the call (its loans end with the call, like any by-value argument).
     void closure_parameters_stay(Unit& unit, const Function& f) {
         for (const auto& g : f.generics) {
-            if (!g.fn_signature) {
+            if (!g.fn_signature || g.ref || g.transfer_bound) {
                 continue;
             }
             if (names_parameter(f.result, g.name)) {
@@ -25446,7 +25509,7 @@ class Phases {
                !decl.interface_type.args && !scope_item(unit, path);
     }
     void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics,
-                        bool function_bounds = false) {
+                        bool function_bounds = false, bool allow_fn_bounds = false) {
         auto& source = *unit.source;
         for (auto& p : generics) {
             if (!p.interfaces.empty() && p.bounds.empty()) {
@@ -25472,7 +25535,7 @@ class Phases {
                 const TypeArguments* written_args =
                     bound_index < p.bound_args.size() ? p.bound_args[bound_index].get() : nullptr;
                 // R4d d3 slice 2 (D747): `F: Fn(A): R` / `FnMut(A): R` on a generic fn's own
-                // parameter; static dispatch per closure type (mono).
+                // parameter or `ref struct` type parameter; static dispatch per closure type.
                 if (path == "Fn" || path == "FnMut" || path == "FnOnce") {
                     if (!p.fn_bound) {
                         std::string message = "bound '" + path + "' needs its signature: write `";
@@ -25482,7 +25545,11 @@ class Phases {
                         message += "(A): R`";
                         source.fail("E0102", message, p.span);
                     }
-                    if (!function_bounds) {
+                    const bool has_transfer =
+                        std::ranges::any_of(p.bounds, [&](const std::string& bound) {
+                            return bound == "Transfer" && !scope_item(unit, bound);
+                        });
+                    if (!function_bounds && (!allow_fn_bounds || (!p.ref && !has_transfer))) {
                         source.fail("E0901",
                                     "a closure bound on a type's parameter is not implemented "
                                     "(a borrowing closure cannot be stored; owned closures are "

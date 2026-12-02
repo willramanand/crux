@@ -3007,8 +3007,11 @@ class BorrowChecker {
                 return false;
             }
             const auto& path = loans.at(static_cast<size_t>(loan)).path;
+            const auto& prev_loan = loans.at(static_cast<size_t>(found->second));
+            const size_t origin_idx = prev_loan.path.fields.size() + (prev_loan.anchor ? 1 : 0);
             if (path.root != base.root || path.fields.size() <= base.fields.size() ||
-                !prefix_of(base.fields, path.fields) || !returned_origin(path.fields.back())) {
+                path.fields.size() <= origin_idx || !prefix_of(base.fields, path.fields) ||
+                !returned_origin(path.fields[origin_idx])) {
                 return false;
             }
             loan = found->second;
@@ -6402,10 +6405,8 @@ class BorrowChecker {
                             "loop-carried returned-borrow origin requires a more precise analysis",
                             e.span);
                     }
-                    // R5.6a (D838): a fresh-loan result is an exclusive place of its own below
-                    // the shared input loan (which its permits keep live).
-                    place.path.fields.push_back(e.fresh_loan ? fresh_origin + origin->second
-                                                             : at_origin);
+                    const size_t tail_origin =
+                        e.fresh_loan ? fresh_origin + origin->second : at_origin;
                     if (e.fresh_loan) {
                         place.mut = true;
                     }
@@ -6419,12 +6420,33 @@ class BorrowChecker {
                             checked.permits.merge(input.permits);
                         }
                     }
+                    const size_t base_fields = place.path.fields.size();
+                    const size_t checked_base = checked.path.fields.size();
                     for (const auto& [at, kind] : paths) {
                         if (kind == Type::MutableReference && !referent_mut(loan) &&
                             !e.fresh_loan) {
                             continue;
                         }
+                        place.path.fields.resize(base_fields);
+                        checked.path.fields.resize(checked_base);
+                        place.path.fields.push_back(tail_origin);
+                        checked.path.fields.push_back(tail_origin);
+                        if (!e.fresh_loan && !at.empty()) {
+                            place.path.fields.insert(place.path.fields.end(), at.begin(), at.end());
+                            checked.path.fields.insert(checked.path.fields.end(), at.begin(),
+                                                       at.end());
+                        }
                         if (from_field) {
+                            if (split_call && !store_borrows && kind == Type::MutableReference &&
+                                referent_mut(loan)) {
+                                if (const auto site_it = identities.find(&e);
+                                    site_it != identities.end()) {
+                                    if (const auto own = site_it->second.find({place.path, true});
+                                        own != site_it->second.end()) {
+                                        checked.permits.insert(own->second);
+                                    }
+                                }
+                            }
                             access(checked, kind == Type::MutableReference, state, e.span, &e);
                         }
                         auto output =

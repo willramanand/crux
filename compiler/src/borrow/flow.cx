@@ -6453,34 +6453,56 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
             return empty_val();
         }
         if (fresh) {
-            f.pl_pool.push(fresh_origin | e);
             f.pl_mut[p] = 1;
-        } else {
-            f.pl_pool.push(origin);
         }
-        f.pl_len[p] += 1;
         let shared = f.ln_mut[in_loan] == 0;
+        let base_len = f.pl_len[p];
+        let pool_base = f.pl_pool.len();
         for (var k: usize = 0; k < p_len.len(); k += 1) {
             let mutable = p_mut[k] != 0;
             if (mutable && shared && !fresh) {
                 continue;
             }
+            let pf = p_first[k] as usize;
+            let pl = p_len[k] as usize;
+            f.pl_pool.truncate(pool_base);
+            if (fresh) {
+                f.pl_pool.push(fresh_origin | e);
+                f.pl_len[p] = base_len + 1;
+            } else {
+                f.pl_pool.push(origin);
+                if (pl != 0) {
+                    f.pl_pool.extend_from_slice(p_pool.as_slice()[pf..pf + pl]);
+                }
+                f.pl_len[p] = base_len + pl as u32 + 1;
+            }
             if (from_field) {
                 let saved_permits = f.pl_permits[p];
-                f.pl_permits[p] = bs_or(f, f.pl_permits[p], input_permits);
+                var check_permits = bs_or(f, f.pl_permits[p], input_permits);
+                if (split_call && !store_borrows && mutable && f.pl_mut[p] != 0) {
+                    for (var l: usize = 0; l < f.ln_kind.len(); l += 1) {
+                        if (f.ln_site[l] == e && f.ln_mut[l] != 0 && same_path(f, p, l)) {
+                            check_permits = bs_add(f, check_permits, l);
+                            break;
+                        }
+                    }
+                }
+                f.pl_permits[p] = check_permits;
                 access(f, p, mutable, none, none, e, v.starts[e as usize], v.ends[e as usize]);
                 f.pl_permits[p] = saved_permits;
                 if (failed(f)) {
+                    f.pl_pool.truncate(pool_base);
+                    f.pl_len[p] = base_len;
                     pop_places(f, p, pool_at);
                     return empty_val();
                 }
             }
             f.at_tmp.clear();
-            let pf = p_first[k] as usize;
-            let pl = p_len[k] as usize;
             f.at_tmp.extend_from_slice(p_pool.as_slice()[pf..pf + pl]);
             let o = borrow_at_opt(f, v, e, p, mutable, none, none, pl, !from_field);
             if (failed(f)) {
+                f.pl_pool.truncate(pool_base);
+                f.pl_len[p] = base_len;
                 pop_places(f, p, pool_at);
                 return empty_val();
             }
@@ -6494,6 +6516,8 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
             }
             out.refs = bs_add(f, out.refs, o as usize);
         }
+        f.pl_pool.truncate(pool_base);
+        f.pl_len[p] = base_len;
         pop_places(f, p, pool_at);
     }
     if (fresh) {
@@ -7526,12 +7550,18 @@ fn returned_below(f: &mut F, loan: usize, held: usize): bool {
         if (inp < 0) {
             return false;
         }
+        let prev = inp as usize;
+        var origin_idx = f.ln_len[prev] as usize;
+        if (f.ln_anchor[prev] != 0) {
+            origin_idx += 1;
+        }
         if (f.ln_kind[cur] != f.ln_kind[held] || f.ln_root[cur] != f.ln_root[held] ||
-            f.ln_len[cur] <= f.ln_len[held] || !loan_within_loan(f, cur, held) ||
-            !origin_word(f.ln_pool[f.ln_first[cur] as usize + f.ln_len[cur] as usize - 1])) {
+            f.ln_len[cur] <= f.ln_len[held] || (f.ln_len[cur] as usize) <= origin_idx ||
+            !loan_within_loan(f, cur, held) ||
+            !origin_word(f.ln_pool[f.ln_first[cur] as usize + origin_idx])) {
             return false;
         }
-        cur = inp as usize;
+        cur = prev;
         if (cur == held) {
             return true;
         }

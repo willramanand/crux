@@ -555,6 +555,9 @@ LAYOUT_SNIPPETS = {
     # dropped `<T>` (unrecorded layout tokens) and fmt-cx refused.
     "plain-owner-args-type": (b"module m;\ninterface G<A> { type Out; }\nstruct H<T> impl G<i32> { v: T; }\n"
                               b"type H<T>.G<i32>.Out = T;\ntype H<H<u8>>.G<i32>.Out = u8;\n"),
+    "assoc-owner-param-proj": (b"module m;\ninterface It { ref type Item; fn next(self: &mut Self): Self.Item?; }\n"
+                               b"ref struct Filter<ref I: It> impl It { inner: I; }\n"
+                               b"type Filter.Item = I.Item;\n"),
     "conditional-conformance": (b"module m;\nimport std::ops;\nstruct Box<T, U> { v: T; w: U; }\n"
                                 b"Box<T: ops::Eq + ops::Order, U: ops::Eq> impl ops::Eq;\n"),
     "tuples-and-patterns": (b"module m;\nstruct Point { x: i32; y: i32; }\n"
