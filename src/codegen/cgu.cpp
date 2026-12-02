@@ -29,11 +29,15 @@ InstancePlacement instance_placement() {
     }();
     return value;
 }
-Partition partition(const Program& program, bool optimize) {
+Partition partition(const Program& program, int opt_level) {
     Partition result;
-    // P2 b7: O0 per-unit CGUs only (see Partition::instances_owned).
-    result.instances_owned = !optimize && instance_placement() == InstancePlacement::owned;
-    const bool cross_unit = optimize && o2_cgus() == O2Cgus::module;
+    const bool optimize = opt_level > 0;
+    const bool whole_program = optimize && o2_cgus() == O2Cgus::whole;
+    // P2 b7 / R10: per-unit CGUs own instances (`O0`, `O1`, and `O2` per-module); `O2` still
+    // imports small bodies/instances as `internal` copies for cross-unit inlining, while `O1`
+    // skips cross-unit body copying for fast compile and clean early cutoff.
+    result.instances_owned = !whole_program && instance_placement() == InstancePlacement::owned;
+    const bool cross_unit = opt_level >= 2 && o2_cgus() == O2Cgus::module;
     for (size_t index = 0; index < program.units.size(); ++index) {
         const auto& unit = program.units[index];
         auto add_fn = [&](const Function& f) {
@@ -67,7 +71,7 @@ Partition partition(const Program& program, bool optimize) {
             }
         }
     }
-    if (optimize && o2_cgus() == O2Cgus::whole) {
+    if (whole_program) {
         Cgu whole;
         whole.whole_program = true;
         whole.entry = true;
@@ -97,6 +101,10 @@ Partition partition(const Program& program, bool optimize) {
     result.cgus.reserve(program.order.size());
     if (cross_unit) {
         result.unit_buckets.assign(program.units.size(), 1);
+        result.std_units.resize(program.units.size(), false);
+        for (size_t index = 0; index < program.units.size(); ++index) {
+            result.std_units[index] = program.units[index]->shipped_std;
+        }
     }
     for (size_t index : program.order) {
         const auto& unit = *program.units[index];
@@ -118,23 +126,79 @@ Partition partition(const Program& program, bool optimize) {
             cgu.buckets = buckets;
             result.cgus.push_back(std::move(cgu));
         }
-        for (const auto& f : functions) {
-            if (!f.generics.empty()) {
-                continue;
+        if (buckets == 1) {
+            for (const auto& f : functions) {
+                if (!f.generics.empty()) {
+                    continue;
+                }
+                result.cgus[first].fns.push_back({index, &f});
+                if (f.async_poll) {
+                    result.cgus[first].fns.push_back({index, f.async_poll});
+                }
             }
-            const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
-            result.cgus[first + bucket].fns.push_back({index, &f});
-            if (f.async_poll) {
-                result.cgus[first + bucket].fns.push_back({index, f.async_poll});
+            for (const auto& fp : unit.module.synthesized_methods) {
+                const auto& f = *fp;
+                if (!f.generics.empty()) {
+                    continue;
+                }
+                result.cgus[first].fns.push_back({index, &f});
             }
-        }
-        for (const auto& fp : unit.module.synthesized_methods) {
-            const auto& f = *fp;
-            if (!f.generics.empty()) {
-                continue;
+        } else {
+            // R10.3: greedy LPT bin-packing by function source span weight across `buckets` keeps
+            // bucketed units balanced (no hash-modulo tail stragglers) while preserving
+            // declaration order inside each bucket and deterministic CGU assignment.
+            struct BucketItem {
+                const Function* fn;
+                size_t order;
+                size_t weight;
+            };
+            std::vector<BucketItem> items;
+            items.reserve(functions.size() + unit.module.synthesized_methods.size());
+            const auto span_weight = [](const Function& f) -> size_t {
+                return f.span.end > f.span.start ? f.span.end - f.span.start : 0;
+            };
+            const auto add_item = [&](const Function& f) {
+                if (!f.generics.empty()) {
+                    return;
+                }
+                size_t w = span_weight(f) + 64;
+                if (f.async_poll) {
+                    w += span_weight(*f.async_poll);
+                }
+                items.push_back({&f, items.size(), w});
+            };
+            for (const auto& f : functions) {
+                add_item(f);
             }
-            const size_t bucket = static_cast<size_t>(fnv_pair(f.link_name).first % buckets);
-            result.cgus[first + bucket].fns.push_back({index, &f});
+            for (const auto& fp : unit.module.synthesized_methods) {
+                add_item(*fp);
+            }
+            std::vector<size_t> order(items.size());
+            for (size_t i = 0; i < items.size(); ++i) {
+                order[i] = i;
+            }
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                if (items[a].weight != items[b].weight) {
+                    return items[a].weight > items[b].weight;
+                }
+                return items[a].order < items[b].order;
+            });
+            std::vector<size_t> bucket_weights(buckets, 0);
+            std::vector<size_t> assigned(items.size(), 0);
+            for (const size_t i : order) {
+                const auto best = std::min_element(bucket_weights.begin(), bucket_weights.end());
+                const size_t bucket = static_cast<size_t>(best - bucket_weights.begin());
+                assigned[i] = bucket;
+                bucket_weights[bucket] += items[i].weight;
+            }
+            for (size_t i = 0; i < items.size(); ++i) {
+                const Function* f = items[i].fn;
+                auto& dest = result.cgus[first + assigned[i]].fns;
+                dest.push_back({index, f});
+                if (f->async_poll) {
+                    dest.push_back({index, f->async_poll});
+                }
+            }
         }
         if (buckets > 1) {
             // Empty buckets are dropped, except that a unit without any function keeps its

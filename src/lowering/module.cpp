@@ -468,7 +468,7 @@ bool Backend::import_body(const Function& f) {
         // CGU copied it last build). The build reruns without summaries; nothing is stored.
         throw SummaryStale{};
     }
-    if (!f.instance) {
+    if (!f.instance || partition.instances_owned) {
         copies.insert(&f);
     }
     module.declare(signature(f));
@@ -543,10 +543,52 @@ void Backend::run() {
         }
     }
     size_t lowered_unit = SIZE_MAX;
+    size_t current_depth = 0;
+    std::vector<size_t> import_depths;
+    auto base_resolve = std::move(module.resolve);
+    struct RestoreResolve {
+        ModuleBuilder& builder;
+        std::function<std::optional<Callee>(const std::string&)>& prev;
+        ~RestoreResolve() {
+            builder.resolve = std::move(prev);
+        }
+    } restore_resolve{module, base_resolve};
+    module.resolve = [&](const std::string& name) -> std::optional<Callee> {
+        if (partition.cross_unit_inline && current_depth >= 1) {
+            if (const auto found = partition.functions.find(name);
+                found != partition.functions.end() && !found->second->builtin) {
+                const Function& f = *found->second;
+                const auto unit = partition.function_units.find(&f);
+                if (unit != partition.function_units.end() && copied_from(partition, f)) {
+                    const bool must_copy_instance = f.instance && !partition.instances_owned;
+                    const bool must_copy_internal =
+                        !f.instance &&
+                        !cgu_visible(partition, f, partition.unit_buckets[unit->second]);
+                    const bool explicit_inline = f.inline_hint == "inline";
+                    const bool is_std = program.units[unit->second]->shipped_std;
+                    const size_t max_depth = is_std ? 6 : 3;
+                    if (!must_copy_internal && !must_copy_instance && !explicit_inline &&
+                        current_depth >= max_depth) {
+                        if (unit->second != cgu.unit) {
+                            cross_unit_callees.push_back(f.link_name);
+                        }
+                        return signature(f);
+                    }
+                }
+            }
+        }
+        const size_t before = imports.size();
+        auto resolved = base_resolve(name);
+        if (imports.size() > before) {
+            import_depths.resize(imports.size(), current_depth + 1);
+        }
+        return resolved;
+    };
     // L3 (D637): a test is lowered only by `--test`; R6a.1: an extern / builtin is defined by
     // the C side (or the compiler, SA.6): neither is ever queued above.
     const auto lower_one = [&](size_t i) {
         // A copy: lowering may import more bodies, growing `imports`.
+        current_depth = i < cgu.fns.size() ? 0 : import_depths[i - cgu.fns.size()];
         const CguFunction queued = i < cgu.fns.size() ? cgu.fns[i] : imports[i - cgu.fns.size()];
         const auto [index, function] = queued;
         const auto& f = *function;
@@ -629,26 +671,31 @@ void Backend::run() {
         }
         if (!entry_done) {
             entry_done = true;
+            current_depth = 0;
             emit_entry_point();
             continue;
         }
         if (drops < drop_types.size()) {
             // Emitting a child helper can grow the queue.
+            current_depth = 0;
             auto type = drop_types[drops++];
             emit_drop(type);
             continue;
         }
         if (fn_thunks_done < fn_thunk_queue.size()) {
+            current_depth = 0;
             const auto thunk = fn_thunk_queue[fn_thunks_done++];
             emit_fn_pointer_thunk(thunk.first, thunk.second);
             continue;
         }
         if (vendor_done < vendor_queue.size()) {
+            current_depth = 0;
             const auto [row, immediate] = vendor_queue[vendor_done++];
             emit_vendor_thunk(*row, immediate);
             continue;
         }
         if (once_thunks_done < once_thunk_queue.size()) {
+            current_depth = 0;
             const auto thunk = once_thunk_queue[once_thunks_done++];
             emit_once_thunk(thunk);
             continue;
@@ -697,14 +744,16 @@ bool copyable(const Function& f) {
     return f.body && !f.builtin && !f.test && !f.bench && f.c_abi == Function::CAbi::None &&
            !f.async_op && !f.async_body && !f.async_poll;
 }
-// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes
-// (hash_map's probe helpers, SipHash, Layout, utf8::validate), so a CGU never re-lowers a large
-// slice of its imports. A/B (fast-builds-p2.md a3): 1 KB keeps the map twin at 0.98x whole-program
-// and 100k O2 cold at 2.2 s; 4 KB copies transitively until 100k takes 48 s (whole: 33 s).
-constexpr size_t import_bytes = 1024;
-bool small(const Function& f) {
+// Worth copying for inlining: `inline`, or (not `noinline`) at most this many source bytes.
+// Stdlib gets a wider budget (700 B: Map.find is 679 B, SipHash13 403-535 B, while cold growth
+// paths ArrayList.try_reserve 768 B and Map.try_reserve 916 B stay in their owned shard). User
+// modules get a tight leaf budget (192 B) so multi-call functions are not duplicated across CGUs.
+constexpr size_t std_import_bytes = 700;
+constexpr size_t user_import_bytes = 192;
+bool small(const Function& f, bool is_std) {
+    const size_t limit = is_std ? std_import_bytes : user_import_bytes;
     return f.inline_hint == "inline" ||
-           (f.inline_hint != "noinline" && f.span.end - f.span.start <= import_bytes);
+           (f.inline_hint != "noinline" && f.span.end - f.span.start <= limit);
 }
 } // namespace
 // A bucketed unit's functions call across its own buckets (D36); a unit declaring generics has
@@ -729,12 +778,17 @@ std::optional<size_t> copied_from(const Partition& partition, const Function& f)
     if (unit == partition.function_units.end()) {
         return std::nullopt;
     }
-    // An instance no own function placed: always its own copy. An `internal` function of
-    // another unit (reached from a copy): copied whatever its size, so private functions keep
-    // their internal linkage (IPSCCP, dead-argument elimination and specialization in their own
-    // CGU). A visible one: copied only when small.
-    if (!f.instance && cgu_visible(partition, f, partition.unit_buckets[unit->second]) &&
-        !(copyable(f) && small(f))) {
+    // Owned generic instances are already defined (`hidden`) in their owner shard, so only
+    // small ones are copied for inlining; unowned instances (`CRUX_INTERNAL_INSTANCES=copies`)
+    // must still be copied on demand. An `internal` function of another unit (reached from a
+    // copy) is copied whatever its size so private functions keep internal linkage. A visible
+    // function is copied only when small.
+    const bool must_copy_instance = f.instance && !partition.instances_owned;
+    const bool must_copy_internal =
+        !f.instance && !cgu_visible(partition, f, partition.unit_buckets[unit->second]);
+    const bool is_std =
+        unit->second < partition.std_units.size() && partition.std_units[unit->second];
+    if (!must_copy_instance && !must_copy_internal && !(copyable(f) && small(f, is_std))) {
         return std::nullopt;
     }
     return unit->second;

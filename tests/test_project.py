@@ -125,9 +125,10 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(json.loads(timings.read_text())['counters']['cgus_built'],2) # engine + main
 
     def test_opt_level_profile_key_and_flag(self):
-        # P2 a6 (D-P2.35): `[profile.dev] opt-level = 1` builds the fast-dev level (per-module
-        # CGUs + copies like O2: a body edit still rebuilds the caller's copy); each level keeps
-        # its own objects (back to 1 after 0 rebuilds nothing); bad values are PKG0001.
+        # R10 / P2 a6 (D-P2.35): `[profile.dev] opt-level = 1` builds the fast-dev level (owned
+        # instances + no cross-unit body copies, so a body edit keeps early cutoff and rebuilds only
+        # the edited unit); each level (0, 1, 2) keeps its own objects (back to 1 after 0/2 rebuilds
+        # nothing); bad values are PKG0001.
         app=self.new('opt-app')
         manifest=app/'crux.toml'
         manifest.write_text(manifest.read_text()+'\n[profile.dev]\nopt-level = 1\n')
@@ -143,10 +144,13 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(3)[0],0)
         code,counters=build(4)
         self.assertEqual(code,1)
-        self.assertEqual(counters['cgus_built'],2,counters) # engine + main's stale copy
+        self.assertEqual((counters['cgus_built'],counters['cgus_reused']),(1,1),counters) # engine only
         code,counters=build(4,'--opt-level=0')
         self.assertEqual(code,1)
         self.assertEqual(counters['cgus_reused'],0,counters) # O0 has its own keys
+        code,counters=build(4,'--opt-level=2')
+        self.assertEqual(code,1)
+        self.assertEqual(counters['cgus_reused'],0,counters) # O2 has its own keys
         code,counters=build(4)
         self.assertEqual(code,1)
         self.assertEqual(counters['cgus_built'],0,counters) # the O1 objects are still cached
