@@ -17,7 +17,7 @@ import std::slice;
 
 /// A priority queue ordered as a max-heap by `T`'s `ops::Order` (`ops::Reverse<T>` gives a
 /// min-heap).
-pub struct BinaryHeap<T: ops::Order> {
+pub struct BinaryHeap<T: ops::Eq + ops::Order> {
     data: ArrayList<T>;
 }
 
@@ -118,7 +118,7 @@ fn BinaryHeap.sift_up(self: &mut Self, start: usize, var pos: usize) {
         let hole = ptr.add(pos).read();
         while (pos > start) {
             let parent = (pos - 1) / 2;
-            if (!hole.compare(&*ptr.add(parent).cast_const()).is_gt()) {
+            if (!(&hole > &*ptr.add(parent).cast_const())) {
                 break;
             }
             memory::copy_nonoverlapping(
@@ -142,12 +142,10 @@ fn BinaryHeap.sift_down_range(self: &mut Self, var pos: usize, end: usize) {
         let hole = ptr.add(pos).read();
         var child = pos * 2 + 1;
         while (child < end) {
-            if (child + 1 < end && (*ptr.add(child).cast_const()).compare(
-                &*ptr.add(child + 1).cast_const()
-            ).is_lt()) {
+            if (child + 1 < end && &*ptr.add(child).cast_const() < &*ptr.add(child + 1).cast_const()) {
                 child += 1;
             }
-            if (!hole.compare(&*ptr.add(child).cast_const()).is_lt()) {
+            if (!(&hole < &*ptr.add(child).cast_const())) {
                 break;
             }
             memory::copy_nonoverlapping(
@@ -210,7 +208,7 @@ pub fn BinaryHeap.replace_top(self: &mut Self, value: T): T? {
 /// `value` with the root and sifts down (`push_pop`).
 pub fn BinaryHeap.push_pop(self: &mut Self, value: T): T {
     if let top = self.peek() {
-        if (!value.compare(top).is_lt()) {
+        if (!(&value < top)) {
             return move value;
         }
     } else {

@@ -338,39 +338,39 @@ unsafe fn introsort_loop<T, F: Fn(&T, &T): Ordering>(
 }
 
 /// Natural ascending comparator function matching `Fn(&T, &T): Ordering`.
-fn order_cmp<T: ops::Order>(a: &T, b: &T): Ordering {
-    return a.compare(b);
+fn order_cmp<T: ops::Eq + ops::Order>(a: &T, b: &T): Ordering {
+    return ops::compare<T>(a, b);
 }
 
 /// Unstable sort using `T`'s `ops::Order` implementation.
-pub fn sort_order_unstable<T: ops::Order>(view: SliceMut<T>) {
+pub fn sort_order_unstable<T: ops::Eq + ops::Order>(view: SliceMut<T>) {
     sort_unstable_by(move view, order_cmp<T>);
 }
 
 /// Unstable nth-element selection using `T`'s `ops::Order` implementation.
-pub fn select_nth_order_unstable<T: ops::Order>(view: SliceMut<T>, index: usize) {
+pub fn select_nth_order_unstable<T: ops::Eq + ops::Order>(view: SliceMut<T>, index: usize) {
     select_nth_unstable_by(move view, index, order_cmp<T>);
 }
 
 /// Stable merge sort using `T`'s `ops::Order` implementation and `alloc`.
-pub fn try_sort_order_in<T: ops::Order>(view: SliceMut<T>, alloc: &AllocRef) fails AllocError {
+pub fn try_sort_order_in<T: ops::Eq + ops::Order>(view: SliceMut<T>, alloc: &AllocRef) fails AllocError {
     return try_sort_by_in(move view, alloc, order_cmp<T>);
 }
 
 /// Unstable sort by extracted key `key(&elem)`.
-pub fn sort_key_unstable<T, K: ops::Order, F: Fn(&T): K>(view: SliceMut<T>, key: F) {
+pub fn sort_key_unstable<T, K: ops::Eq + ops::Order, F: Fn(&T): K>(view: SliceMut<T>, key: F) {
     sort_unstable_by(
         move view,
         fn(a: &T, b: &T): Ordering {
             let ka = key(a);
             let kb = key(b);
-            return ka.compare(&kb);
+            return ops::compare<K>(&ka, &kb);
         }
     );
 }
 
 /// Stable sort by extracted key `key(&elem)` using `alloc`.
-pub fn try_sort_key_in<T, K: ops::Order, F: Fn(&T): K>(
+pub fn try_sort_key_in<T, K: ops::Eq + ops::Order, F: Fn(&T): K>(
     view: SliceMut<T>,
     alloc: &AllocRef,
     key: F
@@ -381,7 +381,7 @@ pub fn try_sort_key_in<T, K: ops::Order, F: Fn(&T): K>(
         fn(a: &T, b: &T): Ordering {
             let ka = key(a);
             let kb = key(b);
-            return ka.compare(&kb);
+            return ops::compare<K>(&ka, &kb);
         }
     );
 }

@@ -438,7 +438,7 @@ pub fn Deque.retain<F: Fn(&T): bool>(self: &mut Self, keep: F) {
 pub fn Deque<T: ops::Eq>.contains(self: &Self, value: &T): bool {
     var i: usize = 0;
     while (i < self.count) {
-        if (self[i].eq(value)) {
+        if (&self[i] == value) {
             return true;
         }
         i += 1;
@@ -456,7 +456,7 @@ pub fn Deque<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
     }
     var i: usize = 0;
     while (i < self.count) {
-        if (!self[i].eq(&other[i])) {
+        if (!(&self[i] == &other[i])) {
             return false;
         }
         i += 1;
@@ -545,7 +545,7 @@ pub fn Deque.make_contiguous(self: &mut Self): SliceMut<T> from self {
         let free = self.room - self.count;
         if (free >= first_len) {
             unsafe {
-                memory::copy_nonoverlapping(
+                memory::copy(
                     self.ptr.cast_const(),
                     self.ptr.add(first_len),
                     second_len

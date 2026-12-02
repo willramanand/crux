@@ -564,7 +564,7 @@ pub fn Slice.binary_search_by<F: Fn(&T): ops::Ordering>(self: Self, f: F): Searc
 
 /// Binary-searches a view sorted by key `key(&elem)` for `target` (Rust
 /// `[T]::binary_search_by_key`).
-pub fn Slice.binary_search_by_key<K: ops::Order, F: Fn(&T): K>(
+pub fn Slice.binary_search_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(
     self: Self,
     target: &K,
     key: F
@@ -574,37 +574,29 @@ pub fn Slice.binary_search_by_key<K: ops::Order, F: Fn(&T): K>(
     while (lo < hi) {
         let mid = lo + (hi - lo) / 2;
         let k = key(&self[mid]);
-        match (k.compare(target)) {
-            .less => {
-                lo = mid + 1;
-            }
-            .greater => {
-                hi = mid;
-            }
-            .equal => {
-                return Search.found { index: mid };
-            }
+        if (&k < target) {
+            lo = mid + 1;
+        } else if (&k > target) {
+            hi = mid;
+        } else {
+            return Search.found { index: mid };
         }
     }
     return Search.missing { insert_at: lo };
 }
 
 /// Binary-searches a sorted view for `target` (Rust `[T]::binary_search`).
-pub fn Slice<T: ops::Order>.binary_search(self: Self, target: &T): Search {
+pub fn Slice<T: ops::Eq + ops::Order>.binary_search(self: Self, target: &T): Search {
     var lo: usize = 0;
     var hi = self.len();
     while (lo < hi) {
         let mid = lo + (hi - lo) / 2;
-        match (self[mid].compare(target)) {
-            .less => {
-                lo = mid + 1;
-            }
-            .greater => {
-                hi = mid;
-            }
-            .equal => {
-                return Search.found { index: mid };
-            }
+        if (&self[mid] < target) {
+            lo = mid + 1;
+        } else if (&self[mid] > target) {
+            hi = mid;
+        } else {
+            return Search.found { index: mid };
         }
     }
     return Search.missing { insert_at: lo };
@@ -623,10 +615,10 @@ pub fn Slice.is_sorted_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F):
 }
 
 /// True when the view is sorted in ascending `ops::Order` order (Rust `[T]::is_sorted`).
-pub fn Slice<T: ops::Order>.is_sorted(self: Self): bool {
+pub fn Slice<T: ops::Eq + ops::Order>.is_sorted(self: Self): bool {
     var i: usize = 1;
     while (i < self.len()) {
-        if (self[i - 1].compare(&self[i]).is_gt()) {
+        if (&self[i - 1] > &self[i]) {
             return false;
         }
         i += 1;
@@ -635,11 +627,11 @@ pub fn Slice<T: ops::Order>.is_sorted(self: Self): bool {
 }
 
 /// Lexicographically compares two views element-by-element (Rust `[T]::cmp`).
-pub fn Slice<T: ops::Order>.compare(self: Self, other: Slice<T>): ops::Ordering {
+pub fn Slice<T: ops::Eq + ops::Order>.compare(self: Self, other: Slice<T>): ops::Ordering {
     let n = if (self.len() < other.len()) { self.len() } else { other.len() };
     var i: usize = 0;
     while (i < n) {
-        let ord = self[i].compare(&other[i]);
+        let ord = ops::compare<T>(&self[i], &other[i]);
         if (!ord.is_eq()) {
             return ord;
         }
@@ -864,7 +856,7 @@ pub fn SliceMut.chunks_mut(self: Self, size: usize): ChunksMut<T> from self {
 
 /// Sorts the view in place without preserving equal-element order (zero allocations,
 /// O(n log n) worst case, Rust `[T]::sort_unstable`).
-pub fn SliceMut<T: ops::Order>.sort_unstable(self: Self) {
+pub fn SliceMut<T: ops::Eq + ops::Order>.sort_unstable(self: Self) {
     slice_sort::sort_order_unstable<T>(move self);
 }
 
@@ -876,14 +868,14 @@ pub fn SliceMut.sort_unstable_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compa
 
 /// Sorts the view in place by extracted key `key(&elem)` without preserving equal-element order
 /// (zero allocations, Rust `[T]::sort_unstable_by_key`).
-pub fn SliceMut.sort_unstable_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) {
+pub fn SliceMut.sort_unstable_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F) {
     slice_sort::sort_key_unstable<T, K, F>(move self, move key);
 }
 
 /// Reorders elements so `view[index]` equals what would sit at `index` if sorted, with all
 /// earlier elements <= `view[index]` and later elements >= `view[index]` (O(n) average, zero
 /// allocations, Rust `[T]::select_nth_unstable`).
-pub fn SliceMut<T: ops::Order>.select_nth_unstable(self: Self, index: usize) {
+pub fn SliceMut<T: ops::Eq + ops::Order>.select_nth_unstable(self: Self, index: usize) {
     slice_sort::select_nth_order_unstable<T>(move self, index);
 }
 
@@ -898,12 +890,12 @@ pub fn SliceMut.select_nth_unstable_by<F: Fn(&T, &T): ops::Ordering>(
 
 /// Stable sort using `alloc` for scratch memory (`<= n/2` elements; returns `AllocError` on
 /// failure leaving elements as a valid permutation).
-pub fn SliceMut<T: ops::Order>.try_sort_in(self: Self, alloc: &AllocRef) fails AllocError {
+pub fn SliceMut<T: ops::Eq + ops::Order>.try_sort_in(self: Self, alloc: &AllocRef) fails AllocError {
     return slice_sort::try_sort_order_in<T>(move self, alloc);
 }
 
 /// `try_sort_in`; stops the program on allocation failure (D830).
-pub fn SliceMut<T: ops::Order>.sort_in(self: Self, alloc: &AllocRef) {
+pub fn SliceMut<T: ops::Eq + ops::Order>.sort_in(self: Self, alloc: &AllocRef) {
     let sorted = match self.try_sort_in(alloc) {
         ok() => true,
         err(e) => false,
@@ -912,7 +904,7 @@ pub fn SliceMut<T: ops::Order>.sort_in(self: Self, alloc: &AllocRef) {
 }
 
 /// Stable sort on the global heap, returning `AllocError` on scratch allocation failure.
-pub fn SliceMut<T: ops::Order>.try_sort(self: Self) fails AllocError {
+pub fn SliceMut<T: ops::Eq + ops::Order>.try_sort(self: Self) fails AllocError {
     let heap = AllocRef.heap();
     return slice_sort::try_sort_order_in<T>(move self, &heap);
 }
@@ -930,7 +922,7 @@ pub fn SliceMut<T: ops::Order>.try_sort(self: Self) fails AllocError {
 ///     }
 ///     return 0;
 /// }
-pub fn SliceMut<T: ops::Order>.sort(self: Self) {
+pub fn SliceMut<T: ops::Eq + ops::Order>.sort(self: Self) {
     let heap = AllocRef.heap();
     self.sort_in(&heap);
 }
@@ -971,13 +963,13 @@ pub fn SliceMut.sort_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F) {
 }
 
 /// Stable sort by extracted key `key(&elem)`, returning `AllocError` on scratch failure.
-pub fn SliceMut.try_sort_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) fails AllocError {
+pub fn SliceMut.try_sort_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F) fails AllocError {
     let heap = AllocRef.heap();
     return slice_sort::try_sort_key_in<T, K, F>(move self, &heap, move key);
 }
 
 /// Stable sort by extracted key `key(&elem)` on the global heap (Rust `[T]::sort_by_key`).
-pub fn SliceMut.sort_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) {
+pub fn SliceMut.sort_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F) {
     let heap = AllocRef.heap();
     let sorted = match slice_sort::try_sort_key_in<T, K, F>(move self, &heap, move key) {
         ok() => true,

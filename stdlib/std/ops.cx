@@ -243,16 +243,34 @@ pub struct Reverse<T> {
 }
 
 Reverse<T: Eq> impl Eq;
-Reverse<T: Order> impl Order;
+Reverse<T: Eq + Order> impl Order;
 
 /// `a == b` on wrapped values.
 pub fn Reverse<T: Eq>.eq(self: &Self, other: &Self): bool {
     return self.value.eq(&other.value);
 }
 
-/// Reversed comparison (`other.value.compare(&self.value)`).
-pub fn Reverse<T: Order>.compare(self: &Self, other: &Self): Ordering {
-    return other.value.compare(&self.value);
+/// Reversed comparison (`other` vs `self`).
+pub fn Reverse<T: Eq + Order>.compare(self: &Self, other: &Self): Ordering {
+    if (&other.value < &self.value) {
+        return Ordering.less;
+    }
+    if (&other.value > &self.value) {
+        return Ordering.greater;
+    }
+    return Ordering.equal;
+}
+
+/// Three-way comparison via `ops::Order` (`<` / `>`, Rust `Ord::cmp`). Works for both built-in
+/// scalars and user `Order` types.
+pub fn compare<T: Eq + Order>(a: &T, b: &T): Ordering {
+    if (a < b) {
+        return Ordering.less;
+    }
+    if (a > b) {
+        return Ordering.greater;
+    }
+    return Ordering.equal;
 }
 
 /// Returns the lesser of `a` and `b`; returns `a` when both compare equal (Rust `std::cmp::min`).
@@ -268,28 +286,28 @@ pub fn Reverse<T: Order>.compare(self: &Self, other: &Self): Ordering {
 ///     }
 ///     return 0;
 /// }
-pub fn min<T: Order>(a: T, b: T): T {
-    if (!a.compare(&b).is_gt()) {
+pub fn min<T: Eq + Order>(a: T, b: T): T {
+    if (!(&a > &b)) {
         return move a;
     }
     return move b;
 }
 
 /// Returns the greater of `a` and `b`; returns `b` when both compare equal (Rust `std::cmp::max`).
-pub fn max<T: Order>(a: T, b: T): T {
-    if (a.compare(&b).is_gt()) {
+pub fn max<T: Eq + Order>(a: T, b: T): T {
+    if (&a > &b) {
         return move a;
     }
     return move b;
 }
 
 /// Restricts `value` to the inclusive range `[lo, hi]` (Rust `Ord::clamp`). Panics if `lo > hi`.
-pub fn clamp<T: Order>(value: T, lo: T, hi: T): T {
-    assert(!hi.compare(&lo).is_lt(), "ops::clamp: lo must be <= hi");
-    if (value.compare(&lo).is_lt()) {
+pub fn clamp<T: Eq + Order>(value: T, lo: T, hi: T): T {
+    assert(!(&hi < &lo), "ops::clamp: lo must be <= hi");
+    if (&value < &lo) {
         return move lo;
     }
-    if (value.compare(&hi).is_gt()) {
+    if (&value > &hi) {
         return move hi;
     }
     return move value;
