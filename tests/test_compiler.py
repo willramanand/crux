@@ -47099,6 +47099,257 @@ fn main(): i32 {
             with self.subTest(mode=mode):
                 self.native(program, 0, mode=mode, build_timeout=90)
 
+    def test_r5d_iter_adaptors(self):
+        program = (
+            "module main;\n"
+            "import std::atomic::Atomic;\n"
+            "import std::collection;\n"
+            "import std::iter;\n"
+            "import std::memory::AllocRef;\n"
+            "import std::memory::Heap;\n"
+            "import std::memory::testing::Counting;\n"
+            "import std::memory::testing::Failing;\n"
+            "import std::ops;\n"
+            "import std::slice;\n"
+            "import std::sync::AtomicShared;\n"
+            "struct Boxed { v: i32; live: AtomicShared<Atomic<i32>>; }\n"
+            "fn Boxed.make(v: i32, live: &AtomicShared<Atomic<i32>>): Boxed {\n"
+            "    discard live.get().fetch_add_wrapping(1);\n"
+            "    return Boxed { v: v, live: live.clone() };\n"
+            "}\n"
+            "drop fn Boxed(self: &mut Boxed) {\n"
+            "    discard self.live.get().fetch_sub_wrapping(1);\n"
+            "}\n"
+            "fn check_iter(): i32 {\n"
+            "    // 1. Fluent chain with FnMut filter + Fn map + skip/take + fold\n"
+            "    {\n"
+            "        let arr: i32[6] = [-2, 1, 2, 3, 4, 5];\n"
+            "        var calls: i32 = 0;\n"
+            "        let res = iter::from(arr[0..6].iter())\n"
+            "            .filter(fn(x: &&i32): bool { calls += 1; return **x > 0; })\n"
+            "            .map(fn(x: &i32): i32 => *x * 10)\n"
+            "            .skip(1)\n"
+            "            .take(3)\n"
+            "            .fold(0, fn(acc: i32, x: i32): i32 => acc + x);\n"
+            "        if (res != 90 || calls != 5) { return 1; }\n"
+            "    }\n"
+            "    // 2. SliceIter + SliceIterMut DoubleEnded/rev + find/enumerate/into_inner\n"
+            "    var xs = collection::ArrayList<i32>.new();\n"
+            "    xs.push(1);\n"
+            "    xs.push(2);\n"
+            "    xs.push(3);\n"
+            "    let rev_sum = iter::from(xs.iter())\n"
+            "        .rev()\n"
+            "        .enumerate()\n"
+            "        .fold(0, fn(acc: i32, p: (usize, &i32)): i32 => acc + (p.0 as i32 + 1) * (*p.1));\n"
+            "    if (rev_sum != 10) { return 2; }\n"
+            "    for (x in iter::from(xs.iter_mut()).rev()) { *x += 100; }\n"
+            "    if (xs[0] != 101 || xs[1] != 102 || xs[2] != 103) { return 3; }\n"
+            "    if let p = iter::from(xs.iter()).find(fn(x: &&i32): bool => **x == 102) {\n"
+            "        if (*p != 102) { return 4; }\n"
+            "    } else { return 4; }\n"
+            "    // 3. DequeIter/DequeIterMut DoubleEnded + repeat/once/empty/chain/step_by\n"
+            "    var dq = collection::Deque<i32>.new();\n"
+            "    dq.push_back(10);\n"
+            "    dq.push_back(20);\n"
+            "    dq.push_front(5);\n"
+            "    let dq_rev = iter::from(dq.iter())\n"
+            "        .rev()\n"
+            "        .map(fn(x: &i32): i32 => *x)\n"
+            "        .fold(0, fn(acc: i32, x: i32): i32 => acc * 100 + x);\n"
+            "    if (dq_rev != 201005) { return 5; }\n"
+            "    for (p in iter::from(dq.iter_mut()).rev()) { *p += 1; }\n"
+            "    if (dq[0] != 6 || dq[2] != 21) { return 6; }\n"
+            "    let c1 = iter::from(iter::once<i32>(7)).chain(iter::once<i32>(8)).step_by(1).count();\n"
+            "    if (c1 != 2) { return 7; }\n"
+            "    if (iter::from(iter::empty<i32>()).rev().count() != 0) { return 8; }\n"
+            "    if (iter::from(iter::repeat<i32>(4)).take(3).fold(0, fn(a: i32, b: i32): i32 => a + b) != 12) {\n"
+            "        return 9;\n"
+            "    }\n"
+            "    // 4. filter_map, skip_while, take_while, zip, last, reduce, min/max, FrozenList rev\n"
+            "    let fm = iter::from(iter::range(0, 6))\n"
+            "        .skip_while(fn(u: &usize): bool => *u < 2)\n"
+            "        .filter_map(fn(u: usize): i32? {\n"
+            "            if (u % 2 == 0) { return (u * 3) as i32; }\n"
+            "            return null;\n"
+            "        })\n"
+            "        .fold(0, fn(acc: i32, v: i32): i32 => acc + v);\n"
+            "    if (fm != 18) { return 10; }\n"
+            "    if let zv = iter::from(iter::range(1, 4)).zip(iter::range(10, 20))\n"
+            "            .map(fn(p: (usize, usize)): usize => p.0 * p.1).last() {\n"
+            "        if (zv != 36) { return 11; }\n"
+            "    } else { return 11; }\n"
+            "    var mapped = collection::ArrayList<i32>.from_iter_with(\n"
+            "        iter::range(1, 5), fn(u: usize): i32 => (u * u) as i32);\n"
+            "    mapped.extend_with(iter::range(5, 7), fn(u: usize): i32 => (u * 2) as i32);\n"
+            "    let fl = (move mapped).freeze();\n"
+            "    if let fr = iter::from(fl.iter()).rev()\n"
+            "            .take_while(fn(x: &&i32): bool => **x > 5)\n"
+            "            .map(fn(x: &i32): i32 => *x)\n"
+            "            .reduce(fn(a: i32, b: i32): i32 => a + b) {\n"
+            "        if (fr != 47) { return 12; }\n"
+            "    } else { return 12; }\n"
+            "    // 5. any, all, position, nth, into_inner, min_by, max_by, min_by_key, max_by_key\n"
+            "    var itm = iter::from(iter::range(10, 15));\n"
+            "    if (!itm.any(fn(u: usize): bool => u == 11)) { return 13; }\n"
+            "    if let pos = itm.position(fn(u: usize): bool => u == 13) {\n"
+            "        if (pos != 1) { return 14; }\n"
+            "    } else { return 14; }\n"
+            "    if let nv = itm.nth(0) {\n"
+            "        if (nv != 14) { return 15; }\n"
+            "    } else { return 15; }\n"
+            "    if (!iter::from(iter::range(2, 5)).all(fn(u: usize): bool => u >= 2)) { return 16; }\n"
+            "    var raw = iter::from(iter::range(0, 2)).into_inner();\n"
+            "    if let rv = raw.next() { if (rv != 0) { return 17; } } else { return 17; }\n"
+            "    if let mv = iter::from(iter::range(3, 8)).min_by(fn(a: &usize, b: &usize): ops::Ordering => a.compare(b)) {\n"
+            "        if (mv != 3) { return 18; }\n"
+            "    } else { return 18; }\n"
+            "    if let mx = iter::from(iter::range(3, 8)).max_by(fn(a: &usize, b: &usize): ops::Ordering => a.compare(b)) {\n"
+            "        if (mx != 7) { return 19; }\n"
+            "    } else { return 19; }\n"
+            "    if let mk = iter::from(iter::range(3, 8)).min_by_key(fn(a: &usize): i64 => -(*a as i64)) {\n"
+            "        if (mk != 7) { return 20; }\n"
+            "    } else { return 20; }\n"
+            "    if let xk = iter::from(iter::range(3, 8)).max_by_key(fn(a: &usize): i64 => -(*a as i64)) {\n"
+            "        if (xk != 3) { return 21; }\n"
+            "    } else { return 21; }\n"
+            "    // 6. ArrayList.try_from_iter_in_with + try_extend_with OOM cleanup check\n"
+            "    let live = AtomicShared.new(Atomic<i32>.new(0));\n"
+            "    let fail_alloc = AtomicShared.new(Counting.new(Failing.new(Heap {}, 1)));\n"
+            "    {\n"
+            "        match collection::ArrayList<Boxed>.try_from_iter_in_with(\n"
+            "            AllocRef.shared(fail_alloc.clone()),\n"
+            "            iter::range(0, 6),\n"
+            "            fn(u: usize): Boxed => Boxed.make(u as i32, &live)\n"
+            "        ) {\n"
+            "            ok(xs2) => { discard move xs2; return 22; },\n"
+            "            err(_) => {},\n"
+            "        }\n"
+            "    }\n"
+            "    if (live.get().load() != 0 || fail_alloc.get().live_blocks() != 0) { return 23; }\n"
+            "    var for_fn_mut = 0;\n"
+            "    iter::from(iter::range(1, 5)).for_each(fn(u: usize) { for_fn_mut += u as i32; });\n"
+            "    if (for_fn_mut != 10) { return 24; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return check_iter(); }\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode, build_timeout=90)
+
+    def test_r5d_iter_borrow_and_bound_errors(self):
+        cases = {
+            "mutate captured var while iter live": (
+                "import std::iter;\nimport std::slice;\n"
+                "fn main(): i32 {\n"
+                "    var xs: i32[3] = [1, 2, 3];\n"
+                "    var bias = 1;\n"
+                "    var it = iter::from(xs[0..3].iter()).map(fn(x: &i32): i32 => *x + bias);\n"
+                "    bias = 2;\n"
+                "    return it.fold(0, fn(a: i32, b: i32): i32 => a + b);\n"
+                "}\n",
+                "E0202",
+            ),
+            "mutate slice while iter live": (
+                "import std::iter;\nimport std::slice;\n"
+                "fn main(): i32 {\n"
+                "    var xs: i32[3] = [1, 2, 3];\n"
+                "    var it = iter::from(xs[0..3].iter());\n"
+                "    xs[0] = 9;\n"
+                "    return it.fold(0, fn(a: i32, b: &i32): i32 => a + *b);\n"
+                "}\n",
+                "E0202",
+            ),
+            "wrong closure sig on ref struct": (
+                "import std::iter;\nimport std::slice;\n"
+                "fn main(): i32 {\n"
+                "    let xs: i32[2] = [1, 2];\n"
+                "    let m = iter::map(xs[0..2].iter(), fn(x: i32): i32 => x);\n"
+                "    discard move m;\n"
+                "    return 0;\n"
+                "}\n",
+                "E0414",
+            ),
+            "FnMut closure passed to Fn ref struct": (
+                "ref struct Hold<ref F: Fn(i32): i32> { f: F; }\n"
+                "fn main(): i32 {\n"
+                "    var n = 0;\n"
+                "    let h = Hold { f: fn(x: i32): i32 { n += 1; return x + n; } };\n"
+                "    discard move h;\n"
+                "    return 0;\n"
+                "}\n",
+                "E0414",
+            ),
+            "reset SliceIterMut while split item live": (
+                "import std::collection::ArrayList;\nimport std::iter::Iterator;\n"
+                "fn main(): i32 {\n"
+                "    var xs = ArrayList<i32>.new();\n"
+                "    xs.push(1);\n"
+                "    xs.push(2);\n"
+                "    var it = xs.iter_mut();\n"
+                "    let first = it.next();\n"
+                "    it = xs.iter_mut();\n"
+                "    if let p = move first { return *p; }\n"
+                "    return 0;\n"
+                "}\n",
+                "E0202",
+            ),
+        }
+        for name, (body, code) in cases.items():
+            for frontend in ("cxx", "crux"):
+                with self.subTest(name=name, frontend=frontend):
+                    source = self.fixture("module main;\n" + body)
+                    result = self.invoke("check", source, "--format", "json", f"--frontend={frontend}")
+                    data = self.envelope(result)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(data["status"], "error")
+                    self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+
+    def test_r5d_iter_o2_fusion(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        source = (
+            "module main;\n"
+            "import std::iter;\n"
+            "import std::slice;\n"
+            "noinline fn sum_chain(xs: Slice<i32>): i32 {\n"
+            "    return iter::from(xs.iter())\n"
+            "        .filter(fn(x: &&i32): bool => **x > 0)\n"
+            "        .map(fn(x: &i32): i32 => *x * 3 + 1)\n"
+            "        .fold(0, fn(acc: i32, v: i32): i32 => acc + v);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let arr: i32[5] = [-3, 1, 0, 2, 4];\n"
+            "    return sum_chain(arr[0..5]) - 24;\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.cx"
+            path.write_text(source, encoding="utf-8")
+            exe = Path(directory) / ("m.exe" if os.name == "nt" else "m")
+            cache = Path(directory) / "cache"
+            result = self.invoke("build", str(path), "-o", str(exe),
+                                 "--release", "--emit-llvm", "--cache-root", str(cache))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            run = subprocess.run([str(exe)], capture_output=True)
+            self.assertEqual(run.returncode, 0)
+            target_ll = next(
+                (p for p in sorted(cache.rglob("*.ll")) if "crux_fn_main$sum_chain" in p.read_text(encoding="utf-8")),
+                None,
+            )
+            self.assertIsNotNone(target_ll)
+            optimized = Path(directory) / "main.o2.ll"
+            subprocess.run([clang, "-O2", "-S", "-emit-llvm", "-Wno-override-module",
+                            str(target_ll), "-o", str(optimized)], check=True)
+            body = function_body(optimized.read_text(encoding="utf-8"), '"crux_fn_main$sum_chain"')
+            self.assertNotRegex(body, r"\bcall\b[^\n@]*%")
+            self.assertNotIn("@crux_fn_std.iter", body)
+            self.assertNotIn("@crux_fn_main$$closure", body)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

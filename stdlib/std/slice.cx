@@ -142,6 +142,28 @@ pub fn split_first_mut<T>(view: SliceMut<T>): SplitFirstMut<T> {
     }
 }
 
+/// The last element of an exclusive view and the elements before it: the result of
+/// `split_last_mut`.
+pub ref struct SplitLastMut<T> {
+    /// The last element.
+    pub last: &mut T;
+    /// Every element before `last` (empty for a one-element view).
+    pub rest: SliceMut<T>;
+}
+
+/// Splits `view` into its last element and the prefix before it, both writable at once
+/// (`[T]::split_last_mut`). Panics when `view` is empty.
+pub fn split_last_mut<T>(view: SliceMut<T>): SplitLastMut<T> {
+    let n = view.len();
+    let tail = &raw mut view[n - 1];
+    let head = data_mut<T>(view[0..n - 1]);
+    unsafe {
+        let last = SliceMut.from_raw_parts_split(view, tail, 1);
+        let rest = SliceMut.from_raw_parts_split(view, head, n - 1);
+        return { last: &mut last[0], rest: move rest };
+    }
+}
+
 /// Cuts `view` at `mid` into two halves writable at once: `left` holds elements `0..mid`,
 /// `right` the rest (Rust `[T]::split_at_mut`). Panics (index out of bounds) unless `mid <=
 /// view.len()`. The halves keep `view`'s exclusive loan.
@@ -678,11 +700,12 @@ pub fn SliceMut.rotate_right(self: Self, k: usize) {
 }
 
 /// Iterator over shared element references (`Slice.iter`).
-pub ref struct SliceIter<T> impl iter::Iterator {
+pub ref struct SliceIter<T> impl iter::Iterator, iter::DoubleEnded {
     rest: Slice<T>;
 }
 
 type SliceIter.Item = &T;
+type SliceIter.BackItem = &T;
 
 /// The next element reference, or `null` at the end.
 pub fn SliceIter.next(self: &mut Self): &T? from self.rest {
@@ -695,17 +718,29 @@ pub fn SliceIter.next(self: &mut Self): &T? from self.rest {
     return first;
 }
 
+/// The previous element reference from the back, or `null` at the end.
+pub fn SliceIter.next_back(self: &mut Self): &T? from self.rest {
+    let n = self.rest.len();
+    if (n == 0) {
+        return null;
+    }
+    let last = &self.rest[n - 1];
+    self.rest = self.rest[0..n - 1];
+    return last;
+}
+
 /// Iterator over a view's elements by shared reference (`for (x in view.iter())`).
 pub fn Slice.iter(self: Self): SliceIter<T> from self {
     return SliceIter<T> { rest: self };
 }
 
 /// Iterator over disjoint writable element references (`SliceMut.iter_mut`).
-pub ref struct SliceIterMut<T> impl iter::Iterator {
+pub ref struct SliceIterMut<T> impl iter::Iterator, iter::DoubleEnded {
     rest: SliceMut<T>;
 }
 
 type SliceIterMut.Item = &mut T;
+type SliceIterMut.BackItem = &mut T;
 
 /// The next writable element reference, or `null` at the end.
 pub fn SliceIterMut.next(self: &mut Self): &mut T? from self.rest {
@@ -715,6 +750,16 @@ pub fn SliceIterMut.next(self: &mut Self): &mut T? from self.rest {
     let s = split_first_mut<T>(move self.rest);
     self.rest = move s.rest;
     return move s.first;
+}
+
+/// The previous writable element reference from the back, or `null` at the end.
+pub fn SliceIterMut.next_back(self: &mut Self): &mut T? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = split_last_mut<T>(move self.rest);
+    self.rest = move s.rest;
+    return move s.last;
 }
 
 /// Iterator over a writable view's elements by exclusive reference (`for (x in view.iter_mut())`).

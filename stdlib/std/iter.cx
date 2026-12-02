@@ -1,14 +1,784 @@
-/// Iteration protocol (L1, core-ergonomics.md section 1, D631). `for (x in it)` over any value
-/// whose type implements `Iterator` lowers to `while let x = it.next() { }`; a type with
-/// `iter()` / `iter_mut()` returning one is iterated through that. Arrays, views, ranges and
-/// containers with `as_slice()` take the compiler's index-loop fast path instead.
+/// Iteration protocol (`Iterator`, `DoubleEnded`), sources, lazy zero-allocation adaptors,
+/// consumers, and fluent chaining (`iter::from`), L1 / R5d.1 (D631, D-R5c.4).
 ///
 /// Iterators over a container are `ref struct`s holding a loan on it; their items borrow the
 /// container (`&T from self.<field>`), so mutating the container while one lives is E0202.
 module std::iter;
 
+import std::memory;
+import std::ops;
+
 /// A source of items, one per `next` call until it returns `null`.
 pub interface Iterator {
     ref type Item;
     fn next(self: &mut Self): Self.Item?;
+}
+
+/// An iterator able to yield elements from both ends (`next` and `next_back`).
+pub interface DoubleEnded {
+    ref type BackItem;
+    fn next_back(self: &mut Self): Self.BackItem?;
+}
+
+/// An iterator that immediately yields `null`.
+pub struct Empty<T> impl Iterator, DoubleEnded {}
+
+type Empty.Item = T;
+type Empty.BackItem = T;
+
+/// Always returns `null`.
+pub fn Empty.next(self: &mut Self): T? {
+    return null;
+}
+
+/// Always returns `null`.
+pub fn Empty.next_back(self: &mut Self): T? {
+    return null;
+}
+
+/// Creates an empty iterator yielding nothing (`iter::empty<T>()`).
+pub fn empty<T>(): Empty<T> {
+    return Empty<T> {};
+}
+
+/// An iterator that yields a single element once.
+pub struct Once<T> impl Iterator, DoubleEnded {
+    value: T?;
+}
+
+type Once.Item = T;
+type Once.BackItem = T;
+
+/// Yields the stored element on the first call, then `null`.
+pub fn Once.next(self: &mut Self): T? {
+    return memory::replace(&mut self.value, null);
+}
+
+/// Yields the stored element from the back on the first call, then `null`.
+pub fn Once.next_back(self: &mut Self): T? {
+    return memory::replace(&mut self.value, null);
+}
+
+/// Creates an iterator that yields `value` exactly once.
+pub fn once<T>(value: T): Once<T> {
+    return Once<T> { value: move value };
+}
+
+/// An endless iterator that repeatedly yields copies of `value`.
+pub struct Repeat<T: Copy> impl Iterator {
+    value: T;
+}
+
+type Repeat.Item = T;
+
+/// Returns a copy of the repeated value.
+pub fn Repeat.next(self: &mut Self): T? {
+    return self.value;
+}
+
+/// Creates an iterator that endlessly yields copies of `value`.
+pub fn repeat<T: Copy>(value: T): Repeat<T> {
+    return Repeat<T> { value: value };
+}
+
+/// Half-open ascending `usize` iterator (`start..end`) supporting both `Iterator` and `DoubleEnded`.
+pub struct RangeIter impl Iterator, DoubleEnded {
+    cur: usize;
+    end: usize;
+}
+
+type RangeIter.Item = usize;
+type RangeIter.BackItem = usize;
+
+/// Yields the next ascending integer in `[cur, end)`, or `null` when empty.
+pub fn RangeIter.next(self: &mut Self): usize? {
+    if (self.cur >= self.end) {
+        return null;
+    }
+    let v = self.cur;
+    self.cur = v + 1;
+    return v;
+}
+
+/// Yields the next descending integer from the back in `[cur, end)`, or `null` when empty.
+pub fn RangeIter.next_back(self: &mut Self): usize? {
+    if (self.cur >= self.end) {
+        return null;
+    }
+    self.end -= 1;
+    return self.end;
+}
+
+/// Creates a double-ended iterator yielding `start, start + 1, ..., end - 1` (empty when `start >= end`).
+pub fn range(start: usize, end: usize): RangeIter {
+    let clamped = if (start > end) { end } else { start };
+    return RangeIter { cur: clamped, end: end };
+}
+
+/// Lazy transforming iterator (`iter::map`).
+pub ref struct Map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U> impl Iterator {
+    state: (I, F);
+}
+
+type Map.Item = U;
+
+/// Pulls the next item from the inner iterator and applies the mapping closure.
+pub fn Map.next(self: &mut Self): U? from self.state {
+    if let item = self.state.0.next() {
+        return (self.state.1)(move item);
+    }
+    return null;
+}
+
+/// Lazy filtering iterator (`iter::filter`).
+pub ref struct Filter<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator {
+    inner: I;
+    pred: P;
+}
+
+type Filter.Item = I.Item;
+
+/// Advances until `pred(&item)` returns `true`, or returns `null`.
+pub fn Filter.next(self: &mut Self): I.Item? from self.inner {
+    while let item = self.inner.next() {
+        if ((self.pred)(&item)) {
+            return move item;
+        }
+    }
+    return null;
+}
+
+/// Lazy filter-and-map iterator (`iter::filter_map`).
+pub ref struct FilterMap<ref I: Iterator, ref U, ref F: FnMut(I.Item): U?> impl Iterator {
+    state: (I, F);
+}
+
+type FilterMap.Item = U;
+
+/// Advances until `f(item)` returns a non-`null` value, or returns `null`.
+pub fn FilterMap.next(self: &mut Self): U? from self.state {
+    while let item = self.state.0.next() {
+        if let mapped = (self.state.1)(move item) {
+            return move mapped;
+        }
+    }
+    return null;
+}
+
+/// Lazy iterator yielding `(index, item)` pairs (`iter::enumerate`).
+pub ref struct Enumerate<ref I: Iterator> impl Iterator {
+    inner: I;
+    idx: usize;
+}
+
+type Enumerate.Item = (usize, I.Item);
+
+/// Yields `(idx, item)` starting at `0`, incrementing on each yielded item.
+pub fn Enumerate.next(self: &mut Self): (usize, I.Item)? from self.inner {
+    if let item = self.inner.next() {
+        let i = self.idx;
+        self.idx = i + 1;
+        return (i, move item);
+    }
+    return null;
+}
+
+/// Lazy lock-step pair iterator (`iter::zip`), ending when either input ends.
+pub ref struct Zip<ref A: Iterator, ref B: Iterator> impl Iterator {
+    pair: (A, B);
+}
+
+type Zip.Item = (A.Item, B.Item);
+
+/// Pulls one item from each input and yields `(a, b)`, or `null` if either ends.
+pub fn Zip.next(self: &mut Self): (A.Item, B.Item)? from self.pair {
+    if let a = self.pair.0.next() {
+        if let b = self.pair.1.next() {
+            return (move a, move b);
+        }
+    }
+    return null;
+}
+
+/// Lazy prefix iterator (`iter::take`) yielding at most `remaining` items.
+pub ref struct Take<ref I: Iterator> impl Iterator {
+    inner: I;
+    remaining: usize;
+}
+
+type Take.Item = I.Item;
+
+/// Yields the next item while `remaining > 0`, otherwise `null`.
+pub fn Take.next(self: &mut Self): I.Item? from self.inner {
+    if (self.remaining == 0) {
+        return null;
+    }
+    self.remaining -= 1;
+    return self.inner.next();
+}
+
+/// Lazy suffix iterator (`iter::skip`) skipping up to `remaining` leading items.
+pub ref struct Skip<ref I: Iterator> impl Iterator {
+    inner: I;
+    remaining: usize;
+}
+
+type Skip.Item = I.Item;
+
+/// Discards `remaining` items on the first call, then yields remaining items from `inner`.
+pub fn Skip.next(self: &mut Self): I.Item? from self.inner {
+    while (self.remaining > 0) {
+        if let skipped = self.inner.next() {
+            self.remaining -= 1;
+        } else {
+            self.remaining = 0;
+            return null;
+        }
+    }
+    return self.inner.next();
+}
+
+/// Lazy prefix iterator (`iter::take_while`) stopping permanently on the first `false` predicate.
+pub ref struct TakeWhile<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator {
+    inner: I;
+    pred: P;
+    done: bool;
+}
+
+type TakeWhile.Item = I.Item;
+
+/// Yields items while `pred(&item)` holds, then returns `null` thereafter.
+pub fn TakeWhile.next(self: &mut Self): I.Item? from self.inner {
+    if (self.done) {
+        return null;
+    }
+    if let item = self.inner.next() {
+        if ((self.pred)(&item)) {
+            return move item;
+        }
+    }
+    self.done = true;
+    return null;
+}
+
+/// Lazy suffix iterator (`iter::skip_while`) discarding items while `pred(&item)` holds.
+pub ref struct SkipWhile<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator {
+    inner: I;
+    pred: P;
+    done: bool;
+}
+
+type SkipWhile.Item = I.Item;
+
+/// Skips items matching `pred`, then yields the first non-matching item and all subsequent ones.
+pub fn SkipWhile.next(self: &mut Self): I.Item? from self.inner {
+    if (self.done) {
+        return self.inner.next();
+    }
+    while let item = self.inner.next() {
+        if (!(self.pred)(&item)) {
+            self.done = true;
+            return move item;
+        }
+    }
+    self.done = true;
+    return null;
+}
+
+/// Lazy strided iterator (`iter::step_by`) yielding every `step`-th element starting with the first.
+pub ref struct StepBy<ref I: Iterator> impl Iterator {
+    inner: I;
+    step: usize;
+    first: bool;
+}
+
+type StepBy.Item = I.Item;
+
+/// Yields the next strided element, or `null` at the end.
+pub fn StepBy.next(self: &mut Self): I.Item? from self.inner {
+    if (self.first) {
+        self.first = false;
+        return self.inner.next();
+    }
+    var n = self.step - 1;
+    while (n > 0) {
+        if let skipped = self.inner.next() {
+            n -= 1;
+        } else {
+            return null;
+        }
+    }
+    return self.inner.next();
+}
+
+/// Lazy concatenation of two iterators of the same type (`iter::chain`).
+pub ref struct Chain<ref I: Iterator> impl Iterator {
+    pair: (I?, I);
+}
+
+type Chain.Item = I.Item;
+
+/// Yields all items from the first iterator, then all items from the second.
+pub fn Chain.next(self: &mut Self): I.Item? from self.pair {
+    if let first = &mut self.pair.0 {
+        if let item = first.next() {
+            return move item;
+        }
+    }
+    self.pair.0 = null;
+    return self.pair.1.next();
+}
+
+/// Lazy reverse adaptor over a `DoubleEnded` iterator (`iter::rev`).
+pub ref struct Rev<ref I: Iterator + DoubleEnded> impl Iterator, DoubleEnded {
+    inner: I;
+}
+
+type Rev.Item = I.BackItem;
+type Rev.BackItem = I.Item;
+
+/// Yields the next item from the back of the inner iterator.
+pub fn Rev.next(self: &mut Self): I.BackItem? from self.inner {
+    return self.inner.next_back();
+}
+
+/// Yields the next item from the front of the inner iterator.
+pub fn Rev.next_back(self: &mut Self): I.Item? from self.inner {
+    return self.inner.next();
+}
+
+/// Wraps `inner` in a lazy `Map` adaptor applying `f` to every yielded item.
+pub fn map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U>(inner: I, f: F): Map<I, U, F> from inner, f {
+    return Map<I, U, F> { state: (move inner, move f) };
+}
+
+/// Wraps `inner` in a lazy `Filter` adaptor retaining only items where `pred(&item)` is `true`.
+pub fn filter<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): Filter<I, P> from inner, pred {
+    return Filter<I, P> { inner: move inner, pred: move pred };
+}
+
+/// Wraps `inner` in a lazy `FilterMap` adaptor mapping items and keeping non-`null` results.
+pub fn filter_map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U?>(inner: I, f: F): FilterMap<I, U, F> from inner, f {
+    return FilterMap<I, U, F> { state: (move inner, move f) };
+}
+
+/// Wraps `inner` in a lazy `Enumerate` adaptor yielding `(0, item0), (1, item1), ...`.
+pub fn enumerate<ref I: Iterator>(inner: I): Enumerate<I> from inner {
+    return Enumerate<I> { inner: move inner, idx: 0 };
+}
+
+/// Wraps two iterators in a lazy `Zip` adaptor ending at the shorter input.
+pub fn zip<ref A: Iterator, ref B: Iterator>(first: A, second: B): Zip<A, B> from first, second {
+    return Zip<A, B> { pair: (move first, move second) };
+}
+
+/// Wraps `inner` in a lazy `Take` adaptor stopping after at most `count` items.
+pub fn take<ref I: Iterator>(inner: I, count: usize): Take<I> from inner {
+    return Take<I> { inner: move inner, remaining: count };
+}
+
+/// Wraps `inner` in a lazy `Skip` adaptor dropping the first `count` items.
+pub fn skip<ref I: Iterator>(inner: I, count: usize): Skip<I> from inner {
+    return Skip<I> { inner: move inner, remaining: count };
+}
+
+/// Wraps `inner` in a lazy `TakeWhile` adaptor stopping at the first `false` predicate.
+pub fn take_while<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): TakeWhile<I, P> from inner, pred {
+    return TakeWhile<I, P> { inner: move inner, pred: move pred, done: false };
+}
+
+/// Wraps `inner` in a lazy `SkipWhile` adaptor dropping items while `pred(&item)` is `true`.
+pub fn skip_while<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): SkipWhile<I, P> from inner, pred {
+    return SkipWhile<I, P> { inner: move inner, pred: move pred, done: false };
+}
+
+/// Wraps `inner` in a lazy `StepBy` adaptor yielding every `step`-th item. Panics when `step == 0`.
+pub fn step_by<ref I: Iterator>(inner: I, step: usize): StepBy<I> from inner {
+    assert(step > 0, "iter::step_by: step must be greater than zero");
+    return StepBy<I> { inner: move inner, step: step, first: true };
+}
+
+/// Chains two iterators of the same type lazily, yielding `first` then `second`.
+pub fn chain<ref I: Iterator>(first: I, second: I): Chain<I> from first, second {
+    return Chain<I> { pair: (move first, move second) };
+}
+
+/// Reverses a `DoubleEnded` iterator lazily (`next` pulls from the back).
+pub fn rev<ref I: Iterator + DoubleEnded>(inner: I): Rev<I> from inner {
+    return Rev<I> { inner: move inner };
+}
+
+/// Folds all items left-to-right starting from `init` via `f(acc, item)`.
+pub fn fold<ref I: Iterator, B, ref F: FnMut(B, I.Item): B>(it: I, init: B, f: F): B {
+    var cur = move it;
+    var acc = move init;
+    var cb = move f;
+    while let item = cur.next() {
+        let next = cb(move acc, move item);
+        acc = move next;
+    }
+    return move acc;
+}
+
+/// Reduces non-empty items using `f(acc, item)`, returning `null` if the iterator is empty.
+pub fn reduce<ref I: Iterator, ref F: FnMut(I.Item, I.Item): I.Item>(it: I, f: F): I.Item? from it, f {
+    var cur = move it;
+    var cb = move f;
+    if let first = cur.next() {
+        var acc = move first;
+        while let item = cur.next() {
+            let next = cb(move acc, move item);
+            acc = move next;
+        }
+        return move acc;
+    }
+    return null;
+}
+
+/// Calls `f(item)` for every remaining item in order.
+pub fn for_each<ref I: Iterator, ref F: FnMut(I.Item)>(it: I, f: F) {
+    var cur = move it;
+    var cb = move f;
+    while let item = cur.next() {
+        cb(move item);
+    }
+}
+
+/// Consumes the iterator and returns the total number of yielded items.
+pub fn count<ref I: Iterator>(it: I): usize {
+    var cur = move it;
+    var n: usize = 0;
+    while let item = cur.next() {
+        n += 1;
+    }
+    return n;
+}
+
+/// Consumes the iterator and returns its final item, or `null` if empty.
+pub fn last<ref I: Iterator>(it: I): I.Item? from it {
+    var cur = move it;
+    var out: I.Item? = null;
+    while let item = cur.next() {
+        out = move item;
+    }
+    return move out;
+}
+
+/// Advances and returns the `n`-th (0-indexed) remaining item, or `null` if fewer remain.
+pub fn nth<ref I: Iterator>(it: &mut I, n: usize): I.Item? from it {
+    var skip = n;
+    while let item = it.next() {
+        if (skip == 0) {
+            return move item;
+        }
+        skip -= 1;
+    }
+    return null;
+}
+
+/// Returns `true` if `pred(item)` returns `true` for any item (short-circuiting).
+pub fn any<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): bool {
+    var cb = move pred;
+    while let item = it.next() {
+        if (cb(move item)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Returns `true` if `pred(item)` returns `true` for every remaining item (or `true` when empty).
+pub fn all<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): bool {
+    var cb = move pred;
+    while let item = it.next() {
+        if (!cb(move item)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Returns the first item satisfying `pred(&item)` (short-circuiting), or `null` if none match.
+pub fn find<ref I: Iterator, ref P: FnMut(&I.Item): bool>(it: &mut I, pred: P): I.Item? from it {
+    var cb = move pred;
+    while let item = it.next() {
+        if (cb(&item)) {
+            return move item;
+        }
+    }
+    return null;
+}
+
+/// Returns the 0-based index of the first item matching `pred(item)` (short-circuiting), or `null`.
+pub fn position<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): usize? {
+    var cb = move pred;
+    var idx: usize = 0;
+    while let item = it.next() {
+        if (cb(move item)) {
+            return idx;
+        }
+        idx += 1;
+    }
+    return null;
+}
+
+/// Consumes the iterator and returns the minimum item under comparator `cmp(&a, &b)`.
+pub fn min_by<ref I: Iterator, ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(it: I, cmp: Cmp): I.Item? from it {
+    var cur = move it;
+    var cb = move cmp;
+    if let first = cur.next() {
+        var best = move first;
+        while let item = cur.next() {
+            if (cb(&item, &best).is_lt()) {
+                best = move item;
+            }
+        }
+        return move best;
+    }
+    return null;
+}
+
+/// Consumes the iterator and returns the maximum item under comparator `cmp(&a, &b)`.
+pub fn max_by<ref I: Iterator, ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(it: I, cmp: Cmp): I.Item? from it {
+    var cur = move it;
+    var cb = move cmp;
+    if let first = cur.next() {
+        var best = move first;
+        while let item = cur.next() {
+            if (cb(&item, &best).is_gt()) {
+                best = move item;
+            }
+        }
+        return move best;
+    }
+    return null;
+}
+
+/// Consumes the iterator and returns the item yielding the smallest key under `key(&item)`.
+pub fn min_by_key<ref I: Iterator, K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(
+    it: I,
+    key: F
+): I.Item? from it {
+    var cur = move it;
+    var cb = move key;
+    if let first = cur.next() {
+        var best = move first;
+        var best_key = cb(&best);
+        while let item = cur.next() {
+            var k = cb(&item);
+            if (k.compare(&best_key).is_lt()) {
+                best_key = move k;
+                best = move item;
+            }
+        }
+        return move best;
+    }
+    return null;
+}
+
+/// Consumes the iterator and returns the item yielding the largest key under `key(&item)`.
+pub fn max_by_key<ref I: Iterator, K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(
+    it: I,
+    key: F
+): I.Item? from it {
+    var cur = move it;
+    var cb = move key;
+    if let first = cur.next() {
+        var best = move first;
+        var best_key = cb(&best);
+        while let item = cur.next() {
+            var k = cb(&item);
+            if (k.compare(&best_key).is_gt()) {
+                best_key = move k;
+                best = move item;
+            }
+        }
+        return move best;
+    }
+    return null;
+}
+
+/// Fluent chaining wrapper around any `Iterator` (`iter::from(it).filter(...).map(...).fold(...)`).
+pub ref struct Iter<ref I: Iterator> impl Iterator {
+    inner: I;
+}
+
+type Iter.Item = I.Item;
+
+/// Wraps any `Iterator` in `Iter<I>` for fluent method chaining.
+pub fn from<ref I: Iterator>(inner: I): Iter<I> from inner {
+    return Iter<I> { inner: move inner };
+}
+
+/// Delegates `next` to the wrapped iterator.
+pub fn Iter.next(self: &mut Self): I.Item? from self.inner {
+    return self.inner.next();
+}
+
+/// Unwraps the inner iterator by value.
+pub fn Iter.into_inner(self: Self): I from self.inner {
+    return move self.inner;
+}
+
+/// Fluent `map`: transforms each yielded item via `f`.
+pub fn Iter.map<ref U, ref F: FnMut(I.Item): U>(self: Self, f: F): Iter<Map<I, U, F>> from self, f {
+    return from(map(move self.inner, move f));
+}
+
+/// Fluent `filter`: retains items for which `pred(&item)` is `true`.
+pub fn Iter.filter<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<Filter<I, P>> from self, pred {
+    return from(filter(move self.inner, move pred));
+}
+
+/// Fluent `filter_map`: maps items and retains non-`null` outputs.
+pub fn Iter.filter_map<ref U, ref F: FnMut(I.Item): U?>(self: Self, f: F): Iter<FilterMap<I, U, F>> from self, f {
+    return from(filter_map(move self.inner, move f));
+}
+
+/// Fluent `enumerate`: yields `(usize, I.Item)` pairs starting at `0`.
+pub fn Iter.enumerate(self: Self): Iter<Enumerate<I>> from self {
+    return from(enumerate(move self.inner));
+}
+
+/// Fluent `zip`: pairs each item of `self` with the next item from `other`.
+pub fn Iter.zip<ref B: Iterator>(self: Self, other: B): Iter<Zip<I, B>> from self, other {
+    return from(zip(move self.inner, move other));
+}
+
+/// Fluent `take`: stops after at most `n` items.
+pub fn Iter.take(self: Self, n: usize): Iter<Take<I>> from self {
+    return from(take(move self.inner, n));
+}
+
+/// Fluent `skip`: discards up to `n` leading items.
+pub fn Iter.skip(self: Self, n: usize): Iter<Skip<I>> from self {
+    return from(skip(move self.inner, n));
+}
+
+/// Fluent `take_while`: stops on the first item failing `pred(&item)`.
+pub fn Iter.take_while<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<TakeWhile<I, P>> from self, pred {
+    return from(take_while(move self.inner, move pred));
+}
+
+/// Fluent `skip_while`: skips items while `pred(&item)` holds.
+pub fn Iter.skip_while<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<SkipWhile<I, P>> from self, pred {
+    return from(skip_while(move self.inner, move pred));
+}
+
+/// Fluent `step_by`: yields every `step`-th item. Panics when `step == 0`.
+pub fn Iter.step_by(self: Self, step: usize): Iter<StepBy<I>> from self {
+    return from(step_by(move self.inner, step));
+}
+
+/// Fluent `chain`: yields all items from `self`, then all items from `other`.
+pub fn Iter.chain(self: Self, other: I): Iter<Chain<I>> from self, other {
+    return from(chain(move self.inner, move other));
+}
+
+/// Fluent `rev` when the underlying iterator implements `DoubleEnded`.
+pub fn Iter<I: DoubleEnded>.rev(self: Self): Iter<Rev<I>> from self {
+    return from(rev(move self.inner));
+}
+
+/// Fluent `fold`: accumulates items left-to-right starting at `init`.
+pub fn Iter.fold<B, ref F: FnMut(B, I.Item): B>(self: Self, init: B, f: F): B {
+    return fold(move self.inner, move init, move f);
+}
+
+/// Fluent `reduce`: combines items with `f`, returning `null` if empty.
+pub fn Iter.reduce<ref F: FnMut(I.Item, I.Item): I.Item>(self: Self, f: F): I.Item? from self, f {
+    return reduce(move self.inner, move f);
+}
+
+/// Fluent `for_each`: runs `f(item)` for every remaining item.
+pub fn Iter.for_each<ref F: FnMut(I.Item)>(self: Self, f: F) {
+    for_each(move self.inner, move f);
+}
+
+/// Fluent `count`: returns the number of remaining items.
+pub fn Iter.count(self: Self): usize {
+    return count(move self.inner);
+}
+
+/// Fluent `last`: returns the final item, or `null` if empty.
+pub fn Iter.last(self: Self): I.Item? from self.inner {
+    return last(move self.inner);
+}
+
+/// Fluent `nth`: advances and returns the `n`-th remaining item, or `null`.
+pub fn Iter.nth(self: &mut Self, n: usize): I.Item? from self.inner {
+    var rem = n;
+    while let item = self.inner.next() {
+        if (rem == 0) {
+            return move item;
+        }
+        rem -= 1;
+    }
+    return null;
+}
+
+/// Fluent `any`: returns `true` if `pred(item)` matches any item (short-circuiting).
+pub fn Iter.any<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): bool {
+    var cb = move pred;
+    while let item = self.inner.next() {
+        if (cb(move item)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Fluent `all`: returns `true` if `pred(item)` matches all remaining items.
+pub fn Iter.all<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): bool {
+    var cb = move pred;
+    while let item = self.inner.next() {
+        if (!cb(move item)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Fluent `find`: returns the first item matching `pred(&item)` (short-circuiting).
+pub fn Iter.find<ref P: FnMut(&I.Item): bool>(self: &mut Self, pred: P): I.Item? from self.inner {
+    var cb = move pred;
+    while let item = self.inner.next() {
+        if (cb(&item)) {
+            return move item;
+        }
+    }
+    return null;
+}
+
+/// Fluent `position`: returns the index of the first item matching `pred(item)`.
+pub fn Iter.position<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): usize? {
+    var cb = move pred;
+    var idx: usize = 0;
+    while let item = self.inner.next() {
+        if (cb(move item)) {
+            return idx;
+        }
+        idx += 1;
+    }
+    return null;
+}
+
+/// Fluent `min_by`: returns the minimum item under `cmp(&a, &b)`.
+pub fn Iter.min_by<ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(self: Self, cmp: Cmp): I.Item? from self.inner {
+    return min_by(move self.inner, move cmp);
+}
+
+/// Fluent `max_by`: returns the maximum item under `cmp(&a, &b)`.
+pub fn Iter.max_by<ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(self: Self, cmp: Cmp): I.Item? from self.inner {
+    return max_by(move self.inner, move cmp);
+}
+
+/// Fluent `min_by_key`: returns the item minimizing `key(&item)`.
+pub fn Iter.min_by_key<K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(self: Self, key: F): I.Item? from self.inner {
+    return min_by_key<I, K, F>(move self.inner, move key);
+}
+
+/// Fluent `max_by_key`: returns the item maximizing `key(&item)`.
+pub fn Iter.max_by_key<K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(self: Self, key: F): I.Item? from self.inner {
+    return max_by_key<I, K, F>(move self.inner, move key);
 }

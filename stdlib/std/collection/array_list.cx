@@ -800,6 +800,70 @@ pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self {
     }
 }
 
+/// Appends all elements from `it` mapped through `f`, returning `AllocError` if growth fails.
+pub fn ArrayList<T>.try_extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
+    self: &mut Self,
+    it: I,
+    f: F
+) fails AllocError {
+    var cur = move it;
+    var cb = move f;
+    while let item = cur.next() {
+        try self.try_push(cb(move item));
+    }
+    return ok();
+}
+
+/// Appends all elements from `it` mapped through `f`; panics if allocation fails.
+pub fn ArrayList<T>.extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
+    self: &mut Self,
+    it: I,
+    f: F
+) {
+    let ok_flag = match self.try_extend_with(move it, move f) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(ok_flag, "ArrayList: allocation failed");
+}
+
+/// Collects all items from `it` mapped through `f` into a list backed by `allocator`, returning
+/// `AllocError` if growth fails (freeing any elements already pushed).
+pub fn ArrayList<T>.try_from_iter_in_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
+    allocator: AllocRef,
+    it: I,
+    f: F
+): ArrayList<T> fails AllocError {
+    var list = ArrayList<T>.using(move allocator);
+    try list.try_extend_with(move it, move f);
+    return ok(move list);
+}
+
+/// `try_from_iter_in_with`; stops the program when allocation fails.
+pub fn ArrayList<T>.from_iter_in_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
+    allocator: AllocRef,
+    it: I,
+    f: F
+): ArrayList<T> {
+    var list = ArrayList<T>.using(move allocator);
+    list.extend_with(move it, move f);
+    return move list;
+}
+
+/// Collects all items from `it` mapped through `f` into a heap-backed `ArrayList<T>`, returning
+/// `AllocError` if growth fails.
+pub fn ArrayList<T>.try_from_iter_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(
+    it: I,
+    f: F
+): ArrayList<T> fails AllocError {
+    return ArrayList<T>.try_from_iter_in_with(AllocRef.heap(), move it, move f);
+}
+
+/// `try_from_iter_with`; stops the program when allocation fails.
+pub fn ArrayList<T>.from_iter_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(it: I, f: F): ArrayList<T> {
+    return ArrayList<T>.from_iter_in_with(AllocRef.heap(), move it, move f);
+}
+
 /// Consumes the list and turns it into an immutable exact-size `FrozenList<T>`, returning
 /// `AllocError` if shrinking reallocation fails (leaving no elements leaked).
 pub fn ArrayList<T>.try_freeze(self: Self): FrozenList<T> fails AllocError {

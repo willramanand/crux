@@ -648,11 +648,12 @@ fn Deque.shrink_block(self: &mut Self) fails AllocError {
 }
 
 /// Iterator over shared element references from front to back (`Deque.iter`).
-pub ref struct DequeIter<T> impl iter::Iterator {
+pub ref struct DequeIter<T> impl iter::Iterator, iter::DoubleEnded {
     slices: DequeSlices<T>;
 }
 
 type DequeIter.Item = &T;
+type DequeIter.BackItem = &T;
 
 /// The next element reference, or `null` at the end.
 pub fn DequeIter.next(self: &mut Self): &T? from self.slices {
@@ -671,17 +672,35 @@ pub fn DequeIter.next(self: &mut Self): &T? from self.slices {
     return null;
 }
 
+/// The previous element reference from back to front, or `null` at the end.
+pub fn DequeIter.next_back(self: &mut Self): &T? from self.slices {
+    let n2 = self.slices.second.len();
+    if (n2 > 0) {
+        let out = &self.slices.second[n2 - 1];
+        self.slices.second = self.slices.second[0..n2 - 1];
+        return out;
+    }
+    let n1 = self.slices.first.len();
+    if (n1 > 0) {
+        let out = &self.slices.first[n1 - 1];
+        self.slices.first = self.slices.first[0..n1 - 1];
+        return out;
+    }
+    return null;
+}
+
 /// Iterator over shared element references from front to back (`for (x in dq.iter())`).
 pub fn Deque.iter(self: &Self): DequeIter<T> from self {
     return DequeIter<T> { slices: self.as_slices() };
 }
 
 /// Iterator over writable element references from front to back (`Deque.iter_mut`).
-pub ref struct DequeIterMut<T> impl iter::Iterator {
+pub ref struct DequeIterMut<T> impl iter::Iterator, iter::DoubleEnded {
     rest: SliceMut<T>;
 }
 
 type DequeIterMut.Item = &mut T;
+type DequeIterMut.BackItem = &mut T;
 
 /// The next writable element reference, or `null` at the end.
 pub fn DequeIterMut.next(self: &mut Self): &mut T? from self.rest {
@@ -691,6 +710,16 @@ pub fn DequeIterMut.next(self: &mut Self): &mut T? from self.rest {
     let s = slice::split_first_mut<T>(move self.rest);
     self.rest = move s.rest;
     return move s.first;
+}
+
+/// The previous writable element reference from back to front, or `null` at the end.
+pub fn DequeIterMut.next_back(self: &mut Self): &mut T? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = slice::split_last_mut<T>(move self.rest);
+    self.rest = move s.rest;
+    return move s.last;
 }
 
 /// Iterator over writable element references from front to back (`for (x in dq.iter_mut())`).

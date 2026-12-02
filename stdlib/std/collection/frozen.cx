@@ -201,27 +201,39 @@ pub fn FrozenList.index(self: &Self, i: usize): &T from self {
     }
 }
 
-/// Forward iterator yielding `&T` across a `FrozenList<T>`.
-pub ref struct FrozenListIter<T> impl iter::Iterator {
+/// Forward / reverse iterator yielding `&T` across a `FrozenList<T>`.
+pub ref struct FrozenListIter<T> impl iter::Iterator, iter::DoubleEnded {
     list: &FrozenList<T>;
     idx: usize;
+    end: usize;
 }
 
 type FrozenListIter.Item = &T;
+type FrozenListIter.BackItem = &T;
 
-/// Returns a forward iterator yielding `&T` across `self`.
+/// Returns a double-ended iterator yielding `&T` across `self`.
 pub fn FrozenList.iter(self: &Self): FrozenListIter<T> from self {
-    return FrozenListIter<T> { list: self, idx: 0 };
+    return FrozenListIter<T> { list: self, idx: 0, end: self.count };
 }
 
-/// Returns the next `&T`, or `null` at the end.
+/// Returns the next `&T` from the front, or `null` at the end.
 pub fn FrozenListIter.next(self: &mut Self): &T? from self.list {
-    if (self.idx >= self.list.count) {
+    if (self.idx >= self.end) {
         return null;
     }
     let i = self.idx;
     self.idx = i + 1;
     return self.list.get(i);
+}
+
+/// Returns the next `&T` from the back, or `null` at the end.
+pub fn FrozenListIter.next_back(self: &mut Self): &T? from self.list {
+    if (self.idx >= self.end) {
+        return null;
+    }
+    let e = self.end - 1;
+    self.end = e;
+    return self.list.get(e);
 }
 
 FrozenList<T: ops::Eq> impl ops::Eq;

@@ -14,11 +14,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (51 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (54 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection::array_list` (60 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
-- `std::collection::deque` (50 items, `stdlib/std/collection/deque.cx`)
-- `std::collection::frozen` (51 items, `stdlib/std/collection/frozen.cx`)
+- `std::collection::deque` (52 items, `stdlib/std/collection/deque.cx`)
+- `std::collection::frozen` (52 items, `stdlib/std/collection/frozen.cx`)
 - `std::collection::hash_map` (63 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (47 items, `stdlib/std/collection/hash_set.cx`)
 - `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
@@ -58,7 +58,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
 - `std::io::stdio` (32 items, `stdlib/std/io/stdio.cx`)
 - `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
-- `std::iter` (1 items, `stdlib/std/iter.cx`)
+- `std::iter` (98 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
 - `std::json` (37 items, `stdlib/std/json.cx`)
 - `std::json::document` (27 items, `stdlib/std/json/document.cx`)
@@ -106,7 +106,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
 - `std::reflect` (43 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (79 items, `stdlib/std/slice.cx`)
+- `std::slice` (83 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::string` (48 items, `stdlib/std/string.cx`)
@@ -278,6 +278,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize)` | `try_resize_zeroed`; stops the program when the allocator fails (D830). |
 | `ArrayList.eq` | fn | `pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
 | `ArrayList.as_slice` | fn | `pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any non-linear `T`; views of linear elements are staged, spec section 9): `list.as_slice()`. |
+| `ArrayList.try_extend_with` | fn | `pub fn ArrayList<T>.try_extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(self: &mut Self, it: I, f: F ) fails AllocError` | Appends all elements from `it` mapped through `f`, returning `AllocError` if growth fails. |
+| `ArrayList.extend_with` | fn | `pub fn ArrayList<T>.extend_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(self: &mut Self, it: I, f: F )` | Appends all elements from `it` mapped through `f`; panics if allocation fails. |
+| `ArrayList.try_from_iter_in_with` | fn | `pub fn ArrayList<T>.try_from_iter_in_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(allocator: AllocRef, it: I, f: F ): ArrayList<T> fails AllocError` | Collects all items from `it` mapped through `f` into a list backed by `allocator`, returning `AllocError` if growth fails (freeing any elements already pushed). |
+| `ArrayList.from_iter_in_with` | fn | `pub fn ArrayList<T>.from_iter_in_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(allocator: AllocRef, it: I, f: F ): ArrayList<T>` | `try_from_iter_in_with`; stops the program when allocation fails. |
+| `ArrayList.try_from_iter_with` | fn | `pub fn ArrayList<T>.try_from_iter_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(it: I, f: F ): ArrayList<T> fails AllocError` | Collects all items from `it` mapped through `f` into a heap-backed `ArrayList<T>`, returning `AllocError` if growth fails. |
+| `ArrayList.from_iter_with` | fn | `pub fn ArrayList<T>.from_iter_with<ref I: iter::Iterator, ref F: FnMut(I.Item): T>(it: I, f: F): ArrayList<T>` | `try_from_iter_with`; stops the program when allocation fails. |
 | `ArrayList.try_freeze` | fn | `pub fn ArrayList<T>.try_freeze(self: Self): FrozenList<T> fails AllocError` | Consumes the list and turns it into an immutable exact-size `FrozenList<T>`, returning `AllocError` if shrinking reallocation fails (leaving no elements leaked). |
 | `ArrayList.freeze` | fn | `pub fn ArrayList<T>.freeze(self: Self): FrozenList<T>` | Consumes the list and turns it into an immutable `FrozenList<T>`. |
 | `ArrayList.as_mut_slice` | fn | `pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any non-linear `T`). |
@@ -407,11 +413,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Deque.rotate_left` | fn | `pub fn Deque.rotate_left(self: &mut Self, mid: usize)` | Rotates elements left by `mid` in logical order (O(1) when full, else O(len); Rust `VecDeque::rotate_left`). |
 | `Deque.rotate_right` | fn | `pub fn Deque.rotate_right(self: &mut Self, k: usize)` | Rotates elements right by `k` in logical order (`rotate_right`). |
 | `Deque.shrink_to_fit` | fn | `pub fn Deque.shrink_to_fit(self: &mut Self)` | Shrinks or frees unused capacity down to `len()` elements when the allocator supports it. |
-| `DequeIter` | ref struct | `pub ref struct DequeIter<T> impl iter::Iterator` | Iterator over shared element references from front to back (`Deque.iter`). |
+| `DequeIter` | ref struct | `pub ref struct DequeIter<T> impl iter::Iterator, iter::DoubleEnded` | Iterator over shared element references from front to back (`Deque.iter`). |
 | `DequeIter.next` | fn | `pub fn DequeIter.next(self: &mut Self): &T? from self.slices` | The next element reference, or `null` at the end. |
+| `DequeIter.next_back` | fn | `pub fn DequeIter.next_back(self: &mut Self): &T? from self.slices` | The previous element reference from back to front, or `null` at the end. |
 | `Deque.iter` | fn | `pub fn Deque.iter(self: &Self): DequeIter<T> from self` | Iterator over shared element references from front to back (`for (x in dq.iter())`). |
-| `DequeIterMut` | ref struct | `pub ref struct DequeIterMut<T> impl iter::Iterator` | Iterator over writable element references from front to back (`Deque.iter_mut`). |
+| `DequeIterMut` | ref struct | `pub ref struct DequeIterMut<T> impl iter::Iterator, iter::DoubleEnded` | Iterator over writable element references from front to back (`Deque.iter_mut`). |
 | `DequeIterMut.next` | fn | `pub fn DequeIterMut.next(self: &mut Self): &mut T? from self.rest` | The next writable element reference, or `null` at the end. |
+| `DequeIterMut.next_back` | fn | `pub fn DequeIterMut.next_back(self: &mut Self): &mut T? from self.rest` | The previous writable element reference from back to front, or `null` at the end. |
 | `Deque.iter_mut` | fn | `pub fn Deque.iter_mut(self: &mut Self): DequeIterMut<T> from self` | Iterator over writable element references from front to back (`for (x in dq.iter_mut())`). |
 | `Deque.drain` | fn | `pub fn Deque.drain(self: &mut Self): DequeDrain<T> from self` | Removes all elements from the queue and yields them from front to back (`Deque.drain`). |
 | `DequeDrain` | ref struct | `pub ref struct DequeDrain<T> impl iter::Iterator` | Iterator draining elements front to back out of a `Deque`; dropping clears any remainder. |
@@ -437,9 +445,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrozenList.first` | fn | `pub fn FrozenList.first(self: &Self): &T? from self` | Returns the first element, or `null` when empty. |
 | `FrozenList.last` | fn | `pub fn FrozenList.last(self: &Self): &T? from self` | Returns the last element, or `null` when empty. |
 | `FrozenList.index` | fn | `pub fn FrozenList.index(self: &Self, i: usize): &T from self` | Indexing `list[i]`; panics when out of bounds. |
-| `FrozenListIter` | ref struct | `pub ref struct FrozenListIter<T> impl iter::Iterator` | Forward iterator yielding `&T` across a `FrozenList<T>`. |
-| `FrozenList.iter` | fn | `pub fn FrozenList.iter(self: &Self): FrozenListIter<T> from self` | Returns a forward iterator yielding `&T` across `self`. |
-| `FrozenListIter.next` | fn | `pub fn FrozenListIter.next(self: &mut Self): &T? from self.list` | Returns the next `&T`, or `null` at the end. |
+| `FrozenListIter` | ref struct | `pub ref struct FrozenListIter<T> impl iter::Iterator, iter::DoubleEnded` | Forward / reverse iterator yielding `&T` across a `FrozenList<T>`. |
+| `FrozenList.iter` | fn | `pub fn FrozenList.iter(self: &Self): FrozenListIter<T> from self` | Returns a double-ended iterator yielding `&T` across `self`. |
+| `FrozenListIter.next` | fn | `pub fn FrozenListIter.next(self: &mut Self): &T? from self.list` | Returns the next `&T` from the front, or `null` at the end. |
+| `FrozenListIter.next_back` | fn | `pub fn FrozenListIter.next_back(self: &mut Self): &T? from self.list` | Returns the next `&T` from the back, or `null` at the end. |
 | `FrozenList.eq` | fn | `pub fn FrozenList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | True when two frozen lists have equal length and element-wise equality. |
 | `FrozenMap` | struct | `pub struct FrozenMap<K: hash::Hash + ops::Eq, V>` | An immutable hash map built via `Map.freeze` using zero-alloc empty state, linear scan (`len <= 8`), seeded PtrHash-style pilot table (`len > 8`), or open-addressed fallback. |
 | `FrozenMap.empty` | fn | `pub fn FrozenMap.empty(): Self` | An empty frozen map on the global heap; allocates nothing. |
@@ -1373,6 +1382,103 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Iterator` | interface | `pub interface Iterator` | A source of items, one per `next` call until it returns `null`. |
+| `DoubleEnded` | interface | `pub interface DoubleEnded` | An iterator able to yield elements from both ends (`next` and `next_back`). |
+| `Empty` | struct | `pub struct Empty<T> impl Iterator, DoubleEnded` | An iterator that immediately yields `null`. |
+| `Empty.next` | fn | `pub fn Empty.next(self: &mut Self): T?` | Always returns `null`. |
+| `Empty.next_back` | fn | `pub fn Empty.next_back(self: &mut Self): T?` | Always returns `null`. |
+| `empty` | fn | `pub fn empty<T>(): Empty<T>` | Creates an empty iterator yielding nothing (`iter::empty<T>()`). |
+| `Once` | struct | `pub struct Once<T> impl Iterator, DoubleEnded` | An iterator that yields a single element once. |
+| `Once.next` | fn | `pub fn Once.next(self: &mut Self): T?` | Yields the stored element on the first call, then `null`. |
+| `Once.next_back` | fn | `pub fn Once.next_back(self: &mut Self): T?` | Yields the stored element from the back on the first call, then `null`. |
+| `once` | fn | `pub fn once<T>(value: T): Once<T>` | Creates an iterator that yields `value` exactly once. |
+| `Repeat` | struct | `pub struct Repeat<T: Copy> impl Iterator` | An endless iterator that repeatedly yields copies of `value`. |
+| `Repeat.next` | fn | `pub fn Repeat.next(self: &mut Self): T?` | Returns a copy of the repeated value. |
+| `repeat` | fn | `pub fn repeat<T: Copy>(value: T): Repeat<T>` | Creates an iterator that endlessly yields copies of `value`. |
+| `RangeIter` | struct | `pub struct RangeIter impl Iterator, DoubleEnded` | Half-open ascending `usize` iterator (`start..end`) supporting both `Iterator` and `DoubleEnded`. |
+| `RangeIter.next` | fn | `pub fn RangeIter.next(self: &mut Self): usize?` | Yields the next ascending integer in `[cur, end)`, or `null` when empty. |
+| `RangeIter.next_back` | fn | `pub fn RangeIter.next_back(self: &mut Self): usize?` | Yields the next descending integer from the back in `[cur, end)`, or `null` when empty. |
+| `range` | fn | `pub fn range(start: usize, end: usize): RangeIter` | Creates a double-ended iterator yielding `start, start + 1, ..., end - 1` (empty when `start >= end`). |
+| `Map` | ref struct | `pub ref struct Map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U> impl Iterator` | Lazy transforming iterator (`iter::map`). |
+| `Map.next` | fn | `pub fn Map.next(self: &mut Self): U? from self.state` | Pulls the next item from the inner iterator and applies the mapping closure. |
+| `Filter` | ref struct | `pub ref struct Filter<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator` | Lazy filtering iterator (`iter::filter`). |
+| `Filter.next` | fn | `pub fn Filter.next(self: &mut Self): I.Item? from self.inner` | Advances until `pred(&item)` returns `true`, or returns `null`. |
+| `FilterMap` | ref struct | `pub ref struct FilterMap<ref I: Iterator, ref U, ref F: FnMut(I.Item): U?> impl Iterator` | Lazy filter-and-map iterator (`iter::filter_map`). |
+| `FilterMap.next` | fn | `pub fn FilterMap.next(self: &mut Self): U? from self.state` | Advances until `f(item)` returns a non-`null` value, or returns `null`. |
+| `Enumerate` | ref struct | `pub ref struct Enumerate<ref I: Iterator> impl Iterator` | Lazy iterator yielding `(index, item)` pairs (`iter::enumerate`). |
+| `Enumerate.next` | fn | `pub fn Enumerate.next(self: &mut Self): (usize, I.Item)? from self.inner` | Yields `(idx, item)` starting at `0`, incrementing on each yielded item. |
+| `Zip` | ref struct | `pub ref struct Zip<ref A: Iterator, ref B: Iterator> impl Iterator` | Lazy lock-step pair iterator (`iter::zip`), ending when either input ends. |
+| `Zip.next` | fn | `pub fn Zip.next(self: &mut Self): (A.Item, B.Item)? from self.pair` | Pulls one item from each input and yields `(a, b)`, or `null` if either ends. |
+| `Take` | ref struct | `pub ref struct Take<ref I: Iterator> impl Iterator` | Lazy prefix iterator (`iter::take`) yielding at most `remaining` items. |
+| `Take.next` | fn | `pub fn Take.next(self: &mut Self): I.Item? from self.inner` | Yields the next item while `remaining > 0`, otherwise `null`. |
+| `Skip` | ref struct | `pub ref struct Skip<ref I: Iterator> impl Iterator` | Lazy suffix iterator (`iter::skip`) skipping up to `remaining` leading items. |
+| `Skip.next` | fn | `pub fn Skip.next(self: &mut Self): I.Item? from self.inner` | Discards `remaining` items on the first call, then yields remaining items from `inner`. |
+| `TakeWhile` | ref struct | `pub ref struct TakeWhile<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator` | Lazy prefix iterator (`iter::take_while`) stopping permanently on the first `false` predicate. |
+| `TakeWhile.next` | fn | `pub fn TakeWhile.next(self: &mut Self): I.Item? from self.inner` | Yields items while `pred(&item)` holds, then returns `null` thereafter. |
+| `SkipWhile` | ref struct | `pub ref struct SkipWhile<ref I: Iterator, ref P: FnMut(&I.Item): bool> impl Iterator` | Lazy suffix iterator (`iter::skip_while`) discarding items while `pred(&item)` holds. |
+| `SkipWhile.next` | fn | `pub fn SkipWhile.next(self: &mut Self): I.Item? from self.inner` | Skips items matching `pred`, then yields the first non-matching item and all subsequent ones. |
+| `StepBy` | ref struct | `pub ref struct StepBy<ref I: Iterator> impl Iterator` | Lazy strided iterator (`iter::step_by`) yielding every `step`-th element starting with the first. |
+| `StepBy.next` | fn | `pub fn StepBy.next(self: &mut Self): I.Item? from self.inner` | Yields the next strided element, or `null` at the end. |
+| `Chain` | ref struct | `pub ref struct Chain<ref I: Iterator> impl Iterator` | Lazy concatenation of two iterators of the same type (`iter::chain`). |
+| `Chain.next` | fn | `pub fn Chain.next(self: &mut Self): I.Item? from self.pair` | Yields all items from the first iterator, then all items from the second. |
+| `Rev` | ref struct | `pub ref struct Rev<ref I: Iterator + DoubleEnded> impl Iterator, DoubleEnded` | Lazy reverse adaptor over a `DoubleEnded` iterator (`iter::rev`). |
+| `Rev.next` | fn | `pub fn Rev.next(self: &mut Self): I.BackItem? from self.inner` | Yields the next item from the back of the inner iterator. |
+| `Rev.next_back` | fn | `pub fn Rev.next_back(self: &mut Self): I.Item? from self.inner` | Yields the next item from the front of the inner iterator. |
+| `map` | fn | `pub fn map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U>(inner: I, f: F): Map<I, U, F> from inner, f` | Wraps `inner` in a lazy `Map` adaptor applying `f` to every yielded item. |
+| `filter` | fn | `pub fn filter<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): Filter<I, P> from inner, pred` | Wraps `inner` in a lazy `Filter` adaptor retaining only items where `pred(&item)` is `true`. |
+| `filter_map` | fn | `pub fn filter_map<ref I: Iterator, ref U, ref F: FnMut(I.Item): U?>(inner: I, f: F): FilterMap<I, U, F> from inner, f` | Wraps `inner` in a lazy `FilterMap` adaptor mapping items and keeping non-`null` results. |
+| `enumerate` | fn | `pub fn enumerate<ref I: Iterator>(inner: I): Enumerate<I> from inner` | Wraps `inner` in a lazy `Enumerate` adaptor yielding `(0, item0), (1, item1), ...`. |
+| `zip` | fn | `pub fn zip<ref A: Iterator, ref B: Iterator>(first: A, second: B): Zip<A, B> from first, second` | Wraps two iterators in a lazy `Zip` adaptor ending at the shorter input. |
+| `take` | fn | `pub fn take<ref I: Iterator>(inner: I, count: usize): Take<I> from inner` | Wraps `inner` in a lazy `Take` adaptor stopping after at most `count` items. |
+| `skip` | fn | `pub fn skip<ref I: Iterator>(inner: I, count: usize): Skip<I> from inner` | Wraps `inner` in a lazy `Skip` adaptor dropping the first `count` items. |
+| `take_while` | fn | `pub fn take_while<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): TakeWhile<I, P> from inner, pred` | Wraps `inner` in a lazy `TakeWhile` adaptor stopping at the first `false` predicate. |
+| `skip_while` | fn | `pub fn skip_while<ref I: Iterator, ref P: FnMut(&I.Item): bool>(inner: I, pred: P): SkipWhile<I, P> from inner, pred` | Wraps `inner` in a lazy `SkipWhile` adaptor dropping items while `pred(&item)` is `true`. |
+| `step_by` | fn | `pub fn step_by<ref I: Iterator>(inner: I, step: usize): StepBy<I> from inner` | Wraps `inner` in a lazy `StepBy` adaptor yielding every `step`-th item. |
+| `chain` | fn | `pub fn chain<ref I: Iterator>(first: I, second: I): Chain<I> from first, second` | Chains two iterators of the same type lazily, yielding `first` then `second`. |
+| `rev` | fn | `pub fn rev<ref I: Iterator + DoubleEnded>(inner: I): Rev<I> from inner` | Reverses a `DoubleEnded` iterator lazily (`next` pulls from the back). |
+| `fold` | fn | `pub fn fold<ref I: Iterator, B, ref F: FnMut(B, I.Item): B>(it: I, init: B, f: F): B` | Folds all items left-to-right starting from `init` via `f(acc, item)`. |
+| `reduce` | fn | `pub fn reduce<ref I: Iterator, ref F: FnMut(I.Item, I.Item): I.Item>(it: I, f: F): I.Item? from it, f` | Reduces non-empty items using `f(acc, item)`, returning `null` if the iterator is empty. |
+| `for_each` | fn | `pub fn for_each<ref I: Iterator, ref F: FnMut(I.Item)>(it: I, f: F)` | Calls `f(item)` for every remaining item in order. |
+| `count` | fn | `pub fn count<ref I: Iterator>(it: I): usize` | Consumes the iterator and returns the total number of yielded items. |
+| `last` | fn | `pub fn last<ref I: Iterator>(it: I): I.Item? from it` | Consumes the iterator and returns its final item, or `null` if empty. |
+| `nth` | fn | `pub fn nth<ref I: Iterator>(it: &mut I, n: usize): I.Item? from it` | Advances and returns the `n`-th (0-indexed) remaining item, or `null` if fewer remain. |
+| `any` | fn | `pub fn any<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): bool` | Returns `true` if `pred(item)` returns `true` for any item (short-circuiting). |
+| `all` | fn | `pub fn all<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): bool` | Returns `true` if `pred(item)` returns `true` for every remaining item (or `true` when empty). |
+| `find` | fn | `pub fn find<ref I: Iterator, ref P: FnMut(&I.Item): bool>(it: &mut I, pred: P): I.Item? from it` | Returns the first item satisfying `pred(&item)` (short-circuiting), or `null` if none match. |
+| `position` | fn | `pub fn position<ref I: Iterator, ref P: FnMut(I.Item): bool>(it: &mut I, pred: P): usize?` | Returns the 0-based index of the first item matching `pred(item)` (short-circuiting), or `null`. |
+| `min_by` | fn | `pub fn min_by<ref I: Iterator, ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(it: I, cmp: Cmp): I.Item? from it` | Consumes the iterator and returns the minimum item under comparator `cmp(&a, &b)`. |
+| `max_by` | fn | `pub fn max_by<ref I: Iterator, ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(it: I, cmp: Cmp): I.Item? from it` | Consumes the iterator and returns the maximum item under comparator `cmp(&a, &b)`. |
+| `min_by_key` | fn | `pub fn min_by_key<ref I: Iterator, K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(it: I, key: F ): I.Item? from it` | Consumes the iterator and returns the item yielding the smallest key under `key(&item)`. |
+| `max_by_key` | fn | `pub fn max_by_key<ref I: Iterator, K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(it: I, key: F ): I.Item? from it` | Consumes the iterator and returns the item yielding the largest key under `key(&item)`. |
+| `Iter` | ref struct | `pub ref struct Iter<ref I: Iterator> impl Iterator` | Fluent chaining wrapper around any `Iterator` (`iter::from(it).filter(...).map(...).fold(...)`). |
+| `from` | fn | `pub fn from<ref I: Iterator>(inner: I): Iter<I> from inner` | Wraps any `Iterator` in `Iter<I>` for fluent method chaining. |
+| `Iter.next` | fn | `pub fn Iter.next(self: &mut Self): I.Item? from self.inner` | Delegates `next` to the wrapped iterator. |
+| `Iter.into_inner` | fn | `pub fn Iter.into_inner(self: Self): I from self.inner` | Unwraps the inner iterator by value. |
+| `Iter.map` | fn | `pub fn Iter.map<ref U, ref F: FnMut(I.Item): U>(self: Self, f: F): Iter<Map<I, U, F>> from self, f` | Fluent `map`: transforms each yielded item via `f`. |
+| `Iter.filter` | fn | `pub fn Iter.filter<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<Filter<I, P>> from self, pred` | Fluent `filter`: retains items for which `pred(&item)` is `true`. |
+| `Iter.filter_map` | fn | `pub fn Iter.filter_map<ref U, ref F: FnMut(I.Item): U?>(self: Self, f: F): Iter<FilterMap<I, U, F>> from self, f` | Fluent `filter_map`: maps items and retains non-`null` outputs. |
+| `Iter.enumerate` | fn | `pub fn Iter.enumerate(self: Self): Iter<Enumerate<I>> from self` | Fluent `enumerate`: yields `(usize, I.Item)` pairs starting at `0`. |
+| `Iter.zip` | fn | `pub fn Iter.zip<ref B: Iterator>(self: Self, other: B): Iter<Zip<I, B>> from self, other` | Fluent `zip`: pairs each item of `self` with the next item from `other`. |
+| `Iter.take` | fn | `pub fn Iter.take(self: Self, n: usize): Iter<Take<I>> from self` | Fluent `take`: stops after at most `n` items. |
+| `Iter.skip` | fn | `pub fn Iter.skip(self: Self, n: usize): Iter<Skip<I>> from self` | Fluent `skip`: discards up to `n` leading items. |
+| `Iter.take_while` | fn | `pub fn Iter.take_while<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<TakeWhile<I, P>> from self, pred` | Fluent `take_while`: stops on the first item failing `pred(&item)`. |
+| `Iter.skip_while` | fn | `pub fn Iter.skip_while<ref P: FnMut(&I.Item): bool>(self: Self, pred: P): Iter<SkipWhile<I, P>> from self, pred` | Fluent `skip_while`: skips items while `pred(&item)` holds. |
+| `Iter.step_by` | fn | `pub fn Iter.step_by(self: Self, step: usize): Iter<StepBy<I>> from self` | Fluent `step_by`: yields every `step`-th item. |
+| `Iter.chain` | fn | `pub fn Iter.chain(self: Self, other: I): Iter<Chain<I>> from self, other` | Fluent `chain`: yields all items from `self`, then all items from `other`. |
+| `Iter.rev` | fn | `pub fn Iter<I: DoubleEnded>.rev(self: Self): Iter<Rev<I>> from self` | Fluent `rev` when the underlying iterator implements `DoubleEnded`. |
+| `Iter.fold` | fn | `pub fn Iter.fold<B, ref F: FnMut(B, I.Item): B>(self: Self, init: B, f: F): B` | Fluent `fold`: accumulates items left-to-right starting at `init`. |
+| `Iter.reduce` | fn | `pub fn Iter.reduce<ref F: FnMut(I.Item, I.Item): I.Item>(self: Self, f: F): I.Item? from self, f` | Fluent `reduce`: combines items with `f`, returning `null` if empty. |
+| `Iter.for_each` | fn | `pub fn Iter.for_each<ref F: FnMut(I.Item)>(self: Self, f: F)` | Fluent `for_each`: runs `f(item)` for every remaining item. |
+| `Iter.count` | fn | `pub fn Iter.count(self: Self): usize` | Fluent `count`: returns the number of remaining items. |
+| `Iter.last` | fn | `pub fn Iter.last(self: Self): I.Item? from self.inner` | Fluent `last`: returns the final item, or `null` if empty. |
+| `Iter.nth` | fn | `pub fn Iter.nth(self: &mut Self, n: usize): I.Item? from self.inner` | Fluent `nth`: advances and returns the `n`-th remaining item, or `null`. |
+| `Iter.any` | fn | `pub fn Iter.any<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): bool` | Fluent `any`: returns `true` if `pred(item)` matches any item (short-circuiting). |
+| `Iter.all` | fn | `pub fn Iter.all<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): bool` | Fluent `all`: returns `true` if `pred(item)` matches all remaining items. |
+| `Iter.find` | fn | `pub fn Iter.find<ref P: FnMut(&I.Item): bool>(self: &mut Self, pred: P): I.Item? from self.inner` | Fluent `find`: returns the first item matching `pred(&item)` (short-circuiting). |
+| `Iter.position` | fn | `pub fn Iter.position<ref P: FnMut(I.Item): bool>(self: &mut Self, pred: P): usize?` | Fluent `position`: returns the index of the first item matching `pred(item)`. |
+| `Iter.min_by` | fn | `pub fn Iter.min_by<ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(self: Self, cmp: Cmp): I.Item? from self.inner` | Fluent `min_by`: returns the minimum item under `cmp(&a, &b)`. |
+| `Iter.max_by` | fn | `pub fn Iter.max_by<ref Cmp: FnMut(&I.Item, &I.Item): ops::Ordering>(self: Self, cmp: Cmp): I.Item? from self.inner` | Fluent `max_by`: returns the maximum item under `cmp(&a, &b)`. |
+| `Iter.min_by_key` | fn | `pub fn Iter.min_by_key<K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(self: Self, key: F): I.Item? from self.inner` | Fluent `min_by_key`: returns the item minimizing `key(&item)`. |
+| `Iter.max_by_key` | fn | `pub fn Iter.max_by_key<K: ops::Eq + ops::Order, ref F: FnMut(&I.Item): K>(self: Self, key: F): I.Item? from self.inner` | Fluent `max_by_key`: returns the item maximizing `key(&item)`. |
 
 ## `std::jobs`
 
@@ -3062,6 +3168,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SplitFirstMut` | ref struct | `pub ref struct SplitFirstMut<T>` | The first element of an exclusive view and the elements after it: the result of `split_first_mut`. |
 | `SplitAtMut` | ref struct | `pub ref struct SplitAtMut<T>` | The two disjoint halves of an exclusive view cut at one index: the result of `split_at_mut`. |
 | `split_first_mut` | fn | `pub fn split_first_mut<T>(view: SliceMut<T>): SplitFirstMut<T>` | Splits `view` into its first element and the rest, both writable at once (Rust `[T]::split_first_mut`, which returns `None` on an empty slice). |
+| `SplitLastMut` | ref struct | `pub ref struct SplitLastMut<T>` | The last element of an exclusive view and the elements before it: the result of `split_last_mut`. |
+| `split_last_mut` | fn | `pub fn split_last_mut<T>(view: SliceMut<T>): SplitLastMut<T>` | Splits `view` into its last element and the prefix before it, both writable at once (`[T]::split_last_mut`). |
 | `split_at_mut` | fn | `pub fn split_at_mut<T>(view: SliceMut<T>, mid: usize): SplitAtMut<T>` | Cuts `view` at `mid` into two halves writable at once: `left` holds elements `0..mid`, `right` the rest (Rust `[T]::split_at_mut`). |
 | `copy_from` | fn | `pub fn copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)` | Copies every element of `source` into `dest` (one `memcpy`). |
 | `fill` | fn | `pub fn fill<T: Copy>(dest: SliceMut<T>, value: T)` | Stores `value` in every element of `dest`. |
@@ -3099,11 +3207,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Slice.compare` | fn | `pub fn Slice<T: ops::Eq + ops::Order>.compare(self: Self, other: Slice<T>): ops::Ordering` | Lexicographically compares two views element-by-element (Rust `[T]::cmp`). |
 | `SliceMut.rotate_left` | fn | `pub fn SliceMut.rotate_left(self: Self, mid: usize)` | Rotates the elements left by `mid` in place so `view[mid]` moves to index `0` (Rust `[T]::rotate_left`). |
 | `SliceMut.rotate_right` | fn | `pub fn SliceMut.rotate_right(self: Self, k: usize)` | Rotates the elements right by `k` in place (Rust `[T]::rotate_right`). |
-| `SliceIter` | ref struct | `pub ref struct SliceIter<T> impl iter::Iterator` | Iterator over shared element references (`Slice.iter`). |
+| `SliceIter` | ref struct | `pub ref struct SliceIter<T> impl iter::Iterator, iter::DoubleEnded` | Iterator over shared element references (`Slice.iter`). |
 | `SliceIter.next` | fn | `pub fn SliceIter.next(self: &mut Self): &T? from self.rest` | The next element reference, or `null` at the end. |
+| `SliceIter.next_back` | fn | `pub fn SliceIter.next_back(self: &mut Self): &T? from self.rest` | The previous element reference from the back, or `null` at the end. |
 | `Slice.iter` | fn | `pub fn Slice.iter(self: Self): SliceIter<T> from self` | Iterator over a view's elements by shared reference (`for (x in view.iter())`). |
-| `SliceIterMut` | ref struct | `pub ref struct SliceIterMut<T> impl iter::Iterator` | Iterator over disjoint writable element references (`SliceMut.iter_mut`). |
+| `SliceIterMut` | ref struct | `pub ref struct SliceIterMut<T> impl iter::Iterator, iter::DoubleEnded` | Iterator over disjoint writable element references (`SliceMut.iter_mut`). |
 | `SliceIterMut.next` | fn | `pub fn SliceIterMut.next(self: &mut Self): &mut T? from self.rest` | The next writable element reference, or `null` at the end. |
+| `SliceIterMut.next_back` | fn | `pub fn SliceIterMut.next_back(self: &mut Self): &mut T? from self.rest` | The previous writable element reference from the back, or `null` at the end. |
 | `SliceMut.iter_mut` | fn | `pub fn SliceMut.iter_mut(self: Self): SliceIterMut<T> from self` | Iterator over a writable view's elements by exclusive reference (`for (x in view.iter_mut())`). |
 | `Chunks` | ref struct | `pub ref struct Chunks<T> impl iter::Iterator` | Iterator over non-overlapping chunks of up to `size` elements (`Slice.chunks`). |
 | `Chunks.next` | fn | `pub fn Chunks.next(self: &mut Self): Slice<T>? from self.rest` | The next chunk view, or `null` at the end. |
