@@ -4199,7 +4199,9 @@ fn sealed_owner(owner: Slice<u8>): u8 {
     }
     let n = bits(owner);
     let integer = n != 0 && !slice::eq<u8>(owner, "bool".bytes()) && !slice::eq<u8>(owner, "char".bytes());
-    if (integer || slice::eq<u8>(owner, "std.string.view.StringView".bytes())) {
+    if (integer || slice::eq<u8>(owner, "bool".bytes()) ||
+        slice::eq<u8>(owner, "char".bytes()) ||
+        slice::eq<u8>(owner, "std.string.view.StringView".bytes())) {
         return sealed_scalar;
     }
     return sealed_none;
@@ -19662,9 +19664,13 @@ fn builtin_operator(c: &mut C, t: u32, x: usize): bool {
     let n = c.names.bytes_of(c.types.operand(t));
     let name = c.names.bytes_of(c.if_name[x]);
     let float = floating(n);
-    let integer = bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !float && !slice::eq<u8>(n, "char".bytes());
+    let char_ty = slice::eq<u8>(n, "char".bytes());
+    let integer = bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !float && !char_ty;
     if (slice::eq<u8>(name, "Eq".bytes())) {
-        return integer || float || slice::eq<u8>(n, "bool".bytes());
+        return integer || float || slice::eq<u8>(n, "bool".bytes()) || char_ty;
+    }
+    if (char_ty) {
+        return slice::eq<u8>(name, "Order".bytes());
     }
     if (float) {
         return slice::eq<u8>(name, "Add".bytes()) || slice::eq<u8>(name, "Sub".bytes()) ||

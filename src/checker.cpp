@@ -3650,7 +3650,10 @@ bool builtin_operator_conformance(const Type& type, const Interface* interface) 
     }
     const std::string_view name = interface->name;
     if (name == "Eq") {
-        return type.numeric() || type.name == "bool";
+        return type.numeric() || type.name == "bool" || type.character();
+    }
+    if (type.character()) {
+        return name == "Order";
     }
     if (type.floating()) {
         return name == "Add" || name == "Sub" || name == "Mul" || name == "Div" || name == "Neg";
@@ -6181,7 +6184,9 @@ static SealedOwner sealed_owner(const std::string& owner) {
         return SealedOwner::Optional;
     }
     const Type named{owner};
-    return named.numeric() || named.string_view() ? SealedOwner::Scalar : SealedOwner::None;
+    return named.numeric() || named.name == "bool" || named.character() || named.string_view()
+               ? SealedOwner::Scalar
+               : SealedOwner::None;
 }
 // The internal name of an owner the unit spells through a built-in type import (`fn
 // StringView.m` in std after `import std::string::StringView;`), else the owner as written.
@@ -11144,7 +11149,8 @@ class Checker {
         const bool view = type.form == Type::Array;
         const bool optional = type.form == Type::Optional; // RF1.l: `fn Option.m` on any `T?`
         if (!view && !optional &&
-            !(type.form == Type::Named && (type.numeric() || type.string_view()))) {
+            !(type.form == Type::Named &&
+              (type.numeric() || type.name == "bool" || type.character() || type.string_view()))) {
             return nullptr;
         }
         const auto found = program.sealed_methods.find(name);
@@ -18514,7 +18520,18 @@ class Checker {
             allow_unsized = true;
             {
                 PlaceMark operand{place_operands, e->args[0].get()};
-                expression(e->args[0]);
+                const auto& op_kind = e->args[0]->kind;
+                std::optional<Type> operand_expected;
+                if (e->text == "&" && expected && expected->form == Type::SharedReference &&
+                    expected->element && !expected->slice() &&
+                    (op_kind == Expr::Integer || op_kind == Expr::Float ||
+                     op_kind == Expr::Boolean || op_kind == Expr::Null ||
+                     op_kind == Expr::Variant || op_kind == Expr::Initializer ||
+                     op_kind == Expr::ArrayLiteral || op_kind == Expr::ArrayRepeat ||
+                     op_kind == Expr::Unary)) {
+                    operand_expected = *expected->element;
+                }
+                expression(e->args[0], operand_expected);
             }
             allow_unsized = false;
             if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
@@ -18522,7 +18539,20 @@ class Checker {
                 dereference_one(e->args[0]);
             }
             if (!e->args[0]->is_place) {
-                s.fail("E0106", "a borrow requires an addressable place", e->span);
+                if (e->text == "&" && e->args[0]->type.name != "void" &&
+                    e->args[0]->type.name != "never") {
+                    // DF.6b e8 (D-DF3): `&expr` on a value expression binds a statement temporary.
+                    auto temporary = make_expr();
+                    temporary->kind = Expr::Temporary;
+                    temporary->span = e->args[0]->span;
+                    temporary->type = e->args[0]->type;
+                    temporary->symbol = fresh_id(temporary->span);
+                    temporary->is_place = true;
+                    temporary->args.push_back(std::move(e->args[0]));
+                    e->args[0] = std::move(temporary);
+                } else {
+                    s.fail("E0106", "a borrow requires an addressable place", e->span);
+                }
             }
             if (foreign_root(*e->args[0]) >= 0) {
                 // Spec 14: no safe reference to foreign storage (its lifetime, aliasing and

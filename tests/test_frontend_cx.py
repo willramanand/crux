@@ -6111,7 +6111,7 @@ fn a7(q: &Q): &P {
 }
 
 fn bad1(): i32 {
-    let r = &mk().x;
+    let r = &mut mk().x;
     return 0;
 }
 

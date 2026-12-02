@@ -5508,11 +5508,34 @@ fn member(b: &mut B, cx: &mut C, v: &View, e: u32) {
     raw_value_check(b, cx, v, e);
 }
 
-// checker.cpp Borrow (D-P3.77): `&x` / `&mut x` of a place; `&o` dereferences an owner when
-// a reference to its element is expected; `&arr` produces a Slice / SliceMut when expected.
+// checker.cpp Borrow (D-P3.77, DF.6b e8 D-DF3): `&x` / `&mut x` of a place (or `&expr` of a
+// non-place value -> statement temporary); `&o` dereferences an owner when a reference to its
+// element is expected; `&arr` produces a Slice / SliceMut when expected.
 fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
     let a = arg(b, cx, v, e, 0);
-    place_expression(b, cx, v, a);
+    let exclusive = slice::eq<u8>(text(b, cx, v, e), "&mut".bytes());
+    var op_expected = t_none;
+    if (!exclusive && expected >= t_ref && ref_kind(b, expected) == table::k_shared) {
+        let exp_el = declare::type_operand(cx, b.ty_id[(expected - t_ref) as usize]);
+        let exp_slice = declare::type_kind(cx, exp_el) == table::k_array &&
+            declare::type_second(cx, exp_el) == table::unsized;
+        if (!exp_slice) {
+            let k = kind(b, cx, v, a);
+            if (k == e_integer || k == e_float || k == e_boolean || k == e_null ||
+                k == e_variant || k == e_initializer || k == e_array_literal ||
+                k == e_array_repeat || k == e_unary) {
+                op_expected = code_of(b, cx, exp_el);
+            }
+        }
+    }
+    if (op_expected != t_none) {
+        b.place_ops.push(a);
+        expression(b, cx, v, a, op_expected);
+        let top = b.place_ops.len() - 1;
+        b.place_ops.truncate(top);
+    } else {
+        place_expression(b, cx, v, a);
+    }
     if (b.stop) {
         return;
     }
@@ -5554,15 +5577,24 @@ fn borrow(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
         }
     }
     if (!is_place(b, cx, v, target_a)) {
-        fail_at(b, cx, v, "E0106".bytes(), e, "a borrow requires an addressable place".bytes());
-        return;
+        if (!exclusive && at != t_void) {
+            let held = place_of(b, cx, v, e, target_a);
+            if (e < b.n) {
+                b.n_over[e as usize] = held;
+            } else {
+                b.sy_a0[(e - b.n) as usize] = held;
+            }
+            target_a = held;
+        } else {
+            fail_at(b, cx, v, "E0106".bytes(), e, "a borrow requires an addressable place".bytes());
+            return;
+        }
     }
     if (foreign_global_root(b, cx, v, target_a)) {
         fail_at(b, cx, v, "E0601".bytes(), e,
                 "a safe reference to C storage cannot be formed; take `&raw` / `&raw mut` in an `unsafe { }` block".bytes());
         return;
     }
-    let exclusive = slice::eq<u8>(text(b, cx, v, e), "&mut".bytes());
     if (exclusive && b.n_mut[target_a as usize] == 0 && !mutable_index(b, cx, v, target_a)) {
         fail_at(b, cx, v, "E0104".bytes(), e, "an exclusive borrow requires a mutable place".bytes());
         return;

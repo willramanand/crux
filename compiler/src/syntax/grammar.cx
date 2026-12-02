@@ -4423,7 +4423,7 @@ fn head_new(start: usize): Head {
 
 /// C++ `owner_params` (one token scan on first need): the type parameter names of the generic
 /// struct / enum `owner`, appended to `tparams`.
-fn owner_params(g: &mut G, owner: u32) {
+fn owner_params(g: &mut G, owner: u32): bool {
     if (g.owners_scanned == false) {
         g.owners_scanned = true;
         let n = count(g);
@@ -4458,12 +4458,15 @@ fn owner_params(g: &mut G, owner: u32) {
             }
         }
     }
+    var found = false;
     for (var i: usize = 0; i + 1 < g.owner_names.len(); i += 2) {
         if (g.owner_names[i] == owner) {
             let name = g.owner_names[i + 1];
             g.tparams.push(name);
+            found = true;
         }
     }
+    return found;
 }
 
 /// The text of string `id` before its first '.' as a string id (0 = no '.').
@@ -4503,10 +4506,42 @@ fn shared_slice(g: &mut G, ty: u32): bool {
 
 /// C++ `signature` into `h` (generics + parameters land in `list`).
 fn signature(g: &mut G, h: &mut Head, closure: bool) fails Stop {
+    var sealed = false;
+    var sealed_owner_id: u32 = 0;
+    g.tparams.clear();
+    if (closure == false && h.destructor_target == 0 && h.qualifier == 0) {
+        let owner = owner_of(g, h.name);
+        if (owner != 0) {
+            let has_owner = owner_params(g, owner);
+            if (has_owner == false) {
+                let oname = (*g.a).string_bytes(owner);
+                if (slice::eq<u8>(oname, "Slice".bytes()) ||
+                    slice::eq<u8>(oname, "SliceMut".bytes()) ||
+                    slice::eq<u8>(oname, "Option".bytes())) {
+                    sealed = true;
+                    sealed_owner_id = owner;
+                    let tid = intern(g, "T");
+                    g.tparams.push(tid);
+                }
+            }
+        }
+    }
     h.generics_from = g.list.len();
     discard try generic_params(g);
     h.generics_to = g.list.len();
     g.enclosing.clear();
+    if (sealed) {
+        if (h.has_bounds && h.bounds.len() > 0) {
+            for (var i: usize = 0; i < h.bounds.len(); i += 1) {
+                let cp = (*g.a).copy(h.bounds[i]);
+                g.enclosing.push(cp);
+            }
+        } else {
+            let tid = intern(g, "T");
+            let gn = leaf(g, ast::k_generic, 0, h.start, h.start, tid);
+            g.enclosing.push(gn);
+        }
+    }
     for (var i = h.generics_from; i < h.generics_to; i += 1) {
         let p = g.list[i];
         g.enclosing.push(p);
@@ -4524,7 +4559,11 @@ fn signature(g: &mut G, h: &mut Head, closure: bool) fails Stop {
         }
         let owner = owner_of(g, owner_name);
         if (owner != 0) {
-            owner_params(g, owner);
+            let has_owner = owner_params(g, owner);
+            if (has_owner == false && sealed && owner == sealed_owner_id) {
+                let tid = intern(g, "T");
+                g.tparams.push(tid);
+            }
         }
     }
     discard try need(g, "(");

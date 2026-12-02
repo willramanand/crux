@@ -5438,21 +5438,51 @@ class Parser {
         return b;
     }
     void signature(Function& f) {
+        std::string sealed_owner_name;
+        const std::vector<std::string>* implicit_owner_names = nullptr;
+        if (!f.closure) {
+            std::string owner = f.name.starts_with("$drop.") ? f.name.substr(6) : f.name;
+            const auto dot = owner.find('.');
+            owner = dot == std::string::npos ? std::string() : owner.substr(0, dot);
+            if (!owner.empty()) {
+                implicit_owner_names = owner_params(owner);
+                if (!implicit_owner_names && !f.conformance_statement && !f.conformance_qualifier &&
+                    f.destructor_target.empty() &&
+                    (owner == "Slice" || owner == "SliceMut" || owner == "Option")) {
+                    sealed_owner_name = owner;
+                }
+            }
+        }
+        type_parameter_names.clear();
+        if (implicit_owner_names) {
+            type_parameter_names.insert(type_parameter_names.end(), implicit_owner_names->begin(),
+                                        implicit_owner_names->end());
+        } else if (!sealed_owner_name.empty()) {
+            type_parameter_names.push_back("T");
+        }
         f.generics = generic_params();
-        enclosing_generics = f.generics;
+        enclosing_generics.clear();
+        if (!sealed_owner_name.empty()) {
+            if (!f.owner_bounds.empty()) {
+                enclosing_generics = f.owner_bounds;
+            } else {
+                GenericParam t;
+                t.name = "T";
+                t.span = f.span;
+                enclosing_generics.push_back(std::move(t));
+            }
+        }
+        enclosing_generics.insert(enclosing_generics.end(), f.generics.begin(), f.generics.end());
         type_parameter_names.clear();
         for (const auto& g : f.generics) {
             type_parameter_names.push_back(g.name);
         }
         // RF2.d.2 (F-030): a method's implicit owner params (`fn Core.get(..): &B.Device`).
-        if (!f.closure) {
-            std::string owner = f.name.starts_with("$drop.") ? f.name.substr(6) : f.name;
-            const auto dot = owner.find('.');
-            owner = dot == std::string::npos ? std::string() : owner.substr(0, dot);
-            if (const auto* names = owner.empty() ? nullptr : owner_params(owner)) {
-                type_parameter_names.insert(type_parameter_names.end(), names->begin(),
-                                            names->end());
-            }
+        if (implicit_owner_names) {
+            type_parameter_names.insert(type_parameter_names.end(), implicit_owner_names->begin(),
+                                        implicit_owner_names->end());
+        } else if (!sealed_owner_name.empty()) {
+            type_parameter_names.push_back("T");
         }
         mark(need("("), SyntaxLayout::List);
         if (!at(")")) {

@@ -991,7 +991,8 @@ class Instantiator {
         while (type.reference()) {
             type = *type.element;
         }
-        return type.form == Type::Named && (type.numeric() || type.name == "bool");
+        return type.form == Type::Named &&
+               (type.numeric() || type.name == "bool" || type.character());
     }
     // c7 slice 5 review: a scalar T under a bound with args naming another type (`T: ops::Mul<V>`
     // met by `f32 impl ops::Mul<V>;`) calls that conformance's method, not the built-in operator.
@@ -1576,6 +1577,27 @@ class Instantiator {
             if (e.text == "compare" && wrapped_compare) {
                 c->link_name = e.link_name; // the enclosing ordering test lowers it
                 return c;
+            }
+            if (e.text == "compare") {
+                Type self = c->args[0]->type;
+                while (self.reference()) {
+                    self = *self.element;
+                }
+                const std::string target_name = self.name.str() + ".compare";
+                for (const auto& u : program.units) {
+                    if (u->module.name != "std.ops") {
+                        continue;
+                    }
+                    for (const auto& fn : u->module.functions) {
+                        if (fn.name == target_name) {
+                            c->kind = Expr::Call;
+                            c->link_name = fn.link_name;
+                            c->bound_interface = nullptr;
+                            c->bound_arguments.reset();
+                            return finish_clone(e, std::move(c));
+                        }
+                    }
+                }
             }
             fail(current_unit, "E0901",
                  "'" + e.text + "' on builtin " + display_type(c->args[0]->type) +
