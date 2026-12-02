@@ -62,7 +62,10 @@ extern C fn crux_rt_os_random(out: u8*, len: usize): i32;
 // The published default key, if any.
 fn cached_default_keys(): (u64, u64)? {
     if (DEFAULT_KEY_STATE.load_explicit(.acquire) == 2) {
-        return (DEFAULT_K0.load_explicit(.relaxed), DEFAULT_K1.load_explicit(.relaxed));
+        return (
+            DEFAULT_K0.load_explicit(.relaxed),
+            DEFAULT_K1.load_explicit(.relaxed)
+        );
     }
     return null;
 }
@@ -235,6 +238,30 @@ pub fn Map.using(allocator: AllocRef): Self {
     return Map<K, V>.with_alloc_and_seed(move allocator, k0, k1);
 }
 
+/// An empty map backed by `allocator` pre-sized for at least `cap` entries without rebuilding.
+pub fn Map.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError {
+    var m = Map<K, V>.using(move allocator);
+    try m.try_reserve(cap);
+    return ok(move m);
+}
+
+/// `try_with_capacity_in`; stops the program when the allocator fails (D830).
+pub fn Map.with_capacity_in(cap: usize, allocator: AllocRef): Self {
+    var m = Map<K, V>.using(move allocator);
+    m.reserve(cap);
+    return move m;
+}
+
+/// An empty map on the global heap pre-sized for at least `cap` entries without rebuilding.
+pub fn Map.try_with_capacity(cap: usize): Self fails AllocError {
+    return Map<K, V>.try_with_capacity_in(cap, AllocRef.heap());
+}
+
+/// `try_with_capacity`; stops the program when the allocator fails (D830).
+pub fn Map.with_capacity(cap: usize): Self {
+    return Map<K, V>.with_capacity_in(cap, AllocRef.heap());
+}
+
 // The per-process default key, fetched from the OS CSPRNG on first use (panics if the OS
 // source fails or the target has none). Generic only so the OS reference stays in the
 // programs that build default-keyed maps (VG5).
@@ -249,7 +276,10 @@ fn Map.default_keys(): (u64, u64) {
         status = crux_rt_os_random(&raw mut buf[0], 16);
     }
     assert(status == 0, "std::collection::Map: OS random source failed");
-    return publish_default_keys(decode_key_half(&buf[0..8]), decode_key_half(&buf[8..16]));
+    return publish_default_keys(
+        decode_key_half(&buf[0..8]),
+        decode_key_half(&buf[8..16])
+    );
 }
 
 /// An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a
@@ -475,6 +505,19 @@ pub fn Map.get(self: &Self, key: &K): &V? from self {
         return &self.slot(i).value;
     }
     return null;
+}
+
+/// A copy of the value for `key`, or `default` when absent (`V: Copy`; non-Copy types use
+/// `m.get(&k) ?? &fallback`, D-R5c.3).
+pub fn Map<K, V: Copy>.get_or(self: &Self, key: &K, default: V): V {
+    if let v = self.get(key) {
+        unsafe {
+            // Sound: `V: Copy` is enforced at the call site, so bitwise copy has no drop effect.
+            let p = &raw *v;
+            return p.read();
+        }
+    }
+    return move default;
 }
 
 /// The value for `key`, writable, or `null`.

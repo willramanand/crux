@@ -2,12 +2,14 @@
 /// users import it through the facade: `import std::collection::ArrayList;`.
 module std::collection::array_list;
 
+import std::iter;
 import std::memory;
 import std::memory::Layout;
 import std::memory::AllocError;
 import std::memory::Allocator;
 import std::memory::AllocRef;
 import std::ops;
+import std::slice;
 
 /// Pointer spellings for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).
@@ -75,7 +77,36 @@ pub fn ArrayList.using(allocator: AllocRef): Self {
     if (memory::size_of<T>() == 0) {
         room = UNBOUNDED;
     }
-    return ArrayList<T> { ptr: dangling<T>(), count: 0, room: room, alloc: move allocator };
+    return ArrayList<T> {
+        ptr: dangling<T>(),
+        count: 0,
+        room: room,
+        alloc: move allocator
+    };
+}
+
+/// An empty list backed by `allocator` with room for at least `cap` elements pre-allocated.
+pub fn ArrayList.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError {
+    var list = ArrayList<T>.using(move allocator);
+    try list.try_reserve(cap);
+    return ok(move list);
+}
+
+/// `try_with_capacity_in`; stops the program when the allocator fails (D830).
+pub fn ArrayList.with_capacity_in(cap: usize, allocator: AllocRef): Self {
+    var list = ArrayList<T>.using(move allocator);
+    list.reserve(cap);
+    return move list;
+}
+
+/// An empty list on the global heap with room for at least `cap` elements pre-allocated.
+pub fn ArrayList.try_with_capacity(cap: usize): Self fails AllocError {
+    return ArrayList<T>.try_with_capacity_in(cap, AllocRef.heap());
+}
+
+/// `try_with_capacity`; stops the program when the allocator fails (D830).
+pub fn ArrayList.with_capacity(cap: usize): Self {
+    return ArrayList<T>.with_capacity_in(cap, AllocRef.heap());
 }
 
 /// The number of elements.
@@ -106,7 +137,11 @@ fn ArrayList.grown(self: &Self, layout: Layout): u8* fails AllocError {
     }
     let old = try block_layout<T>(self.room);
     unsafe {
-        return self.alloc.realloc(memory::transmute<BytePtr>(self.ptr), old, layout.size());
+        return self.alloc.realloc(
+            memory::transmute<BytePtr>(self.ptr),
+            old,
+            layout.size()
+        );
     }
 }
 
@@ -138,7 +173,10 @@ pub fn ArrayList.try_reserve(self: &mut Self, additional: usize) fails AllocErro
 
 /// `try_reserve`; stops the program when the allocator fails (D830).
 pub fn ArrayList.reserve(self: &mut Self, additional: usize) {
-    let grown = match self.try_reserve(additional) { ok() => true, err(e) => false, };
+    let grown = match self.try_reserve(additional) {
+        ok() => true,
+        err(e) => false,
+    };
     assert(grown, "ArrayList: allocation failed");
 }
 
@@ -234,7 +272,11 @@ pub fn ArrayList.swap_remove(self: &mut Self, index: usize): T {
         let at = self.ptr.add(index);
         let value = at.read();
         if (index != self.count) {
-            memory::copy_nonoverlapping(self.ptr.add(self.count).cast_const(), at, 1);
+            memory::copy_nonoverlapping(
+                self.ptr.add(self.count).cast_const(),
+                at,
+                1
+            );
         }
         return move value;
     }
@@ -262,6 +304,351 @@ pub fn ArrayList<T>.truncate(self: &mut Self, n: usize) {
 /// Drops every element (first to last); the capacity is kept. Not for a linear `T` (D1071).
 pub fn ArrayList<T>.clear(self: &mut Self) {
     self.truncate(0);
+}
+
+/// Keeps only the elements matching `keep(&elem)`, preserving relative order (Rust
+/// `Vec::retain`). Dropped elements are destroyed in order; never allocates.
+pub fn ArrayList<T>.retain<F: Fn(&T): bool>(self: &mut Self, keep: F) {
+    let orig = self.count;
+    let zst = memory::size_of<T>() == 0;
+    var read: usize = 0;
+    var write: usize = 0;
+    while (read < orig) {
+        var keep_item = false;
+        unsafe {
+            keep_item = keep(&*self.ptr.add(read).cast_const());
+        }
+        if (keep_item) {
+            if (write != read && !zst) {
+                unsafe {
+                    memory::copy_nonoverlapping(
+                        self.ptr.add(read).cast_const(),
+                        self.ptr.add(write),
+                        1
+                    );
+                }
+            }
+            write += 1;
+        } else {
+            unsafe {
+                let gone = self.ptr.add(read).read();
+            }
+        }
+        read += 1;
+    }
+    self.count = write;
+}
+
+/// Keeps only the elements matching `keep(&mut elem)`, allowing in-place mutation while
+/// retaining (Rust `Vec::retain_mut`). Dropped elements are destroyed in order; never allocates.
+pub fn ArrayList<T>.retain_mut<F: Fn(&mut T): bool>(self: &mut Self, keep: F) {
+    let orig = self.count;
+    let zst = memory::size_of<T>() == 0;
+    var read: usize = 0;
+    var write: usize = 0;
+    while (read < orig) {
+        var keep_item = false;
+        unsafe {
+            keep_item = keep(&mut *self.ptr.add(read));
+        }
+        if (keep_item) {
+            if (write != read && !zst) {
+                unsafe {
+                    memory::copy_nonoverlapping(
+                        self.ptr.add(read).cast_const(),
+                        self.ptr.add(write),
+                        1
+                    );
+                }
+            }
+            write += 1;
+        } else {
+            unsafe {
+                let gone = self.ptr.add(read).read();
+            }
+        }
+        read += 1;
+    }
+    self.count = write;
+}
+
+/// Removes consecutive repeated elements according to `same(&mut cur, &mut prev)` (Rust
+/// `Vec::dedup_by`).
+pub fn ArrayList<T>.dedup_by<F: Fn(&mut T, &mut T): bool>(self: &mut Self, same: F) {
+    let orig = self.count;
+    if (orig <= 1) {
+        return;
+    }
+    let zst = memory::size_of<T>() == 0;
+    var write: usize = 1;
+    var read: usize = 1;
+    while (read < orig) {
+        var dup = false;
+        unsafe {
+            dup = same(&mut *self.ptr.add(read), &mut *self.ptr.add(write - 1));
+        }
+        if (dup) {
+            unsafe {
+                let gone = self.ptr.add(read).read();
+            }
+        } else {
+            if (write != read && !zst) {
+                unsafe {
+                    memory::copy_nonoverlapping(
+                        self.ptr.add(read).cast_const(),
+                        self.ptr.add(write),
+                        1
+                    );
+                }
+            }
+            write += 1;
+        }
+        read += 1;
+    }
+    self.count = write;
+}
+
+/// Removes consecutive duplicate elements under `ops::Eq` (Rust `Vec::dedup`).
+pub fn ArrayList<T: ops::Eq>.dedup(self: &mut Self) {
+    let orig = self.count;
+    if (orig <= 1) {
+        return;
+    }
+    let zst = memory::size_of<T>() == 0;
+    var write: usize = 1;
+    var read: usize = 1;
+    while (read < orig) {
+        var dup = false;
+        unsafe {
+            dup = (*self.ptr.add(read).cast_const()).eq(
+                &*self.ptr.add(write - 1).cast_const()
+            );
+        }
+        if (dup) {
+            unsafe {
+                let gone = self.ptr.add(read).read();
+            }
+        } else {
+            if (write != read && !zst) {
+                unsafe {
+                    memory::copy_nonoverlapping(
+                        self.ptr.add(read).cast_const(),
+                        self.ptr.add(write),
+                        1
+                    );
+                }
+            }
+            write += 1;
+        }
+        read += 1;
+    }
+    self.count = write;
+}
+
+/// Removes consecutive elements producing equal keys under `key(&mut elem)` (Rust
+/// `Vec::dedup_by_key`).
+pub fn ArrayList<T>.dedup_by_key<K: ops::Eq, F: Fn(&mut T): K>(self: &mut Self, key: F) {
+    let orig = self.count;
+    if (orig <= 1) {
+        return;
+    }
+    let zst = memory::size_of<T>() == 0;
+    var prev_key = key(self.index_mut(0));
+    var write: usize = 1;
+    var read: usize = 1;
+    while (read < orig) {
+        var cur_key = key(self.index_mut(read));
+        if (cur_key.eq(&prev_key)) {
+            unsafe {
+                let gone = self.ptr.add(read).read();
+            }
+        } else {
+            prev_key = move cur_key;
+            if (write != read && !zst) {
+                unsafe {
+                    memory::copy_nonoverlapping(
+                        self.ptr.add(read).cast_const(),
+                        self.ptr.add(write),
+                        1
+                    );
+                }
+            }
+            write += 1;
+        }
+        read += 1;
+    }
+    self.count = write;
+}
+
+/// Splits the list at `at`: keeps `[0..at)` in `self` and returns `[at..len)` in a new list
+/// sharing the same allocator (Rust `Vec::split_off`, fallible). On failure, `self` is
+/// unchanged; panics unless `at <= len()`.
+pub fn ArrayList<T>.try_split_off(self: &mut Self, at: usize): ArrayList<T> fails AllocError {
+    assert(at <= self.count, "ArrayList::split_off: index out of range");
+    let other_len = self.count - at;
+    var other = try ArrayList<T>.try_with_capacity_in(other_len, self.alloc.clone());
+    if (other_len > 0 && memory::size_of<T>() != 0) {
+        unsafe {
+            memory::copy_nonoverlapping(
+                self.ptr.add(at).cast_const(),
+                other.ptr,
+                other_len
+            );
+        }
+    }
+    other.count = other_len;
+    self.count = at;
+    return ok(move other);
+}
+
+/// `try_split_off`; stops the program when the allocator fails (D830).
+pub fn ArrayList<T>.split_off(self: &mut Self, at: usize): ArrayList<T> {
+    match self.try_split_off(at) {
+        ok(other) => {
+            return move other;
+        }
+        err(e) => {
+            assert(false, "ArrayList: allocation failed");
+            return ArrayList<T>.new();
+        }
+    }
+}
+
+/// Moves every element of `other` onto the end of `self`, leaving `other` empty (Rust
+/// `Vec::append`, fallible). On failure both lists remain unchanged.
+pub fn ArrayList<T>.try_append(self: &mut Self, other: &mut ArrayList<T>) fails AllocError {
+    let extra = other.count;
+    if (extra == 0) {
+        return ok();
+    }
+    try self.try_reserve(extra);
+    if (memory::size_of<T>() != 0) {
+        unsafe {
+            memory::copy_nonoverlapping(
+                other.ptr.cast_const(),
+                self.ptr.add(self.count),
+                extra
+            );
+        }
+    }
+    self.count += extra;
+    other.count = 0;
+    return ok();
+}
+
+/// `try_append`; stops the program when the allocator fails (D830).
+pub fn ArrayList<T>.append(self: &mut Self, other: &mut ArrayList<T>) {
+    let appended = match self.try_append(other) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(appended, "ArrayList: allocation failed");
+}
+
+/// Sets the length to `n`: drops trailing elements when shorter, else appends copies of
+/// `value` (Rust `Vec::resize`, fallible). On failure the list is unchanged.
+pub fn ArrayList<T: Copy>.try_resize(self: &mut Self, n: usize, value: T) fails AllocError {
+    if (n <= self.count) {
+        self.truncate(n);
+        return ok();
+    }
+    let extra = n - self.count;
+    try self.try_reserve(extra);
+    var i: usize = 0;
+    while (i < extra) {
+        unsafe {
+            self.ptr.add(self.count + i).write(value);
+        }
+        i += 1;
+    }
+    self.count = n;
+    return ok();
+}
+
+/// `try_resize`; stops the program when the allocator fails (D830).
+pub fn ArrayList<T: Copy>.resize(self: &mut Self, n: usize, value: T) {
+    let resized = match self.try_resize(n, value) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(resized, "ArrayList: allocation failed");
+}
+
+/// Iterator over shared element references (`for (x in list.iter())`).
+pub fn ArrayList<T>.iter(self: &Self): slice::SliceIter<T> from self {
+    return self.as_slice().iter();
+}
+
+/// Iterator over writable element references (`for (x in list.iter_mut())`).
+pub fn ArrayList<T>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self {
+    return self.as_mut_slice().iter_mut();
+}
+
+/// Removes the elements in `range` (`start..end`) and yields them in order (Rust
+/// `Vec::drain`). Dropping the drain removes and destroys any remaining unyielded elements and
+/// shifts the tail back down. Panics unless `range.start <= range.end <= len()`.
+pub fn ArrayList<T>.drain(self: &mut Self, range: ops::Range<usize>): ArrayListDrain<T> from self {
+    assert(
+        range.start <= range.end && range.end <= self.count,
+        "ArrayList::drain: range out of bounds"
+    );
+    let tail_start = range.end;
+    let tail_len = self.count - range.end;
+    // Shorten immediately so leaking the drain keeps a valid list of prefix `0..start`.
+    self.count = range.start;
+    return ArrayListDrain<T> {
+        list: &mut *self,
+        start: range.start,
+        cur: range.start,
+        tail_start: tail_start,
+        tail_len: tail_len,
+    };
+}
+
+/// Iterator removing and yielding a range of elements from an `ArrayList` (`ArrayList.drain`).
+pub ref struct ArrayListDrain<T> impl iter::Iterator {
+    list: &mut ArrayList<T>;
+    start: usize;
+    cur: usize;
+    tail_start: usize;
+    tail_len: usize;
+}
+
+type ArrayListDrain.Item = T;
+
+/// Yields the next removed element in the drained range, or `null` when done.
+pub fn ArrayListDrain.next(self: &mut Self): T? {
+    if (self.cur >= self.tail_start) {
+        return null;
+    }
+    let idx = self.cur;
+    self.cur += 1;
+    let list = &mut *self.list;
+    unsafe {
+        return list.ptr.add(idx).read();
+    }
+}
+
+/// Drops any unconsumed elements in the drained range and compacts the remaining tail back.
+drop fn ArrayListDrain(self: &mut Self) {
+    let list = &mut *self.list;
+    var i = self.cur;
+    while (i < self.tail_start) {
+        unsafe {
+            let gone = list.ptr.add(i).read();
+        }
+        i += 1;
+    }
+    if (self.tail_len > 0 && self.start != self.tail_start && memory::size_of<T>() != 0) {
+        unsafe {
+            memory::copy(
+                list.ptr.add(self.tail_start).cast_const(),
+                list.ptr.add(self.start),
+                self.tail_len
+            );
+        }
+    }
+    list.count = self.start + self.tail_len;
 }
 
 /// Ends an empty list and frees its block: the consumer of an `ArrayList` of a linear `T`
@@ -299,7 +686,11 @@ fn ArrayList.shrink_block(self: &mut Self) fails AllocError {
     }
     let wanted = try block_layout<T>(self.count);
     unsafe {
-        let block = try self.alloc.realloc(memory::transmute<BytePtr>(self.ptr), old, wanted.size());
+        let block = try self.alloc.realloc(
+            memory::transmute<BytePtr>(self.ptr),
+            old,
+            wanted.size()
+        );
         self.ptr = memory::transmute<ElementPtr<T>>(block);
     }
     self.room = self.count;
@@ -374,7 +765,10 @@ pub fn ArrayList<T: Plain>.try_resize_zeroed(self: &mut Self, n: usize) fails Al
 
 /// `try_resize_zeroed`; stops the program when the allocator fails (D830).
 pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize) {
-    let grown = match self.try_resize_zeroed(n) { ok() => true, err(e) => false, };
+    let grown = match self.try_resize_zeroed(n) {
+        ok() => true,
+        err(e) => false,
+    };
     assert(grown, "ArrayList: allocation failed");
 }
 
