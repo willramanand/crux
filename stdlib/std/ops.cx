@@ -87,46 +87,212 @@ pub interface Eq<Rhs = Self> {
 }
 
 /// The result of `Order.compare`: how the receiver sorts against the other value.
-pub enum Ordering impl Eq { less, equal, greater }
+pub enum Ordering impl Eq {
+    less,
+    equal,
+    greater
+}
 
 /// `x == y` on two orderings.
 pub fn Ordering.eq(self: &Ordering, other: &Ordering): bool {
     match (*self) {
-        .less => { return other.is_lt(); }
-        .equal => { return other.is_eq(); }
-        .greater => { return other.is_gt(); }
+        .less => {
+            return other.is_lt();
+        }
+        .equal => {
+            return other.is_eq();
+        }
+        .greater => {
+            return other.is_gt();
+        }
     }
 }
 
 /// `self` is `equal`.
 pub fn Ordering.is_eq(self: Ordering): bool {
-    match (self) { .less => { return false; } .equal => { return true; } .greater => { return false; } }
+    match (self) {
+        .less => {
+            return false;
+        }
+        .equal => {
+            return true;
+        }
+        .greater => {
+            return false;
+        }
+    }
 }
 
 /// `a < b` is `a.compare(&b).is_lt()`.
 pub fn Ordering.is_lt(self: Ordering): bool {
-    match (self) { .less => { return true; } .equal => { return false; } .greater => { return false; } }
+    match (self) {
+        .less => {
+            return true;
+        }
+        .equal => {
+            return false;
+        }
+        .greater => {
+            return false;
+        }
+    }
 }
 
 /// `a <= b` is `a.compare(&b).is_le()`.
 pub fn Ordering.is_le(self: Ordering): bool {
-    match (self) { .less => { return true; } .equal => { return true; } .greater => { return false; } }
+    match (self) {
+        .less => {
+            return true;
+        }
+        .equal => {
+            return true;
+        }
+        .greater => {
+            return false;
+        }
+    }
 }
 
 /// `a > b` is `a.compare(&b).is_gt()`.
 pub fn Ordering.is_gt(self: Ordering): bool {
-    match (self) { .less => { return false; } .equal => { return false; } .greater => { return true; } }
+    match (self) {
+        .less => {
+            return false;
+        }
+        .equal => {
+            return false;
+        }
+        .greater => {
+            return true;
+        }
+    }
 }
 
 /// `a >= b` is `a.compare(&b).is_ge()`.
 pub fn Ordering.is_ge(self: Ordering): bool {
-    match (self) { .less => { return false; } .equal => { return true; } .greater => { return true; } }
+    match (self) {
+        .less => {
+            return false;
+        }
+        .equal => {
+            return true;
+        }
+        .greater => {
+            return true;
+        }
+    }
+}
+
+/// Reverses the ordering: `less` <-> `greater`, `equal` stays `equal` (Rust `Ordering::reverse`).
+pub fn Ordering.reverse(self: Ordering): Ordering {
+    match (self) {
+        .less => {
+            return Ordering.greater;
+        }
+        .equal => {
+            return Ordering.equal;
+        }
+        .greater => {
+            return Ordering.less;
+        }
+    }
+}
+
+/// Chains two comparisons lexicographically: `self` when non-equal, else `other` (Rust
+/// `Ordering::then`).
+pub fn Ordering.then(self: Ordering, other: Ordering): Ordering {
+    match (self) {
+        .equal => {
+            return other;
+        }
+        .less => {
+            return Ordering.less;
+        }
+        .greater => {
+            return Ordering.greater;
+        }
+    }
+}
+
+/// Chains a lazy comparison: `self` when non-equal, else `f()` (Rust `Ordering::then_with`).
+pub fn Ordering.then_with<F: Fn(): Ordering>(self: Ordering, f: F): Ordering {
+    match (self) {
+        .equal => {
+            return f();
+        }
+        .less => {
+            return Ordering.less;
+        }
+        .greater => {
+            return Ordering.greater;
+        }
+    }
 }
 
 /// `a < b`, `a <= b`, `a > b`, `a >= b`. A type implementing `Order` must also implement
 /// `Eq` (spec section 11 Operators). Floating-point types never implement `Order` (NaN).
 pub interface Order {
     fn compare(self: &Self, other: &Self): Ordering;
+}
+
+/// Wraps a value so its `Order` compares in reverse (turns max-heaps or ascending sorts into
+/// min-heaps or descending order, Rust `std::cmp::Reverse`).
+pub struct Reverse<T> {
+    /// The wrapped value.
+    pub value: T;
+}
+
+Reverse<T: Eq> impl Eq;
+Reverse<T: Order> impl Order;
+
+/// `a == b` on wrapped values.
+pub fn Reverse<T: Eq>.eq(self: &Self, other: &Self): bool {
+    return self.value.eq(&other.value);
+}
+
+/// Reversed comparison (`other.value.compare(&self.value)`).
+pub fn Reverse<T: Order>.compare(self: &Self, other: &Self): Ordering {
+    return other.value.compare(&self.value);
+}
+
+/// Returns the lesser of `a` and `b`; returns `a` when both compare equal (Rust `std::cmp::min`).
+/// @example run expect-exit=0
+/// module ex::ops_min_max_clamp;
+/// import std::ops;
+/// fn main(): i32 {
+///     let a = ops::min<i32>(3, 7);
+///     let b = ops::max<i32>(3, 7);
+///     let c = ops::clamp<i32>(12, 0, 10);
+///     if (a != 3 || b != 7 || c != 10) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn min<T: Order>(a: T, b: T): T {
+    if (!a.compare(&b).is_gt()) {
+        return move a;
+    }
+    return move b;
+}
+
+/// Returns the greater of `a` and `b`; returns `b` when both compare equal (Rust `std::cmp::max`).
+pub fn max<T: Order>(a: T, b: T): T {
+    if (a.compare(&b).is_gt()) {
+        return move a;
+    }
+    return move b;
+}
+
+/// Restricts `value` to the inclusive range `[lo, hi]` (Rust `Ord::clamp`). Panics if `lo > hi`.
+pub fn clamp<T: Order>(value: T, lo: T, hi: T): T {
+    assert(!hi.compare(&lo).is_lt(), "ops::clamp: lo must be <= hi");
+    if (value.compare(&lo).is_lt()) {
+        return move lo;
+    }
+    if (value.compare(&hi).is_gt()) {
+        return move hi;
+    }
+    return move value;
 }
 
 /// `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`,

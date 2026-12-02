@@ -1,11 +1,14 @@
 /// Mathematical constants (Rust `std::f64::consts` parity). Each is the `f64` nearest the exact
 /// value; `math::PI as f32` is the `f32` nearest it too (one rounding, checked for every
-/// constant). The functions are methods on `f32` / `f64`: `x.sin()`, `x.powf(y)`, `x.sin_cos()`
-/// (H7.7; correctly rounded, the same bits on every target). Bit reinterprets: `x.cast_unsigned()`,
+/// constant). The functions are methods on `f32` / `f64`: `x.sin()`, `x.powf(y)`, `x.sin_cos()`,
+/// `x.clamp(lo, hi)` (H7.7; correctly rounded, the same bits on every target), plus `min`,
+/// `max`, `lerp`, `total_compare`, `is_nan`, `is_finite`, `is_infinite`, and integer `min`,
+/// `max`, `clamp`, `abs`, `abs_diff`. Bit reinterprets: `x.cast_unsigned()`,
 /// `x.cast_signed()`, `x.to_bits()`, `f32.from_bits(b)` (D1112).
 module std::math;
 
 import std::memory::core as memory;
+import std::ops;
 
 /// Archimedes' constant (π).
 pub const PI: f64 = 3.14159265358979323846264338327950288;
@@ -62,10 +65,7 @@ pub fn u16.from_le_bytes(bytes: u8[2]): u16 {
 
 /// The little-endian bytes of `self` (Rust `u16::to_le_bytes`).
 pub fn u16.to_le_bytes(self: Self): u8[2] {
-    return [
-        (self & 0xFF) as u8,
-        ((self >> 8) & 0xFF) as u8,
-    ];
+    return [(self & 0xFF) as u8, ((self >> 8) & 0xFF) as u8,];
 }
 
 /// `bytes` read as a big-endian `u16` (Rust `u16::from_be_bytes`).
@@ -80,10 +80,7 @@ pub fn u16.from_be_bytes(bytes: u8[2]): u16 {
 
 /// The big-endian bytes of `self` (Rust `u16::to_be_bytes`).
 pub fn u16.to_be_bytes(self: Self): u8[2] {
-    return [
-        ((self >> 8) & 0xFF) as u8,
-        (self & 0xFF) as u8,
-    ];
+    return [((self >> 8) & 0xFF) as u8, (self & 0xFF) as u8,];
 }
 
 /// `bytes` read as a little-endian `u32` (Rust `u32::from_le_bytes`).
@@ -349,4 +346,636 @@ pub fn f64.to_bits(self: Self): u64 {
 /// The `f64` with IEEE 754 bits `bits` (Rust `f64::from_bits`); every pattern is a valid `f64`.
 pub fn f64.from_bits(bits: u64): f64 {
     return memory::bitcast<f64>(bits);
+}
+
+// IEEE 754 float predicates, `min`/`max`, `lerp`, and `total_compare` (NOTE: `f32.clamp` /
+// `f64.clamp` are compiler built-ins in std::math-free code too, D922).
+
+/// True when `self` is NaN (Rust `f32::is_nan`).
+pub fn f32.is_nan(self: Self): bool {
+    return self != self;
+}
+
+/// True when `self` is positive or negative infinity (Rust `f32::is_infinite`).
+pub fn f32.is_infinite(self: Self): bool {
+    return (self.to_bits() & 0x7fffffff) == 0x7f800000;
+}
+
+/// True when `self` is neither infinite nor NaN (Rust `f32::is_finite`).
+pub fn f32.is_finite(self: Self): bool {
+    return (self.to_bits() & 0x7f800000) != 0x7f800000;
+}
+
+/// Returns the lesser of `self` and `other`, following IEEE 754-2008 `minNum` / Rust `f32::min`:
+/// if one argument is NaN, returns the other; `-0.0` sorts before `+0.0`.
+pub fn f32.min(self: Self, other: Self): Self {
+    if (self.is_nan()) {
+        return other;
+    }
+    if (other.is_nan()) {
+        return self;
+    }
+    if (self < other || (self == other && (self.to_bits() & 0x80000000) != 0)) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`, following IEEE 754-2008 `maxNum` / Rust `f32::max`:
+/// if one argument is NaN, returns the other; `+0.0` sorts after `-0.0`.
+pub fn f32.max(self: Self, other: Self): Self {
+    if (self.is_nan()) {
+        return other;
+    }
+    if (other.is_nan()) {
+        return self;
+    }
+    if (self > other || (self == other && (self.to_bits() & 0x80000000) == 0)) {
+        return self;
+    }
+    return other;
+}
+
+/// Linear interpolation `self + (other - self) * t`, returning `other` exactly when `t == 1.0`.
+pub fn f32.lerp(self: Self, other: Self, t: Self): Self {
+    if (t == 1.0) {
+        return other;
+    }
+    return self + (other - self) * t;
+}
+
+/// Total ordering across all `f32` values per IEEE 754 `totalOrder` (Rust `f32::total_cmp`):
+/// `-NaN < -Inf < ... < -0.0 < +0.0 < ... < +Inf < +NaN`.
+pub fn f32.total_compare(self: &Self, other: &Self): ops::Ordering {
+    var a = (*self).to_bits();
+    var b = (*other).to_bits();
+    if ((a & 0x80000000) != 0) {
+        a = a ^ 0x7fffffff;
+    }
+    if ((b & 0x80000000) != 0) {
+        b = b ^ 0x7fffffff;
+    }
+    let ka = a.cast_signed();
+    let kb = b.cast_signed();
+    if (ka < kb) {
+        return ops::Ordering.less;
+    }
+    if (ka > kb) {
+        return ops::Ordering.greater;
+    }
+    return ops::Ordering.equal;
+}
+
+/// True when `self` is NaN (Rust `f64::is_nan`).
+pub fn f64.is_nan(self: Self): bool {
+    return self != self;
+}
+
+/// True when `self` is positive or negative infinity (Rust `f64::is_infinite`).
+pub fn f64.is_infinite(self: Self): bool {
+    return (self.to_bits() & 0x7fffffffffffffff) == 0x7ff0000000000000;
+}
+
+/// True when `self` is neither infinite nor NaN (Rust `f64::is_finite`).
+pub fn f64.is_finite(self: Self): bool {
+    return (self.to_bits() & 0x7ff0000000000000) != 0x7ff0000000000000;
+}
+
+/// Returns the lesser of `self` and `other`, following IEEE 754-2008 `minNum` / Rust `f64::min`.
+pub fn f64.min(self: Self, other: Self): Self {
+    if (self.is_nan()) {
+        return other;
+    }
+    if (other.is_nan()) {
+        return self;
+    }
+    if (self < other || (self == other && (self.to_bits() & 0x8000000000000000) != 0)) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`, following IEEE 754-2008 `maxNum` / Rust `f64::max`.
+pub fn f64.max(self: Self, other: Self): Self {
+    if (self.is_nan()) {
+        return other;
+    }
+    if (other.is_nan()) {
+        return self;
+    }
+    if (self > other || (self == other && (self.to_bits() & 0x8000000000000000) == 0)) {
+        return self;
+    }
+    return other;
+}
+
+/// Linear interpolation `self + (other - self) * t`, returning `other` exactly when `t == 1.0`.
+pub fn f64.lerp(self: Self, other: Self, t: Self): Self {
+    if (t == 1.0) {
+        return other;
+    }
+    return self + (other - self) * t;
+}
+
+/// Total ordering across all `f64` values per IEEE 754 `totalOrder` (Rust `f64::total_cmp`).
+pub fn f64.total_compare(self: &Self, other: &Self): ops::Ordering {
+    var a = (*self).to_bits();
+    var b = (*other).to_bits();
+    if ((a & 0x8000000000000000) != 0) {
+        a = a ^ 0x7fffffffffffffff;
+    }
+    if ((b & 0x8000000000000000) != 0) {
+        b = b ^ 0x7fffffffffffffff;
+    }
+    let ka = a.cast_signed();
+    let kb = b.cast_signed();
+    if (ka < kb) {
+        return ops::Ordering.less;
+    }
+    if (ka > kb) {
+        return ops::Ordering.greater;
+    }
+    return ops::Ordering.equal;
+}
+
+// Integer `min`, `max`, `clamp`, `abs`, and `abs_diff` sealed methods.
+
+/// Returns the lesser of `self` and `other`.
+pub fn i8.min(self: Self, other: Self): i8 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn i8.max(self: Self, other: Self): i8 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn i8.clamp(self: Self, lo: i8, hi: i8): i8 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `i8::MIN`).
+pub fn i8.abs(self: Self): i8 {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `u8`.
+pub fn i8.abs_diff(self: Self, other: i8): u8 {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn i16.min(self: Self, other: Self): i16 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn i16.max(self: Self, other: Self): i16 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn i16.clamp(self: Self, lo: i16, hi: i16): i16 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `i16::MIN`).
+pub fn i16.abs(self: Self): i16 {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `u16`.
+pub fn i16.abs_diff(self: Self, other: i16): u16 {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn i32.min(self: Self, other: Self): i32 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn i32.max(self: Self, other: Self): i32 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn i32.clamp(self: Self, lo: i32, hi: i32): i32 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `i32::MIN`).
+pub fn i32.abs(self: Self): i32 {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `u32`.
+pub fn i32.abs_diff(self: Self, other: i32): u32 {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn i64.min(self: Self, other: Self): i64 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn i64.max(self: Self, other: Self): i64 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn i64.clamp(self: Self, lo: i64, hi: i64): i64 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `i64::MIN`).
+pub fn i64.abs(self: Self): i64 {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `u64`.
+pub fn i64.abs_diff(self: Self, other: i64): u64 {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn i128.min(self: Self, other: Self): i128 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn i128.max(self: Self, other: Self): i128 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn i128.clamp(self: Self, lo: i128, hi: i128): i128 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `i128::MIN`).
+pub fn i128.abs(self: Self): i128 {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `u128`.
+pub fn i128.abs_diff(self: Self, other: i128): u128 {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn isize.min(self: Self, other: Self): isize {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn isize.max(self: Self, other: Self): isize {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn isize.clamp(self: Self, lo: isize, hi: isize): isize {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Absolute value of `self` (traps on `isize::MIN`).
+pub fn isize.abs(self: Self): isize {
+    if (self < 0) {
+        return -self;
+    }
+    return self;
+}
+
+/// Overflow-free distance `|self - other|` as `usize`.
+pub fn isize.abs_diff(self: Self, other: isize): usize {
+    if (self >= other) {
+        return self.cast_unsigned() -% other.cast_unsigned();
+    }
+    return other.cast_unsigned() -% self.cast_unsigned();
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn u8.min(self: Self, other: Self): u8 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn u8.max(self: Self, other: Self): u8 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn u8.clamp(self: Self, lo: u8, hi: u8): u8 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn u8.abs_diff(self: Self, other: u8): u8 {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn u16.min(self: Self, other: Self): u16 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn u16.max(self: Self, other: Self): u16 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn u16.clamp(self: Self, lo: u16, hi: u16): u16 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn u16.abs_diff(self: Self, other: u16): u16 {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn u32.min(self: Self, other: Self): u32 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn u32.max(self: Self, other: Self): u32 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn u32.clamp(self: Self, lo: u32, hi: u32): u32 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn u32.abs_diff(self: Self, other: u32): u32 {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn u64.min(self: Self, other: Self): u64 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn u64.max(self: Self, other: Self): u64 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn u64.clamp(self: Self, lo: u64, hi: u64): u64 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn u64.abs_diff(self: Self, other: u64): u64 {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn u128.min(self: Self, other: Self): u128 {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn u128.max(self: Self, other: Self): u128 {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn u128.clamp(self: Self, lo: u128, hi: u128): u128 {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn u128.abs_diff(self: Self, other: u128): u128 {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
+}
+
+/// Returns the lesser of `self` and `other`.
+pub fn usize.min(self: Self, other: Self): usize {
+    if (self <= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Returns the greater of `self` and `other`.
+pub fn usize.max(self: Self, other: Self): usize {
+    if (self >= other) {
+        return self;
+    }
+    return other;
+}
+
+/// Restricts `self` to `[lo, hi]`; panics when `lo > hi`.
+pub fn usize.clamp(self: Self, lo: usize, hi: usize): usize {
+    assert(lo <= hi, "clamp: lo must be <= hi");
+    if (self < lo) {
+        return lo;
+    }
+    if (self > hi) {
+        return hi;
+    }
+    return self;
+}
+
+/// Distance `|self - other|`.
+pub fn usize.abs_diff(self: Self, other: usize): usize {
+    if (self >= other) {
+        return self - other;
+    }
+    return other - self;
 }

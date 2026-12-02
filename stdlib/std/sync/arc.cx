@@ -17,11 +17,22 @@ struct AtomicBlock<linear T> {
 
 /// Pointer spellings for `transmute` type arguments (fmt-cx, as `std::shared`).
 type BytePtr = u8*;
+type AtomicUsizePtr = Atomic<usize>*;
 type AtomicBlockPtr<linear T> = AtomicBlock<T>*;
 
 /// Counts stop the program at `isize::MAX` (Rust's bound): far above any reachable number of
 /// live references, and the gap to `usize::MAX` absorbs racing increments before the stop.
 const MAX_REFS: usize = 9223372036854775807;
+
+/// Increments the strong reference count of an erased `AtomicBlock<T>` pointer (`strong` is
+/// laid out at byte offset 0). Unsafe: `block` must point to a live `AtomicBlock<T>` whose
+/// strong count is non-zero (used by `AllocRef.clone` for `ByShared<A>`).
+pub unsafe fn retain_erased_block(block: u8*) {
+    unsafe {
+        let strong = memory::transmute<AtomicUsizePtr>(block);
+        add_ref(&*strong);
+    }
+}
 
 /// One strong reference to a reference-counted `T` that several threads may hold at once:
 /// the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts,
@@ -65,22 +76,32 @@ fn release_weak<linear T>(block: AtomicBlock<T>*) {
         // An acquire load, not a fence: same edge (it reads this release sequence), and
         // ThreadSanitizer models it (it misses standalone fences).
         discard (*block).weak.load_explicit(.acquire);
-        memory::free(memory::transmute<BytePtr>(block), memory::size_of<AtomicBlock<T>>(),
-                     memory::align_of<AtomicBlock<T>>());
+        memory::free(
+            memory::transmute<BytePtr>(block),
+            memory::size_of<AtomicBlock<T>>(),
+            memory::align_of<AtomicBlock<T>>()
+        );
     }
 }
 
 /// Moves `value` into a new block with strong 1. Allocation failure stops the program.
 pub fn AtomicShared.new(value: T): Self {
-    let found = memory::alloc(memory::size_of<AtomicBlock<T>>(), memory::align_of<AtomicBlock<T>>());
+    let found = memory::alloc(
+        memory::size_of<AtomicBlock<T>>(),
+        memory::align_of<AtomicBlock<T>>()
+    );
     assert(found != null, "allocation failed");
     unsafe {
-        let block = memory::transmute<AtomicBlockPtr<T>>(found ?? memory::without_provenance<u8>(0));
-        block.write(AtomicBlock<T> {
-            strong: Atomic<usize>.new(1),
-            weak: Atomic<usize>.new(1),
-            value: move value
-        });
+        let block = memory::transmute<AtomicBlockPtr<T>>(
+            found ?? memory::without_provenance<u8>(0)
+        );
+        block.write(
+            AtomicBlock<T> {
+                strong: Atomic<usize>.new(1),
+                weak: Atomic<usize>.new(1),
+                value: move value
+            }
+        );
         return AtomicShared<T> { block: block };
     }
 }

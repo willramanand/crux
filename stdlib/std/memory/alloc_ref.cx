@@ -20,6 +20,7 @@ import std::memory::core::Layout;
 import std::memory::core::AllocError;
 import std::memory::core::Allocator;
 import std::memory::core::Heap;
+import std::sync::arc;
 import std::sync::arc::AtomicShared;
 
 /// Forwards every request to the shared allocator. One pointer wide (the `AtomicShared` block), so its
@@ -39,8 +40,7 @@ unsafe fn ByShared.free(self: &Self, block: u8*, layout: Layout) {
     }
 }
 
-unsafe fn ByShared.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
+unsafe fn ByShared.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
     unsafe {
         return self.inner.get().realloc(block, old, new_size);
     }
@@ -94,8 +94,10 @@ pub fn AllocRef.shared<A: Allocator + Share + Transfer>(allocator: AtomicShared<
     unsafe {
         let parts = memory::transmute<RawParts>(erased);
         let table = parts.table;
-        assert(table.add(SIZE_SLOT).read() == 8 && table.add(ALIGN_SLOT).read() == 8,
-               "AllocRef: Allocator vtable layout changed or ByShared is not one pointer");
+        assert(
+            table.add(SIZE_SLOT).read() == 8 && table.add(ALIGN_SLOT).read() == 8,
+            "AllocRef: Allocator vtable layout changed or ByShared is not one pointer"
+        );
         // The bits move into `word`; `holder` itself ends without a drop (no count change).
         let bits: u8* = memory::transmute<BytePtr>(move holder);
         return AllocRef {
@@ -108,6 +110,21 @@ pub fn AllocRef.shared<A: Allocator + Share + Transfer>(allocator: AtomicShared<
 /// True for the heap (no shared allocator held).
 pub fn AllocRef.is_heap(self: &Self): bool {
     return self.table == 0;
+}
+
+/// Returns another handle to the same allocator (heap stays a no-op; a shared allocator
+/// increments its atomic reference count).
+pub fn AllocRef.clone(self: &Self): AllocRef {
+    if (self.is_heap()) {
+        return AllocRef.heap();
+    }
+    unsafe {
+        // Sound: `self` owns one strong reference of `ByShared<A>`, whose sole field is
+        // `AtomicShared<A>` (a single `AtomicBlock<A>*` pointer at `word`).
+        let block = memory::with_exposed_provenance<u8>(self.word);
+        arc::retain_erased_block(block);
+    }
+    return AllocRef { word: self.word, table: self.table };
 }
 
 /// The vtable (shared case only). Unsafe: `table` is non-zero (the invariant above).
@@ -153,15 +170,18 @@ pub unsafe fn AllocRef.free(self: &Self, block: u8*, layout: Layout) {
 }
 
 /// `Heap.realloc`, or the shared allocator's `realloc`.
-pub unsafe fn AllocRef.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8*
-    fails AllocError {
+pub unsafe fn AllocRef.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
     unsafe {
         if (self.is_heap()) {
             let heap = Heap {};
             return heap.realloc(block, old, new_size);
         }
         let held = self.word;
-        return memory::transmute<DynAllocator>(self.erased(&raw held)).realloc(block, old, new_size);
+        return memory::transmute<DynAllocator>(self.erased(&raw held)).realloc(
+            block,
+            old,
+            new_size
+        );
     }
 }
 
