@@ -13,10 +13,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (14 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (32 items, `stdlib/std/collection/array_list.cx`)
-- `std::collection::hash_map` (54 items, `stdlib/std/collection/hash_map.cx`)
-- `std::collection::hash_set` (35 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection` (25 items, `stdlib/std/collection.cx`)
+- `std::collection::array_list` (52 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
+- `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
+- `std::collection::deque` (50 items, `stdlib/std/collection/deque.cx`)
+- `std::collection::hash_map` (59 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_set` (39 items, `stdlib/std/collection/hash_set.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
 - `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
@@ -61,10 +64,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
 - `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
 - `std::json::writer` (26 items, `stdlib/std/json/writer.cx`)
-- `std::math` (59 items, `stdlib/std/math.cx`)
+- `std::math` (127 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
-- `std::memory::alloc_ref` (7 items, `stdlib/std/memory/alloc_ref.cx`)
+- `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
@@ -77,7 +80,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
-- `std::ops` (25 items, `stdlib/std/ops.cx`)
+- `std::ops` (35 items, `stdlib/std/ops.cx`)
 - `std::option` (1 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
 - `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
@@ -100,7 +103,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
 - `std::reflect` (43 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (28 items, `stdlib/std/slice.cx`)
+- `std::slice` (79 items, `stdlib/std/slice.cx`)
+- `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::string` (48 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
@@ -109,7 +113,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::string::utf8` (11 items, `stdlib/std/string/utf8.cx`)
 - `std::string::view` (6 items, `stdlib/std/string/view.cx`)
 - `std::sync` (14 items, `stdlib/std/sync.cx`)
-- `std::sync::arc` (14 items, `stdlib/std/sync/arc.cx`)
+- `std::sync::arc` (15 items, `stdlib/std/sync/arc.cx`)
 - `std::sync::barrier` (3 items, `stdlib/std/sync/barrier.cx`)
 - `std::sync::mpsc` (12 items, `stdlib/std/sync/mpsc.cx`)
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
@@ -166,6 +170,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `BinaryHeap` | re-export | `pub import std::collection::binary_heap::BinaryHeap` |  |
+| `BinaryHeapDrain` | re-export | `pub import std::collection::binary_heap::BinaryHeapDrain` |  |
+| `BitSet` | re-export | `pub import std::collection::bit_set::BitSet` |  |
+| `BitSetIter` | re-export | `pub import std::collection::bit_set::BitSetIter` |  |
+| `Deque` | re-export | `pub import std::collection::deque::Deque` |  |
+| `DequeSlices` | re-export | `pub import std::collection::deque::DequeSlices` |  |
+| `DequeSlicesMut` | re-export | `pub import std::collection::deque::DequeSlicesMut` |  |
+| `DequeIter` | re-export | `pub import std::collection::deque::DequeIter` |  |
+| `DequeIterMut` | re-export | `pub import std::collection::deque::DequeIterMut` |  |
+| `DequeDrain` | re-export | `pub import std::collection::deque::DequeDrain` |  |
 | `Map` | re-export | `pub import std::collection::hash_map::Map` |  |
 | `KeyValue` | re-export | `pub import std::collection::hash_map::KeyValue` |  |
 | `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
@@ -178,6 +192,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Difference` | re-export | `pub import std::collection::hash_set::Difference` |  |
 | `SetDrain` | re-export | `pub import std::collection::hash_set::SetDrain` |  |
 | `ArrayList` | re-export | `pub import std::collection::array_list::ArrayList` |  |
+| `ArrayListDrain` | re-export | `pub import std::collection::array_list::ArrayListDrain` |  |
 | `try_extend_from_slice` | re-export | `pub import std::collection::array_list::try_extend_from_slice` |  |
 | `extend_from_slice` | re-export | `pub import std::collection::array_list::extend_from_slice` |  |
 
@@ -188,6 +203,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList` | struct | `pub struct ArrayList<linear T> impl ops::Index, ops::IndexMut` | A contiguous growable list. |
 | `ArrayList.new` | fn | `pub fn ArrayList.new(): Self` | An empty list on the global heap; nothing is allocated until the first push. |
 | `ArrayList.using` | fn | `pub fn ArrayList.using(allocator: AllocRef): Self` | An empty list whose blocks come from `allocator` (moved in); nothing is allocated yet. |
+| `ArrayList.try_with_capacity_in` | fn | `pub fn ArrayList.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty list backed by `allocator` with room for at least `cap` elements pre-allocated. |
+| `ArrayList.with_capacity_in` | fn | `pub fn ArrayList.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program when the allocator fails (D830). |
+| `ArrayList.try_with_capacity` | fn | `pub fn ArrayList.try_with_capacity(cap: usize): Self fails AllocError` | An empty list on the global heap with room for at least `cap` elements pre-allocated. |
+| `ArrayList.with_capacity` | fn | `pub fn ArrayList.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program when the allocator fails (D830). |
 | `ArrayList.len` | fn | `pub fn ArrayList.len(self: &Self): usize` | The number of elements. |
 | `ArrayList.capacity` | fn | `pub fn ArrayList.capacity(self: &Self): usize` | The number of elements the current block holds without growing. |
 | `ArrayList.is_empty` | fn | `pub fn ArrayList.is_empty(self: &Self): bool` | True when the list holds no element. |
@@ -204,6 +223,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.swap_remove` | fn | `pub fn ArrayList.swap_remove(self: &mut Self, index: usize): T` | Removes and returns the element at `index`, moving the last element into its place (O(1), order not kept). |
 | `ArrayList.truncate` | fn | `pub fn ArrayList<T>.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, first to last; the capacity is kept. |
 | `ArrayList.clear` | fn | `pub fn ArrayList<T>.clear(self: &mut Self)` | Drops every element (first to last); the capacity is kept. |
+| `ArrayList.retain` | fn | `pub fn ArrayList<T>.retain<F: Fn(&T): bool>(self: &mut Self, keep: F)` | Keeps only the elements matching `keep(&elem)`, preserving relative order (Rust `Vec::retain`). |
+| `ArrayList.retain_mut` | fn | `pub fn ArrayList<T>.retain_mut<F: Fn(&mut T): bool>(self: &mut Self, keep: F)` | Keeps only the elements matching `keep(&mut elem)`, allowing in-place mutation while retaining (Rust `Vec::retain_mut`). |
+| `ArrayList.dedup_by` | fn | `pub fn ArrayList<T>.dedup_by<F: Fn(&mut T, &mut T): bool>(self: &mut Self, same: F)` | Removes consecutive repeated elements according to `same(&mut cur, &mut prev)` (Rust `Vec::dedup_by`). |
+| `ArrayList.dedup` | fn | `pub fn ArrayList<T: ops::Eq>.dedup(self: &mut Self)` | Removes consecutive duplicate elements under `ops::Eq` (Rust `Vec::dedup`). |
+| `ArrayList.dedup_by_key` | fn | `pub fn ArrayList<T>.dedup_by_key<K: ops::Eq, F: Fn(&mut T): K>(self: &mut Self, key: F)` | Removes consecutive elements producing equal keys under `key(&mut elem)` (Rust `Vec::dedup_by_key`). |
+| `ArrayList.try_split_off` | fn | `pub fn ArrayList<T>.try_split_off(self: &mut Self, at: usize): ArrayList<T> fails AllocError` | Splits the list at `at`: keeps `[0..at)` in `self` and returns `[at..len)` in a new list sharing the same allocator (Rust `Vec::split_off`, fallible). |
+| `ArrayList.split_off` | fn | `pub fn ArrayList<T>.split_off(self: &mut Self, at: usize): ArrayList<T>` | `try_split_off`; stops the program when the allocator fails (D830). |
+| `ArrayList.try_append` | fn | `pub fn ArrayList<T>.try_append(self: &mut Self, other: &mut ArrayList<T>) fails AllocError` | Moves every element of `other` onto the end of `self`, leaving `other` empty (Rust `Vec::append`, fallible). |
+| `ArrayList.append` | fn | `pub fn ArrayList<T>.append(self: &mut Self, other: &mut ArrayList<T>)` | `try_append`; stops the program when the allocator fails (D830). |
+| `ArrayList.try_resize` | fn | `pub fn ArrayList<T: Copy>.try_resize(self: &mut Self, n: usize, value: T) fails AllocError` | Sets the length to `n`: drops trailing elements when shorter, else appends copies of `value` (Rust `Vec::resize`, fallible). |
+| `ArrayList.resize` | fn | `pub fn ArrayList<T: Copy>.resize(self: &mut Self, n: usize, value: T)` | `try_resize`; stops the program when the allocator fails (D830). |
+| `ArrayList.iter` | fn | `pub fn ArrayList<T>.iter(self: &Self): slice::SliceIter<T> from self` | Iterator over shared element references (`for (x in list.iter())`). |
+| `ArrayList.iter_mut` | fn | `pub fn ArrayList<T>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self` | Iterator over writable element references (`for (x in list.iter_mut())`). |
+| `ArrayList.drain` | fn | `pub fn ArrayList<T>.drain(self: &mut Self, range: ops::Range<usize>): ArrayListDrain<T> from self` | Removes the elements in `range` (`start..end`) and yields them in order (Rust `Vec::drain`). |
+| `ArrayListDrain` | ref struct | `pub ref struct ArrayListDrain<T> impl iter::Iterator` | Iterator removing and yielding a range of elements from an `ArrayList` (`ArrayList.drain`). |
+| `ArrayListDrain.next` | fn | `pub fn ArrayListDrain.next(self: &mut Self): T?` | Yields the next removed element in the drained range, or `null` when done. |
 | `ArrayList.destroy_empty` | fn | `pub fn ArrayList.destroy_empty(self: Self)` | Ends an empty list and frees its block: the consumer of an `ArrayList` of a linear `T` (D1071), which is never dropped implicitly. |
 | `ArrayList.shrink_to_fit` | fn | `pub fn ArrayList.shrink_to_fit(self: &mut Self)` | Gives back unused capacity: an empty list frees its block, otherwise the block shrinks to `len()` elements. |
 | `try_extend_from_slice` | fn | `pub fn try_extend_from_slice<T: Copy>(list: &mut ArrayList<T>, items: Slice<T>) fails AllocError` | Appends a copy of every element of `items` (one `memcpy`), growing once; on failure the list is unchanged. |
@@ -218,6 +253,139 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
 
+## `std::collection::binary_heap`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BinaryHeap` | struct | `pub struct BinaryHeap<T: ops::Eq + ops::Order>` | A priority queue ordered as a max-heap by `T`'s `ops::Order` (`ops::Reverse<T>` gives a min-heap). |
+| `BinaryHeap.new` | fn | `pub fn BinaryHeap.new(): Self` | An empty max-heap on the global heap; allocates nothing yet. |
+| `BinaryHeap.using` | fn | `pub fn BinaryHeap.using(allocator: AllocRef): Self` | An empty max-heap backed by `allocator` (moved in). |
+| `BinaryHeap.try_with_capacity_in` | fn | `pub fn BinaryHeap.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty max-heap backed by `allocator` pre-sized for `cap` elements. |
+| `BinaryHeap.with_capacity_in` | fn | `pub fn BinaryHeap.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program on allocation failure (D830). |
+| `BinaryHeap.try_with_capacity` | fn | `pub fn BinaryHeap.try_with_capacity(cap: usize): Self fails AllocError` | An empty max-heap on the global heap pre-sized for `cap` elements. |
+| `BinaryHeap.with_capacity` | fn | `pub fn BinaryHeap.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program on allocation failure (D830). |
+| `BinaryHeap.from_list` | fn | `pub fn BinaryHeap.from_list(list: ArrayList<T>): Self` | Builds a max-heap in place from `list` in O(n) steps via Floyd's bottom-up heapify. |
+| `BinaryHeap.len` | fn | `pub fn BinaryHeap.len(self: &Self): usize` | The number of elements. |
+| `BinaryHeap.capacity` | fn | `pub fn BinaryHeap.capacity(self: &Self): usize` | Capacity in elements without reallocating. |
+| `BinaryHeap.is_empty` | fn | `pub fn BinaryHeap.is_empty(self: &Self): bool` | True when the heap holds no elements. |
+| `BinaryHeap.allocator` | fn | `pub fn BinaryHeap.allocator(self: &Self): &AllocRef from self` | The allocator the heap uses. |
+| `BinaryHeap.as_slice` | fn | `pub fn BinaryHeap.as_slice(self: &Self): Slice<T> from self` | View of the underlying elements in arbitrary heap order. |
+| `BinaryHeap.peek` | fn | `pub fn BinaryHeap.peek(self: &Self): &T? from self` | Shared reference to the greatest element, or `null` when empty. |
+| `BinaryHeap.try_reserve` | fn | `pub fn BinaryHeap.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Reserves capacity for at least `additional` more elements. |
+| `BinaryHeap.reserve` | fn | `pub fn BinaryHeap.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program on allocation failure (D830). |
+| `BinaryHeap.try_push` | fn | `pub fn BinaryHeap.try_push(self: &mut Self, value: T) fails AllocError` | Pushes `value` onto the heap; on failure the heap is unchanged and `value` is dropped. |
+| `BinaryHeap.push` | fn | `pub fn BinaryHeap.push(self: &mut Self, value: T)` | Pushes `value` onto the heap; stops the program on allocation failure (D830). |
+| `BinaryHeap.pop` | fn | `pub fn BinaryHeap.pop(self: &mut Self): T?` | Removes and returns the greatest element, or `null` when empty. |
+| `BinaryHeap.replace_top` | fn | `pub fn BinaryHeap.replace_top(self: &mut Self, value: T): T?` | Pushes `value` if empty (returning `null`), otherwise removes the greatest element, puts `value` at the root, and sifts down in one pass (`replace_top`). |
+| `BinaryHeap.push_pop` | fn | `pub fn BinaryHeap.push_pop(self: &mut Self, value: T): T` | Conceptually pushes `value` then pops and returns the greatest element without allocating: if `self` is empty or `value >= peek()`, returns `move value` immediately; otherwise swaps `value` with th... |
+| `BinaryHeap.clear` | fn | `pub fn BinaryHeap.clear(self: &mut Self)` | Drops all elements; keeps allocated capacity. |
+| `BinaryHeap.shrink_to_fit` | fn | `pub fn BinaryHeap.shrink_to_fit(self: &mut Self)` | Gives back unused capacity where the allocator supports shrinking. |
+| `BinaryHeap.into_list` | fn | `pub fn BinaryHeap.into_list(self: Self): ArrayList<T>` | Consumes the heap and returns its underlying `ArrayList<T>` in arbitrary order (O(1)). |
+| `BinaryHeap.into_sorted_list` | fn | `pub fn BinaryHeap.into_sorted_list(self: Self): ArrayList<T>` | Consumes the heap and sorts its elements in ascending order in place (heapsort, O(n log n), zero extra allocations). |
+| `BinaryHeap.iter` | fn | `pub fn BinaryHeap.iter(self: &Self): slice::SliceIter<T> from self` | Iterator over shared element references in arbitrary heap order (`for (x in heap.iter())`). |
+| `BinaryHeap.drain` | fn | `pub fn BinaryHeap.drain(self: &mut Self): BinaryHeapDrain<T> from self` | Removes all elements in arbitrary order, emptying the heap when dropped (`BinaryHeap.drain`). |
+| `BinaryHeapDrain` | ref struct | `pub ref struct BinaryHeapDrain<T> impl iter::Iterator` | Iterator removing all elements out of a `BinaryHeap` (`BinaryHeap.drain`). |
+| `BinaryHeapDrain.next` | fn | `pub fn BinaryHeapDrain.next(self: &mut Self): T?` | Yields the next drained element, or `null` at the end. |
+
+## `std::collection::bit_set`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BitSet` | struct | `pub struct BitSet impl ops::Eq` | Growable dense set of bit indices backed by `u64` words. |
+| `BitSet.new` | fn | `pub fn BitSet.new(): Self` | An empty bitset on the global heap; allocates nothing until a bit is inserted. |
+| `BitSet.using` | fn | `pub fn BitSet.using(allocator: AllocRef): Self` | An empty bitset backed by `allocator` (moved in). |
+| `BitSet.try_with_capacity_in` | fn | `pub fn BitSet.try_with_capacity_in(bits: usize, allocator: AllocRef): Self fails AllocError` | An empty bitset backed by `allocator` with room for at least `bits` bits pre-allocated. |
+| `BitSet.with_capacity_in` | fn | `pub fn BitSet.with_capacity_in(bits: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program on allocation failure (D830). |
+| `BitSet.try_with_capacity` | fn | `pub fn BitSet.try_with_capacity(bits: usize): Self fails AllocError` | An empty bitset on the global heap with room for at least `bits` bits pre-allocated. |
+| `BitSet.with_capacity` | fn | `pub fn BitSet.with_capacity(bits: usize): Self` | `try_with_capacity`; stops the program on allocation failure (D830). |
+| `BitSet.allocator` | fn | `pub fn BitSet.allocator(self: &Self): &AllocRef from self` | The allocator the bitset uses. |
+| `BitSet.as_slice` | fn | `pub fn BitSet.as_slice(self: &Self): Slice<u64> from self` | View of the backing `u64` words (bit `k` lives at `(words[k / 64] >> (k % 64)) & 1`). |
+| `BitSet.bit_capacity` | fn | `pub fn BitSet.bit_capacity(self: &Self): usize` | Current bit capacity backed by zero-initialized words without growing `words`. |
+| `BitSet.len` | fn | `pub fn BitSet.len(self: &Self): usize` | Counts set bits via hardware `popcnt` per word (P2). |
+| `BitSet.is_empty` | fn | `pub fn BitSet.is_empty(self: &Self): bool` | True when no bit is set. |
+| `BitSet.try_grow` | fn | `pub fn BitSet.try_grow(self: &mut Self, bits: usize) fails AllocError` | Ensures at least `bits` bits are zero-initialized in the word vector. |
+| `BitSet.grow` | fn | `pub fn BitSet.grow(self: &mut Self, bits: usize)` | `try_grow`; stops the program on allocation failure (D830). |
+| `BitSet.contains` | fn | `pub fn BitSet.contains(self: &Self, bit: usize): bool` | True when `bit` is set. |
+| `BitSet.try_insert` | fn | `pub fn BitSet.try_insert(self: &mut Self, bit: usize): bool fails AllocError` | Sets `bit`, growing if needed; returns `true` if `bit` was previously unset. |
+| `BitSet.insert` | fn | `pub fn BitSet.insert(self: &mut Self, bit: usize): bool` | `try_insert`; stops the program when growing fails (D830). |
+| `BitSet.remove` | fn | `pub fn BitSet.remove(self: &mut Self, bit: usize): bool` | Clears `bit`; returns `true` if `bit` was set. |
+| `BitSet.try_set` | fn | `pub fn BitSet.try_set(self: &mut Self, bit: usize, value: bool) fails AllocError` | Sets `bit` to `value` (only grows if `value` is `true` and out of range). |
+| `BitSet.set` | fn | `pub fn BitSet.set(self: &mut Self, bit: usize, value: bool)` | `try_set`; stops the program on allocation failure (D830). |
+| `BitSet.try_toggle` | fn | `pub fn BitSet.try_toggle(self: &mut Self, bit: usize): bool fails AllocError` | Flips `bit`, returning its new boolean state. |
+| `BitSet.toggle` | fn | `pub fn BitSet.toggle(self: &mut Self, bit: usize): bool` | `try_toggle`; stops the program on allocation failure (D830). |
+| `BitSet.clear` | fn | `pub fn BitSet.clear(self: &mut Self)` | Clears every bit to zero without freeing capacity. |
+| `BitSet.shrink_to_fit` | fn | `pub fn BitSet.shrink_to_fit(self: &mut Self)` | Drops trailing zero words and shrinks the word vector when the allocator supports it. |
+| `BitSet.first_one` | fn | `pub fn BitSet.first_one(self: &Self): usize?` | Index of the smallest set bit, or `null` when empty. |
+| `BitSet.last_one` | fn | `pub fn BitSet.last_one(self: &Self): usize?` | Index of the largest set bit, or `null` when empty. |
+| `BitSet.eq` | fn | `pub fn BitSet.eq(self: &Self, other: &Self): bool` | `a == b`: ignores trailing zero words so different capacities holding the same set match. |
+| `BitSet.is_subset` | fn | `pub fn BitSet.is_subset(self: &Self, other: &BitSet): bool` | True when every bit in `self` is also set in `other`. |
+| `BitSet.is_superset` | fn | `pub fn BitSet.is_superset(self: &Self, other: &BitSet): bool` | True when every bit in `other` is also set in `self`. |
+| `BitSet.is_disjoint` | fn | `pub fn BitSet.is_disjoint(self: &Self, other: &BitSet): bool` | True when `self` and `other` share no set bit. |
+| `BitSet.try_union_with` | fn | `pub fn BitSet.try_union_with(self: &mut Self, other: &BitSet) fails AllocError` | Computes `self \|= other`, growing `self` as needed; on failure `self` is unchanged. |
+| `BitSet.union_with` | fn | `pub fn BitSet.union_with(self: &mut Self, other: &BitSet)` | `try_union_with`; stops the program on allocation failure (D830). |
+| `BitSet.intersect_with` | fn | `pub fn BitSet.intersect_with(self: &mut Self, other: &BitSet)` | Computes `self &= other` in place (never allocates). |
+| `BitSet.difference_with` | fn | `pub fn BitSet.difference_with(self: &mut Self, other: &BitSet)` | Computes `self &= ~other` in place (never allocates). |
+| `BitSet.try_symmetric_difference_with` | fn | `pub fn BitSet.try_symmetric_difference_with(self: &mut Self, other: &BitSet) fails AllocError` | Computes `self ^= other`, growing `self` if `other` has non-zero words beyond `self`'s length. |
+| `BitSet.symmetric_difference_with` | fn | `pub fn BitSet.symmetric_difference_with(self: &mut Self, other: &BitSet)` | `try_symmetric_difference_with`; stops the program on allocation failure (D830). |
+| `BitSet.iter` | fn | `pub fn BitSet.iter(self: &Self): BitSetIter from self` | Iterator yielding set bit indices in ascending order (`for (bit in bs.iter())`). |
+| `BitSetIter` | ref struct | `pub ref struct BitSetIter impl iter::Iterator` | Iterator yielding set bit indices in ascending order (`BitSet.iter`). |
+| `BitSetIter.next` | fn | `pub fn BitSetIter.next(self: &mut Self): usize?` | Yields the next smallest set bit index, or `null` at the end. |
+
+## `std::collection::deque`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Deque` | struct | `pub struct Deque<T> impl ops::Index, ops::IndexMut` | A double-ended queue backed by a contiguous growable ring buffer. |
+| `Deque.new` | fn | `pub fn Deque.new(): Self` | An empty queue on the global heap; allocates nothing until pushed to. |
+| `Deque.using` | fn | `pub fn Deque.using(allocator: AllocRef): Self` | An empty queue backed by `allocator` (moved in); allocates nothing yet. |
+| `Deque.try_with_capacity_in` | fn | `pub fn Deque.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty queue backed by `allocator` with room for at least `cap` elements pre-allocated. |
+| `Deque.with_capacity_in` | fn | `pub fn Deque.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program when the allocator fails (D830). |
+| `Deque.try_with_capacity` | fn | `pub fn Deque.try_with_capacity(cap: usize): Self fails AllocError` | An empty queue on the global heap with room for at least `cap` elements pre-allocated. |
+| `Deque.with_capacity` | fn | `pub fn Deque.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program when the allocator fails (D830). |
+| `Deque.len` | fn | `pub fn Deque.len(self: &Self): usize` | The number of elements. |
+| `Deque.capacity` | fn | `pub fn Deque.capacity(self: &Self): usize` | The number of elements the current buffer holds without growing. |
+| `Deque.is_empty` | fn | `pub fn Deque.is_empty(self: &Self): bool` | True when the queue holds no element. |
+| `Deque.allocator` | fn | `pub fn Deque.allocator(self: &Self): &AllocRef from self` | The allocator the queue uses. |
+| `Deque.try_reserve` | fn | `pub fn Deque.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more elements (at least doubles capacity). |
+| `Deque.reserve` | fn | `pub fn Deque.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
+| `Deque.try_push_back` | fn | `pub fn Deque.try_push_back(self: &mut Self, value: T) fails AllocError` | Appends `value` to the back; on failure the queue is unchanged and `value` is dropped. |
+| `Deque.push_back` | fn | `pub fn Deque.push_back(self: &mut Self, value: T)` | Appends `value` to the back; stops the program when the allocator fails (D830). |
+| `Deque.try_push_front` | fn | `pub fn Deque.try_push_front(self: &mut Self, value: T) fails AllocError` | Prepends `value` to the front; on failure the queue is unchanged and `value` is dropped. |
+| `Deque.push_front` | fn | `pub fn Deque.push_front(self: &mut Self, value: T)` | Prepends `value` to the front; stops the program when the allocator fails (D830). |
+| `Deque.pop_front` | fn | `pub fn Deque.pop_front(self: &mut Self): T?` | Removes and returns the front element, or `null` when empty. |
+| `Deque.pop_back` | fn | `pub fn Deque.pop_back(self: &mut Self): T?` | Removes and returns the back element, or `null` when empty. |
+| `Deque.front` | fn | `pub fn Deque.front(self: &Self): &T? from self` | A shared borrow of the front element, or `null` when empty. |
+| `Deque.front_mut` | fn | `pub fn Deque.front_mut(self: &mut Self): &mut T? from self` | A writable borrow of the front element, or `null` when empty. |
+| `Deque.back` | fn | `pub fn Deque.back(self: &Self): &T? from self` | A shared borrow of the back element, or `null` when empty. |
+| `Deque.back_mut` | fn | `pub fn Deque.back_mut(self: &mut Self): &mut T? from self` | A writable borrow of the back element, or `null` when empty. |
+| `Deque.get` | fn | `pub fn Deque.get(self: &Self, i: usize): &T? from self` | A shared borrow of logical index `i`, or `null` when `i >= len()`. |
+| `Deque.get_mut` | fn | `pub fn Deque.get_mut(self: &mut Self, i: usize): &mut T? from self` | A writable borrow of logical index `i`, or `null` when `i >= len()`. |
+| `Deque.index` | fn | `pub fn Deque.index(self: &Self, i: usize): &T from self` | `dq[i]`: panics unless `i < len()`. |
+| `Deque.index_mut` | fn | `pub fn Deque.index_mut(self: &mut Self, i: usize): &mut T from self` | `dq[i] = v`, `&mut dq[i]`: panics unless `i < len()`. |
+| `Deque.swap` | fn | `pub fn Deque.swap(self: &mut Self, i: usize, j: usize)` | Exchanges elements at logical indices `i` and `j`; panics unless both `< len()`. |
+| `Deque.truncate` | fn | `pub fn Deque.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, front to back; capacity is kept. |
+| `Deque.clear` | fn | `pub fn Deque.clear(self: &mut Self)` | Drops every element front to back; capacity is kept. |
+| `Deque.retain` | fn | `pub fn Deque.retain<F: Fn(&T): bool>(self: &mut Self, keep: F)` | Keeps only the elements where `keep(&elem)` is true, preserving order. |
+| `Deque.contains` | fn | `pub fn Deque<T: ops::Eq>.contains(self: &Self, value: &T): bool` | True when any element equals `value`. |
+| `Deque.eq` | fn | `pub fn Deque<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b` element-by-element in logical order. |
+| `DequeSlices` | ref struct | `pub ref struct DequeSlices<T>` | The two contiguous slices representing a queue's ring buffer (`Deque.as_slices`). |
+| `Deque.as_slices` | fn | `pub fn Deque.as_slices(self: &Self): DequeSlices<T> from self` | Returns two read-only slices covering all elements in order (`DequeSlices`). |
+| `DequeSlicesMut` | ref struct | `pub ref struct DequeSlicesMut<T>` | Two disjoint writable slices covering a queue's ring buffer (`Deque.as_mut_slices`). |
+| `Deque.as_mut_slices` | fn | `pub fn Deque.as_mut_slices(self: &mut Self): DequeSlicesMut<T> from self` | Returns two disjoint writable slices covering all elements in order (`DequeSlicesMut`). |
+| `Deque.make_contiguous` | fn | `pub fn Deque.make_contiguous(self: &mut Self): SliceMut<T> from self` | Rearranges the internal buffer in place (zero allocations) if wrapped so all elements are contiguous, returning a single writable slice over them (Rust `VecDeque::make_contiguous`). |
+| `Deque.rotate_left` | fn | `pub fn Deque.rotate_left(self: &mut Self, mid: usize)` | Rotates elements left by `mid` in logical order (O(1) when full, else O(len); Rust `VecDeque::rotate_left`). |
+| `Deque.rotate_right` | fn | `pub fn Deque.rotate_right(self: &mut Self, k: usize)` | Rotates elements right by `k` in logical order (`rotate_right`). |
+| `Deque.shrink_to_fit` | fn | `pub fn Deque.shrink_to_fit(self: &mut Self)` | Shrinks or frees unused capacity down to `len()` elements when the allocator supports it. |
+| `DequeIter` | ref struct | `pub ref struct DequeIter<T> impl iter::Iterator` | Iterator over shared element references from front to back (`Deque.iter`). |
+| `DequeIter.next` | fn | `pub fn DequeIter.next(self: &mut Self): &T? from self.slices` | The next element reference, or `null` at the end. |
+| `Deque.iter` | fn | `pub fn Deque.iter(self: &Self): DequeIter<T> from self` | Iterator over shared element references from front to back (`for (x in dq.iter())`). |
+| `DequeIterMut` | ref struct | `pub ref struct DequeIterMut<T> impl iter::Iterator` | Iterator over writable element references from front to back (`Deque.iter_mut`). |
+| `DequeIterMut.next` | fn | `pub fn DequeIterMut.next(self: &mut Self): &mut T? from self.rest` | The next writable element reference, or `null` at the end. |
+| `Deque.iter_mut` | fn | `pub fn Deque.iter_mut(self: &mut Self): DequeIterMut<T> from self` | Iterator over writable element references from front to back (`for (x in dq.iter_mut())`). |
+| `Deque.drain` | fn | `pub fn Deque.drain(self: &mut Self): DequeDrain<T> from self` | Removes all elements from the queue and yields them from front to back (`Deque.drain`). |
+| `DequeDrain` | ref struct | `pub ref struct DequeDrain<T> impl iter::Iterator` | Iterator draining elements front to back out of a `Deque`; dropping clears any remainder. |
+| `DequeDrain.next` | fn | `pub fn DequeDrain.next(self: &mut Self): T?` | Yields the next front element, or `null` when drained. |
+
 ## `std::collection::hash_map`
 
 | Item | Kind | Signature | Doc |
@@ -226,6 +394,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Map` | struct | `pub struct Map<K: hash::Hash + ops::Eq, V>` | A hash map (see the module doc). |
 | `Map.new` | fn | `pub fn Map.new(): Self` | An empty map on the global heap with a per-process random SipHash-1-3 key; nothing is allocated yet. |
 | `Map.using` | fn | `pub fn Map.using(allocator: AllocRef): Self` | An empty map whose blocks come from `allocator` (moved in), per-process random SipHash-1-3 key. |
+| `Map.try_with_capacity_in` | fn | `pub fn Map.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty map backed by `allocator` pre-sized for at least `cap` entries without rebuilding. |
+| `Map.with_capacity_in` | fn | `pub fn Map.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program when the allocator fails (D830). |
+| `Map.try_with_capacity` | fn | `pub fn Map.try_with_capacity(cap: usize): Self fails AllocError` | An empty map on the global heap pre-sized for at least `cap` entries without rebuilding. |
+| `Map.with_capacity` | fn | `pub fn Map.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program when the allocator fails (D830). |
 | `Map.with_seed` | fn | `pub fn Map.with_seed(k0: u64, k1: u64): Self` | An empty map on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a secret random key for maps that hold untrusted keys, a fixed one for reproducible output. |
 | `Map.len` | fn | `pub fn Map.len(self: &Self): usize` | The number of entries. |
 | `Map.is_empty` | fn | `pub fn Map.is_empty(self: &Self): bool` | True when the map holds no entry. |
@@ -234,6 +406,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Map.try_reserve` | fn | `pub fn Map.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Makes room for at least `additional` more entries without another rebuild. |
 | `Map.reserve` | fn | `pub fn Map.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
 | `Map.get` | fn | `pub fn Map.get(self: &Self, key: &K): &V? from self` | The value for `key`, or `null` (C# `TryGetValue`). |
+| `Map.get_or` | fn | `pub fn Map<K, V: Copy>.get_or(self: &Self, key: &K, default: V): V` | A copy of the value for `key`, or `default` when absent (`V: Copy`; non-Copy types use `m.get(&k) ?? &fallback`, D-R5c.3). |
 | `Map.get_mut` | fn | `pub fn Map.get_mut(self: &mut Self, key: &K): &mut V? from self` | The value for `key`, writable, or `null`. |
 | `Map.contains_key` | fn | `pub fn Map.contains_key(self: &Self, key: &K): bool` | True when the map holds `key`. |
 | `Map.try_insert` | fn | `pub fn Map.try_insert(self: &mut Self, key: K, value: V) fails AllocError` | Maps `key` to `value`, dropping the old value when `key` was present (the old key is kept, the new one dropped, like Rust). |
@@ -285,6 +458,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Set` | struct | `pub struct Set<T: hash::Hash + ops::Eq>` | A hash set (see the module doc). |
 | `Set.new` | fn | `pub fn Set.new(): Self` | An empty set on the global heap with the default key; nothing is allocated yet. |
 | `Set.using` | fn | `pub fn Set.using(allocator: AllocRef): Self` | An empty set whose table comes from `allocator` (moved in), default key. |
+| `Set.try_with_capacity_in` | fn | `pub fn Set.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty set backed by `allocator` pre-sized for at least `cap` elements without rebuilding. |
+| `Set.with_capacity_in` | fn | `pub fn Set.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program when the allocator fails (D830). |
+| `Set.try_with_capacity` | fn | `pub fn Set.try_with_capacity(cap: usize): Self fails AllocError` | An empty set on the global heap pre-sized for at least `cap` elements without rebuilding. |
+| `Set.with_capacity` | fn | `pub fn Set.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program when the allocator fails (D830). |
 | `Set.with_seed` | fn | `pub fn Set.with_seed(k0: u64, k1: u64): Self` | An empty set on the global heap hashing with SipHash-1-3 key (`k0`, `k1`) (D962): pick a secret random key for sets that hold untrusted values. |
 | `Set.len` | fn | `pub fn Set.len(self: &Self): usize` | The number of values. |
 | `Set.is_empty` | fn | `pub fn Set.is_empty(self: &Self): bool` | True when the set holds no value. |
@@ -1300,6 +1477,74 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `f32.from_bits` | fn | `pub fn f32.from_bits(bits: u32): f32` | The `f32` with IEEE 754 bits `bits` (Rust `f32::from_bits`); every pattern is a valid `f32`. |
 | `f64.to_bits` | fn | `pub fn f64.to_bits(self: Self): u64` | The IEEE 754 bits of `self` (Rust `f64::to_bits`); a NaN keeps its sign and payload. |
 | `f64.from_bits` | fn | `pub fn f64.from_bits(bits: u64): f64` | The `f64` with IEEE 754 bits `bits` (Rust `f64::from_bits`); every pattern is a valid `f64`. |
+| `f32.is_nan` | fn | `pub fn f32.is_nan(self: Self): bool` | True when `self` is NaN (Rust `f32::is_nan`). |
+| `f32.is_infinite` | fn | `pub fn f32.is_infinite(self: Self): bool` | True when `self` is positive or negative infinity (Rust `f32::is_infinite`). |
+| `f32.is_finite` | fn | `pub fn f32.is_finite(self: Self): bool` | True when `self` is neither infinite nor NaN (Rust `f32::is_finite`). |
+| `f32.min` | fn | `pub fn f32.min(self: Self, other: Self): Self` | Returns the lesser of `self` and `other`, following IEEE 754-2008 `minNum` / Rust `f32::min`: if one argument is NaN, returns the other; `-0.0` sorts before `+0.0`. |
+| `f32.max` | fn | `pub fn f32.max(self: Self, other: Self): Self` | Returns the greater of `self` and `other`, following IEEE 754-2008 `maxNum` / Rust `f32::max`: if one argument is NaN, returns the other; `+0.0` sorts after `-0.0`. |
+| `f32.lerp` | fn | `pub fn f32.lerp(self: Self, other: Self, t: Self): Self` | Linear interpolation `self + (other - self) * t`, returning `other` exactly when `t == 1.0`. |
+| `f32.total_compare` | fn | `pub fn f32.total_compare(self: &Self, other: &Self): ops::Ordering` | Total ordering across all `f32` values per IEEE 754 `totalOrder` (Rust `f32::total_cmp`): `-NaN < -Inf < ... |
+| `f64.is_nan` | fn | `pub fn f64.is_nan(self: Self): bool` | True when `self` is NaN (Rust `f64::is_nan`). |
+| `f64.is_infinite` | fn | `pub fn f64.is_infinite(self: Self): bool` | True when `self` is positive or negative infinity (Rust `f64::is_infinite`). |
+| `f64.is_finite` | fn | `pub fn f64.is_finite(self: Self): bool` | True when `self` is neither infinite nor NaN (Rust `f64::is_finite`). |
+| `f64.min` | fn | `pub fn f64.min(self: Self, other: Self): Self` | Returns the lesser of `self` and `other`, following IEEE 754-2008 `minNum` / Rust `f64::min`. |
+| `f64.max` | fn | `pub fn f64.max(self: Self, other: Self): Self` | Returns the greater of `self` and `other`, following IEEE 754-2008 `maxNum` / Rust `f64::max`. |
+| `f64.lerp` | fn | `pub fn f64.lerp(self: Self, other: Self, t: Self): Self` | Linear interpolation `self + (other - self) * t`, returning `other` exactly when `t == 1.0`. |
+| `f64.total_compare` | fn | `pub fn f64.total_compare(self: &Self, other: &Self): ops::Ordering` | Total ordering across all `f64` values per IEEE 754 `totalOrder` (Rust `f64::total_cmp`). |
+| `i8.min` | fn | `pub fn i8.min(self: Self, other: Self): i8` | Returns the lesser of `self` and `other`. |
+| `i8.max` | fn | `pub fn i8.max(self: Self, other: Self): i8` | Returns the greater of `self` and `other`. |
+| `i8.clamp` | fn | `pub fn i8.clamp(self: Self, lo: i8, hi: i8): i8` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `i8.abs` | fn | `pub fn i8.abs(self: Self): i8` | Absolute value of `self` (traps on `i8::MIN`). |
+| `i8.abs_diff` | fn | `pub fn i8.abs_diff(self: Self, other: i8): u8` | Overflow-free distance `\|self - other\|` as `u8`. |
+| `i16.min` | fn | `pub fn i16.min(self: Self, other: Self): i16` | Returns the lesser of `self` and `other`. |
+| `i16.max` | fn | `pub fn i16.max(self: Self, other: Self): i16` | Returns the greater of `self` and `other`. |
+| `i16.clamp` | fn | `pub fn i16.clamp(self: Self, lo: i16, hi: i16): i16` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `i16.abs` | fn | `pub fn i16.abs(self: Self): i16` | Absolute value of `self` (traps on `i16::MIN`). |
+| `i16.abs_diff` | fn | `pub fn i16.abs_diff(self: Self, other: i16): u16` | Overflow-free distance `\|self - other\|` as `u16`. |
+| `i32.min` | fn | `pub fn i32.min(self: Self, other: Self): i32` | Returns the lesser of `self` and `other`. |
+| `i32.max` | fn | `pub fn i32.max(self: Self, other: Self): i32` | Returns the greater of `self` and `other`. |
+| `i32.clamp` | fn | `pub fn i32.clamp(self: Self, lo: i32, hi: i32): i32` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `i32.abs` | fn | `pub fn i32.abs(self: Self): i32` | Absolute value of `self` (traps on `i32::MIN`). |
+| `i32.abs_diff` | fn | `pub fn i32.abs_diff(self: Self, other: i32): u32` | Overflow-free distance `\|self - other\|` as `u32`. |
+| `i64.min` | fn | `pub fn i64.min(self: Self, other: Self): i64` | Returns the lesser of `self` and `other`. |
+| `i64.max` | fn | `pub fn i64.max(self: Self, other: Self): i64` | Returns the greater of `self` and `other`. |
+| `i64.clamp` | fn | `pub fn i64.clamp(self: Self, lo: i64, hi: i64): i64` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `i64.abs` | fn | `pub fn i64.abs(self: Self): i64` | Absolute value of `self` (traps on `i64::MIN`). |
+| `i64.abs_diff` | fn | `pub fn i64.abs_diff(self: Self, other: i64): u64` | Overflow-free distance `\|self - other\|` as `u64`. |
+| `i128.min` | fn | `pub fn i128.min(self: Self, other: Self): i128` | Returns the lesser of `self` and `other`. |
+| `i128.max` | fn | `pub fn i128.max(self: Self, other: Self): i128` | Returns the greater of `self` and `other`. |
+| `i128.clamp` | fn | `pub fn i128.clamp(self: Self, lo: i128, hi: i128): i128` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `i128.abs` | fn | `pub fn i128.abs(self: Self): i128` | Absolute value of `self` (traps on `i128::MIN`). |
+| `i128.abs_diff` | fn | `pub fn i128.abs_diff(self: Self, other: i128): u128` | Overflow-free distance `\|self - other\|` as `u128`. |
+| `isize.min` | fn | `pub fn isize.min(self: Self, other: Self): isize` | Returns the lesser of `self` and `other`. |
+| `isize.max` | fn | `pub fn isize.max(self: Self, other: Self): isize` | Returns the greater of `self` and `other`. |
+| `isize.clamp` | fn | `pub fn isize.clamp(self: Self, lo: isize, hi: isize): isize` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `isize.abs` | fn | `pub fn isize.abs(self: Self): isize` | Absolute value of `self` (traps on `isize::MIN`). |
+| `isize.abs_diff` | fn | `pub fn isize.abs_diff(self: Self, other: isize): usize` | Overflow-free distance `\|self - other\|` as `usize`. |
+| `u8.min` | fn | `pub fn u8.min(self: Self, other: Self): u8` | Returns the lesser of `self` and `other`. |
+| `u8.max` | fn | `pub fn u8.max(self: Self, other: Self): u8` | Returns the greater of `self` and `other`. |
+| `u8.clamp` | fn | `pub fn u8.clamp(self: Self, lo: u8, hi: u8): u8` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `u8.abs_diff` | fn | `pub fn u8.abs_diff(self: Self, other: u8): u8` | Distance `\|self - other\|`. |
+| `u16.min` | fn | `pub fn u16.min(self: Self, other: Self): u16` | Returns the lesser of `self` and `other`. |
+| `u16.max` | fn | `pub fn u16.max(self: Self, other: Self): u16` | Returns the greater of `self` and `other`. |
+| `u16.clamp` | fn | `pub fn u16.clamp(self: Self, lo: u16, hi: u16): u16` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `u16.abs_diff` | fn | `pub fn u16.abs_diff(self: Self, other: u16): u16` | Distance `\|self - other\|`. |
+| `u32.min` | fn | `pub fn u32.min(self: Self, other: Self): u32` | Returns the lesser of `self` and `other`. |
+| `u32.max` | fn | `pub fn u32.max(self: Self, other: Self): u32` | Returns the greater of `self` and `other`. |
+| `u32.clamp` | fn | `pub fn u32.clamp(self: Self, lo: u32, hi: u32): u32` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `u32.abs_diff` | fn | `pub fn u32.abs_diff(self: Self, other: u32): u32` | Distance `\|self - other\|`. |
+| `u64.min` | fn | `pub fn u64.min(self: Self, other: Self): u64` | Returns the lesser of `self` and `other`. |
+| `u64.max` | fn | `pub fn u64.max(self: Self, other: Self): u64` | Returns the greater of `self` and `other`. |
+| `u64.clamp` | fn | `pub fn u64.clamp(self: Self, lo: u64, hi: u64): u64` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `u64.abs_diff` | fn | `pub fn u64.abs_diff(self: Self, other: u64): u64` | Distance `\|self - other\|`. |
+| `u128.min` | fn | `pub fn u128.min(self: Self, other: Self): u128` | Returns the lesser of `self` and `other`. |
+| `u128.max` | fn | `pub fn u128.max(self: Self, other: Self): u128` | Returns the greater of `self` and `other`. |
+| `u128.clamp` | fn | `pub fn u128.clamp(self: Self, lo: u128, hi: u128): u128` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `u128.abs_diff` | fn | `pub fn u128.abs_diff(self: Self, other: u128): u128` | Distance `\|self - other\|`. |
+| `usize.min` | fn | `pub fn usize.min(self: Self, other: Self): usize` | Returns the lesser of `self` and `other`. |
+| `usize.max` | fn | `pub fn usize.max(self: Self, other: Self): usize` | Returns the greater of `self` and `other`. |
+| `usize.clamp` | fn | `pub fn usize.clamp(self: Self, lo: usize, hi: usize): usize` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
+| `usize.abs_diff` | fn | `pub fn usize.abs_diff(self: Self, other: usize): usize` | Distance `\|self - other\|`. |
 
 ## `std::math::linalg`
 
@@ -1753,6 +1998,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AllocRef.heap` | fn | `pub fn AllocRef.heap(): AllocRef` | The global heap. |
 | `AllocRef.shared` | fn | `pub fn AllocRef.shared<A: Allocator + Share + Transfer>(allocator: AtomicShared<A>): AllocRef` | Takes one strong reference of `allocator` (moved in); requests go to the shared `A`. |
 | `AllocRef.is_heap` | fn | `pub fn AllocRef.is_heap(self: &Self): bool` | True for the heap (no shared allocator held). |
+| `AllocRef.clone` | fn | `pub fn AllocRef.clone(self: &Self): AllocRef` | Returns another handle to the same allocator (heap stays a no-op; a shared allocator increments its atomic reference count). |
 | `AllocRef.alloc` | fn | `pub fn AllocRef.alloc(self: &Self, layout: Layout): u8* fails AllocError` | `Heap.alloc`, or the shared allocator's `alloc`. |
 | `AllocRef.free` | fn | `pub unsafe fn AllocRef.free(self: &Self, block: u8*, layout: Layout)` | `Heap.free`, or the shared allocator's `free`. |
 | `AllocRef.realloc` | fn | `pub unsafe fn AllocRef.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | `Heap.realloc`, or the shared allocator's `realloc`. |
@@ -2126,7 +2372,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ordering.is_le` | fn | `pub fn Ordering.is_le(self: Ordering): bool` | `a <= b` is `a.compare(&b).is_le()`. |
 | `Ordering.is_gt` | fn | `pub fn Ordering.is_gt(self: Ordering): bool` | `a > b` is `a.compare(&b).is_gt()`. |
 | `Ordering.is_ge` | fn | `pub fn Ordering.is_ge(self: Ordering): bool` | `a >= b` is `a.compare(&b).is_ge()`. |
+| `Ordering.reverse` | fn | `pub fn Ordering.reverse(self: Ordering): Ordering` | Reverses the ordering: `less` <-> `greater`, `equal` stays `equal` (Rust `Ordering::reverse`). |
+| `Ordering.then` | fn | `pub fn Ordering.then(self: Ordering, other: Ordering): Ordering` | Chains two comparisons lexicographically: `self` when non-equal, else `other` (Rust `Ordering::then`). |
+| `Ordering.then_with` | fn | `pub fn Ordering.then_with<F: Fn(): Ordering>(self: Ordering, f: F): Ordering` | Chains a lazy comparison: `self` when non-equal, else `f()` (Rust `Ordering::then_with`). |
 | `Order` | interface | `pub interface Order` | `a < b`, `a <= b`, `a > b`, `a >= b`. |
+| `Reverse` | struct | `pub struct Reverse<T>` | Wraps a value so its `Order` compares in reverse (turns max-heaps or ascending sorts into min-heaps or descending order, Rust `std::cmp::Reverse`). |
+| `Reverse.eq` | fn | `pub fn Reverse<T: Eq>.eq(self: &Self, other: &Self): bool` | `a == b` on wrapped values. |
+| `Reverse.compare` | fn | `pub fn Reverse<T: Eq + Order>.compare(self: &Self, other: &Self): Ordering` | Reversed comparison (`other` vs `self`). |
+| `compare` | fn | `pub fn compare<T: Eq + Order>(a: &T, b: &T): Ordering` | Three-way comparison via `ops::Order` (`<` / `>`, Rust `Ord::cmp`). |
+| `min` | fn | `pub fn min<T: Eq + Order>(a: T, b: T): T` | Returns the lesser of `a` and `b`; returns `a` when both compare equal (Rust `std::cmp::min`). |
+| `max` | fn | `pub fn max<T: Eq + Order>(a: T, b: T): T` | Returns the greater of `a` and `b`; returns `b` when both compare equal (Rust `std::cmp::max`). |
+| `clamp` | fn | `pub fn clamp<T: Eq + Order>(value: T, lo: T, hi: T): T` | Restricts `value` to the inclusive range `[lo, hi]` (Rust `Ord::clamp`). |
 | `Index` | interface | `pub interface Index<Idx = usize>` | `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`, `a[i].field`). |
 | `IndexMut` | interface | `pub interface IndexMut<Idx = usize>` | `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`. |
 | `Range` | struct | `pub struct Range<T: Copy>` | `a..b` as a value (L1, D628): the integers from `start` up to, not including, `end`. |
@@ -2557,6 +2813,71 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SliceMut.copy_from` | fn | `pub fn SliceMut<T: Copy>.copy_from(self: Self, source: Slice<T>)` | Copies every element of `source` into `self` (one `memcpy`, Rust `[T]::copy_from_slice`); panics unless both have the same length. |
 | `SliceMut.fill` | fn | `pub fn SliceMut<T: Copy>.fill(self: Self, value: T)` | Stores `value` in every element (Rust `[T]::fill`). |
 | `SliceMut.reverse` | fn | `pub fn SliceMut.reverse(self: Self)` | Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise. |
+| `Search` | enum | `pub enum Search impl ops::Eq` | The outcome of a binary search (D-R5c.14): either an element matched at `index`, or no element matched and inserting at `insert_at` keeps the view sorted. |
+| `Search.eq` | fn | `pub fn Search.eq(self: &Search, other: &Search): bool` | `a == b` on two binary-search results. |
+| `Search.is_found` | fn | `pub fn Search.is_found(self: Search): bool` | True when the search found a matching element. |
+| `Search.index` | fn | `pub fn Search.index(self: Search): usize?` | The matching index when found, else `null`. |
+| `Search.insert_at` | fn | `pub fn Search.insert_at(self: Search): usize` | The found index when present, or `insert_at` when missing. |
+| `Slice.rfind` | fn | `pub fn Slice<T: ops::Eq>.rfind(self: Self, value: &T): usize?` | The index of the last element equal to `value`, or `null` (Rust `rposition(\|x\| x == v)`). |
+| `Slice.position` | fn | `pub fn Slice.position<F: Fn(&T): bool>(self: Self, pred: F): usize?` | The index of the first element matching `pred`, or `null` (Rust `iter().position(pred)`). |
+| `Slice.rposition` | fn | `pub fn Slice.rposition<F: Fn(&T): bool>(self: Self, pred: F): usize?` | The index of the last element matching `pred`, or `null` (Rust `iter().rposition(pred)`). |
+| `Slice.partition_point` | fn | `pub fn Slice.partition_point<F: Fn(&T): bool>(self: Self, pred: F): usize` | Assuming the view is partitioned so every element with `pred(&x)` precedes every element with `!pred(&x)`, returns the index of the first element where `pred(&x)` is false (or `len()`). |
+| `Slice.binary_search_by` | fn | `pub fn Slice.binary_search_by<F: Fn(&T): ops::Ordering>(self: Self, f: F): Search` | Binary-searches a sorted view using comparator `f(&elem)` (returning how `elem` compares to the target, Rust `[T]::binary_search_by`). |
+| `Slice.binary_search_by_key` | fn | `pub fn Slice.binary_search_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, target: &K, key: F ): Search` | Binary-searches a view sorted by key `key(&elem)` for `target` (Rust `[T]::binary_search_by_key`). |
+| `Slice.binary_search` | fn | `pub fn Slice<T: ops::Eq + ops::Order>.binary_search(self: Self, target: &T): Search` | Binary-searches a sorted view for `target` (Rust `[T]::binary_search`). |
+| `Slice.is_sorted_by` | fn | `pub fn Slice.is_sorted_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F): bool` | True when the view is sorted according to `compare` (Rust `[T]::is_sorted_by`). |
+| `Slice.is_sorted` | fn | `pub fn Slice<T: ops::Eq + ops::Order>.is_sorted(self: Self): bool` | True when the view is sorted in ascending `ops::Order` order (Rust `[T]::is_sorted`). |
+| `Slice.compare` | fn | `pub fn Slice<T: ops::Eq + ops::Order>.compare(self: Self, other: Slice<T>): ops::Ordering` | Lexicographically compares two views element-by-element (Rust `[T]::cmp`). |
+| `SliceMut.rotate_left` | fn | `pub fn SliceMut.rotate_left(self: Self, mid: usize)` | Rotates the elements left by `mid` in place so `view[mid]` moves to index `0` (Rust `[T]::rotate_left`). |
+| `SliceMut.rotate_right` | fn | `pub fn SliceMut.rotate_right(self: Self, k: usize)` | Rotates the elements right by `k` in place (Rust `[T]::rotate_right`). |
+| `SliceIter` | ref struct | `pub ref struct SliceIter<T> impl iter::Iterator` | Iterator over shared element references (`Slice.iter`). |
+| `SliceIter.next` | fn | `pub fn SliceIter.next(self: &mut Self): &T? from self.rest` | The next element reference, or `null` at the end. |
+| `Slice.iter` | fn | `pub fn Slice.iter(self: Self): SliceIter<T> from self` | Iterator over a view's elements by shared reference (`for (x in view.iter())`). |
+| `SliceIterMut` | ref struct | `pub ref struct SliceIterMut<T> impl iter::Iterator` | Iterator over disjoint writable element references (`SliceMut.iter_mut`). |
+| `SliceIterMut.next` | fn | `pub fn SliceIterMut.next(self: &mut Self): &mut T? from self.rest` | The next writable element reference, or `null` at the end. |
+| `SliceMut.iter_mut` | fn | `pub fn SliceMut.iter_mut(self: Self): SliceIterMut<T> from self` | Iterator over a writable view's elements by exclusive reference (`for (x in view.iter_mut())`). |
+| `Chunks` | ref struct | `pub ref struct Chunks<T> impl iter::Iterator` | Iterator over non-overlapping chunks of up to `size` elements (`Slice.chunks`). |
+| `Chunks.next` | fn | `pub fn Chunks.next(self: &mut Self): Slice<T>? from self.rest` | The next chunk view, or `null` at the end. |
+| `Slice.chunks` | fn | `pub fn Slice.chunks(self: Self, size: usize): Chunks<T> from self` | Returns an iterator over non-overlapping chunks of `size` elements (the last may be shorter, Rust `[T]::chunks`). |
+| `ChunksExact` | ref struct | `pub ref struct ChunksExact<T> impl iter::Iterator` | Iterator over non-overlapping chunks of exactly `size` elements (`Slice.chunks_exact`). |
+| `ChunksExact.next` | fn | `pub fn ChunksExact.next(self: &mut Self): Slice<T>? from self.rest` | The next exact-size chunk, or `null` at the end. |
+| `ChunksExact.remainder` | fn | `pub fn ChunksExact.remainder(self: &Self): Slice<T> from self.rem` | The trailing elements not yielded by `next` (fewer than `size`). |
+| `Slice.chunks_exact` | fn | `pub fn Slice.chunks_exact(self: Self, size: usize): ChunksExact<T> from self` | Returns an iterator over non-overlapping chunks of exactly `size` elements; trailing elements sit in `remainder()` (Rust `[T]::chunks_exact`). |
+| `Windows` | ref struct | `pub ref struct Windows<T> impl iter::Iterator` | Iterator over contiguous overlapping windows of `size` elements (`Slice.windows`). |
+| `Windows.next` | fn | `pub fn Windows.next(self: &mut Self): Slice<T>? from self.rest` | The next window view, or `null` once fewer than `size` elements remain. |
+| `Slice.windows` | fn | `pub fn Slice.windows(self: Self, size: usize): Windows<T> from self` | Returns an iterator over all overlapping contiguous sub-views of length `size` (Rust `[T]::windows`). |
+| `ChunksMut` | ref struct | `pub ref struct ChunksMut<T> impl iter::Iterator` | Iterator over disjoint writable chunks of up to `size` elements (`SliceMut.chunks_mut`). |
+| `ChunksMut.next` | fn | `pub fn ChunksMut.next(self: &mut Self): SliceMut<T>? from self.rest` | The next writable chunk, or `null` at the end. |
+| `SliceMut.chunks_mut` | fn | `pub fn SliceMut.chunks_mut(self: Self, size: usize): ChunksMut<T> from self` | Returns an iterator over non-overlapping writable chunks of up to `size` elements (Rust `[T]::chunks_mut`). |
+| `SliceMut.sort_unstable` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.sort_unstable(self: Self)` | Sorts the view in place without preserving equal-element order (zero allocations, O(n log n) worst case, Rust `[T]::sort_unstable`). |
+| `SliceMut.sort_unstable_by` | fn | `pub fn SliceMut.sort_unstable_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F)` | Sorts the view in place with comparator `compare` without preserving equal-element order (zero allocations, Rust `[T]::sort_unstable_by`). |
+| `SliceMut.sort_unstable_by_key` | fn | `pub fn SliceMut.sort_unstable_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F)` | Sorts the view in place by extracted key `key(&elem)` without preserving equal-element order (zero allocations, Rust `[T]::sort_unstable_by_key`). |
+| `SliceMut.select_nth_unstable` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.select_nth_unstable(self: Self, index: usize)` | Reorders elements so `view[index]` equals what would sit at `index` if sorted, with all earlier elements <= `view[index]` and later elements >= `view[index]` (O(n) average, zero allocations, Rust `... |
+| `SliceMut.select_nth_unstable_by` | fn | `pub fn SliceMut.select_nth_unstable_by<F: Fn(&T, &T): ops::Ordering>(self: Self, index: usize, compare: F )` | Reorders elements by `compare` around `index` (Rust `[T]::select_nth_unstable_by`). |
+| `SliceMut.try_sort_in` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.try_sort_in(self: Self, alloc: &AllocRef) fails AllocError` | Stable sort using `alloc` for scratch memory (`<= n/2` elements; returns `AllocError` on failure leaving elements as a valid permutation). |
+| `SliceMut.sort_in` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.sort_in(self: Self, alloc: &AllocRef)` | `try_sort_in`; stops the program on allocation failure (D830). |
+| `SliceMut.try_sort` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.try_sort(self: Self) fails AllocError` | Stable sort on the global heap, returning `AllocError` on scratch allocation failure. |
+| `SliceMut.sort` | fn | `pub fn SliceMut<T: ops::Eq + ops::Order>.sort(self: Self)` | Stable sort on the global heap (Rust `[T]::sort`: zero allocations when `n <= 20` or already ordered, otherwise `<= n/2` scratch elements). |
+| `SliceMut.try_sort_by_in` | fn | `pub fn SliceMut.try_sort_by_in<F: Fn(&T, &T): ops::Ordering>(self: Self, alloc: &AllocRef, compare: F ) fails AllocError` | Stable sort with comparator `compare` using `alloc` for scratch memory, returning `AllocError` on failure. |
+| `SliceMut.sort_by_in` | fn | `pub fn SliceMut.sort_by_in<F: Fn(&T, &T): ops::Ordering>(self: Self, alloc: &AllocRef, compare: F )` | `try_sort_by_in`; stops the program on allocation failure (D830). |
+| `SliceMut.try_sort_by` | fn | `pub fn SliceMut.try_sort_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F) fails AllocError` | Stable sort with comparator `compare` on the global heap, returning `AllocError` on failure. |
+| `SliceMut.sort_by` | fn | `pub fn SliceMut.sort_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F)` | Stable sort with comparator `compare` on the global heap (Rust `[T]::sort_by`). |
+| `SliceMut.try_sort_by_key` | fn | `pub fn SliceMut.try_sort_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F) fails AllocError` | Stable sort by extracted key `key(&elem)`, returning `AllocError` on scratch failure. |
+| `SliceMut.sort_by_key` | fn | `pub fn SliceMut.sort_by_key<K: ops::Eq + ops::Order, F: Fn(&T): K>(self: Self, key: F)` | Stable sort by extracted key `key(&elem)` on the global heap (Rust `[T]::sort_by_key`). |
+
+## `std::slice::sort`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `insertion_sort_by` | fn | `pub fn insertion_sort_by<T, F: Fn(&T, &T): Ordering>(view: SliceMut<T>, compare: F)` | Stable insertion sort over `view`. |
+| `sort_order_unstable` | fn | `pub fn sort_order_unstable<T: ops::Eq + ops::Order>(view: SliceMut<T>)` | Unstable sort using `T`'s `ops::Order` implementation. |
+| `select_nth_order_unstable` | fn | `pub fn select_nth_order_unstable<T: ops::Eq + ops::Order>(view: SliceMut<T>, index: usize)` | Unstable nth-element selection using `T`'s `ops::Order` implementation. |
+| `try_sort_order_in` | fn | `pub fn try_sort_order_in<T: ops::Eq + ops::Order>(view: SliceMut<T>, alloc: &AllocRef) fails AllocError` | Stable merge sort using `T`'s `ops::Order` implementation and `alloc`. |
+| `sort_key_unstable` | fn | `pub fn sort_key_unstable<T, K: ops::Eq + ops::Order, F: Fn(&T): K>(view: SliceMut<T>, key: F)` | Unstable sort by extracted key `key(&elem)`. |
+| `try_sort_key_in` | fn | `pub fn try_sort_key_in<T, K: ops::Eq + ops::Order, F: Fn(&T): K>(view: SliceMut<T>, alloc: &AllocRef, key: F ) fails AllocError` | Stable sort by extracted key `key(&elem)` using `alloc`. |
+| `sort_unstable_by` | fn | `pub fn sort_unstable_by<T, F: Fn(&T, &T): Ordering>(view: SliceMut<T>, compare: F)` | Sorts `view` in place without preserving equal-element order (O(n log n) worst case, zero allocations, Rust `sort_unstable_by` parity). |
+| `select_nth_unstable_by` | fn | `pub fn select_nth_unstable_by<T, F: Fn(&T, &T): Ordering>(view: SliceMut<T>, index: usize, compare: F )` | Reorders `view` so `view[index]` equals what would sit at `index` in a sorted view, with all elements before `index` <= `view[index]` and all elements after >= `view[index]` (Rust `select_nth_unsta... |
+| `try_sort_by_in` | fn | `pub fn try_sort_by_in<T, F: Fn(&T, &T): Ordering>(view: SliceMut<T>, alloc: &AllocRef, compare: F ) fails AllocError` | Stable adaptive merge sort (natural runs + Timsort-style stack invariants + <= n/2 scratch buffer from `alloc`, zero allocations for `n <= 20` or already-ordered input). |
 
 ## `std::source`
 
@@ -2739,6 +3060,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `retain_erased_block` | fn | `pub unsafe fn retain_erased_block(block: u8*)` | Increments the strong reference count of an erased `AtomicBlock<T>` pointer (`strong` is laid out at byte offset 0). |
 | `AtomicShared` | struct | `pub struct AtomicShared<linear T>` | One strong reference to a reference-counted `T` that several threads may hold at once: the same API as `std::shared::Shared` (`new`, `get`, `clone`, `downgrade`, counts, `ptr_eq`), with atomic coun... |
 | `AtomicWeak` | struct | `pub struct AtomicWeak<linear T>` | One weak reference: keeps the block, not the value; `upgrade` while a strong one lives. |
 | `AtomicShared.new` | fn | `pub fn AtomicShared.new(value: T): Self` | Moves `value` into a new block with strong 1. |

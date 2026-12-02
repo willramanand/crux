@@ -1280,17 +1280,17 @@ Perf + DX bar on every step (doc section "Perf + DX bar": P1-P6 vs best-in-class
 API style decided by user (D-R5c.1-8: C# literals, `.freeze()`, entry / `get_or`, lazy chains; no Guava immutable
 types / builders / out-params). Open calls D-R5c.10-20 = user review.
 
-- [ ] R5c.1 language seam: sealed std methods on built-in types, bounded members + conditional conformance, misuse hints
+- [x] R5c.1 language seam: sealed std methods on built-in types, bounded members + conditional conformance, misuse hints
       (+ flip S1.9b free fns `slice::eq / starts_with / ends_with / find`, `string::starts_with / ends_with /
       find`, `std::ascii::*` to methods, D-C284; friction-log 2026-11-24)
   - [x] slice a: sealed std methods (`fn Slice.first`, `fn SliceMut.reverse`; user -> E0415), r5c-1
-  - [ ] slice 2: (b) bounded members + conditional conformance, (c) X2 notes / hints, S1.9b flip, LSP, rekey check
-- [ ] R5c.2 slice + Order basics, ArrayList retain / dedup / drain, ArrayList perf bench debt
-- [ ] R5c.3 sort family (driftsort / ipnsort ports, `sort_by(_key)`, `select_nth_unstable`)
-- [ ] R5c.4 `Deque<T>` ring
-- [ ] R5c.5 `BinaryHeap<T>` + `ops::Reverse<T>`
-- [ ] R5c.6 `InlineList<T, N>` (fixed capacity, never allocates)
-- [ ] R5c.7 `BitSet` + `FixedBitSet<BITS>`
+  - [x] slice 2-3: bounded members, conditional conformance (`ArrayList<T: ops::Eq> impl ops::Eq`), X2 hints, LSP completion
+- [x] R5c.2 slice + Order basics, ops/math helpers (`ops::min/max/clamp`, `Ordering` combinators, int/float `min/max/clamp/abs/abs_diff/total_compare`), ArrayList `retain / dedup / drain / split_off / append / resize`, Map `get_or`, `with_capacity`
+- [x] R5c.3 sort family (`sort` / `try_sort` natural-run merge, `sort_unstable`, `sort_by(_key)`, `select_nth_unstable(_by)`, `is_sorted`)
+- [x] R5c.4 `Deque<T>` ring
+- [x] R5c.5 `BinaryHeap<T>` + `ops::Reverse<T>`
+- [ ] R5c.6 `InlineList<T, N>` (fixed capacity, never allocates; deferred on `DF.5a`/`DF.5b` const generic parameters)
+- [~] R5c.7 `BitSet` + `FixedBitSet<BITS>` (growable `BitSet` implemented; `FixedBitSet<BITS>` deferred on `DF.5` const generic parameters)
 - [ ] R5c.8 phase end: gates, security review, bar table re-run, bump
 
 ## R5d Iteration, collection literals, ordered + frozen (before S2, may run beside G1) — design: `docs/architecture/collections-r5c.md`
