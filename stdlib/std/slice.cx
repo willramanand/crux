@@ -4,8 +4,12 @@
 /// every length and range is checked before the one raw call, so no caller writes `unsafe`.
 module std::slice;
 
+import std::iter;
 import std::memory::core as memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
 import std::ops;
+import std::slice::sort as slice_sort;
 
 /// A byte pointer spelling for `transmute` type arguments (fmt-cx cannot parse a pointer type
 /// argument yet; see std/shared.cx).
@@ -392,4 +396,592 @@ pub fn SliceMut.reverse(self: Self) {
         swap<T>(self, i, n - 1 - i);
         i = i + 1;
     }
+}
+
+/// The outcome of a binary search (D-R5c.14): either an element matched at `index`, or no
+/// element matched and inserting at `insert_at` keeps the view sorted.
+pub enum Search impl ops::Eq {
+    /// A matching element sits at `index`.
+    found {
+        /// Zero-based index of a matching element.
+        pub index: usize,
+    },
+    /// No element matched; `insert_at` keeps sorted order.
+    missing {
+        /// Zero-based insertion index preserving sorted order.
+        pub insert_at: usize,
+    },
+}
+
+/// `a == b` on two binary-search results.
+pub fn Search.eq(self: &Search, other: &Search): bool {
+    match (*self) {
+        .found { index: i } => {
+            match (*other) {
+                .found { index: j } => {
+                    return i == j;
+                }
+                .missing { insert_at: j } => {
+                    return false;
+                }
+            }
+        }
+        .missing { insert_at: i } => {
+            match (*other) {
+                .found { index: j } => {
+                    return false;
+                }
+                .missing { insert_at: j } => {
+                    return i == j;
+                }
+            }
+        }
+    }
+}
+
+/// True when the search found a matching element.
+pub fn Search.is_found(self: Search): bool {
+    match (self) {
+        .found { index: i } => {
+            return true;
+        }
+        .missing { insert_at: i } => {
+            return false;
+        }
+    }
+}
+
+/// The matching index when found, else `null`.
+pub fn Search.index(self: Search): usize? {
+    match (self) {
+        .found { index: i } => {
+            return i;
+        }
+        .missing { insert_at: i } => {
+            return null;
+        }
+    }
+}
+
+/// The found index when present, or `insert_at` when missing.
+pub fn Search.insert_at(self: Search): usize {
+    match (self) {
+        .found { index: i } => {
+            return i;
+        }
+        .missing { insert_at: i } => {
+            return i;
+        }
+    }
+}
+
+/// The index of the last element equal to `value`, or `null` (Rust `rposition(|x| x == v)`).
+pub fn Slice<T: ops::Eq>.rfind(self: Self, value: &T): usize? {
+    var i = self.len();
+    while (i > 0) {
+        i -= 1;
+        if (self[i].eq(value)) {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// The index of the first element matching `pred`, or `null` (Rust `iter().position(pred)`).
+pub fn Slice.position<F: Fn(&T): bool>(self: Self, pred: F): usize? {
+    var i: usize = 0;
+    while (i < self.len()) {
+        if (pred(&self[i])) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// The index of the last element matching `pred`, or `null` (Rust `iter().rposition(pred)`).
+pub fn Slice.rposition<F: Fn(&T): bool>(self: Self, pred: F): usize? {
+    var i = self.len();
+    while (i > 0) {
+        i -= 1;
+        if (pred(&self[i])) {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// Assuming the view is partitioned so every element with `pred(&x)` precedes every element with
+/// `!pred(&x)`, returns the index of the first element where `pred(&x)` is false (or `len()`).
+/// Runs in O(log n) steps (Rust `[T]::partition_point`).
+pub fn Slice.partition_point<F: Fn(&T): bool>(self: Self, pred: F): usize {
+    var lo: usize = 0;
+    var hi = self.len();
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        if (pred(&self[mid])) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/// Binary-searches a sorted view using comparator `f(&elem)` (returning how `elem` compares to
+/// the target, Rust `[T]::binary_search_by`). Returns `Search.found { index }` or
+/// `Search.missing { insert_at }`.
+/// @example run expect-exit=0
+/// module ex::slice_binary_search;
+/// import std::slice;
+/// fn main(): i32 {
+///     let xs: i32[4] = [10, 20, 30, 40];
+///     let s: Slice<i32> = &xs;
+///     if (s.binary_search(&30).index() != 2 || s.binary_search(&25).insert_at() != 2) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn Slice.binary_search_by<F: Fn(&T): ops::Ordering>(self: Self, f: F): Search {
+    var lo: usize = 0;
+    var hi = self.len();
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        match (f(&self[mid])) {
+            .less => {
+                lo = mid + 1;
+            }
+            .greater => {
+                hi = mid;
+            }
+            .equal => {
+                return Search.found { index: mid };
+            }
+        }
+    }
+    return Search.missing { insert_at: lo };
+}
+
+/// Binary-searches a view sorted by key `key(&elem)` for `target` (Rust
+/// `[T]::binary_search_by_key`).
+pub fn Slice.binary_search_by_key<K: ops::Order, F: Fn(&T): K>(
+    self: Self,
+    target: &K,
+    key: F
+): Search {
+    var lo: usize = 0;
+    var hi = self.len();
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        let k = key(&self[mid]);
+        match (k.compare(target)) {
+            .less => {
+                lo = mid + 1;
+            }
+            .greater => {
+                hi = mid;
+            }
+            .equal => {
+                return Search.found { index: mid };
+            }
+        }
+    }
+    return Search.missing { insert_at: lo };
+}
+
+/// Binary-searches a sorted view for `target` (Rust `[T]::binary_search`).
+pub fn Slice<T: ops::Order>.binary_search(self: Self, target: &T): Search {
+    var lo: usize = 0;
+    var hi = self.len();
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        match (self[mid].compare(target)) {
+            .less => {
+                lo = mid + 1;
+            }
+            .greater => {
+                hi = mid;
+            }
+            .equal => {
+                return Search.found { index: mid };
+            }
+        }
+    }
+    return Search.missing { insert_at: lo };
+}
+
+/// True when the view is sorted according to `compare` (Rust `[T]::is_sorted_by`).
+pub fn Slice.is_sorted_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F): bool {
+    var i: usize = 1;
+    while (i < self.len()) {
+        if (compare(&self[i - 1], &self[i]).is_gt()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when the view is sorted in ascending `ops::Order` order (Rust `[T]::is_sorted`).
+pub fn Slice<T: ops::Order>.is_sorted(self: Self): bool {
+    var i: usize = 1;
+    while (i < self.len()) {
+        if (self[i - 1].compare(&self[i]).is_gt()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Lexicographically compares two views element-by-element (Rust `[T]::cmp`).
+pub fn Slice<T: ops::Order>.compare(self: Self, other: Slice<T>): ops::Ordering {
+    let n = if (self.len() < other.len()) { self.len() } else { other.len() };
+    var i: usize = 0;
+    while (i < n) {
+        let ord = self[i].compare(&other[i]);
+        if (!ord.is_eq()) {
+            return ord;
+        }
+        i += 1;
+    }
+    if (self.len() < other.len()) {
+        return ops::Ordering.less;
+    }
+    if (self.len() > other.len()) {
+        return ops::Ordering.greater;
+    }
+    return ops::Ordering.equal;
+}
+
+/// Rotates the elements left by `mid` in place so `view[mid]` moves to index `0` (Rust
+/// `[T]::rotate_left`). Panics unless `mid <= len()`.
+pub fn SliceMut.rotate_left(self: Self, mid: usize) {
+    let n = self.len();
+    assert(mid <= n, "SliceMut.rotate_left: index out of bounds");
+    if (mid == 0 || mid == n) {
+        return;
+    }
+    let parts = split_at_mut<T>(self, mid);
+    parts.left.reverse();
+    parts.right.reverse();
+    // Re-reverse the whole range via raw pointer since `split_at_mut` consumed `self`.
+    let p = parts.left.as_mut_ptr();
+    var l: usize = 0;
+    var r = n;
+    while (l + 1 < r) {
+        r -= 1;
+        unsafe {
+            let pl = p.add(l);
+            let pr = p.add(r);
+            let t = pl.read();
+            pl.write(pr.read());
+            pr.write(move t);
+        }
+        l += 1;
+    }
+}
+
+/// Rotates the elements right by `k` in place (Rust `[T]::rotate_right`). Panics unless `k <= len()`.
+pub fn SliceMut.rotate_right(self: Self, k: usize) {
+    let n = self.len();
+    assert(k <= n, "SliceMut.rotate_right: count out of bounds");
+    if (k == 0 || k == n) {
+        return;
+    }
+    self.rotate_left(n - k);
+}
+
+/// Iterator over shared element references (`Slice.iter`).
+pub ref struct SliceIter<T> impl iter::Iterator {
+    rest: Slice<T>;
+}
+
+type SliceIter.Item = &T;
+
+/// The next element reference, or `null` at the end.
+pub fn SliceIter.next(self: &mut Self): &T? from self.rest {
+    let n = self.rest.len();
+    if (n == 0) {
+        return null;
+    }
+    let first = &self.rest[0];
+    self.rest = self.rest[1..n];
+    return first;
+}
+
+/// Iterator over a view's elements by shared reference (`for (x in view.iter())`).
+pub fn Slice.iter(self: Self): SliceIter<T> from self {
+    return SliceIter<T> { rest: self };
+}
+
+/// Iterator over disjoint writable element references (`SliceMut.iter_mut`).
+pub ref struct SliceIterMut<T> impl iter::Iterator {
+    rest: SliceMut<T>;
+}
+
+type SliceIterMut.Item = &mut T;
+
+/// The next writable element reference, or `null` at the end.
+pub fn SliceIterMut.next(self: &mut Self): &mut T? from self.rest {
+    if (self.rest.len() == 0) {
+        return null;
+    }
+    let s = split_first_mut<T>(move self.rest);
+    self.rest = move s.rest;
+    return move s.first;
+}
+
+/// Iterator over a writable view's elements by exclusive reference (`for (x in view.iter_mut())`).
+pub fn SliceMut.iter_mut(self: Self): SliceIterMut<T> from self {
+    return SliceIterMut<T> { rest: move self };
+}
+
+/// Iterator over non-overlapping chunks of up to `size` elements (`Slice.chunks`).
+pub ref struct Chunks<T> impl iter::Iterator {
+    rest: Slice<T>;
+    size: usize;
+}
+
+type Chunks.Item = Slice<T>;
+
+/// The next chunk view, or `null` at the end.
+pub fn Chunks.next(self: &mut Self): Slice<T>? from self.rest {
+    let n = self.rest.len();
+    if (n == 0) {
+        return null;
+    }
+    var step = self.size;
+    if (n < step) {
+        step = n;
+    }
+    let out = self.rest[0..step];
+    self.rest = self.rest[step..n];
+    return out;
+}
+
+/// Returns an iterator over non-overlapping chunks of `size` elements (the last may be shorter,
+/// Rust `[T]::chunks`). Panics when `size == 0`.
+pub fn Slice.chunks(self: Self, size: usize): Chunks<T> from self {
+    assert(size > 0, "Slice.chunks: chunk size must be > 0");
+    return Chunks<T> { rest: self, size: size };
+}
+
+/// Iterator over non-overlapping chunks of exactly `size` elements (`Slice.chunks_exact`).
+pub ref struct ChunksExact<T> impl iter::Iterator {
+    rest: Slice<T>;
+    rem: Slice<T>;
+    size: usize;
+}
+
+type ChunksExact.Item = Slice<T>;
+
+/// The next exact-size chunk, or `null` at the end.
+pub fn ChunksExact.next(self: &mut Self): Slice<T>? from self.rest {
+    let n = self.rest.len();
+    if (n == 0) {
+        return null;
+    }
+    let out = self.rest[0..self.size];
+    self.rest = self.rest[self.size..n];
+    return out;
+}
+
+/// The trailing elements not yielded by `next` (fewer than `size`).
+pub fn ChunksExact.remainder(self: &Self): Slice<T> from self.rem {
+    return self.rem;
+}
+
+/// Returns an iterator over non-overlapping chunks of exactly `size` elements; trailing elements
+/// sit in `remainder()` (Rust `[T]::chunks_exact`). Panics when `size == 0`.
+pub fn Slice.chunks_exact(self: Self, size: usize): ChunksExact<T> from self {
+    assert(size > 0, "Slice.chunks_exact: chunk size must be > 0");
+    let n = self.len();
+    let rem_len = n % size;
+    let exact_len = n - rem_len;
+    return ChunksExact<T> {
+        rest: self[0..exact_len],
+        rem: self[exact_len..n],
+        size: size,
+    };
+}
+
+/// Iterator over contiguous overlapping windows of `size` elements (`Slice.windows`).
+pub ref struct Windows<T> impl iter::Iterator {
+    rest: Slice<T>;
+    size: usize;
+}
+
+type Windows.Item = Slice<T>;
+
+/// The next window view, or `null` once fewer than `size` elements remain.
+pub fn Windows.next(self: &mut Self): Slice<T>? from self.rest {
+    let n = self.rest.len();
+    if (n < self.size) {
+        return null;
+    }
+    let out = self.rest[0..self.size];
+    self.rest = self.rest[1..n];
+    return out;
+}
+
+/// Returns an iterator over all overlapping contiguous sub-views of length `size` (Rust
+/// `[T]::windows`). Panics when `size == 0`.
+pub fn Slice.windows(self: Self, size: usize): Windows<T> from self {
+    assert(size > 0, "Slice.windows: window size must be > 0");
+    return Windows<T> { rest: self, size: size };
+}
+
+/// Iterator over disjoint writable chunks of up to `size` elements (`SliceMut.chunks_mut`).
+pub ref struct ChunksMut<T> impl iter::Iterator {
+    rest: SliceMut<T>;
+    size: usize;
+}
+
+type ChunksMut.Item = SliceMut<T>;
+
+/// The next writable chunk, or `null` at the end.
+pub fn ChunksMut.next(self: &mut Self): SliceMut<T>? from self.rest {
+    let n = self.rest.len();
+    if (n == 0) {
+        return null;
+    }
+    var step = self.size;
+    if (n < step) {
+        step = n;
+    }
+    let cut = split_at_mut<T>(move self.rest, step);
+    self.rest = move cut.right;
+    return move cut.left;
+}
+
+/// Returns an iterator over non-overlapping writable chunks of up to `size` elements (Rust
+/// `[T]::chunks_mut`). Panics when `size == 0`.
+pub fn SliceMut.chunks_mut(self: Self, size: usize): ChunksMut<T> from self {
+    assert(size > 0, "SliceMut.chunks_mut: chunk size must be > 0");
+    return ChunksMut<T> { rest: move self, size: size };
+}
+
+/// Sorts the view in place without preserving equal-element order (zero allocations,
+/// O(n log n) worst case, Rust `[T]::sort_unstable`).
+pub fn SliceMut<T: ops::Order>.sort_unstable(self: Self) {
+    slice_sort::sort_order_unstable<T>(move self);
+}
+
+/// Sorts the view in place with comparator `compare` without preserving equal-element order
+/// (zero allocations, Rust `[T]::sort_unstable_by`).
+pub fn SliceMut.sort_unstable_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F) {
+    slice_sort::sort_unstable_by<T, F>(move self, move compare);
+}
+
+/// Sorts the view in place by extracted key `key(&elem)` without preserving equal-element order
+/// (zero allocations, Rust `[T]::sort_unstable_by_key`).
+pub fn SliceMut.sort_unstable_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) {
+    slice_sort::sort_key_unstable<T, K, F>(move self, move key);
+}
+
+/// Reorders elements so `view[index]` equals what would sit at `index` if sorted, with all
+/// earlier elements <= `view[index]` and later elements >= `view[index]` (O(n) average, zero
+/// allocations, Rust `[T]::select_nth_unstable`).
+pub fn SliceMut<T: ops::Order>.select_nth_unstable(self: Self, index: usize) {
+    slice_sort::select_nth_order_unstable<T>(move self, index);
+}
+
+/// Reorders elements by `compare` around `index` (Rust `[T]::select_nth_unstable_by`).
+pub fn SliceMut.select_nth_unstable_by<F: Fn(&T, &T): ops::Ordering>(
+    self: Self,
+    index: usize,
+    compare: F
+) {
+    slice_sort::select_nth_unstable_by<T, F>(move self, index, move compare);
+}
+
+/// Stable sort using `alloc` for scratch memory (`<= n/2` elements; returns `AllocError` on
+/// failure leaving elements as a valid permutation).
+pub fn SliceMut<T: ops::Order>.try_sort_in(self: Self, alloc: &AllocRef) fails AllocError {
+    return slice_sort::try_sort_order_in<T>(move self, alloc);
+}
+
+/// `try_sort_in`; stops the program on allocation failure (D830).
+pub fn SliceMut<T: ops::Order>.sort_in(self: Self, alloc: &AllocRef) {
+    let sorted = match self.try_sort_in(alloc) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(sorted, "slice::sort_in: allocation failed");
+}
+
+/// Stable sort on the global heap, returning `AllocError` on scratch allocation failure.
+pub fn SliceMut<T: ops::Order>.try_sort(self: Self) fails AllocError {
+    let heap = AllocRef.heap();
+    return slice_sort::try_sort_order_in<T>(move self, &heap);
+}
+
+/// Stable sort on the global heap (Rust `[T]::sort`: zero allocations when `n <= 20` or already
+/// ordered, otherwise `<= n/2` scratch elements). Stops the program on allocation failure.
+/// @example run expect-exit=0
+/// module ex::slice_sort;
+/// import std::slice;
+/// fn main(): i32 {
+///     var xs: i32[5] = [4, 1, 5, 2, 3];
+///     xs.sort();
+///     if (!xs.is_sorted() || xs[0] != 1 || xs[4] != 5) {
+///         return 1;
+///     }
+///     return 0;
+/// }
+pub fn SliceMut<T: ops::Order>.sort(self: Self) {
+    let heap = AllocRef.heap();
+    self.sort_in(&heap);
+}
+
+/// Stable sort with comparator `compare` using `alloc` for scratch memory, returning
+/// `AllocError` on failure.
+pub fn SliceMut.try_sort_by_in<F: Fn(&T, &T): ops::Ordering>(
+    self: Self,
+    alloc: &AllocRef,
+    compare: F
+) fails AllocError {
+    return slice_sort::try_sort_by_in<T, F>(move self, alloc, move compare);
+}
+
+/// `try_sort_by_in`; stops the program on allocation failure (D830).
+pub fn SliceMut.sort_by_in<F: Fn(&T, &T): ops::Ordering>(
+    self: Self,
+    alloc: &AllocRef,
+    compare: F
+) {
+    let sorted = match self.try_sort_by_in(alloc, move compare) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(sorted, "slice::sort_by_in: allocation failed");
+}
+
+/// Stable sort with comparator `compare` on the global heap, returning `AllocError` on failure.
+pub fn SliceMut.try_sort_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F) fails AllocError {
+    let heap = AllocRef.heap();
+    return slice_sort::try_sort_by_in<T, F>(move self, &heap, move compare);
+}
+
+/// Stable sort with comparator `compare` on the global heap (Rust `[T]::sort_by`).
+pub fn SliceMut.sort_by<F: Fn(&T, &T): ops::Ordering>(self: Self, compare: F) {
+    let heap = AllocRef.heap();
+    self.sort_by_in(&heap, move compare);
+}
+
+/// Stable sort by extracted key `key(&elem)`, returning `AllocError` on scratch failure.
+pub fn SliceMut.try_sort_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) fails AllocError {
+    let heap = AllocRef.heap();
+    return slice_sort::try_sort_key_in<T, K, F>(move self, &heap, move key);
+}
+
+/// Stable sort by extracted key `key(&elem)` on the global heap (Rust `[T]::sort_by_key`).
+pub fn SliceMut.sort_by_key<K: ops::Order, F: Fn(&T): K>(self: Self, key: F) {
+    let heap = AllocRef.heap();
+    let sorted = match slice_sort::try_sort_key_in<T, K, F>(move self, &heap, move key) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(sorted, "slice::sort_by_key: allocation failed");
 }
