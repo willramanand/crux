@@ -92,6 +92,25 @@ Callee Backend::signature(const Function& f) {
                                   storage_layout(program, p.type)));
             continue;
         }
+        if (p.type.slice()) {
+            const auto& elem = *p.type.element->element;
+            const auto elem_layout = referent_layout(program, elem);
+            std::vector<Attribute> ptr_kinds;
+            if (p.type.form == Type::MutableReference) {
+                ptr_kinds = {Attribute::NoAlias, Attribute::NoUndef};
+            } else if (!elem.contains_interior_mut()) {
+                ptr_kinds = {Attribute::NoAlias, Attribute::ReadOnly, Attribute::NoUndef};
+            } else {
+                ptr_kinds = {Attribute::NoUndef};
+            }
+            Attributes ptr_attrs{std::move(ptr_kinds)};
+            if (elem_layout.align > 1) {
+                ptr_attrs.align = elem_layout.align;
+            }
+            add(types.ptr(), IrType(), std::move(ptr_attrs));
+            add(types.i64(), IrType(), Attributes{{Attribute::NoUndef}});
+            continue;
+        }
         Attributes attributes;
         if (p.type.reference() && !p.type.interface_reference() && !p.type.slice()) {
             std::vector<Attribute> kinds;
@@ -161,6 +180,9 @@ void Backend::begin_function(const Function& f) {
             for (size_t j = 0; j < count; ++j) {
                 parameters.push_back({{}, "%arg" + std::to_string(i) + "." + std::to_string(j)});
             }
+        } else if (!own.c_abi && p.type.slice()) {
+            parameters.push_back({{}, "%arg" + std::to_string(i) + ".0"});
+            parameters.push_back({{}, "%arg" + std::to_string(i) + ".1"});
         } else {
             parameters.push_back({{}, "%arg" + std::to_string(i)});
         }
@@ -239,6 +261,10 @@ void Backend::begin_function(const Function& f) {
                 }
                 fn.store(arg, fn.at(local.slot, leaves[j].path));
             }
+        } else if (!callee.c_abi && p.type.slice()) {
+            local.slot = fn.stack_slot(slot(p.symbol), ir(p.type));
+            fn.store(fn.argument("%arg" + std::to_string(i) + ".0"), fn.field(local.slot, 0));
+            fn.store(fn.argument("%arg" + std::to_string(i) + ".1"), fn.field(local.slot, 1));
         } else if (ir(p.type) == types.i1()) {
             // A widened bool: back to `i1` in the body, before the slot store.
             local.slot = fn.stack_slot(slot(p.symbol), types.i1());
@@ -281,6 +307,11 @@ std::vector<Arg> Backend::operands(const Expr& call) {
         switch (passing(type)) {
         case Passing::Scalar: {
             auto value = expression(arg);
+            if (!c && type.slice()) {
+                into_out.emplace_back(fn.extract(value, 0));
+                into_out.emplace_back(fn.extract(value, 1));
+                break;
+            }
             if (value.type == types.i1()) {
                 value = widen_bool(value);
             }
@@ -430,6 +461,10 @@ Value Backend::call_value(const Expr& call, const Addr& dest) {
         const auto how = passing(call.args[i]->type);
         if (how == Passing::Direct) {
             index += types.leaves(ir(call.args[i]->type)).size();
+            continue;
+        }
+        if (call.args[i]->type.slice()) {
+            index += 2;
             continue;
         }
         const auto at = index++;

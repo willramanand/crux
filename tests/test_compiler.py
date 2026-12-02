@@ -45658,9 +45658,10 @@ fn main(): i32 {
             )
 
     def test_r10_ir_attributes_and_cold_panics(self):
-        # R10.1 / R10.2: reference & Indirect/sret parameter attributes, exclusions (raw ptrs,
-        # fat interface refs, slices, C ABI), cold/nounwind/noreturn @crux_panic, weighted guard
-        # branches, and -O2 LICM/DSE/cold-panic placement, verified under CRUX_INTERNAL_SINK_CHECK=1.
+        # R10.1 / R10.2: reference, Indirect/sret & split slice parameter attributes, exclusions
+        # (raw ptrs, fat interface refs, interior-mut slices, C ABI), cold/nounwind/noreturn
+        # @crux_panic, weighted guard branches, and -O2 LICM/DSE/cold-panic placement, verified
+        # under CRUX_INTERNAL_SINK_CHECK=1.
         program = self.CELL_PRELUDE + """
 struct Empty {}
 struct Pair { a: i64; b: i32; }
@@ -45681,6 +45682,23 @@ noinline fn indirect_and_sret(b: R10Big): R10Big { return b; }
 noinline fn raw_ptrs(p: i32*, q: const i32*): i32 { unsafe { *p = *q + 1; return *p; } }
 noinline fn fat_ref(g: &Greet): i32 { return g.code(); }
 noinline fn slice_ref(s: Slice<i32>): i32 { return s[0]; }
+noinline fn slice_mut_i64(s: SliceMut<i64>) { s[0] += 1; }
+noinline fn slice_bytes(s: Slice<u8>): u8 { return s[0]; }
+noinline fn slice_cells(s: Slice<Cell<i32>>): i32 { return s[0].get(); }
+noinline fn slice_then_big(s: Slice<i32>, b: R10Big): i64 { return (s[0] as i64) + b.a; }
+noinline fn slice_prefix(src: Slice<u64>, dst: SliceMut<u64>): u64 {
+    let n = src.len();
+    if (n == 0 || dst.len() < n) {
+        return 0;
+    }
+    dst[0] = src[0];
+    var i: usize = 1;
+    while (i < n) {
+        dst[i] = dst[i - 1] +% src[i];
+        i += 1;
+    }
+    return dst[n - 1];
+}
 export C fn c_api_fn(p: i32*, q: const i32*): CBig {
     unsafe { *p = *q; }
     return CBig { a: 1, b: 2, c: 3, d: 4, e: 5 };
@@ -45715,6 +45733,20 @@ fn main(): i32 {
     let fr = fat_ref(&sp);
     let arr: i32[2] = [8, 9];
     let sr = slice_ref(arr[..]);
+    var s_i64: i64[2] = [10, 20];
+    slice_mut_i64(s_i64[..]);
+    let s_u8: u8[2] = [1, 2];
+    let sb = slice_bytes(s_u8[..]);
+    let cells: Cell<i32>[1] = [Cell.new(3)];
+    let sc = slice_cells(cells[..]);
+    let stb = slice_then_big(arr[..], R10Big { a: 1, b: 2, c: 3, d: 4, e: 5 });
+    let p_src: u64[4] = [1, 2, 3, 4];
+    var p_dst: u64[4] = [0, 0, 0, 0];
+    let sp_res = slice_prefix(p_src[..], p_dst[..]);
+    {
+        var d_i64: i64[2] = [1, 2];
+        defer slice_mut_i64(d_i64[..]);
+    }
     let cb = c_api_fn(&raw mut rv, &raw rv);
     var acc: i64 = 0;
     let k: i64 = 2;
@@ -45724,7 +45756,9 @@ fn main(): i32 {
     let sum = checked_add(x, b as i64);
     let total = sum + ref_pair(&p) + (ref_cell(&c) as i64) +
                 (ref_wrapper(&w) as i64) + big.a + (rp as i64) + (fr as i64) +
-                (sr as i64) + cb.a + acc + d - 18;
+                (sr as i64) + (s_i64[0] - 11) + ((sb as i64) - 1) +
+                ((sc as i64) - 3) + (stb - 9) + ((sp_res as i64) - 10) +
+                cb.a + acc + d - 18;
     return total as i32;
 }
 """
@@ -45781,7 +45815,28 @@ fn main(): i32 {
         )
         self.assertEqual(fn_header("crux_fn_main$raw_ptrs"), "ptr %arg0, ptr %arg1")
         self.assertEqual(fn_header("crux_fn_main$fat_ref"), "{ ptr, ptr } %arg0")
-        self.assertEqual(fn_header("crux_fn_main$slice_ref"), "{ ptr, i64 } %arg0")
+        self.assertEqual(
+            fn_header("crux_fn_main$slice_ref"),
+            "ptr noalias readonly noundef align 4 %arg0.0, i64 noundef %arg0.1",
+        )
+        self.assertEqual(
+            fn_header("crux_fn_main$slice_mut_i64"),
+            "ptr noalias noundef align 8 %arg0.0, i64 noundef %arg0.1",
+        )
+        self.assertEqual(
+            fn_header("crux_fn_main$slice_bytes"),
+            "ptr noalias readonly noundef %arg0.0, i64 noundef %arg0.1",
+        )
+        slice_cells_hdr = fn_header("crux_fn_main$slice_cells")
+        self.assertEqual(slice_cells_hdr, "ptr noundef align 4 %arg0.0, i64 noundef %arg0.1")
+        self.assertNotIn("noalias", slice_cells_hdr)
+        self.assertNotIn("readonly", slice_cells_hdr)
+        self.assertRegex(
+            fn_header("crux_fn_main$slice_then_big"),
+            r"^ptr noalias readonly noundef align 4 %arg0\.0, i64 noundef %arg0\.1, "
+            r"ptr nonnull noundef align 8 dereferenceable\(40\) noalias readonly "
+            r"captures\(none\) %s\d+$",
+        )
         c_hdr = fn_header("c_api_fn")
         self.assertNotIn("nonnull", c_hdr)
         self.assertNotIn("noundef", c_hdr)
@@ -45805,6 +45860,8 @@ fn main(): i32 {
             self.assertNotIn("store i64 111", dse_body, dse_body)
             sum_body = function_body(o2_ir, '"crux_fn_main$sum_loop"')
             self.assertLessEqual(sum_body.count("load i64, ptr %arg0"), 1, sum_body)
+            prefix_body = function_body(o2_ir, '"crux_fn_main$slice_prefix"')
+            self.assertNotIn("i64 -8", prefix_body, prefix_body)
             checked_body = function_body(o2_ir, '"crux_fn_main$checked_add"')
             self.assertIn("!prof !", checked_body, checked_body)
             self.assertIn("cold", o2_ir)

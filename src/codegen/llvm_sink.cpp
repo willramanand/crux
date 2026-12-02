@@ -1004,13 +1004,10 @@ void LlvmSink::fuzz_entry_point(const lowering::Callee& target,
         api.LLVMSetValueName2(api.LLVMGetParam(shim, i), spelled, std::strlen(spelled));
     }
     auto* callee = function(target);
-    // The Slice<u8> view `{ ptr, i64 }` from libFuzzer's (data, size).
-    auto* view = api.LLVMBuildInsertValue(builder, api.LLVMGetPoison(type(target.params[0])),
-                                          api.LLVMGetParam(shim, 0), 0, local_name("%view.0"));
-    view =
-        api.LLVMBuildInsertValue(builder, view, api.LLVMGetParam(shim, 1), 1, local_name("%view"));
-    LLVMValueRef args[] = {view};
-    api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(callee), callee, args, 1, "");
+    LLVMValueRef args[] = {api.LLVMGetParam(shim, 0), api.LLVMGetParam(shim, 1)};
+    auto* call_inst =
+        api.LLVMBuildCall2(builder, api.LLVMGlobalGetValueType(callee), callee, args, 2, "");
+    add_signature_attributes(nullptr, call_inst, target);
     api.LLVMBuildRet(builder, api.LLVMConstInt(i32, 0, 0));
 }
 

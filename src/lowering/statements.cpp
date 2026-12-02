@@ -187,6 +187,9 @@ void Backend::cleanup_deferred(const Stmt& st) {
             for (auto& leaf : fn.load_leaves(slot)) {
                 captured.emplace_back(leaf.type == types.i1() ? widen_bool(leaf) : leaf);
             }
+        } else if (call.args[i]->type.slice()) {
+            captured.emplace_back(fn.load(fn.field(slot, 0)));
+            captured.emplace_back(fn.load(fn.field(slot, 1)));
         } else {
             auto value = fn.load(slot);
             if (value.type == types.i1()) {

@@ -347,6 +347,19 @@ Value Backend::arithmetic(const Expr& e, const Value& x, const Value& y) {
         // D49: two's-complement wrap = the plain instruction, no overflow check.
         return fn.binary(op == "+%" ? BinOp::Add : op == "-%" ? BinOp::Sub : BinOp::Mul, x, y);
     }
+    if (!is_signed && op == "+") {
+        // Expose plain `add` + `icmp ult` so early GVN/SCEV see loop-index arithmetic
+        // before overflow checks fold (LLVM SelectionDAG still lowers to `add` + `jc`).
+        auto value = fn.binary(BinOp::Add, x, y);
+        guard(fn.icmp(Pred::Ult, value, x), "P0001", e.span);
+        return value;
+    }
+    if (!is_signed && op == "-") {
+        // Unsigned `x - y` borrows iff `x < y`; exposing plain `sub` after the guard
+        // lets GVN/LoopLoadElimination forward `dst[i - 1]` in a register.
+        guard(fn.icmp(Pred::Ult, x, y), "P0001", e.span);
+        return fn.binary(BinOp::Sub, x, y);
+    }
     if (op == "+" || op == "-" || op == "*") {
         auto kind = op == "+"   ? (is_signed ? Overflow::SAdd : Overflow::UAdd)
                     : op == "-" ? (is_signed ? Overflow::SSub : Overflow::USub)

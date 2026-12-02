@@ -825,16 +825,15 @@ void ModuleBuilder::bench_entry_point(const std::vector<Callee>& benches, const 
     sink.bench_entry_point(benches, list, every_function);
 }
 void ModuleBuilder::fuzz_entry_point(const Callee& target) {
-    // A Slice<u8> view is one `{ ptr, i64 }` value (Passing::Scalar).
-    const auto* view = target.params.size() == 1 ? types.fields(target.params[0]) : nullptr;
-    if (!view || *view != std::vector<IrType>{types.ptr(), types.i64()} || target.sret ||
-        target.result != types.void_type()) {
-        type_mismatch("fuzz target @" + target.name, "({ ptr, i64 }) -> void",
+    // A Slice<u8> view parameter is split into `(ptr, i64)`.
+    if (target.params.size() != 2 || target.params[0] != types.ptr() ||
+        target.params[1] != types.i64() || target.sret || target.result != types.void_type()) {
+        type_mismatch("fuzz target @" + target.name, "(ptr, i64) -> void",
                       target.result ? target.result.text() : "nothing", "LLVMFuzzerTestOneInput");
     }
-    // Two `insertvalue`s (the view), the call and the `ret`.
+    // The call and the `ret`.
     ++counted.functions;
-    counted.instructions += 4;
+    counted.instructions += 2;
     sink.fuzz_entry_point(target, every_function);
 }
 void ModuleBuilder::define_type(IrType named, IrType body) {

@@ -238,12 +238,10 @@ void TextSink::bench_entry_point(const std::vector<Callee>& benches, const std::
          << ", ptr @.bench.table, ptr @.bench.list)\n  ret i32 %status\n}\n";
 }
 void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attributes) {
-    const auto view = target.params[0].text();
     code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size)" << spaced(attributes)
-         << " {\nentry:\n  %view.0 = "
-         << "insertvalue " << view << " poison, ptr %data, 0\n  %view = insertvalue " << view
-         << " %view.0, i64 %size, 1\n  call void " << function_name(target.name) << "(" << view
-         << " %view)\n  ret i32 0\n}\n";
+         << " {\nentry:\n  call void " << function_name(target.name) << "(" << param_text(target, 0)
+         << " %data, " << param_text(target, 1) << " %size)\n"
+         << "  ret i32 0\n}\n";
 }
 
 void TextSink::define(const std::string& linkage, const Callee& callee,
