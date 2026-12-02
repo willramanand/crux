@@ -13,13 +13,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (25 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (52 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection` (51 items, `stdlib/std/collection.cx`)
+- `std::collection::array_list` (54 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
 - `std::collection::deque` (50 items, `stdlib/std/collection/deque.cx`)
-- `std::collection::hash_map` (59 items, `stdlib/std/collection/hash_map.cx`)
-- `std::collection::hash_set` (39 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection::frozen` (51 items, `stdlib/std/collection/frozen.cx`)
+- `std::collection::hash_map` (63 items, `stdlib/std/collection/hash_map.cx`)
+- `std::collection::hash_set` (47 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
+- `std::collection::ordered_set` (47 items, `stdlib/std/collection/ordered_set.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
 - `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
@@ -180,6 +183,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DequeIter` | re-export | `pub import std::collection::deque::DequeIter` |  |
 | `DequeIterMut` | re-export | `pub import std::collection::deque::DequeIterMut` |  |
 | `DequeDrain` | re-export | `pub import std::collection::deque::DequeDrain` |  |
+| `FrozenKeys` | re-export | `pub import std::collection::frozen::FrozenKeys` |  |
+| `FrozenList` | re-export | `pub import std::collection::frozen::FrozenList` |  |
+| `FrozenListIter` | re-export | `pub import std::collection::frozen::FrozenListIter` |  |
+| `FrozenMap` | re-export | `pub import std::collection::frozen::FrozenMap` |  |
+| `FrozenMapIter` | re-export | `pub import std::collection::frozen::FrozenMapIter` |  |
+| `FrozenSet` | re-export | `pub import std::collection::frozen::FrozenSet` |  |
+| `FrozenSetIter` | re-export | `pub import std::collection::frozen::FrozenSetIter` |  |
+| `FrozenValues` | re-export | `pub import std::collection::frozen::FrozenValues` |  |
 | `Map` | re-export | `pub import std::collection::hash_map::Map` |  |
 | `KeyValue` | re-export | `pub import std::collection::hash_map::KeyValue` |  |
 | `MapIter` | re-export | `pub import std::collection::hash_map::MapIter` |  |
@@ -190,7 +201,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SetIter` | re-export | `pub import std::collection::hash_set::SetIter` |  |
 | `Intersection` | re-export | `pub import std::collection::hash_set::Intersection` |  |
 | `Difference` | re-export | `pub import std::collection::hash_set::Difference` |  |
+| `Union` | re-export | `pub import std::collection::hash_set::Union` |  |
+| `SymmetricDifference` | re-export | `pub import std::collection::hash_set::SymmetricDifference` |  |
 | `SetDrain` | re-export | `pub import std::collection::hash_set::SetDrain` |  |
+| `Bound` | re-export | `pub import std::collection::ordered_map::Bound` |  |
+| `OrderedMap` | re-export | `pub import std::collection::ordered_map::OrderedMap` |  |
+| `OrderedMapDrain` | re-export | `pub import std::collection::ordered_map::OrderedMapDrain` |  |
+| `OrderedMapEntry` | re-export | `pub import std::collection::ordered_map::OrderedMapEntry` |  |
+| `OrderedMapIter` | re-export | `pub import std::collection::ordered_map::OrderedMapIter` |  |
+| `OrderedMapRange` | re-export | `pub import std::collection::ordered_map::OrderedMapRange` |  |
+| `OrderedMapRevIter` | re-export | `pub import std::collection::ordered_map::OrderedMapRevIter` |  |
+| `OrderedSet` | re-export | `pub import std::collection::ordered_set::OrderedSet` |  |
+| `OrderedSetDifference` | re-export | `pub import std::collection::ordered_set::OrderedSetDifference` |  |
+| `OrderedSetDrain` | re-export | `pub import std::collection::ordered_set::OrderedSetDrain` |  |
+| `OrderedSetIntersection` | re-export | `pub import std::collection::ordered_set::OrderedSetIntersection` |  |
+| `OrderedSetIter` | re-export | `pub import std::collection::ordered_set::OrderedSetIter` |  |
+| `OrderedSetRange` | re-export | `pub import std::collection::ordered_set::OrderedSetRange` |  |
+| `OrderedSetRevIter` | re-export | `pub import std::collection::ordered_set::OrderedSetRevIter` |  |
+| `OrderedSetSymmetricDifference` | re-export | `pub import std::collection::ordered_set::OrderedSetSymmetricDifference` |  |
+| `OrderedSetUnion` | re-export | `pub import std::collection::ordered_set::OrderedSetUnion` |  |
 | `ArrayList` | re-export | `pub import std::collection::array_list::ArrayList` |  |
 | `ArrayListDrain` | re-export | `pub import std::collection::array_list::ArrayListDrain` |  |
 | `try_extend_from_slice` | re-export | `pub import std::collection::array_list::try_extend_from_slice` |  |
@@ -249,6 +278,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.resize_zeroed` | fn | `pub fn ArrayList<T: Plain>.resize_zeroed(self: &mut Self, n: usize)` | `try_resize_zeroed`; stops the program when the allocator fails (D830). |
 | `ArrayList.eq` | fn | `pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | `a == b`: both lists hold equal elements in the same order (`ops::Eq` per element; the allocators and capacities are not compared). |
 | `ArrayList.as_slice` | fn | `pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self` | A view of the elements, borrowing the list (any non-linear `T`; views of linear elements are staged, spec section 9): `list.as_slice()`. |
+| `ArrayList.try_freeze` | fn | `pub fn ArrayList<T>.try_freeze(self: Self): FrozenList<T> fails AllocError` | Consumes the list and turns it into an immutable exact-size `FrozenList<T>`, returning `AllocError` if shrinking reallocation fails (leaving no elements leaked). |
+| `ArrayList.freeze` | fn | `pub fn ArrayList<T>.freeze(self: Self): FrozenList<T>` | Consumes the list and turns it into an immutable `FrozenList<T>`. |
 | `ArrayList.as_mut_slice` | fn | `pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any non-linear `T`). |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
@@ -386,6 +417,62 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DequeDrain` | ref struct | `pub ref struct DequeDrain<T> impl iter::Iterator` | Iterator draining elements front to back out of a `Deque`; dropping clears any remainder. |
 | `DequeDrain.next` | fn | `pub fn DequeDrain.next(self: &mut Self): T?` | Yields the next front element, or `null` when drained. |
 
+## `std::collection::frozen`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `FrozenUnit` | struct | `pub struct FrozenUnit` | Zero-sized value used internally by `FrozenSet`. |
+| `alloc_buffer` | fn | `pub fn alloc_buffer<T>(alloc: &AllocRef, count: usize): T* fails AllocError` | Allocates a buffer of `count` elements of `T` (helper for container `.freeze()` methods). |
+| `free_buffer` | fn | `pub unsafe fn free_buffer<T>(alloc: &AllocRef, ptr: T*, count: usize)` | Frees a buffer allocated by `alloc_buffer` without dropping any elements. |
+| `FrozenList` | struct | `pub struct FrozenList<T> impl ops::Index` | An immutable heap-allocated contiguous list built from `ArrayList.freeze`. |
+| `FrozenList.empty` | fn | `pub fn FrozenList.empty(): Self` | An empty frozen list on the global heap; allocates nothing. |
+| `FrozenList.empty_in` | fn | `pub fn FrozenList.empty_in(allocator: AllocRef): Self` | An empty frozen list associated with `allocator`; allocates nothing. |
+| `FrozenList.try_from_ptr_copy` | fn | `pub unsafe fn FrozenList.try_from_ptr_copy(src: const T*, count: usize, allocator: AllocRef): Self fails AllocError` | Builds a `FrozenList<T>` by copying `count` bitwise-moved elements from `src`. |
+| `FrozenList.from_owned_buffer` | fn | `pub unsafe fn FrozenList.from_owned_buffer(ptr: T*, count: usize, allocator: AllocRef): Self` | Builds a `FrozenList<T>` by taking ownership of an exact-size buffer `(ptr, count)` previously allocated from `allocator` with `Layout.array<T>(count)`. |
+| `FrozenList.len` | fn | `pub fn FrozenList.len(self: &Self): usize` | The number of stored elements. |
+| `FrozenList.is_empty` | fn | `pub fn FrozenList.is_empty(self: &Self): bool` | True when empty. |
+| `FrozenList.allocator` | fn | `pub fn FrozenList.allocator(self: &Self): &AllocRef from self` | The allocator owning the list's block. |
+| `FrozenList.as_slice` | fn | `pub fn FrozenList.as_slice(self: &Self): Slice<T> from self` | Returns a read-only `Slice<T>` view over all elements. |
+| `FrozenList.get` | fn | `pub fn FrozenList.get(self: &Self, i: usize): &T? from self` | Returns `&T` at `i`, or `null` when out of bounds. |
+| `FrozenList.first` | fn | `pub fn FrozenList.first(self: &Self): &T? from self` | Returns the first element, or `null` when empty. |
+| `FrozenList.last` | fn | `pub fn FrozenList.last(self: &Self): &T? from self` | Returns the last element, or `null` when empty. |
+| `FrozenList.index` | fn | `pub fn FrozenList.index(self: &Self, i: usize): &T from self` | Indexing `list[i]`; panics when out of bounds. |
+| `FrozenListIter` | ref struct | `pub ref struct FrozenListIter<T> impl iter::Iterator` | Forward iterator yielding `&T` across a `FrozenList<T>`. |
+| `FrozenList.iter` | fn | `pub fn FrozenList.iter(self: &Self): FrozenListIter<T> from self` | Returns a forward iterator yielding `&T` across `self`. |
+| `FrozenListIter.next` | fn | `pub fn FrozenListIter.next(self: &mut Self): &T? from self.list` | Returns the next `&T`, or `null` at the end. |
+| `FrozenList.eq` | fn | `pub fn FrozenList<T: ops::Eq>.eq(self: &Self, other: &Self): bool` | True when two frozen lists have equal length and element-wise equality. |
+| `FrozenMap` | struct | `pub struct FrozenMap<K: hash::Hash + ops::Eq, V>` | An immutable hash map built via `Map.freeze` using zero-alloc empty state, linear scan (`len <= 8`), seeded PtrHash-style pilot table (`len > 8`), or open-addressed fallback. |
+| `FrozenMap.empty` | fn | `pub fn FrozenMap.empty(): Self` | An empty frozen map on the global heap; allocates nothing. |
+| `FrozenMap.empty_in` | fn | `pub fn FrozenMap.empty_in(allocator: AllocRef): Self` | An empty frozen map associated with `allocator`; allocates nothing. |
+| `FrozenMap.try_from_owned_buffers` | fn | `pub unsafe fn FrozenMap.try_from_owned_buffers(keys: K*, vals: V*, count: usize, k0: u64, k1: u64, allocator: AllocRef ): Self fails AllocError` | Builds a `FrozenMap<K, V>` taking ownership of pre-allocated packed buffers `(keys, vals)` of exact length `count` (allocated from `allocator` via `alloc_buffer`). |
+| `FrozenMap.len` | fn | `pub fn FrozenMap.len(self: &Self): usize` | The number of stored entries. |
+| `FrozenMap.is_empty` | fn | `pub fn FrozenMap.is_empty(self: &Self): bool` | True when the map holds no entries. |
+| `FrozenMap.allocator` | fn | `pub fn FrozenMap.allocator(self: &Self): &AllocRef from self` | The allocator owning this frozen map's storage. |
+| `FrozenMap.contains_key` | fn | `pub fn FrozenMap.contains_key(self: &Self, key: &K): bool` | True when `key` is stored in the map. |
+| `FrozenMap.get` | fn | `pub fn FrozenMap.get(self: &Self, key: &K): &V? from self` | Returns a reference to the value for `key`, or `null` when absent. |
+| `FrozenMap.get_key_value` | fn | `pub fn FrozenMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self` | Returns references to `(stored_key, value)` for `key`, or `null` when absent. |
+| `FrozenMapIter` | ref struct | `pub ref struct FrozenMapIter<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Forward iterator yielding `(&K, &V)` across all entries of a `FrozenMap`. |
+| `FrozenMap.iter` | fn | `pub fn FrozenMap.iter(self: &Self): FrozenMapIter<K, V> from self` | Returns a forward iterator yielding `(&K, &V)`. |
+| `FrozenMapIter.next` | fn | `pub fn FrozenMapIter.next(self: &mut Self): (&K, &V)? from self.map` | Returns the next `(&K, &V)` entry, or `null` at the end. |
+| `FrozenKeys` | ref struct | `pub ref struct FrozenKeys<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Forward iterator yielding `&K` across all keys of a `FrozenMap`. |
+| `FrozenMap.keys` | fn | `pub fn FrozenMap.keys(self: &Self): FrozenKeys<K, V> from self` | Returns a forward iterator over the map's keys. |
+| `FrozenKeys.next` | fn | `pub fn FrozenKeys.next(self: &mut Self): &K? from self.map` | Returns the next `&K`, or `null` at the end. |
+| `FrozenValues` | ref struct | `pub ref struct FrozenValues<K: hash::Hash + ops::Eq, V> impl iter::Iterator` | Forward iterator yielding `&V` across all values of a `FrozenMap`. |
+| `FrozenMap.values` | fn | `pub fn FrozenMap.values(self: &Self): FrozenValues<K, V> from self` | Returns a forward iterator over the map's values. |
+| `FrozenValues.next` | fn | `pub fn FrozenValues.next(self: &mut Self): &V? from self.map` | Returns the next `&V`, or `null` at the end. |
+| `FrozenSet` | struct | `pub struct FrozenSet<K: hash::Hash + ops::Eq>` | An immutable hash set built via `Set.freeze` backed by `FrozenMap<K, FrozenUnit>`. |
+| `FrozenSet.empty` | fn | `pub fn FrozenSet.empty(): Self` | An empty frozen set on the global heap; allocates nothing. |
+| `FrozenSet.empty_in` | fn | `pub fn FrozenSet.empty_in(allocator: AllocRef): Self` | An empty frozen set associated with `allocator`; allocates nothing. |
+| `FrozenSet.try_from_owned_keys` | fn | `pub unsafe fn FrozenSet.try_from_owned_keys(keys: K*, count: usize, k0: u64, k1: u64, allocator: AllocRef ): Self fails AllocError` | Builds a `FrozenSet<K>` taking ownership of pre-packed `keys` of exact length `count`. |
+| `FrozenSet.len` | fn | `pub fn FrozenSet.len(self: &Self): usize` | The number of stored elements. |
+| `FrozenSet.is_empty` | fn | `pub fn FrozenSet.is_empty(self: &Self): bool` | True when the set holds no elements. |
+| `FrozenSet.allocator` | fn | `pub fn FrozenSet.allocator(self: &Self): &AllocRef from self` | The allocator owning this frozen set's storage. |
+| `FrozenSet.contains` | fn | `pub fn FrozenSet.contains(self: &Self, value: &K): bool` | True when `value` is in the set. |
+| `FrozenSet.get` | fn | `pub fn FrozenSet.get(self: &Self, value: &K): &K? from self` | Returns a reference to the stored element equal to `value`, or `null` when absent. |
+| `FrozenSetIter` | ref struct | `pub ref struct FrozenSetIter<K: hash::Hash + ops::Eq> impl iter::Iterator` | Forward iterator yielding `&K` across all elements of a `FrozenSet`. |
+| `FrozenSet.iter` | fn | `pub fn FrozenSet.iter(self: &Self): FrozenSetIter<K> from self` | Returns a forward iterator yielding `&K`. |
+| `FrozenSetIter.next` | fn | `pub fn FrozenSetIter.next(self: &mut Self): &K? from self.inner` | Returns the next `&K`, or `null` at the end. |
+
 ## `std::collection::hash_map`
 
 | Item | Kind | Signature | Doc |
@@ -394,6 +481,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Map` | struct | `pub struct Map<K: hash::Hash + ops::Eq, V>` | A hash map (see the module doc). |
 | `Map.new` | fn | `pub fn Map.new(): Self` | An empty map on the global heap with a per-process random SipHash-1-3 key; nothing is allocated yet. |
 | `Map.using` | fn | `pub fn Map.using(allocator: AllocRef): Self` | An empty map whose blocks come from `allocator` (moved in), per-process random SipHash-1-3 key. |
+| `Map.seed` | fn | `pub fn Map.seed(self: &Self): (u64, u64)` | Returns the SipHash-1-3 key pair `(k0, k1)` configured for this map. |
+| `Map.clear_without_drop` | fn | `pub unsafe fn Map.clear_without_drop(self: &mut Self)` | Clears control tags and counts without running key/value destructors (used when entries were bitwise moved into a `FrozenMap` / `FrozenSet`). |
+| `Map.try_freeze` | fn | `pub fn Map.try_freeze(self: Self): FrozenMap<K, V> fails AllocError` | Consumes `self` and builds an immutable `FrozenMap<K, V>`, returning `AllocError` if allocation fails (leaving all entries owned and dropped safely on error). |
+| `Map.freeze` | fn | `pub fn Map.freeze(self: Self): FrozenMap<K, V>` | Consumes `self` and builds an immutable `FrozenMap<K, V>`. |
 | `Map.try_with_capacity_in` | fn | `pub fn Map.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty map backed by `allocator` pre-sized for at least `cap` entries without rebuilding. |
 | `Map.with_capacity_in` | fn | `pub fn Map.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program when the allocator fails (D830). |
 | `Map.try_with_capacity` | fn | `pub fn Map.try_with_capacity(cap: usize): Self fails AllocError` | An empty map on the global heap pre-sized for at least `cap` entries without rebuilding. |
@@ -485,6 +576,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Set.iter` | fn | `pub fn Set.iter(self: &Self): SetIter<T> from self` | The values in slot order (unspecified, stable while the set is unchanged), borrowing the set: `for (v in set) { .. |
 | `Set.intersection` | fn | `pub fn Set.intersection(self: &Self, other: &Set<T>): Intersection<T> from self, other` | The values in both `self` and `other` (Rust `intersection`), borrowing both sets. |
 | `Set.difference` | fn | `pub fn Set.difference(self: &Self, other: &Set<T>): Difference<T> from self, other` | The values of `self` that are not in `other` (Rust `difference`), borrowing both sets. |
+| `Set.union` | fn | `pub fn Set.union(self: &Self, other: &Set<T>): Union<T> from self, other` | The values of `self` followed by values of `other` not in `self` (lazy; Rust `union`). |
+| `Set.symmetric_difference` | fn | `pub fn Set.symmetric_difference(self: &Self, other: &Set<T>): SymmetricDifference<T> from self, other` | The values in `self` or `other` but not both (lazy; Rust `symmetric_difference`). |
+| `Set.try_freeze` | fn | `pub fn Set.try_freeze(self: Self): FrozenSet<T> fails AllocError` | Consumes `self` and builds an immutable `FrozenSet<T>`, returning `AllocError` if allocation fails (leaving all elements owned and dropped safely on error). |
+| `Set.freeze` | fn | `pub fn Set.freeze(self: Self): FrozenSet<T>` | Consumes `self` and builds an immutable `FrozenSet<T>`. |
 | `SetIter` | ref struct | `pub ref struct SetIter<T> impl iter::Iterator` | Iterator over a set's values (`Set.iter`); items borrow the set. |
 | `SetIter.next` | fn | `pub fn SetIter.next(self: &mut Self): &T? from self.inner` | The next value, or `null` at the end. |
 | `SetDrain` | ref struct | `pub ref struct SetDrain<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator taking a set's values out (`Set.drain`); dropping it empties the set. |
@@ -493,6 +588,115 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Intersection.next` | fn | `pub fn Intersection.next(self: &mut Self): &T? from self.inner` | The next value also in the other set, or `null` at the end. |
 | `Difference` | ref struct | `pub ref struct Difference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values of one set that are not in another (`Set.difference`). |
 | `Difference.next` | fn | `pub fn Difference.next(self: &mut Self): &T? from self.inner` | The next value not in the other set, or `null` at the end. |
+| `Union` | ref struct | `pub ref struct Union<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values in either set without duplicates (`Set.union`). |
+| `Union.next` | fn | `pub fn Union.next(self: &mut Self): &T? from self.pair` | The next value in `self` or in `other` and absent from `self`, or `null` at the end. |
+| `SymmetricDifference` | ref struct | `pub ref struct SymmetricDifference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values in one set or the other, but not both (`Set.symmetric_difference`). |
+| `SymmetricDifference.next` | fn | `pub fn SymmetricDifference.next(self: &mut Self): &T? from self.pair` | The next value present in exactly one of the two sets, or `null` at the end. |
+
+## `std::collection::ordered_map`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OrderedMap` | struct | `pub struct OrderedMap<K: ops::Eq + ops::Order, V>` | An ordered map from keys `K: ops::Eq + ops::Order` to values `V` backed by a B-tree. |
+| `OrderedMap.new` | fn | `pub fn OrderedMap.new(): Self` | An empty map on the global heap; allocates nothing until the first insertion. |
+| `OrderedMap.using` | fn | `pub fn OrderedMap.using(allocator: AllocRef): Self` | An empty map using `allocator`; allocates nothing until the first insertion. |
+| `OrderedMap.len` | fn | `pub fn OrderedMap.len(self: &Self): usize` | The number of stored entries. |
+| `OrderedMap.is_empty` | fn | `pub fn OrderedMap.is_empty(self: &Self): bool` | True when the map holds no entries. |
+| `OrderedMap.allocator` | fn | `pub fn OrderedMap.allocator(self: &Self): &AllocRef from self` | The allocator used for B-tree nodes. |
+| `OrderedMap.contains_key` | fn | `pub fn OrderedMap.contains_key(self: &Self, key: &K): bool` | True when `key` is stored in the map. |
+| `OrderedMap.get_key_value` | fn | `pub fn OrderedMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self` | Returns references to `(stored_key, value)` for `key`, or `null` when absent. |
+| `OrderedMap.get` | fn | `pub fn OrderedMap.get(self: &Self, key: &K): &V? from self` | Returns a reference to the value for `key`, or `null` when absent. |
+| `OrderedMap.get_mut` | fn | `pub fn OrderedMap.get_mut(self: &mut Self, key: &K): &mut V? from self` | Returns a writable reference to the value for `key`, or `null` when absent. |
+| `OrderedMap.get_or` | fn | `pub fn OrderedMap<K, V: Copy>.get_or(self: &Self, key: &K, default: V): V` | A copy of the value for `key`, or `default` when absent (`V: Copy`). |
+| `OrderedMap.first` | fn | `pub fn OrderedMap.first(self: &Self): (&K, &V)? from self` | Returns references to the smallest key and its value, or `null` when empty. |
+| `OrderedMap.last` | fn | `pub fn OrderedMap.last(self: &Self): (&K, &V)? from self` | Returns references to the largest key and its value, or `null` when empty. |
+| `OrderedMap.insert` | fn | `pub fn OrderedMap.insert(self: &mut Self, key: K, value: V): V?` | Inserts `(key, value)` into the map; returns the previous value if `key` was present (the existing stored key is kept and `key` is dropped). |
+| `OrderedMap.try_insert` | fn | `pub fn OrderedMap.try_insert(self: &mut Self, key: K, value: V) fails AllocError` | Inserts `(key, value)` into the map, returning `AllocError` if allocation fails (leaving the map unchanged and dropping `key` / `value`). |
+| `OrderedMap.remove_entry` | fn | `pub fn OrderedMap.remove_entry(self: &mut Self, key: &K): (K, V)?` | Removes `key` from the map and returns `(stored_key, value)`, or `null` when absent. |
+| `OrderedMap.remove` | fn | `pub fn OrderedMap.remove(self: &mut Self, key: &K): V?` | Removes `key` from the map and returns its value, or `null` when absent. |
+| `OrderedMap.pop_first` | fn | `pub fn OrderedMap.pop_first(self: &mut Self): (K, V)?` | Removes and returns the smallest `(key, value)` entry, or `null` when empty. |
+| `OrderedMap.pop_last` | fn | `pub fn OrderedMap.pop_last(self: &mut Self): (K, V)?` | Removes and returns the largest `(key, value)` entry, or `null` when empty. |
+| `OrderedMap.clear` | fn | `pub fn OrderedMap.clear(self: &mut Self)` | Removes and drops every entry and frees all nodes. |
+| `OrderedMap.retain` | fn | `pub fn OrderedMap.retain<F: FnMut(&K, &mut V): bool>(self: &mut Self, keep: F)` | Keeps only the entries where `keep(&k, &mut v)` returns `true` (visited in ascending key order), dropping all others in place without allocating. |
+| `OrderedMap.retain_keys` | fn | `pub fn OrderedMap.retain_keys<F: FnMut(&K): bool>(self: &mut Self, keep: F)` | Keeps only the entries where `keep(&k)` returns `true` (visited in ascending key order), dropping all others in place without allocating. |
+| `OrderedMap.extend` | fn | `pub fn OrderedMap.extend(self: &mut Self, other: OrderedMap<K, V>)` | Moves every entry of `other` into `self` (updating values for existing keys). |
+| `OrderedMap.try_extend` | fn | `pub fn OrderedMap.try_extend(self: &mut Self, other: OrderedMap<K, V>) fails AllocError` | Moves every entry of `other` into `self`, returning `AllocError` if any insertion fails (remaining entries in `other` are dropped on error). |
+| `OrderedMapEntry` | ref struct | `pub ref struct OrderedMapEntry<K: ops::Eq + ops::Order, V>` | One key's slot in an `OrderedMap` after lookup (`OrderedMap.entry`). |
+| `OrderedMap.entry` | fn | `pub fn OrderedMap.entry(self: &mut Self, key: K): OrderedMapEntry<K, V> from self` | Probes `self` once for `key` and returns an entry handle to inspect, insert, or modify. |
+| `OrderedMapEntry.is_occupied` | fn | `pub fn OrderedMapEntry.is_occupied(self: &Self): bool` | True when the key is already stored. |
+| `OrderedMapEntry.is_vacant` | fn | `pub fn OrderedMapEntry.is_vacant(self: &Self): bool` | True when the key is not stored. |
+| `OrderedMapEntry.or_insert` | fn | `pub fn OrderedMapEntry.or_insert(self: &mut Self, default: V): &mut V from self` | Returns a mutable reference to the entry's value, inserting `default` if vacant. |
+| `OrderedMapEntry.try_or_insert` | fn | `pub fn OrderedMapEntry.try_or_insert(self: &mut Self, default: V): &mut V fails AllocError from self` | Inserts `default` if vacant, returning `AllocError` if allocation fails. |
+| `OrderedMapEntry.or_insert_with` | fn | `pub fn OrderedMapEntry.or_insert_with<F: FnOnce(): V>(self: &mut Self, f: F): &mut V from self` | Returns a mutable reference to the entry's value, calling `f()` only when vacant. |
+| `OrderedMapEntry.get_mut` | fn | `pub fn OrderedMapEntry.get_mut(self: &mut Self): &mut V? from self` | Returns a mutable reference to the stored value if occupied, or `null` when vacant. |
+| `OrderedMapEntry.and_modify` | fn | `pub fn OrderedMapEntry.and_modify<F: FnOnce(&mut V)>(self: &mut Self, f: F)` | Calls `f` with a mutable reference to the stored value if occupied. |
+| `OrderedMapEntry.insert` | fn | `pub fn OrderedMapEntry.insert(self: &mut Self, value: V): V?` | Sets the entry's value to `value` and returns any previously stored value. |
+| `OrderedMapEntry.remove` | fn | `pub fn OrderedMapEntry.remove(self: &mut Self): V?` | Removes the stored entry if occupied and returns its value, keeping the key in the entry handle. |
+| `OrderedMapIter` | ref struct | `pub ref struct OrderedMapIter<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator yielding `(&K, &V)` pairs in ascending key order. |
+| `OrderedMap.iter` | fn | `pub fn OrderedMap.iter(self: &Self): OrderedMapIter<K, V> from self` | Returns an iterator yielding `(&K, &V)` pairs in ascending key order. |
+| `OrderedMapIter.peek` | fn | `pub fn OrderedMapIter.peek(self: &Self): (&K, &V)? from self.map` | Returns the next `(&K, &V)` without advancing the iterator, or `null` at the end. |
+| `OrderedMapIter.next` | fn | `pub fn OrderedMapIter.next(self: &mut Self): (&K, &V)? from self.map` | Advances the iterator and returns the next `(&K, &V)`, or `null` at the end. |
+| `OrderedMapRevIter` | ref struct | `pub ref struct OrderedMapRevIter<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Reverse iterator yielding `(&K, &V)` pairs in descending key order. |
+| `OrderedMap.iter_rev` | fn | `pub fn OrderedMap.iter_rev(self: &Self): OrderedMapRevIter<K, V> from self` | Returns a reverse iterator yielding `(&K, &V)` pairs in descending key order. |
+| `OrderedMapRevIter.next` | fn | `pub fn OrderedMapRevIter.next(self: &mut Self): (&K, &V)? from self.map` | Steps backward and returns the next `(&K, &V)` in descending key order, or `null`. |
+| `OrderedMapRange` | ref struct | `pub ref struct OrderedMapRange<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Forward iterator over entries whose keys fall within `(start, end)` bounds. |
+| `OrderedMap.range` | fn | `pub fn OrderedMap.range(self: &Self, start: Bound<&K>, end: Bound<&K>): OrderedMapRange<K, V> from self, end` | Returns an ascending iterator yielding `(&K, &V)` for every key within `start`..`end`. |
+| `OrderedMapRange.next` | fn | `pub fn OrderedMapRange.next(self: &mut Self): (&K, &V)? from self.map` | Advances the range iterator and returns the next in-bounds `(&K, &V)`, or `null`. |
+| `OrderedMapDrain` | ref struct | `pub ref struct OrderedMapDrain<K: ops::Eq + ops::Order, V> impl iter::Iterator` | Draining iterator that empties an `OrderedMap` and yields every `(K, V)` pair in ascending key order without rebalancing; any unyielded entries and nodes are dropped/freed on drop. |
+| `OrderedMap.drain` | fn | `pub fn OrderedMap.drain(self: &mut Self): OrderedMapDrain<K, V> from self` | Empties `self` and returns a draining iterator yielding all `(K, V)` pairs in ascending order. |
+| `OrderedMapDrain.next` | fn | `pub fn OrderedMapDrain.next(self: &mut Self): (K, V)?` | Removes and returns the next `(K, V)` pair in ascending key order, or `null` when empty. |
+
+## `std::collection::ordered_set`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OrderedSet` | struct | `pub struct OrderedSet<T: ops::Eq + ops::Order>` | An ordered set implemented over `OrderedMap<T, u8>`. |
+| `OrderedSet.new` | fn | `pub fn OrderedSet.new(): Self` | An empty ordered set on the global heap; allocates nothing until the first insertion. |
+| `OrderedSet.using` | fn | `pub fn OrderedSet.using(allocator: AllocRef): Self` | An empty ordered set using `allocator`; allocates nothing until the first insertion. |
+| `OrderedSet.len` | fn | `pub fn OrderedSet.len(self: &Self): usize` | The number of stored elements. |
+| `OrderedSet.is_empty` | fn | `pub fn OrderedSet.is_empty(self: &Self): bool` | True when the set holds no elements. |
+| `OrderedSet.allocator` | fn | `pub fn OrderedSet.allocator(self: &Self): &AllocRef from self` | The allocator used by this set. |
+| `OrderedSet.contains` | fn | `pub fn OrderedSet.contains(self: &Self, value: &T): bool` | True when `value` is in the set. |
+| `OrderedSet.get` | fn | `pub fn OrderedSet.get(self: &Self, value: &T): &T? from self` | Returns a reference to the stored element equal to `value`, or `null` when absent. |
+| `OrderedSet.first` | fn | `pub fn OrderedSet.first(self: &Self): &T? from self` | Returns a reference to the smallest element in the set, or `null` when empty. |
+| `OrderedSet.last` | fn | `pub fn OrderedSet.last(self: &Self): &T? from self` | Returns a reference to the largest element in the set, or `null` when empty. |
+| `OrderedSet.insert` | fn | `pub fn OrderedSet.insert(self: &mut Self, value: T): bool` | Inserts `value` into the set; returns `true` if newly inserted (`value` is dropped if already present). |
+| `OrderedSet.try_insert` | fn | `pub fn OrderedSet.try_insert(self: &mut Self, value: T): bool fails AllocError` | Inserts `value` into the set; returns `true` if newly inserted or `AllocError` on failure. |
+| `OrderedSet.remove` | fn | `pub fn OrderedSet.remove(self: &mut Self, value: &T): bool` | Removes `value` from the set; returns `true` when it was present. |
+| `OrderedSet.take` | fn | `pub fn OrderedSet.take(self: &mut Self, value: &T): T?` | Removes and returns the stored element equal to `value`, or `null` when absent. |
+| `OrderedSet.pop_first` | fn | `pub fn OrderedSet.pop_first(self: &mut Self): T?` | Removes and returns the smallest element, or `null` when empty. |
+| `OrderedSet.pop_last` | fn | `pub fn OrderedSet.pop_last(self: &mut Self): T?` | Removes and returns the largest element, or `null` when empty. |
+| `OrderedSet.clear` | fn | `pub fn OrderedSet.clear(self: &mut Self)` | Removes and drops all elements, freeing all tree nodes. |
+| `OrderedSet.retain` | fn | `pub fn OrderedSet.retain<F: FnMut(&T): bool>(self: &mut Self, keep: F)` | Keeps only elements where `keep(&elem)` returns `true` (visited in ascending order). |
+| `OrderedSet.extend` | fn | `pub fn OrderedSet.extend(self: &mut Self, other: OrderedSet<T>)` | Moves every element of `other` into `self`. |
+| `OrderedSet.try_extend` | fn | `pub fn OrderedSet.try_extend(self: &mut Self, other: OrderedSet<T>) fails AllocError` | Moves every element of `other` into `self`, returning `AllocError` if allocation fails. |
+| `OrderedSetIter` | ref struct | `pub ref struct OrderedSetIter<T: ops::Eq + ops::Order> impl iter::Iterator` | Forward iterator yielding `&T` in ascending order. |
+| `OrderedSet.iter` | fn | `pub fn OrderedSet.iter(self: &Self): OrderedSetIter<T> from self` | Returns an ascending iterator yielding `&T`. |
+| `OrderedSetIter.next` | fn | `pub fn OrderedSetIter.next(self: &mut Self): &T? from self.inner` | Advances the iterator and returns the next `&T`, or `null` at the end. |
+| `OrderedSetRevIter` | ref struct | `pub ref struct OrderedSetRevIter<T: ops::Eq + ops::Order> impl iter::Iterator` | Reverse iterator yielding `&T` in descending order. |
+| `OrderedSet.iter_rev` | fn | `pub fn OrderedSet.iter_rev(self: &Self): OrderedSetRevIter<T> from self` | Returns a descending iterator yielding `&T`. |
+| `OrderedSetRevIter.next` | fn | `pub fn OrderedSetRevIter.next(self: &mut Self): &T? from self.inner` | Steps backward and returns the next `&T` in descending order, or `null`. |
+| `OrderedSetRange` | ref struct | `pub ref struct OrderedSetRange<T: ops::Eq + ops::Order> impl iter::Iterator` | Ascending iterator over elements of an `OrderedSet` within `(start, end)` bounds. |
+| `OrderedSet.range` | fn | `pub fn OrderedSet.range(self: &Self, start: Bound<&T>, end: Bound<&T>): OrderedSetRange<T> from self, end` | Returns an ascending iterator over stored elements matching `start`..`end`. |
+| `OrderedSetRange.next` | fn | `pub fn OrderedSetRange.next(self: &mut Self): &T? from self.inner` | Advances the range iterator and returns the next `&T`, or `null`. |
+| `OrderedSetDrain` | ref struct | `pub ref struct OrderedSetDrain<T: ops::Eq + ops::Order> impl iter::Iterator` | Draining iterator emptying an `OrderedSet` and yielding elements in ascending order. |
+| `OrderedSet.drain` | fn | `pub fn OrderedSet.drain(self: &mut Self): OrderedSetDrain<T> from self` | Empties `self` and returns a draining iterator yielding all `T` in ascending order. |
+| `OrderedSetDrain.next` | fn | `pub fn OrderedSetDrain.next(self: &mut Self): T?` | Removes and returns the next element in ascending order, or `null` when empty. |
+| `OrderedSet.is_subset` | fn | `pub fn OrderedSet.is_subset(self: &Self, other: &OrderedSet<T>): bool` | True when every element of `self` is also in `other` (`self ⊆ other`). |
+| `OrderedSet.is_superset` | fn | `pub fn OrderedSet.is_superset(self: &Self, other: &OrderedSet<T>): bool` | True when `self` holds every element of `other` (`self ⊇ other`). |
+| `OrderedSet.is_disjoint` | fn | `pub fn OrderedSet.is_disjoint(self: &Self, other: &OrderedSet<T>): bool` | True when `self` and `other` share no elements. |
+| `OrderedSetIntersection` | ref struct | `pub ref struct OrderedSetIntersection<T: ops::Eq + ops::Order> impl iter::Iterator` | Lazy ascending iterator over elements present in both `self` and `other`. |
+| `OrderedSet.intersection` | fn | `pub fn OrderedSet.intersection(self: &Self, other: &OrderedSet<T>): OrderedSetIntersection<T> from self, other` | Returns a lazy zero-alloc intersection iterator (`self ∩ other`) in ascending order. |
+| `OrderedSetIntersection.next` | fn | `pub fn OrderedSetIntersection.next(self: &mut Self): &T? from self.a` | Returns the next element in both sets in ascending order, or `null`. |
+| `OrderedSetDifference` | ref struct | `pub ref struct OrderedSetDifference<T: ops::Eq + ops::Order> impl iter::Iterator` | Lazy ascending iterator over elements in `self` and not in `other`. |
+| `OrderedSet.difference` | fn | `pub fn OrderedSet.difference(self: &Self, other: &OrderedSet<T>): OrderedSetDifference<T> from self, other` | Returns a lazy zero-alloc difference iterator (`self \ other`) in ascending order. |
+| `OrderedSetDifference.next` | fn | `pub fn OrderedSetDifference.next(self: &mut Self): &T? from self.a` | Returns the next element in `self` absent from `other` in ascending order, or `null`. |
+| `OrderedSetUnion` | ref struct | `pub ref struct OrderedSetUnion<T: ops::Eq + ops::Order> impl iter::Iterator` | Lazy ascending iterator over elements in either `self` or `other` without duplicates. |
+| `OrderedSet.union` | fn | `pub fn OrderedSet.union(self: &Self, other: &OrderedSet<T>): OrderedSetUnion<T> from self, other` | Returns a lazy zero-alloc union iterator (`self ∪ other`) in ascending order. |
+| `OrderedSetUnion.next` | fn | `pub fn OrderedSetUnion.next(self: &mut Self): &T? from self.pair` | Returns the next element in `self ∪ other` in ascending order, or `null`. |
+| `OrderedSetSymmetricDifference` | ref struct | `pub ref struct OrderedSetSymmetricDifference<T: ops::Eq + ops::Order> impl iter::Iterator` | Lazy ascending iterator over elements in `self` or `other` but not both. |
+| `OrderedSet.symmetric_difference` | fn | `pub fn OrderedSet.symmetric_difference(self: &Self, other: &OrderedSet<T>): OrderedSetSymmetricDifference<T> from self, other` | Returns a lazy zero-alloc symmetric-difference iterator (`self △ other`) in ascending order. |
+| `OrderedSetSymmetricDifference.next` | fn | `pub fn OrderedSetSymmetricDifference.next(self: &mut Self): &T? from self.pair` | Returns the next element in `self △ other` in ascending order, or `null`. |
 
 ## `std::compress`
 

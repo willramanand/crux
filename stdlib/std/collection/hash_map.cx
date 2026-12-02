@@ -29,6 +29,8 @@
 module std::collection::hash_map;
 
 import std::atomic::Atomic;
+import std::collection::frozen as frozen;
+import std::collection::frozen::FrozenMap;
 import std::hash;
 import std::iter;
 import std::memory;
@@ -236,6 +238,96 @@ pub fn Map.new(): Self {
 pub fn Map.using(allocator: AllocRef): Self {
     let (k0, k1) = Map<K, V>.default_keys();
     return Map<K, V>.with_alloc_and_seed(move allocator, k0, k1);
+}
+
+/// Returns the SipHash-1-3 key pair `(k0, k1)` configured for this map.
+pub fn Map.seed(self: &Self): (u64, u64) {
+    return (self.k0, self.k1);
+}
+
+/// Clears control tags and counts without running key/value destructors (used when entries were
+/// bitwise moved into a `FrozenMap` / `FrozenSet`).
+pub unsafe fn Map.clear_without_drop(self: &mut Self) {
+    if (self.room > 0) {
+        unsafe {
+            memory::set_bytes(self.ctrl, EMPTY, self.room);
+        }
+    }
+    self.count = 0;
+    self.tombs = 0;
+}
+
+/// Consumes `self` and builds an immutable `FrozenMap<K, V>`, returning `AllocError` if allocation
+/// fails (leaving all entries owned and dropped safely on error).
+pub fn Map.try_freeze(self: Self): FrozenMap<K, V> fails AllocError {
+    var m = move self;
+    if (m.count == 0) {
+        return ok(FrozenMap<K, V>.empty_in(m.alloc.clone()));
+    }
+    let n = m.count;
+    let keys_buf = try frozen::alloc_buffer<K>(&m.alloc, n);
+    var vals_buf = dangling<V>();
+    match frozen::alloc_buffer<V>(&m.alloc, n) {
+        ok(p) => {
+            vals_buf = p;
+        },
+        err(e) => {
+            unsafe {
+                frozen::free_buffer<K>(&m.alloc, keys_buf, n);
+            }
+            return err(e);
+        },
+    }
+    var i: usize = 0;
+    var w: usize = 0;
+    while (i < m.room) {
+        if (m.tag(i) < 0x80) {
+            unsafe {
+                if (memory::size_of<K>() > 0) {
+                    memory::copy_nonoverlapping(
+                        &raw m.slot(i).key,
+                        keys_buf.add(w),
+                        1
+                    );
+                }
+                if (memory::size_of<V>() > 0) {
+                    memory::copy_nonoverlapping(
+                        &raw m.slot(i).value,
+                        vals_buf.add(w),
+                        1
+                    );
+                }
+            }
+            w += 1;
+        }
+        i += 1;
+    }
+    unsafe {
+        let fm = try FrozenMap<K, V>.try_from_owned_buffers(
+            keys_buf,
+            vals_buf,
+            n,
+            m.k0,
+            m.k1,
+            m.alloc.clone()
+        );
+        m.clear_without_drop();
+        return ok(move fm);
+    }
+}
+
+/// Consumes `self` and builds an immutable `FrozenMap<K, V>`. Panics if allocation fails.
+pub fn Map.freeze(self: Self): FrozenMap<K, V> {
+    match (move self).try_freeze() {
+        ok(fm) => {
+            return move fm;
+        },
+        err(_) => {
+            while (true) {
+                assert(false, "Map: allocation failed");
+            }
+        },
+    }
 }
 
 /// An empty map backed by `allocator` pre-sized for at least `cap` entries without rebuilding.

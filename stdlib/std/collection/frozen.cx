@@ -1,0 +1,970 @@
+/// Immutable compact collections (`R5d.3`): `FrozenList<T>`, `FrozenMap<K, V>`, and `FrozenSet<K>`;
+/// users import them through `std::collection`: `import std::collection::FrozenMap;`.
+///
+/// Lookup dispatch for `FrozenMap` / `FrozenSet`:
+/// - `len == 0`: zero heap allocations.
+/// - `1 <= len <= 8`: linear scan over dense keys without allocating a hash table.
+/// - `len > 8`: builds a seeded PtrHash-style pilot table over keyed `SipHash13` hashes across up
+///   to 8 seeds for collision-free O(1) slot lookup; falls back cleanly to a power-of-two linear
+///   probing index table if all 8 seeds encounter bucket collisions (e.g., adversarial hashes).
+module std::collection::frozen;
+
+import std::hash;
+import std::iter;
+import std::memory::core as memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::memory::Layout;
+import std::ops;
+import std::slice;
+
+type BytePtr = u8*;
+type ElementPtr<T> = T*;
+type SizePtr = usize*;
+type HashPtr = u64*;
+
+const UNBOUNDED: usize = 18446744073709551615;
+const MODE_EMPTY: u8 = 0;
+const MODE_LINEAR: u8 = 1;
+const MODE_MPH: u8 = 2;
+const MODE_FALLBACK: u8 = 3;
+const MPH_MAX_SEEDS: usize = 8;
+
+/// Zero-sized value used internally by `FrozenSet`.
+pub struct FrozenUnit {}
+
+/// `Copy` / `Share` / `Transfer` / `ReloadSafe` follow automatically for empty structs.
+/// Thread safety: empty marker type.
+FrozenUnit impl unsafe Share;
+/// Transfer invariant: empty marker type.
+FrozenUnit impl unsafe Transfer;
+/// ReloadSafe invariant: empty marker type.
+FrozenUnit impl unsafe ReloadSafe;
+
+fn dangling<T>(): T* {
+    unsafe {
+        return memory::without_provenance<T>(memory::align_of<T>());
+    }
+}
+
+fn null_bytes(): u8* {
+    unsafe {
+        return memory::without_provenance<u8>(8);
+    }
+}
+
+fn block_layout<T>(count: usize): Layout fails AllocError {
+    let element = memory::size_of<T>();
+    if (element != 0 && count > UNBOUNDED / element) {
+        return err(AllocError.invalid_layout);
+    }
+    return Layout.from_size_align(count * element, memory::align_of<T>());
+}
+
+fn alloc_typed_mut<T>(alloc: &AllocRef, count: usize): T* fails AllocError {
+    if (count == 0 || memory::size_of<T>() == 0) {
+        return ok(dangling<T>());
+    }
+    let lay = try block_layout<T>(count);
+    let raw = try alloc.alloc(lay);
+    unsafe {
+        return ok(memory::transmute<ElementPtr<T>>(raw));
+    }
+}
+
+fn free_typed<T>(alloc: &AllocRef, ptr: T*, count: usize) {
+    if (count == 0 || memory::size_of<T>() == 0) {
+        return;
+    }
+    match block_layout<T>(count) {
+        ok(lay) => {
+            unsafe {
+                alloc.free(memory::transmute<BytePtr>(ptr), lay);
+            }
+        },
+        err(_) => {},
+    }
+}
+
+/// Allocates a buffer of `count` elements of `T` (helper for container `.freeze()` methods).
+pub fn alloc_buffer<T>(alloc: &AllocRef, count: usize): T* fails AllocError {
+    return alloc_typed_mut<T>(alloc, count);
+}
+
+/// Frees a buffer allocated by `alloc_buffer` without dropping any elements.
+pub unsafe fn free_buffer<T>(alloc: &AllocRef, ptr: T*, count: usize) {
+    free_typed<T>(alloc, ptr, count);
+}
+
+// ============================================================================
+// FrozenList<T>
+// ============================================================================
+
+/// An immutable heap-allocated contiguous list built from `ArrayList.freeze`.
+pub struct FrozenList<T> impl ops::Index {
+    ptr: T*;
+    count: usize;
+    alloc: AllocRef;
+}
+
+type FrozenList.Output = T;
+
+/// Share invariant: all elements are immutable once frozen and `T: Share`.
+FrozenList<T: Share> impl unsafe Share;
+/// Transfer invariant: uniquely owns its backing buffer and `T: Transfer`.
+FrozenList<T: Transfer> impl unsafe Transfer;
+/// ReloadSafe invariant: owns no code pointers when `T: ReloadSafe`.
+FrozenList<T: ReloadSafe> impl unsafe ReloadSafe;
+
+/// An empty frozen list on the global heap; allocates nothing.
+pub fn FrozenList.empty(): Self {
+    return FrozenList<T>.empty_in(AllocRef.heap());
+}
+
+/// An empty frozen list associated with `allocator`; allocates nothing.
+pub fn FrozenList.empty_in(allocator: AllocRef): Self {
+    return FrozenList<T> { ptr: dangling<T>(), count: 0, alloc: move allocator, };
+}
+
+/// Builds a `FrozenList<T>` by copying `count` bitwise-moved elements from `src`.
+/// Unsafe: `src` must point to `count` valid elements whose ownership transfers on `ok`;
+/// on `AllocError`, nothing is consumed and the buffer is unchanged.
+pub unsafe fn FrozenList.try_from_ptr_copy(src: const T*, count: usize, allocator: AllocRef): Self fails AllocError {
+    if (count == 0 || memory::size_of<T>() == 0) {
+        return ok(
+            FrozenList<T> { ptr: dangling<T>(), count: count, alloc: move allocator, }
+        );
+    }
+    let dst = try alloc_typed_mut<T>(&allocator, count);
+    unsafe {
+        memory::copy_nonoverlapping(src, dst, count);
+    }
+    return ok(FrozenList<T> { ptr: dst, count: count, alloc: move allocator, });
+}
+
+/// Builds a `FrozenList<T>` by taking ownership of an exact-size buffer `(ptr, count)`
+/// previously allocated from `allocator` with `Layout.array<T>(count)`.
+pub unsafe fn FrozenList.from_owned_buffer(ptr: T*, count: usize, allocator: AllocRef): Self {
+    return FrozenList<T> { ptr: ptr, count: count, alloc: move allocator, };
+}
+
+/// The number of stored elements.
+pub fn FrozenList.len(self: &Self): usize {
+    return self.count;
+}
+
+/// True when empty.
+pub fn FrozenList.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+/// The allocator owning the list's block.
+pub fn FrozenList.allocator(self: &Self): &AllocRef from self {
+    return &self.alloc;
+}
+
+/// Returns a read-only `Slice<T>` view over all elements.
+pub fn FrozenList.as_slice(self: &Self): Slice<T> from self {
+    unsafe {
+        return Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
+    }
+}
+
+/// Returns `&T` at `i`, or `null` when out of bounds.
+pub fn FrozenList.get(self: &Self, i: usize): &T? from self {
+    if (i >= self.count) {
+        return null;
+    }
+    unsafe {
+        return &*self.ptr.add(i).cast_const();
+    }
+}
+
+/// Returns the first element, or `null` when empty.
+pub fn FrozenList.first(self: &Self): &T? from self {
+    return self.get(0);
+}
+
+/// Returns the last element, or `null` when empty.
+pub fn FrozenList.last(self: &Self): &T? from self {
+    if (self.count == 0) {
+        return null;
+    }
+    return self.get(self.count - 1);
+}
+
+/// Indexing `list[i]`; panics when out of bounds.
+pub fn FrozenList.index(self: &Self, i: usize): &T from self {
+    assert(i < self.count, "FrozenList: index out of bounds");
+    unsafe {
+        return &*self.ptr.add(i).cast_const();
+    }
+}
+
+/// Forward iterator yielding `&T` across a `FrozenList<T>`.
+pub ref struct FrozenListIter<T> impl iter::Iterator {
+    list: &FrozenList<T>;
+    idx: usize;
+}
+
+type FrozenListIter.Item = &T;
+
+/// Returns a forward iterator yielding `&T` across `self`.
+pub fn FrozenList.iter(self: &Self): FrozenListIter<T> from self {
+    return FrozenListIter<T> { list: self, idx: 0 };
+}
+
+/// Returns the next `&T`, or `null` at the end.
+pub fn FrozenListIter.next(self: &mut Self): &T? from self.list {
+    if (self.idx >= self.list.count) {
+        return null;
+    }
+    let i = self.idx;
+    self.idx = i + 1;
+    return self.list.get(i);
+}
+
+FrozenList<T: ops::Eq> impl ops::Eq;
+
+/// True when two frozen lists have equal length and element-wise equality.
+pub fn FrozenList<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
+    if (self.count != other.count) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < self.count) {
+        if (!self[i].eq(&other[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Drops all elements in order and frees the backing block.
+drop fn FrozenList(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.count) {
+        unsafe {
+            let elem = self.ptr.add(i).read();
+            discard move elem;
+        }
+        i += 1;
+    }
+    free_typed<T>(&self.alloc, self.ptr, self.count);
+}
+
+// ============================================================================
+// FrozenMap<K, V>
+// ============================================================================
+
+fn splitmix64(x: u64): u64 {
+    var z = x +% 0x9e3779b97f4a7c15;
+    z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+}
+
+fn pilot_mix(h: u64, pilot: usize): u64 {
+    return splitmix64(h ^ ((pilot as u64 +% 1) *% 0x517cc1b727220a95));
+}
+
+fn seed_pair(base_k0: u64, base_k1: u64, attempt: usize): (u64, u64) {
+    if (attempt == 0) {
+        return (base_k0, base_k1);
+    }
+    let mix = splitmix64(base_k0 ^ ((attempt as u64) *% 0x9e3779b97f4a7c15));
+    let mix2 = splitmix64(base_k1 ^ ((attempt as u64) *% 0xbf58476d1ce4e5b9));
+    return (mix, mix2);
+}
+
+fn next_pow2(n: usize): usize {
+    var cap: usize = 16;
+    while (cap < n) {
+        cap = cap * 2;
+    }
+    return cap;
+}
+
+/// An immutable hash map built via `Map.freeze` using zero-alloc empty state, linear scan
+/// (`len <= 8`), seeded PtrHash-style pilot table (`len > 8`), or open-addressed fallback.
+pub struct FrozenMap<K: hash::Hash + ops::Eq, V> {
+    key_buf: K*;
+    val_buf: V*;
+    pilots: u8*;
+    slots: usize*;
+    count: usize;
+    num_buckets: usize;
+    slot_cap: usize;
+    k0: u64;
+    k1: u64;
+    mode: u8;
+    alloc: AllocRef;
+}
+
+/// Share invariant: all keys/values/tables are immutable once frozen and `K: Share, V: Share`.
+FrozenMap<K: Share, V: Share> impl unsafe Share;
+/// Transfer invariant: uniquely owns its dense arrays and index tables when `K: Transfer, V: Transfer`.
+FrozenMap<K: Transfer, V: Transfer> impl unsafe Transfer;
+/// ReloadSafe invariant: owns no code pointers when `K: ReloadSafe, V: ReloadSafe`.
+FrozenMap<K: ReloadSafe, V: ReloadSafe> impl unsafe ReloadSafe;
+
+/// An empty frozen map on the global heap; allocates nothing.
+pub fn FrozenMap.empty(): Self {
+    return FrozenMap<K, V>.empty_in(AllocRef.heap());
+}
+
+/// An empty frozen map associated with `allocator`; allocates nothing.
+pub fn FrozenMap.empty_in(allocator: AllocRef): Self {
+    return FrozenMap<K, V> {
+        key_buf: dangling<K>(),
+        val_buf: dangling<V>(),
+        pilots: null_bytes(),
+        slots: dangling<usize>(),
+        count: 0,
+        num_buckets: 0,
+        slot_cap: 0,
+        k0: 0,
+        k1: 0,
+        mode: MODE_EMPTY,
+        alloc: move allocator,
+    };
+}
+
+/// Attempts to build a PtrHash-style pilot table + slot table across up to `MPH_MAX_SEEDS` seeds.
+/// Returns `ok(true)` if `pilots` + `slots` hold a valid MPH mapping under `(sk0, sk1)`, or
+/// `ok(false)` if all seeds encountered collisions; returns `AllocError` on allocation failure.
+fn try_build_mph<K: hash::Hash + ops::Eq>(
+    keys: const K*,
+    count: usize,
+    base_k0: u64,
+    base_k1: u64,
+    num_buckets: usize,
+    table_cap: usize,
+    alloc: &AllocRef,
+    out_pilots: &mut u8*,
+    out_slots: &mut usize*,
+    out_k0: &mut u64,
+    out_k1: &mut u64
+): bool fails AllocError {
+    let pilots = try alloc_typed_mut<u8>(alloc, num_buckets);
+    let slots = match alloc_typed_mut<usize>(alloc, table_cap) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let hashes = match alloc_typed_mut<u64>(alloc, count) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let b_head = match alloc_typed_mut<usize>(alloc, num_buckets) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<u64>(alloc, hashes, count);
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let b_cnt = match alloc_typed_mut<usize>(alloc, num_buckets) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<usize>(alloc, b_head, num_buckets);
+            free_typed<u64>(alloc, hashes, count);
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let b_next = match alloc_typed_mut<usize>(alloc, count) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<usize>(alloc, b_cnt, num_buckets);
+            free_typed<usize>(alloc, b_head, num_buckets);
+            free_typed<u64>(alloc, hashes, count);
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let size_head = match alloc_typed_mut<usize>(alloc, count + 1) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<usize>(alloc, b_next, count);
+            free_typed<usize>(alloc, b_cnt, num_buckets);
+            free_typed<usize>(alloc, b_head, num_buckets);
+            free_typed<u64>(alloc, hashes, count);
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+    let size_next = match alloc_typed_mut<usize>(alloc, num_buckets) {
+        ok(p) => p,
+        err(e) => {
+            free_typed<usize>(alloc, size_head, count + 1);
+            free_typed<usize>(alloc, b_next, count);
+            free_typed<usize>(alloc, b_cnt, num_buckets);
+            free_typed<usize>(alloc, b_head, num_buckets);
+            free_typed<u64>(alloc, hashes, count);
+            free_typed<usize>(alloc, slots, table_cap);
+            free_typed<u8>(alloc, pilots, num_buckets);
+            return err(e);
+        },
+    };
+
+    var attempt: usize = 0;
+    var built = false;
+    while (attempt < MPH_MAX_SEEDS && !built) {
+        let seeds = seed_pair(base_k0, base_k1, attempt);
+        let sk0 = seeds.0;
+        let sk1 = seeds.1;
+        unsafe {
+            memory::set_bytes(pilots, 0, num_buckets);
+            var s_i: usize = 0;
+            while (s_i < table_cap) {
+                slots.add(s_i).write(0);
+                s_i += 1;
+            }
+            var b: usize = 0;
+            while (b < num_buckets) {
+                b_head.add(b).write(count);
+                b_cnt.add(b).write(0);
+                size_next.add(b).write(num_buckets);
+                b += 1;
+            }
+            var c_i: usize = 0;
+            while (c_i <= count) {
+                size_head.add(c_i).write(num_buckets);
+                c_i += 1;
+            }
+            var max_sz: usize = 0;
+            var i: usize = 0;
+            while (i < count) {
+                let h = hash::hash_one<K>(sk0, sk1, &*keys.add(i));
+                hashes.add(i).write(h);
+                let bucket = ((splitmix64(h ^ 0x243f6a8885a308d3) as usize) % num_buckets);
+                let old_head = b_head.add(bucket).read();
+                b_next.add(i).write(old_head);
+                b_head.add(bucket).write(i);
+                let sz = b_cnt.add(bucket).read() + 1;
+                b_cnt.add(bucket).write(sz);
+                if (sz > max_sz) {
+                    max_sz = sz;
+                }
+                i += 1;
+            }
+            b = 0;
+            while (b < num_buckets) {
+                let sz = b_cnt.add(b).read();
+                if (sz > 0) {
+                    let old_sh = size_head.add(sz).read();
+                    size_next.add(b).write(old_sh);
+                    size_head.add(sz).write(b);
+                }
+                b += 1;
+            }
+
+            var seed_ok = true;
+            var sz_walk = max_sz;
+            while (sz_walk > 0 && seed_ok) {
+                var cur_b = size_head.add(sz_walk).read();
+                while (cur_b < num_buckets) {
+                    var pilot_found = false;
+                    var p: usize = 0;
+                    while (p < 256) {
+                        var node = b_head.add(cur_b).read();
+                        var conflict = count;
+                        var placed_ok = true;
+                        while (node < count) {
+                            let h = hashes.add(node).read();
+                            let slot = (pilot_mix(h, p) as usize) % table_cap;
+                            if (slots.add(slot).read() != 0) {
+                                conflict = node;
+                                placed_ok = false;
+                                break;
+                            }
+                            slots.add(slot).write(node + 1);
+                            node = b_next.add(node).read();
+                        }
+                        if (placed_ok) {
+                            pilots.add(cur_b).write(p as u8);
+                            pilot_found = true;
+                            break;
+                        }
+                        // Roll back slots touched by this failed pilot candidate.
+                        var rb = b_head.add(cur_b).read();
+                        while (rb < count && rb != conflict) {
+                            let h = hashes.add(rb).read();
+                            let slot = (pilot_mix(h, p) as usize) % table_cap;
+                            slots.add(slot).write(0);
+                            rb = b_next.add(rb).read();
+                        }
+                        p += 1;
+                    }
+                    if (!pilot_found) {
+                        seed_ok = false;
+                        break;
+                    }
+                    cur_b = size_next.add(cur_b).read();
+                }
+                sz_walk -= 1;
+            }
+            if (seed_ok) {
+                *out_pilots = pilots;
+                *out_slots = slots;
+                *out_k0 = sk0;
+                *out_k1 = sk1;
+                built = true;
+            }
+        }
+        attempt += 1;
+    }
+
+    free_typed<usize>(alloc, size_next, num_buckets);
+    free_typed<usize>(alloc, size_head, count + 1);
+    free_typed<usize>(alloc, b_next, count);
+    free_typed<usize>(alloc, b_cnt, num_buckets);
+    free_typed<usize>(alloc, b_head, num_buckets);
+    free_typed<u64>(alloc, hashes, count);
+    if (built) {
+        return ok(true);
+    }
+    free_typed<usize>(alloc, slots, table_cap);
+    free_typed<u8>(alloc, pilots, num_buckets);
+    return ok(false);
+}
+
+fn build_fallback_table<K: hash::Hash + ops::Eq>(
+    keys: const K*,
+    count: usize,
+    k0: u64,
+    k1: u64,
+    cap: usize,
+    alloc: &AllocRef
+): usize* fails AllocError {
+    let table = try alloc_typed_mut<usize>(alloc, cap);
+    let mask = cap - 1;
+    unsafe {
+        var i: usize = 0;
+        while (i < cap) {
+            table.add(i).write(0);
+            i += 1;
+        }
+        i = 0;
+        while (i < count) {
+            let h = hash::hash_one<K>(k0, k1, &*keys.add(i));
+            var slot = (h as usize) & mask;
+            while (table.add(slot).read() != 0) {
+                slot = (slot + 1) & mask;
+            }
+            table.add(slot).write(i + 1);
+            i += 1;
+        }
+    }
+    return ok(table);
+}
+
+/// Builds a `FrozenMap<K, V>` taking ownership of pre-allocated packed buffers `(keys, vals)` of
+/// exact length `count` (allocated from `allocator` via `alloc_buffer`). On `AllocError`, frees
+/// the `(keys, vals)` *blocks* WITHOUT dropping elements so the caller's map still owns and drops
+/// them cleanly.
+pub unsafe fn FrozenMap.try_from_owned_buffers(
+    keys: K*,
+    vals: V*,
+    count: usize,
+    k0: u64,
+    k1: u64,
+    allocator: AllocRef
+): Self fails AllocError {
+    if (count == 0) {
+        free_typed<K>(&allocator, keys, count);
+        free_typed<V>(&allocator, vals, count);
+        return ok(FrozenMap<K, V>.empty_in(move allocator));
+    }
+    if (count <= 8) {
+        return ok(
+            FrozenMap<K, V> {
+                key_buf: keys,
+                val_buf: vals,
+                pilots: null_bytes(),
+                slots: dangling<usize>(),
+                count: count,
+                num_buckets: 0,
+                slot_cap: 0,
+                k0: k0,
+                k1: k1,
+                mode: MODE_LINEAR,
+                alloc: move allocator,
+            }
+        );
+    }
+    let num_buckets = (count / 2) + 1;
+    let table_cap = count + (count / 3) + 4;
+    var pilots = null_bytes();
+    var slots = dangling<usize>();
+    var used_k0 = k0;
+    var used_k1 = k1;
+    let mph_ok = match try_build_mph<K>(
+        keys.cast_const(),
+        count,
+        k0,
+        k1,
+        num_buckets,
+        table_cap,
+        &allocator,
+        &mut pilots,
+        &mut slots,
+        &mut used_k0,
+        &mut used_k1
+    ) {
+        ok(res) => res,
+        err(e) => {
+            free_typed<K>(&allocator, keys, count);
+            free_typed<V>(&allocator, vals, count);
+            return err(e);
+        },
+    };
+    if (mph_ok) {
+        return ok(
+            FrozenMap<K, V> {
+                key_buf: keys,
+                val_buf: vals,
+                pilots: pilots,
+                slots: slots,
+                count: count,
+                num_buckets: num_buckets,
+                slot_cap: table_cap,
+                k0: used_k0,
+                k1: used_k1,
+                mode: MODE_MPH,
+                alloc: move allocator,
+            }
+        );
+    }
+    let fb_cap = next_pow2(count * 2);
+    let fb = match build_fallback_table<K>(
+        keys.cast_const(),
+        count,
+        k0,
+        k1,
+        fb_cap,
+        &allocator
+    ) {
+        ok(t) => t,
+        err(e) => {
+            free_typed<K>(&allocator, keys, count);
+            free_typed<V>(&allocator, vals, count);
+            return err(e);
+        },
+    };
+    return ok(
+        FrozenMap<K, V> {
+            key_buf: keys,
+            val_buf: vals,
+            pilots: null_bytes(),
+            slots: fb,
+            count: count,
+            num_buckets: 0,
+            slot_cap: fb_cap,
+            k0: k0,
+            k1: k1,
+            mode: MODE_FALLBACK,
+            alloc: move allocator,
+        }
+    );
+}
+
+/// The number of stored entries.
+pub fn FrozenMap.len(self: &Self): usize {
+    return self.count;
+}
+
+/// True when the map holds no entries.
+pub fn FrozenMap.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+/// The allocator owning this frozen map's storage.
+pub fn FrozenMap.allocator(self: &Self): &AllocRef from self {
+    return &self.alloc;
+}
+
+fn FrozenMap.find_index(self: &Self, key: &K): usize? {
+    if (self.mode == MODE_EMPTY || self.count == 0) {
+        return null;
+    }
+    unsafe {
+        if (self.mode == MODE_LINEAR) {
+            var i: usize = 0;
+            while (i < self.count) {
+                if ((*self.key_buf.add(i)).eq(key)) {
+                    return i;
+                }
+                i += 1;
+            }
+            return null;
+        }
+        let h = hash::hash_one<K>(self.k0, self.k1, key);
+        if (self.mode == MODE_MPH) {
+            let bucket = (splitmix64(h ^ 0x243f6a8885a308d3) as usize) % self.num_buckets;
+            let p = self.pilots.add(bucket).read() as usize;
+            let slot = (pilot_mix(h, p) as usize) % self.slot_cap;
+            let entry = self.slots.add(slot).read();
+            if (entry == 0) {
+                return null;
+            }
+            let idx = entry - 1;
+            if ((*self.key_buf.add(idx)).eq(key)) {
+                return idx;
+            }
+            return null;
+        }
+        // MODE_FALLBACK: linear probing over power-of-two table.
+        let mask = self.slot_cap - 1;
+        var slot = (h as usize) & mask;
+        while (true) {
+            let entry = self.slots.add(slot).read();
+            if (entry == 0) {
+                return null;
+            }
+            let idx = entry - 1;
+            if ((*self.key_buf.add(idx)).eq(key)) {
+                return idx;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return null;
+}
+
+/// True when `key` is stored in the map.
+pub fn FrozenMap.contains_key(self: &Self, key: &K): bool {
+    return self.find_index(key) != null;
+}
+
+/// Returns a reference to the value for `key`, or `null` when absent.
+pub fn FrozenMap.get(self: &Self, key: &K): &V? from self {
+    if let i = self.find_index(key) {
+        unsafe {
+            return &*self.val_buf.add(i).cast_const();
+        }
+    }
+    return null;
+}
+
+/// Returns references to `(stored_key, value)` for `key`, or `null` when absent.
+pub fn FrozenMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self {
+    if let i = self.find_index(key) {
+        unsafe {
+            return (
+                &*self.key_buf.add(i).cast_const(),
+                &*self.val_buf.add(i).cast_const()
+            );
+        }
+    }
+    return null;
+}
+
+fn borrow_kv_idx<K: hash::Hash + ops::Eq, V>(map: &FrozenMap<K, V>, i: usize): (&K, &V) from map {
+    unsafe {
+        return (
+            &*map.key_buf.add(i).cast_const(),
+            &*map.val_buf.add(i).cast_const()
+        );
+    }
+}
+
+/// Forward iterator yielding `(&K, &V)` across all entries of a `FrozenMap`.
+pub ref struct FrozenMapIter<K: hash::Hash + ops::Eq, V> impl iter::Iterator {
+    map: &FrozenMap<K, V>;
+    idx: usize;
+}
+
+type FrozenMapIter.Item = (&K, &V);
+
+/// Returns a forward iterator yielding `(&K, &V)`.
+pub fn FrozenMap.iter(self: &Self): FrozenMapIter<K, V> from self {
+    return FrozenMapIter<K, V> { map: self, idx: 0 };
+}
+
+/// Returns the next `(&K, &V)` entry, or `null` at the end.
+pub fn FrozenMapIter.next(self: &mut Self): (&K, &V)? from self.map {
+    if (self.idx >= self.map.count) {
+        return null;
+    }
+    let i = self.idx;
+    self.idx = i + 1;
+    return borrow_kv_idx<K, V>(self.map, i);
+}
+
+/// Forward iterator yielding `&K` across all keys of a `FrozenMap`.
+pub ref struct FrozenKeys<K: hash::Hash + ops::Eq, V> impl iter::Iterator {
+    map: &FrozenMap<K, V>;
+    idx: usize;
+}
+
+type FrozenKeys.Item = &K;
+
+/// Returns a forward iterator over the map's keys.
+pub fn FrozenMap.keys(self: &Self): FrozenKeys<K, V> from self {
+    return FrozenKeys<K, V> { map: self, idx: 0 };
+}
+
+/// Returns the next `&K`, or `null` at the end.
+pub fn FrozenKeys.next(self: &mut Self): &K? from self.map {
+    if (self.idx >= self.map.count) {
+        return null;
+    }
+    let i = self.idx;
+    self.idx = i + 1;
+    unsafe {
+        return &*self.map.key_buf.add(i).cast_const();
+    }
+}
+
+/// Forward iterator yielding `&V` across all values of a `FrozenMap`.
+pub ref struct FrozenValues<K: hash::Hash + ops::Eq, V> impl iter::Iterator {
+    map: &FrozenMap<K, V>;
+    idx: usize;
+}
+
+type FrozenValues.Item = &V;
+
+/// Returns a forward iterator over the map's values.
+pub fn FrozenMap.values(self: &Self): FrozenValues<K, V> from self {
+    return FrozenValues<K, V> { map: self, idx: 0 };
+}
+
+/// Returns the next `&V`, or `null` at the end.
+pub fn FrozenValues.next(self: &mut Self): &V? from self.map {
+    if (self.idx >= self.map.count) {
+        return null;
+    }
+    let i = self.idx;
+    self.idx = i + 1;
+    unsafe {
+        return &*self.map.val_buf.add(i).cast_const();
+    }
+}
+
+/// Drops every key and value and frees all tables owned by `self`.
+drop fn FrozenMap(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.count) {
+        unsafe {
+            let k = self.key_buf.add(i).read();
+            let v = self.val_buf.add(i).read();
+            discard move k;
+            discard move v;
+        }
+        i += 1;
+    }
+    free_typed<K>(&self.alloc, self.key_buf, self.count);
+    free_typed<V>(&self.alloc, self.val_buf, self.count);
+    if (self.mode == MODE_MPH) {
+        free_typed<u8>(&self.alloc, self.pilots, self.num_buckets);
+        free_typed<usize>(&self.alloc, self.slots, self.slot_cap);
+    } else if (self.mode == MODE_FALLBACK) {
+        free_typed<usize>(&self.alloc, self.slots, self.slot_cap);
+    }
+}
+
+// ============================================================================
+// FrozenSet<K>
+// ============================================================================
+
+/// An immutable hash set built via `Set.freeze` backed by `FrozenMap<K, FrozenUnit>`.
+pub struct FrozenSet<K: hash::Hash + ops::Eq> {
+    map: FrozenMap<K, FrozenUnit>;
+}
+
+/// Share invariant: all elements are immutable once frozen and `K: Share`.
+FrozenSet<K: Share> impl unsafe Share;
+/// Transfer invariant: uniquely owns its backing `FrozenMap` when `K: Transfer`.
+FrozenSet<K: Transfer> impl unsafe Transfer;
+/// ReloadSafe invariant: owns no code pointers when `K: ReloadSafe`.
+FrozenSet<K: ReloadSafe> impl unsafe ReloadSafe;
+
+/// An empty frozen set on the global heap; allocates nothing.
+pub fn FrozenSet.empty(): Self {
+    return FrozenSet<K> { map: FrozenMap<K, FrozenUnit>.empty() };
+}
+
+/// An empty frozen set associated with `allocator`; allocates nothing.
+pub fn FrozenSet.empty_in(allocator: AllocRef): Self {
+    return FrozenSet<K> { map: FrozenMap<K, FrozenUnit>.empty_in(move allocator) };
+}
+
+/// Builds a `FrozenSet<K>` taking ownership of pre-packed `keys` of exact length `count`.
+/// On `AllocError`, frees the `keys` block WITHOUT dropping any elements.
+pub unsafe fn FrozenSet.try_from_owned_keys(
+    keys: K*,
+    count: usize,
+    k0: u64,
+    k1: u64,
+    allocator: AllocRef
+): Self fails AllocError {
+    unsafe {
+        let fm = try FrozenMap<K, FrozenUnit>.try_from_owned_buffers(
+            keys,
+            dangling<FrozenUnit>(),
+            count,
+            k0,
+            k1,
+            move allocator
+        );
+        return ok(FrozenSet<K> { map: move fm });
+    }
+}
+
+/// The number of stored elements.
+pub fn FrozenSet.len(self: &Self): usize {
+    return self.map.len();
+}
+
+/// True when the set holds no elements.
+pub fn FrozenSet.is_empty(self: &Self): bool {
+    return self.map.is_empty();
+}
+
+/// The allocator owning this frozen set's storage.
+pub fn FrozenSet.allocator(self: &Self): &AllocRef from self {
+    return self.map.allocator();
+}
+
+/// True when `value` is in the set.
+pub fn FrozenSet.contains(self: &Self, value: &K): bool {
+    return self.map.contains_key(value);
+}
+
+/// Returns a reference to the stored element equal to `value`, or `null` when absent.
+pub fn FrozenSet.get(self: &Self, value: &K): &K? from self {
+    if let kv = self.map.get_key_value(value) {
+        return kv.0;
+    }
+    return null;
+}
+
+/// Forward iterator yielding `&K` across all elements of a `FrozenSet`.
+pub ref struct FrozenSetIter<K: hash::Hash + ops::Eq> impl iter::Iterator {
+    inner: FrozenKeys<K, FrozenUnit>;
+}
+
+type FrozenSetIter.Item = &K;
+
+/// Returns a forward iterator yielding `&K`.
+pub fn FrozenSet.iter(self: &Self): FrozenSetIter<K> from self {
+    return FrozenSetIter<K> { inner: self.map.keys() };
+}
+
+/// Returns the next `&K`, or `null` at the end.
+pub fn FrozenSetIter.next(self: &mut Self): &K? from self.inner {
+    return self.inner.next();
+}

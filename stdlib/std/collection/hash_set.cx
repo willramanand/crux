@@ -15,11 +15,14 @@
 /// - Dropping the set drops every value once, then frees the table.
 module std::collection::hash_set;
 
+import std::collection::frozen as frozen;
+import std::collection::frozen::FrozenSet;
 import std::collection::hash_map::Map;
 import std::collection::hash_map::Keys;
 import std::collection::hash_map::MapDrain;
 import std::hash;
 import std::iter;
+import std::memory::core as memory;
 import std::memory::AllocError;
 import std::memory::AllocRef;
 import std::ops;
@@ -222,6 +225,75 @@ pub fn Set.difference(self: &Self, other: &Set<T>): Difference<T> from self, oth
     return Difference<T> { inner: self.iter(), other: other };
 }
 
+/// The values of `self` followed by values of `other` not in `self` (lazy; Rust `union`).
+pub fn Set.union(self: &Self, other: &Set<T>): Union<T> from self, other {
+    return Union<T> {
+        pair: SetPair<T> { a: self, b: other },
+        iter_a: self.iter(),
+        iter_b: other.iter(),
+        self_set: self,
+        in_b: false,
+    };
+}
+
+/// The values in `self` or `other` but not both (lazy; Rust `symmetric_difference`).
+pub fn Set.symmetric_difference(self: &Self, other: &Set<T>): SymmetricDifference<T> from self, other {
+    return SymmetricDifference<T> {
+        pair: SetPair<T> { a: self, b: other },
+        iter_a: self.iter(),
+        iter_b: other.iter(),
+        set_a: self,
+        set_b: other,
+        in_b: false,
+    };
+}
+
+/// Consumes `self` and builds an immutable `FrozenSet<T>`, returning `AllocError` if allocation
+/// fails (leaving all elements owned and dropped safely on error).
+pub fn Set.try_freeze(self: Self): FrozenSet<T> fails AllocError {
+    var s = move self;
+    if (s.len() == 0) {
+        return ok(FrozenSet<T>.empty_in(s.allocator().clone()));
+    }
+    let n = s.len();
+    let keys_buf = try frozen::alloc_buffer<T>(s.allocator(), n);
+    var w: usize = 0;
+    for (item in s.iter()) {
+        unsafe {
+            if (memory::size_of<T>() > 0) {
+                memory::copy_nonoverlapping(&raw *item, keys_buf.add(w), 1);
+            }
+        }
+        w += 1;
+    }
+    let seeds = s.map.seed();
+    unsafe {
+        let fs = try FrozenSet<T>.try_from_owned_keys(
+            keys_buf,
+            n,
+            seeds.0,
+            seeds.1,
+            s.allocator().clone()
+        );
+        s.map.clear_without_drop();
+        return ok(move fs);
+    }
+}
+
+/// Consumes `self` and builds an immutable `FrozenSet<T>`. Panics if allocation fails.
+pub fn Set.freeze(self: Self): FrozenSet<T> {
+    match (move self).try_freeze() {
+        ok(fs) => {
+            return move fs;
+        },
+        err(_) => {
+            while (true) {
+                assert(false, "Set: allocation failed");
+            }
+        },
+    }
+}
+
 /// Iterator over a set's values (`Set.iter`); items borrow the set.
 pub ref struct SetIter<T> impl iter::Iterator {
     inner: Keys<T, Present>;
@@ -286,6 +358,86 @@ pub fn Difference.next(self: &mut Self): &T? from self.inner {
         if let value = self.inner.next() {
             if (!self.other.contains(value)) {
                 return value;
+            }
+        } else {
+            return null;
+        }
+    }
+    return null;
+}
+
+ref struct SetPair<T: hash::Hash + ops::Eq> {
+    a: &Set<T>;
+    b: &Set<T>;
+}
+
+fn borrow_from_set_pair<T: hash::Hash + ops::Eq>(_pair: SetPair<T>, ptr: const T*): &T from _pair {
+    unsafe {
+        return &*ptr.add(0);
+    }
+}
+
+/// Iterator over the values in either set without duplicates (`Set.union`).
+pub ref struct Union<T: hash::Hash + ops::Eq> impl iter::Iterator {
+    pair: SetPair<T>;
+    iter_a: SetIter<T>;
+    iter_b: SetIter<T>;
+    self_set: &Set<T>;
+    in_b: bool;
+}
+
+type Union.Item = &T;
+
+/// The next value in `self` or in `other` and absent from `self`, or `null` at the end.
+pub fn Union.next(self: &mut Self): &T? from self.pair {
+    if (!self.in_b) {
+        if let value = self.iter_a.next() {
+            return borrow_from_set_pair(self.pair, &raw *value);
+        }
+        self.in_b = true;
+    }
+    while (true) {
+        if let value = self.iter_b.next() {
+            if (!self.self_set.contains(value)) {
+                return borrow_from_set_pair(self.pair, &raw *value);
+            }
+        } else {
+            return null;
+        }
+    }
+    return null;
+}
+
+/// Iterator over the values in one set or the other, but not both (`Set.symmetric_difference`).
+pub ref struct SymmetricDifference<T: hash::Hash + ops::Eq> impl iter::Iterator {
+    pair: SetPair<T>;
+    iter_a: SetIter<T>;
+    iter_b: SetIter<T>;
+    set_a: &Set<T>;
+    set_b: &Set<T>;
+    in_b: bool;
+}
+
+type SymmetricDifference.Item = &T;
+
+/// The next value present in exactly one of the two sets, or `null` at the end.
+pub fn SymmetricDifference.next(self: &mut Self): &T? from self.pair {
+    if (!self.in_b) {
+        while (true) {
+            if let value = self.iter_a.next() {
+                if (!self.set_b.contains(value)) {
+                    return borrow_from_set_pair(self.pair, &raw *value);
+                }
+            } else {
+                self.in_b = true;
+                break;
+            }
+        }
+    }
+    while (true) {
+        if let value = self.iter_b.next() {
+            if (!self.set_a.contains(value)) {
+                return borrow_from_set_pair(self.pair, &raw *value);
             }
         } else {
             return null;

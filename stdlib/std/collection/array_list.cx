@@ -2,6 +2,7 @@
 /// users import it through the facade: `import std::collection::ArrayList;`.
 module std::collection::array_list;
 
+import std::collection::frozen::FrozenList;
 import std::iter;
 import std::memory;
 import std::memory::Layout;
@@ -796,6 +797,59 @@ pub fn ArrayList<T: ops::Eq>.eq(self: &Self, other: &Self): bool {
 pub fn ArrayList<T>.as_slice(self: &Self): Slice<T> from self {
     unsafe {
         return Slice.from_raw_parts(self, self.ptr.cast_const(), self.count);
+    }
+}
+
+/// Consumes the list and turns it into an immutable exact-size `FrozenList<T>`, returning
+/// `AllocError` if shrinking reallocation fails (leaving no elements leaked).
+pub fn ArrayList<T>.try_freeze(self: Self): FrozenList<T> fails AllocError {
+    var list = move self;
+    let count = list.count;
+    let room = list.room;
+    if (count == 0) {
+        return ok(FrozenList<T>.empty_in(list.alloc.clone()));
+    }
+    if (memory::size_of<T>() == 0) {
+        list.count = 0;
+        unsafe {
+            return FrozenList<T>.try_from_ptr_copy(
+                list.ptr.cast_const(),
+                count,
+                list.alloc.clone()
+            );
+        }
+    }
+    if (count == room) {
+        let ptr = list.ptr;
+        let alloc = list.alloc.clone();
+        list.count = 0;
+        list.room = 0;
+        unsafe {
+            return ok(FrozenList<T>.from_owned_buffer(ptr, count, move alloc));
+        }
+    }
+    unsafe {
+        let frozen = try FrozenList<T>.try_from_ptr_copy(
+            list.ptr.cast_const(),
+            count,
+            list.alloc.clone()
+        );
+        list.count = 0;
+        return ok(move frozen);
+    }
+}
+
+/// Consumes the list and turns it into an immutable `FrozenList<T>`. Panics if allocation fails.
+pub fn ArrayList<T>.freeze(self: Self): FrozenList<T> {
+    match (move self).try_freeze() {
+        ok(fl) => {
+            return move fl;
+        },
+        err(_) => {
+            while (true) {
+                assert(false, "ArrayList: allocation failed");
+            }
+        },
     }
 }
 

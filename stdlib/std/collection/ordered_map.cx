@@ -1,0 +1,1674 @@
+/// An ordered map backed by a cache-friendly B-tree (`B = 6`, up to 11 keys per node with keys
+/// stored separately from values, R5d.3, D-R5c.17); users import it through the facade:
+/// `import std::collection::OrderedMap;`.
+///
+/// Keys must implement `ops::Eq` and `ops::Order`. Every mutation keeps the tree balanced (`len`
+/// in `5..=11` for non-root nodes); lookups, range iteration, and full drains preserve ascending
+/// key order without heap allocation during reads or removals.
+module std::collection::ordered_map;
+
+import std::iter;
+import std::memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::memory::Layout;
+import std::ops;
+
+const B: usize = 6;
+const MIN_KEYS: usize = 5;
+const CAPACITY: usize = 11;
+const MAX_CHILDREN: usize = 12;
+
+type BytePtr = u8*;
+
+/// An endpoint of a key range passed to `OrderedMap.range` or `OrderedSet.range` (Rust
+/// `std::ops::Bound`).
+pub ref enum Bound<ref T> {
+    /// No bound on this side.
+    unbounded,
+    /// Includes the given key (`>= start` or `<= end`).
+    included { pub value: T, },
+    /// Excludes the given key (`> start` or `< end`).
+    excluded { pub value: T, },
+}
+
+struct LeafNode<K, V> {
+    parent: u8*;
+    parent_idx: u16;
+    len: u16;
+    keys: memory::Uninit<K>[11];
+    vals: memory::Uninit<V>[11];
+}
+
+struct InternalNode<K, V> {
+    data: LeafNode<K, V>;
+    edges: u8*[12];
+}
+
+fn null_ptr(): u8* {
+    unsafe {
+        return memory::without_provenance<u8>(8);
+    }
+}
+
+fn leaf_of<K, V>(node: u8*, height: u16): LeafNode<K, V>* {
+    unsafe {
+        if (height == 0) {
+            return memory::transmute<LeafNode<K, V>*>(node);
+        }
+        let inode = memory::transmute<InternalNode<K, V>*>(node);
+        return &raw mut (*inode).data;
+    }
+}
+
+fn internal_of<K, V>(node: u8*): InternalNode<K, V>* {
+    unsafe {
+        return memory::transmute<InternalNode<K, V>*>(node);
+    }
+}
+
+fn leaf_layout<K, V>(): Layout fails AllocError {
+    return Layout.from_size_align(
+        memory::size_of<LeafNode<K, V>>(),
+        memory::align_of<LeafNode<K, V>>()
+    );
+}
+
+fn internal_layout<K, V>(): Layout fails AllocError {
+    return Layout.from_size_align(
+        memory::size_of<InternalNode<K, V>>(),
+        memory::align_of<InternalNode<K, V>>()
+    );
+}
+
+fn alloc_leaf<K, V>(alloc: &AllocRef): u8* fails AllocError {
+    unsafe {
+        let lay = try leaf_layout<K, V>();
+        let raw = try alloc.alloc(lay);
+        let lp = memory::transmute<LeafNode<K, V>*>(raw);
+        (*lp).parent = null_ptr();
+        (*lp).parent_idx = 0;
+        (*lp).len = 0;
+        return ok(raw);
+    }
+}
+
+fn alloc_internal<K, V>(alloc: &AllocRef): u8* fails AllocError {
+    unsafe {
+        let lay = try internal_layout<K, V>();
+        let raw = try alloc.alloc(lay);
+        let ip = memory::transmute<InternalNode<K, V>*>(raw);
+        (*ip).data.parent = null_ptr();
+        (*ip).data.parent_idx = 0;
+        (*ip).data.len = 0;
+        return ok(raw);
+    }
+}
+
+fn free_node<K, V>(alloc: &AllocRef, node: u8*, height: u16) {
+    unsafe {
+        if (height == 0) {
+            match leaf_layout<K, V>() {
+                ok(lay) => {
+                    alloc.free(node, lay);
+                },
+                err(_) => {},
+            }
+        } else {
+            match internal_layout<K, V>() {
+                ok(lay) => {
+                    alloc.free(node, lay);
+                },
+                err(_) => {},
+            }
+        }
+    }
+}
+
+fn key_ptr<K, V>(lp: LeafNode<K, V>*, i: usize): const K* {
+    unsafe {
+        return (*lp).keys[i].as_ptr();
+    }
+}
+
+fn val_ptr<K, V>(lp: LeafNode<K, V>*, i: usize): V* {
+    unsafe {
+        return (*lp).vals[i].as_mut_ptr();
+    }
+}
+
+fn val_const_ptr<K, V>(lp: LeafNode<K, V>*, i: usize): const V* {
+    unsafe {
+        return (*lp).vals[i].as_ptr();
+    }
+}
+
+fn write_kv<K, V>(lp: LeafNode<K, V>*, i: usize, key: K, val: V) {
+    unsafe {
+        (*lp).keys[i].as_mut_ptr().write(move key);
+        (*lp).vals[i].as_mut_ptr().write(move val);
+    }
+}
+
+fn read_k<K, V>(lp: LeafNode<K, V>*, i: usize): K {
+    unsafe {
+        return (*lp).keys[i].as_mut_ptr().read();
+    }
+}
+
+fn read_v<K, V>(lp: LeafNode<K, V>*, i: usize): V {
+    unsafe {
+        return (*lp).vals[i].as_mut_ptr().read();
+    }
+}
+
+fn write_k<K, V>(lp: LeafNode<K, V>*, i: usize, key: K) {
+    unsafe {
+        (*lp).keys[i].as_mut_ptr().write(move key);
+    }
+}
+
+fn write_v<K, V>(lp: LeafNode<K, V>*, i: usize, val: V) {
+    unsafe {
+        (*lp).vals[i].as_mut_ptr().write(move val);
+    }
+}
+
+fn copy_keys<K, V>(
+    src_lp: LeafNode<K, V>*,
+    src_i: usize,
+    dst_lp: LeafNode<K, V>*,
+    dst_i: usize,
+    count: usize
+) {
+    if (count == 0 || memory::size_of<K>() == 0) {
+        return;
+    }
+    unsafe {
+        memory::copy(
+            (*src_lp).keys[src_i].as_ptr(),
+            (*dst_lp).keys[dst_i].as_mut_ptr(),
+            count
+        );
+    }
+}
+
+fn copy_vals<K, V>(
+    src_lp: LeafNode<K, V>*,
+    src_i: usize,
+    dst_lp: LeafNode<K, V>*,
+    dst_i: usize,
+    count: usize
+) {
+    if (count == 0 || memory::size_of<V>() == 0) {
+        return;
+    }
+    unsafe {
+        memory::copy(
+            (*src_lp).vals[src_i].as_ptr(),
+            (*dst_lp).vals[dst_i].as_mut_ptr(),
+            count
+        );
+    }
+}
+
+fn copy_edges<K, V>(
+    src_ip: InternalNode<K, V>*,
+    src_i: usize,
+    dst_ip: InternalNode<K, V>*,
+    dst_i: usize,
+    count: usize
+) {
+    if (count == 0) {
+        return;
+    }
+    unsafe {
+        let s = &raw (*src_ip).edges[src_i];
+        let d = &raw mut (*dst_ip).edges[dst_i];
+        memory::copy(s, d, count);
+    }
+}
+
+fn set_child_parent<K, V>(child: u8*, child_h: u16, parent: u8*, idx: usize) {
+    let cl = leaf_of<K, V>(child, child_h);
+    unsafe {
+        (*cl).parent = parent;
+        (*cl).parent_idx = idx as u16;
+    }
+}
+
+fn sync_children<K, V>(
+    ip: InternalNode<K, V>*,
+    node_raw: u8*,
+    height: u16,
+    from: usize,
+    to: usize
+) {
+    let ch = height - 1;
+    var j = from;
+    while (j <= to) {
+        unsafe {
+            set_child_parent<K, V>((*ip).edges[j], ch, node_raw, j);
+        }
+        j += 1;
+    }
+}
+
+/// Linear scan over a node's keys (`0..len`): returns `(found, index)`.
+fn search_node<K: ops::Eq + ops::Order, V>(lp: LeafNode<K, V>*, key: &K): (bool, usize) {
+    unsafe {
+        let n = (*lp).len as usize;
+        var i: usize = 0;
+        while (i < n) {
+            let ord = ops::compare<K>(&*key_ptr(lp, i), key);
+            if (ord.is_lt()) {
+                i += 1;
+            } else if (ord.is_eq()) {
+                return (true, i);
+            } else {
+                return (false, i);
+            }
+        }
+        return (false, n);
+    }
+}
+
+/// An ordered map from keys `K: ops::Eq + ops::Order` to values `V` backed by a B-tree.
+pub struct OrderedMap<K: ops::Eq + ops::Order, V> {
+    root: u8*;
+    count: usize;
+    height: u16;
+    alloc: AllocRef;
+}
+
+/// Share invariant: shared references only read keys/values/tree structure; writes require `&mut`.
+OrderedMap<K: Share, V: Share> impl unsafe Share;
+
+/// Transfer invariant: the map uniquely owns its tree nodes and `alloc` is Transfer.
+OrderedMap<K: Transfer, V: Transfer> impl unsafe Transfer;
+
+/// ReloadSafe invariant: owns no code pointers when `K: ReloadSafe` and `V: ReloadSafe`.
+OrderedMap<K: ReloadSafe, V: ReloadSafe> impl unsafe ReloadSafe;
+
+/// An empty map on the global heap; allocates nothing until the first insertion.
+pub fn OrderedMap.new(): Self {
+    return OrderedMap<K, V>.using(AllocRef.heap());
+}
+
+/// An empty map using `allocator`; allocates nothing until the first insertion.
+pub fn OrderedMap.using(allocator: AllocRef): Self {
+    return OrderedMap<K, V> {
+        root: null_ptr(),
+        count: 0,
+        height: 0,
+        alloc: move allocator,
+    };
+}
+
+/// The number of stored entries.
+pub fn OrderedMap.len(self: &Self): usize {
+    return self.count;
+}
+
+/// True when the map holds no entries.
+pub fn OrderedMap.is_empty(self: &Self): bool {
+    return self.count == 0;
+}
+
+/// The allocator used for B-tree nodes.
+pub fn OrderedMap.allocator(self: &Self): &AllocRef from self {
+    return &self.alloc;
+}
+
+/// Internal lookup returning `(node, height, slot)` when `key` is stored, else `null`.
+fn OrderedMap.find_slot(self: &Self, key: &K): (u8*, u16, usize)? {
+    if (self.root == null_ptr()) {
+        return null;
+    }
+    var cur = self.root;
+    var h = self.height;
+    while (true) {
+        let lp = leaf_of<K, V>(cur, h);
+        let res = search_node<K, V>(lp, key);
+        if (res.0) {
+            return (cur, h, res.1);
+        }
+        if (h == 0) {
+            return null;
+        }
+        unsafe {
+            cur = (*internal_of<K, V>(cur)).edges[res.1];
+        }
+        h -= 1;
+    }
+    return null;
+}
+
+/// True when `key` is stored in the map.
+pub fn OrderedMap.contains_key(self: &Self, key: &K): bool {
+    return self.find_slot(key) != null;
+}
+
+/// Returns references to `(stored_key, value)` for `key`, or `null` when absent.
+pub fn OrderedMap.get_key_value(self: &Self, key: &K): (&K, &V)? from self {
+    if let pos = self.find_slot(key) {
+        let lp = leaf_of<K, V>(pos.0, pos.1);
+        return borrow_pair<K, V>(self, lp, pos.2);
+    }
+    return null;
+}
+
+/// Returns a reference to the value for `key`, or `null` when absent.
+pub fn OrderedMap.get(self: &Self, key: &K): &V? from self {
+    if let pos = self.find_slot(key) {
+        let lp = leaf_of<K, V>(pos.0, pos.1);
+        unsafe {
+            return &*val_const_ptr(lp, pos.2);
+        }
+    }
+    return null;
+}
+
+/// Returns a writable reference to the value for `key`, or `null` when absent.
+pub fn OrderedMap.get_mut(self: &mut Self, key: &K): &mut V? from self {
+    if let pos = self.find_slot(key) {
+        let lp = leaf_of<K, V>(pos.0, pos.1);
+        unsafe {
+            return &mut *val_ptr(lp, pos.2);
+        }
+    }
+    return null;
+}
+
+/// A copy of the value for `key`, or `default` when absent (`V: Copy`).
+pub fn OrderedMap<K, V: Copy>.get_or(self: &Self, key: &K, default: V): V {
+    if let v = self.get(key) {
+        unsafe {
+            let p = &raw *v;
+            return p.read();
+        }
+    }
+    return move default;
+}
+
+fn leftmost_leaf<K, V>(root: u8*, height: u16): u8* {
+    var cur = root;
+    var h = height;
+    while (h > 0) {
+        unsafe {
+            cur = (*internal_of<K, V>(cur)).edges[0];
+        }
+        h -= 1;
+    }
+    return cur;
+}
+
+fn rightmost_leaf<K, V>(root: u8*, height: u16): u8* {
+    var cur = root;
+    var h = height;
+    while (h > 0) {
+        let lp = leaf_of<K, V>(cur, h);
+        unsafe {
+            let idx = (*lp).len as usize;
+            cur = (*internal_of<K, V>(cur)).edges[idx];
+        }
+        h -= 1;
+    }
+    return cur;
+}
+
+/// Returns references to the smallest key and its value, or `null` when empty.
+pub fn OrderedMap.first(self: &Self): (&K, &V)? from self {
+    if (self.root == null_ptr()) {
+        return null;
+    }
+    let leaf = leftmost_leaf<K, V>(self.root, self.height);
+    let lp = leaf_of<K, V>(leaf, 0);
+    unsafe {
+        if ((*lp).len == 0) {
+            return null;
+        }
+        return (&*key_ptr(lp, 0), &*val_const_ptr(lp, 0));
+    }
+}
+
+/// Returns references to the largest key and its value, or `null` when empty.
+pub fn OrderedMap.last(self: &Self): (&K, &V)? from self {
+    if (self.root == null_ptr()) {
+        return null;
+    }
+    let leaf = rightmost_leaf<K, V>(self.root, self.height);
+    let lp = leaf_of<K, V>(leaf, 0);
+    unsafe {
+        let n = (*lp).len as usize;
+        if (n == 0) {
+            return null;
+        }
+        return (&*key_ptr(lp, n - 1), &*val_const_ptr(lp, n - 1));
+    }
+}
+
+/// Inserts `entry` into `node` when it has spare capacity (`len < CAPACITY`).
+fn insert_nonfull<K, V>(
+    node: u8*,
+    height: u16,
+    idx: usize,
+    key: K,
+    val: V,
+    right_child: u8*
+) {
+    let lp = leaf_of<K, V>(node, height);
+    unsafe {
+        let n = (*lp).len as usize;
+        let tail = n - idx;
+        copy_keys(lp, idx, lp, idx + 1, tail);
+        copy_vals(lp, idx, lp, idx + 1, tail);
+        write_kv(lp, idx, move key, move val);
+        (*lp).len = (n + 1) as u16;
+        if (height > 0) {
+            let ip = internal_of<K, V>(node);
+            let etail = n - idx;
+            copy_edges(ip, idx + 1, ip, idx + 2, etail);
+            (*ip).edges[idx + 1] = right_child;
+            sync_children(ip, node, height, idx + 1, n + 1);
+        }
+    }
+}
+
+/// Splits full `node` (`len == CAPACITY`) while inserting `(key, val, right_child)` at `idx`
+/// using pre-allocated `right_node` (`len = 5` on left, median returned, `len = 6` on right).
+fn split_node<K, V>(
+    node: u8*,
+    height: u16,
+    idx: usize,
+    key: K,
+    val: V,
+    right_child: u8*,
+    right_node: u8*
+): (K, V, u8*) {
+    let lp = leaf_of<K, V>(node, height);
+    let rlp = leaf_of<K, V>(right_node, height);
+    unsafe {
+        (*rlp).len = (CAPACITY - MIN_KEYS) as u16;
+        (*lp).len = MIN_KEYS as u16;
+        if (idx < MIN_KEYS) {
+            copy_keys(lp, MIN_KEYS, rlp, 0, CAPACITY - MIN_KEYS);
+            copy_vals(lp, MIN_KEYS, rlp, 0, CAPACITY - MIN_KEYS);
+            let med_k = read_k(lp, MIN_KEYS - 1);
+            let med_v = read_v(lp, MIN_KEYS - 1);
+            let shift = (MIN_KEYS - 1) - idx;
+            copy_keys(lp, idx, lp, idx + 1, shift);
+            copy_vals(lp, idx, lp, idx + 1, shift);
+            write_kv(lp, idx, move key, move val);
+            if (height > 0) {
+                let ip = internal_of<K, V>(node);
+                let rip = internal_of<K, V>(right_node);
+                copy_edges(ip, MIN_KEYS, rip, 0, MAX_CHILDREN - MIN_KEYS);
+                let eshift = (MIN_KEYS - 1) - idx;
+                copy_edges(ip, idx + 1, ip, idx + 2, eshift);
+                (*ip).edges[idx + 1] = right_child;
+                sync_children(ip, node, height, idx + 1, MIN_KEYS);
+                sync_children(rip, right_node, height, 0, CAPACITY - MIN_KEYS);
+            }
+            return (move med_k, move med_v, right_node);
+        }
+        if (idx == MIN_KEYS) {
+            copy_keys(lp, MIN_KEYS, rlp, 0, CAPACITY - MIN_KEYS);
+            copy_vals(lp, MIN_KEYS, rlp, 0, CAPACITY - MIN_KEYS);
+            if (height > 0) {
+                let ip = internal_of<K, V>(node);
+                let rip = internal_of<K, V>(right_node);
+                (*rip).edges[0] = right_child;
+                copy_edges(ip, MIN_KEYS + 1, rip, 1, CAPACITY - MIN_KEYS);
+                sync_children(rip, right_node, height, 0, CAPACITY - MIN_KEYS);
+            }
+            return (move key, move val, right_node);
+        }
+        // idx > MIN_KEYS: left keeps 0..5, median is old slot 5, right gets old 6..11 + new entry.
+        let ridx = idx - (MIN_KEYS + 1);
+        let med_k = read_k(lp, MIN_KEYS);
+        let med_v = read_v(lp, MIN_KEYS);
+        copy_keys(lp, MIN_KEYS + 1, rlp, 0, ridx);
+        copy_vals(lp, MIN_KEYS + 1, rlp, 0, ridx);
+        write_kv(rlp, ridx, move key, move val);
+        copy_keys(lp, idx, rlp, ridx + 1, CAPACITY - idx);
+        copy_vals(lp, idx, rlp, ridx + 1, CAPACITY - idx);
+        if (height > 0) {
+            let ip = internal_of<K, V>(node);
+            let rip = internal_of<K, V>(right_node);
+            copy_edges(ip, MIN_KEYS + 1, rip, 0, ridx + 1);
+            (*rip).edges[ridx + 1] = right_child;
+            copy_edges(ip, idx + 1, rip, ridx + 2, CAPACITY - idx);
+            sync_children(rip, right_node, height, 0, CAPACITY - MIN_KEYS);
+        }
+        return (move med_k, move med_v, right_node);
+    }
+}
+
+struct InsertOutcome<V> {
+    node: u8*;
+    height: u16;
+    idx: usize;
+    old: V?;
+}
+
+/// Inserts or replaces `(key, value)`; sets `old` on replacement and leaves the tree
+/// untouched when `AllocError` is returned.
+fn OrderedMap.try_insert_inner(self: &mut Self, key: K, value: V): InsertOutcome<V> fails AllocError {
+    if (self.root == null_ptr()) {
+        let leaf = try alloc_leaf<K, V>(&self.alloc);
+        let lp = leaf_of<K, V>(leaf, 0);
+        write_kv(lp, 0, move key, move value);
+        unsafe {
+            (*lp).len = 1;
+        }
+        self.root = leaf;
+        self.height = 0;
+        self.count = 1;
+        return ok(InsertOutcome<V> { node: leaf, height: 0, idx: 0, old: null });
+    }
+    var cur = self.root;
+    var h = self.height;
+    var idx: usize = 0;
+    while (true) {
+        let lp = leaf_of<K, V>(cur, h);
+        let res = search_node<K, V>(lp, &key);
+        if (res.0) {
+            var replaced: V? = null;
+            unsafe {
+                replaced = memory::replace(&mut *val_ptr(lp, res.1), move value);
+            }
+            return ok(
+                InsertOutcome<V> { node: cur, height: h, idx: res.1, old: move replaced }
+            );
+        }
+        idx = res.1;
+        if (h == 0) {
+            break;
+        }
+        unsafe {
+            cur = (*internal_of<K, V>(cur)).edges[idx];
+        }
+        h -= 1;
+    }
+    // Count consecutive full ancestors from `cur` to know exact node allocations before mutating.
+    var splits: usize = 0;
+    var walk = cur;
+    var walk_h: u16 = 0;
+    while (walk != null_ptr()) {
+        let wlp = leaf_of<K, V>(walk, walk_h);
+        unsafe {
+            if (((*wlp).len as usize) < CAPACITY) {
+                break;
+            }
+            walk = (*wlp).parent;
+        }
+        splits += 1;
+        walk_h += 1;
+    }
+    if (splits == 0) {
+        insert_nonfull(cur, 0, idx, move key, move value, null_ptr());
+        self.count += 1;
+        return ok(InsertOutcome<V> { node: cur, height: 0, idx: idx, old: null });
+    }
+    let root_split = walk == null_ptr();
+    let total_allocs = splits + if (root_split) { 1 } else { 0 };
+    var pool: u8*[32] = [null_ptr(); 32];
+    var allocated: usize = 0;
+    while (allocated < total_allocs) {
+        let alloc_res = if (allocated == 0) {
+            alloc_leaf<K, V>(&self.alloc)
+        } else {
+            alloc_internal<K, V>(&self.alloc)
+        };
+        match alloc_res {
+            ok(p) => {
+                pool[allocated] = p;
+                allocated += 1;
+            },
+            err(e) => {
+                var back = allocated;
+                while (back > 0) {
+                    back -= 1;
+                    let ph: u16 = if (back == 0) { 0 } else { 1 };
+                    free_node<K, V>(&self.alloc, pool[back], ph);
+                }
+                return err(e);
+            },
+        }
+    }
+    var cur_node = cur;
+    var cur_h: u16 = 0;
+    var ins_idx = idx;
+    var carry_k = move key;
+    var carry_v = move value;
+    var carry_child = null_ptr();
+    var placed_node = null_ptr();
+    var placed_h: u16 = 0;
+    var placed_idx: usize = 0;
+    var placed = false;
+    var step: usize = 0;
+    while (step < splits) {
+        let lp = leaf_of<K, V>(cur_node, cur_h);
+        var p: u8* = null_ptr();
+        var pidx: usize = 0;
+        unsafe {
+            p = (*lp).parent;
+            pidx = (*lp).parent_idx as usize;
+        }
+        let split_res = split_node(
+            cur_node,
+            cur_h,
+            ins_idx,
+            move carry_k,
+            move carry_v,
+            carry_child,
+            pool[step]
+        );
+        if (!placed) {
+            if (ins_idx < MIN_KEYS) {
+                placed_node = cur_node;
+                placed_h = cur_h;
+                placed_idx = ins_idx;
+                placed = true;
+            } else if (ins_idx > MIN_KEYS) {
+                placed_node = pool[step];
+                placed_h = cur_h;
+                placed_idx = ins_idx - (MIN_KEYS + 1);
+                placed = true;
+            }
+        }
+        carry_k = move split_res.0;
+        carry_v = move split_res.1;
+        carry_child = split_res.2;
+        cur_node = p;
+        cur_h += 1;
+        ins_idx = pidx;
+        step += 1;
+    }
+    if (root_split) {
+        let new_root = pool[splits];
+        let old_root = self.root;
+        let old_h = self.height;
+        let rlp = leaf_of<K, V>(new_root, old_h + 1);
+        let rip = internal_of<K, V>(new_root);
+        write_kv(rlp, 0, move carry_k, move carry_v);
+        unsafe {
+            (*rlp).len = 1;
+            (*rip).edges[0] = old_root;
+            (*rip).edges[1] = carry_child;
+        }
+        set_child_parent<K, V>(old_root, old_h, new_root, 0);
+        set_child_parent<K, V>(carry_child, old_h, new_root, 1);
+        self.root = new_root;
+        self.height = old_h + 1;
+        if (!placed) {
+            placed_node = new_root;
+            placed_h = old_h + 1;
+            placed_idx = 0;
+        }
+    } else {
+        insert_nonfull(cur_node, cur_h, ins_idx, move carry_k, move carry_v, carry_child);
+        if (!placed) {
+            placed_node = cur_node;
+            placed_h = cur_h;
+            placed_idx = ins_idx;
+        }
+    }
+    self.count += 1;
+    return ok(
+        InsertOutcome<V> { node: placed_node, height: placed_h, idx: placed_idx, old: null }
+    );
+}
+
+/// Inserts `(key, value)` into the map; returns the previous value if `key` was present (the
+/// existing stored key is kept and `key` is dropped). Panics if allocation fails.
+pub fn OrderedMap.insert(self: &mut Self, key: K, value: V): V? {
+    match self.try_insert_inner(move key, move value) {
+        ok(res) => {
+            return move res.old;
+        },
+        err(_) => {
+            while (true) {
+                assert(false, "OrderedMap: allocation failed");
+            }
+        },
+    }
+}
+
+/// Inserts `(key, value)` into the map, returning `AllocError` if allocation fails (leaving the
+/// map unchanged and dropping `key` / `value`).
+pub fn OrderedMap.try_insert(self: &mut Self, key: K, value: V) fails AllocError {
+    let outcome = try self.try_insert_inner(move key, move value);
+    discard move outcome;
+    return ok();
+}
+
+/// Cursor updated in place by `rebalance_after_leaf_erase` when `retain` deletes an element.
+struct Cursor {
+    node: u8*;
+    idx: usize;
+    height: u16;
+}
+
+/// Rebalances `leaf` (`h == 0`) upward after one element was removed, keeping `cursor` pointing
+/// to the next unvisited entry when `track` is true.
+fn OrderedMap.rebalance_after_remove(
+    self: &mut Self,
+    start_node: u8*,
+    track: bool,
+    cur: &mut Cursor
+) {
+    var node = start_node;
+    var h: u16 = 0;
+    while (true) {
+        let lp = leaf_of<K, V>(node, h);
+        unsafe {
+            let n = (*lp).len as usize;
+            if (node == self.root) {
+                if (n == 0) {
+                    if (h == 0) {
+                        free_node<K, V>(&self.alloc, node, 0);
+                        self.root = null_ptr();
+                        self.height = 0;
+                        if (track) {
+                            cur.node = null_ptr();
+                            cur.idx = 0;
+                            cur.height = 0;
+                        }
+                    } else {
+                        let only_child = (*internal_of<K, V>(node)).edges[0];
+                        free_node<K, V>(&self.alloc, node, h);
+                        self.root = only_child;
+                        self.height = h - 1;
+                        set_child_parent<K, V>(only_child, h - 1, null_ptr(), 0);
+                        if (track && cur.node == node) {
+                            cur.node = null_ptr();
+                            cur.idx = 0;
+                            cur.height = 0;
+                        }
+                    }
+                }
+                return;
+            }
+            if (n >= MIN_KEYS) {
+                return;
+            }
+            let parent = (*lp).parent;
+            let pidx = (*lp).parent_idx as usize;
+            let plp = leaf_of<K, V>(parent, h + 1);
+            let pip = internal_of<K, V>(parent);
+            let plen = (*plp).len as usize;
+            // Prefer borrowing from left sibling first (only shifts right sibling when needed).
+            if (pidx > 0) {
+                let left = (*pip).edges[pidx - 1];
+                let llp = leaf_of<K, V>(left, h);
+                let llen = (*llp).len as usize;
+                if (llen > MIN_KEYS) {
+                    copy_keys(lp, 0, lp, 1, n);
+                    copy_vals(lp, 0, lp, 1, n);
+                    write_kv(lp, 0, read_k(plp, pidx - 1), read_v(plp, pidx - 1));
+                    (*lp).len = (n + 1) as u16;
+                    write_kv(
+                        plp,
+                        pidx - 1,
+                        read_k(llp, llen - 1),
+                        read_v(llp, llen - 1)
+                    );
+                    (*llp).len = (llen - 1) as u16;
+                    if (h > 0) {
+                        let ip = internal_of<K, V>(node);
+                        let lip = internal_of<K, V>(left);
+                        copy_edges(ip, 0, ip, 1, n + 1);
+                        (*ip).edges[0] = (*lip).edges[llen];
+                        sync_children(ip, node, h, 0, n + 1);
+                    }
+                    if (track) {
+                        if (cur.node == node) {
+                            cur.idx += 1;
+                        } else if (cur.node == parent && cur.idx == pidx - 1) {
+                            cur.node = node;
+                            cur.idx = 0;
+                            cur.height = h;
+                        } else if (cur.node == left && cur.idx == llen - 1) {
+                            cur.node = parent;
+                            cur.idx = pidx - 1;
+                            cur.height = h + 1;
+                        }
+                    }
+                    return;
+                }
+            }
+            if (pidx < plen) {
+                let right = (*pip).edges[pidx + 1];
+                let rlp = leaf_of<K, V>(right, h);
+                let rlen = (*rlp).len as usize;
+                if (rlen > MIN_KEYS) {
+                    write_kv(lp, n, read_k(plp, pidx), read_v(plp, pidx));
+                    (*lp).len = (n + 1) as u16;
+                    write_kv(plp, pidx, read_k(rlp, 0), read_v(rlp, 0));
+                    copy_keys(rlp, 1, rlp, 0, rlen - 1);
+                    copy_vals(rlp, 1, rlp, 0, rlen - 1);
+                    (*rlp).len = (rlen - 1) as u16;
+                    if (h > 0) {
+                        let ip = internal_of<K, V>(node);
+                        let rip = internal_of<K, V>(right);
+                        (*ip).edges[n + 1] = (*rip).edges[0];
+                        copy_edges(rip, 1, rip, 0, rlen);
+                        sync_children(ip, node, h, n + 1, n + 1);
+                        sync_children(rip, right, h, 0, rlen - 1);
+                    }
+                    if (track) {
+                        if (cur.node == parent && cur.idx == pidx) {
+                            cur.node = node;
+                            cur.idx = n;
+                            cur.height = h;
+                        } else if (cur.node == right) {
+                            if (cur.idx == 0) {
+                                cur.node = parent;
+                                cur.idx = pidx;
+                                cur.height = h + 1;
+                            } else {
+                                cur.idx -= 1;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+            // Merge with a sibling: left + node when pidx > 0, else node + right.
+            var keep_node = node;
+            var drop_node = node;
+            var sep: usize = 0;
+            if (pidx > 0) {
+                keep_node = (*pip).edges[pidx - 1];
+                drop_node = node;
+                sep = pidx - 1;
+            } else {
+                keep_node = node;
+                drop_node = (*pip).edges[pidx + 1];
+                sep = pidx;
+            }
+            let klp = leaf_of<K, V>(keep_node, h);
+            let dlp = leaf_of<K, V>(drop_node, h);
+            let klen = (*klp).len as usize;
+            let dlen = (*dlp).len as usize;
+            if (track) {
+                if (cur.node == drop_node) {
+                    cur.node = keep_node;
+                    cur.idx = klen + 1 + cur.idx;
+                } else if (cur.node == parent) {
+                    if (cur.idx == sep) {
+                        cur.node = keep_node;
+                        cur.idx = klen;
+                        cur.height = h;
+                    } else if (cur.idx > sep) {
+                        cur.idx -= 1;
+                    }
+                }
+            }
+            write_kv(klp, klen, read_k(plp, sep), read_v(plp, sep));
+            copy_keys(dlp, 0, klp, klen + 1, dlen);
+            copy_vals(dlp, 0, klp, klen + 1, dlen);
+            (*klp).len = (klen + 1 + dlen) as u16;
+            if (h > 0) {
+                let kip = internal_of<K, V>(keep_node);
+                let dip = internal_of<K, V>(drop_node);
+                copy_edges(dip, 0, kip, klen + 1, dlen + 1);
+                sync_children(kip, keep_node, h, klen + 1, klen + 1 + dlen);
+            }
+            free_node<K, V>(&self.alloc, drop_node, h);
+            let pshift = (plen - 1) - sep;
+            copy_keys(plp, sep + 1, plp, sep, pshift);
+            copy_vals(plp, sep + 1, plp, sep, pshift);
+            copy_edges(pip, sep + 2, pip, sep + 1, pshift);
+            (*plp).len = (plen - 1) as u16;
+            sync_children(pip, parent, h + 1, sep, plen - 1);
+            node = parent;
+            h += 1;
+        }
+    }
+}
+
+/// Removes entry `(node, h, idx)`, returns `(K, V)`, and updates `cur` if `track` is true.
+fn OrderedMap.erase_at(
+    self: &mut Self,
+    node: u8*,
+    h: u16,
+    idx: usize,
+    track: bool,
+    cur: &mut Cursor
+): (K, V) {
+    let lp = leaf_of<K, V>(node, h);
+    unsafe {
+        let out_k = read_k(lp, idx);
+        let out_v = read_v(lp, idx);
+        if (h == 0) {
+            let n = (*lp).len as usize;
+            copy_keys(lp, idx + 1, lp, idx, (n - 1) - idx);
+            copy_vals(lp, idx + 1, lp, idx, (n - 1) - idx);
+            (*lp).len = (n - 1) as u16;
+            self.count -= 1;
+            if (track && cur.node == node && cur.idx > idx) {
+                cur.idx -= 1;
+            }
+            self.rebalance_after_remove(node, track, cur);
+            return (move out_k, move out_v);
+        }
+        // Internal node: replace with rightmost entry of left child (predecessor), then remove leaf end.
+        let ip = internal_of<K, V>(node);
+        let pred_leaf = rightmost_leaf<K, V>((*ip).edges[idx], h - 1);
+        let plp = leaf_of<K, V>(pred_leaf, 0);
+        let pn = (*plp).len as usize;
+        let pk = read_k(plp, pn - 1);
+        let pv = read_v(plp, pn - 1);
+        write_kv(lp, idx, move pk, move pv);
+        (*plp).len = (pn - 1) as u16;
+        self.count -= 1;
+        self.rebalance_after_remove(pred_leaf, track, cur);
+        return (move out_k, move out_v);
+    }
+}
+
+/// Removes `key` from the map and returns `(stored_key, value)`, or `null` when absent.
+pub fn OrderedMap.remove_entry(self: &mut Self, key: &K): (K, V)? {
+    if let pos = self.find_slot(key) {
+        var dummy = Cursor { node: null_ptr(), idx: 0, height: 0 };
+        return self.erase_at(pos.0, pos.1, pos.2, false, &mut dummy);
+    }
+    return null;
+}
+
+/// Removes `key` from the map and returns its value, or `null` when absent. The stored key is
+/// dropped.
+pub fn OrderedMap.remove(self: &mut Self, key: &K): V? {
+    if let kv = self.remove_entry(key) {
+        let pair = move kv;
+        return move pair.1;
+    }
+    return null;
+}
+
+/// Removes and returns the smallest `(key, value)` entry, or `null` when empty.
+pub fn OrderedMap.pop_first(self: &mut Self): (K, V)? {
+    if (self.root == null_ptr()) {
+        return null;
+    }
+    let leaf = leftmost_leaf<K, V>(self.root, self.height);
+    var dummy = Cursor { node: null_ptr(), idx: 0, height: 0 };
+    return self.erase_at(leaf, 0, 0, false, &mut dummy);
+}
+
+/// Removes and returns the largest `(key, value)` entry, or `null` when empty.
+pub fn OrderedMap.pop_last(self: &mut Self): (K, V)? {
+    if (self.root == null_ptr()) {
+        return null;
+    }
+    let leaf = rightmost_leaf<K, V>(self.root, self.height);
+    let lp = leaf_of<K, V>(leaf, 0);
+    unsafe {
+        let last_idx = ((*lp).len as usize) - 1;
+        var dummy = Cursor { node: null_ptr(), idx: 0, height: 0 };
+        return self.erase_at(leaf, 0, last_idx, false, &mut dummy);
+    }
+}
+
+/// Removes and drops every entry and frees all nodes.
+pub fn OrderedMap.clear(self: &mut Self) {
+    if (self.root == null_ptr()) {
+        return;
+    }
+    var cur = leftmost_leaf<K, V>(self.root, self.height);
+    var h: u16 = 0;
+    var idx: usize = 0;
+    while (cur != null_ptr()) {
+        let lp = leaf_of<K, V>(cur, h);
+        unsafe {
+            let n = (*lp).len as usize;
+            if (idx < n) {
+                let dk = read_k(lp, idx);
+                let dv = read_v(lp, idx);
+                discard move dk;
+                discard move dv;
+                if (h > 0) {
+                    cur = leftmost_leaf<K, V>(
+                        (*internal_of<K, V>(cur)).edges[idx + 1],
+                        h - 1
+                    );
+                    h = 0;
+                    idx = 0;
+                    continue;
+                }
+                idx += 1;
+            }
+            if (idx >= n) {
+                let p = (*lp).parent;
+                let pidx = (*lp).parent_idx as usize;
+                free_node<K, V>(&self.alloc, cur, h);
+                cur = p;
+                idx = pidx;
+                h += 1;
+            }
+        }
+    }
+    self.root = null_ptr();
+    self.count = 0;
+    self.height = 0;
+}
+
+/// Advances an in-order B-tree cursor past `(node, h, idx)` to the next entry, or sets
+/// `cur.node = null` at the end of the tree.
+fn advance_cursor<K, V>(cur: &mut Cursor) {
+    if (cur.node == null_ptr()) {
+        return;
+    }
+    let lp = leaf_of<K, V>(cur.node, cur.height);
+    unsafe {
+        if (cur.height > 0) {
+            let child = (*internal_of<K, V>(cur.node)).edges[cur.idx + 1];
+            cur.node = leftmost_leaf<K, V>(child, cur.height - 1);
+            cur.height = 0;
+            cur.idx = 0;
+            return;
+        }
+        cur.idx += 1;
+        while (cur.node != null_ptr()) {
+            let clp = leaf_of<K, V>(cur.node, cur.height);
+            let n = (*clp).len as usize;
+            if (cur.idx < n) {
+                return;
+            }
+            cur.idx = (*clp).parent_idx as usize;
+            cur.node = (*clp).parent;
+            cur.height += 1;
+        }
+    }
+}
+
+fn OrderedMap.erase_step(self: &mut Self, cur: &mut Cursor) {
+    let del_node = cur.node;
+    let del_h = cur.height;
+    let del_idx = cur.idx;
+    advance_cursor<K, V>(cur);
+    let gone = self.erase_at(del_node, del_h, del_idx, true, cur);
+    discard move gone;
+}
+
+/// Keeps only the entries where `keep(&k, &mut v)` returns `true` (visited in ascending key
+/// order), dropping all others in place without allocating.
+pub fn OrderedMap.retain<F: FnMut(&K, &mut V): bool>(self: &mut Self, keep: F) {
+    if (self.root == null_ptr()) {
+        return;
+    }
+    var pred = move keep;
+    var cur = Cursor {
+        node: leftmost_leaf<K, V>(self.root, self.height),
+        idx: 0,
+        height: 0,
+    };
+    while (cur.node != null_ptr()) {
+        let lp = leaf_of<K, V>(cur.node, cur.height);
+        var keep_entry = false;
+        unsafe {
+            keep_entry = pred(&*key_ptr(lp, cur.idx), &mut *val_ptr(lp, cur.idx));
+        }
+        if (keep_entry) {
+            advance_cursor<K, V>(&mut cur);
+        } else {
+            self.erase_step(&mut cur);
+        }
+    }
+}
+
+/// Keeps only the entries where `keep(&k)` returns `true` (visited in ascending key order),
+/// dropping all others in place without allocating.
+pub fn OrderedMap.retain_keys<F: FnMut(&K): bool>(self: &mut Self, keep: F) {
+    if (self.root == null_ptr()) {
+        return;
+    }
+    var pred = move keep;
+    var cur = Cursor {
+        node: leftmost_leaf<K, V>(self.root, self.height),
+        idx: 0,
+        height: 0,
+    };
+    while (cur.node != null_ptr()) {
+        let lp = leaf_of<K, V>(cur.node, cur.height);
+        var keep_entry = false;
+        unsafe {
+            keep_entry = pred(&*key_ptr(lp, cur.idx));
+        }
+        if (keep_entry) {
+            advance_cursor<K, V>(&mut cur);
+        } else {
+            self.erase_step(&mut cur);
+        }
+    }
+}
+
+/// Moves every entry of `other` into `self` (updating values for existing keys). Panics on OOM.
+pub fn OrderedMap.extend(self: &mut Self, other: OrderedMap<K, V>) {
+    var d = move other;
+    for (kv in d.drain()) {
+        let entry = move kv;
+        let old = self.insert(move entry.0, move entry.1);
+        discard move old;
+    }
+}
+
+/// Moves every entry of `other` into `self`, returning `AllocError` if any insertion fails
+/// (remaining entries in `other` are dropped on error).
+pub fn OrderedMap.try_extend(self: &mut Self, other: OrderedMap<K, V>) fails AllocError {
+    var d = move other;
+    for (kv in d.drain()) {
+        let entry = move kv;
+        try self.try_insert(move entry.0, move entry.1);
+    }
+    return ok();
+}
+
+/// One key's slot in an `OrderedMap` after lookup (`OrderedMap.entry`).
+pub ref struct OrderedMapEntry<K: ops::Eq + ops::Order, V> {
+    map: &mut OrderedMap<K, V>;
+    wanted: K?;
+    node: u8*;
+    height: u16;
+    idx: usize;
+    occupied: bool;
+}
+
+/// Probes `self` once for `key` and returns an entry handle to inspect, insert, or modify.
+pub fn OrderedMap.entry(self: &mut Self, key: K): OrderedMapEntry<K, V> from self {
+    if let pos = self.find_slot(&key) {
+        return OrderedMapEntry<K, V> {
+            map: &mut *self,
+            wanted: null,
+            node: pos.0,
+            height: pos.1,
+            idx: pos.2,
+            occupied: true,
+        };
+    }
+    return OrderedMapEntry<K, V> {
+        map: &mut *self,
+        wanted: move key,
+        node: null_ptr(),
+        height: 0,
+        idx: 0,
+        occupied: false,
+    };
+}
+
+/// True when the key is already stored.
+pub fn OrderedMapEntry.is_occupied(self: &Self): bool {
+    return self.occupied;
+}
+
+/// True when the key is not stored.
+pub fn OrderedMapEntry.is_vacant(self: &Self): bool {
+    return !self.occupied;
+}
+
+fn OrderedMapEntry.stored(self: &mut Self): &mut V from self {
+    assert(self.occupied, "OrderedMap: entry is vacant");
+    let lp = leaf_of<K, V>(self.node, self.height);
+    unsafe {
+        return &mut *val_ptr(lp, self.idx);
+    }
+}
+
+fn OrderedMapEntry.try_fill(self: &mut Self, value: V) fails AllocError {
+    if (self.occupied) {
+        return ok();
+    }
+    if let key = memory::replace(&mut self.wanted, null) {
+        let map = &mut *self.map;
+        let loc = match map.try_insert_inner(move key, move value) {
+            ok(p) => move p,
+            err(e) => {
+                // Re-insert failed before mutation; `key` / `value` are dropped cleanly.
+                return err(e);
+            },
+        };
+        self.node = loc.node;
+        self.height = loc.height;
+        self.idx = loc.idx;
+        self.occupied = true;
+    }
+    return ok();
+}
+
+/// Returns a mutable reference to the entry's value, inserting `default` if vacant.
+pub fn OrderedMapEntry.or_insert(self: &mut Self, default: V): &mut V from self {
+    let ok_flag = match self.try_fill(move default) {
+        ok() => true,
+        err(_) => false,
+    };
+    assert(ok_flag, "OrderedMap: allocation failed");
+    return self.stored();
+}
+
+/// Inserts `default` if vacant, returning `AllocError` if allocation fails.
+pub fn OrderedMapEntry.try_or_insert(self: &mut Self, default: V): &mut V fails AllocError from self {
+    try self.try_fill(move default);
+    return ok(self.stored());
+}
+
+/// Returns a mutable reference to the entry's value, calling `f()` only when vacant.
+pub fn OrderedMapEntry.or_insert_with<F: FnOnce(): V>(self: &mut Self, f: F): &mut V from self {
+    if (!self.occupied) {
+        let make = move f;
+        let v = make();
+        let ok_flag = match self.try_fill(move v) {
+            ok() => true,
+            err(_) => false,
+        };
+        assert(ok_flag, "OrderedMap: allocation failed");
+    }
+    return self.stored();
+}
+
+/// Returns a mutable reference to the stored value if occupied, or `null` when vacant.
+pub fn OrderedMapEntry.get_mut(self: &mut Self): &mut V? from self {
+    if (!self.occupied) {
+        return null;
+    }
+    return self.stored();
+}
+
+/// Calls `f` with a mutable reference to the stored value if occupied.
+pub fn OrderedMapEntry.and_modify<F: FnOnce(&mut V)>(self: &mut Self, f: F) {
+    if (self.occupied) {
+        let change = move f;
+        change(self.stored());
+    }
+}
+
+/// Sets the entry's value to `value` and returns any previously stored value.
+pub fn OrderedMapEntry.insert(self: &mut Self, value: V): V? {
+    if (self.occupied) {
+        return memory::replace(self.stored(), move value);
+    }
+    let ok_flag = match self.try_fill(move value) {
+        ok() => true,
+        err(_) => false,
+    };
+    assert(ok_flag, "OrderedMap: allocation failed");
+    return null;
+}
+
+/// Removes the stored entry if occupied and returns its value, keeping the key in the entry handle.
+pub fn OrderedMapEntry.remove(self: &mut Self): V? {
+    if (!self.occupied) {
+        return null;
+    }
+    let map = &mut *self.map;
+    var dummy = Cursor { node: null_ptr(), idx: 0, height: 0, };
+    let pair = map.erase_at(self.node, self.height, self.idx, false, &mut dummy);
+    self.wanted = move pair.0;
+    self.node = null_ptr();
+    self.height = 0;
+    self.idx = 0;
+    self.occupied = false;
+    return move pair.1;
+}
+
+/// Retreats an in-order B-tree cursor one step backward to the predecessor entry, or sets
+/// `cur.node = null` when passing the beginning of the tree.
+fn retreat_cursor<K, V>(cur: &mut Cursor) {
+    if (cur.node == null_ptr()) {
+        return;
+    }
+    unsafe {
+        if (cur.height > 0) {
+            let child = (*internal_of<K, V>(cur.node)).edges[cur.idx];
+            cur.node = rightmost_leaf<K, V>(child, cur.height - 1);
+            cur.height = 0;
+            let n = (*leaf_of<K, V>(cur.node, 0)).len as usize;
+            cur.idx = n - 1;
+            return;
+        }
+        if (cur.idx > 0) {
+            cur.idx -= 1;
+            return;
+        }
+        while (cur.node != null_ptr()) {
+            let clp = leaf_of<K, V>(cur.node, cur.height);
+            let pidx = (*clp).parent_idx as usize;
+            cur.node = (*clp).parent;
+            cur.height += 1;
+            if (cur.node != null_ptr() && pidx > 0) {
+                cur.idx = pidx - 1;
+                return;
+            }
+        }
+    }
+}
+
+/// Finds the first cursor position `>= target` (when `inclusive`) or `> target` (when false).
+fn OrderedMap.seek_lower(self: &Self, target: &K, inclusive: bool): Cursor {
+    if (self.root == null_ptr()) {
+        return Cursor { node: null_ptr(), idx: 0, height: 0, };
+    }
+    var cur = self.root;
+    var h = self.height;
+    var cand = Cursor { node: null_ptr(), idx: 0, height: 0, };
+    var has_cand = false;
+    while (true) {
+        let lp = leaf_of<K, V>(cur, h);
+        let res = search_node<K, V>(lp, target);
+        if (res.0) {
+            var pos = Cursor { node: cur, idx: res.1, height: h, };
+            if (!inclusive) {
+                advance_cursor<K, V>(&mut pos);
+            }
+            return pos;
+        }
+        unsafe {
+            let n = (*lp).len as usize;
+            if (h == 0) {
+                if (res.1 < n) {
+                    return Cursor { node: cur, idx: res.1, height: 0, };
+                }
+                if (has_cand) {
+                    return cand;
+                }
+                return Cursor { node: null_ptr(), idx: 0, height: 0, };
+            }
+            if (res.1 < n) {
+                cand = Cursor { node: cur, idx: res.1, height: h, };
+                has_cand = true;
+            }
+            cur = (*internal_of<K, V>(cur)).edges[res.1];
+            h -= 1;
+        }
+    }
+    return Cursor { node: null_ptr(), idx: 0, height: 0, };
+}
+
+fn borrow_pair<K: ops::Eq + ops::Order, V>(
+    _map: &OrderedMap<K, V>,
+    lp: LeafNode<K, V>*,
+    idx: usize
+): (&K, &V) from _map {
+    unsafe {
+        return (&*key_ptr(lp, idx), &*val_const_ptr(lp, idx));
+    }
+}
+
+/// Forward iterator yielding `(&K, &V)` pairs in ascending key order.
+pub ref struct OrderedMapIter<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    map: &OrderedMap<K, V>;
+    node: u8*;
+    idx: usize;
+    height: u16;
+}
+
+type OrderedMapIter.Item = (&K, &V);
+
+/// Returns an iterator yielding `(&K, &V)` pairs in ascending key order.
+pub fn OrderedMap.iter(self: &Self): OrderedMapIter<K, V> from self {
+    if (self.root == null_ptr()) {
+        return OrderedMapIter<K, V> { map: &*self, node: null_ptr(), idx: 0, height: 0, };
+    }
+    return OrderedMapIter<K, V> {
+        map: &*self,
+        node: leftmost_leaf<K, V>(self.root, self.height),
+        idx: 0,
+        height: 0,
+    };
+}
+
+/// Returns the next `(&K, &V)` without advancing the iterator, or `null` at the end.
+pub fn OrderedMapIter.peek(self: &Self): (&K, &V)? from self.map {
+    if (self.node == null_ptr()) {
+        return null;
+    }
+    let lp = leaf_of<K, V>(self.node, self.height);
+    return borrow_pair<K, V>(self.map, lp, self.idx);
+}
+
+/// Advances the iterator and returns the next `(&K, &V)`, or `null` at the end.
+pub fn OrderedMapIter.next(self: &mut Self): (&K, &V)? from self.map {
+    if (self.node == null_ptr()) {
+        return null;
+    }
+    let lp = leaf_of<K, V>(self.node, self.height);
+    let slot = self.idx;
+    var cur = Cursor { node: self.node, idx: self.idx, height: self.height, };
+    advance_cursor<K, V>(&mut cur);
+    self.node = cur.node;
+    self.idx = cur.idx;
+    self.height = cur.height;
+    return borrow_pair<K, V>(self.map, lp, slot);
+}
+
+/// Reverse iterator yielding `(&K, &V)` pairs in descending key order.
+pub ref struct OrderedMapRevIter<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    map: &OrderedMap<K, V>;
+    node: u8*;
+    idx: usize;
+    height: u16;
+}
+
+type OrderedMapRevIter.Item = (&K, &V);
+
+/// Returns a reverse iterator yielding `(&K, &V)` pairs in descending key order.
+pub fn OrderedMap.iter_rev(self: &Self): OrderedMapRevIter<K, V> from self {
+    if (self.root == null_ptr()) {
+        return OrderedMapRevIter<K, V> {
+            map: &*self,
+            node: null_ptr(),
+            idx: 0,
+            height: 0,
+        };
+    }
+    let leaf = rightmost_leaf<K, V>(self.root, self.height);
+    unsafe {
+        let n = (*leaf_of<K, V>(leaf, 0)).len as usize;
+        if (n == 0) {
+            return OrderedMapRevIter<K, V> {
+                map: &*self,
+                node: null_ptr(),
+                idx: 0,
+                height: 0,
+            };
+        }
+        return OrderedMapRevIter<K, V> { map: &*self, node: leaf, idx: n - 1, height: 0, };
+    }
+}
+
+/// Steps backward and returns the next `(&K, &V)` in descending key order, or `null`.
+pub fn OrderedMapRevIter.next(self: &mut Self): (&K, &V)? from self.map {
+    if (self.node == null_ptr()) {
+        return null;
+    }
+    let lp = leaf_of<K, V>(self.node, self.height);
+    let slot = self.idx;
+    var cur = Cursor { node: self.node, idx: self.idx, height: self.height, };
+    retreat_cursor<K, V>(&mut cur);
+    self.node = cur.node;
+    self.idx = cur.idx;
+    self.height = cur.height;
+    return borrow_pair<K, V>(self.map, lp, slot);
+}
+
+/// Forward iterator over entries whose keys fall within `(start, end)` bounds.
+pub ref struct OrderedMapRange<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    map: &OrderedMap<K, V>;
+    node: u8*;
+    idx: usize;
+    height: u16;
+    end: Bound<&K>;
+}
+
+type OrderedMapRange.Item = (&K, &V);
+
+/// Returns an ascending iterator yielding `(&K, &V)` for every key within `start`..`end`.
+/// Yields zero entries when `start > end` or the range is empty.
+pub fn OrderedMap.range(self: &Self, start: Bound<&K>, end: Bound<&K>): OrderedMapRange<K, V> from self, end {
+    if (self.root == null_ptr()) {
+        return OrderedMapRange<K, V> {
+            map: &*self,
+            node: null_ptr(),
+            idx: 0,
+            height: 0,
+            end: move end,
+        };
+    }
+    var cur = Cursor { node: null_ptr(), idx: 0, height: 0, };
+    match start {
+        .unbounded => {
+            cur = Cursor {
+                node: leftmost_leaf<K, V>(self.root, self.height),
+                idx: 0,
+                height: 0,
+            };
+        },
+        .included { value: k } => {
+            cur = self.seek_lower(k, true);
+        },
+        .excluded { value: k } => {
+            cur = self.seek_lower(k, false);
+        },
+    }
+    return OrderedMapRange<K, V> {
+        map: &*self,
+        node: cur.node,
+        idx: cur.idx,
+        height: cur.height,
+        end: move end,
+    };
+}
+
+fn within_upper<K: ops::Eq + ops::Order>(key: &K, end: &Bound<&K>): bool {
+    match *end {
+        .unbounded => {
+            return true;
+        },
+        .included { value: ek } => {
+            return !ops::compare<K>(key, ek).is_gt();
+        },
+        .excluded { value: ek } => {
+            return ops::compare<K>(key, ek).is_lt();
+        },
+    }
+}
+
+/// Advances the range iterator and returns the next in-bounds `(&K, &V)`, or `null`.
+pub fn OrderedMapRange.next(self: &mut Self): (&K, &V)? from self.map {
+    if (self.node == null_ptr()) {
+        return null;
+    }
+    let lp = leaf_of<K, V>(self.node, self.height);
+    let slot = self.idx;
+    unsafe {
+        let kp = key_ptr(lp, slot);
+        if (!within_upper<K>(&*kp, &self.end)) {
+            self.node = null_ptr();
+            return null;
+        }
+    }
+    var cur = Cursor { node: self.node, idx: self.idx, height: self.height, };
+    advance_cursor<K, V>(&mut cur);
+    self.node = cur.node;
+    self.idx = cur.idx;
+    self.height = cur.height;
+    return borrow_pair<K, V>(self.map, lp, slot);
+}
+
+/// Draining iterator that empties an `OrderedMap` and yields every `(K, V)` pair in ascending
+/// key order without rebalancing; any unyielded entries and nodes are dropped/freed on drop.
+pub ref struct OrderedMapDrain<K: ops::Eq + ops::Order, V> impl iter::Iterator {
+    map: &mut OrderedMap<K, V>;
+    cur: u8*;
+    h: u16;
+    idx: usize;
+}
+
+type OrderedMapDrain.Item = (K, V);
+
+/// Empties `self` and returns a draining iterator yielding all `(K, V)` pairs in ascending order.
+pub fn OrderedMap.drain(self: &mut Self): OrderedMapDrain<K, V> from self {
+    let root = self.root;
+    let height = self.height;
+    self.root = null_ptr();
+    self.count = 0;
+    self.height = 0;
+    if (root == null_ptr()) {
+        return OrderedMapDrain<K, V> { map: &mut *self, cur: null_ptr(), h: 0, idx: 0, };
+    }
+    let start = leftmost_leaf<K, V>(root, height);
+    return OrderedMapDrain<K, V> { map: &mut *self, cur: start, h: 0, idx: 0, };
+}
+
+/// Removes and returns the next `(K, V)` pair in ascending key order, or `null` when empty.
+pub fn OrderedMapDrain.next(self: &mut Self): (K, V)? {
+    unsafe {
+        while (self.cur != null_ptr()) {
+            let lp = leaf_of<K, V>(self.cur, self.h);
+            let n = (*lp).len as usize;
+            if (self.idx < n) {
+                let dk = read_k(lp, self.idx);
+                let dv = read_v(lp, self.idx);
+                if (self.h > 0) {
+                    self.cur = leftmost_leaf<K, V>(
+                        (*internal_of<K, V>(self.cur)).edges[self.idx + 1],
+                        self.h - 1
+                    );
+                    self.h = 0;
+                    self.idx = 0;
+                } else {
+                    self.idx += 1;
+                }
+                return (move dk, move dv);
+            }
+            let p = (*lp).parent;
+            let pidx = (*lp).parent_idx as usize;
+            free_node<K, V>(&(*self.map).alloc, self.cur, self.h);
+            self.cur = p;
+            self.idx = pidx;
+            self.h += 1;
+        }
+    }
+    return null;
+}
+
+/// Drops any remaining entries and frees remaining B-tree nodes if the drain stops early.
+drop fn OrderedMapDrain(self: &mut Self) {
+    unsafe {
+        while (self.cur != null_ptr()) {
+            let lp = leaf_of<K, V>(self.cur, self.h);
+            let n = (*lp).len as usize;
+            if (self.idx < n) {
+                let dk = read_k(lp, self.idx);
+                let dv = read_v(lp, self.idx);
+                discard move dk;
+                discard move dv;
+                if (self.h > 0) {
+                    self.cur = leftmost_leaf<K, V>(
+                        (*internal_of<K, V>(self.cur)).edges[self.idx + 1],
+                        self.h - 1
+                    );
+                    self.h = 0;
+                    self.idx = 0;
+                    continue;
+                }
+                self.idx += 1;
+            }
+            if (self.idx >= n) {
+                let p = (*lp).parent;
+                let pidx = (*lp).parent_idx as usize;
+                free_node<K, V>(&(*self.map).alloc, self.cur, self.h);
+                self.cur = p;
+                self.idx = pidx;
+                self.h += 1;
+            }
+        }
+    }
+}
+
+/// Releases every key, value, and B-tree node owned by `self`.
+drop fn OrderedMap(self: &mut Self) {
+    self.clear();
+}
