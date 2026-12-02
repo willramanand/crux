@@ -82,7 +82,8 @@ std::string Timings::json(bool llvm_loaded) const {
 
 bool Timings::nested_stage(const std::string& name) {
     return name.find('.') != std::string::npos || name == "llvm_ir" ||
-           name == "object_generation" || name == "sink_check";
+           name == "object_generation" || name == "llvm_passes" || name == "llvm_mc_emit" ||
+           name == "sink_check";
 }
 
 std::string Timings::driver_origin(std::chrono::steady_clock::time_point start) {

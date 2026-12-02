@@ -547,7 +547,7 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
             // Compile each translation unit with object cache (`crux-cobj-1`) & bounded depfile.
             std::vector<fs::path> objects;
             bool any_recompiled = false;
-            const std::string opt_flag = opt_level == 0 ? "-O0" : "-O2";
+            const std::string opt_flag = opt_level == 0 ? "-O0" : (opt_level >= 3 ? "-O3" : "-O2");
             const std::string std_flag = "-std=" + effective_std(cs);
             const std::string lang_flag = cs.lang == "c++" ? "c++" : "c";
 

@@ -54,6 +54,11 @@ struct BuildConfig {
     // and IR unchanged).
     std::string cpu = {};
     std::vector<std::string> target_feature_changes = {};
+    // R10: when `cpu == "native"`, cruxc resolves host CPU/features via LLVM after the no-op check
+    // so IR lowering and `@target::feature` see the host capabilities while `target_config_key`
+    // keeps `cpu:native` for LLVM-free parity with the `crux` driver.
+    std::string resolved_cpu = {};
+    std::string resolved_features = {};
     bool features_declared = false;
     // H5.3a slice 2 (plan v2): per package id its enabled + declared feature sets, sorted by id;
     // empty = one set for every module (`features` / `declared_features`, single-file cruxc).

@@ -117,7 +117,7 @@ struct Package {
     std::string debug_dev, debug_release;
     // H1.5 slice 5c: `sanitize` (a cruxc set name, normalized, or `none`; empty = unset).
     std::string sanitize_dev, sanitize_release;
-    // P2 a6 (D-P2.35): `opt-level = 0 | 1 | 2` (-1 = unset: dev 0, release 2).
+    // P2 a6 (D-P2.35): `opt-level = 0 | 1 | 2 | 3` (-1 = unset: dev 0, release 2).
     int opt_level_dev = -1, opt_level_release = -1;
     // R6a.8 (D988): `[target.<alias>] libraries = [..]`: target name -> system libraries, in
     // manifest order. A resolution input only when present (other locks keep their digest).

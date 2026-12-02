@@ -61,49 +61,50 @@ using namespace crux;
 namespace {
 const char* const host = host_target().name;
 void help() {
-    std::cout << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
-                 "  cruxc check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
-                 "  cruxc doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
-                 "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
-                 "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
-                 "  cruxc run FILE.cx [--release]\n"
-                 "  cruxc build|run FILE.cx [--opt-level=0|1|2] (default 0, 2 with --release; "
-                 "1 = fast-dev)\n"
-                 "  cruxc build|run FILE.cx [--debug=none|lines|full] "
-                 "[--remap-path-prefix=FROM=TO]...\n"
-                 "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
-                 "[--fuzz-target=FN]\n"
-                 "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
-                 "default on, off with --release)\n"
-                 "  cruxc check|build|run FILE.cx [--deny-panic-from=SYM,..]... "
-                 "[--panic-allowlist=FILE] (export C fns that must not panic)\n"
-                 "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
-                 "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
-                 "  cruxc check|build|run FILE.cx [--cpu=x86-64-v3] [--target-feature=+a,-b]... "
-                 "(@target::feature; target-cpu / target-features)\n"
-                 "  cruxc capabilities [--format json]\n"
-                 "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
-                 "DIRECTORY, --target "
-              << host
-              << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
-                 "--trace-resources, --emit-llvm (keep the cache slot's "
-                 "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
-                 "no link; any --target), --lib shared|static (build: a library of the "
-                 "`export C fn`s, no main), --emit-header PATH.h (with --lib: their C "
-                 "header), --error-limit N (per-file parser "
-                 "errors, default "
-              << default_error_limit
-              << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
-                 "function x N, default "
-              << default_borrow_work_scale
-              << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
-                 "thread), --no-incremental (build: read no cache, like a clean build; "
-                 "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
-                 "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
-                 "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; "
-                 "CRUX_FRONTEND), "
-                 "--progress=auto|always|never (stage progress on stderr; default auto = a "
-                 "terminal only; CRUX_PROGRESS)\n";
+    std::cout
+        << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
+           "  cruxc check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
+           "  cruxc doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
+           "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
+           "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
+           "  cruxc run FILE.cx [--release]\n"
+           "  cruxc build|run FILE.cx [--opt-level=0|1|2|3] (default 0, 2 with --release; "
+           "1 = fast-dev, 3 = O3)\n"
+           "  cruxc build|run FILE.cx [--debug=none|lines|full] "
+           "[--remap-path-prefix=FROM=TO]...\n"
+           "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
+           "[--fuzz-target=FN]\n"
+           "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
+           "default on, off with --release)\n"
+           "  cruxc check|build|run FILE.cx [--deny-panic-from=SYM,..]... "
+           "[--panic-allowlist=FILE] (export C fns that must not panic)\n"
+           "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
+           "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
+           "  cruxc check|build|run FILE.cx [--cpu=x86-64-v3|native] [--target-feature=+a,-b]... "
+           "(@target::feature; target-cpu / target-features)\n"
+           "  cruxc capabilities [--format json]\n"
+           "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
+           "DIRECTORY, --target "
+        << host
+        << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
+           "--trace-resources, --emit-llvm (keep the cache slot's "
+           "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
+           "no link; any --target), --lib shared|static (build: a library of the "
+           "`export C fn`s, no main), --emit-header PATH.h (with --lib: their C "
+           "header), --error-limit N (per-file parser "
+           "errors, default "
+        << default_error_limit
+        << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
+           "function x N, default "
+        << default_borrow_work_scale
+        << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
+           "thread), --no-incremental (build: read no cache, like a clean build; "
+           "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
+           "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
+           "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; "
+           "CRUX_FRONTEND), "
+           "--progress=auto|always|never (stage progress on stderr; default auto = a "
+           "terminal only; CRUX_PROGRESS)\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -517,7 +518,7 @@ static int run_compiler(int argc, char** argv) {
     std::string test_modules_path;
     std::vector<std::string> test_modules;
     // H2.4a (D581): `--unsafe-checks=on|off`; unset = on at O0, off at O2 (--release).
-    // P2 a6 (D-P2.35): `--opt-level=0|1|2`; unset = 2 with --release, else 0. The level picks
+    // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; unset = 2 with --release, else 0. The level picks
     // the code generator's recipe; --release keeps picking the profile (unsafe-checks default,
     // source-plan chain, @build::profile).
     int opt_level = -1;
@@ -674,8 +675,8 @@ static int run_compiler(int argc, char** argv) {
                 frontend = arg.substr(11);
             } else if (arg.starts_with("--opt-level=")) {
                 const auto level = arg.substr(12);
-                if (level != "0" && level != "1" && level != "2") {
-                    source.fail("E0005", "--opt-level must be 0, 1 or 2", {0, 0});
+                if (level != "0" && level != "1" && level != "2" && level != "3") {
+                    source.fail("E0005", "--opt-level must be 0, 1, 2 or 3", {0, 0});
                 }
                 opt_level = level[0] - '0';
             } else if (arg.starts_with("--unsafe-checks=")) {
@@ -1225,6 +1226,20 @@ static int run_compiler(int argc, char** argv) {
             }
             return 0;
         }
+        if (build.cpu == "native") {
+            const auto& api = llvm_api();
+            if (char* name = api.LLVMGetHostCPUName()) {
+                build.resolved_cpu = name;
+                api.LLVMDisposeMessage(name);
+            }
+            if (build.resolved_cpu.empty()) {
+                build.resolved_cpu = default_target_cpu(*selected);
+            }
+            if (char* feats = api.LLVMGetHostCPUFeatures()) {
+                build.resolved_features = feats;
+                api.LLVMDisposeMessage(feats);
+            }
+        }
         auto entry = timings.measure("read", [&] {
             return entry_read ? std::move(*entry_read) : read_bounded(input, source_size_limit());
         });
@@ -1295,13 +1310,13 @@ static int run_compiler(int argc, char** argv) {
             environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
             summaries.emplace();
             summaries->read = !summaries_retry() && !no_incremental; // still recorded
-            summaries->context = compiler_identity + "\n" + target_description_json(*selected) +
-                                 "\ncommand=" + command + (test_build ? " test" : "") +
-                                 (bench_build ? " bench" : "") +
-                                 "\nconditions=" + build_conditions_key(build) +
-                                 "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
-                                 "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
-                                 (opt_level == 1 ? "\nopt=" + option : std::string());
+            summaries->context =
+                compiler_identity + "\n" + target_description_json(*selected) +
+                "\ncommand=" + command + (test_build ? " test" : "") +
+                (bench_build ? " bench" : "") + "\nconditions=" + build_conditions_key(build) +
+                "\nsanitize=" + sanitize_key + "\nunsafe=" + unsafe_checks_key +
+                "\nrelease=" + (optimize ? o2_cgus_name(o2_cgus()) : "0") +
+                (opt_level == 1 || opt_level == 3 ? "\nopt=" + option : std::string());
             // Every input-manifest context field too (borrow-work-scale, limits, stack size):
             // what can change a check's outcome must change the prediction.
             for (const auto& field : noop_context_fields(request)) {
@@ -2156,7 +2171,8 @@ static int run_compiler(int argc, char** argv) {
                 bool ran = false;
                 lowering::IrCounts counts;
                 std::string parse_error, verify_error, faulted_text, sink_mismatch, emit_error;
-                double llvm_ir_ms = 0, sink_check_ms = 0, object_generation_ms = 0;
+                double llvm_ir_ms = 0, sink_check_ms = 0, object_generation_ms = 0,
+                       llvm_passes_ms = 0, llvm_mc_emit_ms = 0;
                 Digest digest{};
                 uint64_t size = 0;
             };
@@ -2262,6 +2278,8 @@ static int run_compiler(int argc, char** argv) {
                     built->module, {triple, optimize, true, check_sinks_enabled, address_sanitizer,
                                     fuzzer, thread_sanitizer, llvm_target_cpu(build),
                                     llvm_target_features(build), opt_level});
+                outcome.llvm_passes_ms = emitted.llvm_passes_ms;
+                outcome.llvm_mc_emit_ms = emitted.llvm_mc_emit_ms;
                 if (emitted.error.empty()) {
                     write_file(staging.path / object_name(cgu), emitted.object);
                     outcome.digest = product_digest(secret, emitted.object);
@@ -2298,6 +2316,8 @@ static int run_compiler(int argc, char** argv) {
                     const auto& outcome = outcomes[cgu];
                     timings.stages["llvm_ir"] += outcome.llvm_ir_ms;
                     timings.stages["object_generation"] += outcome.object_generation_ms;
+                    timings.stages["llvm_passes"] += outcome.llvm_passes_ms;
+                    timings.stages["llvm_mc_emit"] += outcome.llvm_mc_emit_ms;
                     if (check_sinks_enabled) {
                         timings.stages["sink_check"] += outcome.sink_check_ms;
                     }

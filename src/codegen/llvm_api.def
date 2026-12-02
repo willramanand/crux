@@ -240,5 +240,8 @@ CRUX_LLVM_FN(LLVMSetFunctionCallConv)
 CRUX_LLVM_FN(LLVMSetInstructionCallConv)
 // UA-11: constant named struct initializers (`%crux_user_* { ... }`) in LlvmSink.
 CRUX_LLVM_FN(LLVMConstNamedStruct)
+// R10: `--cpu=native` host CPU / feature query.
+CRUX_LLVM_FN(LLVMGetHostCPUName)
+CRUX_LLVM_FN(LLVMGetHostCPUFeatures)
 #undef CRUX_LLVM_FN
 #undef CRUX_LLVM_INIT

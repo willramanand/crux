@@ -150,18 +150,18 @@ class ProjectTests(unittest.TestCase):
         code,counters=build(4)
         self.assertEqual(code,1)
         self.assertEqual(counters['cgus_built'],0,counters) # the O1 objects are still cached
-        bad=self.invoke('build','--manifest-path',manifest,'--offline','--opt-level=3',expected=1)
+        bad=self.invoke('build','--manifest-path',manifest,'--offline','--opt-level=4',expected=1)
         self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001')
         # P2 a7 (crux.toml = untrusted input): every non-level value is the one PKG0001, the
         # value never echoed; the int64 edges and a float too. `--opt-level=` forms likewise.
         written='opt-level = 1'
-        for value in ('"1"','3','-1','9223372036854775807','-9223372036854775808','1.0','true','[1]'):
+        for value in ('"1"','4','-1','9223372036854775807','-9223372036854775808','1.0','true','[1]'):
             with self.subTest(value=value):
                 manifest.write_text(manifest.read_text().replace(written,f'opt-level = {value}'))
                 written=f'opt-level = {value}'
                 bad=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
                 self.assertEqual([d['code'] for d in bad['diagnostics']],['PKG0001'],bad)
-                self.assertIn('opt-level must be 0, 1 or 2',bad['diagnostics'][0]['message'])
+                self.assertIn('opt-level must be 0, 1, 2 or 3',bad['diagnostics'][0]['message'])
         manifest.write_text(manifest.read_text().replace(written,'opt-level = 1'))
         for flag in ('--opt-level=','--opt-level=01','--opt-level=1x','--opt-level=-1'):
             with self.subTest(flag=flag):
@@ -3083,6 +3083,100 @@ fn main(): i32 {
             '}\n'
         )
         self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=42)
+
+    def test_r10_opt_level_3_and_profile(self):
+        app = self.new('o3-app')
+        manifest = app / 'crux.toml'
+        base = manifest.read_text()
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'fn sum_to(n: i32): i32 {\n'
+            '    var acc: i32 = 0;\n'
+            '    var i: i32 = 1;\n'
+            '    while (i <= n) { acc += i; i += 1; }\n'
+            '    return acc;\n'
+            '}\n'
+            'fn main(): i32 { return sum_to(8); }\n'
+        )
+        timings = self.root / 'o3-timings.json'
+        self.invoke('build', '--manifest-path', manifest, '--offline', '--opt-level=3',
+                    '--timings', timings)
+        data = json.loads(timings.read_text())
+        self.assertEqual(data['counters']['cgus_built'], 1)
+        exe = next((app / '.crux/build/dev').glob('*.exe' if os.name == 'nt' else 'o3-app'))
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SLOW).returncode, 36)
+
+        # Switching to --opt-level=2 uses distinct CGU keys; back to 3 reuses the O3 CGU.
+        timings.unlink()
+        self.invoke('build', '--manifest-path', manifest, '--offline', '--opt-level=2',
+                    '--timings', timings)
+        self.assertEqual(json.loads(timings.read_text())['counters']['cgus_reused'], 0)
+        timings.unlink()
+        self.invoke('build', '--manifest-path', manifest, '--offline', '--opt-level=3',
+                    '--timings', timings)
+        back = json.loads(timings.read_text())['counters']
+        self.assertEqual(back['cgus_built'], 0)
+        self.assertEqual(back['cgus_reused'], 1)
+
+        # [profile.release] opt-level = 3
+        manifest.write_text(base + '\n[profile.release]\nopt-level = 3\n')
+        timings.unlink()
+        self.invoke('build', '--manifest-path', manifest, '--offline', '--release',
+                    '--timings', timings)
+        rel_data = json.loads(timings.read_text())
+        self.assertEqual(rel_data['counters']['cgus_built'], 1)
+        self.assertIn('llvm_passes', rel_data['milliseconds'])
+        self.assertIn('llvm_mc_emit', rel_data['milliseconds'])
+        rel_exe = next((app / '.crux/build/release').glob('*.exe' if os.name == 'nt' else 'o3-app'))
+        self.assertEqual(subprocess.run([str(rel_exe)], timeout=30 * SLOW).returncode, 36)
+
+    def test_r10_cpu_native_manifest_and_timings(self):
+        app = self.new('native-cpu-app')
+        manifest = app / 'crux.toml'
+        base = manifest.read_text()
+        alias = 'windows-x64' if os.name == 'nt' else 'linux-x64'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'fn main(): i32 { return 7; }\n'
+        )
+        manifest.write_text(base + f'\n[target.{alias}]\ncpu = "native"\n')
+        timings = self.root / 'native-timings.json'
+        first = self.invoke('build', '--manifest-path', manifest, '--offline', '--release',
+                            '--timings', timings)
+        self.assertNotIn('input_manifest', [p['name'] for p in first['phases']])
+        cold = json.loads(timings.read_text())
+        stages = cold['milliseconds']
+        nested = set(cold['nested_stages'])
+        self.assertIn('object_generation', stages)
+        self.assertIn('llvm_passes', stages)
+        self.assertIn('llvm_mc_emit', stages)
+        self.assertIn('llvm_passes', nested)
+        self.assertIn('llvm_mc_emit', nested)
+        self.assertGreaterEqual(stages['object_generation'] + 0.01,
+                                stages['llvm_passes'] + stages['llvm_mc_emit'])
+        top = sum(ms for name, ms in stages.items() if name not in nested)
+        self.assertAlmostEqual(cold['untimed_ms'], cold['total_ms'] - top, delta=0.05)
+
+        exe = next((app / '.crux/build/release').glob('*.exe' if os.name == 'nt' else 'native-cpu-app'))
+        self.assertEqual(subprocess.run([str(exe)], timeout=30 * SLOW).returncode, 7)
+
+        # Second build is an in-process no-op hit without loading LLVM.
+        timings.unlink()
+        second = self.invoke('build', '--manifest-path', manifest, '--offline', '--release',
+                             '--timings', timings)
+        phases = [p['name'] for p in second['phases']]
+        self.assertIn('input_manifest', phases)
+        self.assertNotIn('compiler_build_and_link', phases)
+        hit_data = json.loads(timings.read_text())
+        self.assertTrue(hit_data['cache_hit'])
+        self.assertFalse(hit_data['llvm_loaded'])
+
+        # Cross-target cpu = "native" is rejected by crux with PKG0001 before cruxc starts.
+        manifest.write_text(base + '\n[target.linux-arm64]\ncpu = "native"\n')
+        bad = self.invoke('check', '--manifest-path', manifest, '--offline',
+                          '--target', 'linux-arm64', expected=1)
+        self.assertEqual(bad['diagnostics'][0]['code'], 'PKG0001', bad)
+        self.assertNotIn('compiler_report_json', bad)
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

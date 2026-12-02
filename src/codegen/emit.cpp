@@ -5,6 +5,7 @@
 #include "noop.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -27,13 +28,38 @@ template <class Handle, class Dispose> struct Owned {
         }
     }
 };
+// Takes ownership of an LLVM-allocated string (`nullptr` -> empty).
+std::string take_llvm_string(const LlvmApi& api, char* text) {
+    std::string value = text ? text : "";
+    if (text) {
+        api.LLVMDisposeMessage(text);
+    }
+    return value;
+}
+struct HostCpuInfo {
+    std::string name;
+    std::string features;
+};
+const HostCpuInfo& host_cpu_info(const LlvmApi& api) {
+    static const HostCpuInfo info = [&api] {
+        return HostCpuInfo{take_llvm_string(api, api.LLVMGetHostCPUName()),
+                           take_llvm_string(api, api.LLVMGetHostCPUFeatures())};
+    }();
+    return info;
+}
+void initialize_llvm_time_passes(const LlvmApi& api) {
+    if (environment_value("CRUX_INTERNAL_LLVM_TIME_PASSES").value_or("") != "1") {
+        return;
+    }
+    static std::once_flag once;
+    std::call_once(once, [&api] {
+        static const char* const arguments[] = {"cruxc", "-time-passes"};
+        api.LLVMParseCommandLineOptions(static_cast<int>(std::size(arguments)), arguments, nullptr);
+    });
+}
 // Takes ownership of an LLVM-allocated message (LLVMDisposeMessage).
 std::string take_message(const LlvmApi& api, char* message) {
-    std::string text = message ? message : "unknown LLVM error";
-    if (message) {
-        api.LLVMDisposeMessage(message);
-    }
-    return text;
+    return message ? take_llvm_string(api, message) : "unknown LLVM error";
 }
 // One LLVM target per architecture, each registered once per process (H7.0b: X86, AArch64,
 // RISCV; the arch component of `arch-vendor-os` picks it). Any other triple has no target.
@@ -199,6 +225,9 @@ OptRecipe opt_recipe(const EmitOptions& options) {
     if (!options.optimize) {
         return {"default<O0>"};
     }
+    if (options.opt_level == 3) {
+        return {"default<O3>", LLVMCodeGenLevelAggressive, true, true, true, true};
+    }
     if (options.opt_level != 1) {
         return {"default<O2>", LLVMCodeGenLevelDefault, true, true, true, true};
     }
@@ -259,8 +288,25 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
     // plan Calls D25).
     const Owned machine_options(api.LLVMCreateTargetMachineOptions(),
                                 api.LLVMDisposeTargetMachineOptions);
-    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu.c_str());
-    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, options.features.c_str());
+    std::string resolved_cpu;
+    std::string resolved_features;
+    if (options.cpu == "native") {
+        const auto& host = host_cpu_info(api);
+        resolved_cpu = host.name;
+        resolved_features = host.features;
+        if (!options.features.empty()) {
+            if (!resolved_features.empty()) {
+                resolved_features += ',';
+            }
+            resolved_features += options.features;
+        }
+    }
+    api.LLVMTargetMachineOptionsSetCPU(machine_options.handle, options.cpu == "native"
+                                                                   ? resolved_cpu.c_str()
+                                                                   : options.cpu.c_str());
+    api.LLVMTargetMachineOptionsSetFeatures(machine_options.handle, options.cpu == "native"
+                                                                        ? resolved_features.c_str()
+                                                                        : options.features.c_str());
     const OptRecipe recipe = opt_recipe(options);
     if (recipe.pipeline.empty()) {
         result.error = "CRUX_INTERNAL_O1_PIPELINE: malformed recipe";
@@ -302,6 +348,8 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         // accesses + atomics of functions carrying `sanitize_thread`.
         pipeline += ",tsan-module,function(tsan)";
     }
+    initialize_llvm_time_passes(api);
+    const auto passes_start = std::chrono::steady_clock::now();
     if (LLVMErrorRef error =
             api.LLVMRunPasses(module, pipeline.c_str(), machine.handle, pass_options.handle)) {
         char* text = api.LLVMGetErrorMessage(error);
@@ -311,6 +359,9 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         }
         return result;
     }
+    result.llvm_passes_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passes_start)
+            .count();
     if ((options.fuzzer_coverage || options.address_sanitizer || options.thread_sanitizer) &&
         options.triple.find("linux") != std::string::npos) {
         ctors_to_init_array(api, module);
@@ -325,12 +376,16 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
             return result;
         }
     }
+    const auto mc_start = std::chrono::steady_clock::now();
     LLVMMemoryBufferRef buffer = nullptr;
     if (api.LLVMTargetMachineEmitToMemoryBuffer(machine.handle, module, LLVMObjectFile, &message,
                                                 &buffer)) {
         result.error = take_message(api, message);
         return result;
     }
+    result.llvm_mc_emit_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mc_start)
+            .count();
     const Owned object(buffer, api.LLVMDisposeMemoryBuffer);
     result.object.assign(api.LLVMGetBufferStart(object.handle),
                          api.LLVMGetBufferSize(object.handle));
@@ -408,7 +463,7 @@ void warm_llvm_parallel_emit(const EmitOptions& options) {
         api.LLVMDIBuilderFinalize(di.handle);
 
         (void)emit_object(module.handle, {options.triple, true, true, false, false, false, false,
-                                          options.cpu, options.features, 2});
+                                          options.cpu, options.features, options.opt_level});
     });
 }
 LlvmFatalScope::LlvmFatalScope(const LlvmApi& api) : api(api) {
