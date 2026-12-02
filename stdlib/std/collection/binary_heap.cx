@@ -1,0 +1,279 @@
+/// The priority-queue leaf of `std::collection` (R5c.5, D-R5c.14); users import it through
+/// the facade: `import std::collection::BinaryHeap;`.
+///
+/// `BinaryHeap<T: ops::Order>` = binary max-heap stored in a contiguous `ArrayList<T>` (wrap
+/// elements in `ops::Reverse<T>` for a min-heap). Uses Floyd's O(n) bottom-up heapify in
+/// `from_list` and hole-based `sift_up` / `sift_down` (half the writes of swap-based sifting).
+module std::collection::binary_heap;
+
+import std::collection::array_list::ArrayList;
+import std::collection::array_list::ArrayListDrain;
+import std::iter;
+import std::memory;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::ops;
+import std::slice;
+
+/// A priority queue ordered as a max-heap by `T`'s `ops::Order` (`ops::Reverse<T>` gives a
+/// min-heap).
+pub struct BinaryHeap<T: ops::Order> {
+    data: ArrayList<T>;
+}
+
+/// An empty max-heap on the global heap; allocates nothing yet.
+pub fn BinaryHeap.new(): Self {
+    return BinaryHeap<T> { data: ArrayList<T>.new() };
+}
+
+/// An empty max-heap backed by `allocator` (moved in).
+pub fn BinaryHeap.using(allocator: AllocRef): Self {
+    return BinaryHeap<T> { data: ArrayList<T>.using(move allocator) };
+}
+
+/// An empty max-heap backed by `allocator` pre-sized for `cap` elements.
+pub fn BinaryHeap.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError {
+    let data = try ArrayList<T>.try_with_capacity_in(cap, move allocator);
+    return ok(BinaryHeap<T> { data: move data });
+}
+
+/// `try_with_capacity_in`; stops the program on allocation failure (D830).
+pub fn BinaryHeap.with_capacity_in(cap: usize, allocator: AllocRef): Self {
+    return BinaryHeap<T> { data: ArrayList<T>.with_capacity_in(cap, move allocator) };
+}
+
+/// An empty max-heap on the global heap pre-sized for `cap` elements.
+pub fn BinaryHeap.try_with_capacity(cap: usize): Self fails AllocError {
+    let data = try ArrayList<T>.try_with_capacity(cap);
+    return ok(BinaryHeap<T> { data: move data });
+}
+
+/// `try_with_capacity`; stops the program on allocation failure (D830).
+pub fn BinaryHeap.with_capacity(cap: usize): Self {
+    return BinaryHeap<T> { data: ArrayList<T>.with_capacity(cap) };
+}
+
+/// Builds a max-heap in place from `list` in O(n) steps via Floyd's bottom-up heapify.
+pub fn BinaryHeap.from_list(list: ArrayList<T>): Self {
+    var heap = BinaryHeap<T> { data: move list };
+    let n = heap.data.len();
+    var i = n / 2;
+    while (i > 0) {
+        i -= 1;
+        heap.sift_down_range(i, n);
+    }
+    return move heap;
+}
+
+/// The number of elements.
+pub fn BinaryHeap.len(self: &Self): usize {
+    return self.data.len();
+}
+
+/// Capacity in elements without reallocating.
+pub fn BinaryHeap.capacity(self: &Self): usize {
+    return self.data.capacity();
+}
+
+/// True when the heap holds no elements.
+pub fn BinaryHeap.is_empty(self: &Self): bool {
+    return self.data.is_empty();
+}
+
+/// The allocator the heap uses.
+pub fn BinaryHeap.allocator(self: &Self): &AllocRef from self {
+    return self.data.allocator();
+}
+
+/// View of the underlying elements in arbitrary heap order.
+pub fn BinaryHeap.as_slice(self: &Self): Slice<T> from self {
+    return self.data.as_slice();
+}
+
+/// Shared reference to the greatest element, or `null` when empty.
+pub fn BinaryHeap.peek(self: &Self): &T? from self {
+    if (self.data.is_empty()) {
+        return null;
+    }
+    return &self.data[0];
+}
+
+/// Reserves capacity for at least `additional` more elements.
+pub fn BinaryHeap.try_reserve(self: &mut Self, additional: usize) fails AllocError {
+    return self.data.try_reserve(additional);
+}
+
+/// `try_reserve`; stops the program on allocation failure (D830).
+pub fn BinaryHeap.reserve(self: &mut Self, additional: usize) {
+    self.data.reserve(additional);
+}
+
+/// Hole-based sift up from `pos` towards `start` (Rust `BinaryHeap::sift_up`).
+fn BinaryHeap.sift_up(self: &mut Self, start: usize, var pos: usize) {
+    if (memory::size_of<T>() == 0 || pos <= start) {
+        return;
+    }
+    let ptr = self.data.as_mut_slice().as_mut_ptr();
+    unsafe {
+        let hole = ptr.add(pos).read();
+        while (pos > start) {
+            let parent = (pos - 1) / 2;
+            if (!hole.compare(&*ptr.add(parent).cast_const()).is_gt()) {
+                break;
+            }
+            memory::copy_nonoverlapping(
+                ptr.add(parent).cast_const(),
+                ptr.add(pos),
+                1
+            );
+            pos = parent;
+        }
+        ptr.add(pos).write(move hole);
+    }
+}
+
+/// Hole-based sift down within `pos..end` (Rust `BinaryHeap::sift_down_range`).
+fn BinaryHeap.sift_down_range(self: &mut Self, var pos: usize, end: usize) {
+    if (memory::size_of<T>() == 0 || end <= 1) {
+        return;
+    }
+    let ptr = self.data.as_mut_slice().as_mut_ptr();
+    unsafe {
+        let hole = ptr.add(pos).read();
+        var child = pos * 2 + 1;
+        while (child < end) {
+            if (child + 1 < end && (*ptr.add(child).cast_const()).compare(
+                &*ptr.add(child + 1).cast_const()
+            ).is_lt()) {
+                child += 1;
+            }
+            if (!hole.compare(&*ptr.add(child).cast_const()).is_lt()) {
+                break;
+            }
+            memory::copy_nonoverlapping(
+                ptr.add(child).cast_const(),
+                ptr.add(pos),
+                1
+            );
+            pos = child;
+            child = pos * 2 + 1;
+        }
+        ptr.add(pos).write(move hole);
+    }
+}
+
+/// Pushes `value` onto the heap; on failure the heap is unchanged and `value` is dropped.
+pub fn BinaryHeap.try_push(self: &mut Self, value: T) fails AllocError {
+    let pos = self.data.len();
+    try self.data.try_push(move value);
+    self.sift_up(0, pos);
+    return ok();
+}
+
+/// Pushes `value` onto the heap; stops the program on allocation failure (D830).
+pub fn BinaryHeap.push(self: &mut Self, value: T) {
+    let pos = self.data.len();
+    self.data.push(move value);
+    self.sift_up(0, pos);
+}
+
+/// Removes and returns the greatest element, or `null` when empty.
+pub fn BinaryHeap.pop(self: &mut Self): T? {
+    if (self.data.is_empty()) {
+        return null;
+    }
+    var item = self.data.swap_remove(0);
+    let n = self.data.len();
+    if (n > 1) {
+        self.sift_down_range(0, n);
+    }
+    return move item;
+}
+
+/// Pushes `value` if empty (returning `null`), otherwise removes the greatest element, puts
+/// `value` at the root, and sifts down in one pass (`replace_top`). Zero allocations.
+pub fn BinaryHeap.replace_top(self: &mut Self, value: T): T? {
+    if (self.data.is_empty()) {
+        self.push(move value);
+        return null;
+    }
+    let old = memory::replace(&mut self.data[0], move value);
+    let n = self.data.len();
+    if (n > 1) {
+        self.sift_down_range(0, n);
+    }
+    return move old;
+}
+
+/// Conceptually pushes `value` then pops and returns the greatest element without allocating:
+/// if `self` is empty or `value >= peek()`, returns `move value` immediately; otherwise swaps
+/// `value` with the root and sifts down (`push_pop`).
+pub fn BinaryHeap.push_pop(self: &mut Self, value: T): T {
+    if let top = self.peek() {
+        if (!value.compare(top).is_lt()) {
+            return move value;
+        }
+    } else {
+        return move value;
+    }
+    let old = memory::replace(&mut self.data[0], move value);
+    let n = self.data.len();
+    if (n > 1) {
+        self.sift_down_range(0, n);
+    }
+    return move old;
+}
+
+/// Drops all elements; keeps allocated capacity.
+pub fn BinaryHeap.clear(self: &mut Self) {
+    self.data.clear();
+}
+
+/// Gives back unused capacity where the allocator supports shrinking.
+pub fn BinaryHeap.shrink_to_fit(self: &mut Self) {
+    self.data.shrink_to_fit();
+}
+
+/// Consumes the heap and returns its underlying `ArrayList<T>` in arbitrary order (O(1)).
+pub fn BinaryHeap.into_list(self: Self): ArrayList<T> {
+    let h = move self;
+    return move h.data;
+}
+
+/// Consumes the heap and sorts its elements in ascending order in place (heapsort, O(n log n),
+/// zero extra allocations).
+pub fn BinaryHeap.into_sorted_list(self: Self): ArrayList<T> {
+    var h = move self;
+    var end = h.data.len();
+    while (end > 1) {
+        end -= 1;
+        slice::swap(h.data.as_mut_slice(), 0, end);
+        h.sift_down_range(0, end);
+    }
+    return move h.data;
+}
+
+/// Iterator over shared element references in arbitrary heap order (`for (x in heap.iter())`).
+pub fn BinaryHeap.iter(self: &Self): slice::SliceIter<T> from self {
+    return self.data.iter();
+}
+
+/// Removes all elements in arbitrary order, emptying the heap when dropped (`BinaryHeap.drain`).
+pub fn BinaryHeap.drain(self: &mut Self): BinaryHeapDrain<T> from self {
+    let n = self.data.len();
+    return BinaryHeapDrain<T> {
+        inner: self.data.drain(ops::Range<usize> { start: 0, end: n }),
+    };
+}
+
+/// Iterator removing all elements out of a `BinaryHeap` (`BinaryHeap.drain`).
+pub ref struct BinaryHeapDrain<T> impl iter::Iterator {
+    inner: ArrayListDrain<T>;
+}
+
+type BinaryHeapDrain.Item = T;
+
+/// Yields the next drained element, or `null` at the end.
+pub fn BinaryHeapDrain.next(self: &mut Self): T? {
+    return self.inner.next();
+}

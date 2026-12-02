@@ -1,17 +1,19 @@
-/// Growable collections (R5.4a). `ArrayList<T>` = contiguous, growable list of `T` that owns its
-/// elements and keeps its allocator as an `AllocRef` (spec section 6: owned allocator context).
-///
-/// - `ArrayList.new()` uses the global heap and allocates nothing until the first push;
-///   `ArrayList.using(a)` takes any `AllocRef`.
-/// - Growth is visible at the call (rule 11): `push` / `reserve` may allocate and stop the
-///   program when the allocator fails (D830); `try_push` / `try_reserve` return the
-///   `AllocError` instead; `push_within_capacity` never allocates.
-/// - `as_slice` / `as_mut_slice` / `list[i]` borrow the list, so a push while a view lives is an
-///   ordinary borrow error.
-/// - A zero-sized `T` never allocates (capacity `usize::MAX`).
-/// - Dropping the list drops every element once, first to last, then frees the block.
+/// Growable collections (R5.4a, R5.10, R5c): `ArrayList<T>`, `Deque<T>`, `BinaryHeap<T>`,
+/// `BitSet`, `Map<K, V>`, and `Set<T>`. Each allocating container stores its allocator as an
+/// `AllocRef` (`.new()` for the global heap, `.using(a)` for custom allocators) and separates
+/// panicking calls (`push` / `insert` / `reserve`) from `try_* fails AllocError` twins.
 module std::collection;
 
+pub import std::collection::binary_heap::BinaryHeap;
+pub import std::collection::binary_heap::BinaryHeapDrain;
+pub import std::collection::bit_set::BitSet;
+pub import std::collection::bit_set::BitSetIter;
+pub import std::collection::deque::Deque;
+pub import std::collection::deque::DequeSlices;
+pub import std::collection::deque::DequeSlicesMut;
+pub import std::collection::deque::DequeIter;
+pub import std::collection::deque::DequeIterMut;
+pub import std::collection::deque::DequeDrain;
 pub import std::collection::hash_map::Map;
 pub import std::collection::hash_map::KeyValue;
 pub import std::collection::hash_map::MapIter;
@@ -26,5 +28,6 @@ pub import std::collection::hash_set::SetDrain;
 
 // SO.1 (D940): items live in the leaves; this facade re-exports them.
 pub import std::collection::array_list::ArrayList;
+pub import std::collection::array_list::ArrayListDrain;
 pub import std::collection::array_list::try_extend_from_slice;
 pub import std::collection::array_list::extend_from_slice;

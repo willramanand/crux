@@ -1,0 +1,441 @@
+/// The dense bitset leaf of `std::collection` (R5c.7, D-R5c.16); users import it through
+/// the facade: `import std::collection::BitSet;`.
+///
+/// `BitSet` = growable dense set of unsigned integer indices (`usize`) backed by
+/// `ArrayList<u64>`, storing 1 bit per potential element plus header. Equality ignores trailing
+/// all-zero words so `BitSet`s with different capacities holding the same bits compare equal.
+module std::collection::bit_set;
+
+import std::collection::array_list::ArrayList;
+import std::iter;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::ops;
+
+const MAX_USIZE: usize = 18446744073709551615;
+
+/// Growable dense set of bit indices backed by `u64` words.
+pub struct BitSet impl ops::Eq {
+    words: ArrayList<u64>;
+}
+
+/// Computes `(word_index, mask)` cleanly, rejecting any index where `word_index + 1` would
+/// overflow `usize` when sizing the backing array.
+fn word_and_mask(bit: usize): (usize, u64) fails AllocError {
+    let w = bit / 64;
+    if (w >= MAX_USIZE) {
+        return err(AllocError.invalid_layout);
+    }
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    return ok((w, mask));
+}
+
+/// An empty bitset on the global heap; allocates nothing until a bit is inserted.
+pub fn BitSet.new(): Self {
+    return BitSet { words: ArrayList<u64>.new() };
+}
+
+/// An empty bitset backed by `allocator` (moved in).
+pub fn BitSet.using(allocator: AllocRef): Self {
+    return BitSet { words: ArrayList<u64>.using(move allocator) };
+}
+
+/// An empty bitset backed by `allocator` with room for at least `bits` bits pre-allocated.
+pub fn BitSet.try_with_capacity_in(bits: usize, allocator: AllocRef): Self fails AllocError {
+    let words = if (bits == 0) { 0 as usize } else { (bits - 1) / 64 + 1 };
+    let list = try ArrayList<u64>.try_with_capacity_in(words, move allocator);
+    return ok(BitSet { words: move list });
+}
+
+/// `try_with_capacity_in`; stops the program on allocation failure (D830).
+pub fn BitSet.with_capacity_in(bits: usize, allocator: AllocRef): Self {
+    let words = if (bits == 0) { 0 as usize } else { (bits - 1) / 64 + 1 };
+    return BitSet { words: ArrayList<u64>.with_capacity_in(words, move allocator) };
+}
+
+/// An empty bitset on the global heap with room for at least `bits` bits pre-allocated.
+pub fn BitSet.try_with_capacity(bits: usize): Self fails AllocError {
+    return BitSet.try_with_capacity_in(bits, AllocRef.heap());
+}
+
+/// `try_with_capacity`; stops the program on allocation failure (D830).
+pub fn BitSet.with_capacity(bits: usize): Self {
+    return BitSet.with_capacity_in(bits, AllocRef.heap());
+}
+
+/// The allocator the bitset uses.
+pub fn BitSet.allocator(self: &Self): &AllocRef from self {
+    return self.words.allocator();
+}
+
+/// View of the backing `u64` words (bit `k` lives at `(words[k / 64] >> (k % 64)) & 1`).
+pub fn BitSet.as_slice(self: &Self): Slice<u64> from self {
+    return self.words.as_slice();
+}
+
+/// Current bit capacity backed by zero-initialized words without growing `words`.
+pub fn BitSet.bit_capacity(self: &Self): usize {
+    return self.words.len() * 64;
+}
+
+/// Counts set bits via hardware `popcnt` per word (P2).
+pub fn BitSet.len(self: &Self): usize {
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < self.words.len()) {
+        total += self.words[i].count_ones() as usize;
+        i += 1;
+    }
+    return total;
+}
+
+/// True when no bit is set.
+pub fn BitSet.is_empty(self: &Self): bool {
+    var i: usize = 0;
+    while (i < self.words.len()) {
+        if (self.words[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Ensures at least `bits` bits are zero-initialized in the word vector.
+pub fn BitSet.try_grow(self: &mut Self, bits: usize) fails AllocError {
+    if (bits == 0) {
+        return ok();
+    }
+    let words = (bits - 1) / 64 + 1;
+    if (words > self.words.len()) {
+        try self.words.try_resize_zeroed(words);
+    }
+    return ok();
+}
+
+/// `try_grow`; stops the program on allocation failure (D830).
+pub fn BitSet.grow(self: &mut Self, bits: usize) {
+    let grown = match self.try_grow(bits) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(grown, "BitSet: allocation failed");
+}
+
+/// True when `bit` is set.
+pub fn BitSet.contains(self: &Self, bit: usize): bool {
+    let w = bit / 64;
+    if (w >= self.words.len()) {
+        return false;
+    }
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    return (self.words[w] & mask) != 0;
+}
+
+/// Sets `bit`, growing if needed; returns `true` if `bit` was previously unset.
+pub fn BitSet.try_insert(self: &mut Self, bit: usize): bool fails AllocError {
+    let (w, mask) = try word_and_mask(bit);
+    if (w >= self.words.len()) {
+        try self.words.try_resize_zeroed(w + 1);
+    }
+    let prev = self.words[w];
+    self.words[w] = prev | mask;
+    return ok((prev & mask) == 0);
+}
+
+/// `try_insert`; stops the program when growing fails (D830).
+pub fn BitSet.insert(self: &mut Self, bit: usize): bool {
+    match self.try_insert(bit) {
+        ok(was_new) => {
+            return was_new;
+        }
+        err(e) => {
+            assert(false, "BitSet: allocation failed");
+            return false;
+        }
+    }
+}
+
+/// Clears `bit`; returns `true` if `bit` was set. Never allocates.
+pub fn BitSet.remove(self: &mut Self, bit: usize): bool {
+    let w = bit / 64;
+    if (w >= self.words.len()) {
+        return false;
+    }
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    let prev = self.words[w];
+    self.words[w] = prev & ~mask;
+    return (prev & mask) != 0;
+}
+
+/// Sets `bit` to `value` (only grows if `value` is `true` and out of range).
+pub fn BitSet.try_set(self: &mut Self, bit: usize, value: bool) fails AllocError {
+    if (value) {
+        discard try self.try_insert(bit);
+    } else {
+        discard self.remove(bit);
+    }
+    return ok();
+}
+
+/// `try_set`; stops the program on allocation failure (D830).
+pub fn BitSet.set(self: &mut Self, bit: usize, value: bool) {
+    if (value) {
+        discard self.insert(bit);
+    } else {
+        discard self.remove(bit);
+    }
+}
+
+/// Flips `bit`, returning its new boolean state.
+pub fn BitSet.try_toggle(self: &mut Self, bit: usize): bool fails AllocError {
+    let (w, mask) = try word_and_mask(bit);
+    if (w >= self.words.len()) {
+        try self.words.try_resize_zeroed(w + 1);
+    }
+    let next = self.words[w] ^ mask;
+    self.words[w] = next;
+    return ok((next & mask) != 0);
+}
+
+/// `try_toggle`; stops the program on allocation failure (D830).
+pub fn BitSet.toggle(self: &mut Self, bit: usize): bool {
+    match self.try_toggle(bit) {
+        ok(v) => {
+            return v;
+        }
+        err(e) => {
+            assert(false, "BitSet: allocation failed");
+            return false;
+        }
+    }
+}
+
+/// Clears every bit to zero without freeing capacity.
+pub fn BitSet.clear(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.words.len()) {
+        self.words[i] = 0;
+        i += 1;
+    }
+}
+
+/// Drops trailing zero words and shrinks the word vector when the allocator supports it.
+pub fn BitSet.shrink_to_fit(self: &mut Self) {
+    var keep = self.words.len();
+    while (keep > 0 && self.words[keep - 1] == 0) {
+        keep -= 1;
+    }
+    self.words.truncate(keep);
+    self.words.shrink_to_fit();
+}
+
+/// Index of the smallest set bit, or `null` when empty.
+pub fn BitSet.first_one(self: &Self): usize? {
+    var i: usize = 0;
+    while (i < self.words.len()) {
+        let w = self.words[i];
+        if (w != 0) {
+            return i * 64 + (w.trailing_zeros() as usize);
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Index of the largest set bit, or `null` when empty.
+pub fn BitSet.last_one(self: &Self): usize? {
+    var i = self.words.len();
+    while (i > 0) {
+        i -= 1;
+        let w = self.words[i];
+        if (w != 0) {
+            return i * 64 + ((63 - w.leading_zeros()) as usize);
+        }
+    }
+    return null;
+}
+
+/// `a == b`: ignores trailing zero words so different capacities holding the same set match.
+pub fn BitSet.eq(self: &Self, other: &Self): bool {
+    let a_len = self.words.len();
+    let b_len = other.words.len();
+    let min_len = if (a_len < b_len) { a_len } else { b_len };
+    var i: usize = 0;
+    while (i < min_len) {
+        if (self.words[i] != other.words[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    while (i < a_len) {
+        if (self.words[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    while (i < b_len) {
+        if (self.words[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when every bit in `self` is also set in `other`.
+pub fn BitSet.is_subset(self: &Self, other: &BitSet): bool {
+    let min_len = if (self.words.len() < other.words.len()) {
+        self.words.len()
+    } else {
+        other.words.len()
+    };
+    var i: usize = 0;
+    while (i < min_len) {
+        if ((self.words[i] & ~other.words[i]) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    while (i < self.words.len()) {
+        if (self.words[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when every bit in `other` is also set in `self`.
+pub fn BitSet.is_superset(self: &Self, other: &BitSet): bool {
+    return other.is_subset(self);
+}
+
+/// True when `self` and `other` share no set bit.
+pub fn BitSet.is_disjoint(self: &Self, other: &BitSet): bool {
+    let min_len = if (self.words.len() < other.words.len()) {
+        self.words.len()
+    } else {
+        other.words.len()
+    };
+    var i: usize = 0;
+    while (i < min_len) {
+        if ((self.words[i] & other.words[i]) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Computes `self |= other`, growing `self` as needed; on failure `self` is unchanged.
+pub fn BitSet.try_union_with(self: &mut Self, other: &BitSet) fails AllocError {
+    var needed = other.words.len();
+    while (needed > self.words.len() && other.words[needed - 1] == 0) {
+        needed -= 1;
+    }
+    if (needed > self.words.len()) {
+        try self.words.try_resize_zeroed(needed);
+    }
+    var i: usize = 0;
+    while (i < needed) {
+        self.words[i] = self.words[i] | other.words[i];
+        i += 1;
+    }
+    return ok();
+}
+
+/// `try_union_with`; stops the program on allocation failure (D830).
+pub fn BitSet.union_with(self: &mut Self, other: &BitSet) {
+    let done = match self.try_union_with(other) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(done, "BitSet: allocation failed");
+}
+
+/// Computes `self &= other` in place (never allocates).
+pub fn BitSet.intersect_with(self: &mut Self, other: &BitSet) {
+    let min_len = if (self.words.len() < other.words.len()) {
+        self.words.len()
+    } else {
+        other.words.len()
+    };
+    var i: usize = 0;
+    while (i < min_len) {
+        self.words[i] = self.words[i] & other.words[i];
+        i += 1;
+    }
+    while (i < self.words.len()) {
+        self.words[i] = 0;
+        i += 1;
+    }
+}
+
+/// Computes `self &= ~other` in place (never allocates).
+pub fn BitSet.difference_with(self: &mut Self, other: &BitSet) {
+    let min_len = if (self.words.len() < other.words.len()) {
+        self.words.len()
+    } else {
+        other.words.len()
+    };
+    var i: usize = 0;
+    while (i < min_len) {
+        self.words[i] = self.words[i] & ~other.words[i];
+        i += 1;
+    }
+}
+
+/// Computes `self ^= other`, growing `self` if `other` has non-zero words beyond `self`'s length.
+pub fn BitSet.try_symmetric_difference_with(self: &mut Self, other: &BitSet) fails AllocError {
+    var needed = other.words.len();
+    while (needed > self.words.len() && other.words[needed - 1] == 0) {
+        needed -= 1;
+    }
+    if (needed > self.words.len()) {
+        try self.words.try_resize_zeroed(needed);
+    }
+    var i: usize = 0;
+    while (i < needed) {
+        self.words[i] = self.words[i] ^ other.words[i];
+        i += 1;
+    }
+    return ok();
+}
+
+/// `try_symmetric_difference_with`; stops the program on allocation failure (D830).
+pub fn BitSet.symmetric_difference_with(self: &mut Self, other: &BitSet) {
+    let done = match self.try_symmetric_difference_with(other) {
+        ok() => true,
+        err(e) => false,
+    };
+    assert(done, "BitSet: allocation failed");
+}
+
+/// Iterator yielding set bit indices in ascending order (`for (bit in bs.iter())`).
+pub fn BitSet.iter(self: &Self): BitSetIter from self {
+    return BitSetIter { words: self.words.as_slice(), word_idx: 0, cur_word: 0 };
+}
+
+/// Iterator yielding set bit indices in ascending order (`BitSet.iter`).
+pub ref struct BitSetIter impl iter::Iterator {
+    words: Slice<u64>;
+    word_idx: usize;
+    cur_word: u64;
+}
+
+type BitSetIter.Item = usize;
+
+/// Yields the next smallest set bit index, or `null` at the end.
+pub fn BitSetIter.next(self: &mut Self): usize? {
+    while (self.cur_word == 0) {
+        if (self.word_idx >= self.words.len()) {
+            return null;
+        }
+        self.cur_word = self.words[self.word_idx];
+        self.word_idx += 1;
+    }
+    let bit = self.cur_word.trailing_zeros() as usize;
+    self.cur_word = self.cur_word & (self.cur_word - 1);
+    return (self.word_idx - 1) * 64 + bit;
+}
