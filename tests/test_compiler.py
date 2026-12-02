@@ -43749,9 +43749,10 @@ fn main(): i32 {
                 for tgt in re.findall(r'label (%[^\s,]+)', blk_map[lbl][-1]):
                     dfs(tgt[1:])
             dfs(blocks[0][0])
-            # Renumber SSA & labels by first appearance
+            # Renumber SSA, labels & metadata nodes by first appearance
             lbl_id = {}
             ssa_id = {}
+            md_id = {}
             for lbl, _ in ordered:
                 lbl_id[lbl] = f'L{len(lbl_id)}'
             def sub_tok(m):
@@ -43761,11 +43762,18 @@ fn main(): i32 {
                 if tok not in ssa_id:
                     ssa_id[tok] = f'r{len(ssa_id)}'
                 return '%' + ssa_id[tok]
+            def sub_md(m):
+                tok = m.group(1)
+                if tok not in md_id:
+                    md_id[tok] = f'm{len(md_id)}'
+                return '!' + md_id[tok]
             norm_lines = [out[0]]
             for lbl, insns in ordered:
                 norm_lines.append(f'{lbl_id[lbl]}:')
                 for insn in insns:
-                    norm_lines.append(re.sub(r'%("[^"]+"|[\w.$]+)', sub_tok, insn))
+                    line_norm = re.sub(r'%("[^"]+"|[\w.$]+)', sub_tok, insn)
+                    line_norm = re.sub(r'!(\d+)\b', sub_md, line_norm)
+                    norm_lines.append(line_norm)
             norm_lines.append('}')
             return '\n'.join(norm_lines)
 
