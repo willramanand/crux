@@ -3066,7 +3066,8 @@ class CompilerTests(unittest.TestCase):
             ("fn main(){var x=1;var r=&mut x;r=move r;}","E0205"),
             ("fn main(){let x=1;let r=&mut x;}","E0104"),
             ("fn main(){var x=1;let r=&x;*r=2;}","E0104"),
-            ("fn main(){let r=&42;}","E0106"),
+            ("fn main(){let r=&42;}","E0204"),
+            ("fn main(){let r=&mut 42;}","E0106"),
             ("fn main(){let x=*42;}","E0102"),
             ("struct Borrowed{value:&i32?;}fn main(){}","E0204"),
             ("fn main(){var escaped:&i32?=null;{let x=1;escaped=&x;}if let r=escaped{let seen=*r;}}","E0204"),
@@ -46447,6 +46448,192 @@ fn main(): i32 {
             "    var fb = BitSet.using(move fref);\n"
             "    let res = match fb.try_insert(10) { ok(_) => 1, err(e) => 0, };\n"
             "    if (res != 0 || !fb.is_empty()) { return 13; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode, build_timeout=60)
+
+    def test_r5d_ergonomics_temp_borrows(self):
+        # DF.6b e8 (D-DF3): `&expr` on any non-place value creates a statement-scoped temporary
+        # (literal type inferred from expected `&T` when applicable); `&mut expr` stays E0106,
+        # and escaping `&expr` past the statement fails E0204.
+        program = (
+            "module main;\n"
+            "import std::collection::Map;\n"
+            "import std::ops;\n"
+            "struct Pair impl ops::Eq {\n"
+            "    x: i32;\n"
+            "    y: i32;\n"
+            "}\n"
+            "fn Pair.eq(self: &Self, other: &Self): bool { return self.x == other.x && self.y == other.y; }\n"
+            "fn mk(): Pair { return Pair { x: 11, y: 22 }; }\n"
+            "struct Tracked {\n"
+            "    id: i32;\n"
+            "    log: i32*;\n"
+            "}\n"
+            "drop fn Tracked(self: &mut Tracked) {\n"
+            "    unsafe { *self.log = (*self.log * 10) + self.id; }\n"
+            "}\n"
+            "fn make_tracked(id: i32, log: i32*): Tracked { return Tracked { id: id, log: log }; }\n"
+            "fn read_tracked(t: &Tracked, log: i32*): i32 {\n"
+            "    unsafe { *log = (*log * 10) + 9; }\n"
+            "    return t.id;\n"
+            "}\n"
+            "fn take_u64(v: &u64): u64 { return *v + 1; }\n"
+            "fn take_i32(v: &i32): i32 { return *v; }\n"
+            "fn take_pair(v: &Pair): i32 { return v.x + v.y; }\n"
+            "fn mk_arr(): i32[2] { return [4, 5]; }\n"
+            "fn sum_slice(s: Slice<i32>): i32 { return s[0] + s[1]; }\n"
+            "fn main(): i32 {\n"
+            "    if (take_u64(&20) != 21) { return 1; }\n"
+            "    if (take_i32(&(-7)) != -7) { return 2; }\n"
+            "    if (take_i32(&mk().x) != 11) { return 3; }\n"
+            "    if (take_pair(&mk()) != 33) { return 4; }\n"
+            "    if (sum_slice(&mk_arr()) != 9) { return 5; }\n"
+            "    var m = Map<u64, i32>.new();\n"
+            "    discard m.insert(20, 77);\n"
+            "    if (*(m.get(&20) ?? &0) != 77) { return 6; }\n"
+            "    var trace: i32 = 1;\n"
+            "    let got = read_tracked(&make_tracked(3, &raw mut trace), &raw mut trace);\n"
+            "    // Expect: trace started at 1 -> read_tracked pushes 9 (19) -> stmt end drops Tracked 3 (193).\n"
+            "    if (got != 3 || trace != 193) { return 7; }\n"
+            "    unsafe { trace = (trace * 10) + 5; }\n"
+            "    if (trace != 1935) { return 8; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode, build_timeout=60)
+        for bad, code, needle in (
+            ("fn main(): i32 { let r = &20; return *r; }", "E0204", "temporary"),
+            ("struct P { x: i32; } fn mk(): P { return P { x: 1 }; } fn main(): i32 { let r = &mk().x; return *r; }",
+             "E0204", "temporary"),
+            ("fn esc(): &i32 { return &20; } fn main(): i32 { return 0; }", "E0204", "borrowed input"),
+            ("fn main() { let r = &mut 20; }", "E0106", "addressable place"),
+            ("struct P { x: i32; } fn mk(): P { return P { x: 1 }; } fn main() { let r = &mut mk().x; }",
+             "E0106", "addressable place"),
+            ("fn nope() {} fn main() { let r = &nope(); }", "E0106", "addressable place"),
+        ):
+            with self.subTest(bad=bad):
+                data = self.reject(f"module main;\n{bad}\n", code)
+                self.assertIn(needle, str(data["diagnostics"]), data)
+
+    def test_r5d_ergonomics_option_and_math(self):
+        program = (
+            "module main;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "struct Boxed {\n"
+            "    v: i32;\n"
+            "    drops: i32*;\n"
+            "}\n"
+            "drop fn Boxed(self: &mut Boxed) {\n"
+            "    unsafe { *self.drops += 1; }\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let a: i32? = 10;\n"
+            "    let b: i32? = null;\n"
+            "    if (!a.is_some() || a.is_none() || b.is_some() || !b.is_none()) { return 1; }\n"
+            "    if (a.unwrap_or(99) != 10 || b.unwrap_or(99) != 99) { return 2; }\n"
+            "    var calls = 0;\n"
+            "    let u1 = a.unwrap_or_else(fn(): i32 { calls += 1; return 77; });\n"
+            "    let u2 = b.unwrap_or_else(fn(): i32 { calls += 1; return 77; });\n"
+            "    if (u1 != 10 || u2 != 77 || calls != 1) { return 3; }\n"
+            "    if (a.expect(\"ok\") != 10) { return 4; }\n"
+            "    if ((a.map(fn(x: i32): i32 => x * 3) ?? 0) != 30) { return 5; }\n"
+            "    if (b.map(fn(x: i32): i32 => x * 3).is_some()) { return 6; }\n"
+            "    let step = fn(x: i32): i32? => if (x > 5) { x + 1 } else { null };\n"
+            "    if ((a.and_then(step) ?? 0) != 11) { return 7; }\n"
+            "    if ((b.or_else(fn(): i32? => 42) ?? 0) != 42) { return 8; }\n"
+            "    if ((a.or_else(fn(): i32? => 42) ?? 0) != 10) { return 9; }\n"
+            "    if (a.filter(fn(x: &i32): bool => *x > 20).is_some()) { return 10; }\n"
+            "    if ((a.filter(fn(x: &i32): bool => *x == 10) ?? 0) != 10) { return 11; }\n"
+            "    var drops: i32 = 0;\n"
+            "    {\n"
+            "        let o1: Boxed? = Boxed { v: 5, drops: &raw mut drops };\n"
+            "        let o2: Boxed? = null;\n"
+            "        let r1 = (move o1).unwrap_or(Boxed { v: 9, drops: &raw mut drops });\n"
+            "        let r2 = (move o2).unwrap_or(Boxed { v: 6, drops: &raw mut drops });\n"
+            "        if (r1.v != 5 || r2.v != 6) { return 12; }\n"
+            "    }\n"
+            "    if (drops != 3) { return 13; }\n"
+            "    // Float helpers\n"
+            "    let nan: f32 = 0.0 / 0.0;\n"
+            "    if ((-1.5 as f32).saturate() != 0.0 || (2.5 as f32).saturate() != 1.0 || nan.saturate() != 0.0) { return 14; }\n"
+            "    if ((0.0 as f64).inverse_lerp(10.0, 2.5) != 0.25 || (3.0 as f64).inverse_lerp(3.0, 9.0) != 0.0) { return 15; }\n"
+            "    if ((5.0 as f32).remap(0.0, 10.0, 100.0, 200.0) != 150.0) { return 16; }\n"
+            "    if ((0.0 as f64).smoothstep(0.0, 1.0) != 0.0 || (1.0 as f64).smoothstep(0.0, 1.0) != 1.0) { return 17; }\n"
+            "    if ((0.5 as f64).smoothstep(0.0, 1.0) != 0.5) { return 18; }\n"
+            "    // Signed + unsigned saturating arithmetic and midpoint across widths\n"
+            "    if ((100 as i8).saturating_add(50) != 127 || (-100 as i8).saturating_add(-50) != -128) { return 19; }\n"
+            "    if ((-100 as i8).saturating_sub(50) != -128 || (100 as i8).saturating_sub(-50) != 127) { return 20; }\n"
+            "    if ((-128 as i8).saturating_mul(-1) != 127 || (-128 as i8).saturating_mul(2) != -128) { return 21; }\n"
+            "    if ((20 as i8).saturating_mul(10) != 127 || (-128 as i8).midpoint(127) != -1 || (127 as i8).midpoint(-128) != 0) { return 22; }\n"
+            "    if ((250 as u8).saturating_add(20) != 255 || (5 as u8).saturating_sub(10) != 0 || (20 as u8).saturating_mul(20) != 255 || (200 as u8).midpoint(255) != 227) { return 23; }\n"
+            "    if ((30000 as i16).saturating_add(10000) != 32767 || (60000 as u16).saturating_add(10000) != 65535) { return 24; }\n"
+            "    let bi32: i32 = 2000000000; let bu32: u32 = 4000000000;\n"
+            "    if (bi32.saturating_add(bi32) != 2147483647 || bu32.saturating_mul(2) != 4294967295) { return 25; }\n"
+            "    let bi64: i64 = 9223372036854775800; let bu64: u64 = 18446744073709551610;\n"
+            "    if (bi64.saturating_add(100) != 9223372036854775807) { return 26; }\n"
+            "    if (bu64.saturating_add(100) != 18446744073709551615) { return 27; }\n"
+            "    if ((10 as isize).saturating_sub(30) != -20 || (10 as usize).saturating_sub(30) != 0) { return 28; }\n"
+            "    let bi: i128 = 100; let bu: u128 = 100;\n"
+            "    if (bi.saturating_add(50) != 150 || bu.saturating_sub(200) != 0 || bi.midpoint(201) != 150 || bu.midpoint(201) != 150) { return 29; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, 0, mode=mode, build_timeout=60)
+        expect_panic = (
+            "module main;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let none: i32? = null;\n"
+            "    return none.expect(\"missing value\");\n"
+            "}\n"
+        )
+        source = self.fixture(expect_panic)
+        executable = source.parent / ("program.exe" if os.name == "nt" else "program")
+        built = self.invoke("build", source, "-o", executable, "--format", "json")
+        self.assertEqual(built.returncode, 0, self.envelope(built))
+        run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertEqual(run.returncode, 3, run.stderr)
+        self.assertIn("P0009", run.stderr)
+
+    def test_r5d_ergonomics_scalar_ops_and_sealed_closures(self):
+        program = (
+            "module main;\n"
+            "import std::ops;\n"
+            "import std::slice;\n"
+            "struct Key impl ops::Eq, ops::Order {\n"
+            "    v: i32;\n"
+            "}\n"
+            "fn Key.eq(self: &Self, other: &Self): bool { return self.v == other.v; }\n"
+            "fn Key.compare(self: &Self, other: &Self): ops::Ordering { return self.v.compare(&other.v); }\n"
+            "fn gen_cmp<T: ops::Eq + ops::Order>(a: &T, b: &T): ops::Ordering {\n"
+            "    return a.compare(b);\n"
+            "}\n"
+            "fn gen_eq<T: ops::Eq>(a: &T, b: &T): bool {\n"
+            "    return a.eq(b);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let n5: i32 = 5; let n9: i32 = 9;\n"
+            "    if (!n5.compare(&n9).is_lt() || !n9.compare(&n5).is_gt() || !n5.compare(&n5).is_eq()) { return 1; }\n"
+            "    if (!'a'.compare(&'b').is_lt() || !'z'.compare(&'z').is_eq() || !'a'.eq(&'a') || 'a'.eq(&'b')) { return 2; }\n"
+            "    if (!true.eq(&true) || true.eq(&false) || !(2.5 as f64).eq(&2.5)) { return 3; }\n"
+            "    if (!gen_cmp(&10, &20).is_lt() || !gen_cmp(&'m', &'a').is_gt()) { return 4; }\n"
+            "    if (!gen_eq(&true, &true) || gen_eq(&'x', &'y')) { return 5; }\n"
+            "    let k1 = Key { v: 3 }; let k2 = Key { v: 8 };\n"
+            "    if (!gen_cmp(&k1, &k2).is_lt() || !gen_eq(&k1, &k1)) { return 6; }\n"
+            "    // Sealed Slice.is_sorted now delegates through an inline closure over T.\n"
+            "    let ints: i32[4] = [1, 2, 4, 9];\n"
+            "    let chars: char[3] = ['a', 'm', 'z'];\n"
+            "    let bad: i32[3] = [3, 1, 2];\n"
+            "    if (!ints.is_sorted() || !chars.is_sorted() || bad.is_sorted()) { return 7; }\n"
             "    return 0;\n"
             "}\n"
         )

@@ -979,3 +979,703 @@ pub fn usize.abs_diff(self: Self, other: usize): usize {
     }
     return other - self;
 }
+
+// Float range / interpolation helpers (`saturate`, `inverse_lerp`, `remap`, `smoothstep`).
+
+/// Clamps `self` to `[0.0, 1.0]`, returning `0.0` for NaN.
+pub fn f32.saturate(self: Self): f32 {
+    if (self.is_nan() || self <= 0.0) {
+        return 0.0;
+    }
+    if (self >= 1.0) {
+        return 1.0;
+    }
+    return self;
+}
+
+/// Normalized position `(value - self) / (other - self)` of `value` between `self` and `other`;
+/// returns `0.0` when `self == other`.
+pub fn f32.inverse_lerp(self: Self, other: f32, value: f32): f32 {
+    let span = other - self;
+    if (span == 0.0) {
+        return 0.0;
+    }
+    return (value - self) / span;
+}
+
+/// Remaps `self` from `[in_min, in_max]` linearly to `[out_min, out_max]`.
+pub fn f32.remap(self: Self, in_min: f32, in_max: f32, out_min: f32, out_max: f32): f32 {
+    return out_min.lerp(out_max, in_min.inverse_lerp(in_max, self));
+}
+
+/// Hermite interpolation over `[edge0, edge1]`: returns `0.0` below `edge0`, `1.0` above `edge1`,
+/// and `t * t * (3.0 - 2.0 * t)` for clamped `t` inside.
+pub fn f32.smoothstep(self: Self, edge0: f32, edge1: f32): f32 {
+    let t = edge0.inverse_lerp(edge1, self).saturate();
+    return t * t * (3.0 - 2.0 * t);
+}
+
+/// Clamps `self` to `[0.0, 1.0]`, returning `0.0` for NaN.
+pub fn f64.saturate(self: Self): f64 {
+    if (self.is_nan() || self <= 0.0) {
+        return 0.0;
+    }
+    if (self >= 1.0) {
+        return 1.0;
+    }
+    return self;
+}
+
+/// Normalized position `(value - self) / (other - self)` of `value` between `self` and `other`;
+/// returns `0.0` when `self == other`.
+pub fn f64.inverse_lerp(self: Self, other: f64, value: f64): f64 {
+    let span = other - self;
+    if (span == 0.0) {
+        return 0.0;
+    }
+    return (value - self) / span;
+}
+
+/// Remaps `self` from `[in_min, in_max]` linearly to `[out_min, out_max]`.
+pub fn f64.remap(self: Self, in_min: f64, in_max: f64, out_min: f64, out_max: f64): f64 {
+    return out_min.lerp(out_max, in_min.inverse_lerp(in_max, self));
+}
+
+/// Hermite interpolation over `[edge0, edge1]`: returns `0.0` below `edge0`, `1.0` above `edge1`,
+/// and `t * t * (3.0 - 2.0 * t)` for clamped `t` inside.
+pub fn f64.smoothstep(self: Self, edge0: f64, edge1: f64): f64 {
+    let t = edge0.inverse_lerp(edge1, self).saturate();
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// Saturating integer arithmetic and overflow-free `midpoint` across all 12 integer types.
+
+/// Saturating `self + other`, clamping to `[i8::MIN, i8::MAX]` without trapping.
+pub fn i8.saturating_add(self: Self, other: i8): i8 {
+    let max_u: u8 = ((0 as u8) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[i8::MIN, i8::MAX]` without trapping.
+pub fn i8.saturating_sub(self: Self, other: i8): i8 {
+    let max_u: u8 = ((0 as u8) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[i8::MIN, i8::MAX]` without trapping.
+pub fn i8.saturating_mul(self: Self, other: i8): i8 {
+    let max_u: u8 = ((0 as u8) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn i8.midpoint(self: Self, other: i8): i8 {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping to `[i16::MIN, i16::MAX]` without trapping.
+pub fn i16.saturating_add(self: Self, other: i16): i16 {
+    let max_u: u16 = ((0 as u16) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[i16::MIN, i16::MAX]` without trapping.
+pub fn i16.saturating_sub(self: Self, other: i16): i16 {
+    let max_u: u16 = ((0 as u16) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[i16::MIN, i16::MAX]` without trapping.
+pub fn i16.saturating_mul(self: Self, other: i16): i16 {
+    let max_u: u16 = ((0 as u16) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn i16.midpoint(self: Self, other: i16): i16 {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping to `[i32::MIN, i32::MAX]` without trapping.
+pub fn i32.saturating_add(self: Self, other: i32): i32 {
+    let max_u: u32 = ((0 as u32) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[i32::MIN, i32::MAX]` without trapping.
+pub fn i32.saturating_sub(self: Self, other: i32): i32 {
+    let max_u: u32 = ((0 as u32) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[i32::MIN, i32::MAX]` without trapping.
+pub fn i32.saturating_mul(self: Self, other: i32): i32 {
+    let max_u: u32 = ((0 as u32) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn i32.midpoint(self: Self, other: i32): i32 {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping to `[i64::MIN, i64::MAX]` without trapping.
+pub fn i64.saturating_add(self: Self, other: i64): i64 {
+    let max_u: u64 = ((0 as u64) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[i64::MIN, i64::MAX]` without trapping.
+pub fn i64.saturating_sub(self: Self, other: i64): i64 {
+    let max_u: u64 = ((0 as u64) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[i64::MIN, i64::MAX]` without trapping.
+pub fn i64.saturating_mul(self: Self, other: i64): i64 {
+    let max_u: u64 = ((0 as u64) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn i64.midpoint(self: Self, other: i64): i64 {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping to `[i128::MIN, i128::MAX]` without trapping.
+pub fn i128.saturating_add(self: Self, other: i128): i128 {
+    let max_u: u128 = ((0 as u128) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[i128::MIN, i128::MAX]` without trapping.
+pub fn i128.saturating_sub(self: Self, other: i128): i128 {
+    let max_u: u128 = ((0 as u128) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[i128::MIN, i128::MAX]` without trapping.
+pub fn i128.saturating_mul(self: Self, other: i128): i128 {
+    let max_u: u128 = ((0 as u128) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn i128.midpoint(self: Self, other: i128): i128 {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping to `[isize::MIN, isize::MAX]` without trapping.
+pub fn isize.saturating_add(self: Self, other: isize): isize {
+    let max_u: usize = ((0 as usize) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self > max - other) {
+            return max;
+        }
+        return self + other;
+    }
+    if (self < min - other) {
+        return min;
+    }
+    return self + other;
+}
+
+/// Saturating `self - other`, clamping to `[isize::MIN, isize::MAX]` without trapping.
+pub fn isize.saturating_sub(self: Self, other: isize): isize {
+    let max_u: usize = ((0 as usize) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (other >= 0) {
+        if (self < min + other) {
+            return min;
+        }
+        return self - other;
+    }
+    if (self > max + other) {
+        return max;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping to `[isize::MIN, isize::MAX]` without trapping.
+pub fn isize.saturating_mul(self: Self, other: isize): isize {
+    let max_u: usize = ((0 as usize) -% 1) >> 1;
+    let max = max_u.cast_signed();
+    let min = (max_u +% 1).cast_signed();
+    if (self == 0 || other == 0) {
+        return 0;
+    }
+    if (self > 0 && other > 0) {
+        if (self > max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self < 0 && other < 0) {
+        if (self < max / other) {
+            return max;
+        }
+        return self * other;
+    }
+    if (self > 0) {
+        if (other < min / self) {
+            return min;
+        }
+        return self * other;
+    }
+    if (self < min / other) {
+        return min;
+    }
+    return self * other;
+}
+
+/// Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`.
+pub fn isize.midpoint(self: Self, other: isize): isize {
+    if (other >= self) {
+        return (self.cast_unsigned() +% ((other.cast_unsigned() -% self.cast_unsigned()) >> 1)).cast_signed();
+    }
+    return (self.cast_unsigned() -% ((self.cast_unsigned() -% other.cast_unsigned()) >> 1)).cast_signed();
+}
+
+/// Saturating `self + other`, clamping at `u8::MAX` without trapping.
+pub fn u8.saturating_add(self: Self, other: u8): u8 {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as u8) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn u8.saturating_sub(self: Self, other: u8): u8 {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `u8::MAX` without trapping.
+pub fn u8.saturating_mul(self: Self, other: u8): u8 {
+    let max: u8 = (0 as u8) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn u8.midpoint(self: Self, other: u8): u8 {
+    return (self & other) + ((self ^ other) >> 1);
+}
+
+/// Saturating `self + other`, clamping at `u16::MAX` without trapping.
+pub fn u16.saturating_add(self: Self, other: u16): u16 {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as u16) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn u16.saturating_sub(self: Self, other: u16): u16 {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `u16::MAX` without trapping.
+pub fn u16.saturating_mul(self: Self, other: u16): u16 {
+    let max: u16 = (0 as u16) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn u16.midpoint(self: Self, other: u16): u16 {
+    return (self & other) + ((self ^ other) >> 1);
+}
+
+/// Saturating `self + other`, clamping at `u32::MAX` without trapping.
+pub fn u32.saturating_add(self: Self, other: u32): u32 {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as u32) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn u32.saturating_sub(self: Self, other: u32): u32 {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `u32::MAX` without trapping.
+pub fn u32.saturating_mul(self: Self, other: u32): u32 {
+    let max: u32 = (0 as u32) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn u32.midpoint(self: Self, other: u32): u32 {
+    return (self & other) + ((self ^ other) >> 1);
+}
+
+/// Saturating `self + other`, clamping at `u64::MAX` without trapping.
+pub fn u64.saturating_add(self: Self, other: u64): u64 {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as u64) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn u64.saturating_sub(self: Self, other: u64): u64 {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `u64::MAX` without trapping.
+pub fn u64.saturating_mul(self: Self, other: u64): u64 {
+    let max: u64 = (0 as u64) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn u64.midpoint(self: Self, other: u64): u64 {
+    return (self & other) + ((self ^ other) >> 1);
+}
+
+/// Saturating `self + other`, clamping at `u128::MAX` without trapping.
+pub fn u128.saturating_add(self: Self, other: u128): u128 {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as u128) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn u128.saturating_sub(self: Self, other: u128): u128 {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `u128::MAX` without trapping.
+pub fn u128.saturating_mul(self: Self, other: u128): u128 {
+    let max: u128 = (0 as u128) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn u128.midpoint(self: Self, other: u128): u128 {
+    return (self & other) + ((self ^ other) >> 1);
+}
+
+/// Saturating `self + other`, clamping at `usize::MAX` without trapping.
+pub fn usize.saturating_add(self: Self, other: usize): usize {
+    let sum = self +% other;
+    if (sum < self) {
+        return (0 as usize) -% 1;
+    }
+    return sum;
+}
+
+/// Saturating `self - other`, clamping at `0` without trapping.
+pub fn usize.saturating_sub(self: Self, other: usize): usize {
+    if (self <= other) {
+        return 0;
+    }
+    return self - other;
+}
+
+/// Saturating `self * other`, clamping at `usize::MAX` without trapping.
+pub fn usize.saturating_mul(self: Self, other: usize): usize {
+    let max: usize = (0 as usize) -% 1;
+    if (other != 0 && self > max / other) {
+        return max;
+    }
+    return self * other;
+}
+
+/// Overflow-free floor midpoint `(self + other) / 2`.
+pub fn usize.midpoint(self: Self, other: usize): usize {
+    return (self & other) + ((self ^ other) >> 1);
+}

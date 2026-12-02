@@ -64,7 +64,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
 - `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
 - `std::json::writer` (26 items, `stdlib/std/json/writer.cx`)
-- `std::math` (127 items, `stdlib/std/math.cx`)
+- `std::math` (183 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -81,7 +81,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (35 items, `stdlib/std/ops.cx`)
-- `std::option` (1 items, `stdlib/std/option.cx`)
+- `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
 - `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
 - `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
@@ -1545,6 +1545,62 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `usize.max` | fn | `pub fn usize.max(self: Self, other: Self): usize` | Returns the greater of `self` and `other`. |
 | `usize.clamp` | fn | `pub fn usize.clamp(self: Self, lo: usize, hi: usize): usize` | Restricts `self` to `[lo, hi]`; panics when `lo > hi`. |
 | `usize.abs_diff` | fn | `pub fn usize.abs_diff(self: Self, other: usize): usize` | Distance `\|self - other\|`. |
+| `f32.saturate` | fn | `pub fn f32.saturate(self: Self): f32` | Clamps `self` to `[0.0, 1.0]`, returning `0.0` for NaN. |
+| `f32.inverse_lerp` | fn | `pub fn f32.inverse_lerp(self: Self, other: f32, value: f32): f32` | Normalized position `(value - self) / (other - self)` of `value` between `self` and `other`; returns `0.0` when `self == other`. |
+| `f32.remap` | fn | `pub fn f32.remap(self: Self, in_min: f32, in_max: f32, out_min: f32, out_max: f32): f32` | Remaps `self` from `[in_min, in_max]` linearly to `[out_min, out_max]`. |
+| `f32.smoothstep` | fn | `pub fn f32.smoothstep(self: Self, edge0: f32, edge1: f32): f32` | Hermite interpolation over `[edge0, edge1]`: returns `0.0` below `edge0`, `1.0` above `edge1`, and `t * t * (3.0 - 2.0 * t)` for clamped `t` inside. |
+| `f64.saturate` | fn | `pub fn f64.saturate(self: Self): f64` | Clamps `self` to `[0.0, 1.0]`, returning `0.0` for NaN. |
+| `f64.inverse_lerp` | fn | `pub fn f64.inverse_lerp(self: Self, other: f64, value: f64): f64` | Normalized position `(value - self) / (other - self)` of `value` between `self` and `other`; returns `0.0` when `self == other`. |
+| `f64.remap` | fn | `pub fn f64.remap(self: Self, in_min: f64, in_max: f64, out_min: f64, out_max: f64): f64` | Remaps `self` from `[in_min, in_max]` linearly to `[out_min, out_max]`. |
+| `f64.smoothstep` | fn | `pub fn f64.smoothstep(self: Self, edge0: f64, edge1: f64): f64` | Hermite interpolation over `[edge0, edge1]`: returns `0.0` below `edge0`, `1.0` above `edge1`, and `t * t * (3.0 - 2.0 * t)` for clamped `t` inside. |
+| `i8.saturating_add` | fn | `pub fn i8.saturating_add(self: Self, other: i8): i8` | Saturating `self + other`, clamping to `[i8::MIN, i8::MAX]` without trapping. |
+| `i8.saturating_sub` | fn | `pub fn i8.saturating_sub(self: Self, other: i8): i8` | Saturating `self - other`, clamping to `[i8::MIN, i8::MAX]` without trapping. |
+| `i8.saturating_mul` | fn | `pub fn i8.saturating_mul(self: Self, other: i8): i8` | Saturating `self * other`, clamping to `[i8::MIN, i8::MAX]` without trapping. |
+| `i8.midpoint` | fn | `pub fn i8.midpoint(self: Self, other: i8): i8` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `i16.saturating_add` | fn | `pub fn i16.saturating_add(self: Self, other: i16): i16` | Saturating `self + other`, clamping to `[i16::MIN, i16::MAX]` without trapping. |
+| `i16.saturating_sub` | fn | `pub fn i16.saturating_sub(self: Self, other: i16): i16` | Saturating `self - other`, clamping to `[i16::MIN, i16::MAX]` without trapping. |
+| `i16.saturating_mul` | fn | `pub fn i16.saturating_mul(self: Self, other: i16): i16` | Saturating `self * other`, clamping to `[i16::MIN, i16::MAX]` without trapping. |
+| `i16.midpoint` | fn | `pub fn i16.midpoint(self: Self, other: i16): i16` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `i32.saturating_add` | fn | `pub fn i32.saturating_add(self: Self, other: i32): i32` | Saturating `self + other`, clamping to `[i32::MIN, i32::MAX]` without trapping. |
+| `i32.saturating_sub` | fn | `pub fn i32.saturating_sub(self: Self, other: i32): i32` | Saturating `self - other`, clamping to `[i32::MIN, i32::MAX]` without trapping. |
+| `i32.saturating_mul` | fn | `pub fn i32.saturating_mul(self: Self, other: i32): i32` | Saturating `self * other`, clamping to `[i32::MIN, i32::MAX]` without trapping. |
+| `i32.midpoint` | fn | `pub fn i32.midpoint(self: Self, other: i32): i32` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `i64.saturating_add` | fn | `pub fn i64.saturating_add(self: Self, other: i64): i64` | Saturating `self + other`, clamping to `[i64::MIN, i64::MAX]` without trapping. |
+| `i64.saturating_sub` | fn | `pub fn i64.saturating_sub(self: Self, other: i64): i64` | Saturating `self - other`, clamping to `[i64::MIN, i64::MAX]` without trapping. |
+| `i64.saturating_mul` | fn | `pub fn i64.saturating_mul(self: Self, other: i64): i64` | Saturating `self * other`, clamping to `[i64::MIN, i64::MAX]` without trapping. |
+| `i64.midpoint` | fn | `pub fn i64.midpoint(self: Self, other: i64): i64` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `i128.saturating_add` | fn | `pub fn i128.saturating_add(self: Self, other: i128): i128` | Saturating `self + other`, clamping to `[i128::MIN, i128::MAX]` without trapping. |
+| `i128.saturating_sub` | fn | `pub fn i128.saturating_sub(self: Self, other: i128): i128` | Saturating `self - other`, clamping to `[i128::MIN, i128::MAX]` without trapping. |
+| `i128.saturating_mul` | fn | `pub fn i128.saturating_mul(self: Self, other: i128): i128` | Saturating `self * other`, clamping to `[i128::MIN, i128::MAX]` without trapping. |
+| `i128.midpoint` | fn | `pub fn i128.midpoint(self: Self, other: i128): i128` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `isize.saturating_add` | fn | `pub fn isize.saturating_add(self: Self, other: isize): isize` | Saturating `self + other`, clamping to `[isize::MIN, isize::MAX]` without trapping. |
+| `isize.saturating_sub` | fn | `pub fn isize.saturating_sub(self: Self, other: isize): isize` | Saturating `self - other`, clamping to `[isize::MIN, isize::MAX]` without trapping. |
+| `isize.saturating_mul` | fn | `pub fn isize.saturating_mul(self: Self, other: isize): isize` | Saturating `self * other`, clamping to `[isize::MIN, isize::MAX]` without trapping. |
+| `isize.midpoint` | fn | `pub fn isize.midpoint(self: Self, other: isize): isize` | Overflow-free midpoint `(self + other) / 2`, rounding half toward `self`. |
+| `u8.saturating_add` | fn | `pub fn u8.saturating_add(self: Self, other: u8): u8` | Saturating `self + other`, clamping at `u8::MAX` without trapping. |
+| `u8.saturating_sub` | fn | `pub fn u8.saturating_sub(self: Self, other: u8): u8` | Saturating `self - other`, clamping at `0` without trapping. |
+| `u8.saturating_mul` | fn | `pub fn u8.saturating_mul(self: Self, other: u8): u8` | Saturating `self * other`, clamping at `u8::MAX` without trapping. |
+| `u8.midpoint` | fn | `pub fn u8.midpoint(self: Self, other: u8): u8` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `u16.saturating_add` | fn | `pub fn u16.saturating_add(self: Self, other: u16): u16` | Saturating `self + other`, clamping at `u16::MAX` without trapping. |
+| `u16.saturating_sub` | fn | `pub fn u16.saturating_sub(self: Self, other: u16): u16` | Saturating `self - other`, clamping at `0` without trapping. |
+| `u16.saturating_mul` | fn | `pub fn u16.saturating_mul(self: Self, other: u16): u16` | Saturating `self * other`, clamping at `u16::MAX` without trapping. |
+| `u16.midpoint` | fn | `pub fn u16.midpoint(self: Self, other: u16): u16` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `u32.saturating_add` | fn | `pub fn u32.saturating_add(self: Self, other: u32): u32` | Saturating `self + other`, clamping at `u32::MAX` without trapping. |
+| `u32.saturating_sub` | fn | `pub fn u32.saturating_sub(self: Self, other: u32): u32` | Saturating `self - other`, clamping at `0` without trapping. |
+| `u32.saturating_mul` | fn | `pub fn u32.saturating_mul(self: Self, other: u32): u32` | Saturating `self * other`, clamping at `u32::MAX` without trapping. |
+| `u32.midpoint` | fn | `pub fn u32.midpoint(self: Self, other: u32): u32` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `u64.saturating_add` | fn | `pub fn u64.saturating_add(self: Self, other: u64): u64` | Saturating `self + other`, clamping at `u64::MAX` without trapping. |
+| `u64.saturating_sub` | fn | `pub fn u64.saturating_sub(self: Self, other: u64): u64` | Saturating `self - other`, clamping at `0` without trapping. |
+| `u64.saturating_mul` | fn | `pub fn u64.saturating_mul(self: Self, other: u64): u64` | Saturating `self * other`, clamping at `u64::MAX` without trapping. |
+| `u64.midpoint` | fn | `pub fn u64.midpoint(self: Self, other: u64): u64` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `u128.saturating_add` | fn | `pub fn u128.saturating_add(self: Self, other: u128): u128` | Saturating `self + other`, clamping at `u128::MAX` without trapping. |
+| `u128.saturating_sub` | fn | `pub fn u128.saturating_sub(self: Self, other: u128): u128` | Saturating `self - other`, clamping at `0` without trapping. |
+| `u128.saturating_mul` | fn | `pub fn u128.saturating_mul(self: Self, other: u128): u128` | Saturating `self * other`, clamping at `u128::MAX` without trapping. |
+| `u128.midpoint` | fn | `pub fn u128.midpoint(self: Self, other: u128): u128` | Overflow-free floor midpoint `(self + other) / 2`. |
+| `usize.saturating_add` | fn | `pub fn usize.saturating_add(self: Self, other: usize): usize` | Saturating `self + other`, clamping at `usize::MAX` without trapping. |
+| `usize.saturating_sub` | fn | `pub fn usize.saturating_sub(self: Self, other: usize): usize` | Saturating `self - other`, clamping at `0` without trapping. |
+| `usize.saturating_mul` | fn | `pub fn usize.saturating_mul(self: Self, other: usize): usize` | Saturating `self * other`, clamping at `usize::MAX` without trapping. |
+| `usize.midpoint` | fn | `pub fn usize.midpoint(self: Self, other: usize): usize` | Overflow-free floor midpoint `(self + other) / 2`. |
 
 ## `std::math::linalg`
 
@@ -2392,6 +2448,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Option.is_some` | fn | `pub fn Option.is_some(self: &Self): bool` | `true` if `self` holds a value (`*self != null`, Rust `Option::is_some`). |
+| `Option.is_none` | fn | `pub fn Option.is_none(self: &Self): bool` | `true` if `self` is `null` (`*self == null`, Rust `Option::is_none`). |
+| `Option.unwrap_or` | fn | `pub fn Option.unwrap_or(self: Self, default: T): T` | Returns the contained value or `default` (`default` is moved in and dropped if unused, Rust `Option::unwrap_or`). |
+| `Option.unwrap_or_else` | fn | `pub fn Option.unwrap_or_else<F: FnOnce(): T>(self: Self, f: F): T` | Returns the contained value or computes it from `f()` (Rust `Option::unwrap_or_else`). |
+| `Option.expect` | fn | `pub fn Option.expect(self: Self, message: StringView): T` | Returns the contained value or panics (`P0009`) when `self` is `null` (Rust `Option::expect`). |
+| `Option.map` | fn | `pub fn Option.map<U, F: FnOnce(T): U>(self: Self, f: F): U?` | Maps `T?` to `U?` by applying `f` to a present value, or returns `null` (Rust `Option::map`). |
+| `Option.and_then` | fn | `pub fn Option.and_then<U, F: FnOnce(T): U?>(self: Self, f: F): U?` | Returns `null` if `self` is `null`, otherwise calls `f` with the wrapped value and returns its `U?` result (Rust `Option::and_then`). |
+| `Option.or_else` | fn | `pub fn Option.or_else<F: FnOnce(): T?>(self: Self, f: F): T?` | Returns `self` if it contains a value, otherwise calls `f()` and returns its result (Rust `Option::or_else`). |
+| `Option.filter` | fn | `pub fn Option.filter<F: FnOnce(&T): bool>(self: Self, predicate: F): T?` | Returns `self` if it holds a value and `predicate(&value)` is `true`, otherwise returns `null` (Rust `Option::filter`). |
 | `Option.ok_or` | fn | `pub fn Option.ok_or<E>(self: Self, error: E): T fails E` | `ok(value)` when `self` holds one, else `err(error)` (Rust `Option::ok_or`). |
 
 ## `std::os`

@@ -4,6 +4,85 @@
 /// missing value into an error so `try` can take it.
 module std::option;
 
+import std::string::StringView;
+
+/// `true` if `self` holds a value (`*self != null`, Rust `Option::is_some`).
+pub fn Option.is_some(self: &Self): bool {
+    return *self != null;
+}
+
+/// `true` if `self` is `null` (`*self == null`, Rust `Option::is_none`).
+pub fn Option.is_none(self: &Self): bool {
+    return *self == null;
+}
+
+/// Returns the contained value or `default` (`default` is moved in and dropped if unused,
+/// Rust `Option::unwrap_or`).
+pub fn Option.unwrap_or(self: Self, default: T): T {
+    if let value = move self {
+        return move value;
+    }
+    return move default;
+}
+
+/// Returns the contained value or computes it from `f()` (Rust `Option::unwrap_or_else`).
+pub fn Option.unwrap_or_else<F: FnOnce(): T>(self: Self, f: F): T {
+    if let value = move self {
+        return move value;
+    }
+    return f();
+}
+
+/// Returns the contained value or panics (`P0009`) when `self` is `null` (Rust `Option::expect`).
+pub fn Option.expect(self: Self, message: StringView): T {
+    if let value = move self {
+        return move value;
+    }
+    discard message;
+    while (true) {
+        assert(false, "Option.expect called on null");
+    }
+}
+
+/// Maps `T?` to `U?` by applying `f` to a present value, or returns `null` (Rust `Option::map`).
+pub fn Option.map<U, F: FnOnce(T): U>(self: Self, f: F): U? {
+    if let value = move self {
+        return f(move value);
+    }
+    return null;
+}
+
+/// Returns `null` if `self` is `null`, otherwise calls `f` with the wrapped value and returns
+/// its `U?` result (Rust `Option::and_then`).
+pub fn Option.and_then<U, F: FnOnce(T): U?>(self: Self, f: F): U? {
+    if let value = move self {
+        let next = f(move value);
+        return move next;
+    }
+    return null;
+}
+
+/// Returns `self` if it contains a value, otherwise calls `f()` and returns its result (Rust
+/// `Option::or_else`).
+pub fn Option.or_else<F: FnOnce(): T?>(self: Self, f: F): T? {
+    if let value = move self {
+        return move value;
+    }
+    let fallback = f();
+    return move fallback;
+}
+
+/// Returns `self` if it holds a value and `predicate(&value)` is `true`, otherwise returns `null`
+/// (Rust `Option::filter`).
+pub fn Option.filter<F: FnOnce(&T): bool>(self: Self, predicate: F): T? {
+    if let value = move self {
+        if (predicate(&value)) {
+            return move value;
+        }
+    }
+    return null;
+}
+
 /// `ok(value)` when `self` holds one, else `err(error)` (Rust `Option::ok_or`). `error` is
 /// moved in and dropped when unused.
 /// `let v = try find(id).ok_or(LoadError.missing);` (manual 09 shows the FFI case).
