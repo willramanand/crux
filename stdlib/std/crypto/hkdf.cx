@@ -11,17 +11,22 @@ const EMPTY_BYTE: u8 = 0;
 
 fn slice_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 fn slice_mut_u8_ptr(bytes: SliceMut<u8>): u8*? {
     if (bytes.len() == 0) {
-        var dummy: u8 = 0;
-        unsafe { return &raw mut dummy; }
+        return null;
     }
-    unsafe { return &raw mut bytes[0]; }
+    unsafe {
+        return &raw mut bytes[0];
+    }
 }
 
 fn evp_md(alg: Algorithm): (const sys::EVP_MD*)? {
@@ -50,14 +55,14 @@ pub fn extract(
     unsafe {
         sys::CRYPTO_library_init();
         if (sys::HKDF_extract(
-                &raw mut out[0],
-                &raw mut produced,
-                evp_md(algorithm),
-                slice_u8_ptr(ikm),
-                ikm.len() as c_size,
-                slice_u8_ptr(salt),
-                salt.len() as c_size
-            ) != 1) {
+            &raw mut out[0],
+            &raw mut produced,
+            evp_md(algorithm),
+            slice_u8_ptr(ikm),
+            ikm.len() as c_size,
+            slice_u8_ptr(salt),
+            salt.len() as c_size
+        ) != 1) {
             return err(Error.invalid_length);
         }
     }
@@ -66,7 +71,12 @@ pub fn extract(
 
 /// Computes HKDF-Expand from pseudorandom key `prk` and context `info`, filling `out`.
 /// Fails `Error.invalid_length` if `out.len() > 255 * algorithm.digest_len()` or extraction fails.
-pub fn expand(algorithm: Algorithm, prk: Slice<u8>, info: Slice<u8>, out: SliceMut<u8>) fails Error {
+pub fn expand(
+    algorithm: Algorithm,
+    prk: Slice<u8>,
+    info: Slice<u8>,
+    out: SliceMut<u8>
+) fails Error {
     let max_out = 255 * algorithm.digest_len();
     if (out.len() > max_out) {
         return err(Error.invalid_length);
@@ -77,14 +87,14 @@ pub fn expand(algorithm: Algorithm, prk: Slice<u8>, info: Slice<u8>, out: SliceM
     unsafe {
         sys::CRYPTO_library_init();
         if (sys::HKDF_expand(
-                slice_mut_u8_ptr(out),
-                out.len() as c_size,
-                evp_md(algorithm),
-                slice_u8_ptr(prk),
-                prk.len() as c_size,
-                slice_u8_ptr(info),
-                info.len() as c_size
-            ) != 1) {
+            slice_mut_u8_ptr(out),
+            out.len() as c_size,
+            evp_md(algorithm),
+            slice_u8_ptr(prk),
+            prk.len() as c_size,
+            slice_u8_ptr(info),
+            info.len() as c_size
+        ) != 1) {
             return err(Error.invalid_length);
         }
     }
@@ -110,16 +120,16 @@ pub fn derive(
     unsafe {
         sys::CRYPTO_library_init();
         if (sys::HKDF(
-                slice_mut_u8_ptr(out),
-                out.len() as c_size,
-                evp_md(algorithm),
-                slice_u8_ptr(ikm),
-                ikm.len() as c_size,
-                slice_u8_ptr(salt),
-                salt.len() as c_size,
-                slice_u8_ptr(info),
-                info.len() as c_size
-            ) != 1) {
+            slice_mut_u8_ptr(out),
+            out.len() as c_size,
+            evp_md(algorithm),
+            slice_u8_ptr(ikm),
+            ikm.len() as c_size,
+            slice_u8_ptr(salt),
+            salt.len() as c_size,
+            slice_u8_ptr(info),
+            info.len() as c_size
+        ) != 1) {
             return err(Error.invalid_length);
         }
     }

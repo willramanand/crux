@@ -96,8 +96,9 @@ fn ends_with_ci4(slice: Slice<u8>, a: u8, b: u8, c: u8, d: u8): bool {
     if (n < 4) {
         return false;
     }
-    return ascii_lower(slice[n - 4]) == a && ascii_lower(slice[n - 3]) == b &&
-           ascii_lower(slice[n - 2]) == c && ascii_lower(slice[n - 1]) == d;
+    return ascii_lower(slice[n - 4]) == a && ascii_lower(slice[n - 3]) == b && ascii_lower(
+        slice[n - 2]
+    ) == c && ascii_lower(slice[n - 1]) == d;
 }
 
 fn validate_windows_program(bytes: Slice<u8>): bool {
@@ -139,8 +140,13 @@ fn validate_windows_program(bytes: Slice<u8>): bool {
         return false;
     }
     let trimmed = fname[0..end];
-    return ends_with_ci4(trimmed, b'.', b'e', b'x', b'e') ||
-           ends_with_ci4(trimmed, b'.', b'c', b'o', b'm');
+    return ends_with_ci4(trimmed, b'.', b'e', b'x', b'e') || ends_with_ci4(
+        trimmed,
+        b'.',
+        b'c',
+        b'o',
+        b'm'
+    );
 }
 
 /// Starts a `Command` targeting `program` literally (no shell, no implicit PATH search).
@@ -258,8 +264,12 @@ fn make_pipe(child_writes: bool): sys::PipePair fails io::Error {
     let seq = PIPE_SEQ.fetch_add_wrapping_explicit(1, .relaxed);
     let rand_bits = os_rng::seed_u64();
     match sys::create_pipe_pair(child_writes, seq, rand_bits) {
-        ok(pair) => { return ok(pair); },
-        err(ec) => { return err(io_err(ec)); },
+        ok(pair) => {
+            return ok(pair);
+        },
+        err(ec) => {
+            return err(io_err(ec));
+        },
     }
 }
 
@@ -268,12 +278,7 @@ pub fn Command.start(self: &Self): Child fails io::Error {
     return self.start_with_modes(self.in_mode, self.out_mode, self.err_mode);
 }
 
-fn Command.start_with_modes(
-    self: &Self,
-    in_m: Stdio,
-    out_m: Stdio,
-    err_m: Stdio
-): Child fails io::Error {
+fn Command.start_with_modes(self: &Self, in_m: Stdio, out_m: Stdio, err_m: Stdio): Child fails io::Error {
     let prog_bytes = self.program.as_bytes();
     if (prog_bytes.len() == 0 || has_nul(prog_bytes) || !sys::os_bytes_ok(prog_bytes)) {
         return err(invalid_input());
@@ -287,7 +292,9 @@ fn Command.start_with_modes(
     for (var i: usize = 0; i < self.env_keys.len(); i += 1) {
         let kb = self.env_keys[i].as_bytes();
         let vb = self.env_vals[i].as_bytes();
-        if (kb.len() == 0 || has_nul(kb) || has_nul(vb) || !sys::os_bytes_ok(kb) || !sys::os_bytes_ok(vb)) {
+        if (kb.len() == 0 || has_nul(kb) || has_nul(vb) || !sys::os_bytes_ok(kb) || !sys::os_bytes_ok(
+            vb
+        )) {
             return err(invalid_input());
         }
         for (var j: usize = 1; j < kb.len(); j += 1) {
@@ -324,19 +331,36 @@ fn Command.start_with_modes(
     }
     if (is_piped(out_m)) {
         match make_pipe(true) {
-            ok(p) => { has_out = true; out_parent = p.parent; out_child = p.child; },
+            ok(p) => {
+                has_out = true;
+                out_parent = p.parent;
+                out_child = p.child;
+            },
             err(e) => {
-                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
+                if (has_in) {
+                    sys::close_handle(in_parent);
+                    sys::close_handle(in_child);
+                }
                 return err(e);
             },
         }
     }
     if (is_piped(err_m)) {
         match make_pipe(true) {
-            ok(p) => { has_err = true; err_parent = p.parent; err_child = p.child; },
+            ok(p) => {
+                has_err = true;
+                err_parent = p.parent;
+                err_child = p.child;
+            },
             err(e) => {
-                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
-                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
+                if (has_in) {
+                    sys::close_handle(in_parent);
+                    sys::close_handle(in_child);
+                }
+                if (has_out) {
+                    sys::close_handle(out_parent);
+                    sys::close_handle(out_child);
+                }
                 return err(e);
             },
         }
@@ -344,18 +368,36 @@ fn Command.start_with_modes(
 
     @target::os("windows") {
         if (!validate_windows_program(prog_bytes)) {
-            if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
-            if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
-            if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+            if (has_in) {
+                sys::close_handle(in_parent);
+                sys::close_handle(in_child);
+            }
+            if (has_out) {
+                sys::close_handle(out_parent);
+                sys::close_handle(out_child);
+            }
+            if (has_err) {
+                sys::close_handle(err_parent);
+                sys::close_handle(err_child);
+            }
             return err(invalid_input());
         }
         var abs_prog = ArrayList<u8>.new();
         match sys::full_path(prog_bytes, &mut abs_prog) {
             ok() => {},
             err(ec) => {
-                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
-                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
-                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                if (has_in) {
+                    sys::close_handle(in_parent);
+                    sys::close_handle(in_child);
+                }
+                if (has_out) {
+                    sys::close_handle(out_parent);
+                    sys::close_handle(out_child);
+                }
+                if (has_err) {
+                    sys::close_handle(err_parent);
+                    sys::close_handle(err_child);
+                }
                 return err(io_err(ec));
             },
         }
@@ -375,18 +417,45 @@ fn Command.start_with_modes(
             stdio_mode(err_m),
             err_child
         ) {
-            ok(sp) => { spawned = sp; },
+            ok(sp) => {
+                spawned = sp;
+            },
             err(ec) => {
-                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
-                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
-                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                if (has_in) {
+                    sys::close_handle(in_parent);
+                    sys::close_handle(in_child);
+                }
+                if (has_out) {
+                    sys::close_handle(out_parent);
+                    sys::close_handle(out_child);
+                }
+                if (has_err) {
+                    sys::close_handle(err_parent);
+                    sys::close_handle(err_child);
+                }
                 return err(io_err(ec));
             },
         }
-        if (has_in) { sys::close_handle(in_child); }
-        if (has_out) { sys::close_handle(out_child); }
-        if (has_err) { sys::close_handle(err_child); }
-        return ok(child_mod::child_from_spawned(spawned, has_in, in_parent, has_out, out_parent, has_err, err_parent));
+        if (has_in) {
+            sys::close_handle(in_child);
+        }
+        if (has_out) {
+            sys::close_handle(out_child);
+        }
+        if (has_err) {
+            sys::close_handle(err_child);
+        }
+        return ok(
+            child_mod::child_from_spawned(
+                spawned,
+                has_in,
+                in_parent,
+                has_out,
+                out_parent,
+                has_err,
+                err_parent
+            )
+        );
     }
 
     @target::family("posix") {
@@ -406,26 +475,53 @@ fn Command.start_with_modes(
             stdio_mode(err_m),
             err_child
         ) {
-            ok(sp) => { spawned = sp; },
+            ok(sp) => {
+                spawned = sp;
+            },
             err(ec) => {
-                if (has_in) { sys::close_handle(in_parent); sys::close_handle(in_child); }
-                if (has_out) { sys::close_handle(out_parent); sys::close_handle(out_child); }
-                if (has_err) { sys::close_handle(err_parent); sys::close_handle(err_child); }
+                if (has_in) {
+                    sys::close_handle(in_parent);
+                    sys::close_handle(in_child);
+                }
+                if (has_out) {
+                    sys::close_handle(out_parent);
+                    sys::close_handle(out_child);
+                }
+                if (has_err) {
+                    sys::close_handle(err_parent);
+                    sys::close_handle(err_child);
+                }
                 return err(io_err(ec));
             },
         }
-        if (has_in) { sys::close_handle(in_child); }
-        if (has_out) { sys::close_handle(out_child); }
-        if (has_err) { sys::close_handle(err_child); }
-        return ok(child_mod::child_from_spawned(spawned, has_in, in_parent, has_out, out_parent, has_err, err_parent));
+        if (has_in) {
+            sys::close_handle(in_child);
+        }
+        if (has_out) {
+            sys::close_handle(out_child);
+        }
+        if (has_err) {
+            sys::close_handle(err_child);
+        }
+        return ok(
+            child_mod::child_from_spawned(
+                spawned,
+                has_in,
+                in_parent,
+                has_out,
+                out_parent,
+                has_err,
+                err_parent
+            )
+        );
     }
 }
 
 /// Runs the command with null stdin and piped stdout/stderr, drains both without deadlock, and waits.
 pub fn Command.output(self: &Self, allocator: AllocRef): Output fails io::Error {
     var child = try self.start_with_modes(.null_io, .piped, .piped);
-    var out_buf = ArrayList<u8>.using(move allocator);
-    var err_buf = ArrayList<u8>.new();
+    var out_buf = ArrayList<u8>.using(allocator.clone());
+    var err_buf = ArrayList<u8>.using(move allocator);
     try child.drain_pipes(&mut out_buf, &mut err_buf);
     let status = try child.wait();
     return ok(Output { status: status, stdout: move out_buf, stderr: move err_buf });
@@ -437,14 +533,22 @@ fn check_candidate_file(candidate: &Path): bool {
             return false;
         }
         match fs::metadata(candidate) {
-            ok(meta) => { return meta.is_file(); },
-            err(_e) => { return false; },
+            ok(meta) => {
+                return meta.is_file();
+            },
+            err(_e) => {
+                return false;
+            },
         }
     }
     @target::family("posix") {
         match sys::stat_path(candidate.as_bytes(), true) {
-            ok(st) => { return st.kind == sys::KIND_FILE && (st.mode & 73) != 0; },
-            err(_e) => { return false; },
+            ok(st) => {
+                return st.kind == sys::KIND_FILE && (st.mode & 73) != 0;
+            },
+            err(_e) => {
+                return false;
+            },
         }
     }
 }
@@ -466,7 +570,9 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
 
     let path_env = match env::var_os("PATH") {
         ok(v) => move v,
-        err(e) => { return err(e); },
+        err(e) => {
+            return err(e);
+        },
     };
     var path_os = OsString.new();
     if let v = move path_env {
@@ -476,7 +582,9 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
     }
 
     var sep: u8 = b':';
-    @target::os("windows") { sep = b';'; }
+    @target::os("windows") {
+        sep = b';';
+    }
 
     let raw = path_os.as_bytes();
     var pos: usize = 0;
@@ -493,8 +601,12 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
             collection::extend_from_slice(&mut joined, dir);
             let last = dir[dir.len() - 1];
             if (last != b'/' && last != b'\\') {
-                @target::os("windows") { joined.push(b'\\'); }
-                @target::family("posix") { joined.push(b'/'); }
+                @target::os("windows") {
+                    joined.push(b'\\');
+                }
+                @target::family("posix") {
+                    joined.push(b'/');
+                }
             }
             collection::extend_from_slice(&mut joined, name_bytes);
             let cand1 = Path.from_os(OsString.from_bytes(move joined));
@@ -504,7 +616,9 @@ fn find_program_view(name_bytes: Slice<u8>): Path? fails io::Error {
             @target::os("windows") {
                 var has_ext = false;
                 for (var k: usize = 0; k < name_bytes.len(); k += 1) {
-                    if (name_bytes[k] == b'.') { has_ext = true; }
+                    if (name_bytes[k] == b'.') {
+                        has_ext = true;
+                    }
                 }
                 if (!has_ext) {
                     let exts: Slice<u8>[2] = [".exe".bytes(), ".com".bytes()];

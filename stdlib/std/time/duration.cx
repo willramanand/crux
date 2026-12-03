@@ -52,6 +52,31 @@ pub fn Duration.subsec_nanos(self: &Self): u32 {
     return self.nanos;
 }
 
+/// The whole milliseconds past the whole seconds (`0..999`).
+pub fn Duration.subsec_millis(self: &Self): u32 {
+    return self.nanos / NANOS_PER_MILLI;
+}
+
+/// The whole microseconds past the whole seconds (`0..999999`).
+pub fn Duration.subsec_micros(self: &Self): u32 {
+    return self.nanos / NANOS_PER_MICRO;
+}
+
+/// The span in whole microseconds, saturating at `u64::MAX`.
+pub fn Duration.as_micros(self: &Self): u64 {
+    let limit: u64 = U64_MAX;
+    let whole = self.secs;
+    if (whole > limit / 1000000) {
+        return limit;
+    }
+    let micros = whole * 1000000;
+    let part = (self.nanos / NANOS_PER_MICRO) as u64;
+    if (micros > limit - part) {
+        return limit;
+    }
+    return micros + part;
+}
+
 /// The span in whole milliseconds, saturating at `u64::MAX`.
 pub fn Duration.as_millis(self: &Self): u64 {
     let limit: u64 = 18446744073709551615;

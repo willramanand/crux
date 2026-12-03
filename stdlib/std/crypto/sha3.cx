@@ -3,15 +3,21 @@
 /// Layer: os.
 module std::crypto::sha3;
 
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
 import std::sys::vendor::awslc as sys;
 
 const EMPTY_BYTE: u8 = 0;
 
 fn data_ptr(bytes: Slice<u8>): (const void*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<void>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
 }
 
 fn zero_evp_md_ctx(): sys::EVP_MD_CTX {
@@ -26,8 +32,14 @@ fn zero_evp_md_ctx(): sys::EVP_MD_CTX {
 }
 
 /// Streaming SHA3-256 hasher.
-pub struct Sha3_256 {
+pub struct Sha3_256 impl Write {
     ctx: sys::EVP_MD_CTX;
+}
+
+/// Feeds `bytes` into the SHA3-256 state (`std::io::Write`).
+pub fn Sha3_256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Sha3_256(self: &mut Sha3_256) {
@@ -42,7 +54,10 @@ pub fn Sha3_256.new(): Self {
     unsafe {
         sys::CRYPTO_library_init();
         sys::EVP_MD_CTX_init(&raw mut ctx);
-        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_256(), null) == 1, "SHA3-256 init failed");
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_256(), null) == 1,
+            "SHA3-256 init failed"
+        );
     }
     return Sha3_256 { ctx: move ctx };
 }
@@ -51,7 +66,11 @@ pub fn Sha3_256.new(): Self {
 pub fn Sha3_256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::EVP_DigestUpdate(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA3-256 update failed"
         );
     }
@@ -103,8 +122,14 @@ pub fn sha3_256(bytes: Slice<u8>): u8[32] {
 }
 
 /// Streaming SHA3-512 hasher.
-pub struct Sha3_512 {
+pub struct Sha3_512 impl Write {
     ctx: sys::EVP_MD_CTX;
+}
+
+/// Feeds `bytes` into the SHA3-512 state (`std::io::Write`).
+pub fn Sha3_512.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Sha3_512(self: &mut Sha3_512) {
@@ -119,7 +144,10 @@ pub fn Sha3_512.new(): Self {
     unsafe {
         sys::CRYPTO_library_init();
         sys::EVP_MD_CTX_init(&raw mut ctx);
-        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_512(), null) == 1, "SHA3-512 init failed");
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_sha3_512(), null) == 1,
+            "SHA3-512 init failed"
+        );
     }
     return Sha3_512 { ctx: move ctx };
 }
@@ -128,7 +156,11 @@ pub fn Sha3_512.new(): Self {
 pub fn Sha3_512.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::EVP_DigestUpdate(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA3-512 update failed"
         );
     }
@@ -180,8 +212,14 @@ pub fn sha3_512(bytes: Slice<u8>): u8[64] {
 }
 
 /// Streaming SHAKE128 extendable-output function (XOF).
-pub struct Shake128 {
+pub struct Shake128 impl Write {
     ctx: sys::EVP_MD_CTX;
+}
+
+/// Absorbs `bytes` into the SHAKE128 sponge (`std::io::Write`).
+pub fn Shake128.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Shake128(self: &mut Shake128) {
@@ -196,7 +234,10 @@ pub fn Shake128.new(): Self {
     unsafe {
         sys::CRYPTO_library_init();
         sys::EVP_MD_CTX_init(&raw mut ctx);
-        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake128(), null) == 1, "SHAKE128 init failed");
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake128(), null) == 1,
+            "SHAKE128 init failed"
+        );
     }
     return Shake128 { ctx: move ctx };
 }
@@ -205,7 +246,11 @@ pub fn Shake128.new(): Self {
 pub fn Shake128.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::EVP_DigestUpdate(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHAKE128 update failed"
         );
     }
@@ -229,7 +274,11 @@ pub fn Shake128.finish_xof(self: &mut Self, out: SliceMut<u8>) {
     }
     unsafe {
         assert(
-            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len() as c_size) == 1,
+            sys::EVP_DigestFinalXOF(
+                &raw mut self.ctx,
+                &raw mut out[0],
+                out.len() as c_size
+            ) == 1,
             "SHAKE128 final failed"
         );
     }
@@ -244,8 +293,14 @@ pub fn shake128(bytes: Slice<u8>, out: SliceMut<u8>) {
 }
 
 /// Streaming SHAKE256 extendable-output function (XOF).
-pub struct Shake256 {
+pub struct Shake256 impl Write {
     ctx: sys::EVP_MD_CTX;
+}
+
+/// Absorbs `bytes` into the SHAKE256 sponge (`std::io::Write`).
+pub fn Shake256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Shake256(self: &mut Shake256) {
@@ -260,7 +315,10 @@ pub fn Shake256.new(): Self {
     unsafe {
         sys::CRYPTO_library_init();
         sys::EVP_MD_CTX_init(&raw mut ctx);
-        assert(sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake256(), null) == 1, "SHAKE256 init failed");
+        assert(
+            sys::EVP_DigestInit_ex(&raw mut ctx, sys::EVP_shake256(), null) == 1,
+            "SHAKE256 init failed"
+        );
     }
     return Shake256 { ctx: move ctx };
 }
@@ -269,7 +327,11 @@ pub fn Shake256.new(): Self {
 pub fn Shake256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::EVP_DigestUpdate(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::EVP_DigestUpdate(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHAKE256 update failed"
         );
     }
@@ -293,7 +355,11 @@ pub fn Shake256.finish_xof(self: &mut Self, out: SliceMut<u8>) {
     }
     unsafe {
         assert(
-            sys::EVP_DigestFinalXOF(&raw mut self.ctx, &raw mut out[0], out.len() as c_size) == 1,
+            sys::EVP_DigestFinalXOF(
+                &raw mut self.ctx,
+                &raw mut out[0],
+                out.len() as c_size
+            ) == 1,
             "SHAKE256 final failed"
         );
     }

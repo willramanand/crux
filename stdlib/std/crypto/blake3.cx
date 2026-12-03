@@ -4,6 +4,8 @@
 module std::crypto::blake3;
 
 import std::fmt;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
 import std::memory;
 import std::string::StringView;
 import std::sys::vendor::awslc as awslc;
@@ -13,9 +15,13 @@ const EMPTY_BYTE: u8 = 0;
 
 fn data_ptr(bytes: Slice<u8>): (const void*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<void>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
 }
 
 fn zero_hasher(): sys::blake3_hasher {
@@ -39,13 +45,22 @@ fn zero_hasher(): sys::blake3_hasher {
 /// Holds potentially secret key material (`keyed` / `derive_key` state), so `Blake3` omits
 /// `ops::Eq`, prints redacted via `fmt::Describe`, and wipes its internal state on drop.
 /// Moving a `Blake3` value may leave prior stack/register copies behind.
-pub struct Blake3 impl fmt::Describe {
+pub struct Blake3 impl fmt::Describe, Write {
     hasher: sys::blake3_hasher;
+}
+
+/// Feeds `bytes` into the BLAKE3 state (`std::io::Write`).
+pub fn Blake3.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Blake3(self: &mut Blake3) {
     unsafe {
-        awslc::OPENSSL_cleanse((&raw mut self.hasher).cast<void>(), memory::size_of<sys::blake3_hasher>() as c_size);
+        awslc::OPENSSL_cleanse(
+            (&raw mut self.hasher).cast<void>(),
+            memory::size_of<sys::blake3_hasher>() as c_size
+        );
     }
 }
 
@@ -92,7 +107,11 @@ pub fn Blake3.update(self: &mut Self, bytes: Slice<u8>) {
         return;
     }
     unsafe {
-        sys::blake3_hasher_update(&raw mut self.hasher, (&raw bytes[0]).cast<void>(), bytes.len() as c_size);
+        sys::blake3_hasher_update(
+            &raw mut self.hasher,
+            (&raw bytes[0]).cast<void>(),
+            bytes.len() as c_size
+        );
     }
 }
 
@@ -107,11 +126,7 @@ pub fn Blake3.reset(self: &mut Self) {
 pub fn Blake3.finish(self: &mut Self): u8[32] {
     var out: u8[32] = [0; 32];
     unsafe {
-        sys::blake3_hasher_finalize(
-            &raw self.hasher,
-            &raw mut out[0],
-            32
-        );
+        sys::blake3_hasher_finalize(&raw self.hasher, &raw mut out[0], 32);
     }
     self.reset();
     return out;

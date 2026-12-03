@@ -3,22 +3,32 @@
 /// Layer: os.
 module std::crypto::sha2;
 
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
 import std::sys::vendor::awslc as sys;
 
 const EMPTY_BYTE: u8 = 0;
 
 fn data_ptr(bytes: Slice<u8>): (const void*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<void>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
 }
 
 fn data_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 fn zero_sha256_ctx(): sys::SHA256_CTX {
@@ -44,8 +54,14 @@ fn zero_sha512_ctx(): sys::SHA512_CTX {
 }
 
 /// Streaming SHA-256 hasher.
-pub struct Sha256 {
+pub struct Sha256 impl Write {
     ctx: sys::SHA256_CTX;
+}
+
+/// Feeds `bytes` into the SHA-256 state (`std::io::Write`).
+pub fn Sha256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 /// Creates a fresh SHA-256 hasher.
@@ -62,7 +78,11 @@ pub fn Sha256.new(): Self {
 pub fn Sha256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::SHA256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::SHA256_Update(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA256_Update failed"
         );
     }
@@ -80,7 +100,10 @@ pub fn Sha256.finish(self: &mut Self): u8[32] {
     var out: u8[32] = [0; 32];
     unsafe {
         assert(
-            sys::SHA256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            sys::SHA256_Final(
+                (&raw mut out[0]).cast<c_uchar>(),
+                &raw mut self.ctx
+            ) == 1,
             "SHA256_Final failed"
         );
     }
@@ -103,8 +126,14 @@ pub fn sha256(bytes: Slice<u8>): u8[32] {
 }
 
 /// Streaming SHA-384 hasher.
-pub struct Sha384 {
+pub struct Sha384 impl Write {
     ctx: sys::SHA512_CTX;
+}
+
+/// Feeds `bytes` into the SHA-384 state (`std::io::Write`).
+pub fn Sha384.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 /// Creates a fresh SHA-384 hasher.
@@ -121,7 +150,11 @@ pub fn Sha384.new(): Self {
 pub fn Sha384.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::SHA384_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::SHA384_Update(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA384_Update failed"
         );
     }
@@ -139,7 +172,10 @@ pub fn Sha384.finish(self: &mut Self): u8[48] {
     var out: u8[48] = [0; 48];
     unsafe {
         assert(
-            sys::SHA384_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            sys::SHA384_Final(
+                (&raw mut out[0]).cast<c_uchar>(),
+                &raw mut self.ctx
+            ) == 1,
             "SHA384_Final failed"
         );
     }
@@ -162,8 +198,14 @@ pub fn sha384(bytes: Slice<u8>): u8[48] {
 }
 
 /// Streaming SHA-512 hasher.
-pub struct Sha512 {
+pub struct Sha512 impl Write {
     ctx: sys::SHA512_CTX;
+}
+
+/// Feeds `bytes` into the SHA-512 state (`std::io::Write`).
+pub fn Sha512.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 /// Creates a fresh SHA-512 hasher.
@@ -180,7 +222,11 @@ pub fn Sha512.new(): Self {
 pub fn Sha512.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::SHA512_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::SHA512_Update(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA512_Update failed"
         );
     }
@@ -198,7 +244,10 @@ pub fn Sha512.finish(self: &mut Self): u8[64] {
     var out: u8[64] = [0; 64];
     unsafe {
         assert(
-            sys::SHA512_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            sys::SHA512_Final(
+                (&raw mut out[0]).cast<c_uchar>(),
+                &raw mut self.ctx
+            ) == 1,
             "SHA512_Final failed"
         );
     }
@@ -221,8 +270,14 @@ pub fn sha512(bytes: Slice<u8>): u8[64] {
 }
 
 /// Streaming SHA-512/256 hasher.
-pub struct Sha512_256 {
+pub struct Sha512_256 impl Write {
     ctx: sys::SHA512_CTX;
+}
+
+/// Feeds `bytes` into the SHA-512/256 state (`std::io::Write`).
+pub fn Sha512_256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 /// Creates a fresh SHA-512/256 hasher.
@@ -239,7 +294,11 @@ pub fn Sha512_256.new(): Self {
 pub fn Sha512_256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
         assert(
-            sys::SHA512_256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size) == 1,
+            sys::SHA512_256_Update(
+                &raw mut self.ctx,
+                data_ptr(bytes),
+                bytes.len() as c_size
+            ) == 1,
             "SHA512_256_Update failed"
         );
     }
@@ -257,7 +316,10 @@ pub fn Sha512_256.finish(self: &mut Self): u8[32] {
     var out: u8[32] = [0; 32];
     unsafe {
         assert(
-            sys::SHA512_256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx) == 1,
+            sys::SHA512_256_Final(
+                (&raw mut out[0]).cast<c_uchar>(),
+                &raw mut self.ctx
+            ) == 1,
             "SHA512_256_Final failed"
         );
     }

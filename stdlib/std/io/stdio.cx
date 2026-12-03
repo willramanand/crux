@@ -20,6 +20,7 @@ import std::sys::rt;
 import std::io::error::ErrorKind;
 import std::io::error::Error;
 import std::io::error::os_error;
+import std::io::stream::Flush;
 import std::io::stream::Read;
 import std::io::stream::Write;
 import std::io::stream::write_all;
@@ -31,7 +32,7 @@ pub struct Stdin impl Read {
 }
 
 /// Standard output.
-pub struct Stdout impl Write {
+pub struct Stdout impl Write, Flush {
     handle: usize;
     console: bool;
     text: Utf8ToUtf16;
@@ -52,13 +53,21 @@ pub fn stdin(): Stdin {
 /// The process's standard output.
 pub fn stdout(): Stdout {
     let handle = sys::std_handle(1);
-    return Stdout { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
+    return Stdout {
+        handle: handle,
+        console: console_of(handle),
+        text: Utf8ToUtf16.new()
+    };
 }
 
 /// The process's standard error.
 pub fn stderr(): Stderr {
     let handle = sys::std_handle(2);
-    return Stderr { handle: handle, console: console_of(handle), text: Utf8ToUtf16.new() };
+    return Stderr {
+        handle: handle,
+        console: console_of(handle),
+        text: Utf8ToUtf16.new()
+    };
 }
 
 /// Reads from standard input; a pipe whose writer closed reads as end of input.
@@ -102,7 +111,7 @@ pub fn Stdout.lock(self: &Self): StdoutLock {
 
 /// Standard output held by one thread (`stdout().lock()`); writes go through the `print`
 /// buffer. Not `Transfer`: it stays on the thread that locked it.
-pub struct StdoutLock impl Write {
+pub struct StdoutLock impl Write, Flush {
     out: const OutLock*;
 }
 
@@ -115,6 +124,11 @@ pub fn StdoutLock.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Er
 /// Writes out what is buffered.
 pub fn StdoutLock.flush(self: &mut Self) fails Error {
     return out_flush(false);
+}
+
+/// Writes all of `text` (any `Text`) through the held stdout lock.
+pub fn StdoutLock.write_str<ref T: Text>(self: &mut Self, text: T) fails Error {
+    return write_all(self, text.view().bytes());
 }
 
 drop fn StdoutLock(self: &mut StdoutLock) {
@@ -294,8 +308,12 @@ fn Printer.flush(self: &mut Self) {
     }
     var done: usize = 0;
     while (done < self.used && !self.failed) {
-        match write_stream(self.handle, self.console, &mut self.text,
-                           self.bytes[done..self.used]) {
+        match write_stream(
+            self.handle,
+            self.console,
+            &mut self.text,
+            self.bytes[done..self.used]
+        ) {
             ok(n) => {
                 if (n == 0) {
                     self.failed = true;
@@ -313,12 +331,7 @@ fn Printer.flush(self: &mut Self) {
     self.used = 0;
 }
 
-fn write_stream(
-    handle: usize,
-    console: bool,
-    text: &mut Utf8ToUtf16,
-    bytes: Slice<u8>
-): usize fails Error {
+fn write_stream(handle: usize, console: bool, text: &mut Utf8ToUtf16, bytes: Slice<u8>): usize fails Error {
     if (console) {
         return write_console(handle, text, bytes);
     }

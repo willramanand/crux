@@ -18,6 +18,7 @@ import std::path::Path;
 import std::path::PathLike;
 import std::path::PathView;
 import std::string::StringView;
+import std::time::SystemTime;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")
@@ -371,7 +372,10 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
 
 // Best-effort removal of a temporary file; true when it went.
 fn fs_remove_quiet(path: PathView): bool {
-    return match remove_file_view(path) { ok() => true, err(e) => false, };
+    return match remove_file_view(path) {
+        ok() => true,
+        err(e) => false,
+    };
 }
 
 // ---- Metadata and directories (R6a.4c) ----
@@ -393,10 +397,15 @@ pub struct Metadata {
     pub kind: FileKind;
     /// Size in bytes (a directory's size means nothing portable).
     pub size: u64;
-    /// Last modification: whole seconds since the Unix epoch (raw: no time type yet).
+    /// Last modification: whole seconds since the Unix epoch (see `Metadata.modified()`).
     pub modified_sec: i64;
     /// Nanoseconds past `modified_sec` (Windows: multiples of 100).
     pub modified_nsec: u32;
+}
+
+/// Last modification timestamp as a canonical `std::time::SystemTime`.
+pub fn Metadata.modified(self: &Self): SystemTime {
+    return SystemTime.from_unix_secs(self.modified_sec, self.modified_nsec);
 }
 
 /// True for a regular file.
@@ -610,9 +619,7 @@ fn simplify_verbatim(bytes: Slice<u8>): ArrayList<u8> {
     if (verbatim && n >= 7 && n - 4 < 260) {
         let rest = bytes[4..n];
         let letter = (lower(rest[0]) >= 97 && lower(rest[0]) <= 122);
-        if (letter && rest[1] == 58 && rest[2] == 92 && plain_names(
-            rest[3..rest.len()]
-        )) {
+        if (letter && rest[1] == 58 && rest[2] == 92 && plain_names(rest[3..rest.len()])) {
             collection::extend_from_slice(&mut out, rest);
             return move out;
         }

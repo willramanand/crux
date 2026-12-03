@@ -4,12 +4,16 @@
 module std::json::writer;
 
 import std::collection::ArrayList;
-import std::collection;
 import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
 import std::json::document::Document;
 import std::json::document::Kind;
 import std::json::document::Value;
-import std::memory::AllocError;
 import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
@@ -40,9 +44,7 @@ pub fn Format.pretty(): Self {
 
 /// Error returned by streaming JSON `Writer` methods.
 pub enum WriteError<E> impl fmt::Describe {
-    sink {
-        pub error: E,
-    },
+    sink { pub error: E, },
     non_finite,
     misuse,
 }
@@ -64,9 +66,13 @@ const FRAME_OBJ_NEED_VAL: u8 = 5;
 
 const INLINE_CAP: usize = 64;
 
-/// Streaming RFC 8259 JSON serializer writing to any `fmt::Writer`.
-pub ref struct Writer<W: fmt::Writer> {
-    out: &mut W;
+/// Streaming RFC 8259 JSON serializer writing to any `std::io::Write` sink.
+///
+/// The `Writer` borrows `out`; the caller retains ownership and is responsible for calling
+/// `finish()` and flushing or closing the underlying destination (for example `io::Flush.flush`
+/// or `BufWriter.into_inner`).
+pub ref struct Writer {
+    out: WriteRef;
     format: Format;
     root_done: bool;
     depth: usize;
@@ -75,9 +81,9 @@ pub ref struct Writer<W: fmt::Writer> {
 }
 
 /// Creates a JSON `Writer` writing to `out` with `format`.
-pub fn Writer.new(out: &mut W, format: Format): Self from out {
-    return Writer<W> {
-        out: move out,
+pub fn Writer.new(out: &mut Write, format: Format): Self from out {
+    return Writer {
+        out: WriteRef.new(move out),
         format: format,
         root_done: false,
         depth: 0,
@@ -103,13 +109,21 @@ fn Writer.set_top_frame(self: &mut Self, state: u8) {
     }
 }
 
-fn Writer.push_frame(self: &mut Self, state: u8) {
+fn Writer.push_frame(self: &mut Self, state: u8) fails WriteError<IoError> {
     if (self.depth < INLINE_CAP) {
         self.inline_frames[self.depth] = state;
     } else {
-        self.extra_frames.push(state);
+        match self.extra_frames.try_push(state) {
+            ok() => {},
+            err(_) => {
+                return err(
+                    .sink { error: IoError { kind: IoErrorKind.out_of_memory, code: 0 } }
+                );
+            },
+        }
     }
     self.depth += 1;
+    return ok();
 }
 
 fn Writer.pop_frame(self: &mut Self) {
@@ -123,21 +137,21 @@ fn Writer.is_pretty(self: &Self): bool {
     return self.format.indent > 0 || self.format.tabs;
 }
 
-fn Writer.write_sink(self: &mut Self, bytes: Slice<u8>) fails W.Error {
-    return (*self.out).write(bytes);
-}
-
-fn Writer.write_raw(self: &mut Self, bytes: Slice<u8>) fails WriteError<W.Error> {
+fn Writer.write_raw(self: &mut Self, bytes: Slice<u8>) fails WriteError<IoError> {
     if (bytes.len() == 0) {
         return ok();
     }
-    match self.write_sink(bytes) {
-        ok() => { return ok(); },
-        err(e) => { return err(.sink { error: move e }); },
+    match write_all(&mut self.out, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(.sink { error: move e });
+        },
     }
 }
 
-fn Writer.write_indent(self: &mut Self, level: usize) fails WriteError<W.Error> {
+fn Writer.write_indent(self: &mut Self, level: usize) fails WriteError<IoError> {
     if (!self.is_pretty()) {
         return ok();
     }
@@ -172,7 +186,7 @@ fn Writer.write_indent(self: &mut Self, level: usize) fails WriteError<W.Error> 
     return ok();
 }
 
-fn Writer.prepare_value(self: &mut Self) fails WriteError<W.Error> {
+fn Writer.prepare_value(self: &mut Self) fails WriteError<IoError> {
     if (self.depth == 0) {
         if (self.root_done) {
             return err(.misuse);
@@ -207,7 +221,7 @@ fn hex_lower(n: u8): u8 {
     return b'a' + (n - 10);
 }
 
-fn Writer.write_u16_escape(self: &mut Self, code: u32) fails WriteError<W.Error> {
+fn Writer.write_u16_escape(self: &mut Self, code: u32) fails WriteError<IoError> {
     var esc: u8[6] = [
         b'\\',
         b'u',
@@ -219,7 +233,7 @@ fn Writer.write_u16_escape(self: &mut Self, code: u32) fails WriteError<W.Error>
     return self.write_raw((&esc)[0..6]);
 }
 
-fn Writer.write_quoted_bytes(self: &mut Self, bytes: Slice<u8>) fails WriteError<W.Error> {
+fn Writer.write_quoted_bytes(self: &mut Self, bytes: Slice<u8>) fails WriteError<IoError> {
     var quote: u8[1] = [b'"'];
     try self.write_raw((&quote)[0..1]);
 
@@ -274,12 +288,10 @@ fn Writer.write_quoted_bytes(self: &mut Self, bytes: Slice<u8>) fails WriteError
                     cp = (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32);
                     step = 2;
                 } else if ((b & 0xF0) == 0xE0 && i + 2 < bytes.len()) {
-                    cp = (((b & 0x0F) as u32) << 12) | (((bytes[i + 1] & 0x3F) as u32) << 6) |
-                         ((bytes[i + 2] & 0x3F) as u32);
+                    cp = (((b & 0x0F) as u32) << 12) | (((bytes[i + 1] & 0x3F) as u32) << 6) | ((bytes[i + 2] & 0x3F) as u32);
                     step = 3;
                 } else if ((b & 0xF8) == 0xF0 && i + 3 < bytes.len()) {
-                    cp = (((b & 0x07) as u32) << 18) | (((bytes[i + 1] & 0x3F) as u32) << 12) |
-                         (((bytes[i + 2] & 0x3F) as u32) << 6) | ((bytes[i + 3] & 0x3F) as u32);
+                    cp = (((b & 0x07) as u32) << 18) | (((bytes[i + 1] & 0x3F) as u32) << 12) | (((bytes[i + 2] & 0x3F) as u32) << 6) | ((bytes[i + 3] & 0x3F) as u32);
                     step = 4;
                 } else {
                     cp = b as u32;
@@ -303,16 +315,16 @@ fn Writer.write_quoted_bytes(self: &mut Self, bytes: Slice<u8>) fails WriteError
 }
 
 /// Begins a JSON object (`{`).
-pub fn Writer.begin_object(self: &mut Self) fails WriteError<W.Error> {
+pub fn Writer.begin_object(self: &mut Self) fails WriteError<IoError> {
     try self.prepare_value();
     var brace: u8[1] = [b'{'];
     try self.write_raw((&brace)[0..1]);
-    self.push_frame(FRAME_OBJ_EMPTY);
+    try self.push_frame(FRAME_OBJ_EMPTY);
     return ok();
 }
 
 /// Ends the current JSON object (`}`).
-pub fn Writer.end_object(self: &mut Self) fails WriteError<W.Error> {
+pub fn Writer.end_object(self: &mut Self) fails WriteError<IoError> {
     if (self.depth == 0) {
         return err(.misuse);
     }
@@ -331,12 +343,12 @@ pub fn Writer.end_object(self: &mut Self) fails WriteError<W.Error> {
 }
 
 /// Writes an object member key `name` followed by `:` (and space in pretty mode).
-pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Error> {
+pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<IoError> {
     return self.key_view(name.view());
 }
 
 /// Writes an object member key `name` from a `StringView` followed by `:` (no store-into borrow check).
-pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Error> {
+pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<IoError> {
     if (self.depth == 0) {
         return err(.misuse);
     }
@@ -361,16 +373,16 @@ pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Err
 }
 
 /// Begins a JSON array (`[`).
-pub fn Writer.begin_array(self: &mut Self) fails WriteError<W.Error> {
+pub fn Writer.begin_array(self: &mut Self) fails WriteError<IoError> {
     try self.prepare_value();
     var br: u8[1] = [b'['];
     try self.write_raw((&br)[0..1]);
-    self.push_frame(FRAME_ARRAY_EMPTY);
+    try self.push_frame(FRAME_ARRAY_EMPTY);
     return ok();
 }
 
 /// Ends the current JSON array (`]`).
-pub fn Writer.end_array(self: &mut Self) fails WriteError<W.Error> {
+pub fn Writer.end_array(self: &mut Self) fails WriteError<IoError> {
     if (self.depth == 0) {
         return err(.misuse);
     }
@@ -389,13 +401,13 @@ pub fn Writer.end_array(self: &mut Self) fails WriteError<W.Error> {
 }
 
 /// Writes JSON `null`.
-pub fn Writer.null_value(self: &mut Self) fails WriteError<W.Error> {
+pub fn Writer.null_value(self: &mut Self) fails WriteError<IoError> {
     try self.prepare_value();
     return self.write_raw("null".bytes());
 }
 
 /// Writes JSON `true` or `false`.
-pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<W.Error> {
+pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<IoError> {
     try self.prepare_value();
     if (value) {
         return self.write_raw("true".bytes());
@@ -404,7 +416,7 @@ pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<W.Error> {
 }
 
 /// Writes a signed `i64` JSON integer.
-pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<W.Error> {
+pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<IoError> {
     var scratch: u8[24] = [0; 24];
     var at: usize = 24;
     var mag: u64 = 0;
@@ -431,7 +443,7 @@ pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<W.Error> {
 }
 
 /// Writes an unsigned `u64` JSON integer.
-pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<W.Error> {
+pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<IoError> {
     var scratch: u8[24] = [0; 24];
     var at: usize = 24;
     var mag = value;
@@ -448,7 +460,7 @@ pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<W.Error> {
 }
 
 /// Writes a finite `f64` JSON number; fails with `.non_finite` for NaN/Inf.
-pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<W.Error> {
+pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<IoError> {
     let bits = memory::bitcast<u64>(value);
     if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
         return err(.non_finite);
@@ -460,18 +472,18 @@ pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<W.Error> {
 }
 
 /// Writes a JSON string, escaping control characters and delimiters per RFC 8259.
-pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<W.Error> {
+pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<IoError> {
     return self.string_view(text.view());
 }
 
 /// Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259.
-pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error> {
+pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<IoError> {
     try self.prepare_value();
     return self.write_quoted_bytes(view.bytes());
 }
 
 /// Serializes a parsed DOM `Value` subtree into the writer.
-pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error> {
+pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<IoError> {
     let k = val.kind();
     if (k == .missing) {
         return err(.misuse);
@@ -520,47 +532,50 @@ pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error> {
 }
 
 /// Verifies the JSON root value is complete and all containers are closed.
-pub fn Writer.finish(self: &Self) fails WriteError<W.Error> {
+pub fn Writer.finish(self: &Self) fails WriteError<IoError> {
     if (self.depth != 0 || !self.root_done) {
         return err(.misuse);
     }
     return ok();
 }
 
-struct ByteListSink impl fmt::Writer {
-    bytes: ArrayList<u8>;
+/// Serializes a DOM `Value` directly to any `std::io::Write` sink with `format`.
+pub fn write_value(val: Value, out: &mut Write, format: Format) fails WriteError<IoError> {
+    var w = Writer.new(move out, format);
+    try w.value(val);
+    return w.finish();
 }
 
-type ByteListSink.Error = AllocError;
-
-/// Appends serialized bytes to the buffer.
-pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError {
-    return collection::try_extend_from_slice(&mut self.bytes, bytes);
+/// Serializes a `Document` directly to any `std::io::Write` sink with `format`.
+pub fn write_document(doc: &Document, out: &mut Write, format: Format) fails WriteError<IoError> {
+    return write_value(doc.root(), move out, format);
 }
 
 /// Serializes a DOM `Value` into an owned `String` with `format`.
-pub fn value_to_string(val: Value, format: Format): String fails WriteError<AllocError> {
-    var sink = ByteListSink { bytes: ArrayList<u8>.new() };
-    {
-        var w = Writer<ByteListSink>.new(&mut sink, format);
-        try w.value(val);
-        try w.finish();
-    }
-    match String.from_utf8(move sink.bytes) {
-        ok(s) => { return ok(move s); },
-        err(_ue) => { return err(.misuse); },
+pub fn value_to_string(val: Value, format: Format): String fails WriteError<IoError> {
+    var sink = ByteWriter.new();
+    try write_value(val, &mut sink, format);
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_ue) => {
+            return err(.misuse);
+        },
     }
 }
 
 /// Serializes a `Document` into an owned `String` with `format`.
-pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<AllocError> {
+pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<IoError> {
     return value_to_string(doc.root(), format);
 }
 
 /// Serializes a `Document` into an owned `String` with `format`; panics if allocation fails.
 pub fn to_string(doc: &Document, format: Format): String {
     match try_to_string(doc, format) {
-        ok(s) => { return move s; },
+        ok(s) => {
+            return move s;
+        },
         err(_e) => {
             assert(false, "to_string failed");
             return String.new();

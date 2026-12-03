@@ -14,9 +14,16 @@ import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsStr;
 import std::ffi::OsString;
+import std::ffi;
+import std::hash::Hash;
+import std::hash::SipHash13;
+import std::ops::Eq;
+import std::slice;
+import std::string::String;
 import std::string::StringView;
 import std::string::view as sv;
 import std::string::view::Text;
+import std::string;
 
 const SLASH: u8 = 47;
 const BACKSLASH: u8 = 92;
@@ -96,7 +103,7 @@ pub ref struct PathView impl PathLike {
 }
 
 /// An owned path (an `OsString` plus its style).
-pub struct Path impl PathLike {
+pub struct Path impl PathLike, Eq, Hash {
     os: OsString;
     win: bool;
 }
@@ -168,7 +175,40 @@ pub fn Path.as_path_view(self: &Self): PathView from self {
     return self.view();
 }
 
+/// Equality check comparing raw bytes and path style.
+pub fn Path.Eq.eq(self: &Self, other: &Self): bool {
+    return self.win == other.win && slice::eq<u8>(
+        self.os.as_bytes(),
+        other.os.as_bytes()
+    );
+}
+
+/// Hashes both the path bytes and its style.
+pub fn Path.Hash.hash(self: &Self, state: &mut SipHash13) {
+    state.write(self.os.as_bytes());
+    let w: u8[1] = [if (self.win) { 1 } else { 0 }];
+    state.write(&w[..]);
+}
+
+/// The owned UTF-8 text as a path view of the target's style.
+pub fn string::String.as_path_view(self: &Self): PathView from self {
+    return PathView.new(self.view());
+}
+
+/// The owned OS string bytes as a path view of the target's style.
+pub fn ffi::OsString.as_path_view(self: &Self): PathView from self {
+    return PathView.from_bytes(self.as_bytes());
+}
+
+/// The borrowed OS string bytes as a path view of the target's style.
+pub fn ffi::OsStr.as_path_view(self: &Self): PathView from self {
+    return PathView.from_bytes(self.as_bytes());
+}
+
 sv::StringView impl PathLike;
+string::String impl PathLike;
+ffi::OsString impl PathLike;
+ffi::OsStr impl PathLike;
 
 fn is_windows(style: Style): bool {
     match (style) {
@@ -276,19 +316,29 @@ fn parse_prefix(bytes: Slice<u8>, win: bool): PrefixInfo {
         return PrefixInfo { kind: PrefixKind.none, len: 0 };
     }
     if (either_sep(bytes[0]) && either_sep(bytes[1])) {
-        if (n >= 4 && bytes[2] == QUESTION && bytes[3] == BACKSLASH && bytes[0] == BACKSLASH
-            && bytes[1] == BACKSLASH) {
+        if (n >= 4 && bytes[2] == QUESTION && bytes[3] == BACKSLASH && bytes[0] == BACKSLASH && bytes[1] == BACKSLASH) {
             // \\?\ : verbatim, only `\` separates.
             if (n >= 8 && bytes[4] == 85 && bytes[5] == 78 && bytes[6] == 67 && bytes[7] == BACKSLASH) {
-                return PrefixInfo { kind: PrefixKind.verbatim_unc, len: server_share(bytes, 8, true) };
+                return PrefixInfo {
+                    kind: PrefixKind.verbatim_unc,
+                    len: server_share(bytes, 8, true)
+                };
             }
-            if (n >= 6 && is_alpha(bytes[4]) && bytes[5] == COLON && (n == 6 || either_sep(bytes[6]))) {
+            if (n >= 6 && is_alpha(bytes[4]) && bytes[5] == COLON && (n == 6 || either_sep(
+                bytes[6]
+            ))) {
                 return PrefixInfo { kind: PrefixKind.verbatim_disk, len: 6 };
             }
-            return PrefixInfo { kind: PrefixKind.verbatim, len: component_end(bytes, 4, true) };
+            return PrefixInfo {
+                kind: PrefixKind.verbatim,
+                len: component_end(bytes, 4, true)
+            };
         }
         if (n >= 4 && bytes[2] == DOT && either_sep(bytes[3])) {
-            return PrefixInfo { kind: PrefixKind.device, len: component_end(bytes, 4, false) };
+            return PrefixInfo {
+                kind: PrefixKind.device,
+                len: component_end(bytes, 4, false)
+            };
         }
         let server_end = component_end(bytes, 2, false);
         if (server_end > 2 && server_end < n) {
@@ -423,14 +473,20 @@ pub fn PathView.next_component(self: &Self, cursor: &mut Cursor): Component? {
         cursor.stage = 2;
         cursor.at = l.body;
         if (l.emit_root) {
-            return Component { kind: ComponentKind.root, start: l.prefix.len, end: l.body };
+            return Component {
+                kind: ComponentKind.root,
+                start: l.prefix.len,
+                end: l.body
+            };
         }
     }
     if (cursor.stage == 2) {
         cursor.stage = 3;
         let at = l.body;
-        if (!l.has_root && at < n && self.bytes[at] == DOT
-            && (at + 1 == n || self.sep_at(at + 1, l.verbatim))) {
+        if (!l.has_root && at < n && self.bytes[at] == DOT && (at + 1 == n || self.sep_at(
+            at + 1,
+            l.verbatim
+        ))) {
             cursor.at = at + 1;
             return Component { kind: ComponentKind.cur_dir, start: at, end: at + 1 };
         }
@@ -515,7 +571,10 @@ pub fn PathView.file_name(self: &Self): PathView? from self {
     }
     match (t.last.kind) {
         .normal => {
-            return PathView { bytes: self.bytes[t.last.start..t.last.end], win: self.win };
+            return PathView {
+                bytes: self.bytes[t.last.start..t.last.end],
+                win: self.win
+            };
         },
         _ => {
             return null;

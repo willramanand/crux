@@ -310,7 +310,7 @@ fn walk(tool: &mut Tool, dir: &Path): void fails Stop {
     while (j < order.len()) {
         let entry = &entries[order[j]];
         let name = entry.name.as_bytes();
-        let child = dir.view().join(PathView.from_bytes(name));
+        let child = dir.view().join(&entry.name);
         match utf8::view(name) {
             ok(text) => {
                 try visit(tool, &child, entry.kind, text);

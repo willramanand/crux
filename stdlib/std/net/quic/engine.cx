@@ -29,6 +29,7 @@ import std::net::udp as udp;
 import std::ops::Eq;
 import std::random::os as os_rand;
 import std::string::StringView;
+import std::string::view::Text;
 import std::sys::vendor::awslc as awslc;
 import std::sys::vendor::ngtcp2 as ngtcp2;
 import std::time::Duration;
@@ -252,7 +253,10 @@ fn fill_ng_sockaddr(addr: net::SocketAddr, out: &mut ngtcp2::ngtcp2_sockaddr_uni
     }
 }
 
-fn read_ng_sockaddr(sa: (const ngtcp2::ngtcp2_sockaddr*)?, salen: ngtcp2::ngtcp2_socklen): net::SocketAddr {
+fn read_ng_sockaddr(
+    sa: (const ngtcp2::ngtcp2_sockaddr*)?,
+    salen: ngtcp2::ngtcp2_socklen
+): net::SocketAddr {
     unsafe {
         if let ptr = sa {
             let p = ptr.cast<u8>();
@@ -272,7 +276,13 @@ fn read_ng_sockaddr(sa: (const ngtcp2::ngtcp2_sockaddr*)?, salen: ngtcp2::ngtcp2
                 return net::SocketAddr.v6(net::Ipv6Addr.from_octets(octs), port);
             }
             if (fam == 2 && salen >= 8) {
-                return net::SocketAddr.v4(*p.add(4), *p.add(5), *p.add(6), *p.add(7), port);
+                return net::SocketAddr.v4(
+                    *p.add(4),
+                    *p.add(5),
+                    *p.add(6),
+                    *p.add(7),
+                    port
+                );
             }
         }
         return net::SocketAddr.v4(0, 0, 0, 0, 0);
@@ -424,7 +434,12 @@ fn register_cid(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid, slot_idx: u32, g
     }
 }
 
-fn register_cid_map_only(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid, slot_idx: u32, gen: u32) {
+fn register_cid_map_only(
+    st: &mut EngineState,
+    cid: &ngtcp2::ngtcp2_cid,
+    slot_idx: u32,
+    gen: u32
+) {
     let key = cid_key_from_ng(cid);
     let packed = ((gen as u64) << 32) | (slot_idx as u64);
     discard st.cid_routes.insert(key, packed);
@@ -435,7 +450,11 @@ fn unregister_cid(st: &mut EngineState, cid: &ngtcp2::ngtcp2_cid) {
     discard st.cid_routes.remove(&key);
 }
 
-extern C fn cb_rand(dest: u8*?, destlen: c_size, rand_ctx: (const ngtcp2::ngtcp2_rand_ctx*)?) {
+extern C fn cb_rand(
+    dest: u8*?,
+    destlen: c_size,
+    rand_ctx: (const ngtcp2::ngtcp2_rand_ctx*)?
+) {
     unsafe {
         if let p = dest {
             let n = destlen as usize;
@@ -444,7 +463,9 @@ extern C fn cb_rand(dest: u8*?, destlen: c_size, rand_ctx: (const ngtcp2::ngtcp2
                 var off: usize = 0;
                 while (off < n) {
                     var step = n - off;
-                    if (step > 64) { step = 64; }
+                    if (step > 64) {
+                        step = 64;
+                    }
                     os_rand::fill(&mut tmp[0..step]);
                     var i: usize = 0;
                     while (i < step) {
@@ -469,14 +490,21 @@ extern C fn cb_get_new_cid2(
         let len = cidlen as usize;
         if let c_out = cid {
             var n = len;
-            if (n == 0 || n > 20) { n = SCID_LEN; }
+            if (n == 0 || n > 20) {
+                n = SCID_LEN;
+            }
             *c_out = random_cid(n);
             if let ud = user_data {
                 let slot = ud.cast<ConnSlot>();
                 (*slot).cids.push(cid_key_from_ng(&*c_out));
                 if let eng = (*slot).engine_raw {
                     let st = eng.cast<EngineState>();
-                    register_cid_map_only(&mut *st, &*c_out, (*slot).slot_idx, (*slot).generation);
+                    register_cid_map_only(
+                        &mut *st,
+                        &*c_out,
+                        (*slot).slot_idx,
+                        (*slot).generation
+                    );
                 }
             }
         }
@@ -551,17 +579,24 @@ extern C fn cb_handshake_completed(conn: ngtcp2::ngtcp2_conn*?, user_data: void*
     }
 }
 
-extern C fn cb_stream_open(conn: ngtcp2::ngtcp2_conn*?, stream_id: i64, user_data: void*?): c_int {
+extern C fn cb_stream_open(
+    conn: ngtcp2::ngtcp2_conn*?,
+    stream_id: i64,
+    user_data: void*?
+): c_int {
     unsafe {
         if let ud = user_data {
             let slot = ud.cast<ConnSlot>();
             discard slot_ensure_stream(&mut *slot, stream_id);
             if let eng = (*slot).engine_raw {
                 let st = eng.cast<EngineState>();
-                push_event(&mut *st, Event.stream_opened {
-                    conn: slot_conn_id(&*slot),
-                    stream: StreamId.from_raw(stream_id),
-                });
+                push_event(
+                    &mut *st,
+                    Event.stream_opened {
+                        conn: slot_conn_id(&*slot),
+                        stream: StreamId.from_raw(stream_id),
+                    }
+                );
             }
         }
         return 0;
@@ -603,7 +638,9 @@ extern C fn cb_recv_stream_data(
                     // NC review NC3: ngtcp2 counts these bytes delivered; losing them is fatal.
                     match collection::try_extend_from_slice(&mut strm.recv_buf, s) {
                         ok() => {},
-                        err(_) => { return ngtcp2::NGTCP2_ERR_CALLBACK_FAILURE; },
+                        err(_) => {
+                            return ngtcp2::NGTCP2_ERR_CALLBACK_FAILURE;
+                        },
                     }
                 }
             }
@@ -614,10 +651,13 @@ extern C fn cb_recv_stream_data(
             if ((was_empty && (n > 0 || is_fin)) || is_fin) {
                 if let eng = (*slot).engine_raw {
                     let st = eng.cast<EngineState>();
-                    push_event(&mut *st, Event.readable {
-                        conn: slot_conn_id(&*slot),
-                        stream: StreamId.from_raw(stream_id),
-                    });
+                    push_event(
+                        &mut *st,
+                        Event.readable {
+                            conn: slot_conn_id(&*slot),
+                            stream: StreamId.from_raw(stream_id),
+                        }
+                    );
                 }
             }
         }
@@ -703,11 +743,14 @@ extern C fn cb_stream_reset(
             strm.peer_fin = true;
             if let eng = (*slot).engine_raw {
                 let st = eng.cast<EngineState>();
-                push_event(&mut *st, Event.stream_reset {
-                    conn: slot_conn_id(&*slot),
-                    stream: StreamId.from_raw(stream_id),
-                    code: app_error_code,
-                });
+                push_event(
+                    &mut *st,
+                    Event.stream_reset {
+                        conn: slot_conn_id(&*slot),
+                        stream: StreamId.from_raw(stream_id),
+                        code: app_error_code,
+                    }
+                );
             }
         }
         return 0;
@@ -726,11 +769,14 @@ extern C fn cb_recv_stop_sending(
             let slot = ud.cast<ConnSlot>();
             if let eng = (*slot).engine_raw {
                 let st = eng.cast<EngineState>();
-                push_event(&mut *st, Event.stop_sending {
-                    conn: slot_conn_id(&*slot),
-                    stream: StreamId.from_raw(stream_id),
-                    code: app_error_code,
-                });
+                push_event(
+                    &mut *st,
+                    Event.stop_sending {
+                        conn: slot_conn_id(&*slot),
+                        stream: StreamId.from_raw(stream_id),
+                        code: app_error_code,
+                    }
+                );
             }
         }
         return 0;
@@ -753,10 +799,13 @@ extern C fn cb_extend_max_stream_data(
                     strm.needs_writable = false;
                     if let eng = (*slot).engine_raw {
                         let st = eng.cast<EngineState>();
-                        push_event(&mut *st, Event.writable {
-                            conn: slot_conn_id(&*slot),
-                            stream: StreamId.from_raw(stream_id),
-                        });
+                        push_event(
+                            &mut *st,
+                            Event.writable {
+                                conn: slot_conn_id(&*slot),
+                                stream: StreamId.from_raw(stream_id),
+                            }
+                        );
                     }
                 }
             }
@@ -780,10 +829,13 @@ extern C fn cb_extend_max_data(
                     strm.needs_writable = false;
                     if let eng = (*slot).engine_raw {
                         let st = eng.cast<EngineState>();
-                        push_event(&mut *st, Event.writable {
-                            conn: slot_conn_id(&*slot),
-                            stream: StreamId.from_raw(strm.id),
-                        });
+                        push_event(
+                            &mut *st,
+                            Event.writable {
+                                conn: slot_conn_id(&*slot),
+                                stream: StreamId.from_raw(strm.id),
+                            }
+                        );
                     }
                 }
                 i += 1;
@@ -838,7 +890,10 @@ extern C fn cb_lost_datagram(
             let slot = ud.cast<ConnSlot>();
             if let eng = (*slot).engine_raw {
                 let st = eng.cast<EngineState>();
-                push_event(&mut *st, Event.datagram_lost { conn: slot_conn_id(&*slot), id: dgram_id });
+                push_event(
+                    &mut *st,
+                    Event.datagram_lost { conn: slot_conn_id(&*slot), id: dgram_id }
+                );
             }
         }
         return 0;
@@ -858,10 +913,13 @@ extern C fn cb_recv_stateless_reset2(
                 (*slot).closing = true;
                 if let eng = (*slot).engine_raw {
                     let st = eng.cast<EngineState>();
-                    push_event(&mut *st, Event.closed {
-                        conn: slot_conn_id(&*slot),
-                        reason: CloseReason.stateless_reset,
-                    });
+                    push_event(
+                        &mut *st,
+                        Event.closed {
+                            conn: slot_conn_id(&*slot),
+                            reason: CloseReason.stateless_reset,
+                        }
+                    );
                 }
             }
         }
@@ -918,8 +976,14 @@ fn fill_settings_and_params(
     params: &mut ngtcp2::ngtcp2_transport_params
 ) {
     unsafe {
-        ngtcp2::ngtcp2_settings_default_versioned(ngtcp2::NGTCP2_SETTINGS_VERSION, &raw mut *settings);
-        ngtcp2::ngtcp2_transport_params_default_versioned(ngtcp2::NGTCP2_TRANSPORT_PARAMS_VERSION, &raw mut *params);
+        ngtcp2::ngtcp2_settings_default_versioned(
+            ngtcp2::NGTCP2_SETTINGS_VERSION,
+            &raw mut *settings
+        );
+        ngtcp2::ngtcp2_transport_params_default_versioned(
+            ngtcp2::NGTCP2_TRANSPORT_PARAMS_VERSION,
+            &raw mut *params
+        );
     }
     settings.initial_ts = ts;
     if let hns = limits.handshake_timeout.as_nanos() {
@@ -961,11 +1025,7 @@ fn fill_settings_and_params(
     }
 }
 
-fn alloc_conn_slot(
-    st: &mut EngineState,
-    local: net::SocketAddr,
-    remote: net::SocketAddr
-): u32 {
+fn alloc_conn_slot(st: &mut EngineState, local: net::SocketAddr, remote: net::SocketAddr): u32 {
     var i: usize = 0;
     while (i < st.slots.len()) {
         if (st.slots[i].slot == null) {
@@ -1148,7 +1208,16 @@ pub fn Engine.set_local_addr(self: &mut Self, local: net::SocketAddr) {
 }
 
 /// Initiates an outbound QUIC connection to `remote` with SNI `server_name`.
-pub fn Engine.connect(
+pub fn Engine.connect<ref T: Text>(
+    self: &mut Self,
+    now: Instant,
+    remote: net::SocketAddr,
+    server_name: T
+): ConnId fails Error {
+    return self.connect_view(now, remote, server_name.view());
+}
+
+fn Engine.connect_view(
     self: &mut Self,
     now: Instant,
     remote: net::SocketAddr,
@@ -1195,8 +1264,12 @@ pub fn Engine.connect(
         let slot_ptr: &mut ConnSlot = &mut **slot_own;
         var ssl: awslc::SSL*? = null;
         match st.tls.new_ssl(&mut slot_ptr.binding, false, server_name) {
-            ok(s) => { ssl = s; },
-            err(e) => { fail_err = e; },
+            ok(s) => {
+                ssl = s;
+            },
+            err(e) => {
+                fail_err = e;
+            },
         }
         if (fail_err == null) {
             slot_ptr.ssl = ssl;
@@ -1224,7 +1297,10 @@ pub fn Engine.connect(
                     if let cnn = conn_out {
                         slot_ptr.binding.conn_ptr = cnn.cast<void>();
                         if let ssl_nn = ssl {
-                            ngtcp2::ngtcp2_conn_set_tls_native_handle(cnn, ssl_nn.cast<void>());
+                            ngtcp2::ngtcp2_conn_set_tls_native_handle(
+                                cnn,
+                                ssl_nn.cast<void>()
+                            );
                         }
                     }
                     ok_cid = slot_conn_id(&*slot_ptr);
@@ -1286,7 +1362,9 @@ fn spawn_server_conn(
         let slot_ptr: &mut ConnSlot = &mut **slot_own;
         var ssl: awslc::SSL*? = null;
         match st.tls.new_ssl(&mut slot_ptr.binding, true, "") {
-            ok(s) => { ssl = s; },
+            ok(s) => {
+                ssl = s;
+            },
             err(_) => {},
         }
         if let ssl_nn = ssl {
@@ -1331,7 +1409,12 @@ fn spawn_server_conn(
     return idx as usize;
 }
 
-fn handle_conn_fatal(st: &mut EngineState, slot_idx: usize, rc: c_int, ts: ngtcp2::ngtcp2_tstamp) {
+fn handle_conn_fatal(
+    st: &mut EngineState,
+    slot_idx: usize,
+    rc: c_int,
+    ts: ngtcp2::ngtcp2_tstamp
+) {
     var emit_close = false;
     var close_cid = ConnId.from_parts(0, 0);
     var close_reason = CloseReason.tls_error;
@@ -1353,15 +1436,18 @@ fn handle_conn_fatal(st: &mut EngineState, slot_idx: usize, rc: c_int, ts: ngtcp
                 emit_close = true;
             }
             unsafe {
-                let in_close = ngtcp2::ngtcp2_conn_in_closing_period2(conn.cast_const()) != 0
-                    || ngtcp2::ngtcp2_conn_in_draining_period2(conn.cast_const()) != 0;
-                if (rc != ngtcp2::NGTCP2_ERR_DROP_CONN
-                    && rc != ngtcp2::NGTCP2_ERR_IDLE_CLOSE
-                    && rc != ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT
-                    && !in_close) {
+                let in_close = ngtcp2::ngtcp2_conn_in_closing_period2(conn.cast_const()) != 0 || ngtcp2::ngtcp2_conn_in_draining_period2(
+                    conn.cast_const()
+                ) != 0;
+                if (rc != ngtcp2::NGTCP2_ERR_DROP_CONN && rc != ngtcp2::NGTCP2_ERR_IDLE_CLOSE && rc != ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT && !in_close) {
                     var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                     var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
-                    var path = make_ng_path(slot.local, slot.remote, &mut local_u, &mut remote_u);
+                    var path = make_ng_path(
+                        slot.local,
+                        slot.remote,
+                        &mut local_u,
+                        &mut remote_u
+                    );
                     var pi = ngtcp2::ngtcp2_pkt_info { ecn: 0 };
                     var tmp: u8[TX_PACKET_CAP] = [0; TX_PACKET_CAP];
                     var ccerr = memory::c_zeroed<ngtcp2::ngtcp2_ccerr>();
@@ -1408,9 +1494,7 @@ fn expire_connections(st: &mut EngineState, now: Instant) {
                         let exp = ngtcp2::ngtcp2_conn_get_expiry(conn);
                         if (exp <= ts) {
                             let rc = ngtcp2::ngtcp2_conn_handle_expiry(conn, ts);
-                            if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE
-                                || rc == ngtcp2::NGTCP2_ERR_DROP_CONN
-                                || rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
+                            if (rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE || rc == ngtcp2::NGTCP2_ERR_DROP_CONN || rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
                                 expired_rc = rc;
                                 drop_idle = true;
                             } else if (rc != 0) {
@@ -1549,7 +1633,12 @@ pub fn Engine.handle_datagram(
     let ts = state_to_ts(st, now);
     var vc = memory::c_zeroed<ngtcp2::ngtcp2_version_cid>();
     unsafe {
-        if (ngtcp2::ngtcp2_pkt_decode_version_cid(&raw mut vc, &raw bytes[0], bytes.len() as c_size, SCID_LEN as c_size) != 0) {
+        if (ngtcp2::ngtcp2_pkt_decode_version_cid(
+            &raw mut vc,
+            &raw bytes[0],
+            bytes.len() as c_size,
+            SCID_LEN as c_size
+        ) != 0) {
             return;
         }
     }
@@ -1582,7 +1671,11 @@ pub fn Engine.handle_datagram(
         var hd = memory::c_zeroed<ngtcp2::ngtcp2_pkt_hd>();
         var accept_rc: c_int = -1;
         unsafe {
-            accept_rc = ngtcp2::ngtcp2_accept(&raw mut hd, &raw bytes[0], bytes.len() as c_size);
+            accept_rc = ngtcp2::ngtcp2_accept(
+                &raw mut hd,
+                &raw bytes[0],
+                bytes.len() as c_size
+            );
         }
         if (accept_rc == 0) {
             let need_retry = st.limits.retry_threshold > 0 && count_half_open(&*st) >= st.limits.retry_threshold;
@@ -1630,7 +1723,12 @@ pub fn Engine.handle_datagram(
                         if let conn = slot.conn {
                             var local_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
                             var remote_u = memory::c_zeroed<ngtcp2::ngtcp2_sockaddr_union>();
-                            let path = make_ng_path(slot.local, from, &mut local_u, &mut remote_u);
+                            let path = make_ng_path(
+                                slot.local,
+                                from,
+                                &mut local_u,
+                                &mut remote_u
+                            );
                             let pi = ngtcp2::ngtcp2_pkt_info { ecn: ecn };
                             unsafe {
                                 discard ngtcp2::ngtcp2_conn_read_pkt_versioned(
@@ -1681,7 +1779,10 @@ pub fn Engine.handle_datagram(
                     if (read_rc == 0) {
                         if let vp = ngtcp2::ngtcp2_conn_get_path2(conn.cast_const()) {
                             if let a = (*vp).remote.addr {
-                                slot.remote = read_ng_sockaddr(a.cast_const(), (*vp).remote.addrlen);
+                                slot.remote = read_ng_sockaddr(
+                                    a.cast_const(),
+                                    (*vp).remote.addrlen
+                                );
                             }
                         }
                     }
@@ -1695,9 +1796,7 @@ pub fn Engine.handle_datagram(
         }
         if (read_rc != 0) {
             handle_conn_fatal(st, idx, read_rc, ts);
-            if (read_rc == ngtcp2::NGTCP2_ERR_DROP_CONN
-                || read_rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE
-                || read_rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
+            if (read_rc == ngtcp2::NGTCP2_ERR_DROP_CONN || read_rc == ngtcp2::NGTCP2_ERR_IDLE_CLOSE || read_rc == ngtcp2::NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
                 free_conn_slot(st, idx);
             }
         }
@@ -1793,8 +1892,7 @@ fn slot_write_one_stream(
     if (nwrite > 0 && (flags & ngtcp2::NGTCP2_WRITE_STREAM_FLAG_FIN) != 0 && datalen >= 0 && (datalen as usize) == total_vec_bytes) {
         strm.fin_sent = true;
     }
-    if (nwrite == (ngtcp2::NGTCP2_ERR_STREAM_DATA_BLOCKED as ngtcp2::ngtcp2_ssize)
-        || nwrite == (ngtcp2::NGTCP2_ERR_FLOW_CONTROL as ngtcp2::ngtcp2_ssize)) {
+    if (nwrite == (ngtcp2::NGTCP2_ERR_STREAM_DATA_BLOCKED as ngtcp2::ngtcp2_ssize) || nwrite == (ngtcp2::NGTCP2_ERR_FLOW_CONTROL as ngtcp2::ngtcp2_ssize)) {
         strm.needs_writable = true;
         return (0, 0);
     }
@@ -1878,7 +1976,12 @@ fn try_poll_slot_transmit(
                     if let a = path.remote.addr {
                         raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                     }
-                    fill_transmit_from_buf(out, raddr, pi.ecn, &pkt[0..(nwrite as usize)]);
+                    fill_transmit_from_buf(
+                        out,
+                        raddr,
+                        pi.ecn,
+                        &pkt[0..(nwrite as usize)]
+                    );
                     return (true, 0);
                 }
                 if (nwrite < 0 && nwrite != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
@@ -1889,7 +1992,15 @@ fn try_poll_slot_transmit(
             }
             var si: usize = 0;
             while (si < slot.streams.len() && fatal_rc == 0) {
-                let (nw, frc) = slot_write_one_stream(&mut **slot, si, pkt_ptr, pkt_cap, &mut path, &mut pi, ts);
+                let (nw, frc) = slot_write_one_stream(
+                    &mut **slot,
+                    si,
+                    pkt_ptr,
+                    pkt_cap,
+                    &mut path,
+                    &mut pi,
+                    ts
+                );
                 if (frc != 0) {
                     fatal_rc = frc;
                     break;
@@ -1922,7 +2033,12 @@ fn try_poll_slot_transmit(
                         if let a = path.remote.addr {
                             raddr = read_ng_sockaddr(a.cast_const(), path.remote.addrlen);
                         }
-                        fill_transmit_from_buf(out, raddr, pi.ecn, &pkt[0..(nw as usize)]);
+                        fill_transmit_from_buf(
+                            out,
+                            raddr,
+                            pi.ecn,
+                            &pkt[0..(nw as usize)]
+                        );
                         return (true, 0);
                     }
                     if (nw < 0 && nw != (ngtcp2::NGTCP2_ERR_WRITE_MORE as ngtcp2::ngtcp2_ssize)) {
@@ -1962,7 +2078,12 @@ pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): 
             handle_conn_fatal(st, idx, fatal_rc, ts);
             if let slot = &mut st.slots[idx].slot {
                 if (slot.close_pkt.len() > 0) {
-                    fill_transmit_from_buf(out, slot.remote, 0, slot.close_pkt.as_slice());
+                    fill_transmit_from_buf(
+                        out,
+                        slot.remote,
+                        0,
+                        slot.close_pkt.as_slice()
+                    );
                     slot.close_pkt.clear();
                     st.tx_cursor = (idx + 1) % total;
                     return true;
@@ -2029,7 +2150,9 @@ pub fn Engine.open_bidi_stream(self: &mut Self, conn: ConnId): StreamId fails Er
         return err(Error.new(.stale));
     }
     if let slot = &mut st.slots[idx].slot {
-        if (slot.closing) { return err(Error.new(.closed)); }
+        if (slot.closing) {
+            return err(Error.new(.closed));
+        }
         if let ngc = slot.conn {
             var sid: i64 = -1;
             unsafe {
@@ -2058,7 +2181,9 @@ pub fn Engine.open_uni_stream(self: &mut Self, conn: ConnId): StreamId fails Err
         return err(Error.new(.stale));
     }
     if let slot = &mut st.slots[idx].slot {
-        if (slot.closing) { return err(Error.new(.closed)); }
+        if (slot.closing) {
+            return err(Error.new(.closed));
+        }
         if let ngc = slot.conn {
             var sid: i64 = -1;
             unsafe {
@@ -2093,7 +2218,9 @@ pub fn Engine.write(
         return err(Error.new(.stale));
     }
     if let slot = &mut st.slots[idx].slot {
-        if (slot.closing) { return err(Error.new(.closed)); }
+        if (slot.closing) {
+            return err(Error.new(.closed));
+        }
         var s_idx: usize = 0;
         if let found_s = slot_find_stream(&**slot, stream.raw) {
             s_idx = found_s;
@@ -2121,22 +2248,30 @@ pub fn Engine.write(
                 // NC review NC3: a failed append must not advance send_total (offset skew).
                 match collection::try_extend_from_slice(&mut last.data, bytes) {
                     ok() => {},
-                    err(_) => { return err(Error.new(.internal)); },
+                    err(_) => {
+                        return err(Error.new(.internal));
+                    },
                 }
-                if (fin) { last.is_fin = true; }
+                if (fin) {
+                    last.is_fin = true;
+                }
             } else {
                 var data = ArrayList<u8>.new();
                 match collection::try_extend_from_slice(&mut data, bytes) {
                     ok() => {},
-                    err(_) => { return err(Error.new(.internal)); },
+                    err(_) => {
+                        return err(Error.new(.internal));
+                    },
                 }
-                strm.send_chunks.push(new SendChunk {
-                    start_off: strm.send_total,
-                    data: move data,
-                    sent: 0,
-                    acked: 0,
-                    is_fin: fin,
-                });
+                strm.send_chunks.push(
+                    new SendChunk {
+                        start_off: strm.send_total,
+                        data: move data,
+                        sent: 0,
+                        acked: 0,
+                        is_fin: fin,
+                    }
+                );
             }
             strm.send_total += accept as u64;
         }
@@ -2149,12 +2284,7 @@ pub fn Engine.write(
 }
 
 /// Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows.
-pub fn Engine.read(
-    self: &mut Self,
-    conn: ConnId,
-    stream: StreamId,
-    out: SliceMut<u8>
-): usize fails Error {
+pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8>): usize fails Error {
     let st = &mut *self.state;
     var idx: usize = 0;
     if let found = lookup_live_slot_idx(&*st, conn) {
@@ -2178,7 +2308,7 @@ pub fn Engine.read(
             want = avail;
         }
         if (want > 0) {
-            let src_slice = &strm.recv_buf.as_slice()[strm.recv_head .. strm.recv_head + want];
+            let src_slice = &strm.recv_buf.as_slice()[strm.recv_head..strm.recv_head + want];
             unsafe {
                 memory::copy_nonoverlapping(&raw src_slice[0], &raw mut out[0], want);
             }
@@ -2188,7 +2318,7 @@ pub fn Engine.read(
             strm.recv_buf.clear();
             strm.recv_head = 0;
         } else if (strm.recv_head >= 4096) {
-            let tail = &strm.recv_buf.as_slice()[strm.recv_head .. strm.recv_buf.len()];
+            let tail = &strm.recv_buf.as_slice()[strm.recv_head..strm.recv_buf.len()];
             var compacted = ArrayList<u8>.new();
             discard collection::try_extend_from_slice(&mut compacted, tail);
             strm.recv_buf = move compacted;
@@ -2197,7 +2327,11 @@ pub fn Engine.read(
         if (want > 0) {
             if let ngc = slot.conn {
                 unsafe {
-                    discard ngtcp2::ngtcp2_conn_extend_max_stream_offset(ngc, stream.raw, want as u64);
+                    discard ngtcp2::ngtcp2_conn_extend_max_stream_offset(
+                        ngc,
+                        stream.raw,
+                        want as u64
+                    );
                     ngtcp2::ngtcp2_conn_extend_max_offset(ngc, want as u64);
                 }
             }
@@ -2298,7 +2432,9 @@ pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code
                 strm.recv_buf = ArrayList<u8>.new();
                 strm.recv_head = 0;
                 if (unread > 0) {
-                    unsafe { ngtcp2::ngtcp2_conn_extend_max_offset(ngc, unread as u64); }
+                    unsafe {
+                        ngtcp2::ngtcp2_conn_extend_max_offset(ngc, unread as u64);
+                    }
                 }
             }
             reap_closed_streams(&mut **slot);
@@ -2313,7 +2449,12 @@ pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code
 /// background. The caller sends later datagrams from `new_local`. Fails with `.unsupported`
 /// on a server connection and `.protocol` when ngtcp2 refuses (no spare connection ID,
 /// handshake not confirmed).
-pub fn Engine.migrate(self: &mut Self, now: Instant, conn: ConnId, new_local: net::SocketAddr) fails Error {
+pub fn Engine.migrate(
+    self: &mut Self,
+    now: Instant,
+    conn: ConnId,
+    new_local: net::SocketAddr
+) fails Error {
     let st = &mut *self.state;
     var idx: usize = 0;
     if let found = lookup_live_slot_idx(&*st, conn) {
@@ -2357,7 +2498,9 @@ pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fail
     var close_cid = ConnId.from_parts(0, 0);
     var ok_close = false;
     if let slot = &mut st.slots[idx].slot {
-        if (slot.closing) { return ok(); }
+        if (slot.closing) {
+            return ok();
+        }
         if let ngc = slot.conn {
             slot.closing = true;
             if (!slot.close_emitted) {
@@ -2397,10 +2540,7 @@ pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fail
         }
     }
     if (emit_close) {
-        push_event(st, Event.closed {
-            conn: close_cid,
-            reason: CloseReason.local,
-        });
+        push_event(st, Event.closed { conn: close_cid, reason: CloseReason.local, });
     }
     if (ok_close) {
         return ok();
@@ -2424,7 +2564,9 @@ pub fn Engine.send_datagram(self: &mut Self, conn: ConnId, bytes: Slice<u8>): u6
         return err(Error.new(.stale));
     }
     if let slot = &mut st.slots[idx].slot {
-        if (slot.closing) { return err(Error.new(.closed)); }
+        if (slot.closing) {
+            return err(Error.new(.closed));
+        }
         let id = slot.next_dgram_id;
         slot.next_dgram_id += 1;
         var copy = ArrayList<u8>.new();
@@ -2469,5 +2611,8 @@ pub fn Engine.recv_datagram(self: &mut Self, conn: ConnId, out: SliceMut<u8>): u
 
 /// Returns the configured minimum/maximum TLS protocol versions `(min, max)` on this engine.
 pub fn Engine.tls_version_bounds(self: &Self): (u16, u16) {
-    return (self.state.tls.min_proto_version(), self.state.tls.max_proto_version());
+    return (
+        self.state.tls.min_proto_version(),
+        self.state.tls.max_proto_version()
+    );
 }

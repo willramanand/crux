@@ -132,8 +132,12 @@ pub struct CString {
 }
 
 /// A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a
-/// NUL, `alloc_failed` when the allocator fails.
-pub fn CString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError {
+/// NUL, `alloc_failed` when the allocator fails. `text` is any `Text` (D938).
+pub fn CString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fails CStringError {
+    return c_string_try_from_in_view(text.view(), move allocator);
+}
+
+fn c_string_try_from_in_view(text: StringView, allocator: AllocRef): CString fails CStringError {
     let bytes = text.bytes();
     if let at = nul_position(bytes) {
         return err(CStringError.interior_nul);
@@ -202,8 +206,12 @@ pub struct WString {
 }
 
 /// `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a
-/// NUL, `alloc_failed` when the allocator fails.
-pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError {
+/// NUL, `alloc_failed` when the allocator fails. `text` is any `Text` (D938).
+pub fn WString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fails CStringError {
+    return w_string_try_from_in_view(text.view(), move allocator);
+}
+
+fn w_string_try_from_in_view(text: StringView, allocator: AllocRef): WString fails CStringError {
     if let at = nul_position(text.bytes()) {
         return err(CStringError.interior_nul);
     }

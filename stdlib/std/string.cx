@@ -148,7 +148,12 @@ pub fn String.try_reserve(self: &mut Self, additional: usize) fails AllocError {
 
 /// `try_reserve`; stops the program when the allocator fails.
 pub fn String.reserve(self: &mut Self, additional: usize) {
-    grown(match self.try_reserve(additional) { ok() => true, err(e) => false, });
+    grown(
+        match self.try_reserve(additional) {
+            ok() => true,
+            err(e) => false,
+        }
+    );
 }
 
 /// Appends the UTF-8 encoding of `c`. On failure the string is unchanged.
@@ -160,7 +165,12 @@ pub fn String.try_push(self: &mut Self, c: char) fails AllocError {
 
 /// `try_push`; stops the program when the allocator fails.
 pub fn String.push(self: &mut Self, c: char) {
-    grown(match self.try_push(c) { ok() => true, err(e) => false, });
+    grown(
+        match self.try_push(c) {
+            ok() => true,
+            err(e) => false,
+        }
+    );
 }
 
 /// Appends `text` (any `Text`, D938). On failure the string is unchanged.
@@ -178,7 +188,12 @@ pub fn String.push_str<ref T: Text>(self: &mut Self, text: T) {
 }
 
 fn String.push_view(self: &mut Self, text: StringView) {
-    grown(match self.try_push_view(text) { ok() => true, err(e) => false, });
+    grown(
+        match self.try_push_view(text) {
+            ok() => true,
+            err(e) => false,
+        }
+    );
 }
 
 /// Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode
@@ -206,7 +221,17 @@ pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails Alloc
 
 /// `try_push_utf8_lossy`; stops the program when the allocator fails.
 pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) {
-    grown(match self.try_push_utf8_lossy(bytes) { ok() => true, err(e) => false, });
+    grown(
+        match self.try_push_utf8_lossy(bytes) {
+            ok() => true,
+            err(e) => false,
+        }
+    );
+}
+
+/// Returns a reference to the backing allocator.
+pub fn String.allocator(self: &Self): &AllocRef from self {
+    return self.bytes.allocator();
 }
 
 /// The text as a read-only view, borrowing the string (no copy).

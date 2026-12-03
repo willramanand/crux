@@ -23,6 +23,7 @@ import std::memory::InteriorMut;
 import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
+import std::string::view::Text;
 import std::time::Duration;
 
 /// The default thread stack (D-R8.14).
@@ -65,8 +66,11 @@ type BytePtr = u8*;
 
 // The runtime's panic hooks (runtime/panic.c, D868): registered before the first thread
 // starts, they serialize panics and label each panic line with the thread's name.
-extern C fn crux_rt_threads_started(label: extern C fn(u8*, usize): usize,
-                                    current: extern C fn(): u64, main_thread: u64);
+extern C fn crux_rt_threads_started(
+    label: extern C fn(u8*, usize): usize,
+    current: extern C fn(): u64,
+    main_thread: u64
+);
 extern C fn crux_rt_main_thread(): u64;
 extern C fn crux_rt_crash_thread_stack_init();
 
@@ -151,8 +155,11 @@ fn release<linear R>(packet: Packet<R>*) {
             return;
         }
         let left = (&raw mut (*packet).result).read();
-        memory::free(memory::transmute<BytePtr>(packet), memory::size_of<Packet<R>>(),
-                     memory::align_of<Packet<R>>());
+        memory::free(
+            memory::transmute<BytePtr>(packet),
+            memory::size_of<Packet<R>>(),
+            memory::align_of<Packet<R>>()
+        );
     }
 }
 
@@ -161,8 +168,11 @@ fn run_job(parameter: void*) {
     unsafe {
         let block = memory::transmute<JobPtr>(parameter);
         let job = block.read();
-        memory::free(memory::transmute<BytePtr>(block), memory::size_of<Job>(),
-                     memory::align_of<Job>());
+        memory::free(
+            memory::transmute<BytePtr>(block),
+            memory::size_of<Job>(),
+            memory::align_of<Job>()
+        );
         if let name = job.name {
             let text = name.cast_const();
             sys::thread_set_name(Slice.from_raw_parts(text, job.name_len));
@@ -220,9 +230,15 @@ fn new_packet<linear R>(bytes: u8*): Packet<R>* {
 
 /// Starts a thread running `f` with a `stack`-byte stack, named `name` (none when empty;
 /// NUL-free, checked by the caller); the OS error when it refuses (nothing leaks).
-fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(f: F, name: Slice<u8>, stack: usize):
-    JoinHandle<R> fails i32 {
-    let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
+fn launch<linear R: Transfer, F: FnOnce(): R + Transfer>(
+    f: F,
+    name: Slice<u8>,
+    stack: usize
+): JoinHandle<R> fails i32 {
+    let bytes = block_of(
+        memory::size_of<Packet<R>>(),
+        memory::align_of<Packet<R>>()
+    );
     let packet = new_packet<R>(bytes);
     let run: own FnOnce(): void = new fn [move f, move packet]() {
         finish(packet, f());
@@ -259,8 +275,11 @@ fn launch_job(run: own FnOnce(): void, name: Slice<u8>, stack: usize): usize fai
     // (and, in a library build, records the caller as the main thread); later calls do
     // nothing.
     unsafe {
-        crux_rt_threads_started(crux_rt_thread_label, crux_rt_thread_current,
-                                sys::current_thread_id());
+        crux_rt_threads_started(
+            crux_rt_thread_label,
+            crux_rt_thread_current,
+            sys::current_thread_id()
+        );
     }
     let spot = block_of(memory::size_of<Job>(), memory::align_of<Job>());
     var started: usize = 0;
@@ -269,7 +288,11 @@ fn launch_job(run: own FnOnce(): void, name: Slice<u8>, stack: usize): usize fai
     unsafe {
         let block = memory::transmute<JobPtr>(spot);
         block.write(Job { run: move run, name: label, name_len: name.len() });
-        match sys::thread_create(crux_rt_thread_start, spot.cast<void>(), stack_bytes(stack)) {
+        match sys::thread_create(
+            crux_rt_thread_start,
+            spot.cast<void>(),
+            stack_bytes(stack)
+        ) {
             ok(os) => {
                 started = os;
             },
@@ -391,10 +414,10 @@ pub fn Builder.new(): Builder {
 
 /// Names the thread (debuggers and `current_name` show it). A name with a NUL fails `start`
 /// with `invalid_input`.
-pub fn Builder.name(self: Self, name: StringView): Builder {
+pub fn Builder.name<ref T: Text>(self: Self, name: T): Builder {
     var settings = move self;
     settings.label.clear();
-    let bytes = name.bytes();
+    let bytes = name.view().bytes();
     var i: usize = 0;
     while (i < bytes.len()) {
         settings.label.push(bytes[i]);
@@ -412,8 +435,7 @@ pub fn Builder.stack_size(self: Self, bytes: usize): Builder {
 }
 
 /// Runs `f` on a new thread with these settings; the OS error when it cannot start one.
-pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R>
-    fails io::Error {
+pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R> fails io::Error {
     let label = self.label.as_slice();
     var i: usize = 0;
     while (i < label.len()) {
@@ -480,9 +502,11 @@ fn Scope.wait_all(self: &Self) {
 
 /// Runs `f` on a new thread of this scope (unnamed, 2 MiB stack); it may borrow what lives
 /// outside the scope body (see `scope`). Panics when the OS cannot start a thread.
-pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F):
-    JoinHandle<R> {
-    let bytes = block_of(memory::size_of<Packet<R>>(), memory::align_of<Packet<R>>());
+pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Self, f: F): JoinHandle<R> {
+    let bytes = block_of(
+        memory::size_of<Packet<R>>(),
+        memory::align_of<Packet<R>>()
+    );
     let packet = new_packet<R>(bytes);
     // Type erasure (the one unsafe step, R8.8 reviews it): `f` may borrow, so it cannot be
     // boxed; its bytes move to a block the child takes back. Invariant: the compiler's S1-S2
@@ -491,15 +515,22 @@ pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Sel
     let cell = block_of(memory::size_of<F?>(), memory::align_of<F?>());
     var held: F? = move f;
     unsafe {
-        memory::copy_nonoverlapping(&raw held, memory::transmute<SlotPtr<F>>(cell), 1);
+        memory::copy_nonoverlapping(
+            &raw held,
+            memory::transmute<SlotPtr<F>>(cell),
+            1
+        );
     }
     memory::forget(move held);
     let counter: ScopePtr = &raw *self;
     let run: own FnOnce(): void = new fn [move cell, move packet, move counter]() {
         var taken: F? = null;
         unsafe {
-            memory::copy_nonoverlapping(memory::transmute<ConstSlotPtr<F>>(cell),
-                                        &raw mut taken, 1);
+            memory::copy_nonoverlapping(
+                memory::transmute<ConstSlotPtr<F>>(cell),
+                &raw mut taken,
+                1
+            );
             memory::free(cell, memory::size_of<F?>(), memory::align_of<F?>());
         }
         if let g = move taken {
@@ -547,15 +578,20 @@ MainThread<T> impl unsafe Share;
 
 /// A main-thread cell holding `value` (const: fits a `static`).
 pub fn MainThread.new(value: T): Self {
-    return MainThread<T> { busy: Atomic<u32>.new(0), value: InteriorMut<T>.new(move value) };
+    return MainThread<T> {
+        busy: Atomic<u32>.new(0),
+        value: InteriorMut<T>.new(move value)
+    };
 }
 
 /// Runs `f` with `&mut T`. Panics off the main thread (D-C129: before anything else) and when
 /// called again from inside `f` on the same value (D-C128: one exclusive flag).
 pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R {
     assert(on_main_thread(), "MainThread.with called off the main thread");
-    assert(self.busy.load_explicit(.relaxed) == 0,
-           "MainThread.with re-entered: its value is already borrowed");
+    assert(
+        self.busy.load_explicit(.relaxed) == 0,
+        "MainThread.with re-entered: its value is already borrowed"
+    );
     self.busy.store_explicit(1, .relaxed);
     // SAFETY: the Share invariant above: main thread only, `busy` set, one `&mut T` at a time.
     unsafe {
@@ -583,9 +619,10 @@ fn on_main_thread(): bool {
 /// Adopts a foreign-created OS thread into Crux runtime diagnostics: sets OS thread name (when
 /// non-empty) and initializes per-thread stack guard / sigaltstack if `std::crash` is active.
 /// Idempotent and allocation-free (RO.4).
-pub fn adopt_current(name: StringView) {
-    if (name.bytes().len() > 0) {
-        sys::thread_set_name(name.bytes());
+pub fn adopt_current<ref T: Text>(name: T) {
+    let view = name.view();
+    if (view.bytes().len() > 0) {
+        sys::thread_set_name(view.bytes());
     }
     // SAFETY: allocation-free, idempotent hook inside runtime/panic.c.
     unsafe {

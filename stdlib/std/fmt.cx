@@ -1,5 +1,5 @@
-/// Text formatting (string-format.md F1, R5.9a): the `Writer` byte sink (D964) and `Buffer`, a
-/// fixed byte buffer that `$"..."` formats into without allocating.
+/// Text formatting (string-format.md F1, R5.9a): `Handler`, `Describe`, and `Buffer`, a fixed
+/// byte buffer that `$"..."` formats into without allocating (also implements `std::io::Write`).
 ///
 /// `buf.try_write($"x = {x,6:X4}")` is an interpolation handler call: the compiler lowers it to
 /// one append per literal segment and per hole, left to right, then `fmt_finish` (D608: every
@@ -16,13 +16,6 @@ import std::string::StringView;
 import std::string::float;
 import std::string::utf8;
 import std::slice;
-
-/// A byte sink (D964). `String` / `ArrayList<u8>` fail `AllocError` (R5.9d); `Buffer` fails
-/// `FormatOverflow`.
-pub interface Writer {
-    type Error;
-    fn write(self: &mut Self, bytes: Slice<u8>) fails Self.Error;
-}
 
 /// Marker (SA.6, D-C295): a type taking `$".."` through the handler protocol
 /// (`try_write` -> `fmt_begin`, `fmt_literal` / `fmt_*` per hole, `fmt_finish`;
@@ -43,15 +36,13 @@ pub enum FormatOverflow {
 
 /// Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut
 /// storage);`. The buffer never allocates and never grows.
-pub ref struct Buffer impl Writer, Handler {
+pub ref struct Buffer impl Handler {
     bytes: SliceMut<u8>;
     used: usize;
     // Handler state: where the current `try_write` started, and whether it ran out of room.
     start: usize;
     full: bool;
 }
-
-type Buffer.Error = FormatOverflow;
 
 /// An empty buffer over `bytes`.
 pub fn Buffer.over(bytes: SliceMut<u8>): Self from bytes {
@@ -79,7 +70,7 @@ pub fn Buffer.as_bytes(self: &Self): Slice<u8> from self {
 }
 
 /// Appends `bytes` whole, or fails and writes nothing.
-pub fn Buffer.Writer.write(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow {
+pub fn Buffer.write_bytes(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow {
     if (bytes.len() > self.bytes.len() - self.used) {
         return err(FormatOverflow.full);
     }

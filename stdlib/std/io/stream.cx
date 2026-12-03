@@ -1,11 +1,12 @@
 /// The `stream` leaf of `std::io` (SO.1, docs/architecture/std-organization.md);
 /// users import it through the facade: `import std::io::Read;`.
+///
+/// Layer: core.
 module std::io::stream;
 
-import std::collection::ArrayList;
-import std::collection;
 import std::fmt;
-import std::string::StringView;
+import std::memory::core as memory;
+import std::string::view::Text;
 import std::io::error::ErrorKind;
 import std::io::error::Error;
 
@@ -16,48 +17,223 @@ pub interface Read {
     fn read(self: &mut Self, buf: SliceMut<u8>): usize fails Error;
 }
 
-/// A byte sink. Unlike `std::fmt::Writer` (whole or nothing, D964), a write may be short.
+/// A byte sink. A write may accept fewer bytes than requested (a short write); use `write_all`
+/// when all bytes must be written.
 pub interface Write {
     /// Writes a prefix of `bytes` and returns its length (0 only for an empty `bytes`).
     fn write(self: &mut Self, bytes: Slice<u8>): usize fails Error;
 }
 
-/// Writes all of `bytes`, looping over short writes. A sink that accepts nothing fails
-/// `write_zero`; on any failure an unknown prefix of `bytes` may already be written.
-pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error {
+/// A buffered sink that can flush pending bytes to its backing destination.
+pub interface Flush {
+    /// Flushes all buffered bytes, failing if the underlying write fails.
+    fn flush(self: &mut Self) fails Error;
+}
+
+/// An in-memory `Read` adapter over an immutable byte slice `Slice<u8>`.
+pub ref struct SliceReader impl Read {
+    bytes: Slice<u8>;
+    pos: usize;
+}
+
+/// Creates a `SliceReader` starting at index 0 of `bytes`.
+pub fn SliceReader.new(bytes: Slice<u8>): Self from bytes {
+    return SliceReader { bytes: bytes, pos: 0 };
+}
+
+/// Returns the unread tail of the underlying byte slice.
+pub fn SliceReader.remaining(self: &Self): Slice<u8> from self {
+    return self.bytes[self.pos..self.bytes.len()];
+}
+
+/// Returns the number of bytes read so far.
+pub fn SliceReader.position(self: &Self): usize {
+    return self.pos;
+}
+
+/// Returns `true` when no unread bytes remain.
+pub fn SliceReader.is_empty(self: &Self): bool {
+    return self.pos >= self.bytes.len();
+}
+
+/// Implements `std::io::Read` by copying from the slice without allocating.
+pub fn SliceReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
+    let rem = self.bytes.len() - self.pos;
+    if (rem == 0 || buf.len() == 0) {
+        return ok(0);
+    }
+    var n = buf.len();
+    if (rem < n) {
+        n = rem;
+    }
+    var i: usize = 0;
+    while (i < n) {
+        buf[i] = self.bytes[self.pos + i];
+        i += 1;
+    }
+    self.pos += n;
+    return ok(n);
+}
+
+struct RawIfaceParts {
+    data: u8*;
+    table: usize*;
+}
+
+type DynWrite = &mut Write;
+type DynRead = &mut Read;
+
+/// Type-erased `Write` wrapper borrowing `&mut Write` with loan tracking (lets non-generic or
+/// single-instantiation codecs such as `json::Encode` stream to any `Write`).
+pub ref struct WriteRef impl Write {
+    data: u8*;
+    table: usize*;
+}
+
+/// Wraps `&mut Write` as a concrete `Write` value whose lifetime is tied to `inner`.
+pub fn WriteRef.new(inner: &mut Write): Self from inner {
+    unsafe {
+        let parts = memory::transmute<RawIfaceParts>(move inner);
+        return WriteRef { data: parts.data, table: parts.table };
+    }
+}
+
+/// Forwards `bytes` to the wrapped writer.
+pub fn WriteRef.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    unsafe {
+        let parts = RawIfaceParts { data: self.data, table: self.table };
+        return memory::transmute<DynWrite>(move parts).write(bytes);
+    }
+}
+
+/// Type-erased `Read` wrapper borrowing `&mut Read` with loan tracking.
+pub ref struct ReadRef impl Read {
+    data: u8*;
+    table: usize*;
+}
+
+/// Wraps `&mut Read` as a concrete `Read` value whose lifetime is tied to `inner`.
+pub fn ReadRef.new(inner: &mut Read): Self from inner {
+    unsafe {
+        let parts = memory::transmute<RawIfaceParts>(move inner);
+        return ReadRef { data: parts.data, table: parts.table };
+    }
+}
+
+/// Forwards `buf` to the wrapped reader.
+pub fn ReadRef.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error {
+    unsafe {
+        let parts = RawIfaceParts { data: self.data, table: self.table };
+        return memory::transmute<DynRead>(move parts).read(buf);
+    }
+}
+
+fmt::Buffer impl Write;
+
+/// Appends `bytes` whole into the fixed buffer, or fails `storage_full` without writing partial
+/// bytes.
+pub fn fmt::Buffer.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error {
+    match self.write_bytes(bytes) {
+        ok() => {
+            return ok(bytes.len());
+        },
+        err(_) => {
+            return err(Error { kind: ErrorKind.storage_full, code: 0 });
+        },
+    }
+}
+
+/// Writes all of `bytes`, looping over short writes and retrying `ErrorKind.interrupted`. A sink
+/// that accepts nothing fails `write_zero`; on any failure an unknown prefix of `bytes` may
+/// already be written.
+pub fn write_all<ref W: Write>(w: &mut W, bytes: Slice<u8>) fails Error {
     var done: usize = 0;
     while (done < bytes.len()) {
-        let n = try w.write(bytes[done..bytes.len()]);
-        if (n == 0) {
-            return err(Error { kind: ErrorKind.write_zero, code: 0 });
+        let remaining = bytes.len() - done;
+        match w.write(bytes[done..bytes.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(Error { kind: ErrorKind.write_zero, code: 0 });
+                }
+                if (n > remaining) {
+                    return err(Error { kind: ErrorKind.other, code: 0 });
+                }
+                done += n;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
         }
-        done += n;
     }
     return ok();
 }
 
-/// Reads until end of input, appending to `out`, and returns how many bytes were added. On a
-/// read failure the bytes read so far stay in `out`. Running out of memory fails
-/// `out_of_memory`.
-pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error {
-    var chunk: u8[8192] = [0; 8192];
-    var total: usize = 0;
-    while (true) {
-        let n = try r.read(&mut chunk);
-        if (n == 0) {
-            return ok(total);
-        }
-        match collection::try_extend_from_slice(out, chunk[0..n]) {
-            ok() => {},
+/// Fills `buf` completely from `r`, looping over short reads and retrying `ErrorKind.interrupted`.
+/// Fails `unexpected_eof` if end of input is reached before `buf` is filled.
+pub fn read_exact<ref R: Read>(r: &mut R, buf: SliceMut<u8>) fails Error {
+    var done: usize = 0;
+    while (done < buf.len()) {
+        let remaining = buf.len() - done;
+        match r.read(buf[done..buf.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(Error { kind: ErrorKind.unexpected_eof, code: 0 });
+                }
+                if (n > remaining) {
+                    return err(Error { kind: ErrorKind.other, code: 0 });
+                }
+                done += n;
+            },
             err(e) => {
-                return err(Error { kind: ErrorKind.out_of_memory, code: 0 });
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
             },
         }
-        total += n;
+    }
+    return ok();
+}
+
+/// Copies all remaining bytes from `r` into `w` until end of input, retrying `interrupted` reads
+/// and handling partial writes via `write_all`. Returns total bytes copied.
+pub fn copy(r: &mut Read, w: &mut Write): u64 fails Error {
+    var wr = WriteRef.new(move w);
+    var chunk: u8[8192] = [0; 8192];
+    var total: u64 = 0;
+    while (true) {
+        match r.read(&mut chunk) {
+            ok(n) => {
+                if (n == 0) {
+                    return ok(total);
+                }
+                if (n > 8192) {
+                    return err(Error { kind: ErrorKind.other, code: 0 });
+                }
+                try write_all(&mut wr, chunk[0..n]);
+                total += n as u64;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
+        }
     }
 }
 
-/// Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`).
-pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error {
-    return write_all(w, text.bytes());
+/// Writes all of `text` to any `Write` (accepts `StringView`, `&String`, or string literals).
+pub fn write_str<ref T: Text>(w: &mut Write, text: T) fails Error {
+    var wr = WriteRef.new(move w);
+    return write_all(&mut wr, text.view().bytes());
 }

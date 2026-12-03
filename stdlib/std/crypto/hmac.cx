@@ -6,6 +6,8 @@ module std::crypto::hmac;
 import std::crypto::constant_time_eq;
 import std::crypto::error::Error;
 import std::fmt;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
 import std::string::StringView;
 import std::sys::vendor::awslc as sys;
 
@@ -39,16 +41,24 @@ fn evp_md(alg: Algorithm): (const sys::EVP_MD*)? {
 
 fn key_ptr(bytes: Slice<u8>): (const void*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<void>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
 }
 
 fn data_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 fn zero_hmac_ctx(): sys::HMAC_CTX {
@@ -67,9 +77,15 @@ fn zero_hmac_ctx(): sys::HMAC_CTX {
 /// Holds derived key schedule state, so `Hmac` omits `ops::Eq`, prints redacted via
 /// `fmt::Describe`, and cleanses its state on drop. Moving an `Hmac` may leave prior
 /// stack/register copies behind.
-pub struct Hmac impl fmt::Describe {
+pub struct Hmac impl fmt::Describe, Write {
     ctx: sys::HMAC_CTX;
     algorithm: Algorithm;
+}
+
+/// Feeds `bytes` into the running MAC calculation (`std::io::Write`).
+pub fn Hmac.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 drop fn Hmac(self: &mut Hmac) {
@@ -90,7 +106,13 @@ pub fn Hmac.new(algorithm: Algorithm, key: Slice<u8>): Self {
         sys::CRYPTO_library_init();
         sys::HMAC_CTX_init(&raw mut ctx);
         assert(
-            sys::HMAC_Init_ex(&raw mut ctx, key_ptr(key), key.len() as c_size, evp_md(algorithm), null) == 1,
+            sys::HMAC_Init_ex(
+                &raw mut ctx,
+                key_ptr(key),
+                key.len() as c_size,
+                evp_md(algorithm),
+                null
+            ) == 1,
             "HMAC_Init_ex failed"
         );
     }
@@ -150,7 +172,10 @@ pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error {
         );
     }
     self.reset_internal();
-    let matches = (out_len as usize) == need && tag.len() == need && constant_time_eq(&expected[0..need], tag);
+    let matches = (out_len as usize) == need && tag.len() == need && constant_time_eq(
+        &expected[0..need],
+        tag
+    );
     unsafe {
         sys::OPENSSL_cleanse((&raw mut expected[0]).cast<void>(), 64);
     }
@@ -161,14 +186,24 @@ pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error {
 }
 
 /// One-shot HMAC calculation into `out`, returning the tag length in bytes.
-pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8>): usize fails Error {
+pub fn mac(
+    algorithm: Algorithm,
+    key: Slice<u8>,
+    data: Slice<u8>,
+    out: SliceMut<u8>
+): usize fails Error {
     var h = Hmac.new(algorithm, key);
     h.update(data);
     return h.finish(out);
 }
 
 /// One-shot constant-time HMAC verification against `tag`.
-pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8>) fails Error {
+pub fn verify_mac(
+    algorithm: Algorithm,
+    key: Slice<u8>,
+    data: Slice<u8>,
+    tag: Slice<u8>
+) fails Error {
     var h = Hmac.new(algorithm, key);
     h.update(data);
     return h.verify(tag);

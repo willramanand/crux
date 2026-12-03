@@ -33,8 +33,8 @@ Four leaves; using one never loads a higher one (pay for what you use, D-GX.18).
    index). Strings unescaped in place (decoded length <= escaped length). Objects keep source order; `get` = linear
    scan with O(1) subtree skip. Two blocks, freed together = arena lifetime without `Arena` (D-GX.19). Lookups chain
    through `.missing` (D-GX.24).
-3. **Writer**: streaming `Writer<W: fmt::Writer>`, nest-state checked; compact or pretty; strict escapes; shortest
-   round-trip floats (R5.9b); `Document.to_string`.
+3. **Writer**: streaming `Writer` over `io::Write` (`io::WriteRef`), nest-state checked; compact or pretty; strict escapes; shortest
+   round-trip floats (R5.9b); `Document.to_string` / `write_document`.
 4. **Typed** (J.7, gated on UA P-slice): `decode<T>` / `encode<T>` = generic `const for` over `meta::fields<T>()`
    with `@json::*` annotations, streamed from Reader, no tape (D-GX.27).
 
@@ -104,9 +104,9 @@ pub fn Value.members(self: &Self): Members from self   // Member { pub key: Stri
 pub struct Format { pub indent: u32; pub tabs: bool; pub escape_non_ascii: bool; pub escape_html: bool; }
 pub fn Format.compact(): Self                    // Format.pretty() = 2 spaces, LF
 pub enum WriteError<E> { sink { error: E }, non_finite, misuse }
-pub ref struct Writer<W: fmt::Writer> { .. }
-pub fn Writer.new(out: &mut W, format: Format): Self from out
-pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Error>
+pub ref struct Writer { .. }
+pub fn Writer.new(out: &mut Write, format: Format): Self from out
+pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<IoError>
 // begin_object / end_object / begin_array / end_array / string / int / uint / float / boolean / null_value /
 // value(Value) alike; finish() -> misuse while nesting is open
 pub fn Document.to_string(self: &Self, format: Format): String
@@ -220,4 +220,4 @@ automated list above + user reads manual ch 27 and runs one Vortex config throug
   A real fix = F2 user `Format` -> friction-log row, no json-side hack.
 - D-GX.94 `@json::Default` uses `Decode.default_json(r)` (zero/empty default for primitives/`String`/`ArrayList`, `null` for `T?`), with `Decode.is_optional_json()` admitting omitted JSON keys for `Option<T>` automatically; facade `std::json` exports `@json::Member` (keeping `document::Member` in `std::json::document`).
 - D-GX.95 D-C294 lift allows conditional conformance statements (`collection::ArrayList<T: Decode> impl Decode;`, `Option<T: Decode> impl Decode;`) in the interface's module while keeping E0415 orphan enforcement outside it.
-- D-GX.96 `Reader.{peek, get_options, error_at_token}` on `Reader` (`core`), `Writer.{key_view, string_view}` non-generic `StringView` helpers avoiding `SA.12` `store_into`, `json::ByteSink` concrete `fmt::Writer` sink for `Encode.encode_json`, and `decode_value` / `decode_text` helpers.
+- D-GX.96 `Reader.{peek, get_options, error_at_token}` on `Reader` (`core`), `Writer.{key_view, string_view}` non-generic `StringView` helpers avoiding `SA.12` `store_into`, `decode_value` / `decode_text` helpers, and streaming `Writer` unified onto `io::Write` (`encode_to`, `write_value`, `write_document`, `load_reader`, using `io::ByteWriter` for allocating string output).

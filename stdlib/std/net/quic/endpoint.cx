@@ -35,26 +35,34 @@ pub struct Endpoint {
 pub fn Endpoint.bind(addr: net::SocketAddr, var engine: Engine): Self fails Error {
     var opts = udp::UdpOptions.default();
     match addr.ip {
-        .v4 { addr: _ } => { opts.dual_stack = false; },
+        .v4 { addr: _ } => {
+            opts.dual_stack = false;
+        },
         .v6 { addr: _ } => {},
     }
     let sock = match udp::UdpSocket.bind(addr, opts) {
         ok(s) => move s,
-        err(e) => { return err(Error.from_io(e)); },
+        err(e) => {
+            return err(Error.from_io(e));
+        },
     };
     let bound = match sock.local_addr() {
         ok(a) => a,
-        err(e) => { return err(Error.from_io(e)); },
+        err(e) => {
+            return err(Error.from_io(e));
+        },
     };
     engine.set_local_addr(bound);
     var rx_buf = ArrayList<u8>.new();
     rx_buf.resize_zeroed(RX_BUF_CAP);
-    return ok(Endpoint {
-        sock: move sock,
-        eng: move engine,
-        rx_buf: move rx_buf,
-        tx: Transmit.new(),
-    });
+    return ok(
+        Endpoint {
+            sock: move sock,
+            eng: move engine,
+            rx_buf: move rx_buf,
+            tx: Transmit.new(),
+        }
+    );
 }
 
 /// Convenience constructor: creates a server `Engine` from `config` and binds it on `addr`.
@@ -93,14 +101,20 @@ fn flush_tx(sock: &udp::UdpSocket, eng: &mut Engine, tx: &mut Transmit): bool fa
             },
             err(e) => {
                 match e.kind {
-                    .would_block => { break; },
-                    .interrupted => { break; },
+                    .would_block => {
+                        break;
+                    },
+                    .interrupted => {
+                        break;
+                    },
                     .connection_reset => {
                         did = true;
                         n += 1;
                         continue;
                     },
-                    _ => { return err(Error.from_io(e)); },
+                    _ => {
+                        return err(Error.from_io(e));
+                    },
                 }
             },
         }
@@ -108,7 +122,12 @@ fn flush_tx(sock: &udp::UdpSocket, eng: &mut Engine, tx: &mut Transmit): bool fa
     return ok(did);
 }
 
-fn feed_recv_packet(eng: &mut Engine, now: Instant, pkt: &udp::RecvPacket, buf: Slice<u8>) {
+fn feed_recv_packet(
+    eng: &mut Engine,
+    now: Instant,
+    pkt: &udp::RecvPacket,
+    buf: Slice<u8>
+) {
     if (pkt.len == 0) {
         return;
     }
@@ -140,14 +159,22 @@ fn drain_rx(sock: &udp::UdpSocket, eng: &mut Engine, rx: &mut ArrayList<u8>): bo
             },
             err(e) => {
                 match e.kind {
-                    .interrupted => { continue; },
-                    .would_block => { break; },
+                    .interrupted => {
+                        continue;
+                    },
+                    .would_block => {
+                        break;
+                    },
                     // A broken socket / buffer: nothing later can be received either.
-                    .invalid_input => { return err(Error.from_io(e)); },
+                    .invalid_input => {
+                        return err(Error.from_io(e));
+                    },
                     // NC review NC5: per-datagram trouble (ICMP-driven resets / refusals, an
                     // oversized or truncated datagram, ...) drops that datagram only, so one
                     // remote peer can never stop the pump for every connection.
-                    _ => { n += 1; },
+                    _ => {
+                        n += 1;
+                    },
                 }
             },
         }
@@ -159,7 +186,7 @@ fn drain_rx(sock: &udp::UdpSocket, eng: &mut Engine, rx: &mut ArrayList<u8>): bo
 /// Call `endpoint.engine().poll_event()` after `pump` to consume any queued events.
 pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
     let start = Instant.now();
-    let b_ns = budget.as_nanos() ?? 0;
+    let b_ns = budget.as_nanos() ?? 18446744073709551615;
     while (true) {
         let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
         let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
@@ -213,14 +240,18 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
         }
         var rx_did = false;
         match drain_rx(&self.ep.sock, &mut self.ep.eng, &mut self.ep.rx_buf) {
-            ok(d) => { rx_did = d; },
+            ok(d) => {
+                rx_did = d;
+            },
             err(e) => {
                 return task::Poll<NextOutcome>.ready { value: .error { error: e } };
             },
         }
         match flush_tx(&self.ep.sock, &mut self.ep.eng, &mut self.ep.tx) {
             ok(d) => {
-                if (d) { rx_did = true; }
+                if (d) {
+                    rx_did = true;
+                }
             },
             err(e) => {
                 return task::Poll<NextOutcome>.ready { value: .error { error: e } };
@@ -257,7 +288,9 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
                     .ready { value } => {
                         self.timer = null;
                         if let te = value {
-                            return task::Poll<NextOutcome>.ready { value: .error { error: Error.from_io(te) } };
+                            return task::Poll<NextOutcome>.ready {
+                                value: .error { error: Error.from_io(te) }
+                            };
                         }
                         continue;
                     },
@@ -270,7 +303,9 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
         match self.ep.sock.poll_readable(&mut self.sock_reg, cx) {
             .ready { value } => {
                 if let se = value {
-                    return task::Poll<NextOutcome>.ready { value: .error { error: Error.from_io(se) } };
+                    return task::Poll<NextOutcome>.ready {
+                        value: .error { error: Error.from_io(se) }
+                    };
                 }
                 continue;
             },
@@ -285,9 +320,5 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
 
 /// Returns a `NextEvent` operation awaiting the next QUIC connection or stream `Event`.
 pub fn Endpoint.next(self: &mut Self): NextEvent from self {
-    return NextEvent {
-        ep: move self,
-        sock_reg: udp::WakeSlot.new(),
-        timer: null,
-    };
+    return NextEvent { ep: move self, sock_reg: udp::WakeSlot.new(), timer: null, };
 }

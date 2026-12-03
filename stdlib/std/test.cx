@@ -30,9 +30,9 @@ pub c struct Bencher {
     pub iters: u64;
     /// Bytes processed per iteration, set via `bytes` for throughput reporting.
     pub bytes_per_iter: u64;
-    /// Wall-clock start time in nanoseconds.
+    /// Monotonic start timestamp in nanoseconds.
     pub start_ns: u64;
-    /// Wall-clock end time in nanoseconds.
+    /// Monotonic end timestamp in nanoseconds.
     pub end_ns: u64;
     /// Process CPU time at start in nanoseconds.
     pub start_cpu_ns: u64;

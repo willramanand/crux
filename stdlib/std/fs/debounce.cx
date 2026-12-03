@@ -5,7 +5,6 @@ module std::fs::debounce;
 
 import std::collection::ArrayList;
 import std::path::Path;
-import std::slice;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -14,9 +13,7 @@ pub enum WatchKind {
     created,
     modified,
     removed,
-    renamed {
-        pub from: Path,
-    },
+    renamed { pub from: Path, },
     overflow,
 }
 
@@ -40,10 +37,6 @@ pub struct Debouncer {
     entries: ArrayList<PendingEvent>;
 }
 
-fn path_eq(a: &Path, b: &Path): bool {
-    return slice::eq<u8>(a.as_bytes(), b.as_bytes());
-}
-
 fn kind_tag(k: &WatchKind): u8 {
     return match k {
         .created => 1,
@@ -61,7 +54,7 @@ pub fn Debouncer.new(window: Duration): Self {
 
 fn Debouncer.find_path(self: &Self, p: &Path): usize? {
     for (var i: usize = 0; i < self.entries.len(); i += 1) {
-        if (kind_tag(&self.entries[i].kind) != 5 && path_eq(&self.entries[i].path, p)) {
+        if (kind_tag(&self.entries[i].kind) != 5 && self.entries[i].path == *p) {
             return i;
         }
     }
@@ -81,7 +74,9 @@ pub fn Debouncer.push(self: &mut Self, event: WatchEvent, now: Instant) {
     if (ktag == 4) {
         var orig_from = Path.from("");
         match move kind {
-            .renamed { from } => { orig_from = move from; },
+            .renamed { from } => {
+                orig_from = move from;
+            },
             _ => {},
         }
         let target_idx = self.find_path(&path);
@@ -91,28 +86,38 @@ pub fn Debouncer.push(self: &mut Self, event: WatchEvent, now: Instant) {
             if (ftag == 1) {
                 if let ti = self.find_path(&path) {
                     discard self.entries.remove(ti);
-                    self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+                    self.entries.push(
+                        PendingEvent { kind: .modified, path: move path, at: now }
+                    );
                 } else if (target_idx != null) {
-                    self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
+                    self.entries.push(
+                        PendingEvent { kind: .modified, path: move path, at: now }
+                    );
                 } else {
-                    self.entries.push(PendingEvent { kind: .created, path: move path, at: now });
+                    self.entries.push(
+                        PendingEvent { kind: .created, path: move path, at: now }
+                    );
                 }
                 return;
             }
             if (ftag == 4) {
                 var chain_from = Path.from("");
                 match move from_entry.kind {
-                    .renamed { from } => { chain_from = move from; },
+                    .renamed { from } => {
+                        chain_from = move from;
+                    },
                     _ => {},
                 }
                 if let ti = self.find_path(&path) {
                     discard self.entries.remove(ti);
                 }
-                self.entries.push(PendingEvent {
-                    kind: .renamed { from: move chain_from },
-                    path: move path,
-                    at: now,
-                });
+                self.entries.push(
+                    PendingEvent {
+                        kind: .renamed { from: move chain_from },
+                        path: move path,
+                        at: now,
+                    }
+                );
                 return;
             }
             if (ftag == 2) {
@@ -128,11 +133,13 @@ pub fn Debouncer.push(self: &mut Self, event: WatchEvent, now: Instant) {
             self.entries.push(PendingEvent { kind: .modified, path: move path, at: now });
             return;
         }
-        self.entries.push(PendingEvent {
-            kind: .renamed { from: move orig_from },
-            path: move path,
-            at: now,
-        });
+        self.entries.push(
+            PendingEvent {
+                kind: .renamed { from: move orig_from },
+                path: move path,
+                at: now,
+            }
+        );
         return;
     }
 

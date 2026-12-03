@@ -4,6 +4,7 @@
 module std::json::document;
 
 import std::collection::ArrayList;
+import std::collection;
 import std::iter;
 import std::json::error as err_mod;
 import std::json::error::Duplicates;
@@ -114,7 +115,9 @@ pub fn Members.next(self: &mut Self): Member? from self.doc {
     let klen = (key_node.payload >> 32) as usize;
     var key_view = "";
     unsafe {
-        key_view = StringView.from_utf8_unchecked(self.doc.input.as_slice()[kstart..kstart + klen]);
+        key_view = StringView.from_utf8_unchecked(
+            self.doc.input.as_slice()[kstart..kstart + klen]
+        );
     }
     let val_idx = self.cursor + 1;
     let val_node = self.doc.tape[val_idx];
@@ -159,8 +162,12 @@ struct ContainerFrame {
 
 fn push_node(tape: &mut ArrayList<Node>, bytes: Slice<u8>, tag: u64, payload: u64) fails Error {
     match tape.try_push(Node { tag: tag, payload: payload }) {
-        ok() => { return ok(); },
-        err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
+        ok() => {
+            return ok();
+        },
+        err(_ae) => {
+            return err(err_mod::fail_at(bytes, .out_of_memory, 0));
+        },
     }
 }
 
@@ -212,14 +219,17 @@ fn sort_key_indices(doc: &Document, scratch: SliceMut<usize>) {
                 break;
             }
             var largest = root;
-            if (check_dup_slice(key_slice_at(doc, scratch[largest]),
-                                key_slice_at(doc, scratch[left])) < 0) {
+            if (check_dup_slice(
+                key_slice_at(doc, scratch[largest]),
+                key_slice_at(doc, scratch[left])
+            ) < 0) {
                 largest = left;
             }
             let right = left + 1;
-            if (right < n &&
-                check_dup_slice(key_slice_at(doc, scratch[largest]),
-                                key_slice_at(doc, scratch[right])) < 0) {
+            if (right < n && check_dup_slice(
+                key_slice_at(doc, scratch[largest]),
+                key_slice_at(doc, scratch[right])
+            ) < 0) {
                 largest = right;
             }
             if (largest == root) {
@@ -244,14 +254,17 @@ fn sort_key_indices(doc: &Document, scratch: SliceMut<usize>) {
                 break;
             }
             var largest = root;
-            if (check_dup_slice(key_slice_at(doc, scratch[largest]),
-                                key_slice_at(doc, scratch[left])) < 0) {
+            if (check_dup_slice(
+                key_slice_at(doc, scratch[largest]),
+                key_slice_at(doc, scratch[left])
+            ) < 0) {
                 largest = left;
             }
             let right = left + 1;
-            if (right < end &&
-                check_dup_slice(key_slice_at(doc, scratch[largest]),
-                                key_slice_at(doc, scratch[right])) < 0) {
+            if (right < end && check_dup_slice(
+                key_slice_at(doc, scratch[largest]),
+                key_slice_at(doc, scratch[right])
+            ) < 0) {
                 largest = right;
             }
             if (largest == root) {
@@ -265,7 +278,11 @@ fn sort_key_indices(doc: &Document, scratch: SliceMut<usize>) {
     }
 }
 
-fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut ArrayList<usize>) fails Error {
+fn validate_object_duplicates(
+    doc: &Document,
+    obj_idx: usize,
+    scratch: &mut ArrayList<usize>
+) fails Error {
     let obj = doc.tape[obj_idx];
     let count = (obj.tag >> 32) as usize;
     if (count <= 1) {
@@ -291,9 +308,14 @@ fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut Arra
         while (i < count) {
             var j = i + 1;
             while (j < count) {
-                if (slice::eq<u8>(key_slice_at(doc, keys[i]), key_slice_at(doc, keys[j]))) {
+                if (slice::eq<u8>(
+                    key_slice_at(doc, keys[i]),
+                    key_slice_at(doc, keys[j])
+                )) {
                     let off = (doc.tape[keys[j]].payload & 0xFFFFFFFF) as usize;
-                    return err(err_mod::fail_at(doc.input.as_slice(), .duplicate_key, off));
+                    return err(
+                        err_mod::fail_at(doc.input.as_slice(), .duplicate_key, off)
+                    );
                 }
                 j += 1;
             }
@@ -308,7 +330,9 @@ fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut Arra
     while (k < count) {
         match scratch.try_push(cursor) {
             ok() => {},
-            err(_ae) => { return err(err_mod::fail_at(doc.input.as_slice(), .out_of_memory, 0)); },
+            err(_ae) => {
+                return err(err_mod::fail_at(doc.input.as_slice(), .out_of_memory, 0));
+            },
         }
         let val_node = doc.tape[cursor + 1];
         let vk = val_node.tag & 0xF;
@@ -326,7 +350,9 @@ fn validate_object_duplicates(doc: &Document, obj_idx: usize, scratch: &mut Arra
         let b = scratch.as_slice()[i + 1];
         if (slice::eq<u8>(key_slice_at(doc, a), key_slice_at(doc, b))) {
             let mut_off = (doc.tape[b].payload & 0xFFFFFFFF) as usize;
-            return err(err_mod::fail_at(doc.input.as_slice(), .duplicate_key, mut_off));
+            return err(
+                err_mod::fail_at(doc.input.as_slice(), .duplicate_key, mut_off)
+            );
         }
         i += 1;
     }
@@ -341,10 +367,12 @@ pub const MAX_DOCUMENT_BYTES: usize = 0xFFFFFFFF;
 fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef): Document fails Error {
     var input = move owned_input;
     if (input.len() > MAX_DOCUMENT_BYTES) {
-        return err(err_mod::fail_at(input.as_slice(), .input_too_large, MAX_DOCUMENT_BYTES));
+        return err(
+            err_mod::fail_at(input.as_slice(), .input_too_large, MAX_DOCUMENT_BYTES)
+        );
     }
-    var tape = ArrayList<Node>.using(move alloc);
-    var frames = ArrayList<ContainerFrame>.new();
+    var tape = ArrayList<Node>.using(alloc.clone());
+    var frames = ArrayList<ContainerFrame>.using(alloc.clone());
 
     // Slot 0 = sentinel missing node, Slot 1 = root value.
     try push_node(&mut tape, input.as_slice(), NK_MISSING, 0);
@@ -378,7 +406,9 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                 try push_node(&mut tape, input_slice, kind, 0);
                 match frames.try_push(ContainerFrame { tape_idx: idx, count: 0 }) {
                     ok() => {},
-                    err(_ae) => { return err(err_mod::fail_at(input_slice, .out_of_memory, 0)); },
+                    err(_ae) => {
+                        return err(err_mod::fail_at(input_slice, .out_of_memory, 0));
+                    },
                 }
             } else if (tok == .end_object || tok == .end_array) {
                 let f = frames.pop();
@@ -428,7 +458,12 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                 if (n.is_integer()) {
                     match n.as_i64() {
                         ok(iv) => {
-                            try push_node(&mut tape, input_slice, NK_I64, memory::bitcast<u64>(iv));
+                            try push_node(
+                                &mut tape,
+                                input_slice,
+                                NK_I64,
+                                memory::bitcast<u64>(iv)
+                            );
                         },
                         err(_e1) => {
                             match n.as_u64() {
@@ -442,15 +477,30 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                                             if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
                                                 let rbytes = n.raw().bytes();
                                                 let off = (rbytes.as_ptr().addr() - base_addr) as u64;
-                                                try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                                                try push_node(
+                                                    &mut tape,
+                                                    input_slice,
+                                                    NK_BIGNUM,
+                                                    off | ((rbytes.len() as u64) << 32)
+                                                );
                                             } else {
-                                                try push_node(&mut tape, input_slice, NK_F64, bits);
+                                                try push_node(
+                                                    &mut tape,
+                                                    input_slice,
+                                                    NK_F64,
+                                                    bits
+                                                );
                                             }
                                         },
                                         err(_e3) => {
                                             let rbytes = n.raw().bytes();
                                             let off = (rbytes.as_ptr().addr() - base_addr) as u64;
-                                            try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                                            try push_node(
+                                                &mut tape,
+                                                input_slice,
+                                                NK_BIGNUM,
+                                                off | ((rbytes.len() as u64) << 32)
+                                            );
                                         },
                                     }
                                 },
@@ -464,7 +514,12 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                             if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
                                 let rbytes = n.raw().bytes();
                                 let off = (rbytes.as_ptr().addr() - base_addr) as u64;
-                                try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                                try push_node(
+                                    &mut tape,
+                                    input_slice,
+                                    NK_BIGNUM,
+                                    off | ((rbytes.len() as u64) << 32)
+                                );
                             } else {
                                 try push_node(&mut tape, input_slice, NK_F64, bits);
                             }
@@ -472,7 +527,12 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
                         err(_e3) => {
                             let rbytes = n.raw().bytes();
                             let off = (rbytes.as_ptr().addr() - base_addr) as u64;
-                            try push_node(&mut tape, input_slice, NK_BIGNUM, off | ((rbytes.len() as u64) << 32));
+                            try push_node(
+                                &mut tape,
+                                input_slice,
+                                NK_BIGNUM,
+                                off | ((rbytes.len() as u64) << 32)
+                            );
                         },
                     }
                 }
@@ -507,9 +567,10 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
         if ((tape[i].tag & TAG_ESCAPED) != 0) {
             let start = (tape[i].payload & 0xFFFFFFFF) as usize;
             let raw_len = (tape[i].payload >> 32) as usize;
-            let decoded_len =
-                try reader_mod::unescape_in_place(input.as_mut_slice()[start..start + raw_len],
-                                                  replace_surr);
+            let decoded_len = try reader_mod::unescape_in_place(
+                input.as_mut_slice()[start..start + raw_len],
+                replace_surr
+            );
             tape[i].tag = tape[i].tag & (~TAG_ESCAPED);
             tape[i].payload = (start as u64) | ((decoded_len as u64) << 32);
         }
@@ -520,7 +581,7 @@ fn build_document(owned_input: ArrayList<u8>, options: &Options, alloc: AllocRef
 
     // Phase 3: duplicate-key validation (default `.reject`).
     if (options.duplicates == .reject) {
-        var scratch = ArrayList<usize>.new();
+        var scratch = ArrayList<usize>.using(move alloc);
         var ti: usize = 1;
         while (ti < doc.tape.len()) {
             if ((doc.tape[ti].tag & 0xF) == NK_OBJECT) {
@@ -548,30 +609,27 @@ fn parse_text_view(view: StringView): Document fails Error {
     return parse_bytes(view.bytes(), &opts);
 }
 
-/// Builds a `Document` taking ownership of `bytes` directly without copying the input buffer.
+/// Builds a `Document` taking ownership of `bytes` directly without copying the input buffer,
+/// using `bytes`'s allocator for the parsed node tape.
 pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error {
-    return build_document(move bytes, options, AllocRef.heap());
+    let alloc = bytes.allocator().clone();
+    return build_document(move bytes, options, move alloc);
 }
 
-/// Builds a `Document` copying `bytes` into an input buffer backed by `allocator`.
+/// Builds a `Document` copying `bytes` into an input buffer and node tape backed by `allocator`.
 pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef): Document fails Error {
     if (bytes.len() > options.max_input_bytes) {
         return err(err_mod::fail_at(bytes, .input_too_large, options.max_input_bytes));
     }
     var buf = ArrayList<u8>.using(move allocator);
-    match buf.try_reserve(bytes.len()) {
+    match collection::try_extend_from_slice(&mut buf, bytes) {
         ok() => {},
-        err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
+        err(_ae) => {
+            return err(err_mod::fail_at(bytes, .out_of_memory, 0));
+        },
     }
-    var i: usize = 0;
-    while (i < bytes.len()) {
-        match buf.try_push(bytes[i]) {
-            ok() => {},
-            err(_ae) => { return err(err_mod::fail_at(bytes, .out_of_memory, 0)); },
-        }
-        i += 1;
-    }
-    return build_document(move buf, options, AllocRef.heap());
+    let alloc = buf.allocator().clone();
+    return build_document(move buf, options, move alloc);
 }
 
 /// Returns the root `Value` of this `Document`.
@@ -635,7 +693,10 @@ fn Value.get_view(self: Self, key: StringView): Value {
         let kn = self.doc.tape[cursor];
         let kstart = (kn.payload & 0xFFFFFFFF) as usize;
         let klen = (kn.payload >> 32) as usize;
-        if (slice::eq<u8>(self.doc.input.as_slice()[kstart..kstart + klen], key_bytes)) {
+        if (slice::eq<u8>(
+            self.doc.input.as_slice()[kstart..kstart + klen],
+            key_bytes
+        )) {
             found = cursor + 1;
             if (self.doc.duplicates != .keep_last) {
                 return Value { doc: self.doc, index: found };
@@ -705,7 +766,11 @@ fn parse_pointer_index(token: Slice<u8>): usize? {
 }
 
 /// Evaluates an RFC 6901 JSON Pointer (`""` -> `self`, `"/a/0/b~1c"` -> member/index traversal).
-pub fn Value.pointer(self: Self, path: StringView): Value {
+pub fn Value.pointer<ref T: Text>(self: Self, path: T): Value from self {
+    return self.pointer_view(path.view());
+}
+
+fn Value.pointer_view(self: Self, path: StringView): Value from self {
     let bytes = path.bytes();
     if (bytes.len() == 0) {
         return self;
@@ -730,7 +795,9 @@ pub fn Value.pointer(self: Self, path: StringView): Value {
         if (!has_tilde) {
             if (cur_nk == NK_OBJECT) {
                 unsafe {
-                    cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(raw_seg)).index;
+                    cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(
+                        StringView.from_utf8_unchecked(raw_seg)
+                    ).index;
                 }
             } else if (cur_nk == NK_ARRAY) {
                 if let idx = parse_pointer_index(raw_seg) {
@@ -778,9 +845,13 @@ pub fn Value.pointer(self: Self, path: StringView): Value {
             if (cur_nk == NK_OBJECT) {
                 unsafe {
                     if (use_heap) {
-                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(heap_seg.as_slice())).index;
+                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(
+                            StringView.from_utf8_unchecked(heap_seg.as_slice())
+                        ).index;
                     } else {
-                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(StringView.from_utf8_unchecked(stack_buf[0..dlen])).index;
+                        cur_idx = (Value { doc: self.doc, index: cur_idx }).get_view(
+                            StringView.from_utf8_unchecked(stack_buf[0..dlen])
+                        ).index;
                     }
                 }
             } else {
@@ -858,7 +929,9 @@ pub fn Value.as_str(self: Self): StringView? {
     let start = (node.payload & 0xFFFFFFFF) as usize;
     let len = (node.payload >> 32) as usize;
     unsafe {
-        return StringView.from_utf8_unchecked(self.doc.input.as_slice()[start..start + len]);
+        return StringView.from_utf8_unchecked(
+            self.doc.input.as_slice()[start..start + len]
+        );
     }
 }
 
@@ -868,7 +941,11 @@ pub fn Value.members(self: Self): Members {
     if ((node.tag & 0xF) != NK_OBJECT) {
         return Members { doc: self.doc, cursor: 0, end_idx: 0 };
     }
-    return Members { doc: self.doc, cursor: self.index + 1, end_idx: node.payload as usize };
+    return Members {
+        doc: self.doc,
+        cursor: self.index + 1,
+        end_idx: node.payload as usize
+    };
 }
 
 /// Returns an iterator over an array's element `Value`s (empty if not an array).
@@ -889,6 +966,8 @@ pub(std) fn Value.bignum_raw(self: Self): StringView? {
     let start = (node.payload & 0xFFFFFFFF) as usize;
     let len = (node.payload >> 32) as usize;
     unsafe {
-        return StringView.from_utf8_unchecked(self.doc.input.as_slice()[start..start + len]);
+        return StringView.from_utf8_unchecked(
+            self.doc.input.as_slice()[start..start + len]
+        );
     }
 }

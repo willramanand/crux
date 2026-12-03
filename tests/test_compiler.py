@@ -27050,7 +27050,7 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
 
     FMT_PRELUDE = (
         "module main; import std::fmt::Buffer; import std::fmt::FormatOverflow;"
-        " import std::fmt::Writer; import std::string::StringView; import std::string::String;"
+        " import std::string::StringView; import std::string::String;"
         " import std::memory::Heap; import std::memory::AllocRef; import std::shared::Shared; import std::sync::AtomicShared;"
         " import std::memory::testing::Counting;\n"
         "fn same(a: Slice<u8>, b: StringView): bool {\n"
@@ -27098,8 +27098,8 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
             " return 7; }\n"
             "    var tiny: u8[3] = [0; 3];\n"
             "    var small = Buffer.over(&mut tiny);\n"
-            "    match small.write(\"abcd\".bytes()) { ok() => { return 8; }, err(e) => {}, }\n"
-            "    match small.write(\"abc\".bytes()) { ok() => {}, err(e) => { return 9; }, }\n"
+            "    match small.write_bytes(\"abcd\".bytes()) { ok() => { return 8; }, err(e) => {}, }\n"
+            "    match small.write_bytes(\"abc\".bytes()) { ok() => {}, err(e) => { return 9; }, }\n"
             "    if (!same(small.as_bytes(), \"abc\")) { return 10; }\n"
             "    let big: i64 = -9223372036854775807 - 1;\n"
             "    buf.clear();\n"
@@ -37791,6 +37791,7 @@ fn main(): i32 {
                 "import std::collection::ArrayList;\n"
                 "import std::collection;\n"
                 "import std::fmt;\n"
+                "import std::io;\n"
                 "import std::json as json;\n"
                 "import std::json::file as jfile;\n"
                 "import std::memory::AllocError;\n"
@@ -37800,19 +37801,11 @@ fn main(): i32 {
                 "import std::string::StringView;\n"
                 "import std::string::utf8;\n"
                 "\n"
-                "struct StrSink impl fmt::Writer {\n"
-                "    bytes: ArrayList<u8>;\n"
-                "}\n"
-                "type StrSink.Error = AllocError;\n"
-                "pub fn StrSink.write(self: &mut Self, b: Slice<u8>) fails AllocError {\n"
-                "    return collection::try_extend_from_slice(&mut self.bytes, b);\n"
-                "}\n"
-                "\n"
-                "fn check_writer(): i32 fails json::WriteError<AllocError> {\n"
+                "fn check_writer(): i32 fails json::WriteError<io::Error> {\n"
                 "    // 1. Compact formatting golden with escapes & primitives\n"
-                "    var s1 = StrSink { bytes: ArrayList<u8>.new() };\n"
+                "    var s1 = io::ByteWriter.new();\n"
                 "    {\n"
-                "        var w = json::Writer<StrSink>.new(&mut s1, json::Format.compact());\n"
+                "        var w = json::Writer.new(&mut s1, json::Format.compact());\n"
                 "        try w.begin_object();\n"
                 "        try w.key(\"s\"); try w.string(\"a\\\"\\\\\\n<>&\\u{0001}\\u{1F600}\");\n"
                 "        try w.key(\"i\"); try w.int(-42);\n"
@@ -37824,15 +37817,15 @@ fn main(): i32 {
                 "        try w.end_object();\n"
                 "        try w.finish();\n"
                 "    }\n"
-                "    if let _ue = utf8::first_error(s1.bytes.as_slice()) { return ok(1); }\n"
+                "    if let _ue = utf8::first_error(s1.as_bytes()) { return ok(1); }\n"
                 "    let expected1 = \"{\\\"s\\\":\\\"a\\\\\\\"\\\\\\\\\\\\n<>&\\\\u0001\\u{1F600}\\\",\\\"i\\\":-42,\\\"u\\\":18446744073709551615,\\\"f\\\":1.5,\\\"b\\\":true,\\\"n\\\":null,\\\"arr\\\":[1,2]}\";\n"
-                "    if (!slice::eq<u8>(s1.bytes.as_slice(), expected1.bytes())) { return ok(2); }\n"
+                "    if (!slice::eq<u8>(s1.as_bytes(), expected1.bytes())) { return ok(2); }\n"
                 "\n"
                 "    // 2. Pretty + escape_html + escape_non_ascii golden\n"
-                "    var s2 = StrSink { bytes: ArrayList<u8>.new() };\n"
+                "    var s2 = io::ByteWriter.new();\n"
                 "    let fmt2 = json::Format { indent: 2, tabs: false, escape_non_ascii: true, escape_html: true };\n"
                 "    {\n"
-                "        var w2 = json::Writer<StrSink>.new(&mut s2, fmt2);\n"
+                "        var w2 = json::Writer.new(&mut s2, fmt2);\n"
                 "        try w2.begin_object();\n"
                 "        try w2.key(\"tag\"); try w2.string(\"<hi>\\u{1F600}\");\n"
                 "        try w2.key(\"empty\"); try w2.begin_array(); try w2.end_array();\n"
@@ -37840,11 +37833,11 @@ fn main(): i32 {
                 "        try w2.finish();\n"
                 "    }\n"
                 "    let expected2 = \"{\\n  \\\"tag\\\": \\\"\\\\u003chi\\\\u003e\\\\ud83d\\\\ude00\\\",\\n  \\\"empty\\\": []\\n}\";\n"
-                "    if (!slice::eq<u8>(s2.bytes.as_slice(), expected2.bytes())) { return ok(3); }\n"
+                "    if (!slice::eq<u8>(s2.as_bytes(), expected2.bytes())) { return ok(3); }\n"
                 "\n"
                 "    // 3. non_finite error on NaN / Inf\n"
-                "    var s3 = StrSink { bytes: ArrayList<u8>.new() };\n"
-                "    var w3 = json::Writer<StrSink>.new(&mut s3, json::Format.compact());\n"
+                "    var s3 = io::ByteWriter.new();\n"
+                "    var w3 = json::Writer.new(&mut s3, json::Format.compact());\n"
                 "    match w3.float(0.0 / 0.0) {\n"
                 "        ok() => { return ok(4); },\n"
                 "        err(we) => { match we { .non_finite => {}, .sink { error: _ } => { return ok(5); }, .misuse => { return ok(5); } } },\n"
@@ -45455,8 +45448,8 @@ fn main(): i32 {
         # annotations; `Pair<i32>` used to drop `@json::Skip` and leak the secret field.
         main_src = (
             'module main;\n'
+            'import std::io;\n'
             'import std::json as json;\n'
-            'import std::memory::AllocError;\n'
             'struct Pair<T> impl json::Encode {\n'
             '    @json::Member { name: "first" }\n'
             '    pub a: T;\n'
@@ -45467,8 +45460,8 @@ fn main(): i32 {
             '    @json::Member { name: "dot" }\n'
             '    point { @json::Member { name: "at" } pub x: T, @json::Skip pub tag: T },\n'
             '}\n'
-            'fn Shape.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) '
-            'fails json::WriteError<AllocError> {\n'
+            'fn Shape.encode_json(self: &Self, w: &mut json::Writer) '
+            'fails json::WriteError<io::Error> {\n'
             '    return json::encode_enum(self, w);\n'
             '}\n'
             'fn main(): i32 {\n'
@@ -45700,14 +45693,14 @@ fn main(): i32 {
         # A conformance with its own body never meets the default assertion.
         self.accept(
             'module main;\n'
+            'import std::io;\n'
             'import std::json as json;\n'
-            'import std::memory::AllocError;\n'
             'pub struct Secret impl json::Encode {\n'
             '    pub name: i32;\n'
             '    token: i32;\n'
             '}\n'
-            'pub fn Secret.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) '
-            'fails json::WriteError<AllocError> { return self.name.encode_json(w); }\n'
+            'pub fn Secret.encode_json(self: &Self, w: &mut json::Writer) '
+            'fails json::WriteError<io::Error> { return self.name.encode_json(w); }\n'
             'fn main(): i32 { discard Secret { name: 1, token: 2 }; return 0; }\n'
         )
         # The same deferral in a plain generic fn: checked per concrete call, with visibility
@@ -45842,8 +45835,8 @@ fn main(): i32 {
             'module main;\n'
             'import vault;\n'
             'import std::collection::ArrayList;\n'
+            'import std::io;\n'
             'import std::json as json;\n'
-            'import std::memory::AllocError;\n'
             'import std::string::String;\n'
             'import std::string::StringView;\n'
             '\n'
@@ -45862,7 +45855,7 @@ fn main(): i32 {
             '    if (close != .end_array) { return err(r.error_at_token(.wrong_type)); }\n'
             '    return ok(Vec3 { x: x, y: y, z: z });\n'
             '}\n'
-            'fn Vec3.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) fails json::WriteError<AllocError> {\n'
+            'fn Vec3.encode_json(self: &Self, w: &mut json::Writer) fails json::WriteError<io::Error> {\n'
             '    try w.begin_array();\n'
             '    try self.x.encode_json(w);\n'
             '    try self.y.encode_json(w);\n'
@@ -45876,7 +45869,7 @@ fn main(): i32 {
             '    @json::Member { name: "move_to" }\n'
             '    move_pos { @json::Member { name: "dest" } pub target: Vec3, @json::Skip pub internal_id: i32 },\n'
             '}\n'
-            'fn Action.encode_json(self: &Self, w: &mut json::Writer<json::ByteSink>) fails json::WriteError<AllocError> {\n'
+            'fn Action.encode_json(self: &Self, w: &mut json::Writer) fails json::WriteError<io::Error> {\n'
             '    return json::encode_enum(self, w);\n'
             '}\n'
             '\n'
@@ -48168,6 +48161,376 @@ fn main(): i32 {
             self.assertEqual(exp_plain.returncode, 0, exp_plain.stderr)
             self.assertIn("E0102:", exp_plain.stdout)
             self.assertNotIn("\x1b[", exp_plain.stdout)
+
+    def test_stdlib_interop_audit(self):
+        import tempfile
+        EXE = ".exe" if os.name == "nt" else ""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            base_s = base.as_posix().replace("\\", "\\\\").replace('"', '\\"')
+            json_file = (base / "cfg.json").as_posix().replace("\\", "\\\\").replace('"', '\\"')
+            line_file = (base / "lines.txt").as_posix().replace("\\", "\\\\").replace('"', '\\"')
+            main_src = (
+                "module main;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::collection;\n"
+                "import std::env;\n"
+                "import std::ffi::OsString;\n"
+                "import std::fmt::Buffer;\n"
+                "import std::fs;\n"
+                "import std::fs::File;\n"
+                "import std::hash::Hash;\n"
+                "import std::hash::SipHash13;\n"
+                "import std::io;\n"
+                "import std::io::BufReader;\n"
+                "import std::io::BufWriter;\n"
+                "import std::io::ByteWriter;\n"
+                "import std::io::SliceReader;\n"
+                "import std::json as json;\n"
+                "import std::json::document::Document;\n"
+                "import std::json::file as jfile;\n"
+                "import std::memory::AllocRef;\n"
+                "import std::memory::Heap;\n"
+                "import std::memory::testing::Counting;\n"
+                "import std::net::addr::Ipv4Addr;\n"
+                "import std::net::addr::SocketAddr;\n"
+                "import std::path::Path;\n"
+                "import std::path::PathView;\n"
+                "import std::process::Command;\n"
+                "import std::slice;\n"
+                "import std::string::String;\n"
+                "import std::string::StringView;\n"
+                "import std::sync::AtomicShared;\n"
+                "import std::time::Duration;\n"
+                "\n"
+                "struct Config impl json::Encode, json::Decode {\n"
+                "    pub name: String;\n"
+                "    pub port: u16;\n"
+                "    pub active: bool;\n"
+                "}\n"
+                "\n"
+                "// Simulates a slow/interrupt-prone sink accepting at most 1 byte every 2nd call.\n"
+                "struct OneByteWriter impl io::Write {\n"
+                "    pub data: ArrayList<u8>;\n"
+                "    pub step: usize;\n"
+                "}\n"
+                "fn OneByteWriter.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {\n"
+                "    self.step += 1;\n"
+                "    if (bytes.len() == 0) { return ok(0); }\n"
+                "    if ((self.step % 2) == 1) {\n"
+                "        return err(io::Error { kind: .interrupted, code: 0 });\n"
+                "    }\n"
+                "    self.data.push(bytes[0]);\n"
+                "    return ok(1);\n"
+                "}\n"
+                "\n"
+                "// Writes up to 3 bytes on call 1, fails would_block on call 2, then writes full slices.\n"
+                "struct FailMidWriter impl io::Write {\n"
+                "    pub data: ArrayList<u8>;\n"
+                "    pub step: usize;\n"
+                "}\n"
+                "fn FailMidWriter.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {\n"
+                "    self.step += 1;\n"
+                "    if (self.step == 1 && bytes.len() > 3) {\n"
+                "        collection::extend_from_slice(&mut self.data, bytes[0..3]);\n"
+                "        return ok(3);\n"
+                "    }\n"
+                "    if (self.step == 2) {\n"
+                "        return err(io::Error { kind: .would_block, code: 0 });\n"
+                "    }\n"
+                "    collection::extend_from_slice(&mut self.data, bytes);\n"
+                "    return ok(bytes.len());\n"
+                "}\n"
+                "\n"
+                "fn check_interop(): i32 fails io::Error {\n"
+                "    let cfg = Config { name: String.from(\"clynx\"), port: 8443, active: true };\n"
+                "    let expected = json::encode(&cfg, json::Format.compact());\n"
+                "\n"
+                "    // 1. Same encode_to entry point -> ByteWriter, fmt::Buffer, BufWriter<File>.\n"
+                "    var bw = ByteWriter.new();\n"
+                "    match json::encode_to(&cfg, &mut bw, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(1); },\n"
+                "    }\n"
+                "    let exp_b = expected.view().bytes();\n"
+                "    if (!slice::eq<u8>(bw.as_bytes(), exp_b)) { return ok(2); }\n"
+                "\n"
+                "    var raw_storage: u8[256] = [0; 256];\n"
+                "    var fbuf = Buffer.over(&mut raw_storage);\n"
+                "    match json::encode_to(&cfg, &mut fbuf, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(3); },\n"
+                "    }\n"
+                "    if (!slice::eq<u8>(fbuf.as_bytes(), exp_b)) { return ok(4); }\n"
+                "\n"
+                f"    let json_path = \"{json_file}\";\n"
+                "    var out_file = try File.create(json_path);\n"
+                "    var file_bw = BufWriter<File>.new(move out_file);\n"
+                "    match json::encode_to(&cfg, &mut file_bw, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(5); },\n"
+                "    }\n"
+                "    try file_bw.flush();\n"
+                "    discard try (move file_bw).into_inner();\n"
+                "    let file_bytes = try fs::read_file(json_path, AllocRef.heap());\n"
+                "    if (!slice::eq<u8>(file_bytes.as_slice(), exp_b)) { return ok(6); }\n"
+                "\n"
+                "    // 2. Partial write + interrupted retry regression via json::encode_to.\n"
+                "    var ow = OneByteWriter { data: ArrayList<u8>.new(), step: 0 };\n"
+                "    match json::encode_to(&cfg, &mut ow, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(7); },\n"
+                "    }\n"
+                "    if (!slice::eq<u8>(ow.data.as_slice(), exp_b)) { return ok(8); }\n"
+                "\n"
+                "    // 3. BufWriter.flush() partial-write recovery regression.\n"
+                "    var bwm = BufWriter<FailMidWriter>.new(FailMidWriter { data: ArrayList<u8>.new(), step: 0 });\n"
+                "    try io::write_all(&mut bwm, \"abcdefghij\".bytes());\n"
+                "    var saw_would_block = false;\n"
+                "    match bwm.flush() {\n"
+                "        ok() => { return ok(9); },\n"
+                "        err(e) => { match e.kind { .would_block => { saw_would_block = true; }, _ => {} } },\n"
+                "    }\n"
+                "    if (!saw_would_block) { return ok(10); }\n"
+                "    try bwm.flush();\n"
+                "    let inner_mid = try (move bwm).into_inner();\n"
+                "    if (!slice::eq<u8>(inner_mid.data.as_slice(), \"abcdefghij\".bytes())) { return ok(11); }\n"
+                "\n"
+                "    // 4. Document round-trip across write_document & load_reader + BufReader.read_line + copy + read_exact.\n"
+                "    let doc_c = AtomicShared.new(Counting.new(Heap {}));\n"
+                "    let opts = json::Options.new();\n"
+                "    var doc = match Document.using(exp_b, &opts, AllocRef.shared(doc_c.clone())) {\n"
+                "        ok(d) => move d, err(_) => { return ok(12); },\n"
+                "    };\n"
+                "    if (doc_c.get().allocations() == 0) { return ok(13); }\n"
+                "    var doc_bw = ByteWriter.new();\n"
+                "    match json::write_document(&doc, &mut doc_bw, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(14); },\n"
+                "    }\n"
+                "    if (!slice::eq<u8>(doc_bw.as_bytes(), exp_b)) { return ok(15); }\n"
+                "\n"
+                "    var sr = SliceReader.new(exp_b);\n"
+                "    let rdoc = match jfile::load_reader(&mut sr, &opts, AllocRef.heap()) {\n"
+                "        ok(d) => move d, err(_) => { return ok(16); },\n"
+                "    };\n"
+                "    if ((rdoc.root().get(\"port\").as_u64() ?? 0) != 8443) { return ok(17); }\n"
+                "\n"
+                "    var sr2 = SliceReader.new(exp_b);\n"
+                "    var prefix: u8[4] = [0; 4];\n"
+                "    try io::read_exact(&mut sr2, &mut prefix);\n"
+                "    var tail_bw = ByteWriter.new();\n"
+                "    let copied = try io::copy(&mut sr2, &mut tail_bw);\n"
+                "    var rebuilt = ArrayList<u8>.new();\n"
+                "    collection::extend_from_slice(&mut rebuilt, &prefix);\n"
+                "    collection::extend_from_slice(&mut rebuilt, tail_bw.as_bytes());\n"
+                "    if (copied + 4 != exp_b.len() as u64 || !slice::eq<u8>(rebuilt.as_slice(), exp_b)) {\n"
+                "        return ok(18);\n"
+                "    }\n"
+                "\n"
+                f"    let lp = \"{line_file}\";\n"
+                "    try fs::write_file(lp, \"first\\nsecond\".bytes());\n"
+                "    var lr = BufReader<File>.new(try File.open(lp));\n"
+                "    var l1 = String.new(); var l2 = String.new(); var l3 = String.new();\n"
+                "    if (try lr.read_line(&mut l1) != 6 || l1 != \"first\\n\") { return ok(19); }\n"
+                "    if (try lr.read_line(&mut l2) != 6 || l2 != \"second\") { return ok(20); }\n"
+                "    if (try lr.read_line(&mut l3) != 0) { return ok(21); }\n"
+                "\n"
+                "    // 5. PathLike (&String, OsStr, &OsString), Path Eq+Hash, Metadata.modified(), Duration, net::addr, Command.\n"
+                "    var rel_name = String.from(\"via_string.txt\");\n"
+                f"    let base_view = PathView.new(\"{base_s}\");\n"
+                "    let p_via_str = base_view.join(&rel_name);\n"
+                "    try fs::write_file(&p_via_str, \"hi\".bytes());\n"
+                "    let got_via_os = try fs::read_file(p_via_str.as_os_str(), AllocRef.heap());\n"
+                "    if (!slice::eq<u8>(got_via_os.as_slice(), \"hi\".bytes())) { return ok(22); }\n"
+                "    let os_ref = p_via_str.as_os_str();\n"
+                "    let p_dup = match os_ref.to_str() {\n"
+                "        ok(sv) => Path.from(sv),\n"
+                "        err(_) => { return ok(23); },\n"
+                "    };\n"
+                "    if (p_via_str != p_dup) { return ok(23); }\n"
+                "    var h1 = SipHash13.with_keys(1, 2); p_via_str.hash(&mut h1);\n"
+                "    var h2 = SipHash13.with_keys(1, 2); p_dup.hash(&mut h2);\n"
+                "    if (h1.finish() != h2.finish()) { return ok(24); }\n"
+                "    let mt = (try fs::metadata(&p_via_str)).modified();\n"
+                "    let _mt_ns = mt.unix_secs();\n"
+                "\n"
+                "    let dur = Duration.from_millis(1234);\n"
+                "    if (dur.as_micros() != 1234000 || dur.subsec_millis() != 234 || dur.subsec_micros() != 234000) {\n"
+                "        return ok(25);\n"
+                "    }\n"
+                "\n"
+                "    let host_s = String.from(\"127.0.0.1\");\n"
+                "    let ip4 = match Ipv4Addr.parse(&host_s) { ok(a) => a, err(_) => { return ok(26); }, };\n"
+                "    var ip_bw = ByteWriter.new();\n"
+                "    try ip4.write_to(&mut ip_bw);\n"
+                "    if (!slice::eq<u8>(ip_bw.as_bytes(), \"127.0.0.1\".bytes())) { return ok(27); }\n"
+                "    let sock_s = String.from(\"127.0.0.1:9000\");\n"
+                "    let sa = match SocketAddr.parse(&sock_s) { ok(s) => s, err(_) => { return ok(28); }, };\n"
+                "    var sa_stor: u8[64] = [0; 64];\n"
+                "    var sa_fbuf = Buffer.over(&mut sa_stor);\n"
+                "    try sa.write_to(&mut sa_fbuf);\n"
+                "    if (!slice::eq<u8>(sa_fbuf.as_bytes(), \"127.0.0.1:9000\".bytes())) { return ok(29); }\n"
+                "\n"
+                "    let args = env::args();\n"
+                "    let cmd_c = AtomicShared.new(Counting.new(Heap {}));\n"
+                "    let out = try Command.new(&args[0]).arg(\"--child-probe\").output(AllocRef.shared(cmd_c.clone()));\n"
+                "    if (!out.status.success() || cmd_c.get().allocations() == 0) { return ok(30); }\n"
+                "    if (!slice::eq<u8>(out.stdout.as_slice(), \"ok-out\".bytes()) || !slice::eq<u8>(out.stderr.as_slice(), \"ok-err\".bytes())) {\n"
+                "        return ok(31);\n"
+                "    }\n"
+                "    return ok(0);\n"
+                "}\n"
+                "\n"
+                "fn main(): i32 {\n"
+                "    let args = env::args();\n"
+                "    if (args.len() >= 2 && slice::eq<u8>(args[1].as_bytes(), \"--child-probe\".bytes())) {\n"
+                "        var so = io::stdout();\n"
+                "        var se = io::stderr();\n"
+                "        discard io::write_all(&mut so, \"ok-out\".bytes());\n"
+                "        discard io::write_all(&mut se, \"ok-err\".bytes());\n"
+                "        return 0;\n"
+                "    }\n"
+                "    return match check_interop() { ok(c) => c, err(_) => 99, };\n"
+                "}\n"
+            )
+            src = self.module_fixture({"main.cx": main_src})
+            exe = WORK / f"stdlib_interop_audit{EXE}"
+            res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"rc={run.returncode}\n{run.stdout}\n{run.stderr}")
+
+    def test_stdlib_interop_compress_crypto(self):
+        import tempfile
+        EXE = ".exe" if os.name == "nt" else ""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            zst_file = (base / "cfg.json.zst").as_posix().replace("\\", "\\\\").replace('"', '\\"')
+            main_src = (
+                "module main;\n"
+                "import std::collection::ArrayList;\n"
+                "import std::compress::Limits;\n"
+                "import std::compress::lz4;\n"
+                "import std::compress::zstd;\n"
+                "import std::crypto::kdf;\n"
+                "import std::crypto::password;\n"
+                "import std::crypto::sha2;\n"
+                "import std::crypto::sha2::Sha256;\n"
+                "import std::fs;\n"
+                "import std::fs::File;\n"
+                "import std::io;\n"
+                "import std::io::ByteWriter;\n"
+                "import std::io::SliceReader;\n"
+                "import std::json as json;\n"
+                "import std::json::file as jfile;\n"
+                "import std::memory::AllocRef;\n"
+                "import std::slice;\n"
+                "import std::string::String;\n"
+                "\n"
+                "struct Record impl json::Encode, json::Decode {\n"
+                "    pub tag: String;\n"
+                "    pub seq: u32;\n"
+                "}\n"
+                "\n"
+                "// Owned Reader returning at most 1 byte every 2nd call (interrupted otherwise).\n"
+                "struct OneByteReader impl io::Read {\n"
+                "    pub data: ArrayList<u8>;\n"
+                "    pub pos: usize;\n"
+                "    pub step: usize;\n"
+                "}\n"
+                "fn OneByteReader.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {\n"
+                "    self.step += 1;\n"
+                "    if (self.pos >= self.data.len() || buf.len() == 0) { return ok(0); }\n"
+                "    if ((self.step % 2) == 1) {\n"
+                "        return err(io::Error { kind: .interrupted, code: 0 });\n"
+                "    }\n"
+                "    buf[0] = self.data[self.pos];\n"
+                "    self.pos += 1;\n"
+                "    return ok(1);\n"
+                "}\n"
+                "\n"
+                "fn run_checks(): i32 fails io::Error {\n"
+                "    // 1. json::encode_to -> zstd::FrameWriter -> ByteWriter -> File -> zstd::FrameReader -> jfile::load_reader\n"
+                "    let rec = Record { tag: String.from(\"vortex\"), seq: 42 };\n"
+                "    var zw = match zstd::FrameWriter<ByteWriter>.new(ByteWriter.new(), 3) {\n"
+                "        ok(w) => move w, err(_) => { return ok(1); },\n"
+                "    };\n"
+                "    match json::encode_to(&rec, &mut zw, json::Format.compact()) {\n"
+                "        ok() => {}, err(_) => { return ok(2); },\n"
+                "    }\n"
+                "    let compressed = match (move zw).into_inner() {\n"
+                "        ok(bw) => (move bw).into_bytes(), err(_) => { return ok(3); },\n"
+                "    };\n"
+                f"    let zp = \"{zst_file}\";\n"
+                "    try fs::write_file(zp, compressed.as_slice());\n"
+                "    var zf = try File.open(zp);\n"
+                "    var zr = zstd::FrameReader<File>.new(move zf, Limits.new());\n"
+                "    let opts = json::Options.new();\n"
+                "    let loaded = match jfile::load_reader(&mut zr, &opts, AllocRef.heap()) {\n"
+                "        ok(d) => move d, err(_) => { return ok(4); },\n"
+                "    };\n"
+                "    if ((loaded.root().get(\"seq\").as_u64() ?? 0) != 42) { return ok(5); }\n"
+                "\n"
+                "    // 2. io::copy directly into Sha256 via io::Write impl.\n"
+                "    var sr = SliceReader.new(\"clynx-interop\".bytes());\n"
+                "    var h = Sha256.new();\n"
+                "    let n = try io::copy(&mut sr, &mut h);\n"
+                "    if (n != 13) { return ok(6); }\n"
+                "    let d1 = h.finish();\n"
+                "    let d2 = sha2::sha256(\"clynx-interop\".bytes());\n"
+                "    if (!slice::eq<u8>(&d1[..], &d2[..])) { return ok(7); }\n"
+                "\n"
+                "    // 3. password::verify accepting &String via <ref T: Text>.\n"
+                "    var phc = String.new();\n"
+                "    let caps = kdf::Params.new(32, 2, 2);\n"
+                "    match password::hash(\"s3cr3t!\".bytes(), caps, &mut phc) {\n"
+                "        ok() => {}, err(_) => { return ok(8); },\n"
+                "    }\n"
+                "    match password::verify(\"s3cr3t!\".bytes(), &phc, caps) {\n"
+                "        ok() => {}, err(_) => { return ok(9); },\n"
+                "    }\n"
+                "\n"
+                "    // 4. lz4::FrameReader short-read header regression (1 byte per read + interrupted).\n"
+                "    var lw = match lz4::FrameWriter<ByteWriter>.new(ByteWriter.new(), lz4::FrameOptions.new()) {\n"
+                "        ok(w) => move w, err(_) => { return ok(10); },\n"
+                "    };\n"
+                "    match lw.write(\"lz4-short-header-check\".bytes()) {\n"
+                "        ok(_) => {}, err(_) => { return ok(11); },\n"
+                "    }\n"
+                "    let lz_bytes = match (move lw).into_inner() {\n"
+                "        ok(bw) => (move bw).into_bytes(), err(_) => { return ok(12); },\n"
+                "    };\n"
+                "    var lr = lz4::FrameReader<OneByteReader>.new(\n"
+                "        OneByteReader { data: move lz_bytes, pos: 0, step: 0 },\n"
+                "        Limits.new()\n"
+                "    );\n"
+                "    var dec = ArrayList<u8>.new();\n"
+                "    try io::read_to_end(&mut lr, &mut dec);\n"
+                "    if (!slice::eq<u8>(dec.as_slice(), \"lz4-short-header-check\".bytes())) { return ok(13); }\n"
+                "\n"
+                "    // 5. zstd::FrameReader valid 0-byte empty-frame regression.\n"
+                "    var zw0 = match zstd::FrameWriter<ByteWriter>.new(ByteWriter.new(), 3) {\n"
+                "        ok(w) => move w, err(_) => { return ok(14); },\n"
+                "    };\n"
+                "    let empty_z = match (move zw0).into_inner() {\n"
+                "        ok(bw) => (move bw).into_bytes(), err(_) => { return ok(15); },\n"
+                "    };\n"
+                "    var zr0 = zstd::FrameReader<OneByteReader>.new(\n"
+                "        OneByteReader { data: move empty_z, pos: 0, step: 0 },\n"
+                "        Limits.new()\n"
+                "    );\n"
+                "    var zbuf: u8[32] = [0; 32];\n"
+                "    let zn = try zr0.read(&mut zbuf);\n"
+                "    if (zn != 0) { return ok(16); }\n"
+                "    return ok(0);\n"
+                "}\n"
+                "\n"
+                "fn main(): i32 {\n"
+                "    return match run_checks() { ok(c) => c, err(_) => 99, };\n"
+                "}\n"
+            )
+            src = self.module_fixture({"main.cx": main_src})
+            exe = WORK / f"stdlib_interop_compress_crypto{EXE}"
+            res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"rc={run.returncode}\n{run.stdout}\n{run.stderr}")
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

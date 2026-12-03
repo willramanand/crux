@@ -28,21 +28,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::small_list` (38 items, `stdlib/std/collection/small_list.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
-- `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
-- `std::compress::zstd` (33 items, `stdlib/std/compress/zstd.cx`)
+- `std::compress::lz4` (31 items, `stdlib/std/compress/lz4.cx`)
+- `std::compress::zstd` (37 items, `stdlib/std/compress/zstd.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
 - `std::crypto` (3 items, `stdlib/std/crypto.cx`)
 - `std::crypto::aead` (18 items, `stdlib/std/crypto/aead.cx`)
-- `std::crypto::blake2` (6 items, `stdlib/std/crypto/blake2.cx`)
-- `std::crypto::blake3` (13 items, `stdlib/std/crypto/blake3.cx`)
+- `std::crypto::blake2` (7 items, `stdlib/std/crypto/blake2.cx`)
+- `std::crypto::blake3` (14 items, `stdlib/std/crypto/blake3.cx`)
 - `std::crypto::ed25519` (15 items, `stdlib/std/crypto/ed25519.cx`)
 - `std::crypto::error` (2 items, `stdlib/std/crypto/error.cx`)
 - `std::crypto::hkdf` (3 items, `stdlib/std/crypto/hkdf.cx`)
-- `std::crypto::hmac` (10 items, `stdlib/std/crypto/hmac.cx`)
+- `std::crypto::hmac` (11 items, `stdlib/std/crypto/hmac.cx`)
 - `std::crypto::kdf` (18 items, `stdlib/std/crypto/kdf.cx`)
 - `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
-- `std::crypto::sha2` (24 items, `stdlib/std/crypto/sha2.cx`)
-- `std::crypto::sha3` (24 items, `stdlib/std/crypto/sha3.cx`)
+- `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
+- `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (13 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
@@ -50,26 +50,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
-- `std::fmt` (27 items, `stdlib/std/fmt.cx`)
-- `std::fs` (34 items, `stdlib/std/fs.cx`)
+- `std::fmt` (26 items, `stdlib/std/fmt.cx`)
+- `std::fs` (35 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::io` (20 items, `stdlib/std/io.cx`)
-- `std::io::buffered` (10 items, `stdlib/std/io/buffered.cx`)
+- `std::io` (28 items, `stdlib/std/io.cx`)
+- `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
-- `std::io::stdio` (32 items, `stdlib/std/io/stdio.cx`)
-- `std::io::stream` (5 items, `stdlib/std/io/stream.cx`)
+- `std::io::stdio` (33 items, `stdlib/std/io/stdio.cx`)
+- `std::io::stream` (20 items, `stdlib/std/io/stream.cx`)
 - `std::iter` (98 items, `stdlib/std/iter.cx`)
 - `std::jobs` (9 items, `stdlib/std/jobs.cx`)
-- `std::json` (37 items, `stdlib/std/json.cx`)
+- `std::json` (39 items, `stdlib/std/json.cx`)
 - `std::json::document` (27 items, `stdlib/std/json/document.cx`)
 - `std::json::error` (13 items, `stdlib/std/json/error.cx`)
-- `std::json::file` (3 items, `stdlib/std/json/file.cx`)
+- `std::json::file` (4 items, `stdlib/std/json/file.cx`)
 - `std::json::reader` (23 items, `stdlib/std/json/reader.cx`)
-- `std::json::typed` (66 items, `stdlib/std/json/typed.cx`)
-- `std::json::writer` (26 items, `stdlib/std/json/writer.cx`)
+- `std::json::typed` (64 items, `stdlib/std/json/typed.cx`)
+- `std::json::writer` (27 items, `stdlib/std/json/writer.cx`)
 - `std::math` (183 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (29 items, `stdlib/std/memory.cx`)
@@ -79,7 +79,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (34 items, `stdlib/std/meta.cx`)
 - `std::net` (11 items, `stdlib/std/net.cx`)
-- `std::net::addr` (55 items, `stdlib/std/net/addr.cx`)
+- `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (24 items, `stdlib/std/net/quic/engine.cx`)
@@ -95,7 +95,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
-- `std::path` (48 items, `stdlib/std/path.cx`)
+- `std::path` (53 items, `stdlib/std/path.cx`)
 - `std::process` (13 items, `stdlib/std/process.cx`)
 - `std::process::child` (20 items, `stdlib/std/process/child.cx`)
 - `std::process::command` (16 items, `stdlib/std/process/command.cx`)
@@ -112,7 +112,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (83 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::string` (48 items, `stdlib/std/string.cx`)
+- `std::string` (49 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
 - `std::string::utf16` (24 items, `stdlib/std/string/utf16.cx`)
@@ -138,7 +138,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
 - `std::time` (4 items, `stdlib/std/time.cx`)
-- `std::time::duration` (18 items, `stdlib/std/time/duration.cx`)
+- `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
 - `std::time::system` (24 items, `stdlib/std/time/system.cx`)
 
@@ -862,7 +862,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `StreamDecoder` | struct | `pub struct StreamDecoder` | Linked-block LZ4 decoder keeping a 64 KiB rolling history independent of caller buffers. |
 | `StreamDecoder.new` | fn | `pub fn StreamDecoder.new(dictionary: Slice<u8>): Self fails Error` | Creates a new linked-block `StreamDecoder` initialized with an optional `dictionary`. |
 | `StreamDecoder.decompress` | fn | `pub fn StreamDecoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usize fails Error` | Decompresses the next linked block `src` into `dst`, returning the uncompressed byte count. |
-| `compress_frame_to` | fn | `pub fn compress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, options: FrameOptions) fails Error` | Compresses `src` into an LZ4 frame, appending the frame onto `out`. |
+| `compress_frame_to` | fn | `pub fn compress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, options: FrameOptions ) fails Error` | Compresses `src` into an LZ4 frame, appending the frame onto `out`. |
 | `decompress_frame_to` | fn | `pub fn decompress_frame_to(src: Slice<u8>, out: &mut ArrayList<u8>, limits: Limits) fails Error` | Decompresses an LZ4 frame (or concatenated frames) in `src`, appending output onto `out` while enforcing `limits.max_output` before allocating. |
 | `FrameWriter` | struct | `pub struct FrameWriter<W: Write> impl Write` | Streaming LZ4 frame encoder implementing `std::io::Write`. |
 | `FrameWriter.new` | fn | `pub fn FrameWriter.new(inner: W, options: FrameOptions): Self fails Error` | Creates a new `FrameWriter` and writes the LZ4 frame header to `inner`. |
@@ -870,10 +870,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrameWriter.flush` | fn | `pub fn FrameWriter.flush(self: &mut Self) fails Error` | Flushes buffered compressed blocks to the underlying writer. |
 | `FrameWriter.finish` | fn | `pub fn FrameWriter.finish(self: &mut Self) fails Error` | Finalizes the LZ4 frame (writing the endmark and optional content checksum) to the inner sink. |
 | `FrameWriter.get_ref` | fn | `pub fn FrameWriter.get_ref(self: &Self): &W from self` | Returns a shared reference to the underlying writer. |
+| `FrameWriter.get_mut` | fn | `pub fn FrameWriter.get_mut(self: &mut Self): &mut W from self` | Returns a mutable reference to the underlying writer. |
+| `FrameWriter.into_inner` | fn | `pub fn FrameWriter.into_inner(self: Self): W fails Error` | Finalizes the LZ4 frame and returns ownership of the underlying writer `W`. |
 | `FrameReader` | struct | `pub struct FrameReader<R: Read> impl Read` | Streaming LZ4 frame decoder implementing `std::io::Read`. |
 | `FrameReader.new` | fn | `pub fn FrameReader.new(inner: R, limits: Limits): Self` | Creates a new `FrameReader` reading from `inner` under `limits`. |
 | `FrameReader.Read.read` | fn | `pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`. |
 | `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
+| `FrameReader.get_mut` | fn | `pub fn FrameReader.get_mut(self: &mut Self): &mut R from self` | Returns a mutable reference to the underlying reader. |
+| `FrameReader.into_inner` | fn | `pub fn FrameReader.into_inner(self: Self): R` | Unwraps and returns ownership of the underlying reader `R`. |
 
 ## `std::compress::zstd`
 
@@ -907,11 +911,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrameWriter.flush` | fn | `pub fn FrameWriter.flush(self: &mut Self) fails Error` | Flushes pending frame data cleanly so a reader can consume everything written so far. |
 | `FrameWriter.finish` | fn | `pub fn FrameWriter.finish(self: &mut Self) fails Error` | Ends the Zstandard frame and writes the final bytes + optional checksum. |
 | `FrameWriter.get_ref` | fn | `pub fn FrameWriter.get_ref(self: &Self): &W from self` | Returns a shared reference to the underlying writer. |
+| `FrameWriter.get_mut` | fn | `pub fn FrameWriter.get_mut(self: &mut Self): &mut W from self` | Returns a mutable reference to the underlying writer. |
+| `FrameWriter.into_inner` | fn | `pub fn FrameWriter.into_inner(self: Self): W fails Error` | Finalizes the Zstandard frame and returns ownership of the underlying writer `W`. |
 | `FrameReader` | struct | `pub struct FrameReader<R: Read> impl Read` | Streaming Zstandard decoder implementing `std::io::Read`. |
 | `FrameReader.new` | fn | `pub fn FrameReader.new(inner: R, limits: Limits): Self` | Creates a `FrameReader` reading from `inner` while enforcing `limits`. |
 | `FrameReader.with_dictionary` | fn | `pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary): Self` | Creates a `FrameReader` reading with `dict` and enforcing `limits`. |
 | `FrameReader.Read.read` | fn | `pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping corrupt frames or exceeded limits to `ErrorKind.invalid_data`. |
 | `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
+| `FrameReader.get_mut` | fn | `pub fn FrameReader.get_mut(self: &mut Self): &mut R from self` | Returns a mutable reference to the underlying reader. |
+| `FrameReader.into_inner` | fn | `pub fn FrameReader.into_inner(self: Self): R` | Unwraps and returns ownership of the underlying reader `R`. |
 
 ## `std::crash`
 
@@ -959,7 +967,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Blake2b256` | struct | `pub struct Blake2b256` | Streaming BLAKE2b-256 hasher. |
+| `Blake2b256` | struct | `pub struct Blake2b256 impl Write` | Streaming BLAKE2b-256 hasher. |
+| `Blake2b256.Write.write` | fn | `pub fn Blake2b256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the BLAKE2b-256 state (`std::io::Write`). |
 | `Blake2b256.new` | fn | `pub fn Blake2b256.new(): Self` | Creates a fresh BLAKE2b-256 hasher. |
 | `Blake2b256.update` | fn | `pub fn Blake2b256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Blake2b256.reset` | fn | `pub fn Blake2b256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
@@ -970,7 +979,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Blake3` | struct | `pub struct Blake3 impl fmt::Describe` | Streaming BLAKE3 hasher supporting unkeyed hashing, keyed MAC, key derivation, and XOF output. |
+| `Blake3` | struct | `pub struct Blake3 impl fmt::Describe, Write` | Streaming BLAKE3 hasher supporting unkeyed hashing, keyed MAC, key derivation, and XOF output. |
+| `Blake3.Write.write` | fn | `pub fn Blake3.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the BLAKE3 state (`std::io::Write`). |
 | `Blake3.description` | fn | `pub fn Blake3.description(self: &Self): StringView` | Prints `"Blake3(redacted)"` so keyed or secret-carrying states cannot leak into logs. |
 | `Blake3.new` | fn | `pub fn Blake3.new(): Self` | Creates a fresh standard BLAKE3 hasher. |
 | `Blake3.keyed` | fn | `pub fn Blake3.keyed(key: &u8[32]): Self` | Creates a BLAKE3 keyed-hashing (PRF / MAC) instance under the 32-byte `key`. |
@@ -1016,7 +1026,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `extract` | fn | `pub fn extract(algorithm: Algorithm, salt: Slice<u8>, ikm: Slice<u8>, out: SliceMut<u8> ): usize fails Error` | Computes HKDF-Extract (`PRK = HMAC-Hash(salt, ikm)`), writing `algorithm.digest_len()` bytes into `out` and returning that length. |
-| `expand` | fn | `pub fn expand(algorithm: Algorithm, prk: Slice<u8>, info: Slice<u8>, out: SliceMut<u8>) fails Error` | Computes HKDF-Expand from pseudorandom key `prk` and context `info`, filling `out`. |
+| `expand` | fn | `pub fn expand(algorithm: Algorithm, prk: Slice<u8>, info: Slice<u8>, out: SliceMut<u8> ) fails Error` | Computes HKDF-Expand from pseudorandom key `prk` and context `info`, filling `out`. |
 | `derive` | fn | `pub fn derive(algorithm: Algorithm, salt: Slice<u8>, ikm: Slice<u8>, info: Slice<u8>, out: SliceMut<u8> ) fails Error` | Computes full RFC 5869 HKDF (Extract + Expand) into `out`. |
 
 ## `std::crypto::hmac`
@@ -1025,14 +1035,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Algorithm` | enum | `pub enum Algorithm` | Hash algorithm parameterized into HMAC and HKDF. |
 | `Algorithm.digest_len` | fn | `pub fn Algorithm.digest_len(self: &Self): usize` | Digest/tag size in bytes produced by `self`. |
-| `Hmac` | struct | `pub struct Hmac impl fmt::Describe` | Streaming HMAC computation and constant-time tag verification. |
+| `Hmac` | struct | `pub struct Hmac impl fmt::Describe, Write` | Streaming HMAC computation and constant-time tag verification. |
+| `Hmac.Write.write` | fn | `pub fn Hmac.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the running MAC calculation (`std::io::Write`). |
 | `Hmac.description` | fn | `pub fn Hmac.description(self: &Self): StringView` | Prints `"Hmac(redacted)"` so keyed MAC states cannot accidentally enter logs or traces. |
 | `Hmac.new` | fn | `pub fn Hmac.new(algorithm: Algorithm, key: Slice<u8>): Self` | Creates a streaming HMAC instance initialized with `algorithm` and `key`. |
 | `Hmac.update` | fn | `pub fn Hmac.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the running MAC calculation. |
 | `Hmac.finish` | fn | `pub fn Hmac.finish(self: &mut Self, out: SliceMut<u8>): usize fails Error` | Writes the MAC tag into `out`, returns the tag length in bytes, and resets state for reuse under the same key. |
 | `Hmac.verify` | fn | `pub fn Hmac.verify(self: &mut Self, tag: Slice<u8>) fails Error` | Finalizes the MAC tag, resets state for reuse, and checks equality against `tag` in constant time. |
-| `mac` | fn | `pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8>): usize fails Error` | One-shot HMAC calculation into `out`, returning the tag length in bytes. |
-| `verify_mac` | fn | `pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8>) fails Error` | One-shot constant-time HMAC verification against `tag`. |
+| `mac` | fn | `pub fn mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, out: SliceMut<u8> ): usize fails Error` | One-shot HMAC calculation into `out`, returning the tag length in bytes. |
+| `verify_mac` | fn | `pub fn verify_mac(algorithm: Algorithm, key: Slice<u8>, data: Slice<u8>, tag: Slice<u8> ) fails Error` | One-shot constant-time HMAC verification against `tag`. |
 
 ## `std::crypto::kdf`
 
@@ -1065,32 +1076,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Params` | re-export | `pub import std::crypto::kdf::Params` |  |
 | `hash` | fn | `pub fn hash(password: Slice<u8>, params: Params, out: &mut String) fails Error` | Hashes `password` with Argon2id using a fresh 16-byte CSPRNG salt and appends a PHC string (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`) to `out`. |
 | `hash_with_salt` | fn | `pub fn hash_with_salt(variant: Argon2, password: Slice<u8>, salt: Slice<u8>, params: Params, out: &mut String ) fails Error` | Deterministic variant of `hash` accepting an explicit caller-supplied `salt` (8..=64 bytes). |
-| `verify` | fn | `pub fn verify(password: Slice<u8>, phc: StringView, caps: Params) fails Error` | Verifies `password` against a bounded PHC string `phc` without exceeding `caps`. |
-| `verify_using` | fn | `pub fn verify_using(password: Slice<u8>, phc: StringView, caps: Params, allocator: AllocRef ) fails Error` | Like `verify`, routing libargon2's working-memory allocations through `allocator` so callers or tests (for example with `std::memory::testing::Counting`) can enforce zero allocation on over-cap rej... |
+| `verify` | fn | `pub fn verify<ref T: Text>(password: Slice<u8>, phc: T, caps: Params) fails Error` | Verifies `password` against a bounded PHC string `phc` (accepts any `Text`) without exceeding `caps`. |
+| `verify_using` | fn | `pub fn verify_using<ref T: Text>(password: Slice<u8>, phc: T, caps: Params, allocator: AllocRef ) fails Error` | Like `verify`, routing libargon2's working-memory allocations through `allocator` so callers or tests (for example with `std::memory::testing::Counting`) can enforce zero allocation on over-cap rej... |
 
 ## `std::crypto::sha2`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Sha256` | struct | `pub struct Sha256` | Streaming SHA-256 hasher. |
+| `Sha256` | struct | `pub struct Sha256 impl Write` | Streaming SHA-256 hasher. |
+| `Sha256.Write.write` | fn | `pub fn Sha256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA-256 state (`std::io::Write`). |
 | `Sha256.new` | fn | `pub fn Sha256.new(): Self` | Creates a fresh SHA-256 hasher. |
 | `Sha256.update` | fn | `pub fn Sha256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha256.reset` | fn | `pub fn Sha256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha256.finish` | fn | `pub fn Sha256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
 | `sha256` | fn | `pub fn sha256(bytes: Slice<u8>): u8[32]` | Computes the one-shot SHA-256 digest of `bytes`. |
-| `Sha384` | struct | `pub struct Sha384` | Streaming SHA-384 hasher. |
+| `Sha384` | struct | `pub struct Sha384 impl Write` | Streaming SHA-384 hasher. |
+| `Sha384.Write.write` | fn | `pub fn Sha384.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA-384 state (`std::io::Write`). |
 | `Sha384.new` | fn | `pub fn Sha384.new(): Self` | Creates a fresh SHA-384 hasher. |
 | `Sha384.update` | fn | `pub fn Sha384.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha384.reset` | fn | `pub fn Sha384.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha384.finish` | fn | `pub fn Sha384.finish(self: &mut Self): u8[48]` | Finalizes the digest, returns the 48-byte hash, and resets the hasher for reuse. |
 | `sha384` | fn | `pub fn sha384(bytes: Slice<u8>): u8[48]` | Computes the one-shot SHA-384 digest of `bytes`. |
-| `Sha512` | struct | `pub struct Sha512` | Streaming SHA-512 hasher. |
+| `Sha512` | struct | `pub struct Sha512 impl Write` | Streaming SHA-512 hasher. |
+| `Sha512.Write.write` | fn | `pub fn Sha512.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA-512 state (`std::io::Write`). |
 | `Sha512.new` | fn | `pub fn Sha512.new(): Self` | Creates a fresh SHA-512 hasher. |
 | `Sha512.update` | fn | `pub fn Sha512.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha512.reset` | fn | `pub fn Sha512.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha512.finish` | fn | `pub fn Sha512.finish(self: &mut Self): u8[64]` | Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse. |
 | `sha512` | fn | `pub fn sha512(bytes: Slice<u8>): u8[64]` | Computes the one-shot SHA-512 digest of `bytes`. |
-| `Sha512_256` | struct | `pub struct Sha512_256` | Streaming SHA-512/256 hasher. |
+| `Sha512_256` | struct | `pub struct Sha512_256 impl Write` | Streaming SHA-512/256 hasher. |
+| `Sha512_256.Write.write` | fn | `pub fn Sha512_256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA-512/256 state (`std::io::Write`). |
 | `Sha512_256.new` | fn | `pub fn Sha512_256.new(): Self` | Creates a fresh SHA-512/256 hasher. |
 | `Sha512_256.update` | fn | `pub fn Sha512_256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha512_256.reset` | fn | `pub fn Sha512_256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
@@ -1101,25 +1116,29 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Sha3_256` | struct | `pub struct Sha3_256` | Streaming SHA3-256 hasher. |
+| `Sha3_256` | struct | `pub struct Sha3_256 impl Write` | Streaming SHA3-256 hasher. |
+| `Sha3_256.Write.write` | fn | `pub fn Sha3_256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA3-256 state (`std::io::Write`). |
 | `Sha3_256.new` | fn | `pub fn Sha3_256.new(): Self` | Creates a fresh SHA3-256 hasher. |
 | `Sha3_256.update` | fn | `pub fn Sha3_256.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha3_256.reset` | fn | `pub fn Sha3_256.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha3_256.finish` | fn | `pub fn Sha3_256.finish(self: &mut Self): u8[32]` | Finalizes the digest, returns the 32-byte hash, and resets the hasher for reuse. |
 | `sha3_256` | fn | `pub fn sha3_256(bytes: Slice<u8>): u8[32]` | Computes the one-shot SHA3-256 digest of `bytes`. |
-| `Sha3_512` | struct | `pub struct Sha3_512` | Streaming SHA3-512 hasher. |
+| `Sha3_512` | struct | `pub struct Sha3_512 impl Write` | Streaming SHA3-512 hasher. |
+| `Sha3_512.Write.write` | fn | `pub fn Sha3_512.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the SHA3-512 state (`std::io::Write`). |
 | `Sha3_512.new` | fn | `pub fn Sha3_512.new(): Self` | Creates a fresh SHA3-512 hasher. |
 | `Sha3_512.update` | fn | `pub fn Sha3_512.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the hash state. |
 | `Sha3_512.reset` | fn | `pub fn Sha3_512.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha3_512.finish` | fn | `pub fn Sha3_512.finish(self: &mut Self): u8[64]` | Finalizes the digest, returns the 64-byte hash, and resets the hasher for reuse. |
 | `sha3_512` | fn | `pub fn sha3_512(bytes: Slice<u8>): u8[64]` | Computes the one-shot SHA3-512 digest of `bytes`. |
-| `Shake128` | struct | `pub struct Shake128` | Streaming SHAKE128 extendable-output function (XOF). |
+| `Shake128` | struct | `pub struct Shake128 impl Write` | Streaming SHAKE128 extendable-output function (XOF). |
+| `Shake128.Write.write` | fn | `pub fn Shake128.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Absorbs `bytes` into the SHAKE128 sponge (`std::io::Write`). |
 | `Shake128.new` | fn | `pub fn Shake128.new(): Self` | Creates a fresh SHAKE128 XOF state. |
 | `Shake128.update` | fn | `pub fn Shake128.update(self: &mut Self, bytes: Slice<u8>)` | Absorbs `bytes` into the SHAKE128 sponge. |
 | `Shake128.reset` | fn | `pub fn Shake128.reset(self: &mut Self)` | Resets the SHAKE128 state for reuse. |
 | `Shake128.finish_xof` | fn | `pub fn Shake128.finish_xof(self: &mut Self, out: SliceMut<u8>)` | Squeezes `out.len()` output bytes into `out` and resets the XOF state for reuse. |
 | `shake128` | fn | `pub fn shake128(bytes: Slice<u8>, out: SliceMut<u8>)` | Computes one-shot SHAKE128 XOF output into `out`. |
-| `Shake256` | struct | `pub struct Shake256` | Streaming SHAKE256 extendable-output function (XOF). |
+| `Shake256` | struct | `pub struct Shake256 impl Write` | Streaming SHAKE256 extendable-output function (XOF). |
+| `Shake256.Write.write` | fn | `pub fn Shake256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Absorbs `bytes` into the SHAKE256 sponge (`std::io::Write`). |
 | `Shake256.new` | fn | `pub fn Shake256.new(): Self` | Creates a fresh SHAKE256 XOF state. |
 | `Shake256.update` | fn | `pub fn Shake256.update(self: &mut Self, bytes: Slice<u8>)` | Absorbs `bytes` into the SHAKE256 sponge. |
 | `Shake256.reset` | fn | `pub fn Shake256.reset(self: &mut Self)` | Resets the SHAKE256 state for reuse. |
@@ -1154,7 +1173,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Library.bind_host_runtime` | fn | `pub unsafe fn Library.bind_host_runtime(self: &Self)` | Binds this process's runtime allocator, stdout, and panic hooks into a reloadable library built with `--lib reloadable` (`crux_rt_bind_host`). |
 | `Symbol` | ref struct | `pub ref struct Symbol<F>` | A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872). |
 | `Library.open` | fn | `pub unsafe fn Library.open<ref P: PathLike>(path: P): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
-| `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
+| `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe<ref T: Text>(name: T): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
 | `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
 | `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
 | `Loaded` | struct | `pub struct Loaded<T>` | A library and the symbol table `T` resolved from it (`Library.load_table`). |
@@ -1207,14 +1226,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CStringError` | enum | `pub enum CStringError` | Why a `try_` C string constructor failed. |
 | `nul_position` | fn | `pub fn nul_position(bytes: Slice<u8>): usize?` | The byte offset of the first NUL in `bytes`, or null when there is none. |
 | `CString` | struct | `pub struct CString` | An owned NUL-terminated byte string for C (`const char*`), freed on drop. |
-| `CString.try_from_in` | fn | `pub fn CString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
+| `CString.try_from_in` | fn | `pub fn CString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fails CStringError` | A copy of `text` plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
 | `CString.from` | fn | `pub fn CString.from<ref T: Text>(text: T): Self fails NulError` | A copy of `text` plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
 | `CString.ptr` | fn | `pub fn CString.ptr(self: &Self): const c_char*` | The bytes for a C `const char*` parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `CString.len` | fn | `pub fn CString.len(self: &Self): usize` | Length in bytes without the NUL. |
 | `CString.bytes` | fn | `pub fn CString.bytes(self: &Self): Slice<u8> from self` | The bytes without the NUL. |
 | `CString.as_cstr` | fn | `pub fn CString.as_cstr(self: &Self): CStr from self` | A borrowed `CStr` view of the string (R6a.9f slice 3, no copy); it cannot outlive `self`. |
 | `WString` | struct | `pub struct WString` | An owned NUL-terminated UTF-16 string for Windows `*W` calls (`const u16*`), freed on drop. |
-| `WString.try_from_in` | fn | `pub fn WString.try_from_in(text: StringView, allocator: AllocRef): Self fails CStringError` | `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
+| `WString.try_from_in` | fn | `pub fn WString.try_from_in<ref T: Text>(text: T, allocator: AllocRef): Self fails CStringError` | `text` as UTF-16 plus a NUL in memory from `allocator`; `interior_nul` when `text` holds a NUL, `alloc_failed` when the allocator fails. |
 | `WString.from` | fn | `pub fn WString.from<ref T: Text>(text: T): Self fails NulError` | `text` as UTF-16 plus a NUL on the global heap, or where the first NUL in `text` sits; stops the program when the allocator fails. |
 | `WString.ptr` | fn | `pub fn WString.ptr(self: &Self): const u16*` | The units for a Windows `const u16*` (`LPCWSTR`) parameter, NUL-terminated; valid while `self` lives unchanged. |
 | `WString.len` | fn | `pub fn WString.len(self: &Self): usize` | Length in UTF-16 units without the NUL. |
@@ -1268,17 +1287,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Writer` | interface | `pub interface Writer` | A byte sink (D964). |
 | `Handler` | interface | `pub interface Handler` | Marker (SA.6, D-C295): a type taking `$".."` through the handler protocol (`try_write` -> `fmt_begin`, `fmt_literal` / `fmt_*` per hole, `fmt_finish`; string-format.md Handlers). |
 | `Describe` | interface | `pub interface Describe` | Readable text for a `$".."` hole (SA.7, D-C304): a hole whose type conforms formats as `description()`, the way `main(): .. |
 | `FormatOverflow` | enum | `pub enum FormatOverflow` | A write did not fit in a `Buffer`. |
-| `Buffer` | ref struct | `pub ref struct Buffer impl Writer, Handler` | Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut storage);`. |
+| `Buffer` | ref struct | `pub ref struct Buffer impl Handler` | Formats into caller storage: `var storage: u8[64] = [0; 64]; var buf = Buffer.over(&mut storage);`. |
 | `Buffer.over` | fn | `pub fn Buffer.over(bytes: SliceMut<u8>): Self from bytes` | An empty buffer over `bytes`. |
 | `Buffer.len` | fn | `pub fn Buffer.len(self: &Self): usize` | Bytes written so far. |
 | `Buffer.capacity` | fn | `pub fn Buffer.capacity(self: &Self): usize` | Total room in bytes. |
 | `Buffer.clear` | fn | `pub fn Buffer.clear(self: &mut Self)` | Forgets everything written. |
 | `Buffer.as_bytes` | fn | `pub fn Buffer.as_bytes(self: &Self): Slice<u8> from self` | The bytes written so far. |
-| `Buffer.Writer.write` | fn | `pub fn Buffer.Writer.write(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow` | Appends `bytes` whole, or fails and writes nothing. |
+| `Buffer.write_bytes` | fn | `pub fn Buffer.write_bytes(self: &mut Self, bytes: Slice<u8>) fails FormatOverflow` | Appends `bytes` whole, or fails and writes nothing. |
 | `Buffer.fmt_begin` | fn | `pub fn Buffer.fmt_begin(self: &mut Self): bool` | Starts one `try_write`. |
 | `Buffer.fmt_finish` | fn | `pub fn Buffer.fmt_finish(self: &mut Self, steps: Slice<bool>) fails FormatOverflow` | Ends one `try_write` after its `steps` (one per segment / hole, all already run): on overflow the buffer goes back to where the call started. |
 | `Buffer.fmt_literal` | fn | `pub fn Buffer.fmt_literal(self: &mut Self, text: StringView): bool` | A literal segment (no alignment). |
@@ -1321,6 +1339,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `write_atomic` | fn | `pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
 | `FileKind` | enum | `pub enum FileKind` | What a path or directory entry names. |
 | `Metadata` | struct | `pub struct Metadata` | What `metadata` / `symlink_metadata` found. |
+| `Metadata.modified` | fn | `pub fn Metadata.modified(self: &Self): SystemTime` | Last modification timestamp as a canonical `std::time::SystemTime`. |
 | `Metadata.is_file` | fn | `pub fn Metadata.is_file(self: &Self): bool` | True for a regular file. |
 | `Metadata.is_dir` | fn | `pub fn Metadata.is_dir(self: &Self): bool` | True for a directory. |
 | `Metadata.is_symlink` | fn | `pub fn Metadata.is_symlink(self: &Self): bool` | True for a symlink (only from `symlink_metadata`). |
@@ -1409,9 +1428,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Error` | re-export | `pub import std::io::error::Error` |  |
 | `Read` | re-export | `pub import std::io::stream::Read` |  |
 | `Write` | re-export | `pub import std::io::stream::Write` |  |
+| `Flush` | re-export | `pub import std::io::stream::Flush` |  |
+| `SliceReader` | re-export | `pub import std::io::stream::SliceReader` |  |
+| `WriteRef` | re-export | `pub import std::io::stream::WriteRef` |  |
+| `ReadRef` | re-export | `pub import std::io::stream::ReadRef` |  |
 | `write_all` | re-export | `pub import std::io::stream::write_all` |  |
-| `read_to_end` | re-export | `pub import std::io::stream::read_to_end` |  |
+| `read_exact` | re-export | `pub import std::io::stream::read_exact` |  |
+| `copy` | re-export | `pub import std::io::stream::copy` |  |
 | `write_str` | re-export | `pub import std::io::stream::write_str` |  |
+| `read_to_end` | re-export | `pub import std::io::buffered::read_to_end` |  |
+| `ByteWriter` | re-export | `pub import std::io::buffered::ByteWriter` |  |
+| `BufReader` | re-export | `pub import std::io::buffered::BufReader` |  |
 | `BufWriter` | re-export | `pub import std::io::buffered::BufWriter` |  |
 | `Stdin` | re-export | `pub import std::io::stdio::Stdin` |  |
 | `Stdout` | re-export | `pub import std::io::stdio::Stdout` |  |
@@ -1430,15 +1457,40 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
+| `read_to_end` | fn | `pub fn read_to_end<ref R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
+| `ByteWriter` | struct | `pub struct ByteWriter impl Write` | A growable in-memory `std::io::Write` sink backed by an `ArrayList<u8>`. |
+| `ByteWriter.new` | fn | `pub fn ByteWriter.new(): Self` | An empty `ByteWriter` using the global heap allocator. |
+| `ByteWriter.using` | fn | `pub fn ByteWriter.using(allocator: AllocRef): Self` | An empty `ByteWriter` backed by `allocator`. |
+| `ByteWriter.with_capacity` | fn | `pub fn ByteWriter.with_capacity(cap: usize): Self` | An empty `ByteWriter` on the global heap with initial room for `cap` bytes. |
+| `ByteWriter.with_capacity_in` | fn | `pub fn ByteWriter.with_capacity_in(cap: usize, allocator: AllocRef): Self` | An empty `ByteWriter` backed by `allocator` with initial room for `cap` bytes. |
+| `ByteWriter.as_bytes` | fn | `pub fn ByteWriter.as_bytes(self: &Self): Slice<u8> from self` | The bytes written so far. |
+| `ByteWriter.len` | fn | `pub fn ByteWriter.len(self: &Self): usize` | The number of bytes written so far. |
+| `ByteWriter.is_empty` | fn | `pub fn ByteWriter.is_empty(self: &Self): bool` | True when no bytes have been written. |
+| `ByteWriter.clear` | fn | `pub fn ByteWriter.clear(self: &mut Self)` | Discards all written bytes while retaining allocated capacity. |
+| `ByteWriter.allocator` | fn | `pub fn ByteWriter.allocator(self: &Self): &AllocRef from self` | Returns a reference to the backing allocator. |
+| `ByteWriter.into_bytes` | fn | `pub fn ByteWriter.into_bytes(self: Self): ArrayList<u8>` | Consumes the writer and returns the underlying `ArrayList<u8>`. |
+| `ByteWriter.Write.write` | fn | `pub fn ByteWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Implements `std::io::Write` by appending to the internal buffer (maps OOM to `out_of_memory`). |
+| `BufReader` | struct | `pub struct BufReader<R: Read> impl Read` | Buffers reads from any `R: Read` so repeated small `read` or `read_line` calls avoid per-call OS overhead. |
+| `BufReader.new` | fn | `pub fn BufReader.new(inner: R): Self` | A buffered reader over `inner` with the default 8 KiB buffer. |
+| `BufReader.with_capacity` | fn | `pub fn BufReader.with_capacity(size: usize, inner: R): Self` | A buffered reader over `inner` holding up to `size` bytes (at least 1). |
+| `BufReader.capacity` | fn | `pub fn BufReader.capacity(self: &Self): usize` | The configured buffer capacity in bytes. |
+| `BufReader.buffered` | fn | `pub fn BufReader.buffered(self: &Self): usize` | How many unread bytes are currently held in the internal buffer. |
+| `BufReader.get_ref` | fn | `pub fn BufReader.get_ref(self: &Self): &R from self` | Shared reference to the underlying reader. |
+| `BufReader.get_mut` | fn | `pub fn BufReader.get_mut(self: &mut Self): &mut R from self` | Mutable reference to the underlying reader. |
+| `BufReader.into_inner` | fn | `pub fn BufReader.into_inner(self: Self): R` | Unwraps and returns the underlying reader, discarding any buffered unread bytes. |
+| `BufReader.Read.read` | fn | `pub fn BufReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Implements `std::io::Read`, serving from the internal buffer or passing large reads straight to `inner` when empty. |
+| `BufReader.read_line` | fn | `pub fn BufReader.read_line(self: &mut Self, out: &mut String): usize fails Error` | Appends one line (through `\n` if present, or to EOF) into `out` and returns the byte count added (0 means EOF). |
+| `BufWriter` | struct | `pub struct BufWriter<W: Write> impl Write, Flush` | Collects small writes into one buffer and hands them to `W` in large pieces: a loop of short `write_str` calls costs one OS call per buffer instead of one per call. |
 | `BufWriter.new` | fn | `pub fn BufWriter.new(inner: W): Self` | A writer over `inner` with the default 8 KiB buffer. |
 | `BufWriter.with_capacity` | fn | `pub fn BufWriter.with_capacity(size: usize, inner: W): Self` | A writer over `inner` holding up to `size` bytes (at least 1). |
 | `BufWriter.line_flushed` | fn | `pub fn BufWriter.line_flushed(inner: W): Self` | A writer over `inner` that writes every complete line through at once: a write holding a newline sends everything up to its last newline and keeps the tail after it (Rust's `LineWriter`), so output... |
 | `BufWriter.capacity` | fn | `pub fn BufWriter.capacity(self: &Self): usize` | The buffer size in bytes. |
 | `BufWriter.buffered` | fn | `pub fn BufWriter.buffered(self: &Self): usize` | How many bytes wait in the buffer. |
 | `BufWriter.get_ref` | fn | `pub fn BufWriter.get_ref(self: &Self): &W from self` | The wrapped writer. |
+| `BufWriter.get_mut` | fn | `pub fn BufWriter.get_mut(self: &mut Self): &mut W from self` | Mutable reference to the wrapped writer. |
+| `BufWriter.into_inner` | fn | `pub fn BufWriter.into_inner(self: Self): W fails Error` | Flushes buffered bytes and returns ownership of `inner`. |
 | `BufWriter.flush` | fn | `pub fn BufWriter.flush(self: &mut Self) fails Error` | Writes everything held to `W`. |
-| `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing. |
+| `BufWriter.Write.write` | fn | `pub fn BufWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Takes all of `bytes` (buffered or written through); a failure comes from flushing or writing. |
 | `BufWriter.write_str` | fn | `pub fn BufWriter.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`, D938; into the buffer while it fits). |
 
 ## `std::io::error`
@@ -1455,7 +1507,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `Stdin` | struct | `pub struct Stdin impl Read` | Standard input. |
-| `Stdout` | struct | `pub struct Stdout impl Write` | Standard output. |
+| `Stdout` | struct | `pub struct Stdout impl Write, Flush` | Standard output. |
 | `Stderr` | struct | `pub struct Stderr impl Write` | Standard error. |
 | `stdin` | fn | `pub fn stdin(): Stdin` | The process's standard input. |
 | `stdout` | fn | `pub fn stdout(): Stdout` | The process's standard output. |
@@ -1463,9 +1515,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Stdin.Read.read` | fn | `pub fn Stdin.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Reads from standard input; a pipe whose writer closed reads as end of input. |
 | `Stdout.Write.write` | fn | `pub fn Stdout.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard output (may be short), after what `print` buffered. |
 | `Stdout.lock` | fn | `pub fn Stdout.lock(self: &Self): StdoutLock` | Holds standard output for this thread until the lock drops: no other thread's `print` lands between its writes. |
-| `StdoutLock` | struct | `pub struct StdoutLock impl Write` | Standard output held by one thread (`stdout().lock()`); writes go through the `print` buffer. |
+| `StdoutLock` | struct | `pub struct StdoutLock impl Write, Flush` | Standard output held by one thread (`stdout().lock()`); writes go through the `print` buffer. |
 | `StdoutLock.Write.write` | fn | `pub fn StdoutLock.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Buffers all of `bytes` (writing the buffer out as `print` does) and returns its length. |
 | `StdoutLock.flush` | fn | `pub fn StdoutLock.flush(self: &mut Self) fails Error` | Writes out what is buffered. |
+| `StdoutLock.write_str` | fn | `pub fn StdoutLock.write_str<ref T: Text>(self: &mut Self, text: T) fails Error` | Writes all of `text` (any `Text`) through the held stdout lock. |
 | `Stderr.Write.write` | fn | `pub fn Stderr.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | One OS write to standard error (may be short), after buffered stdout went out. |
 | `print` | fn | `pub fn print(text: StringView) fails Error` | Writes `text` to standard output. |
 | `println` | fn | `pub fn println(text: StringView) fails Error` | Writes `text` and a newline to standard output; takes `$".."` like `print`. |
@@ -1493,9 +1546,24 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `Read` | interface | `pub interface Read` | A byte source. |
 | `Write` | interface | `pub interface Write` | A byte sink. |
-| `write_all` | fn | `pub fn write_all<W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes. |
-| `read_to_end` | fn | `pub fn read_to_end<R: Read>(r: &mut R, out: &mut ArrayList<u8>): usize fails Error` | Reads until end of input, appending to `out`, and returns how many bytes were added. |
-| `write_str` | fn | `pub fn write_str<W: Write>(w: &mut W, text: StringView) fails Error` | Writes all of `text` to any `Write` (the generic form of `Stdout.write_str`). |
+| `Flush` | interface | `pub interface Flush` | A buffered sink that can flush pending bytes to its backing destination. |
+| `SliceReader` | ref struct | `pub ref struct SliceReader impl Read` | An in-memory `Read` adapter over an immutable byte slice `Slice<u8>`. |
+| `SliceReader.new` | fn | `pub fn SliceReader.new(bytes: Slice<u8>): Self from bytes` | Creates a `SliceReader` starting at index 0 of `bytes`. |
+| `SliceReader.remaining` | fn | `pub fn SliceReader.remaining(self: &Self): Slice<u8> from self` | Returns the unread tail of the underlying byte slice. |
+| `SliceReader.position` | fn | `pub fn SliceReader.position(self: &Self): usize` | Returns the number of bytes read so far. |
+| `SliceReader.is_empty` | fn | `pub fn SliceReader.is_empty(self: &Self): bool` | Returns `true` when no unread bytes remain. |
+| `SliceReader.Read.read` | fn | `pub fn SliceReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Implements `std::io::Read` by copying from the slice without allocating. |
+| `WriteRef` | ref struct | `pub ref struct WriteRef impl Write` | Type-erased `Write` wrapper borrowing `&mut Write` with loan tracking (lets non-generic or single-instantiation codecs such as `json::Encode` stream to any `Write`). |
+| `WriteRef.new` | fn | `pub fn WriteRef.new(inner: &mut Write): Self from inner` | Wraps `&mut Write` as a concrete `Write` value whose lifetime is tied to `inner`. |
+| `WriteRef.Write.write` | fn | `pub fn WriteRef.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Forwards `bytes` to the wrapped writer. |
+| `ReadRef` | ref struct | `pub ref struct ReadRef impl Read` | Type-erased `Read` wrapper borrowing `&mut Read` with loan tracking. |
+| `ReadRef.new` | fn | `pub fn ReadRef.new(inner: &mut Read): Self from inner` | Wraps `&mut Read` as a concrete `Read` value whose lifetime is tied to `inner`. |
+| `ReadRef.Read.read` | fn | `pub fn ReadRef.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Error` | Forwards `buf` to the wrapped reader. |
+| `fmt::Buffer.Write.write` | fn | `pub fn fmt::Buffer.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails Error` | Appends `bytes` whole into the fixed buffer, or fails `storage_full` without writing partial bytes. |
+| `write_all` | fn | `pub fn write_all<ref W: Write>(w: &mut W, bytes: Slice<u8>) fails Error` | Writes all of `bytes`, looping over short writes and retrying `ErrorKind.interrupted`. |
+| `read_exact` | fn | `pub fn read_exact<ref R: Read>(r: &mut R, buf: SliceMut<u8>) fails Error` | Fills `buf` completely from `r`, looping over short reads and retrying `ErrorKind.interrupted`. |
+| `copy` | fn | `pub fn copy(r: &mut Read, w: &mut Write): u64 fails Error` | Copies all remaining bytes from `r` into `w` until end of input, retrying `interrupted` reads and handling partial writes via `write_all`. |
+| `write_str` | fn | `pub fn write_str<ref T: Text>(w: &mut Write, text: T) fails Error` | Writes all of `text` to any `Write` (accepts `StringView`, `&String`, or string literals). |
 
 ## `std::iter`
 
@@ -1637,6 +1705,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Format` | re-export | `pub import std::json::writer::Format` |  |
 | `WriteError` | re-export | `pub import std::json::writer::WriteError` |  |
 | `Writer` | re-export | `pub import std::json::writer::Writer` |  |
+| `write_value` | re-export | `pub import std::json::writer::write_value` |  |
+| `write_document` | re-export | `pub import std::json::writer::write_document` |  |
 | `value_to_string` | re-export | `pub import std::json::writer::value_to_string` |  |
 | `try_to_string` | re-export | `pub import std::json::writer::try_to_string` |  |
 | `to_string` | re-export | `pub import std::json::writer::to_string` |  |
@@ -1644,7 +1714,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Skip` | re-export | `pub import std::json::typed::Skip` |  |
 | `Default` | re-export | `pub import std::json::typed::Default` |  |
 | `DenyUnknown` | re-export | `pub import std::json::typed::DenyUnknown` |  |
-| `ByteSink` | re-export | `pub import std::json::typed::ByteSink` |  |
 | `Decode` | re-export | `pub import std::json::typed::Decode` |  |
 | `Encode` | re-export | `pub import std::json::typed::Encode` |  |
 | `encode_enum` | re-export | `pub import std::json::typed::encode_enum` |  |
@@ -1653,6 +1722,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `decode_with` | re-export | `pub import std::json::typed::decode_with` |  |
 | `decode_text` | re-export | `pub import std::json::typed::decode_text` |  |
 | `decode_bytes` | re-export | `pub import std::json::typed::decode_bytes` |  |
+| `encode_to` | re-export | `pub import std::json::typed::encode_to` |  |
 | `try_encode` | re-export | `pub import std::json::typed::try_encode` |  |
 | `encode` | re-export | `pub import std::json::typed::encode` |  |
 
@@ -1672,14 +1742,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MAX_DOCUMENT_BYTES:` | const | `pub const MAX_DOCUMENT_BYTES: usize = 0xFFFFFFFF` | Largest input a `Document` holds: each tape node packs a byte offset and a length (or a member count) into 32 + 32 bits, so a longer input could not be addressed. |
 | `parse_bytes` | fn | `pub fn parse_bytes(bytes: Slice<u8>, options: &Options): Document fails Error` | Parses UTF-8 JSON bytes into an owned `Document` using `Heap` allocator and `options`. |
 | `parse` | fn | `pub fn parse<ref T: Text>(text: T): Document fails Error` | Parses any `Text` (`StringView`, `&String`) using strict RFC 8259 defaults (`Options.new()`). |
-| `Document.from_bytes` | fn | `pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error` | Builds a `Document` taking ownership of `bytes` directly without copying the input buffer. |
-| `Document.using` | fn | `pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef): Document fails Error` | Builds a `Document` copying `bytes` into an input buffer backed by `allocator`. |
+| `Document.from_bytes` | fn | `pub fn Document.from_bytes(bytes: ArrayList<u8>, options: &Options): Document fails Error` | Builds a `Document` taking ownership of `bytes` directly without copying the input buffer, using `bytes`'s allocator for the parsed node tape. |
+| `Document.using` | fn | `pub fn Document.using(bytes: Slice<u8>, options: &Options, allocator: AllocRef): Document fails Error` | Builds a `Document` copying `bytes` into an input buffer and node tape backed by `allocator`. |
 | `Document.root` | fn | `pub fn Document.root(self: &Self): Value from self` | Returns the root `Value` of this `Document`. |
 | `Value.kind` | fn | `pub fn Value.kind(self: Self): Kind` | Returns the `Kind` of this `Value`. |
 | `Value.len` | fn | `pub fn Value.len(self: Self): usize` | Returns number of elements (array) or members (object), or `0` otherwise. |
 | `Value.get` | fn | `pub fn Value.get<ref T: Text>(self: Self, key: T): Value` | Looks up `key` on an object `Value`; returns `.missing` when absent or not an object. |
 | `Value.at` | fn | `pub fn Value.at(self: Self, index: usize): Value` | Indexes element `index` of an array `Value`; returns `.missing` if out of bounds or not an array. |
-| `Value.pointer` | fn | `pub fn Value.pointer(self: Self, path: StringView): Value` | Evaluates an RFC 6901 JSON Pointer (`""` -> `self`, `"/a/0/b~1c"` -> member/index traversal). |
+| `Value.pointer` | fn | `pub fn Value.pointer<ref T: Text>(self: Self, path: T): Value from self` | Evaluates an RFC 6901 JSON Pointer (`""` -> `self`, `"/a/0/b~1c"` -> member/index traversal). |
 | `Value.as_bool` | fn | `pub fn Value.as_bool(self: Self): bool?` | Returns boolean value if this `Value` is a boolean, else `null`. |
 | `Value.as_i64` | fn | `pub fn Value.as_i64(self: Self): i64?` | Returns exact signed `i64` if this `Value` is an integer in `[i64::MIN, i64::MAX]`, else `null`. |
 | `Value.as_u64` | fn | `pub fn Value.as_u64(self: Self): u64?` | Returns exact unsigned `u64` if this `Value` is a non-negative integer in `0..=u64::MAX`, else `null`. |
@@ -1712,7 +1782,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `LoadError` | enum | `pub enum LoadError impl fmt::Describe` | Error returned when loading and parsing a JSON file from disk. |
 | `LoadError.description` | fn | `pub fn LoadError.description(self: &Self): StringView` | Readable description of a file load/parse error (`fmt::Describe`). |
-| `load_file` | fn | `pub fn load_file<ref P: PathLike>(path: P, options: &Options, allocator: AllocRef ): Document fails LoadError` | Reads `path` using `allocator` and parses it as JSON under `options`. |
+| `load_reader` | fn | `pub fn load_reader<ref R: io::Read>(r: &mut R, options: &Options, allocator: AllocRef): Document fails LoadError` | Reads from any `io::Read` stream using `allocator` and parses it as JSON under `options`. |
+| `load_file` | fn | `pub fn load_file<ref P: PathLike>(path: P, options: &Options, allocator: AllocRef): Document fails LoadError` | Opens and reads `path` using `allocator` and parses it as JSON under `options`. |
 
 ## `std::json::reader`
 
@@ -1750,67 +1821,65 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Skip` | struct | `pub struct Skip` | Omits a struct field from JSON encoding and populates it with `Default` during decoding. |
 | `Default` | struct | `pub struct Default` | Marks a missing non-optional field to be populated with its `Decode.default_json` value. |
 | `DenyUnknown` | struct | `pub struct DenyUnknown` | Rejects unknown JSON object keys on the annotated struct with `ErrorKind.unknown_field`. |
-| `ByteSink` | struct | `pub struct ByteSink impl fmt::Writer` | Reusable byte-buffer `fmt::Writer` sink for streaming typed JSON serialization. |
-| `ByteSink.new` | fn | `pub fn ByteSink.new(): Self` | Creates an empty `ByteSink`. |
-| `ByteSink.write` | fn | `pub fn ByteSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends serialized UTF-8 JSON bytes into the buffer. |
 | `Decode` | interface | `pub interface Decode` | Typed JSON decoder. |
 | `Encode` | interface | `pub interface Encode` | Typed JSON encoder. |
 | `bool.default_json` | fn | `pub fn bool.default_json(r: &Reader): bool fails Error` | Returns the value used when a JSON member is absent. |
 | `bool.decode_json` | fn | `pub fn bool.decode_json(r: &mut Reader): bool fails Error` | Decodes a boolean from the next JSON value. |
-| `bool.encode_json` | fn | `pub fn bool.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a boolean as a JSON value. |
+| `bool.encode_json` | fn | `pub fn bool.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a boolean as a JSON value. |
 | `i8.default_json` | fn | `pub fn i8.default_json(r: &Reader): i8 fails Error` | Returns the value used when a JSON member is absent. |
 | `i8.decode_json` | fn | `pub fn i8.decode_json(r: &mut Reader): i8 fails Error` | Decodes an 8-bit signed integer from the next JSON value. |
-| `i8.encode_json` | fn | `pub fn i8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an 8-bit signed integer as a JSON value. |
+| `i8.encode_json` | fn | `pub fn i8.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes an 8-bit signed integer as a JSON value. |
 | `i16.default_json` | fn | `pub fn i16.default_json(r: &Reader): i16 fails Error` | Returns the value used when a JSON member is absent. |
 | `i16.decode_json` | fn | `pub fn i16.decode_json(r: &mut Reader): i16 fails Error` | Decodes a 16-bit signed integer from the next JSON value. |
-| `i16.encode_json` | fn | `pub fn i16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 16-bit signed integer as a JSON value. |
+| `i16.encode_json` | fn | `pub fn i16.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 16-bit signed integer as a JSON value. |
 | `i32.default_json` | fn | `pub fn i32.default_json(r: &Reader): i32 fails Error` | Returns the value used when a JSON member is absent. |
 | `i32.decode_json` | fn | `pub fn i32.decode_json(r: &mut Reader): i32 fails Error` | Decodes a 32-bit signed integer from the next JSON value. |
-| `i32.encode_json` | fn | `pub fn i32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit signed integer as a JSON value. |
+| `i32.encode_json` | fn | `pub fn i32.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 32-bit signed integer as a JSON value. |
 | `i64.default_json` | fn | `pub fn i64.default_json(r: &Reader): i64 fails Error` | Returns the value used when a JSON member is absent. |
 | `i64.decode_json` | fn | `pub fn i64.decode_json(r: &mut Reader): i64 fails Error` | Decodes a 64-bit signed integer from the next JSON value. |
-| `i64.encode_json` | fn | `pub fn i64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit signed integer as a JSON value. |
+| `i64.encode_json` | fn | `pub fn i64.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 64-bit signed integer as a JSON value. |
 | `isize.default_json` | fn | `pub fn isize.default_json(r: &Reader): isize fails Error` | Returns the value used when a JSON member is absent. |
 | `isize.decode_json` | fn | `pub fn isize.decode_json(r: &mut Reader): isize fails Error` | Decodes a pointer-sized signed integer from the next JSON value. |
-| `isize.encode_json` | fn | `pub fn isize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a pointer-sized signed integer as a JSON value. |
+| `isize.encode_json` | fn | `pub fn isize.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a pointer-sized signed integer as a JSON value. |
 | `u8.default_json` | fn | `pub fn u8.default_json(r: &Reader): u8 fails Error` | Returns the value used when a JSON member is absent. |
 | `u8.decode_json` | fn | `pub fn u8.decode_json(r: &mut Reader): u8 fails Error` | Decodes an 8-bit unsigned integer from the next JSON value. |
-| `u8.encode_json` | fn | `pub fn u8.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an 8-bit unsigned integer as a JSON value. |
+| `u8.encode_json` | fn | `pub fn u8.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes an 8-bit unsigned integer as a JSON value. |
 | `u16.default_json` | fn | `pub fn u16.default_json(r: &Reader): u16 fails Error` | Returns the value used when a JSON member is absent. |
 | `u16.decode_json` | fn | `pub fn u16.decode_json(r: &mut Reader): u16 fails Error` | Decodes a 16-bit unsigned integer from the next JSON value. |
-| `u16.encode_json` | fn | `pub fn u16.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 16-bit unsigned integer as a JSON value. |
+| `u16.encode_json` | fn | `pub fn u16.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 16-bit unsigned integer as a JSON value. |
 | `u32.default_json` | fn | `pub fn u32.default_json(r: &Reader): u32 fails Error` | Returns the value used when a JSON member is absent. |
 | `u32.decode_json` | fn | `pub fn u32.decode_json(r: &mut Reader): u32 fails Error` | Decodes a 32-bit unsigned integer from the next JSON value. |
-| `u32.encode_json` | fn | `pub fn u32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit unsigned integer as a JSON value. |
+| `u32.encode_json` | fn | `pub fn u32.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 32-bit unsigned integer as a JSON value. |
 | `u64.default_json` | fn | `pub fn u64.default_json(r: &Reader): u64 fails Error` | Returns the value used when a JSON member is absent. |
 | `u64.decode_json` | fn | `pub fn u64.decode_json(r: &mut Reader): u64 fails Error` | Decodes a 64-bit unsigned integer from the next JSON value. |
-| `u64.encode_json` | fn | `pub fn u64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit unsigned integer as a JSON value. |
+| `u64.encode_json` | fn | `pub fn u64.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 64-bit unsigned integer as a JSON value. |
 | `usize.default_json` | fn | `pub fn usize.default_json(r: &Reader): usize fails Error` | Returns the value used when a JSON member is absent. |
 | `usize.decode_json` | fn | `pub fn usize.decode_json(r: &mut Reader): usize fails Error` | Decodes a pointer-sized unsigned integer from the next JSON value. |
-| `usize.encode_json` | fn | `pub fn usize.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a pointer-sized unsigned integer as a JSON value. |
+| `usize.encode_json` | fn | `pub fn usize.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a pointer-sized unsigned integer as a JSON value. |
 | `f32.default_json` | fn | `pub fn f32.default_json(r: &Reader): f32 fails Error` | Returns the value used when a JSON member is absent. |
 | `f32.decode_json` | fn | `pub fn f32.decode_json(r: &mut Reader): f32 fails Error` | Decodes a 32-bit float from the next JSON value. |
-| `f32.encode_json` | fn | `pub fn f32.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 32-bit float as a JSON value. |
+| `f32.encode_json` | fn | `pub fn f32.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 32-bit float as a JSON value. |
 | `f64.default_json` | fn | `pub fn f64.default_json(r: &Reader): f64 fails Error` | Returns the value used when a JSON member is absent. |
 | `f64.decode_json` | fn | `pub fn f64.decode_json(r: &mut Reader): f64 fails Error` | Decodes a 64-bit float from the next JSON value. |
-| `f64.encode_json` | fn | `pub fn f64.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a 64-bit float as a JSON value. |
+| `f64.encode_json` | fn | `pub fn f64.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a 64-bit float as a JSON value. |
 | `std::string::String.default_json` | fn | `pub fn std::string::String.default_json(r: &Reader): String fails Error` | Returns the value used when a JSON member is absent. |
 | `std::string::String.decode_json` | fn | `pub fn std::string::String.decode_json(r: &mut Reader): String fails Error` | Decodes an owned string from the next JSON value. |
-| `std::string::String.encode_json` | fn | `pub fn std::string::String.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes an owned string as a JSON value. |
+| `std::string::String.encode_json` | fn | `pub fn std::string::String.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes an owned string as a JSON value. |
 | `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns the value used when a JSON member is absent. |
 | `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes a list from the next JSON value. |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes a list as a JSON value. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes a list as a JSON value. |
 | `Option.is_optional_json` | fn | `pub fn Option<T: Decode>.is_optional_json(): bool` | Reports that this type may be absent in JSON. |
 | `Option.default_json` | fn | `pub fn Option<T: Decode>.default_json(r: &Reader): Self fails Error` | Returns null when a JSON member is absent. |
 | `Option.decode_json` | fn | `pub fn Option<T: Decode>.decode_json(r: &mut Reader): Self fails Error` | Decodes null as absent, otherwise the inner value. |
-| `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Writes the inner value, or null when absent. |
-| `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer<ByteSink>) fails WriteError<AllocError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member` and... |
+| `Option.encode_json` | fn | `pub fn Option<T: Encode>.encode_json(self: &Self, w: &mut Writer) fails WriteError<IoError>` | Writes the inner value, or null when absent. |
+| `encode_enum` | fn | `pub fn encode_enum<E: meta::Enum>(value: &E, w: &mut Writer) fails WriteError<IoError>` | Serializes an enum value using `meta::variants<E>()`: unit variants become strings (`"variant"`), and payload variants become single-key objects (`{"variant":{...}}`), honoring `@json::Member` and... |
 | `decode_value` | fn | `pub fn decode_value<T: Decode>(r: &mut Reader): T fails Error` | Decodes `T` from an active streaming `Reader` (useful inside custom `Decode` implementations). |
 | `decode_bytes` | fn | `pub fn decode_bytes<T: Decode>(bytes: Slice<u8>, options: &Options): T fails Error` | Decodes `T` directly from raw UTF-8 JSON bytes using custom `options`, rejecting trailing content. |
 | `decode_with` | fn | `pub fn decode_with<T: Decode>(text: StringView, options: &Options): T fails Error` | Decodes `T` from a `StringView` (or string literal) using custom `options`. |
 | `decode` | fn | `pub fn decode<T: Decode>(text: StringView): T fails Error` | Decodes `T` from a `StringView` (or string literal) using strict RFC 8259 `Options.new()`. |
 | `decode_text` | fn | `pub fn decode_text<T: Decode, ref S: Text>(text: S, options: &Options): T fails Error` | Decodes `T` from any `Text` input (requiring both `<T, S>` type arguments or via inference). |
-| `try_encode` | fn | `pub fn try_encode<T: Encode>(value: &T, format: Format): String fails WriteError<AllocError>` | Serializes `value` into an owned JSON `String` using `format`. |
+| `encode_to` | fn | `pub fn encode_to<T: Encode>(value: &T, out: &mut Write, format: Format) fails WriteError<IoError>` | Serializes `value` directly to any `std::io::Write` destination using `format`. |
+| `try_encode` | fn | `pub fn try_encode<T: Encode>(value: &T, format: Format): String fails WriteError<IoError>` | Serializes `value` into an owned JSON `String` using `format`. |
 | `encode` | fn | `pub fn encode<T: Encode>(value: &T, format: Format): String` | Serializes `value` into an owned JSON `String` using `format`; panics on allocation or non-finite float error. |
 
 ## `std::json::writer`
@@ -1822,26 +1891,27 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Format.pretty` | fn | `pub fn Format.pretty(): Self` | Indented JSON formatting (2 spaces per nesting level, LF newlines). |
 | `WriteError` | enum | `pub enum WriteError<E> impl fmt::Describe` | Error returned by streaming JSON `Writer` methods. |
 | `WriteError.description` | fn | `pub fn WriteError.description(self: &Self): StringView` | Readable description of a `WriteError`. |
-| `Writer` | ref struct | `pub ref struct Writer<W: fmt::Writer>` | Streaming RFC 8259 JSON serializer writing to any `fmt::Writer`. |
-| `Writer.new` | fn | `pub fn Writer.new(out: &mut W, format: Format): Self from out` | Creates a JSON `Writer` writing to `out` with `format`. |
-| `Writer.begin_object` | fn | `pub fn Writer.begin_object(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON object (`{`). |
-| `Writer.end_object` | fn | `pub fn Writer.end_object(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON object (`}`). |
-| `Writer.key` | fn | `pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<W.Error>` | Writes an object member key `name` followed by `:` (and space in pretty mode). |
-| `Writer.key_view` | fn | `pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<W.Error>` | Writes an object member key `name` from a `StringView` followed by `:` (no store-into borrow check). |
-| `Writer.begin_array` | fn | `pub fn Writer.begin_array(self: &mut Self) fails WriteError<W.Error>` | Begins a JSON array (`[`). |
-| `Writer.end_array` | fn | `pub fn Writer.end_array(self: &mut Self) fails WriteError<W.Error>` | Ends the current JSON array (`]`). |
-| `Writer.null_value` | fn | `pub fn Writer.null_value(self: &mut Self) fails WriteError<W.Error>` | Writes JSON `null`. |
-| `Writer.boolean` | fn | `pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<W.Error>` | Writes JSON `true` or `false`. |
-| `Writer.int` | fn | `pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<W.Error>` | Writes a signed `i64` JSON integer. |
-| `Writer.uint` | fn | `pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<W.Error>` | Writes an unsigned `u64` JSON integer. |
-| `Writer.float` | fn | `pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<W.Error>` | Writes a finite `f64` JSON number; fails with `.non_finite` for NaN/Inf. |
-| `Writer.string` | fn | `pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<W.Error>` | Writes a JSON string, escaping control characters and delimiters per RFC 8259. |
-| `Writer.string_view` | fn | `pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<W.Error>` | Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259. |
-| `Writer.value` | fn | `pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<W.Error>` | Serializes a parsed DOM `Value` subtree into the writer. |
-| `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails WriteError<W.Error>` | Verifies the JSON root value is complete and all containers are closed. |
-| `ByteListSink.write` | fn | `pub fn ByteListSink.write(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends serialized bytes to the buffer. |
-| `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<AllocError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
-| `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<AllocError>` | Serializes a `Document` into an owned `String` with `format`. |
+| `Writer` | ref struct | `pub ref struct Writer` | Streaming RFC 8259 JSON serializer writing to any `std::io::Write` sink. |
+| `Writer.new` | fn | `pub fn Writer.new(out: &mut Write, format: Format): Self from out` | Creates a JSON `Writer` writing to `out` with `format`. |
+| `Writer.begin_object` | fn | `pub fn Writer.begin_object(self: &mut Self) fails WriteError<IoError>` | Begins a JSON object (`{`). |
+| `Writer.end_object` | fn | `pub fn Writer.end_object(self: &mut Self) fails WriteError<IoError>` | Ends the current JSON object (`}`). |
+| `Writer.key` | fn | `pub fn Writer.key<ref T: Text>(self: &mut Self, name: T) fails WriteError<IoError>` | Writes an object member key `name` followed by `:` (and space in pretty mode). |
+| `Writer.key_view` | fn | `pub fn Writer.key_view(self: &mut Self, name: StringView) fails WriteError<IoError>` | Writes an object member key `name` from a `StringView` followed by `:` (no store-into borrow check). |
+| `Writer.begin_array` | fn | `pub fn Writer.begin_array(self: &mut Self) fails WriteError<IoError>` | Begins a JSON array (`[`). |
+| `Writer.end_array` | fn | `pub fn Writer.end_array(self: &mut Self) fails WriteError<IoError>` | Ends the current JSON array (`]`). |
+| `Writer.null_value` | fn | `pub fn Writer.null_value(self: &mut Self) fails WriteError<IoError>` | Writes JSON `null`. |
+| `Writer.boolean` | fn | `pub fn Writer.boolean(self: &mut Self, value: bool) fails WriteError<IoError>` | Writes JSON `true` or `false`. |
+| `Writer.int` | fn | `pub fn Writer.int(self: &mut Self, value: i64) fails WriteError<IoError>` | Writes a signed `i64` JSON integer. |
+| `Writer.uint` | fn | `pub fn Writer.uint(self: &mut Self, value: u64) fails WriteError<IoError>` | Writes an unsigned `u64` JSON integer. |
+| `Writer.float` | fn | `pub fn Writer.float(self: &mut Self, value: f64) fails WriteError<IoError>` | Writes a finite `f64` JSON number; fails with `.non_finite` for NaN/Inf. |
+| `Writer.string` | fn | `pub fn Writer.string<ref T: Text>(self: &mut Self, text: T) fails WriteError<IoError>` | Writes a JSON string, escaping control characters and delimiters per RFC 8259. |
+| `Writer.string_view` | fn | `pub fn Writer.string_view(self: &mut Self, view: StringView) fails WriteError<IoError>` | Writes a JSON string from a `StringView`, escaping control characters and delimiters per RFC 8259. |
+| `Writer.value` | fn | `pub fn Writer.value(self: &mut Self, val: Value) fails WriteError<IoError>` | Serializes a parsed DOM `Value` subtree into the writer. |
+| `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails WriteError<IoError>` | Verifies the JSON root value is complete and all containers are closed. |
+| `write_value` | fn | `pub fn write_value(val: Value, out: &mut Write, format: Format) fails WriteError<IoError>` | Serializes a DOM `Value` directly to any `std::io::Write` sink with `format`. |
+| `write_document` | fn | `pub fn write_document(doc: &Document, out: &mut Write, format: Format) fails WriteError<IoError>` | Serializes a `Document` directly to any `std::io::Write` sink with `format`. |
+| `value_to_string` | fn | `pub fn value_to_string(val: Value, format: Format): String fails WriteError<IoError>` | Serializes a DOM `Value` into an owned `String` with `format`. |
+| `try_to_string` | fn | `pub fn try_to_string(doc: &Document, format: Format): String fails WriteError<IoError>` | Serializes a `Document` into an owned `String` with `format`. |
 | `to_string` | fn | `pub fn to_string(doc: &Document, format: Format): String` | Serializes a `Document` into an owned `String` with `format`; panics if allocation fails. |
 
 ## `std::math`
@@ -2650,9 +2720,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ipv4Addr.is_unspecified` | fn | `pub fn Ipv4Addr.is_unspecified(self: &Self): bool` | True when `self` is `0.0.0.0`. |
 | `Ipv4Addr.Eq.eq` | fn | `pub fn Ipv4Addr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for IPv4 addresses. |
 | `Ipv4Addr.Hash.hash` | fn | `pub fn Ipv4Addr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds the 4 address octets into `state`. |
-| `Ipv4Addr.parse` | fn | `pub fn Ipv4Addr.parse(text: StringView): Self fails AddrParseError` | Parses a strict dotted-decimal IPv4 address (`a.b.c.d`, no leading zeros or whitespace). |
+| `Ipv4Addr.parse` | fn | `pub fn Ipv4Addr.parse<ref T: Text>(text: T): Self fails AddrParseError` | Parses a strict dotted-decimal IPv4 address (`a.b.c.d`, no leading zeros or whitespace). |
 | `Ipv4Addr.format_buf` | fn | `pub fn Ipv4Addr.format_buf(self: &Self, out: &mut u8[16]): usize` | Formats `self` into caller storage without allocating, returning byte length (`<= 15`). |
 | `Ipv4Addr.format_to` | fn | `pub fn Ipv4Addr.format_to(self: &Self, out: &mut String)` | Appends the formatted IPv4 address to `out`. |
+| `Ipv4Addr.write_to` | fn | `pub fn Ipv4Addr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the formatted IPv4 address to `out`. |
 | `Ipv4Addr.to_string` | fn | `pub fn Ipv4Addr.to_string(self: &Self): String` | Returns an owned `String` formatted as `a.b.c.d`. |
 | `Ipv6Addr` | struct | `pub struct Ipv6Addr impl Eq, Hash` | An IPv6 address stored as 16 octets in network byte order. |
 | `Ipv6Addr.new` | fn | `pub fn Ipv6Addr.new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16): Self` | Constructs an IPv6 address from eight 16-bit segments. |
@@ -2667,18 +2738,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ipv6Addr.is_unspecified` | fn | `pub fn Ipv6Addr.is_unspecified(self: &Self): bool` | True when `self` is `::`. |
 | `Ipv6Addr.Eq.eq` | fn | `pub fn Ipv6Addr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for IPv6 addresses. |
 | `Ipv6Addr.Hash.hash` | fn | `pub fn Ipv6Addr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds the 16 address octets into `state`. |
-| `Ipv6Addr.parse` | fn | `pub fn Ipv6Addr.parse(text: StringView): Self fails AddrParseError` | Parses an IPv6 address per RFC 4291 section 2.2 (strict syntax matching Rust `std::net`). |
+| `Ipv6Addr.parse` | fn | `pub fn Ipv6Addr.parse<ref T: Text>(text: T): Self fails AddrParseError` | Parses an IPv6 address per RFC 4291 section 2.2 (strict syntax matching Rust `std::net`). |
 | `Ipv6Addr.format_buf` | fn | `pub fn Ipv6Addr.format_buf(self: &Self, out: &mut u8[46]): usize` | Formats `self` in canonical RFC 5952 lowercase text into `out`, returning byte length. |
 | `Ipv6Addr.format_to` | fn | `pub fn Ipv6Addr.format_to(self: &Self, out: &mut String)` | Appends the canonical RFC 5952 IPv6 text to `out`. |
+| `Ipv6Addr.write_to` | fn | `pub fn Ipv6Addr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the canonical RFC 5952 IPv6 address to `out`. |
 | `Ipv6Addr.to_string` | fn | `pub fn Ipv6Addr.to_string(self: &Self): String` | Returns an owned canonical RFC 5952 `String`. |
 | `IpAddr` | enum | `pub enum IpAddr impl Eq, Hash` | Version-agnostic IP address (`v4` or `v6`). |
-| `IpAddr.parse` | fn | `pub fn IpAddr.parse(text: StringView): Self fails AddrParseError` | Parses an IPv4 or IPv6 address literal. |
+| `IpAddr.parse` | fn | `pub fn IpAddr.parse<ref T: Text>(text: T): Self fails AddrParseError` | Parses an IPv4 or IPv6 address literal. |
 | `IpAddr.is_v4` | fn | `pub fn IpAddr.is_v4(self: &Self): bool` | True if `self` is IPv4. |
 | `IpAddr.is_v6` | fn | `pub fn IpAddr.is_v6(self: &Self): bool` | True if `self` is IPv6. |
 | `IpAddr.Eq.eq` | fn | `pub fn IpAddr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `IpAddr`. |
 | `IpAddr.Hash.hash` | fn | `pub fn IpAddr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds version tag + address bytes into `state`. |
 | `IpAddr.format_buf` | fn | `pub fn IpAddr.format_buf(self: &Self, out: &mut u8[46]): usize` | Formats `self` into `out`, returning byte length (`<= 45`). |
 | `IpAddr.format_to` | fn | `pub fn IpAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted IP address to `out`. |
+| `IpAddr.write_to` | fn | `pub fn IpAddr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the formatted IP address to `out`. |
 | `IpAddr.to_string` | fn | `pub fn IpAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
 | `SocketAddr` | struct | `pub struct SocketAddr impl Eq, Hash` | IP socket address pairing `ip` and UDP/TCP `port`. |
 | `SocketAddr.new` | fn | `pub fn SocketAddr.new(ip: IpAddr, port: u16): Self` | Constructs a `SocketAddr`. |
@@ -2686,9 +2759,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SocketAddr.v6` | fn | `pub fn SocketAddr.v6(addr: Ipv6Addr, port: u16): Self` | Convenience constructor for an IPv6 `SocketAddr`. |
 | `SocketAddr.Eq.eq` | fn | `pub fn SocketAddr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `SocketAddr`. |
 | `SocketAddr.Hash.hash` | fn | `pub fn SocketAddr.Hash.hash(self: &Self, state: &mut SipHash13)` | Feeds `ip` and `port` into `state`. |
-| `SocketAddr.parse` | fn | `pub fn SocketAddr.parse(text: StringView): Self fails AddrParseError` | Parses `a.b.c.d:port` or `[ipv6]:port`. |
+| `SocketAddr.parse` | fn | `pub fn SocketAddr.parse<ref T: Text>(text: T): Self fails AddrParseError` | Parses `a.b.c.d:port` or `[ipv6]:port`. |
 | `SocketAddr.format_buf` | fn | `pub fn SocketAddr.format_buf(self: &Self, out: &mut u8[64]): usize` | Formats `self` into caller storage without allocating (`a.b.c.d:p` or `[ipv6]:p`). |
 | `SocketAddr.format_to` | fn | `pub fn SocketAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted socket address to `out`. |
+| `SocketAddr.write_to` | fn | `pub fn SocketAddr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the formatted socket address to `out`. |
 | `SocketAddr.to_string` | fn | `pub fn SocketAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
 
 ## `std::net::quic`
@@ -2740,7 +2814,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.server` | fn | `pub fn Engine.server(config: ServerConfig): Self fails Error` | Creates a sans-IO server QUIC `Engine` configured from `config`. |
 | `Engine.client` | fn | `pub fn Engine.client(config: ClientConfig): Self fails Error` | Creates a sans-IO client QUIC `Engine` configured from `config`. |
 | `Engine.set_local_addr` | fn | `pub fn Engine.set_local_addr(self: &mut Self, local: net::SocketAddr)` | Updates the local bound address advertised on new connections (used by `Endpoint.bind`). |
-| `Engine.connect` | fn | `pub fn Engine.connect(self: &mut Self, now: Instant, remote: net::SocketAddr, server_name: StringView ): ConnId fails Error` | Initiates an outbound QUIC connection to `remote` with SNI `server_name`. |
+| `Engine.connect` | fn | `pub fn Engine.connect<ref T: Text>(self: &mut Self, now: Instant, remote: net::SocketAddr, server_name: T ): ConnId fails Error` | Initiates an outbound QUIC connection to `remote` with SNI `server_name`. |
 | `Engine.handle_datagram` | fn | `pub fn Engine.handle_datagram(self: &mut Self, now: Instant, from: net::SocketAddr, bytes: Slice<u8>, ecn: u8 )` | Feeds an inbound UDP datagram into the QUIC engine. |
 | `Engine.poll_transmit` | fn | `pub fn Engine.poll_transmit(self: &mut Self, now: Instant, out: &mut Transmit): bool` | Polls the next outbound UDP packet (handshake, ACK, stream, datagram, or close) into `out`. |
 | `Engine.next_timeout` | fn | `pub fn Engine.next_timeout(self: &Self): Instant?` | Returns the earliest deadline at which `ngtcp2` requires `poll_transmit`/`handle_datagram`. |
@@ -2748,12 +2822,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.open_bidi_stream` | fn | `pub fn Engine.open_bidi_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated bidirectional stream on `conn`. |
 | `Engine.open_uni_stream` | fn | `pub fn Engine.open_uni_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated unidirectional stream on `conn`. |
 | `Engine.write` | fn | `pub fn Engine.write(self: &mut Self, conn: ConnId, stream: StreamId, bytes: Slice<u8>, fin: bool ): usize fails Error` | Queues `bytes` (and optional `fin`) on `stream` for transmission; returns bytes queued. |
-| `Engine.read` | fn | `pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8> ): usize fails Error` | Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows. |
+| `Engine.read` | fn | `pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8>): usize fails Error` | Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows. |
 | `Engine.stream_finished` | fn | `pub fn Engine.stream_finished(self: &Self, conn: ConnId, stream: StreamId): bool fails Error` | Returns `true` when the peer has sent FIN and all buffered stream bytes have been read. |
 | `Engine.tracked_counts` | fn | `pub fn Engine.tracked_counts(self: &Self, conn: ConnId): (usize, usize) fails Error` | Number of streams and connection IDs `conn` currently tracks (diagnostics + bounded-state tests: closed, drained streams and retired CIDs must not accumulate). |
 | `Engine.reset_stream` | fn | `pub fn Engine.reset_stream(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Abruptly resets the send side of `stream` with application `code`. |
 | `Engine.stop_sending` | fn | `pub fn Engine.stop_sending(self: &mut Self, conn: ConnId, stream: StreamId, code: u64) fails Error` | Requests the peer to stop sending on `stream` with application `code` (`STOP_SENDING`). |
-| `Engine.migrate` | fn | `pub fn Engine.migrate(self: &mut Self, now: Instant, conn: ConnId, new_local: net::SocketAddr) fails Error` | Starts client connection migration of `conn` to the local address `new_local` (RFC 9000 section 9): the new path is used at once with a fresh connection ID and validated in the background. |
+| `Engine.migrate` | fn | `pub fn Engine.migrate(self: &mut Self, now: Instant, conn: ConnId, new_local: net::SocketAddr ) fails Error` | Starts client connection migration of `conn` to the local address `new_local` (RFC 9000 section 9): the new path is used at once with a fresh connection ID and validated in the background. |
 | `Engine.close` | fn | `pub fn Engine.close(self: &mut Self, now: Instant, conn: ConnId, code: u64) fails Error` | Initiates an immediate graceful application close with `code` on `conn`. |
 | `Engine.send_datagram` | fn | `pub fn Engine.send_datagram(self: &mut Self, conn: ConnId, bytes: Slice<u8>): u64 fails Error` | Queues an unreliable RFC 9221 QUIC datagram on `conn`; returns assigned datagram ID. |
 | `Engine.recv_datagram` | fn | `pub fn Engine.recv_datagram(self: &mut Self, conn: ConnId, out: SliceMut<u8>): usize? fails Error` | Dequeues the next received RFC 9221 QUIC datagram on `conn`, or `null` if empty. |
@@ -3029,7 +3103,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Component` | struct | `pub struct Component` | One component: its kind and its byte range in the path (`PathView.part` gives the bytes). |
 | `Cursor` | struct | `pub struct Cursor` | Where `PathView.next_component` continues; start with `PathView.cursor()`. |
 | `PathView` | ref struct | `pub ref struct PathView impl PathLike` | A borrowed path. |
-| `Path` | struct | `pub struct Path impl PathLike` | An owned path (an `OsString` plus its style). |
+| `Path` | struct | `pub struct Path impl PathLike, Eq, Hash` | An owned path (an `OsString` plus its style). |
 | `PathView.new` | fn | `pub fn PathView.new(text: StringView): Self from text` | Text as a path of the target's style. |
 | `PathView.with_style` | fn | `pub fn PathView.with_style(text: StringView, style: Style): Self from text` | Text as a path of `style`. |
 | `PathView.posix` | fn | `pub fn PathView.posix(text: StringView): Self from text` | Text as a POSIX path (`/` only, no prefixes). |
@@ -3042,6 +3116,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PathView.as_path_view` | fn | `pub fn PathView.as_path_view(self: &Self): PathView from self` | Itself. |
 | `sv::StringView.as_path_view` | fn | `pub fn sv::StringView.as_path_view(self: &Self): PathView from self` | The text as a path of the target's style. |
 | `Path.as_path_view` | fn | `pub fn Path.as_path_view(self: &Self): PathView from self` | `Path.view`. |
+| `Path.Eq.eq` | fn | `pub fn Path.Eq.eq(self: &Self, other: &Self): bool` | Equality check comparing raw bytes and path style. |
+| `Path.Hash.hash` | fn | `pub fn Path.Hash.hash(self: &Self, state: &mut SipHash13)` | Hashes both the path bytes and its style. |
+| `string::String.as_path_view` | fn | `pub fn string::String.as_path_view(self: &Self): PathView from self` | The owned UTF-8 text as a path view of the target's style. |
+| `ffi::OsString.as_path_view` | fn | `pub fn ffi::OsString.as_path_view(self: &Self): PathView from self` | The owned OS string bytes as a path view of the target's style. |
+| `ffi::OsStr.as_path_view` | fn | `pub fn ffi::OsStr.as_path_view(self: &Self): PathView from self` | The borrowed OS string bytes as a path view of the target's style. |
 | `PathView.as_bytes` | fn | `pub fn PathView.as_bytes(self: &Self): Slice<u8> from self` | The raw bytes. |
 | `PathView.style` | fn | `pub fn PathView.style(self: &Self): Style` | The style. |
 | `PathView.len` | fn | `pub fn PathView.len(self: &Self): usize` | Length in bytes. |
@@ -3425,6 +3504,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `String.push_str` | fn | `pub fn String.push_str<ref T: Text>(self: &mut Self, text: T)` | `try_push_str`; stops the program when the allocator fails. |
 | `String.try_push_utf8_lossy` | fn | `pub fn String.try_push_utf8_lossy(self: &mut Self, bytes: Slice<u8>) fails AllocError` | Appends `bytes` as text, each maximal ill-formed subpart replaced with U+FFFD (Unicode section 3.9 best practice). |
 | `String.push_utf8_lossy` | fn | `pub fn String.push_utf8_lossy(self: &mut Self, bytes: Slice<u8>)` | `try_push_utf8_lossy`; stops the program when the allocator fails. |
+| `String.allocator` | fn | `pub fn String.allocator(self: &Self): &AllocRef from self` | Returns a reference to the backing allocator. |
 | `String.view` | fn | `pub fn String.view(self: &Self): StringView` | The text as a read-only view, borrowing the string (no copy). |
 | `String.description` | fn | `pub fn String.description(self: &Self): StringView` | The text as is: what a `$"{s}"` hole prints (`fmt::Describe`, SA.7). |
 | `String.Eq` | fn | `pub fn String.Eq<String>.eq(self: &Self, other: &Self): bool` | `a == b`: byte equality (no normalization, spec section 10). |
@@ -3982,7 +4062,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `sleep` | fn | `pub fn sleep(span: Duration)` | Blocks the calling thread for at least `span` (sub-millisecond spans as finely as the OS timer allows). |
 | `Builder` | struct | `pub struct Builder` | Thread settings: a name and a stack size. |
 | `Builder.new` | fn | `pub fn Builder.new(): Builder` | No name, the default 2 MiB stack. |
-| `Builder.name` | fn | `pub fn Builder.name(self: Self, name: StringView): Builder` | Names the thread (debuggers and `current_name` show it). |
+| `Builder.name` | fn | `pub fn Builder.name<ref T: Text>(self: Self, name: T): Builder` | Names the thread (debuggers and `current_name` show it). |
 | `Builder.stack_size` | fn | `pub fn Builder.stack_size(self: Self, bytes: usize): Builder` | The thread's stack, in bytes: at least 64 KiB (0 included), rounded up to a 16 KiB multiple on every OS (the OS may round further). |
 | `Builder.start` | fn | `pub fn Builder.start<linear R: Transfer, F: FnOnce(): R + Transfer>(self: Self, f: F): JoinHandle<R> fails io::Error` | Runs `f` on a new thread with these settings; the OS error when it cannot start one. |
 | `available_parallelism` | fn | `pub fn available_parallelism(): usize` | How many threads can run at once (online processors), at least 1. |
@@ -3992,7 +4072,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MainThread` | struct | `pub struct MainThread<T>` | State only the main thread may touch (R8.5, D-C128 / D-C129, game-ergonomics.md GE.1): a `static UI: MainThread<Ui> = MainThread.new(..)` holds a `T` that need not be `Share` or `Transfer` (a windo... |
 | `MainThread.new` | fn | `pub fn MainThread.new(value: T): Self` | A main-thread cell holding `value` (const: fits a `static`). |
 | `MainThread.with` | fn | `pub fn MainThread.with<R, F: FnOnce(&mut T): R>(self: &Self, f: F): R` | Runs `f` with `&mut T`. |
-| `adopt_current` | fn | `pub fn adopt_current(name: StringView)` | Adopts a foreign-created OS thread into Crux runtime diagnostics: sets OS thread name (when non-empty) and initializes per-thread stack guard / sigaltstack if `std::crash` is active. |
+| `adopt_current` | fn | `pub fn adopt_current<ref T: Text>(name: T)` | Adopts a foreign-created OS thread into Crux runtime diagnostics: sets OS thread name (when non-empty) and initializes per-thread stack guard / sigaltstack if `std::crash` is active. |
 
 ## `std::time`
 
@@ -4014,6 +4094,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Duration.from_nanos` | fn | `pub fn Duration.from_nanos(nanos: u64): Duration` | `nanos` nanoseconds. |
 | `Duration.as_secs` | fn | `pub fn Duration.as_secs(self: &Self): u64` | The whole seconds. |
 | `Duration.subsec_nanos` | fn | `pub fn Duration.subsec_nanos(self: &Self): u32` | The nanoseconds past the whole seconds (below one second). |
+| `Duration.subsec_millis` | fn | `pub fn Duration.subsec_millis(self: &Self): u32` | The whole milliseconds past the whole seconds (`0..999`). |
+| `Duration.subsec_micros` | fn | `pub fn Duration.subsec_micros(self: &Self): u32` | The whole microseconds past the whole seconds (`0..999999`). |
+| `Duration.as_micros` | fn | `pub fn Duration.as_micros(self: &Self): u64` | The span in whole microseconds, saturating at `u64::MAX`. |
 | `Duration.as_millis` | fn | `pub fn Duration.as_millis(self: &Self): u64` | The span in whole milliseconds, saturating at `u64::MAX`. |
 | `Duration.is_zero` | fn | `pub fn Duration.is_zero(self: &Self): bool` | True when the span is zero. |
 | `Duration.as_nanos` | fn | `pub fn Duration.as_nanos(self: &Self): u64?` | Whole nanoseconds represented by `self`, or `null` if it overflows `u64`. |

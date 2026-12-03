@@ -18,12 +18,8 @@ import std::string::StringView;
 
 /// Error returned when loading and parsing a JSON file from disk.
 pub enum LoadError impl fmt::Describe {
-    io {
-        pub error: io::Error,
-    },
-    parse {
-        pub error: JsonError,
-    },
+    io { pub error: io::Error, },
+    parse { pub error: JsonError, },
 }
 
 /// Readable description of a file load/parse error (`fmt::Describe`).
@@ -34,43 +30,70 @@ pub fn LoadError.description(self: &Self): StringView {
     };
 }
 
-/// Reads `path` using `allocator` and parses it as JSON under `options`. Reading stops as soon
-/// as the file passes `options.max_input_bytes` (`.parse` with `input_too_large`), so an
-/// oversized file is never buffered whole.
-pub fn load_file<ref P: PathLike>(
-    path: P,
-    options: &Options,
-    allocator: AllocRef
-): Document fails LoadError {
-    var file = match fs::File.open(move path) {
-        ok(f) => move f,
-        err(e) => { return err(LoadError.io { error: e }); },
-    };
+/// Reads from any `io::Read` stream using `allocator` and parses it as JSON under `options`.
+/// Reading stops as soon as the stream passes `options.max_input_bytes` (`.parse` with
+/// `input_too_large`), retrying `ErrorKind.interrupted` reads without buffering unboundedly.
+pub fn load_reader<ref R: io::Read>(r: &mut R, options: &Options, allocator: AllocRef): Document fails LoadError {
     var bytes = ArrayList<u8>.using(move allocator);
     var chunk: u8[8192] = [0; 8192];
     while (true) {
-        let n = match file.read(&mut chunk) {
-            ok(v) => v,
-            err(e) => { return err(LoadError.io { error: e }); },
-        };
+        let limit = options.max_input_bytes;
+        let rem = if (bytes.len() <= limit) { limit - bytes.len() } else { 0 };
+        let ask: usize = if (rem < 8191) { rem + 1 } else { 8192 };
+        var n: usize = 0;
+        match r.read(&mut chunk[0..ask]) {
+            ok(v) => {
+                n = v;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {
+                        continue;
+                    },
+                    _ => {
+                        return err(LoadError.io { error: e });
+                    },
+                }
+            },
+        }
         if (n == 0) {
             break;
         }
         match collection::try_extend_from_slice(&mut bytes, chunk[0..n]) {
             ok() => {},
             err(_) => {
-                return err(LoadError.io { error: io::Error { kind: io::ErrorKind.out_of_memory, code: 0 } });
+                return err(
+                    LoadError.io {
+                        error: io::Error { kind: io::ErrorKind.out_of_memory, code: 0 }
+                    }
+                );
             },
         }
-        if (bytes.len() > options.max_input_bytes) {
-            let limit = options.max_input_bytes;
-            return err(LoadError.parse {
-                error: err_mod::fail_at(bytes.as_slice(), .input_too_large, limit)
-            });
+        if (bytes.len() > limit) {
+            return err(
+                LoadError.parse {
+                    error: err_mod::fail_at(bytes.as_slice(), .input_too_large, limit)
+                }
+            );
         }
     }
     match Document.from_bytes(move bytes, options) {
-        ok(doc) => { return ok(move doc); },
-        err(e) => { return err(LoadError.parse { error: e }); },
+        ok(doc) => {
+            return ok(move doc);
+        },
+        err(e) => {
+            return err(LoadError.parse { error: e });
+        },
     }
+}
+
+/// Opens and reads `path` using `allocator` and parses it as JSON under `options`.
+pub fn load_file<ref P: PathLike>(path: P, options: &Options, allocator: AllocRef): Document fails LoadError {
+    var file = match fs::File.open(move path) {
+        ok(f) => move f,
+        err(e) => {
+            return err(LoadError.io { error: e });
+        },
+    };
+    return load_reader(&mut file, options, move allocator);
 }

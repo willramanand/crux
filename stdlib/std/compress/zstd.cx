@@ -10,15 +10,15 @@ import std::io::error::Error as IoError;
 import std::io::error::ErrorKind as IoErrorKind;
 import std::io::stream::Read;
 import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::memory::core as memory;
 import std::sys::vendor::zstd as sys;
 
 const FRAME_OUT_CHUNK: usize = 131072;
 const FRAME_IN_CHUNK: usize = 131072;
 
 fn oom_err(): Error {
-    return Error.io {
-        error: IoError { kind: IoErrorKind.out_of_memory, code: 0 },
-    };
+    return Error.io { error: IoError { kind: IoErrorKind.out_of_memory, code: 0 }, };
 }
 
 fn map_zstd_code(res: c_size): Error {
@@ -30,18 +30,13 @@ fn map_zstd_code(res: c_size): Error {
         if (code == sys::ZSTD_ErrorCode.ZSTD_error_checksum_wrong.raw()) {
             return Error.checksum_mismatch;
         }
-        if (code == sys::ZSTD_ErrorCode.ZSTD_error_dstSize_tooSmall.raw() ||
-            code == sys::ZSTD_ErrorCode.ZSTD_error_noForwardProgress_destFull.raw()) {
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_dstSize_tooSmall.raw() || code == sys::ZSTD_ErrorCode.ZSTD_error_noForwardProgress_destFull.raw()) {
             return Error.output_too_small;
         }
         if (code == sys::ZSTD_ErrorCode.ZSTD_error_memory_allocation.raw()) {
             return oom_err();
         }
-        if (code == sys::ZSTD_ErrorCode.ZSTD_error_version_unsupported.raw() ||
-            code == sys::ZSTD_ErrorCode.ZSTD_error_frameParameter_unsupported.raw() ||
-            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_unsupported.raw() ||
-            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_combination_unsupported.raw() ||
-            code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_outOfBound.raw()) {
+        if (code == sys::ZSTD_ErrorCode.ZSTD_error_version_unsupported.raw() || code == sys::ZSTD_ErrorCode.ZSTD_error_frameParameter_unsupported.raw() || code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_unsupported.raw() || code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_combination_unsupported.raw() || code == sys::ZSTD_ErrorCode.ZSTD_error_parameter_outOfBound.raw()) {
             return Error.unsupported;
         }
     }
@@ -56,20 +51,22 @@ fn valid_level(level: i32): bool {
     }
 }
 
-fn write_inner_all_slice<W: Write>(inner: &mut W, data: Slice<u8>) fails IoError {
-    var done: usize = 0;
-    while (done < data.len()) {
-        let n = try (*inner).write(data[done..data.len()]);
-        if (n == 0) {
-            return err(IoError { kind: IoErrorKind.write_zero, code: 0 });
-        }
-        done += n;
-    }
-    return ok();
-}
-
 fn read_inner_slice<R: Read>(reader: &mut R, buf: SliceMut<u8>): usize fails IoError {
-    return (*reader).read(buf);
+    while (true) {
+        match (*reader).read(buf) {
+            ok(n) => {
+                return ok(n);
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(e);
+                    },
+                }
+            },
+        }
+    }
 }
 
 /// Owned Zstandard dictionary buffer usable across `Encoder`, `Decoder`, and frame streams.
@@ -85,7 +82,9 @@ pub fn Dictionary.from_bytes(bytes: Slice<u8>): Self fails Error {
     var buf = ArrayList<u8>.new();
     match buf.try_extend_from_slice(bytes) {
         ok() => {},
-        err(_) => { return err(oom_err()); },
+        err(_) => {
+            return err(oom_err());
+        },
     }
     return ok(Dictionary { data: move buf });
 }
@@ -104,11 +103,15 @@ pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails 
         if (s.len() > 0) {
             match flat.try_extend_from_slice(s) {
                 ok() => {},
-                err(_) => { return err(oom_err()); },
+                err(_) => {
+                    return err(oom_err());
+                },
             }
             match sizes.try_push(s.len() as c_size) {
                 ok() => {},
-                err(_) => { return err(oom_err()); },
+                err(_) => {
+                    return err(oom_err());
+                },
             }
             non_empty += 1;
         }
@@ -120,7 +123,9 @@ pub fn Dictionary.train(samples: Slice<Slice<u8>>, max_size: usize): Self fails 
     var dict_buf = ArrayList<u8>.new();
     match dict_buf.try_resize_zeroed(max_size) {
         ok() => {},
-        err(_) => { return err(oom_err()); },
+        err(_) => {
+            return err(oom_err());
+        },
     }
     unsafe {
         let dp = (&raw mut dict_buf.as_mut_slice()[0]).cast<void>();
@@ -303,7 +308,10 @@ pub fn Encoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usi
     if let cctx = self.cctx {
         var dummy: u8 = 0;
         unsafe {
-            let rr = sys::ZSTD_CCtx_reset(cctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            let rr = sys::ZSTD_CCtx_reset(
+                cctx,
+                sys::ZSTD_ResetDirective.ZSTD_reset_session_only
+            );
             if (sys::ZSTD_isError(rr) != 0) {
                 return err(map_zstd_code(rr));
             }
@@ -316,7 +324,13 @@ pub fn Encoder.compress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): usi
                 dp = (&raw mut dst[0]).cast<void>();
             }
             if (!self.custom_wlog) {
-                let res = sys::ZSTD_compress2(cctx, dp, dst.len() as c_size, sp, src.len() as c_size);
+                let res = sys::ZSTD_compress2(
+                    cctx,
+                    dp,
+                    dst.len() as c_size,
+                    sp,
+                    src.len() as c_size
+                );
                 if (sys::ZSTD_isError(res) != 0) {
                     return err(map_zstd_code(res));
                 }
@@ -363,7 +377,9 @@ pub fn Encoder.compress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayList<
     let start = out.len();
     match out.try_resize_zeroed(start + bound) {
         ok() => {},
-        err(_) => { return err(oom_err()); },
+        err(_) => {
+            return err(oom_err());
+        },
     }
     match self.compress(src, out.as_mut_slice()[start..(start + bound)]) {
         ok(n) => {
@@ -461,7 +477,10 @@ pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): u
     if let dctx = self.dctx {
         var dummy: u8 = 0;
         unsafe {
-            let rr = sys::ZSTD_DCtx_reset(dctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            let rr = sys::ZSTD_DCtx_reset(
+                dctx,
+                sys::ZSTD_ResetDirective.ZSTD_reset_session_only
+            );
             if (sys::ZSTD_isError(rr) != 0) {
                 return err(map_zstd_code(rr));
             }
@@ -473,15 +492,20 @@ pub fn Decoder.decompress(self: &mut Self, src: Slice<u8>, dst: SliceMut<u8>): u
             if (fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN && fcs > self.limits.max_output) {
                 return err(Error.limit_exceeded);
             }
-            if ((dst.len() as u64) > self.limits.max_output &&
-                fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN && fcs > (dst.len() as u64)) {
+            if ((dst.len() as u64) > self.limits.max_output && fcs != sys::ZSTD_CONTENTSIZE_UNKNOWN && fcs > (dst.len() as u64)) {
                 return err(Error.output_too_small);
             }
             var dp = (&raw mut dummy).cast<void>();
             if (dst.len() > 0) {
                 dp = (&raw mut dst[0]).cast<void>();
             }
-            let res = sys::ZSTD_decompressDCtx(dctx, dp, dst.len() as c_size, sp, src.len() as c_size);
+            let res = sys::ZSTD_decompressDCtx(
+                dctx,
+                dp,
+                dst.len() as c_size,
+                sp,
+                src.len() as c_size
+            );
             if (sys::ZSTD_isError(res) != 0) {
                 return err(map_zstd_code(res));
             }
@@ -502,7 +526,10 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
     }
     if let dctx = self.dctx {
         unsafe {
-            let rr = sys::ZSTD_DCtx_reset(dctx, sys::ZSTD_ResetDirective.ZSTD_reset_session_only);
+            let rr = sys::ZSTD_DCtx_reset(
+                dctx,
+                sys::ZSTD_ResetDirective.ZSTD_reset_session_only
+            );
             if (sys::ZSTD_isError(rr) != 0) {
                 return err(map_zstd_code(rr));
             }
@@ -518,7 +545,9 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
                 if (fcs > 0) {
                     match out.try_reserve(fcs as usize) {
                         ok() => {},
-                        err(_) => { return err(oom_err()); },
+                        err(_) => {
+                            return err(oom_err());
+                        },
                     }
                 }
             }
@@ -545,7 +574,9 @@ pub fn Decoder.decompress_to(self: &mut Self, src: Slice<u8>, out: &mut ArrayLis
                 if (wrote > 0) {
                     match out.try_extend_from_slice(scratch[0..wrote]) {
                         ok() => {},
-                        err(_) => { return err(oom_err()); },
+                        err(_) => {
+                            return err(oom_err());
+                        },
                     }
                     total_out += wrote as u64;
                 }
@@ -599,7 +630,9 @@ fn init_writer_buf(): ArrayList<u8> fails Error {
     }
     match out_buf.try_resize_zeroed(cap) {
         ok() => {},
-        err(_) => { return err(oom_err()); },
+        err(_) => {
+            return err(oom_err());
+        },
     }
     return ok(move out_buf);
 }
@@ -622,14 +655,16 @@ pub fn FrameWriter.new(inner: W, level: i32): Self fails Error {
                 discard sys::ZSTD_freeCCtx(cctx);
                 return err(map_zstd_code(r));
             }
-            return ok(FrameWriter<W> {
-                inner: move inner,
-                cctx: raw,
-                cdict: null,
-                out_buf: move out_buf,
-                finished: false,
-                failed: false,
-            });
+            return ok(
+                FrameWriter<W> {
+                    inner: move inner,
+                    cctx: raw,
+                    cdict: null,
+                    out_buf: move out_buf,
+                    finished: false,
+                    failed: false,
+                }
+            );
         }
     }
     return err(oom_err());
@@ -661,14 +696,16 @@ pub fn FrameWriter.with_dictionary(inner: W, level: i32, dict: &Dictionary): Sel
                 discard sys::ZSTD_freeCCtx(raw_cctx);
                 return err(map_zstd_code(r));
             }
-            return ok(FrameWriter<W> {
-                inner: move inner,
-                cctx: raw_cctx,
-                cdict: raw_cd,
-                out_buf: move out_buf,
-                finished: false,
-                failed: false,
-            });
+            return ok(
+                FrameWriter<W> {
+                    inner: move inner,
+                    cctx: raw_cctx,
+                    cdict: raw_cd,
+                    out_buf: move out_buf,
+                    finished: false,
+                    failed: false,
+                }
+            );
         }
         discard sys::ZSTD_freeCCtx(raw_cctx);
         return err(Error.corrupt);
@@ -691,14 +728,22 @@ fn FrameWriter.pump(self: &mut Self, bytes: Slice<u8>, op: sys::ZSTD_EndDirectiv
                     size: cap,
                     pos: 0,
                 };
-                let rem = sys::ZSTD_compressStream2(cctx, &raw mut out_buf, &raw mut in_buf, op);
+                let rem = sys::ZSTD_compressStream2(
+                    cctx,
+                    &raw mut out_buf,
+                    &raw mut in_buf,
+                    op
+                );
                 if (sys::ZSTD_isError(rem) != 0) {
                     self.failed = true;
                     return map_zstd_code(rem);
                 }
                 let produced = out_buf.pos as usize;
                 if (produced > 0) {
-                    match write_inner_all_slice(&mut self.inner, self.out_buf.as_slice()[0..produced]) {
+                    match write_all(
+                        &mut self.inner,
+                        self.out_buf.as_slice()[0..produced]
+                    ) {
                         ok() => {},
                         err(e) => {
                             self.failed = true;
@@ -724,16 +769,20 @@ fn FrameWriter.pump(self: &mut Self, bytes: Slice<u8>, op: sys::ZSTD_EndDirectiv
 
 /// Implements `std::io::Write`, streaming compressed blocks into the inner sink.
 pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (self.failed || self.finished) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
     if (bytes.len() == 0) {
         return ok(0);
     }
-    if (self.finished) {
-        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
-    }
     if let e = self.pump(bytes, sys::ZSTD_EndDirective.ZSTD_e_continue) {
         match e {
-            .io { error } => { return err(error); },
-            _ => { return err(IoError { kind: IoErrorKind.invalid_input, code: 0 }); },
+            .io { error } => {
+                return err(error);
+            },
+            _ => {
+                return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+            },
         }
     }
     return ok(bytes.len());
@@ -741,6 +790,9 @@ pub fn FrameWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails I
 
 /// Flushes pending frame data cleanly so a reader can consume everything written so far.
 pub fn FrameWriter.flush(self: &mut Self) fails Error {
+    if (self.failed) {
+        return err(Error.corrupt);
+    }
     if (self.finished) {
         return ok();
     }
@@ -753,6 +805,9 @@ pub fn FrameWriter.flush(self: &mut Self) fails Error {
 
 /// Ends the Zstandard frame and writes the final bytes + optional checksum.
 pub fn FrameWriter.finish(self: &mut Self) fails Error {
+    if (self.failed) {
+        return err(Error.corrupt);
+    }
     if (self.finished) {
         return ok();
     }
@@ -769,6 +824,33 @@ pub fn FrameWriter.get_ref(self: &Self): &W from self {
     return &self.inner;
 }
 
+/// Returns a mutable reference to the underlying writer.
+pub fn FrameWriter.get_mut(self: &mut Self): &mut W from self {
+    return &mut self.inner;
+}
+
+/// Finalizes the Zstandard frame and returns ownership of the underlying writer `W`.
+pub fn FrameWriter.into_inner(self: Self): W fails Error {
+    var me = move self;
+    try me.finish();
+    unsafe {
+        if let p = me.cctx {
+            discard sys::ZSTD_freeCCtx(p);
+            me.cctx = null;
+        }
+        if let d = me.cdict {
+            discard sys::ZSTD_freeCDict(d);
+            me.cdict = null;
+        }
+        var spent = memory::Uninit<FrameWriter<W>>.new();
+        let inner = (&raw me.inner).read();
+        let out_buf = (&raw me.out_buf).read();
+        spent.write(move me);
+        discard move out_buf;
+        return ok(move inner);
+    }
+}
+
 /// Streaming Zstandard decoder implementing `std::io::Read`.
 pub struct FrameReader<R: Read> impl Read {
     inner: R;
@@ -780,6 +862,7 @@ pub struct FrameReader<R: Read> impl Read {
     in_len: usize;
     total_out: u64;
     in_frame: bool;
+    saw_frame: bool;
     eof: bool;
     init_error: bool;
 }
@@ -806,7 +889,9 @@ fn init_reader_buf(): ArrayList<u8> fails Error {
     }
     match in_buf.try_resize_zeroed(cap) {
         ok() => {},
-        err(_) => { return err(oom_err()); },
+        err(_) => {
+            return err(oom_err());
+        },
     }
     return ok(move in_buf);
 }
@@ -835,8 +920,12 @@ pub fn FrameReader.new(inner: R, limits: Limits): Self {
     }
     var in_buf = ArrayList<u8>.new();
     match init_reader_buf() {
-        ok(b) => { in_buf = move b; },
-        err(_) => { init_err = true; },
+        ok(b) => {
+            in_buf = move b;
+        },
+        err(_) => {
+            init_err = true;
+        },
     }
     return FrameReader<R> {
         inner: move inner,
@@ -848,6 +937,7 @@ pub fn FrameReader.new(inner: R, limits: Limits): Self {
         in_len: 0,
         total_out: 0,
         in_frame: false,
+        saw_frame: false,
         eof: false,
         init_error: init_err,
     };
@@ -876,7 +966,9 @@ pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary):
             }
             let dd_opt = sys::ZSTD_createDDict(dp, db.len() as c_size);
             if (sys::ZSTD_isError(rw) != 0) {
-                if let dd = dd_opt { discard sys::ZSTD_freeDDict(dd); }
+                if let dd = dd_opt {
+                    discard sys::ZSTD_freeDDict(dd);
+                }
                 discard sys::ZSTD_freeDCtx(raw);
                 init_err = true;
             } else if let dd = dd_opt {
@@ -898,8 +990,12 @@ pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary):
     }
     var in_buf = ArrayList<u8>.new();
     match init_reader_buf() {
-        ok(b) => { in_buf = move b; },
-        err(_) => { init_err = true; },
+        ok(b) => {
+            in_buf = move b;
+        },
+        err(_) => {
+            init_err = true;
+        },
     }
     return FrameReader<R> {
         inner: move inner,
@@ -911,6 +1007,7 @@ pub fn FrameReader.with_dictionary(inner: R, limits: Limits, dict: &Dictionary):
         in_len: 0,
         total_out: 0,
         in_frame: false,
+        saw_frame: false,
         eof: false,
         init_error: init_err,
     };
@@ -949,7 +1046,7 @@ pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Io
                 if (self.in_frame) {
                     return err(IoError { kind: IoErrorKind.unexpected_eof, code: 0 });
                 }
-                if (self.total_out == 0) {
+                if (self.total_out == 0 && !self.saw_frame) {
                     return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
                 }
                 return ok(0);
@@ -977,6 +1074,7 @@ pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Io
                 self.total_out += wrote as u64;
                 if (ret == 0) {
                     self.in_frame = false;
+                    self.saw_frame = true;
                 } else {
                     self.in_frame = true;
                 }
@@ -992,4 +1090,30 @@ pub fn FrameReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails Io
 /// Returns a shared reference to the underlying reader.
 pub fn FrameReader.get_ref(self: &Self): &R from self {
     return &self.inner;
+}
+
+/// Returns a mutable reference to the underlying reader.
+pub fn FrameReader.get_mut(self: &mut Self): &mut R from self {
+    return &mut self.inner;
+}
+
+/// Unwraps and returns ownership of the underlying reader `R`.
+pub fn FrameReader.into_inner(self: Self): R {
+    var me = move self;
+    unsafe {
+        if let p = me.dctx {
+            discard sys::ZSTD_freeDCtx(p);
+            me.dctx = null;
+        }
+        if let d = me.ddict {
+            discard sys::ZSTD_freeDDict(d);
+            me.ddict = null;
+        }
+        var spent = memory::Uninit<FrameReader<R>>.new();
+        let inner = (&raw me.inner).read();
+        let in_buf = (&raw me.in_buf).read();
+        spent.write(move me);
+        discard move in_buf;
+        return move inner;
+    }
 }

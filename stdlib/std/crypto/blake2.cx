@@ -3,22 +3,32 @@
 /// Layer: os.
 module std::crypto::blake2;
 
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
 import std::sys::vendor::awslc as sys;
 
 const EMPTY_BYTE: u8 = 0;
 
 fn data_ptr(bytes: Slice<u8>): (const void*)? {
     if (bytes.len() == 0) {
-        unsafe { return (&raw EMPTY_BYTE).cast<void>(); }
+        unsafe {
+            return (&raw EMPTY_BYTE).cast<void>();
+        }
     }
-    unsafe { return (&raw bytes[0]).cast<void>(); }
+    unsafe {
+        return (&raw bytes[0]).cast<void>();
+    }
 }
 
 fn data_u8_ptr(bytes: Slice<u8>): (const u8*)? {
     if (bytes.len() == 0) {
-        unsafe { return &raw EMPTY_BYTE; }
+        unsafe {
+            return &raw EMPTY_BYTE;
+        }
     }
-    unsafe { return &raw bytes[0]; }
+    unsafe {
+        return &raw bytes[0];
+    }
 }
 
 fn zero_blake2b_ctx(): sys::BLAKE2B_CTX {
@@ -32,8 +42,14 @@ fn zero_blake2b_ctx(): sys::BLAKE2B_CTX {
 }
 
 /// Streaming BLAKE2b-256 hasher.
-pub struct Blake2b256 {
+pub struct Blake2b256 impl Write {
     ctx: sys::BLAKE2B_CTX;
+}
+
+/// Feeds `bytes` into the BLAKE2b-256 state (`std::io::Write`).
+pub fn Blake2b256.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    self.update(bytes);
+    return ok(bytes.len());
 }
 
 /// Creates a fresh BLAKE2b-256 hasher.
@@ -49,7 +65,11 @@ pub fn Blake2b256.new(): Self {
 /// Feeds `bytes` into the hash state.
 pub fn Blake2b256.update(self: &mut Self, bytes: Slice<u8>) {
     unsafe {
-        sys::BLAKE2B256_Update(&raw mut self.ctx, data_ptr(bytes), bytes.len() as c_size);
+        sys::BLAKE2B256_Update(
+            &raw mut self.ctx,
+            data_ptr(bytes),
+            bytes.len() as c_size
+        );
     }
 }
 
@@ -64,7 +84,10 @@ pub fn Blake2b256.reset(self: &mut Self) {
 pub fn Blake2b256.finish(self: &mut Self): u8[32] {
     var out: u8[32] = [0; 32];
     unsafe {
-        sys::BLAKE2B256_Final((&raw mut out[0]).cast<c_uchar>(), &raw mut self.ctx);
+        sys::BLAKE2B256_Final(
+            (&raw mut out[0]).cast<c_uchar>(),
+            &raw mut self.ctx
+        );
     }
     self.reset();
     return out;

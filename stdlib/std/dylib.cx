@@ -33,6 +33,7 @@ import std::path::PathLike;
 import std::path::PathView;
 import std::string::String;
 import std::string::StringView;
+import std::string::view::Text;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")
@@ -223,7 +224,13 @@ fn open_view(path: PathView): Library fails DylibError {
 
 /// Loads `name` (a file name, not a path) from the directory of the running executable: for
 /// libraries shipped with the program and plugins. Unsafe like `open` (initializers run).
-pub unsafe fn Library.open_beside_exe(name: StringView): Library fails DylibError {
+pub unsafe fn Library.open_beside_exe<ref T: Text>(name: T): Library fails DylibError {
+    unsafe {
+        return open_beside_exe_view(name.view());
+    }
+}
+
+unsafe fn open_beside_exe_view(name: StringView): Library fails DylibError {
     let bytes = name.bytes();
     if (!name_ok(bytes) || is_path(bytes) || dots(bytes)) {
         return err(fail(DylibErrorKind.invalid_name, bytes, "".bytes()));
@@ -307,9 +314,13 @@ pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError {
             var message = ArrayList<u8>.new();
             let found = sys::dylib_symbol(self.handle, symbol, &mut message);
             if (found == null && !f.is_optional()) {
-                return err(fail(
-                    DylibErrorKind.missing, symbol[0..symbol.len() - 1], message.as_slice()
-                ));
+                return err(
+                    fail(
+                        DylibErrorKind.missing,
+                        symbol[0..symbol.len() - 1],
+                        message.as_slice()
+                    )
+                );
             }
             // SAFETY: E0872 makes every field of T one pub pointer word at its descriptor
             // offset inside `slot`.
@@ -346,7 +357,11 @@ pub unsafe fn resolve_table<T>(lookup: &mut FnMut(const c_char*): void*?): T fai
             let found = lookup(symbol.as_ptr().cast<c_char>());
             if (found == null && !f.is_optional()) {
                 return err(
-                    fail(DylibErrorKind.missing, symbol[0..symbol.len() - 1], "".bytes())
+                    fail(
+                        DylibErrorKind.missing,
+                        symbol[0..symbol.len() - 1],
+                        "".bytes()
+                    )
                 );
             }
             // SAFETY: as `load_table`: one pub pointer word per field at its descriptor offset.

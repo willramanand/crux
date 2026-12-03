@@ -7,9 +7,13 @@ module std::net::addr;
 import std::fmt;
 import std::hash::Hash;
 import std::hash::SipHash13;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::write_all;
 import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
+import std::string::view::Text;
 
 /// Error returned when parsing an IP or socket address string fails.
 pub enum AddrParseError impl Eq, fmt::Describe {
@@ -64,10 +68,7 @@ pub fn Ipv4Addr.from_bits(bits: u32): Self {
 
 /// Returns the address as a 32-bit big-endian host integer.
 pub fn Ipv4Addr.to_bits(self: &Self): u32 {
-    return ((self.bytes[0] as u32) << 24)
-        | ((self.bytes[1] as u32) << 16)
-        | ((self.bytes[2] as u32) << 8)
-        | (self.bytes[3] as u32);
+    return ((self.bytes[0] as u32) << 24) | ((self.bytes[1] as u32) << 16) | ((self.bytes[2] as u32) << 8) | (self.bytes[3] as u32);
 }
 
 /// Returns the four octets `[a, b, c, d]`.
@@ -102,10 +103,7 @@ pub fn Ipv4Addr.is_unspecified(self: &Self): bool {
 
 /// Equality check for IPv4 addresses.
 pub fn Ipv4Addr.Eq.eq(self: &Self, other: &Self): bool {
-    return self.bytes[0] == other.bytes[0]
-        && self.bytes[1] == other.bytes[1]
-        && self.bytes[2] == other.bytes[2]
-        && self.bytes[3] == other.bytes[3];
+    return self.bytes[0] == other.bytes[0] && self.bytes[1] == other.bytes[1] && self.bytes[2] == other.bytes[2] && self.bytes[3] == other.bytes[3];
 }
 
 /// Feeds the 4 address octets into `state`.
@@ -159,8 +157,8 @@ fn parse_v4_slice(raw: Slice<u8>): Ipv4Addr fails AddrParseError {
 }
 
 /// Parses a strict dotted-decimal IPv4 address (`a.b.c.d`, no leading zeros or whitespace).
-pub fn Ipv4Addr.parse(text: StringView): Self fails AddrParseError {
-    return parse_v4_slice(text.bytes());
+pub fn Ipv4Addr.parse<ref T: Text>(text: T): Self fails AddrParseError {
+    return parse_v4_slice(text.view().bytes());
 }
 
 fn push_u8_dec_buf(out: SliceMut<u8>, pos: &mut usize, v: u8) {
@@ -205,6 +203,13 @@ pub fn Ipv4Addr.format_to(self: &Self, out: &mut String) {
     }
 }
 
+/// Writes the formatted IPv4 address to `out`.
+pub fn Ipv4Addr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError {
+    var buf: u8[16] = [0; 16];
+    let n = self.format_buf(&mut buf);
+    return write_all(out, &buf[0..n]);
+}
+
 /// Returns an owned `String` formatted as `a.b.c.d`.
 pub fn Ipv4Addr.to_string(self: &Self): String {
     var s = String.new();
@@ -221,14 +226,22 @@ pub struct Ipv6Addr impl Eq, Hash {
 pub fn Ipv6Addr.new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16): Self {
     return Ipv6Addr {
         bytes: [
-            ((a >> 8) & 0xFF) as u8, (a & 0xFF) as u8,
-            ((b >> 8) & 0xFF) as u8, (b & 0xFF) as u8,
-            ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8,
-            ((d >> 8) & 0xFF) as u8, (d & 0xFF) as u8,
-            ((e >> 8) & 0xFF) as u8, (e & 0xFF) as u8,
-            ((f >> 8) & 0xFF) as u8, (f & 0xFF) as u8,
-            ((g >> 8) & 0xFF) as u8, (g & 0xFF) as u8,
-            ((h >> 8) & 0xFF) as u8, (h & 0xFF) as u8,
+            ((a >> 8) & 0xFF) as u8,
+            (a & 0xFF) as u8,
+            ((b >> 8) & 0xFF) as u8,
+            (b & 0xFF) as u8,
+            ((c >> 8) & 0xFF) as u8,
+            (c & 0xFF) as u8,
+            ((d >> 8) & 0xFF) as u8,
+            (d & 0xFF) as u8,
+            ((e >> 8) & 0xFF) as u8,
+            (e & 0xFF) as u8,
+            ((f >> 8) & 0xFF) as u8,
+            (f & 0xFF) as u8,
+            ((g >> 8) & 0xFF) as u8,
+            (g & 0xFF) as u8,
+            ((h >> 8) & 0xFF) as u8,
+            (h & 0xFF) as u8,
         ],
     };
 }
@@ -270,7 +283,24 @@ pub fn Ipv6Addr.unspecified(): Self {
 pub fn Ipv6Addr.from_ipv4_mapped(v4: Ipv4Addr): Self {
     let o = v4.octets();
     return Ipv6Addr {
-        bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, o[0], o[1], o[2], o[3]],
+        bytes: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xFF,
+            0xFF,
+            o[0],
+            o[1],
+            o[2],
+            o[3]
+        ],
     };
 }
 
@@ -286,7 +316,12 @@ pub fn Ipv6Addr.to_ipv4_mapped(self: &Self): Ipv4Addr? {
     if (self.bytes[10] != 0xFF || self.bytes[11] != 0xFF) {
         return null;
     }
-    return Ipv4Addr.new(self.bytes[12], self.bytes[13], self.bytes[14], self.bytes[15]);
+    return Ipv4Addr.new(
+        self.bytes[12],
+        self.bytes[13],
+        self.bytes[14],
+        self.bytes[15]
+    );
 }
 
 /// True when `self` is `::1`.
@@ -398,7 +433,11 @@ fn parse_v6_half(
 }
 
 /// Parses an IPv6 address per RFC 4291 section 2.2 (strict syntax matching Rust `std::net`).
-pub fn Ipv6Addr.parse(text: StringView): Self fails AddrParseError {
+pub fn Ipv6Addr.parse<ref T: Text>(text: T): Self fails AddrParseError {
+    return ipv6_parse_view(text.view());
+}
+
+fn ipv6_parse_view(text: StringView): Ipv6Addr fails AddrParseError {
     let raw = text.bytes();
     if (raw.len() < 2) {
         return err(AddrParseError.invalid_ip);
@@ -448,7 +487,18 @@ pub fn Ipv6Addr.parse(text: StringView): Self fails AddrParseError {
             return err(AddrParseError.invalid_ip);
         }
     }
-    return ok(Ipv6Addr.new(segs[0], segs[1], segs[2], segs[3], segs[4], segs[5], segs[6], segs[7]));
+    return ok(
+        Ipv6Addr.new(
+            segs[0],
+            segs[1],
+            segs[2],
+            segs[3],
+            segs[4],
+            segs[5],
+            segs[6],
+            segs[7]
+        )
+    );
 }
 
 fn push_u16_hex_buf(out: SliceMut<u8>, pos: &mut usize, v: u16) {
@@ -553,6 +603,13 @@ pub fn Ipv6Addr.format_to(self: &Self, out: &mut String) {
     }
 }
 
+/// Writes the canonical RFC 5952 IPv6 address to `out`.
+pub fn Ipv6Addr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError {
+    var buf: u8[46] = [0; 46];
+    let n = self.format_buf(&mut buf);
+    return write_all(out, &buf[0..n]);
+}
+
 /// Returns an owned canonical RFC 5952 `String`.
 pub fn Ipv6Addr.to_string(self: &Self): String {
     var s = String.new();
@@ -567,13 +624,18 @@ pub enum IpAddr impl Eq, Hash {
 }
 
 /// Parses an IPv4 or IPv6 address literal.
-pub fn IpAddr.parse(text: StringView): Self fails AddrParseError {
-    match Ipv4Addr.parse(text) {
-        ok(v4) => { return ok(IpAddr.v4 { addr: v4 }); },
+pub fn IpAddr.parse<ref T: Text>(text: T): Self fails AddrParseError {
+    let view = text.view();
+    match Ipv4Addr.parse(view) {
+        ok(v4) => {
+            return ok(IpAddr.v4 { addr: v4 });
+        },
         err(_) => {},
     }
-    match Ipv6Addr.parse(text) {
-        ok(v6) => { return ok(IpAddr.v6 { addr: v6 }); },
+    match Ipv6Addr.parse(view) {
+        ok(v6) => {
+            return ok(IpAddr.v6 { addr: v6 });
+        },
         err(_) => {},
     }
     return err(AddrParseError.invalid_ip);
@@ -653,6 +715,14 @@ pub fn IpAddr.format_to(self: &Self, out: &mut String) {
     }
 }
 
+/// Writes the formatted IP address to `out`.
+pub fn IpAddr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError {
+    return match *self {
+        .v4 { addr } => addr.write_to(out),
+        .v6 { addr } => addr.write_to(out),
+    };
+}
+
 /// Returns an owned formatted `String`.
 pub fn IpAddr.to_string(self: &Self): String {
     var s = String.new();
@@ -716,7 +786,11 @@ fn parse_port_slice(raw: Slice<u8>): u16 fails AddrParseError {
 }
 
 /// Parses `a.b.c.d:port` or `[ipv6]:port`. Rejects bare hosts, missing ports, and zone IDs.
-pub fn SocketAddr.parse(text: StringView): Self fails AddrParseError {
+pub fn SocketAddr.parse<ref T: Text>(text: T): Self fails AddrParseError {
+    return socket_parse_view(text.view());
+}
+
+fn socket_parse_view(text: StringView): SocketAddr fails AddrParseError {
     let raw = text.bytes();
     if (raw.len() < 3) {
         return err(AddrParseError.invalid_socket_addr);
@@ -840,6 +914,13 @@ pub fn SocketAddr.format_to(self: &Self, out: &mut String) {
     unsafe {
         out.push_str(StringView.from_utf8_unchecked(&buf[0..n]));
     }
+}
+
+/// Writes the formatted socket address to `out`.
+pub fn SocketAddr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError {
+    var buf: u8[64] = [0; 64];
+    let n = self.format_buf(&mut buf);
+    return write_all(out, &buf[0..n]);
 }
 
 /// Returns an owned formatted `String`.

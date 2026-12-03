@@ -64,7 +64,7 @@ digits at run time:
 
 | Method | Writes |
 |---|---|
-| `write(bytes)` | raw bytes (`fmt::Writer`) |
+| `write_bytes(bytes)` | raw bytes (all-or-nothing, `FormatOverflow`); `Buffer` also implements `io::Write` |
 | `write_f64(v)` / `write_f32(v)` | shortest round-trip text, like `{v}` |
 | `write_f64_fixed(v, digits)` / `write_f32_fixed(v, digits)` | fixed text, like `{v:F<digits>}` |
 

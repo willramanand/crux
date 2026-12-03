@@ -92,6 +92,15 @@ Wrapper rules:
    default reachable in one call; (f) errors print readably (`io::Error` -> "not found: <path>"). Reviewer checks
    (a)-(g) on every std step. (g) conformance methods use the short form `fn T.m`; the qualified `fn T.I.m` only
    where two conformances of `T` clash (E0416 otherwise, D701); callers then write plain `x.m(..)`.
+10. **Interoperability and minimal shared contracts:**
+   > When multiple APIs need the same capability with the same semantics, they use the same public contract. An API accepts the smallest contract that fully expresses what it needs.
+
+   - **Shared foundational contracts:** Sequential byte producers and consumers standardize on `std::io::Read` and `std::io::Write` (with `std::io::WriteRef` / `std::io::ReadRef` where type-erased handles are stored). Flushing is separated into `std::io::Flush`, and owning stream wrappers expose `into_inner` and `get_mut` so ownership, finalization, and flushing stay explicit.
+   - **Small capability bounds:** Accept `<ref T: Text>` for text arguments and `<ref P: PathLike>` (`StringView`, `PathView`, `Path`, `String`, `OsString`, `OsStr`) for path arguments instead of tying APIs to concrete string or buffer types.
+   - **Partial-write and interrupt correctness:** Any whole-document encoder or buffered writer sitting on top of `io::Write` must handle short writes and `ErrorKind.interrupted` via `std::io::write_all` rather than assuming one `write` consumes the entire slice. Convenience string/file helpers delegate to the shared streaming path.
+   - **Preserve real semantic boundaries:** Do not collapse contracts whose guarantees differ: message-boundary UDP/QUIC datagrams stay distinct from sequential byte streams, `Duration` / `Instant` / `SystemTime` remain distinct types, and bounded-input or domain-separated cryptographic APIs preserve their bounds while optionally implementing `io::Write`.
+   - **Verified codebase example:** `std::json::Writer`, `std::json::write_value`, `std::json::write_document`, and `std::json::encode_to` all emit to any `std::io::Write` (`fs::File`, `io::BufWriter`, `io::ByteWriter`, `fmt::Buffer`, or `compress::zstd::FrameWriter`), `std::json::file::load_reader` reads from any `std::io::Read`, and `std::io::copy` streams bytes directly into `std::crypto::sha2::Sha256`.
+   - **Mandatory API-review question:** *"Can a caller pass an existing standard-library value directly to this API, and if not, what semantic requirement prevents it?"*
 
 ## Standards map (extend as modules arrive)
 
