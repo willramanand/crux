@@ -678,6 +678,12 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     }
     const auto start = std::chrono::steady_clock::now();
     std::vector<bool> done(all.size());
+    std::vector<size_t> print_order;
+    print_order.reserve(parallel_pending.size() + serial_pending.size());
+    print_order.insert(print_order.end(), parallel_pending.begin(), parallel_pending.end());
+    print_order.insert(print_order.end(), serial_pending.begin(), serial_pending.end());
+    std::vector<std::string> rendered(all.size());
+    size_t next_to_print = 0;
     using Clock = std::chrono::steady_clock;
     const bool live = crux::progress::enabled();
     std::vector<std::string> labels;
@@ -700,6 +706,15 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         std::cout << text;
         std::cout.flush();
     };
+    const auto flush_ordered = [&] {
+        while (next_to_print < print_order.size() && done[print_order[next_to_print]]) {
+            const size_t idx = print_order[next_to_print++];
+            if (!rendered[idx].empty()) {
+                print_result(rendered[idx]);
+                rendered[idx].clear();
+            }
+        }
+    };
     const auto finish = [&](size_t index, bool returned, const std::string& panic,
                             bool ended_in_watch) {
         auto& test = all[index];
@@ -712,8 +727,8 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                                       : "expected panic " + test.expected_panic + ", got " +
                                             (panic.empty() ? "an abnormal exit" : panic);
         }
-        done[index] = true;
         std::lock_guard<std::mutex> lock(io_mu);
+        done[index] = true;
         if (live) {
             if (!expected) {
                 crux::progress::add(crux::progress::state.failed);
@@ -727,27 +742,30 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             const std::string status_label =
                 expected ? (std::string(p.green_bold) + "ok" + std::string(p.reset))
                          : (std::string(p.red_bold) + "FAILED" + std::string(p.reset));
-            print_result("test " + test.module + "::" + test.name + " ... " + status_label + '\n' +
-                         (expected ? std::string() : "  " + test.message + '\n' + test.err));
+            rendered[index] = "test " + test.module + "::" + test.name + " ... " + status_label +
+                              '\n' +
+                              (expected ? std::string() : "  " + test.message + '\n' + test.err);
         }
+        flush_ordered();
     };
     // L-3 (D1049): `std::test::skip(reason)` printed `crux-test-skip <reason>` and exited 77.
     const auto skipped = [&](size_t index, const std::string& reason) {
         auto& test = all[index];
         test.status = "skipped";
         test.message = reason;
-        done[index] = true;
         std::lock_guard<std::mutex> lock(io_mu);
+        done[index] = true;
         if (live) {
             crux::progress::add(crux::progress::state.skipped);
             crux::progress::advance();
         }
         if (!report.json && !report.quiet) {
             const auto p = crux::ansi_palette(report.color);
-            print_result("test " + test.module + "::" + test.name + " ... " +
-                         std::string(p.yellow_bold) + "skipped" + std::string(p.reset) +
-                         (reason.empty() ? std::string() : ": " + reason) + '\n');
+            rendered[index] = "test " + test.module + "::" + test.name + " ... " +
+                              std::string(p.yellow_bold) + "skipped" + std::string(p.reset) +
+                              (reason.empty() ? std::string() : ": " + reason) + '\n';
         }
+        flush_ordered();
     };
     constexpr int skip_status = 77;
     // P2 a1: one run's argv stays under the Windows command-line limit (32767 UTF-16 units,

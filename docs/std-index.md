@@ -13,16 +13,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (51 items, `stdlib/std/collection.cx`)
+- `std::collection` (56 items, `stdlib/std/collection.cx`)
 - `std::collection::array_list` (60 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
 - `std::collection::deque` (52 items, `stdlib/std/collection/deque.cx`)
+- `std::collection::fixed_bit_set` (29 items, `stdlib/std/collection/fixed_bit_set.cx`)
 - `std::collection::frozen` (52 items, `stdlib/std/collection/frozen.cx`)
 - `std::collection::hash_map` (63 items, `stdlib/std/collection/hash_map.cx`)
 - `std::collection::hash_set` (47 items, `stdlib/std/collection/hash_set.cx`)
+- `std::collection::inline_list` (30 items, `stdlib/std/collection/inline_list.cx`)
 - `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
 - `std::collection::ordered_set` (47 items, `stdlib/std/collection/ordered_set.cx`)
+- `std::collection::small_list` (38 items, `stdlib/std/collection/small_list.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
 - `std::compress::lz4` (27 items, `stdlib/std/compress/lz4.cx`)
@@ -224,6 +227,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayListDrain` | re-export | `pub import std::collection::array_list::ArrayListDrain` |  |
 | `try_extend_from_slice` | re-export | `pub import std::collection::array_list::try_extend_from_slice` |  |
 | `extend_from_slice` | re-export | `pub import std::collection::array_list::extend_from_slice` |  |
+| `InlineList` | re-export | `pub import std::collection::inline_list::InlineList` |  |
+| `Full` | re-export | `pub import std::collection::inline_list::Full` |  |
+| `FixedBitSet` | re-export | `pub import std::collection::fixed_bit_set::FixedBitSet` |  |
+| `FixedBitSetIter` | re-export | `pub import std::collection::fixed_bit_set::FixedBitSetIter` |  |
+| `SmallList` | re-export | `pub import std::collection::small_list::SmallList` |  |
 
 ## `std::collection::array_list`
 
@@ -425,6 +433,40 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DequeDrain` | ref struct | `pub ref struct DequeDrain<T> impl iter::Iterator` | Iterator draining elements front to back out of a `Deque`; dropping clears any remainder. |
 | `DequeDrain.next` | fn | `pub fn DequeDrain.next(self: &mut Self): T?` | Yields the next front element, or `null` when drained. |
 
+## `std::collection::fixed_bit_set`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `FixedBitSet` | struct | `pub struct FixedBitSet<const BITS: usize> impl ops::Eq` | Inline dense bitset storing `BITS` bits directly in `(BITS + 63) / 64` `u64` words with zero heap allocation. |
+| `FixedBitSet.new` | fn | `pub fn FixedBitSet.new(): Self` | An empty fixed-capacity bitset with all `BITS` bits cleared. |
+| `FixedBitSet.capacity` | fn | `pub fn FixedBitSet.capacity(self: &Self): usize` | Maximum number of bits addressable (`BITS`). |
+| `FixedBitSet.bit_capacity` | fn | `pub fn FixedBitSet.bit_capacity(self: &Self): usize` | Alias matching `BitSet.bit_capacity()`. |
+| `FixedBitSet.word_count` | fn | `pub fn FixedBitSet.word_count(self: &Self): usize` | Number of backing `u64` words. |
+| `FixedBitSet.as_slice` | fn | `pub fn FixedBitSet.as_slice(self: &Self): Slice<u64> from self` | Slice view over the backing `u64` words. |
+| `FixedBitSet.len` | fn | `pub fn FixedBitSet.len(self: &Self): usize` | Counts set bits via hardware `popcnt` per word (P2). |
+| `FixedBitSet.count_ones` | fn | `pub fn FixedBitSet.count_ones(self: &Self): usize` | Alias for `len()` (popcount of set bits). |
+| `FixedBitSet.is_empty` | fn | `pub fn FixedBitSet.is_empty(self: &Self): bool` | True when no bit is set. |
+| `FixedBitSet.contains` | fn | `pub fn FixedBitSet.contains(self: &Self, bit: usize): bool` | True when `bit < BITS` and `bit` is set. |
+| `FixedBitSet.insert` | fn | `pub fn FixedBitSet.insert(self: &mut Self, bit: usize): bool` | Sets `bit` (panics unless `bit < BITS`); returns `true` if `bit` was previously unset. |
+| `FixedBitSet.remove` | fn | `pub fn FixedBitSet.remove(self: &mut Self, bit: usize): bool` | Clears `bit`; returns `true` if `bit` was previously set (`false` when `bit >= BITS`). |
+| `FixedBitSet.set` | fn | `pub fn FixedBitSet.set(self: &mut Self, bit: usize, value: bool)` | Sets `bit` to `value` (panics if `value` is `true` and `bit >= BITS`). |
+| `FixedBitSet.toggle` | fn | `pub fn FixedBitSet.toggle(self: &mut Self, bit: usize): bool` | Flips `bit` (panics unless `bit < BITS`) and returns its new state. |
+| `FixedBitSet.clear` | fn | `pub fn FixedBitSet.clear(self: &mut Self)` | Clears every bit to zero. |
+| `FixedBitSet.fill` | fn | `pub fn FixedBitSet.fill(self: &mut Self)` | Sets all valid bits in `0..BITS` while leaving unused high tail bits zero. |
+| `FixedBitSet.first_one` | fn | `pub fn FixedBitSet.first_one(self: &Self): usize?` | Index of the smallest set bit, or `null` when empty. |
+| `FixedBitSet.last_one` | fn | `pub fn FixedBitSet.last_one(self: &Self): usize?` | Index of the largest set bit, or `null` when empty. |
+| `FixedBitSet.eq` | fn | `pub fn FixedBitSet.eq(self: &Self, other: &Self): bool` | Exact word-wise equality across all `(BITS + 63) / 64` words. |
+| `FixedBitSet.is_subset` | fn | `pub fn FixedBitSet.is_subset(self: &Self, other: &FixedBitSet<BITS>): bool` | True when every bit in `self` is also set in `other`. |
+| `FixedBitSet.is_superset` | fn | `pub fn FixedBitSet.is_superset(self: &Self, other: &FixedBitSet<BITS>): bool` | True when every bit in `other` is also set in `self`. |
+| `FixedBitSet.is_disjoint` | fn | `pub fn FixedBitSet.is_disjoint(self: &Self, other: &FixedBitSet<BITS>): bool` | True when `self` and `other` share no set bit. |
+| `FixedBitSet.union_with` | fn | `pub fn FixedBitSet.union_with(self: &mut Self, other: &FixedBitSet<BITS>)` | Computes `self \|= other` in place. |
+| `FixedBitSet.intersect_with` | fn | `pub fn FixedBitSet.intersect_with(self: &mut Self, other: &FixedBitSet<BITS>)` | Computes `self &= other` in place. |
+| `FixedBitSet.difference_with` | fn | `pub fn FixedBitSet.difference_with(self: &mut Self, other: &FixedBitSet<BITS>)` | Computes `self &= ~other` in place. |
+| `FixedBitSet.symmetric_difference_with` | fn | `pub fn FixedBitSet.symmetric_difference_with(self: &mut Self, other: &FixedBitSet<BITS>)` | Computes `self ^= other` in place. |
+| `FixedBitSet.iter` | fn | `pub fn FixedBitSet.iter(self: &Self): FixedBitSetIter from self` | Iterator yielding set bit indices in ascending order (`for (bit in bs.iter())`). |
+| `FixedBitSetIter` | ref struct | `pub ref struct FixedBitSetIter impl iter::Iterator` | Iterator yielding set bit indices in ascending order (`FixedBitSet.iter`). |
+| `FixedBitSetIter.next` | fn | `pub fn FixedBitSetIter.next(self: &mut Self): usize?` | Yields the next smallest set bit index, or `null` at the end. |
+
 ## `std::collection::frozen`
 
 | Item | Kind | Signature | Doc |
@@ -602,6 +644,41 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SymmetricDifference` | ref struct | `pub ref struct SymmetricDifference<T: hash::Hash + ops::Eq> impl iter::Iterator` | Iterator over the values in one set or the other, but not both (`Set.symmetric_difference`). |
 | `SymmetricDifference.next` | fn | `pub fn SymmetricDifference.next(self: &mut Self): &T? from self.pair` | The next value present in exactly one of the two sets, or `null` at the end. |
 
+## `std::collection::inline_list`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Full` | struct | `pub struct Full impl ops::Eq` | Error returned by fallible `InlineList` insertion when the buffer has reached capacity `N`. |
+| `Full.eq` | fn | `pub fn Full.eq(self: &Self, other: &Self): bool` | All `Full` values are identical. |
+| `InlineList` | struct | `pub struct InlineList<linear T, const N: usize> impl ops::Index, ops::IndexMut` | A fixed-capacity list storing up to `N` elements inline (`Uninit<T[N]>`). |
+| `InlineList.new` | fn | `pub fn InlineList.new(): Self` | An empty fixed-capacity list with space for `N` elements inline. |
+| `InlineList.len` | fn | `pub fn InlineList.len(self: &Self): usize` | The number of elements currently stored. |
+| `InlineList.capacity` | fn | `pub fn InlineList.capacity(self: &Self): usize` | The fixed capacity `N`. |
+| `InlineList.remaining` | fn | `pub fn InlineList.remaining(self: &Self): usize` | Number of free slots remaining before reaching capacity `N`. |
+| `InlineList.is_empty` | fn | `pub fn InlineList.is_empty(self: &Self): bool` | True when the list holds zero elements. |
+| `InlineList.is_full` | fn | `pub fn InlineList.is_full(self: &Self): bool` | True when `len() == capacity()`. |
+| `InlineList.push` | fn | `pub fn InlineList.push(self: &mut Self, value: T)` | Appends `value`. |
+| `InlineList.try_push` | fn | `pub fn InlineList<T, const N: usize>.try_push(self: &mut Self, value: T) fails Full` | Appends `value` if room remains, else drops `value` and returns `Full` (D-R5c.15). |
+| `InlineList.pop` | fn | `pub fn InlineList.pop(self: &mut Self): T?` | Removes and returns the last element, or `null` when empty. |
+| `InlineList.get` | fn | `pub fn InlineList.get(self: &Self, i: usize): &T? from self` | Shared reference to element `i`, or `null` if out of bounds. |
+| `InlineList.get_mut` | fn | `pub fn InlineList.get_mut(self: &mut Self, i: usize): &mut T? from self` | Mutable reference to element `i`, or `null` if out of bounds. |
+| `InlineList.first` | fn | `pub fn InlineList.first(self: &Self): &T? from self` | Shared reference to the first element, or `null` when empty. |
+| `InlineList.last` | fn | `pub fn InlineList.last(self: &Self): &T? from self` | Shared reference to the last element, or `null` when empty. |
+| `InlineList.insert` | fn | `pub fn InlineList.insert(self: &mut Self, index: usize, value: T)` | Inserts `value` at `index`, shifting trailing elements right. |
+| `InlineList.try_insert` | fn | `pub fn InlineList<T, const N: usize>.try_insert(self: &mut Self, index: usize, value: T) fails Full` | Inserts `value` at `index`; drops `value` and returns `Full` if already full. |
+| `InlineList.remove` | fn | `pub fn InlineList.remove(self: &mut Self, index: usize): T` | Removes and returns element `index`, shifting trailing elements left. |
+| `InlineList.swap_remove` | fn | `pub fn InlineList.swap_remove(self: &mut Self, index: usize): T` | Removes and returns element `index` by swapping in the last element in O(1). |
+| `InlineList.truncate` | fn | `pub fn InlineList<T, const N: usize>.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, first to last. |
+| `InlineList.clear` | fn | `pub fn InlineList<T, const N: usize>.clear(self: &mut Self)` | Drops all elements, first to last, leaving capacity `N` ready for reuse. |
+| `InlineList.as_slice` | fn | `pub fn InlineList<T, const N: usize>.as_slice(self: &Self): Slice<T> from self` | Shared slice view of initialized elements. |
+| `InlineList.as_mut_slice` | fn | `pub fn InlineList<T, const N: usize>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | Mutable slice view of initialized elements. |
+| `InlineList.iter` | fn | `pub fn InlineList<T, const N: usize>.iter(self: &Self): slice::SliceIter<T> from self` | Iterator over shared element references. |
+| `InlineList.iter_mut` | fn | `pub fn InlineList<T, const N: usize>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self` | Iterator over mutable element references. |
+| `InlineList.eq` | fn | `pub fn InlineList<T: ops::Eq, const N: usize>.eq(self: &Self, other: &Self): bool` | Element-wise equality over initialized elements. |
+| `InlineList.index` | fn | `pub fn InlineList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics unless `i < len()`. |
+| `InlineList.index_mut` | fn | `pub fn InlineList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics unless `i < len()`. |
+| `InlineList.destroy_empty` | fn | `pub fn InlineList.destroy_empty(self: Self)` | Consumes an empty `InlineList` (required to terminate a list of linear `T`). |
+
 ## `std::collection::ordered_map`
 
 | Item | Kind | Signature | Doc |
@@ -706,6 +783,49 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OrderedSetSymmetricDifference` | ref struct | `pub ref struct OrderedSetSymmetricDifference<T: ops::Eq + ops::Order> impl iter::Iterator` | Lazy ascending iterator over elements in `self` or `other` but not both. |
 | `OrderedSet.symmetric_difference` | fn | `pub fn OrderedSet.symmetric_difference(self: &Self, other: &OrderedSet<T>): OrderedSetSymmetricDifference<T> from self, other` | Returns a lazy zero-alloc symmetric-difference iterator (`self △ other`) in ascending order. |
 | `OrderedSetSymmetricDifference.next` | fn | `pub fn OrderedSetSymmetricDifference.next(self: &mut Self): &T? from self.pair` | Returns the next element in `self △ other` in ascending order, or `null`. |
+
+## `std::collection::small_list`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SmallList` | struct | `pub struct SmallList<linear T, const N: usize> impl ops::Index, ops::IndexMut` | A contiguous list storing up to `N` elements inline before spilling to `alloc`. |
+| `SmallList.new` | fn | `pub fn SmallList.new(): Self` | An empty list using the global heap when spilled; zero allocations while `len() <= N`. |
+| `SmallList.new_in` | fn | `pub fn SmallList.new_in(allocator: AllocRef): Self` | An empty list using `allocator` when spilled; zero allocations while `len() <= N`. |
+| `SmallList.using` | fn | `pub fn SmallList.using(allocator: AllocRef): Self` | Alias matching `ArrayList.using(allocator)`. |
+| `SmallList.try_with_capacity_in` | fn | `pub fn SmallList.try_with_capacity_in(cap: usize, allocator: AllocRef): Self fails AllocError` | An empty list backed by `allocator` with room for at least `cap` elements. |
+| `SmallList.with_capacity_in` | fn | `pub fn SmallList.with_capacity_in(cap: usize, allocator: AllocRef): Self` | `try_with_capacity_in`; stops the program on allocation failure. |
+| `SmallList.try_with_capacity` | fn | `pub fn SmallList.try_with_capacity(cap: usize): Self fails AllocError` | An empty list on the global heap with room for at least `cap` elements. |
+| `SmallList.with_capacity` | fn | `pub fn SmallList.with_capacity(cap: usize): Self` | `try_with_capacity`; stops the program on allocation failure. |
+| `SmallList.len` | fn | `pub fn SmallList.len(self: &Self): usize` | Number of elements stored. |
+| `SmallList.capacity` | fn | `pub fn SmallList.capacity(self: &Self): usize` | Current capacity without reallocation (`N` while inline, or heap capacity when spilled). |
+| `SmallList.is_empty` | fn | `pub fn SmallList.is_empty(self: &Self): bool` | True when `len() == 0`. |
+| `SmallList.is_spilled` | fn | `pub fn SmallList.is_spilled(self: &Self): bool` | True when elements have spilled onto a heap-allocated buffer. |
+| `SmallList.allocator` | fn | `pub fn SmallList.allocator(self: &Self): &AllocRef from self` | The allocator used for heap spills. |
+| `SmallList.try_reserve` | fn | `pub fn SmallList.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Ensures room for at least `additional` more elements, spilling from inline storage to heap on first growth past `N`. |
+| `SmallList.reserve` | fn | `pub fn SmallList.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program on allocation failure. |
+| `SmallList.push_within_capacity` | fn | `pub fn SmallList.push_within_capacity(self: &mut Self, value: T)` | Appends `value` without allocating (`len() < capacity()` required). |
+| `SmallList.try_push` | fn | `pub fn SmallList<T, const N: usize>.try_push(self: &mut Self, value: T) fails AllocError` | Appends `value`, spilling or growing on demand; on failure `self` is unchanged and `value` is dropped. |
+| `SmallList.push` | fn | `pub fn SmallList.push(self: &mut Self, value: T)` | Appends `value`, spilling or growing on demand; stops on allocation failure. |
+| `SmallList.pop` | fn | `pub fn SmallList.pop(self: &mut Self): T?` | Removes and returns the last element, or `null` when empty. |
+| `SmallList.get` | fn | `pub fn SmallList.get(self: &Self, i: usize): &T? from self` | Shared reference to element `i`, or `null` if out of bounds. |
+| `SmallList.get_mut` | fn | `pub fn SmallList.get_mut(self: &mut Self, i: usize): &mut T? from self` | Mutable reference to element `i`, or `null` if out of bounds. |
+| `SmallList.first` | fn | `pub fn SmallList.first(self: &Self): &T? from self` | Shared reference to the first element, or `null` when empty. |
+| `SmallList.last` | fn | `pub fn SmallList.last(self: &Self): &T? from self` | Shared reference to the last element, or `null` when empty. |
+| `SmallList.try_insert` | fn | `pub fn SmallList<T, const N: usize>.try_insert(self: &mut Self, index: usize, value: T) fails AllocError` | Inserts `value` at `index`, spilling or growing if needed; on failure `self` is unchanged. |
+| `SmallList.insert` | fn | `pub fn SmallList.insert(self: &mut Self, index: usize, value: T)` | Inserts `value` at `index`, spilling or growing if needed; panics on allocation failure. |
+| `SmallList.remove` | fn | `pub fn SmallList.remove(self: &mut Self, index: usize): T` | Removes and returns element `index`, shifting trailing elements left. |
+| `SmallList.swap_remove` | fn | `pub fn SmallList.swap_remove(self: &mut Self, index: usize): T` | Removes and returns element `index` by swapping in the last element in O(1). |
+| `SmallList.truncate` | fn | `pub fn SmallList<T, const N: usize>.truncate(self: &mut Self, n: usize)` | Keeps the first `n` elements and drops the rest, first to last. |
+| `SmallList.clear` | fn | `pub fn SmallList<T, const N: usize>.clear(self: &mut Self)` | Drops all elements, first to last; retains current capacity. |
+| `SmallList.shrink_to_fit` | fn | `pub fn SmallList.shrink_to_fit(self: &mut Self)` | Moves elements back inline and frees the heap block if `is_spilled() && len() <= N`, else attempts to shrink the heap block to `len()`. |
+| `SmallList.as_slice` | fn | `pub fn SmallList<T, const N: usize>.as_slice(self: &Self): Slice<T> from self` | Shared slice view of elements. |
+| `SmallList.as_mut_slice` | fn | `pub fn SmallList<T, const N: usize>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | Mutable slice view of elements. |
+| `SmallList.iter` | fn | `pub fn SmallList<T, const N: usize>.iter(self: &Self): slice::SliceIter<T> from self` | Iterator over shared element references. |
+| `SmallList.iter_mut` | fn | `pub fn SmallList<T, const N: usize>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self` | Iterator over mutable element references. |
+| `SmallList.eq` | fn | `pub fn SmallList<T: ops::Eq, const N: usize>.eq(self: &Self, other: &Self): bool` | Element-wise equality regardless of whether either list has spilled. |
+| `SmallList.index` | fn | `pub fn SmallList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics unless `i < len()`. |
+| `SmallList.index_mut` | fn | `pub fn SmallList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics unless `i < len()`. |
+| `SmallList.destroy_empty` | fn | `pub fn SmallList.destroy_empty(self: Self)` | Consumes an empty `SmallList` (required for linear `T`), freeing any heap block. |
 
 ## `std::compress`
 
