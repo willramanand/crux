@@ -5,10 +5,16 @@
 //   - E0100 import the pub symbol, one action per workspace candidate;
 //   - E0104 `let` -> `var` on the binding the immutable place names;
 //   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
+//   - E0205 insert explicit `move` on a noncopyable value;
+//   - E0301 `discard` an unhandled Result statement, or propagate with `try` in a `fails` fn;
 //   - E0111 make the private declaration `pub` (only inside the workspace roots / open files);
-//   - E0108 `return` stub, E0101 start rename, E0110 import the module, E0102 numeric `as` (D278);
+//   - E0108 `return` stub, E0101 start rename, E0110 import the module;
+//   - E0102 numeric `as` (D278), `ok(...)`/`err(...)` Result wrap, `&`/`&mut`/`*` ref/deref;
+//   - E0412 `fn` / `type` / `const` requirement stubs on list and statement conformances;
+//   - E0830 / E0601 wrap enclosing statement in `unsafe { ... }`;
 //   - E0311 remove the unreachable / duplicate arm, E0006 close the block comment at EOF (D346);
-//   - doc warnings: W0701 `///` -> `//`, W0703 / W0707 / E0702 remove the tag (D377).
+//   - lint & doc warnings: W0920 range `for`, W0921 redundant cast, W0922 unused import,
+//     W0701 `///` -> `//`, W0703 / W0707 / E0702 remove the tag (D377).
 #include "server.hpp"
 #include "text_scan.hpp"
 #include "workspace.hpp"
@@ -112,6 +118,292 @@ size_t line_end(const std::string& text, size_t at) {
         return text.size();
     }
     return end > 0 && text[end - 1] == '\r' ? end - 1 : end;
+}
+// True when `keyword` ends at `before` (after skipping whitespace) as a whole word.
+bool keyword_before(const std::string& text, size_t at, std::string_view keyword) {
+    while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1]))) {
+        --at;
+    }
+    const auto n = keyword.size();
+    return at >= n && text.compare(at - n, n, keyword) == 0 &&
+           (at == n || !identifier_char(text[at - n - 1]));
+}
+// True when `written` is a self-contained primary/postfix or parenthesized expression, so
+// prefix `&`/`&mut`/`*` or suffix `as` cannot bind across an unparenthesized binary/unary op.
+bool is_primary_expr(std::string_view written) {
+    if (written.empty() || (!identifier_char(written.front()) && written.front() != '(')) {
+        return false;
+    }
+    int depth = 0;
+    bool in_quote = false;
+    char quote = '\0';
+    bool escaped = false;
+    for (const char c : written) {
+        if (in_quote) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == quote) {
+                in_quote = false;
+            }
+            continue;
+        }
+        if (depth > 0 && (c == '"' || c == '\'')) {
+            in_quote = true;
+            quote = c;
+            continue;
+        }
+        depth += (c == '(' || c == '[') - (c == ')' || c == ']');
+        if (depth < 0) {
+            return false;
+        }
+        if (depth == 0 && !identifier_char(c) &&
+            std::string_view(".:()[]").find(c) == std::string_view::npos) {
+            return false;
+        }
+    }
+    return depth == 0 && !in_quote &&
+           (identifier_char(written.back()) || written.back() == ')' || written.back() == ']');
+}
+// Strip `"Alias (= Actual)"` wrapper produced by checker's `display(type)`.
+std::string_view unwrap_alias(std::string_view type) {
+    if (type.ends_with(')')) {
+        if (const auto eq = type.find(" (= "); eq != std::string_view::npos) {
+            return type.substr(eq + 4, type.size() - eq - 5);
+        }
+    }
+    return type;
+}
+// Split `"expected <TARGET>, found <FOUND>[; <advice>]"` into `(target, found)`.
+std::optional<std::pair<std::string_view, std::string_view>>
+parse_expected_found(std::string_view message) {
+    if (!message.starts_with("expected ")) {
+        return std::nullopt;
+    }
+    const auto found_pos = message.find(", found ");
+    if (found_pos == std::string_view::npos || found_pos < 9) {
+        return std::nullopt;
+    }
+    auto expected_t = message.substr(9, found_pos - 9);
+    auto found_t = message.substr(found_pos + 8);
+    int depth = 0;
+    for (size_t i = 0; i + 1 < found_t.size(); ++i) {
+        const char c = found_t[i];
+        if (c == '<' || c == '(' || c == '[') {
+            ++depth;
+        } else if ((c == '>' || c == ')' || c == ']') && depth > 0) {
+            --depth;
+        } else if (depth == 0 && c == ';' && found_t[i + 1] == ' ') {
+            found_t = found_t.substr(0, i);
+            break;
+        }
+    }
+    return std::pair{unwrap_alias(expected_t), unwrap_alias(found_t)};
+}
+// Split `"Result<T, E>"` into `(T, E)` at top-level comma.
+std::optional<std::pair<std::string_view, std::string_view>>
+split_result_type(std::string_view type) {
+    if (!type.starts_with("Result<") || !type.ends_with('>')) {
+        return std::nullopt;
+    }
+    const auto inner = type.substr(7, type.size() - 8);
+    int depth = 0;
+    for (size_t i = 0; i < inner.size(); ++i) {
+        const char c = inner[i];
+        if (c == '<' || c == '(' || c == '[') {
+            ++depth;
+        } else if ((c == '>' || c == ')' || c == ']') && depth > 0) {
+            --depth;
+        } else if (c == ',' && depth == 0) {
+            auto ok_t = inner.substr(0, i);
+            auto err_t = inner.substr(i + 1);
+            while (!ok_t.empty() && std::isspace(static_cast<unsigned char>(ok_t.back()))) {
+                ok_t.remove_suffix(1);
+            }
+            while (!err_t.empty() && std::isspace(static_cast<unsigned char>(err_t.front()))) {
+                err_t.remove_prefix(1);
+            }
+            if (!ok_t.empty() && !err_t.empty()) {
+                return std::pair{ok_t, err_t};
+            }
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+bool is_plain_int_literal(std::string_view s) {
+    if (s.empty()) {
+        return false;
+    }
+    size_t i = 0;
+    bool hex = false;
+    if (s.starts_with("0x") || s.starts_with("0b")) {
+        hex = s[1] == 'x';
+        i = 2;
+        if (i == s.size()) {
+            return false;
+        }
+    }
+    for (; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '_') {
+            continue;
+        }
+        const bool ok =
+            (c >= '0' && c <= '9') || (hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+bool is_int_type_name(std::string_view t) {
+    return t == "i8" || t == "i16" || t == "i32" || t == "i64" || t == "i128" || t == "isize" ||
+           t == "u8" || t == "u16" || t == "u32" || t == "u64" || t == "u128" || t == "usize";
+}
+struct EnclosingStmt {
+    const Function* function = nullptr;
+    const Stmt* stmt = nullptr;
+    bool in_unsafe = false;
+};
+std::optional<EnclosingStmt> find_enclosing_stmt(const Stmt* s, Span target, bool in_unsafe,
+                                                 const std::string& text);
+std::optional<EnclosingStmt> find_enclosing_stmt_in_expr(const Expr* e, Span target, bool in_unsafe,
+                                                         const std::string& text) {
+    if (!e) {
+        return std::nullopt;
+    }
+    for (const auto& arg : e->args) {
+        if (auto found = find_enclosing_stmt_in_expr(arg.get(), target, in_unsafe, text)) {
+            return found;
+        }
+    }
+    for (const auto& arm : e->arms) {
+        if (auto found = find_enclosing_stmt_in_expr(arm->guard.get(), target, in_unsafe, text)) {
+            return found;
+        }
+        if (auto found = find_enclosing_stmt_in_expr(arm->expr.get(), target, in_unsafe, text)) {
+            return found;
+        }
+        if (auto found = find_enclosing_stmt(arm->body.get(), target, in_unsafe, text)) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+// Innermost wrappable statement enclosing `target`, skipping synthetic parser wrappers.
+std::optional<EnclosingStmt> find_enclosing_stmt(const Stmt* s, Span target, bool in_unsafe,
+                                                 const std::string& text) {
+    if (!s || target.start < s->span.start || target.end > s->span.end || s->destructure_part ||
+        s->destructure_end || (s->kind == Stmt::Binding && s->name.starts_with('$'))) {
+        return std::nullopt;
+    }
+    const bool next_unsafe = in_unsafe || s->unsafe_block;
+    if (s->range_for || s->for_in) {
+        if (!s->statements.empty() && s->statements.back() && s->statements.back()->body &&
+            !s->statements.back()->body->statements.empty()) {
+            const auto* user = s->statements.back()->body->statements.back().get();
+            if (auto found = find_enclosing_stmt(user, target, next_unsafe, text)) {
+                return found;
+            }
+        }
+        return EnclosingStmt{nullptr, s, next_unsafe};
+    }
+    if (s->kind == Stmt::Block) {
+        for (const auto& child : s->statements) {
+            if (auto found = find_enclosing_stmt(child.get(), target, next_unsafe, text)) {
+                return found;
+            }
+        }
+        return std::nullopt;
+    }
+    if (s->kind == Stmt::If || s->kind == Stmt::IfLet || s->kind == Stmt::While ||
+        s->kind == Stmt::For || s->kind == Stmt::ConstFor) {
+        for (const auto* branch : {s->body.get(), s->otherwise.get()}) {
+            if (auto found = find_enclosing_stmt(branch, target, next_unsafe, text)) {
+                return found;
+            }
+        }
+        return EnclosingStmt{nullptr, s, next_unsafe};
+    }
+    if (s->kind == Stmt::Match) {
+        if (auto found = find_enclosing_stmt_in_expr(s->expr.get(), target, next_unsafe, text)) {
+            return found;
+        }
+        const bool synthetic_while_if_let = s->if_let_pattern && s->span.start + 3 <= text.size() &&
+                                            text.compare(s->span.start, 3, "let") == 0;
+        if (synthetic_while_if_let) {
+            return std::nullopt;
+        }
+        return EnclosingStmt{nullptr, s, next_unsafe};
+    }
+    for (const auto* e : {s->expr.get(), s->condition.get(), s->place.get()}) {
+        if (auto found = find_enclosing_stmt_in_expr(e, target, next_unsafe, text)) {
+            return found;
+        }
+    }
+    const bool tail_expr =
+        s->kind == Stmt::Expression &&
+        (s->span.end == 0 || s->span.end > text.size() || text[s->span.end - 1] != ';');
+    if (tail_expr) {
+        return std::nullopt;
+    }
+    return EnclosingStmt{nullptr, s, next_unsafe};
+}
+std::optional<EnclosingStmt> find_stmt_in_module(const Module& module, Span target,
+                                                 const std::string& text) {
+    for (const auto& function : module.functions) {
+        if (auto found = find_enclosing_stmt(function.body.get(), target, false, text)) {
+            found->function = &function;
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+std::string assoc_const_zero(const Type& t) {
+    if (t.form == Type::Optional) {
+        return "null";
+    }
+    if (t.form == Type::Named) {
+        if (t.name == "bool") {
+            return "false";
+        }
+        if (t.character()) {
+            return "'a'";
+        }
+        if (t.integer()) {
+            return "0";
+        }
+        if (t.floating()) {
+            return "0.0";
+        }
+        if (t.string_view()) {
+            return "\"\"";
+        }
+    }
+    return "...";
+}
+std::vector<std::pair<Span, std::string>> unsafe_wrap_edits(const std::string& text,
+                                                            Span stmt_span) {
+    const std::string_view stmt(text.data() + stmt_span.start, stmt_span.end - stmt_span.start);
+    if (stmt.find('\n') == std::string_view::npos) {
+        return {{Span{stmt_span.start, stmt_span.start}, "unsafe { "},
+                {Span{stmt_span.end, stmt_span.end}, " }"}};
+    }
+    const auto indent = line_indent(text, stmt_span.start);
+    std::vector<std::pair<Span, std::string>> edits;
+    edits.push_back({Span{stmt_span.start, stmt_span.start}, "unsafe {\n" + indent + "    "});
+    for (size_t i = stmt_span.start; i < stmt_span.end; ++i) {
+        if (text[i] == '\n') {
+            const size_t next = i + 1;
+            if (next < stmt_span.end && text[next] != '\n' && text[next] != '\r') {
+                edits.push_back({Span{next, next}, "    "});
+            }
+        }
+    }
+    edits.push_back({Span{stmt_span.end, stmt_span.end}, "\n" + indent + "}"});
+    return edits;
 }
 } // namespace
 
@@ -363,6 +655,76 @@ Json Server::code_actions(Document& document, const Json& params) {
                        {{Span{place.at, place.at}, place.line("import " + path + ';')}},
                        paths.size() == 1);
             }
+        } else if (diagnostic.code == "E0205" && span.start < span.end && span.end <= text.size() &&
+                   (message == "an existing noncopyable value requires explicit move" ||
+                    message.starts_with("noncopyable fields/payloads require move"))) {
+            const std::string_view written(text.data() + span.start, span.end - span.start);
+            const bool already_moved =
+                keyword_before(text, span.start, "move") ||
+                (written.starts_with("move") && written.size() > 4 && !identifier_char(written[4]));
+            if (!already_moved && text[span.start] != '*') {
+                action("Insert explicit 'move'", source.path, text,
+                       {{Span{span.start, span.start}, "move "}}, true);
+            }
+        } else if (diagnostic.code == "E0301" && root && span.start < span.end &&
+                   span.end <= text.size() &&
+                   (message ==
+                        "a result must be handled, propagated, returned, or explicitly discarded" ||
+                    message ==
+                        "the result of this match must be handled or explicitly discarded")) {
+            const auto found = find_stmt_in_module(root->module, span, text);
+            if (!found || !found->function || !found->stmt ||
+                found->stmt->span.start != span.start || found->stmt->span.end != span.end ||
+                (found->stmt->kind != Stmt::Expression && found->stmt->kind != Stmt::Match) ||
+                (found->stmt->expr && found->stmt->expr->yield_value) ||
+                keyword_before(text, span.start, "discard") ||
+                keyword_before(text, span.start, "try")) {
+                continue;
+            }
+            const bool needs_semi = found->stmt->kind == Stmt::Match && text[span.end - 1] != ';';
+            const bool can_try = found->function->result.form == Type::Result &&
+                                 found->function->result.error && found->stmt->expr &&
+                                 found->stmt->expr->type.form == Type::Result;
+            if (can_try) {
+                std::vector<std::pair<Span, std::string>> try_edits{
+                    {Span{span.start, span.start}, "try "}};
+                if (needs_semi) {
+                    try_edits.push_back({Span{span.end, span.end}, ";"});
+                }
+                action("Propagate error with 'try'", source.path, text, std::move(try_edits), true);
+            }
+            std::vector<std::pair<Span, std::string>> discard_edits{
+                {Span{span.start, span.start}, "discard "}};
+            if (needs_semi) {
+                discard_edits.push_back({Span{span.end, span.end}, ";"});
+            }
+            action("Discard the result", source.path, text, std::move(discard_edits), !can_try);
+        } else if ((diagnostic.code == "E0830" || diagnostic.code == "E0601") && root &&
+                   message.find("requires an `unsafe { }` block") != std::string::npos) {
+            const auto found = find_stmt_in_module(root->module, span, text);
+            if (!found || !found->stmt || found->in_unsafe) {
+                continue;
+            }
+            const auto stmt_span = found->stmt->span;
+            if (stmt_span.start >= stmt_span.end || stmt_span.end > text.size()) {
+                continue;
+            }
+            const std::string_view stmt_view(text.data() + stmt_span.start,
+                                             stmt_span.end - stmt_span.start);
+            if (stmt_view.starts_with("unsafe") && stmt_view.size() > 6 &&
+                !identifier_char(stmt_view[6])) {
+                continue;
+            }
+            auto before = stmt_span.start;
+            while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
+                --before;
+            }
+            if (before > 0 && text[before - 1] == '{' &&
+                keyword_before(text, before - 1, "unsafe")) {
+                continue;
+            }
+            action("Wrap statement in 'unsafe { ... }'", source.path, text,
+                   unsafe_wrap_edits(text, stmt_span), true);
         } else if (diagnostic.code == "E0204" && message.starts_with("ambiguous returned borrow") &&
                    root) {
             // One `from NAME` per borrowed input, before the body's `{` (D215, D254).
@@ -402,16 +764,7 @@ Json Server::code_actions(Document& document, const Json& params) {
                 continue;
             }
             // `if let` / `while let` bind patterns, not `let` statements.
-            auto before = at - 3;
-            while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
-                --before;
-            }
-            const auto keyword_before = [&](std::string_view keyword) {
-                const auto n = keyword.size();
-                return before >= n && text.compare(before - n, n, keyword) == 0 &&
-                       (before == n || !identifier_char(text[before - n - 1]));
-            };
-            if (keyword_before("if") || keyword_before("while")) {
+            if (keyword_before(text, at - 3, "if") || keyword_before(text, at - 3, "while")) {
                 continue;
             }
             action("Make '" +
@@ -547,6 +900,131 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Convert to " + width + " with 'as'", source.path, text,
                    {{Span{span.end, span.end}, " as " + width}}, true);
+        } else if (diagnostic.code == "E0102" && span.start < span.end && span.end <= text.size()) {
+            const std::string_view written(text.data() + span.start, span.end - span.start);
+            if (message == "results are constructed with ok(...) or err(...)" && root &&
+                analysis->program && analysis->program->enumerations) {
+                const auto found = find_stmt_in_module(root->module, span, text);
+                if (found && found->function && found->stmt && found->stmt->kind == Stmt::Return &&
+                    found->function->result.form == Type::Result &&
+                    found->function->result.element && found->function->result.error) {
+                    const auto matches_variant = [&](const Type& t) {
+                        if (t.form != Type::Named) {
+                            return false;
+                        }
+                        const auto it = analysis->program->enumerations->find(t.name);
+                        const auto dot = written.rfind('.');
+                        if (it == analysis->program->enumerations->end() ||
+                            dot == std::string_view::npos) {
+                            return false;
+                        }
+                        if (dot > 0) {
+                            auto enum_part = written.substr(0, dot);
+                            if (const auto sep = enum_part.rfind("::");
+                                sep != std::string_view::npos) {
+                                enum_part.remove_prefix(sep + 2);
+                            }
+                            const auto& full = it->second->name;
+                            const auto short_pos = full.rfind('.');
+                            const std::string_view short_name =
+                                short_pos == std::string::npos
+                                    ? std::string_view(full)
+                                    : std::string_view(full).substr(short_pos + 1);
+                            if (enum_part != short_name) {
+                                return false;
+                            }
+                        }
+                        auto var_part = written.substr(dot + 1);
+                        if (const auto brace = var_part.find('{');
+                            brace != std::string_view::npos) {
+                            var_part = var_part.substr(0, brace);
+                        }
+                        while (!var_part.empty() &&
+                               std::isspace(static_cast<unsigned char>(var_part.back()))) {
+                            var_part.remove_suffix(1);
+                        }
+                        return std::ranges::any_of(it->second->variants, [&](const Variant& v) {
+                            return v.name == var_part;
+                        });
+                    };
+                    const bool match_ok = matches_variant(*found->function->result.element);
+                    const bool match_err = matches_variant(*found->function->result.error);
+                    if (match_ok) {
+                        action("Wrap in 'ok(...)'", source.path, text,
+                               {{Span{span.start, span.start}, "ok("},
+                                {Span{span.end, span.end}, ")"}},
+                               !match_err);
+                    }
+                    if (match_err) {
+                        action("Wrap in 'err(...)'", source.path, text,
+                               {{Span{span.start, span.start}, "err("},
+                                {Span{span.end, span.end}, ")"}},
+                               !match_ok);
+                    }
+                }
+                continue;
+            }
+            const auto types = parse_expected_found(message);
+            if (!types) {
+                continue;
+            }
+            const auto [expected_t, found_t] = *types;
+            if (const auto res = split_result_type(expected_t)) {
+                const auto [ok_t, err_t] = *res;
+                const bool match_ok =
+                    found_t == ok_t ||
+                    (found_t == "i32" && is_plain_int_literal(written) && is_int_type_name(ok_t));
+                const bool match_err =
+                    found_t == err_t ||
+                    (found_t == "i32" && is_plain_int_literal(written) && is_int_type_name(err_t));
+                if (match_ok) {
+                    action("Wrap in 'ok(...)'", source.path, text,
+                           {{Span{span.start, span.start}, "ok("}, {Span{span.end, span.end}, ")"}},
+                           !match_err);
+                }
+                if (match_err) {
+                    action(
+                        "Wrap in 'err(...)'", source.path, text,
+                        {{Span{span.start, span.start}, "err("}, {Span{span.end, span.end}, ")"}},
+                        !match_ok);
+                }
+            } else if (is_primary_expr(written)) {
+                auto before = span.start;
+                while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1]))) {
+                    --before;
+                }
+                auto after = span.end;
+                while (after < text.size() &&
+                       std::isspace(static_cast<unsigned char>(text[after]))) {
+                    ++after;
+                }
+                const bool prefixed =
+                    (before > 0 && (text[before - 1] == '&' || text[before - 1] == '*')) ||
+                    keyword_before(text, span.start, "mut");
+                const bool postfix_after =
+                    after < text.size() && (text[after] == '.' || text[after] == '(' ||
+                                            text[after] == '[' || text[after] == ':');
+                const bool literal = (written.front() >= '0' && written.front() <= '9') ||
+                                     written == "true" || written == "false" || written == "null";
+                if (prefixed || postfix_after) {
+                    continue;
+                }
+                if (expected_t.starts_with('&') && !expected_t.starts_with("&mut ") &&
+                    expected_t.substr(1) == found_t) {
+                    action("Borrow with '&'", source.path, text,
+                           {{Span{span.start, span.start}, "&"}}, true);
+                } else if (expected_t.starts_with("&mut ") && expected_t.substr(5) == found_t &&
+                           !literal && written.back() != ')') {
+                    action("Borrow mutably with '&mut'", source.path, text,
+                           {{Span{span.start, span.start}, "&mut "}}, true);
+                } else if (!literal &&
+                           ((found_t.starts_with('&') && !found_t.starts_with("&mut ") &&
+                             found_t.substr(1) == expected_t) ||
+                            (found_t.starts_with("&mut ") && found_t.substr(5) == expected_t))) {
+                    action("Dereference with '*'", source.path, text,
+                           {{Span{span.start, span.start}, "*"}}, true);
+                }
+            }
         } else if (diagnostic.code == "E0311" && span.start < span.end) {
             // The arm span runs to its trailing comma; an arm alone on its line(s) takes the
             // whole lines with it.
@@ -626,69 +1104,90 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Remove the unreachable match arm", source.path, text, {{Span{start, end}, ""}},
                    true);
-        } else if (diagnostic.code == "E0412" && root && analysis->program &&
-                   message.find(" is missing method '") != std::string::npos) {
-            // IS1 C3: `S impl I is missing method 'm'; define `fn S.m`` -> a stub of the
-            // requirement's signature (Self -> S; `Self.Name` kept: it resolves in `fn S.m`),
-            // after the declaration holding the list (or the statement).
+        } else if (diagnostic.code == "E0412" && root && analysis->program) {
+            enum class MissingKind { Method, AssocType, AssocConst };
+            std::optional<MissingKind> kind;
+            size_t missing = std::string::npos;
+            std::optional<std::string> name;
+            const auto match_missing = [&](std::string_view marker, std::string_view prefix,
+                                           MissingKind k) {
+                if (const auto pos = message.find(marker); pos != std::string::npos) {
+                    kind = k;
+                    missing = pos;
+                    name = quoted_after(message.substr(pos + 1), prefix);
+                    return true;
+                }
+                return false;
+            };
+            if (!match_missing(" is missing method '", "is missing method ", MissingKind::Method) &&
+                !match_missing(" is missing associated type '", "is missing associated type ",
+                               MissingKind::AssocType) &&
+                !match_missing(" is missing associated constant '",
+                               "is missing associated constant ", MissingKind::AssocConst)) {
+                continue;
+            }
             const auto impl = message.find(" impl ");
-            const auto missing = message.find(" is missing method '");
-            const auto define = message.find("define `fn ");
-            const auto name = quoted_after(message.substr(missing + 1), "is missing method ");
             if (impl == std::string::npos || impl > missing || !name) {
                 continue;
             }
             const auto path = message.substr(impl + 6, missing - impl - 6);
+            // Statement conformances (`u32 impl Hash;`) validate their target spelling so
+            // compound / generic / parser-recovered targets get no stub.
+            const ConformanceDecl* matched_stmt = nullptr;
+            for (const auto& c : root->module.conformances) {
+                if (c.statement && c.span.start <= span.start && span.start < c.span.end &&
+                    c.target_span.start < c.target_span.end && c.target_span.end <= text.size()) {
+                    matched_stmt = &c;
+                }
+            }
             std::string owner;
-            if (define != std::string::npos) {
-                const auto owner_end = message.rfind('.' + *name + '`');
-                if (owner_end == std::string::npos || owner_end < define + 11) {
+            if (matched_stmt) {
+                // c-debt-batch6/7/8: only a plain or `a::B` path target gets a stub;
+                // a compound (`[4]u8`, `&T`) or generic instance (`Holder<u8>`) target gets none.
+                auto before = matched_stmt->target_span.start;
+                while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t' ||
+                                      text[before - 1] == '\r')) {
+                    --before;
+                }
+                const bool item_start =
+                    before == 0 || text[before - 1] == '\n' || text[before - 1] == ';' ||
+                    text[before - 1] == '}' ||
+                    (before >= 2 && text[before - 1] == '/' && text[before - 2] == '*');
+                if (!item_start || matched_stmt->target.form != Type::Named ||
+                    (matched_stmt->target.args && !matched_stmt->target.args->empty())) {
                     continue;
                 }
-                owner = message.substr(define + 11, owner_end - define - 11);
-            } else {
-                // c-debt-batch6: a statement's message (`u32 impl Hash is missing method 'h'`)
-                // names no `fn` hint; the owner is the statement's target as spelled.
-                // c-debt-batch7: only a plain or `a::B` path target has a `fn Owner.m` form;
-                // a compound (`[4]u8`, `&T`) or generic instance (`Holder<u8>`) target gets no
-                // stub, and blanks in a path spelling are dropped. A target glued to the
-                // code before it means the parser recovered (`[4]u8 impl Hash;` -> E0003 + a
-                // `u8` statement): no stub for the recovered tail either.
-                // c-debt-batch8: the statement may share its line with earlier code
-                // (`interface Hash {..} u32 impl Hash;`): the text before the target only has
-                // to end an item (`;`, `}`, a block comment) or a line.
-                for (const auto& c : root->module.conformances) {
-                    if (c.statement && c.span.start <= span.start && span.start < c.span.end &&
-                        c.target_span.start < c.target_span.end &&
-                        c.target_span.end <= text.size()) {
+                for (const char ch : std::string_view(text).substr(
+                         matched_stmt->target_span.start,
+                         matched_stmt->target_span.end - matched_stmt->target_span.start)) {
+                    if (identifier_char(ch) || ch == ':') {
+                        owner += ch;
+                    } else if (!std::isspace(static_cast<unsigned char>(ch))) {
                         owner.clear();
-                        auto before = c.target_span.start;
-                        while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t' ||
-                                              text[before - 1] == '\r')) {
-                            --before;
-                        }
-                        const bool item_start =
-                            before == 0 || text[before - 1] == '\n' || text[before - 1] == ';' ||
-                            text[before - 1] == '}' ||
-                            (before >= 2 && text[before - 1] == '/' && text[before - 2] == '*');
-                        if (!item_start || c.target.form != Type::Named ||
-                            (c.target.args && !c.target.args->empty())) {
-                            continue;
-                        }
-                        for (const char ch : std::string_view(text).substr(
-                                 c.target_span.start, c.target_span.end - c.target_span.start)) {
-                            if (identifier_char(ch) || ch == ':') {
-                                owner += ch;
-                            } else if (!std::isspace(static_cast<unsigned char>(ch))) {
-                                owner.clear();
-                                break;
-                            }
-                        }
+                        break;
                     }
                 }
                 if (owner.empty()) {
                     continue;
                 }
+            } else {
+                const std::string_view hint_prefix = *kind == MissingKind::Method ? "define `fn "
+                                                     : *kind == MissingKind::AssocType
+                                                         ? "add `type "
+                                                         : "add `const ";
+                const auto hint_pos = message.find(hint_prefix);
+                if (hint_pos == std::string::npos) {
+                    continue;
+                }
+                const auto owner_start = hint_pos + hint_prefix.size();
+                const auto owner_end =
+                    *kind == MissingKind::Method      ? message.rfind('.' + *name + '`')
+                    : *kind == MissingKind::AssocType ? message.rfind('.' + *name + " = ..;`")
+                                                      : message.rfind('.' + *name + ": ");
+                if (owner_end == std::string::npos || owner_end <= owner_start) {
+                    continue;
+                }
+                owner = message.substr(owner_start, owner_end - owner_start);
             }
             const Unit* home = root;
             auto interface_name = path.substr(0, path.find('<'));
@@ -696,16 +1195,71 @@ Json Server::code_actions(Document& document, const Json& params) {
                 home = exact_unit(*analysis->program, *root, interface_name.substr(0, dot));
                 interface_name.erase(0, dot + 1);
             }
-            const Function* requirement = nullptr;
             const Interface* declared = nullptr;
             for (const auto& interface : home ? home->module.interfaces : root->module.interfaces) {
                 if (home && interface.name == interface_name) {
-                    for (const auto& r : interface.requirements) {
-                        if (r.name == *name) {
-                            requirement = &r;
-                            declared = &interface;
-                        }
+                    declared = &interface;
+                    break;
+                }
+            }
+            if (!declared) {
+                continue;
+            }
+            // After the struct / enum whose list holds the item, else after the statement.
+            const auto insertion_at = [&]() {
+                size_t at = std::string::npos;
+                for (const auto& s : root->module.structures) {
+                    if (s.span.start <= span.start && span.end <= s.span.end) {
+                        at = s.span.end;
                     }
+                }
+                for (const auto& e : root->module.enumerations) {
+                    if (e.span.start <= span.start && span.end <= e.span.end) {
+                        at = e.span.end;
+                    }
+                }
+                if (at == std::string::npos) {
+                    const auto semicolon = text.find(';', span.end);
+                    at = semicolon == std::string::npos ? text.size() : semicolon + 1;
+                }
+                return at;
+            };
+            if (*kind == MissingKind::AssocType) {
+                const bool has_type = std::ranges::any_of(
+                    declared->types, [&](const AssociatedType& r) { return r.name == *name; });
+                if (!has_type) {
+                    continue;
+                }
+                const auto at = insertion_at();
+                action("Add `type " + owner + "." + *name + "` stub", source.path, text,
+                       {{Span{at, at}, "\n\ntype " + owner + "." + *name + " = i32;"}}, true);
+                continue;
+            }
+            if (*kind == MissingKind::AssocConst) {
+                const AssociatedConst* assoc_const = nullptr;
+                for (const auto& r : declared->constants) {
+                    if (r.name == *name) {
+                        assoc_const = &r;
+                        break;
+                    }
+                }
+                if (!assoc_const) {
+                    continue;
+                }
+                const Type& const_type =
+                    assoc_const->resolved ? *assoc_const->resolved : assoc_const->type;
+                const auto at = insertion_at();
+                action("Add `const " + owner + "." + *name + "` stub", source.path, text,
+                       {{Span{at, at}, "\n\nconst " + owner + "." + *name + ": " +
+                                           display_type(const_type) + " = " +
+                                           assoc_const_zero(const_type) + ";"}},
+                       true);
+                continue;
+            }
+            const Function* requirement = nullptr;
+            for (const auto& r : declared->requirements) {
+                if (r.name == *name) {
+                    requirement = &r;
                 }
             }
             if (!requirement) {
@@ -813,22 +1367,7 @@ Json Server::code_actions(Document& document, const Json& params) {
             signature.insert(named, owner + ".");
             signature += tail;
             substitute(signature, "Self", owner, true, false);
-            // After the struct / enum whose list holds the item, else after the statement.
-            size_t at = std::string::npos;
-            for (const auto& s : root->module.structures) {
-                if (s.span.start <= span.start && span.end <= s.span.end) {
-                    at = s.span.end;
-                }
-            }
-            for (const auto& e : root->module.enumerations) {
-                if (e.span.start <= span.start && span.end <= e.span.end) {
-                    at = e.span.end;
-                }
-            }
-            if (at == std::string::npos) {
-                const auto semicolon = text.find(';', span.end);
-                at = semicolon == std::string::npos ? text.size() : semicolon + 1;
-            }
+            const auto at = insertion_at();
             action("Add `fn " + owner + "." + *name + "` stub", source.path, text,
                    {{Span{at, at}, "\n\n" + signature + " {\n}"}}, true);
         } else if (diagnostic.code == "E0419" && span.start < span.end && span.end <= text.size() &&
@@ -976,6 +1515,8 @@ Json Server::code_actions(Document& document, const Json& params) {
         }
         if (warning.code == "W0920" && warning.fix) {
             action("Rewrite as a range `for`", source.path, text, {{span, *warning.fix}}, true);
+        } else if (warning.code == "W0921" && warning.fix) {
+            action("Remove redundant cast", source.path, text, {{span, *warning.fix}}, true);
         } else if (warning.code == "W0922" && warning.fix) {
             // D1105: a flat unused import goes with its line when it stands alone on it.
             auto removed = span;

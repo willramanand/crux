@@ -5031,6 +5031,290 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_insert_explicit_move(self):
+        # E0205: noncopyable local or field gets "Insert explicit 'move'"; overlapping move
+        # and static move errors get no action.
+        text=self.OWNER_HEAD+('fn main(): i32 {\n    let x = new Item { value: 3 };\n'
+                               '    return take(x);\n}\n')
+        main=self.write('move_fix/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0205'])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),["Insert explicit 'move'"])
+        fixed=self.applied(text,got["Insert explicit 'move'"][0])
+        self.assertIn('    return take(move x);\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        field_text=self.OWNER_HEAD+('fn main(): i32 {\n'
+                                     '    let p = Pair { a: new Item { value: 1 }, b: new Item { value: 2 } };\n'
+                                     '    return take(p.a);\n}\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,field_text,3)],['E0205'])
+        got=self.actions(client,main,field_text)
+        self.assertEqual(list(got),["Insert explicit 'move'"])
+        fixed_field=self.applied(field_text,got["Insert explicit 'move'"][0])
+        self.assertIn('    return take(move p.a);\n',fixed_field)
+        self.assertEqual(self.recheck(client,main,fixed_field,4),[])
+
+        overlap=self.OWNER_HEAD+('fn main(): i32 {\n'
+                                  '    var x = new Item { value: 1 };\n'
+                                  '    x = new Item { value: take(move x) };\n'
+                                  '    return x.value;\n}\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,overlap,5)],['E0205'])
+        self.assertEqual(self.actions(client,main,overlap),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_discard_or_try_result(self):
+        # E0301: unhandled Result statement offers "Discard the result", and in a `fails`
+        # function also "Propagate error with 'try'"; scope-exit E0301 gets no fix.
+        head='module main;\n\nenum Err {\n    bad,\n}\n\nfn work(): i32 fails Err {\n    return ok(1);\n}\n\n'
+        safe_text=head+'fn main(): i32 {\n    work();\n    return 0;\n}\n'
+        main=self.write('result_stmt/main.cx',safe_text)
+        client=self.client()
+        client.open(main,safe_text)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0301'])
+        got=self.actions(client,main,safe_text)
+        self.assertEqual(list(got),['Discard the result'])
+        fixed=self.applied(safe_text,got['Discard the result'][0])
+        self.assertIn('    discard work();\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        fallible_text=head+'fn run(): i32 fails Err {\n    work();\n    return ok(0);\n}\n\nfn main(): i32 {\n    discard run();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,fallible_text,3)],['E0301'])
+        got=self.actions(client,main,fallible_text)
+        self.assertEqual(sorted(got),['Discard the result',"Propagate error with 'try'"])
+        fixed_try=self.applied(fallible_text,got["Propagate error with 'try'"][0])
+        self.assertIn('    try work();\n',fixed_try)
+        self.assertEqual(self.recheck(client,main,fixed_try,4),[])
+        fixed_discard=self.applied(fallible_text,got['Discard the result'][0])
+        self.assertIn('    discard work();\n',fixed_discard)
+        self.assertEqual(self.recheck(client,main,fixed_discard,5),[])
+
+        # Scope-exit E0301 (`let r = work();` unused) is on the function span, not a statement.
+        scope_exit=head+'fn main(): i32 {\n    let r = work();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,scope_exit,6)],['E0301'])
+        self.assertEqual(self.actions(client,main,scope_exit),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_wrap_result_ok_err(self):
+        # E0102 Result mismatch: wrap T in ok(...) or E in err(...); unrelated mismatches
+        # and numeric `as` casts do not offer ok/err.
+        head='module main;\n\nenum Err {\n    bad,\n}\n\n'
+        ok_text=head+'fn make_ok(): i32 fails Err {\n    return 42;\n}\n\nfn main(): i32 {\n    discard make_ok();\n    return 0;\n}\n'
+        main=self.write('wrap_res/main.cx',ok_text)
+        client=self.client()
+        client.open(main,ok_text)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0102'])
+        got=self.actions(client,main,ok_text)
+        self.assertEqual(list(got),["Wrap in 'ok(...)'"])
+        fixed=self.applied(ok_text,got["Wrap in 'ok(...)'"][0])
+        self.assertIn('    return ok(42);\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        err_text=head+'fn make_err(): i32 fails Err {\n    return Err.bad;\n}\n\nfn main(): i32 {\n    discard make_err();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,err_text,3)],['E0102'])
+        got=self.actions(client,main,err_text)
+        self.assertEqual(list(got),["Wrap in 'err(...)'"])
+        fixed_err=self.applied(err_text,got["Wrap in 'err(...)'"][0])
+        self.assertIn('    return err(Err.bad);\n',fixed_err)
+        self.assertEqual(self.recheck(client,main,fixed_err,4),[])
+
+        err_local=head+'fn make_err(): i32 fails Err {\n    let e = Err.bad;\n    return e;\n}\n\nfn main(): i32 {\n    discard make_err();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,err_local,5)],['E0102'])
+        got=self.actions(client,main,err_local)
+        self.assertEqual(list(got),["Wrap in 'err(...)'"])
+        fixed_el=self.applied(err_local,got["Wrap in 'err(...)'"][0])
+        self.assertIn('    return err(e);\n',fixed_el)
+        self.assertEqual(self.recheck(client,main,fixed_el,6),[])
+
+        # When T == E, both ok(...) and err(...) are offered and both resolve E0102.
+        both_text='module main;\n\nfn both(): i32 fails i32 {\n    return 7;\n}\n\nfn main(): i32 {\n    discard both();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,both_text,7)],['E0102'])
+        got=self.actions(client,main,both_text)
+        self.assertEqual(sorted(got),["Wrap in 'err(...)'","Wrap in 'ok(...)'"])
+        self.assertEqual(self.recheck(client,main,self.applied(both_text,got["Wrap in 'ok(...)'"][0]),8),[])
+        self.assertEqual(self.recheck(client,main,self.applied(both_text,got["Wrap in 'err(...)'"][0]),9),[])
+
+        # Unrelated type (`bool` for `Result<i32, Err>`) offers neither ok nor err.
+        bad_text=head+'fn bad(): i32 fails Err {\n    return true;\n}\n\nfn main(): i32 {\n    discard bad();\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,bad_text,10)],['E0102'])
+        self.assertEqual(self.actions(client,main,bad_text),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_ref_and_deref(self):
+        # E0102 reference mismatch: &T / &mut T / * on primary expressions; unsafe binary/literal
+        # shapes are skipped.
+        head='module main;\n\nfn read_ref(p: &i32): i32 { return *p; }\nfn bump_ref(p: &mut i32) { *p += 1; }\n\n'
+        ref_text=head+'fn main(): i32 {\n    let x: i32 = 5;\n    return read_ref(x);\n}\n'
+        main=self.write('ref_deref/main.cx',ref_text)
+        client=self.client()
+        client.open(main,ref_text)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0102'])
+        got=self.actions(client,main,ref_text)
+        self.assertEqual(list(got),["Borrow with '&'"])
+        fixed=self.applied(ref_text,got["Borrow with '&'"][0])
+        self.assertIn('    return read_ref(&x);\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        mut_text=head+'fn main(): i32 {\n    var x: i32 = 5;\n    bump_ref(x);\n    return x;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,mut_text,3)],['E0102'])
+        got=self.actions(client,main,mut_text)
+        self.assertEqual(list(got),["Borrow mutably with '&mut'"])
+        fixed_mut=self.applied(mut_text,got["Borrow mutably with '&mut'"][0])
+        self.assertIn('    bump_ref(&mut x);\n',fixed_mut)
+        self.assertEqual(self.recheck(client,main,fixed_mut,4),[])
+
+        deref_text=head+'fn main(): i32 {\n    let x: i32 = 5;\n    let r: &i32 = &x;\n    let v: i32 = r;\n    return v;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,deref_text,5)],['E0102'])
+        got=self.actions(client,main,deref_text)
+        self.assertEqual(list(got),["Dereference with '*'"])
+        fixed_deref=self.applied(deref_text,got["Dereference with '*'"][0])
+        self.assertIn('    let v: i32 = *r;\n',fixed_deref)
+        self.assertEqual(self.recheck(client,main,fixed_deref,6),[])
+
+        deref_mut_text=head+'fn main(): i32 {\n    var x: i32 = 5;\n    let r: &mut i32 = &mut x;\n    let v: i32 = r;\n    return v;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,deref_mut_text,7)],['E0102'])
+        got=self.actions(client,main,deref_mut_text)
+        self.assertEqual(list(got),["Dereference with '*'"])
+        fixed_deref_mut=self.applied(deref_mut_text,got["Dereference with '*'"][0])
+        self.assertIn('    let v: i32 = *r;\n',fixed_deref_mut)
+        self.assertEqual(self.recheck(client,main,fixed_deref_mut,8),[])
+
+        # Guard: unparenthesized binary expression `x + 1` or literal `&mut 1` gets no action.
+        binary_text=head+'fn main(): i32 {\n    let x: i32 = 5;\n    return read_ref(x + 1);\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,binary_text,9)],['E0102'])
+        self.assertEqual(self.actions(client,main,binary_text),{})
+
+        lit_mut_text=head+'fn main(): i32 {\n    bump_ref(1);\n    return 0;\n}\n'
+        self.assertEqual([d['code'] for d in self.recheck(client,main,lit_mut_text,10)],['E0102'])
+        self.assertEqual(self.actions(client,main,lit_mut_text),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_assoc_type_and_const_stubs(self):
+        # E0412: missing associated type and associated constant stubs on both conformance lists
+        # and conformance statements; invalid statement targets are skipped.
+        list_type=('module main;\n\ninterface Iter {\n    type Item;\n    fn peek(self: &Self): Self.Item;\n}\n'
+                   'struct Boxed impl Iter {\n    n: i32;\n}\n'
+                   'fn Boxed.peek(self: &Self): i32 { return self.n; }\n'
+                   'fn main(): i32 { return 0; }\n')
+        main=self.write('assoc_stubs/main.cx',list_type)
+        client=self.client()
+        client.open(main,list_type)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0412'])
+        got=self.actions(client,main,list_type)
+        self.assertEqual(list(got),['Add `type Boxed.Item` stub'])
+        fixed=self.applied(list_type,got['Add `type Boxed.Item` stub'][0])
+        self.assertIn('struct Boxed impl Iter {\n    n: i32;\n}\n\ntype Boxed.Item = i32;\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        stmt_type=('module main;\n\ninterface Iter {\n    type Item;\n    fn peek(self: &Self): Self.Item;\n}\n'
+                   'u32 impl Iter;\n'
+                   'fn u32.peek(self: &u32): i32 { return 0; }\n'
+                   'fn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,stmt_type,3)],['E0412'])
+        got=self.actions(client,main,stmt_type)
+        self.assertEqual(list(got),['Add `type u32.Item` stub'])
+        fixed_stmt=self.applied(stmt_type,got['Add `type u32.Item` stub'][0])
+        self.assertIn('u32 impl Iter;\n\ntype u32.Item = i32;\n',fixed_stmt)
+        self.assertEqual(self.recheck(client,main,fixed_stmt,4),[])
+
+        list_const=('module main;\n\ninterface Tag {\n    const CODE: u32;\n    const READY: bool;\n}\n'
+                    'struct Flag impl Tag {\n    v: i32;\n}\n'
+                    'fn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,list_const,5)],['E0412'])
+        got=self.actions(client,main,list_const)
+        self.assertEqual(list(got),['Add `const Flag.CODE` stub'])
+        step1=self.applied(list_const,got['Add `const Flag.CODE` stub'][0])
+        self.assertIn('struct Flag impl Tag {\n    v: i32;\n}\n\nconst Flag.CODE: u32 = 0;\n',step1)
+        self.assertEqual([d['code'] for d in self.recheck(client,main,step1,6)],['E0412'])
+        got2=self.actions(client,main,step1)
+        self.assertEqual(list(got2),['Add `const Flag.READY` stub'])
+        step2=self.applied(step1,got2['Add `const Flag.READY` stub'][0])
+        self.assertIn('const Flag.READY: bool = false;',step2)
+        self.assertEqual(self.recheck(client,main,step2,7),[])
+
+        stmt_const=('module main;\n\ninterface Tag {\n    const CODE: u32;\n}\n'
+                    'u32 impl Tag;\n'
+                    'fn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,stmt_const,8)],['E0412'])
+        got=self.actions(client,main,stmt_const)
+        self.assertEqual(list(got),['Add `const u32.CODE` stub'])
+        fixed_sc=self.applied(stmt_const,got['Add `const u32.CODE` stub'][0])
+        self.assertIn('u32 impl Tag;\n\nconst u32.CODE: u32 = 0;\n',fixed_sc)
+        self.assertEqual(self.recheck(client,main,fixed_sc,9),[])
+
+        # Guard: compound statement target gets no associated constant stub.
+        bad_stmt=('module main;\n\ninterface Tag {\n    const CODE: u32;\n}\n'
+                  '[4]u8 impl Tag;\n'
+                  'fn main(): i32 { return 0; }\n')
+        self.assertTrue(self.recheck(client,main,bad_stmt,10))
+        self.assertEqual(self.actions(client,main,bad_stmt),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_wrap_unsafe(self):
+        # E0830 / E0601: wrap enclosing statement in `unsafe { ... }` (single-line and multi-line);
+        # non-blockable errors (`&c_global` -> `&raw`) get no unsafe-wrap action.
+        single=('module main;\n\nunsafe fn danger(): i32 {\n    return 1;\n}\n\n'
+                'fn main(): i32 {\n    return danger();\n}\n')
+        main=self.write('wrap_unsafe/main.cx',single)
+        client=self.client()
+        client.open(main,single)
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(main))],['E0830'])
+        got=self.actions(client,main,single)
+        self.assertEqual(list(got),["Wrap statement in 'unsafe { ... }'"])
+        fixed=self.applied(single,got["Wrap statement in 'unsafe { ... }'"][0])
+        self.assertIn('    unsafe { return danger(); }\n',fixed)
+        self.assertEqual(self.recheck(client,main,fixed,2),[])
+
+        multi=('module main;\n\nunsafe fn danger(): i32 {\n    return 1;\n}\n\n'
+               'fn main(): i32 {\n    if (danger() == 1) {\n        return 0;\n    }\n    return 1;\n}\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,multi,3)],['E0830'])
+        got=self.actions(client,main,multi)
+        self.assertEqual(list(got),["Wrap statement in 'unsafe { ... }'"])
+        fixed_multi=self.applied(multi,got["Wrap statement in 'unsafe { ... }'"][0])
+        self.assertIn('    unsafe {\n        if (danger() == 1) {\n            return 0;\n        }\n    }\n',
+                      fixed_multi)
+        self.assertEqual(self.recheck(client,main,fixed_multi,4),[])
+
+        c_read=('module main;\n\nextern C let c_flag: i32;\n\n'
+                'fn read_c(): i32 {\n    return c_flag;\n}\n\nfn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,c_read,5)],['E0601'])
+        got=self.actions(client,main,c_read)
+        self.assertEqual(list(got),["Wrap statement in 'unsafe { ... }'"])
+        fixed_c=self.applied(c_read,got["Wrap statement in 'unsafe { ... }'"][0])
+        self.assertIn('    unsafe { return c_flag; }\n',fixed_c)
+        self.assertEqual(self.recheck(client,main,fixed_c,6),[])
+
+        # Guard: non-blockable errors (E0601 `&c_flag` inside unsafe, E0830 pointer operator
+        # `p + 1`) get no unsafe-wrap action.
+        c_borrow=('module main;\n\nextern C let c_flag: i32;\n\n'
+                  'fn bad(): &i32 {\n    unsafe { return &c_flag; }\n}\n\nfn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,c_borrow,7)],['E0601'])
+        self.assertEqual(self.actions(client,main,c_borrow),{})
+
+        ptr_op=('module main;\n\nfn bad(p: const i32*): const i32* {\n    return p + 1;\n}\n\n'
+                'fn main(): i32 { return 0; }\n')
+        self.assertEqual([d['code'] for d in self.recheck(client,main,ptr_op,8)],['E0830'])
+        self.assertEqual(self.actions(client,main,ptr_op),{})
+        self.assertEqual(client.stop(),0)
+
+    def test_code_action_remove_redundant_cast(self):
+        # W0921: redundant `as` cast warning gets "Remove redundant cast" applying warning.fix.
+        text=('module main;\n\nfn id(x: i32): i32 {\n    return x as i32;\n}\n\n'
+              'fn main(): i32 {\n    return id(0);\n}\n')
+        main=self.write('redundantcast/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        got_diags=client.diagnostics(main)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in got_diags],[('W0921',2)])
+        got=self.actions(client,main,text)
+        self.assertEqual(list(got),['Remove redundant cast'])
+        fixed=self.applied(text,got['Remove redundant cast'][0])
+        self.assertIn('    return x;\n',fixed)
+        self.change(client,main,2,fixed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_let_to_var(self):
         text='module main;\n\nfn main(): i32 {\n    let total = 1;\n    total = 2;\n    return total;\n}\n'
         main=self.write('main.cx',text)
