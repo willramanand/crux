@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 #include "hash.hpp"
 #include "process_tuning.hpp"
 #include "progress.hpp"
@@ -763,16 +764,9 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
         all.emplace_back(&d, "warning");
     }
     if (!json) {
-        for (const auto& [d, severity] : all) {
-            auto location = d->location.value_or(locate(d->span));
-            auto [line, col] = location.start;
-            err << location.file << ':' << line << ':' << col << ": " << severity << ' ' << d->code
-                << ": " << user_text(d->message) << '\n';
-            for (const auto& [related, message] : d->related) {
-                err << related.file << ':' << related.start.first << ':' << related.start.second
-                    << ": note: " << user_text(message) << '\n';
-            }
-        }
+        const bool to_cerr = &err == &std::cerr;
+        render_diagnostics_human(*this, all, err, to_cerr && diagnostic_color(),
+                                 to_cerr && diagnostic_rich());
         return;
     }
     bool unsupported = std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& d) {
@@ -790,6 +784,29 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
         out << (count++ ? "," : "") << json_string(name) << ':' << json_string(status);
     }
     out << "},\"diagnostics\":[";
+    std::unordered_map<std::string, std::string> file_sha_cache;
+    const auto file_sha256 = [&](const std::string& file) -> const std::string* {
+        if (file.empty()) {
+            return nullptr;
+        }
+        if (const auto it = file_sha_cache.find(file); it != file_sha_cache.end()) {
+            return it->second.empty() ? nullptr : &it->second;
+        }
+        if (file == path || (!path.empty() &&
+                             same_path(std::filesystem::path(file), std::filesystem::path(path)))) {
+            auto [it, ok] = file_sha_cache.emplace(file, sha256_hex(text));
+            (void)ok;
+            return &it->second;
+        }
+        const auto read = read_bounded(std::filesystem::path(file), source_size_limit());
+        if (read.status != BoundedRead::Ok) {
+            file_sha_cache.emplace(file, std::string{});
+            return nullptr;
+        }
+        auto [it, ok] = file_sha_cache.emplace(file, sha256_hex(read.text));
+        (void)ok;
+        return &it->second;
+    };
     for (size_t i = 0; i < all.size(); ++i) {
         const auto& d = *all[i].first;
         auto location = d.location.value_or(locate(d.span));
@@ -812,7 +829,20 @@ void Source::report(bool json, const std::map<std::string, std::string>& checks,
                 << ",\"end_line\":" << related.end.first << ",\"end_column\":" << related.end.second
                 << "}}";
         }
-        out << "],\"notes\":[],\"fixes\":[]}";
+        out << "],\"notes\":[],\"fixes\":[";
+        if (d.fix) {
+            if (const auto* sha = file_sha256(location.file)) {
+                const Span fix_span = (location.bytes.start != 0 || location.bytes.end != 0)
+                                          ? location.bytes
+                                          : d.span;
+                out << "{\"title\":" << json_string(user_text(d.message))
+                    << ",\"applicability\":\"machine_applicable\",\"edits\":[{\"file\":"
+                    << json_string(location.file) << ",\"original_sha256\":" << json_string(*sha)
+                    << ",\"start_byte\":" << fix_span.start << ",\"end_byte\":" << fix_span.end
+                    << ",\"replacement\":" << json_string(*d.fix) << "}]}";
+            }
+        }
+        out << "]}";
     }
     out << "]}\n";
 }

@@ -47377,6 +47377,77 @@ fn main(): i32 {
             self.assertNotIn("@crux_fn_std.iter", body)
             self.assertNotIn("@crux_fn_main$$closure", body)
 
+    def test_dx_rich_colored_diagnostics_and_json_fixes(self):
+        err_src = self.fixture(
+            "module main;\n"
+            "fn main(): i32 {\n"
+            "    let x: i32 = \"bad\";\n"
+            "    return x;\n"
+            "}\n"
+        )
+        rich_color = self.invoke("check", err_src, "--diagnostic-style=rich", "--color=always")
+        self.assertNotEqual(rich_color.returncode, 0)
+        self.assertIn("\x1b[", rich_color.stderr)
+        self.assertIn("-->", rich_color.stderr)
+        self.assertIn("3 |", rich_color.stderr)
+        self.assertIn("^", rich_color.stderr)
+        self.assertIn("crux explain", rich_color.stderr)
+
+        rich_plain = self.invoke("check", err_src, "--diagnostic-style=rich", "--color=never")
+        self.assertNotEqual(rich_plain.returncode, 0)
+        self.assertNotIn("\x1b[", rich_plain.stderr)
+        self.assertIn("-->", rich_plain.stderr)
+        self.assertIn(" | ", rich_plain.stderr)
+
+        short_color = self.invoke("check", err_src, "--diagnostic-style=short", "--color=always")
+        self.assertNotEqual(short_color.returncode, 0)
+        self.assertIn("\x1b[", short_color.stderr)
+        self.assertNotIn("-->", short_color.stderr)
+
+        short_plain = self.invoke("check", err_src, "--diagnostic-style=short", "--color=never")
+        self.assertNotEqual(short_plain.returncode, 0)
+        self.assertNotIn("\x1b[", short_plain.stderr)
+        self.assertNotIn("-->", short_plain.stderr)
+
+        fix_src = self.fixture(
+            "module main;\n"
+            "import std::io;\n"
+            "fn same(x: i32): i32 { return x as i32; }\n"
+            "fn main(): i32 { return same(0); }\n"
+        )
+        lint_res = self.invoke("check", fix_src, "--lint", "--format", "json")
+        lint_data = self.envelope(lint_res)
+        self.assertEqual(lint_res.returncode, 0, lint_data)
+        expected_sha = hashlib.sha256(fix_src.read_bytes()).hexdigest()
+        by_code = {d["code"]: d for d in lint_data["diagnostics"]}
+        self.assertIn("W0922", by_code, lint_data)
+        self.assertIn("W0921", by_code, lint_data)
+        w922_fix = by_code["W0922"]["fixes"][0]
+        self.assertEqual(w922_fix["applicability"], "machine_applicable")
+        self.assertEqual(w922_fix["edits"][0]["replacement"], "")
+        self.assertEqual(w922_fix["edits"][0]["original_sha256"], expected_sha)
+        w921_fix = by_code["W0921"]["fixes"][0]
+        self.assertEqual(w921_fix["applicability"], "machine_applicable")
+        self.assertEqual(w921_fix["edits"][0]["replacement"], "x")
+        self.assertEqual(w921_fix["edits"][0]["original_sha256"], expected_sha)
+
+        crux_tool = COMPILER.with_name("crux" + COMPILER.suffix)
+        if crux_tool.is_file():
+            exp_color = subprocess.run(
+                [str(crux_tool), "explain", "E0102", "--color=always"],
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+            )
+            self.assertEqual(exp_color.returncode, 0, exp_color.stderr)
+            self.assertIn("E0102", exp_color.stdout)
+            self.assertIn("\x1b[", exp_color.stdout)
+            exp_plain = subprocess.run(
+                [str(crux_tool), "explain", "E0102", "--color=never"],
+                capture_output=True, text=True, encoding="utf-8", timeout=30,
+            )
+            self.assertEqual(exp_plain.returncode, 0, exp_plain.stderr)
+            self.assertIn("E0102:", exp_plain.stdout)
+            self.assertNotIn("\x1b[", exp_plain.stdout)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

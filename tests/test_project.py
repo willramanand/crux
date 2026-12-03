@@ -3366,5 +3366,143 @@ fn main(): i32 {
         self.assertEqual(bad['diagnostics'][0]['code'], 'PKG0001', bad)
         self.assertNotIn('compiler_report_json', bad)
 
+    def test_dx_clean_and_fix_commands(self):
+        app = self.new('dx-fix-app')
+        manifest = app / 'crux.toml'
+        main_cx = app / 'src/main.cx'
+        original = (
+            'module main;\n'
+            'import std::io;\n'
+            'fn keep(x: i32): i32 { return x as i32; }\n'
+            'fn main(): i32 { return keep(0); }\n'
+        )
+        main_cx.write_text(original, encoding='utf-8')
+
+        dry = subprocess.run(
+            [str(TOOL), 'fix', '--dry-run', '--manifest-path', str(manifest), '--offline', '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn('would fix', dry.stderr)
+        self.assertIn('Dry run:', dry.stderr)
+        self.assertEqual(main_cx.read_text(encoding='utf-8'), original)
+
+        fixed = subprocess.run(
+            [str(TOOL), 'fix', '--manifest-path', str(manifest), '--offline', '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        self.assertIn('Fixed 2 issue(s)', fixed.stderr)
+        updated = main_cx.read_text(encoding='utf-8')
+        self.assertNotIn('import std::io;', updated)
+        self.assertNotIn('x as i32', updated)
+        self.assertIn('return x;', updated)
+
+        noop_fix = subprocess.run(
+            [str(TOOL), 'fix', '--manifest-path', str(manifest), '--offline'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(noop_fix.returncode, 0, noop_fix.stdout + noop_fix.stderr)
+        self.assertIn('No fixable issues found', noop_fix.stderr)
+
+        self.invoke('run', '--manifest-path', manifest, '--offline', expected=0)
+        self.assertTrue((app / '.crux').exists())
+
+        cleaned = subprocess.run(
+            [str(TOOL), 'clean', '--manifest-path', str(manifest), '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(cleaned.returncode, 0, cleaned.stdout + cleaned.stderr)
+        self.assertIn('Cleaned', cleaned.stderr)
+        self.assertFalse((app / '.crux').exists())
+
+        cleaned_again = subprocess.run(
+            [str(TOOL), 'clean', '--manifest-path', str(manifest)],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(cleaned_again.returncode, 0, cleaned_again.stdout + cleaned_again.stderr)
+        self.assertIn('Nothing to clean', cleaned_again.stderr)
+
+    def test_dx_check_lint_doc_check_quiet_verbose_color_style_and_help(self):
+        help_run = subprocess.run(
+            [str(TOOL), '--help'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=30 * SLOW,
+        )
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        for word in ('explain', 'clean', 'fix', '--quiet', '--verbose', '--color=', '--diagnostic-style='):
+            self.assertIn(word, help_run.stdout)
+
+        exp_color = subprocess.run(
+            [str(TOOL), 'explain', 'E0102', '--color=always'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=30 * SLOW,
+        )
+        self.assertEqual(exp_color.returncode, 0, exp_color.stderr)
+        self.assertIn('\x1b[', exp_color.stdout)
+        exp_plain = subprocess.run(
+            [str(TOOL), 'explain', 'E0102', '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=30 * SLOW,
+        )
+        self.assertEqual(exp_plain.returncode, 0, exp_plain.stderr)
+        self.assertNotIn('\x1b[', exp_plain.stdout)
+
+        app = self.new('dx-flags-app')
+        manifest = app / 'crux.toml'
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import std::io;\n'
+            'pub fn undocumented() {}\n'
+            'test "quiet_pass" {}\n'
+            'fn main(): i32 { return 0; }\n',
+            encoding='utf-8',
+        )
+
+        lint_doc = self.invoke(
+            'check', '--manifest-path', manifest, '--offline', '--lint', '--doc-check',
+        )
+        comp = json.loads(lint_doc['compiler_report_json'])
+        codes = {d['code'] for d in comp['diagnostics']}
+        self.assertIn('W0922', codes, comp)
+        self.assertIn('W0700', codes, comp)
+
+        verbose_run = subprocess.run(
+            [str(TOOL), 'build', '--manifest-path', str(manifest), '--offline', '-v'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(verbose_run.returncode, 0, verbose_run.stdout + verbose_run.stderr)
+        self.assertIn('[crux] target=', verbose_run.stderr)
+        self.assertIn('[crux] running:', verbose_run.stderr)
+        self.assertIn('--verbose', verbose_run.stderr)
+        self.assertIn('[cruxc] target=', verbose_run.stderr)
+
+        quiet_test = subprocess.run(
+            [str(TOOL), 'test', '--manifest-path', str(manifest), '--offline', '-q', '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(quiet_test.returncode, 0, quiet_test.stdout + quiet_test.stderr)
+        self.assertNotIn('test main::quiet_pass ... ok', quiet_test.stdout)
+        self.assertIn('test result: ok.', quiet_test.stdout)
+
+        bad_combo = self.invoke('check', '--manifest-path', manifest, '--offline', '-q', '-v', expected=1)
+        self.assertEqual(bad_combo['diagnostics'][0]['code'], 'PKG0001', bad_combo)
+
+        (app / 'src/main.cx').write_text('module main;\nfn main(): i32 { return "bad"; }\n', encoding='utf-8')
+        rich_color = subprocess.run(
+            [str(TOOL), 'check', '--manifest-path', str(manifest), '--offline',
+             '--color=always', '--diagnostic-style=rich'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertNotEqual(rich_color.returncode, 0)
+        self.assertIn('\x1b[', rich_color.stderr)
+        self.assertIn('-->', rich_color.stderr)
+
+        short_plain = subprocess.run(
+            [str(TOOL), 'check', '--manifest-path', str(manifest), '--offline',
+             '--color=never', '--diagnostic-style=short'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertNotEqual(short_plain.returncode, 0)
+        self.assertNotIn('\x1b[', short_plain.stderr)
+        self.assertNotIn('-->', short_plain.stderr)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

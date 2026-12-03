@@ -3,9 +3,11 @@
 #include "c_source.hpp"
 #include "config.hpp"
 #include "diagnostic_index.hpp"
+#include "diagnostic_render.hpp"
 #include "formatter.hpp"
 #include "hash.hpp"
 #include "lsp.hpp"
+#include "lsp_json.hpp"
 #include "noop.hpp"
 #include "process_tuning.hpp"
 #include "progress.hpp"
@@ -370,7 +372,7 @@ struct BenchCaseResult {
 };
 struct Report {
     std::string command;
-    bool json = false, locked = false, offline = false;
+    bool json = false, locked = false, offline = false, color = false, quiet = false;
     const crux::TargetDescription* target = &crux::host_target();
     std::vector<Phase> phases;
     std::optional<cp::Graph> graph;
@@ -385,7 +387,9 @@ struct Report {
         crux::progress::stop(); // the report never lands on the progress line
         if (!json) {
             if (compiler) {
-                relay(std::cout, compiler->out);
+                if (!quiet || code != 0) {
+                    relay(std::cout, compiler->out);
+                }
                 relay(std::cerr, compiler->err);
             }
             if (program) {
@@ -393,7 +397,13 @@ struct Report {
                 relay(std::cerr, program->err);
             }
             if (!diagnostic.empty()) {
-                std::cerr << diagnostic << ": " << message << '\n';
+                if (color) {
+                    const auto p = crux::ansi_palette(true);
+                    std::cerr << p.red_bold << "error[" << diagnostic << ']' << p.reset << p.bold
+                              << ": " << message << p.reset << '\n';
+                } else {
+                    std::cerr << diagnostic << ": " << message << '\n';
+                }
             }
             return;
         }
@@ -704,9 +714,12 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 crux::progress::advance();
             }
         }
-        if (!report.json) {
-            print_result("test " + test.module + "::" + test.name + " ... " +
-                         (expected ? "ok" : "FAILED") + '\n' +
+        if (!report.json && !(report.quiet && expected)) {
+            const auto p = crux::ansi_palette(report.color);
+            const std::string status_label =
+                expected ? (std::string(p.green_bold) + "ok" + std::string(p.reset))
+                         : (std::string(p.red_bold) + "FAILED" + std::string(p.reset));
+            print_result("test " + test.module + "::" + test.name + " ... " + status_label + '\n' +
                          (expected ? std::string() : "  " + test.message + '\n' + test.err));
         }
     };
@@ -721,8 +734,10 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
             crux::progress::add(crux::progress::state.skipped);
             crux::progress::advance();
         }
-        if (!report.json) {
-            print_result("test " + test.module + "::" + test.name + " ... skipped" +
+        if (!report.json && !report.quiet) {
+            const auto p = crux::ansi_palette(report.color);
+            print_result("test " + test.module + "::" + test.name + " ... " +
+                         std::string(p.yellow_bold) + "skipped" + std::string(p.reset) +
                          (reason.empty() ? std::string() : ": " + reason) + '\n');
         }
     };
@@ -919,7 +934,11 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                            Clock::now() - start, pending, labels, began, ended);
     }
     if (!report.json) {
-        std::cout << "test result: " << (failed ? "FAILED" : "ok") << ". "
+        const auto p = crux::ansi_palette(report.color);
+        const std::string summary_status =
+            failed ? (std::string(p.red_bold) + "FAILED" + std::string(p.reset))
+                   : (std::string(p.green_bold) + "ok" + std::string(p.reset));
+        std::cout << "test result: " << summary_status << ". "
                   << report.unit_tests.size() - failed - skips << " passed; " << failed
                   << " failed; " << skips << " skipped; " << report.unit_filtered
                   << " filtered out\n";
@@ -1161,6 +1180,314 @@ double elapsed(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
         .count();
 }
+std::string format_bytes(uintmax_t bytes) {
+    if (bytes < 1024) {
+        return std::to_string(bytes) + " B";
+    }
+    if (bytes < uintmax_t{1024} * 1024) {
+        const auto tenths = (bytes * 10) / 1024;
+        return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " KiB";
+    }
+    const auto tenths = (bytes * 10) / (uintmax_t{1024} * 1024);
+    return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " MiB";
+}
+int run_clean_command(const fs::path& manifest, const Report& report) {
+    const auto root = cp::discover(manifest);
+    size_t removed_files = 0;
+    size_t removed_dirs = 0;
+    uintmax_t removed_bytes = 0;
+    const auto clean_dir = [&](const fs::path& rel) {
+        std::error_code ec;
+        const auto full = root / rel;
+        const auto status = fs::symlink_status(full, ec);
+        if (ec || status.type() == fs::file_type::not_found) {
+            return;
+        }
+        if (rel.has_parent_path()) {
+            crux::require_no_links(root, rel.parent_path(), "clean artifact parent");
+        }
+        if (status.type() != fs::file_type::directory) {
+            return;
+        }
+        for (const auto& entry : fs::recursive_directory_iterator(
+                 full, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec) {
+                break;
+            }
+            std::error_code f_ec;
+            if (entry.is_regular_file(f_ec) && !f_ec) {
+                ++removed_files;
+                const auto sz = fs::file_size(entry.path(), f_ec);
+                if (!f_ec) {
+                    removed_bytes += sz;
+                }
+            }
+        }
+        std::error_code rm_ec;
+        fs::remove_all(full, rm_ec);
+        if (rm_ec) {
+            throw cp::Error("PKG0002", "cannot remove " + full.string() + ": " + rm_ec.message());
+        }
+        ++removed_dirs;
+    };
+    clean_dir(".crux");
+    clean_dir(fs::path("target") / "fuzz");
+    clean_dir(fs::path("build") / "doc");
+    for (const auto* parent : {"target", "build"}) {
+        std::error_code ec;
+        const auto p = root / parent;
+        if (fs::symlink_status(p, ec).type() == fs::file_type::directory && fs::is_empty(p, ec) &&
+            !ec) {
+            fs::remove(p, ec);
+        }
+    }
+    if (!report.json && !report.quiet) {
+        const auto p = crux::ansi_palette(report.color);
+        if (removed_files > 0 || removed_dirs > 0) {
+            std::cerr << p.green_bold << "Cleaned" << p.reset << ' ' << removed_files
+                      << " file(s) (" << format_bytes(removed_bytes) << ")\n";
+        } else {
+            std::cerr << "Nothing to clean\n";
+        }
+    }
+    report.emit(0);
+    return 0;
+}
+struct FixEdit {
+    size_t start = 0;
+    size_t end = 0;
+    size_t line = 0;
+    size_t column = 0;
+    std::string replacement;
+    std::string original_sha256;
+    std::string code;
+    std::string message;
+};
+int run_fix_command(const fs::path& root, const cp::Graph& graph,
+                    const cp::FeatureSets& feature_sets,
+                    const std::vector<std::string>& profile_chain,
+                    const fs::path& custom_cache_root, bool custom_cache,
+                    const crux::TargetDescription& selected, bool release, const std::string& cpu,
+                    const std::vector<std::string>& target_features, const std::string& error_limit,
+                    const std::string& borrow_scale, bool dry_run,
+                    const std::vector<std::pair<std::string, std::string>>& diag_environment,
+                    Report& report) {
+    const auto compiler =
+        crux::executable_path().parent_path() / (std::string("cruxc") + executable_suffix);
+    if (!fs::is_regular_file(compiler)) {
+        throw cp::Error("PKG0002",
+                        "cruxc is missing; install both executables from the same Crux toolchain");
+    }
+    const auto& entry = graph.packages.at(graph.entry);
+    if (!custom_cache) {
+        crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+    }
+    const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
+    PlanFile plan(cp::source_plan(graph, feature_sets, profile_chain));
+    std::vector<std::string> cmd{
+        compiler.string(),  "check",        entry.entry.string(), "--source-plan",
+        plan.path.string(), "--cache-root", cache_root.string(),  "--target",
+        selected.name,      "--lint",       "--format",           "json"};
+    if (release) {
+        cmd.push_back("--release");
+    }
+    if (!cpu.empty()) {
+        cmd.push_back("--cpu=" + cpu);
+    }
+    for (const auto& change : target_features) {
+        cmd.push_back("--target-feature=" + change);
+    }
+    if (!error_limit.empty()) {
+        cmd.insert(cmd.end(), {"--error-limit", error_limit});
+    }
+    if (!borrow_scale.empty()) {
+        cmd.insert(cmd.end(), {"--borrow-work-scale", borrow_scale});
+    }
+    const auto checked =
+        crux::capture_process(cmd, SIZE_MAX, false, 0, nullptr, nullptr, &diag_environment);
+    report.compiler = checked;
+
+    const auto parsed = crux::lsp::parse_json(checked.out);
+    const auto* status = parsed.string_at("status");
+    const auto* diagnostics = parsed.get("diagnostics");
+    if (!status || *status != "success" || !diagnostics || !diagnostics->is_array()) {
+        if (!report.json && diagnostics && diagnostics->is_array()) {
+            const auto p = crux::ansi_palette(report.color);
+            for (const auto& diag : diagnostics->items()) {
+                const auto* sev = diag.string_at("severity");
+                if (!sev || *sev != "error") {
+                    continue;
+                }
+                const auto* code = diag.string_at("code");
+                const auto* msg = diag.string_at("message");
+                const auto* span = diag.get("primary_span");
+                const auto* file = span ? span->string_at("file") : nullptr;
+                const auto line = span ? span->integer_at("start_line").value_or(0) : 0;
+                const auto col = span ? span->integer_at("start_column").value_or(0) : 0;
+                std::cerr << (file ? *file : std::string()) << ':' << line << ':' << col << ": "
+                          << p.red_bold << "error " << (code ? *code : std::string()) << p.reset
+                          << ": " << (msg ? *msg : std::string()) << '\n';
+            }
+        }
+        // Clear compiler so Report::emit doesn't dump raw JSON to stdout in human mode.
+        if (!report.json) {
+            report.compiler.reset();
+        }
+        report.emit(1, "PKG0010", "cannot apply fixes while compilation errors exist");
+        return 1;
+    }
+
+    const auto norm_root = fs::weakly_canonical(root);
+    std::map<fs::path, std::vector<FixEdit>> by_file;
+    for (const auto& diag : diagnostics->items()) {
+        const auto* fixes = diag.get("fixes");
+        if (!fixes || !fixes->is_array()) {
+            continue;
+        }
+        const auto code = diag.string_at("code") ? *diag.string_at("code") : std::string();
+        const auto msg = diag.string_at("message") ? *diag.string_at("message") : std::string();
+        const auto* primary_span = diag.get("primary_span");
+        const size_t primary_line = static_cast<size_t>(
+            primary_span ? primary_span->integer_at("start_line").value_or(0) : 0);
+        const size_t primary_col = static_cast<size_t>(
+            primary_span ? primary_span->integer_at("start_column").value_or(0) : 0);
+        for (const auto& fix : fixes->items()) {
+            const auto* applicability = fix.string_at("applicability");
+            if (applicability && *applicability != "machine_applicable") {
+                continue;
+            }
+            const auto* edit_list = fix.get("edits");
+            if (!edit_list || !edit_list->is_array()) {
+                continue;
+            }
+            for (const auto& edit : edit_list->items()) {
+                const auto* file = edit.string_at("file");
+                const auto* repl = edit.string_at("replacement");
+                const auto* orig_sha = edit.string_at("original_sha256");
+                const auto start = edit.integer_at("start_byte");
+                const auto end = edit.integer_at("end_byte");
+                if (!file || !repl || !start || !end || *start < 0 || *end < *start) {
+                    continue;
+                }
+                std::error_code ec;
+                const auto abs_file = fs::weakly_canonical(fs::path(*file), ec);
+                if (ec) {
+                    continue;
+                }
+                const auto rel = abs_file.lexically_relative(norm_root);
+                if (rel.empty() || *rel.begin() == "..") {
+                    continue;
+                }
+                crux::require_no_links(root, rel, "fix target source");
+                by_file[abs_file].push_back({static_cast<size_t>(*start), static_cast<size_t>(*end),
+                                             primary_line, primary_col, *repl,
+                                             orig_sha ? *orig_sha : std::string(), code, msg});
+            }
+        }
+    }
+
+    size_t total_fixes = 0;
+    size_t modified_files = 0;
+    const auto p = crux::ansi_palette(report.color);
+    for (auto& [file_path, edits] : by_file) {
+        const auto read = crux::read_bounded(file_path, crux::source_size_limit());
+        if (read.status != crux::BoundedRead::Ok) {
+            continue;
+        }
+        const std::string& text = read.text;
+        const std::string file_sha = crux::sha256_hex(text);
+        std::sort(edits.begin(), edits.end(), [](const FixEdit& a, const FixEdit& b) {
+            return std::tie(a.start, a.end) < std::tie(b.start, b.end);
+        });
+        std::vector<FixEdit> kept;
+        size_t last_end = 0;
+        for (const auto& e : edits) {
+            if (!e.original_sha256.empty() && e.original_sha256 != file_sha) {
+                continue;
+            }
+            if (e.end > text.size() || e.start < last_end) {
+                continue;
+            }
+            kept.push_back(e);
+            last_end = e.end;
+        }
+        if (kept.empty()) {
+            continue;
+        }
+        for (size_t i = 0; i < kept.size(); ++i) {
+            if (!kept[i].replacement.empty()) {
+                continue;
+            }
+            size_t line_start = kept[i].start;
+            while (line_start > 0 && text[line_start - 1] != '\n') {
+                --line_start;
+            }
+            bool blank_before = true;
+            for (size_t k = line_start; k < kept[i].start; ++k) {
+                if (text[k] != ' ' && text[k] != '\t') {
+                    blank_before = false;
+                    break;
+                }
+            }
+            size_t line_end_pos = kept[i].end;
+            while (line_end_pos < text.size() &&
+                   (text[line_end_pos] == ' ' || text[line_end_pos] == '\t' ||
+                    text[line_end_pos] == '\r')) {
+                ++line_end_pos;
+            }
+            const bool own_line_after = line_end_pos == text.size() || text[line_end_pos] == '\n';
+            if (blank_before && own_line_after) {
+                const size_t new_end =
+                    line_end_pos == text.size() ? line_end_pos : line_end_pos + 1;
+                const bool ok_prev = i == 0 || line_start >= kept[i - 1].end;
+                const bool ok_next = i + 1 == kept.size() || new_end <= kept[i + 1].start;
+                if (ok_prev && ok_next) {
+                    kept[i].start = line_start;
+                    kept[i].end = new_end;
+                }
+            }
+        }
+
+        std::string updated = text;
+        for (size_t i = kept.size(); i > 0; --i) {
+            const auto& e = kept[i - 1];
+            updated.replace(e.start, e.end - e.start, e.replacement);
+        }
+        if (updated != text) {
+            total_fixes += kept.size();
+            ++modified_files;
+            const auto rel_str = file_path.lexically_relative(norm_root).generic_string();
+            if (dry_run) {
+                if (!report.json && !report.quiet) {
+                    for (const auto& e : kept) {
+                        std::cerr << p.cyan_bold << "would fix" << p.reset << ' ' << rel_str << ':'
+                                  << e.line << ':' << e.column << ": [" << e.code << "] "
+                                  << e.message << '\n';
+                    }
+                }
+            } else {
+                crux::replace_file(file_path, updated);
+            }
+        }
+    }
+
+    if (!report.json) {
+        report.compiler.reset();
+        if (!report.quiet) {
+            if (dry_run) {
+                std::cerr << p.cyan_bold << "Dry run:" << p.reset << " would apply " << total_fixes
+                          << " fix(es) in " << modified_files << " file(s)\n";
+            } else if (total_fixes > 0) {
+                std::cerr << p.green_bold << "Fixed" << p.reset << ' ' << total_fixes
+                          << " issue(s) in " << modified_files << " file(s)\n";
+            } else {
+                std::cerr << "No fixable issues found\n";
+            }
+        }
+    }
+    report.emit(0);
+    return 0;
+}
 void help() {
     std::cout
         << "Crux project tool " CRUX_COMPILER_VERSION "\n"
@@ -1168,6 +1495,10 @@ void help() {
            "  crux add ALIAS --path DIRECTORY | --git URL --rev HASH\n"
            "  crux update [ALIAS] [--manifest-path PATH] [--offline]\n"
            "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
+           "  crux check [--lint] [--doc-check]\n"
+           "  crux fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
+           "[--release]\n"
+           "  crux clean [--manifest-path PATH]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
            "  crux check|build|run [--deny-panic-from=SYM,..] [--panic-allowlist=FILE]  "
@@ -1206,12 +1537,17 @@ void help() {
            "-> vendor/c-import, builds then need no libclang)\n"
            "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
            "stdin)\n"
+           "  crux explain CODE [--color=auto|always|never]  (explain a diagnostic code, e.g. "
+           "E0202)\n"
            "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
            "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
            "  crux fmt --stdin --stdin-filepath PATH\n"
            "  crux lsp [--stdio]  (language server over stdio; analysis only)\n"
            "  crux capabilities [--format json]\n"
            "  cruxc check|build FILE.cx  (direct standalone compiler)\n"
+           "  -q, --quiet / -v, --verbose  (suppress status output / print resolved config and "
+           "commands)\n"
+           "  --color=auto|always|never / --diagnostic-style=auto|short|rich  (diagnostic output)\n"
            "  --progress=auto|always|never  (build / run / test stage progress on stderr; default "
            "auto = a terminal only; CRUX_PROGRESS)\n"
            "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
@@ -1380,6 +1716,8 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
+        bool lint_check = false, doc_check = false, dry_run = false, quiet = false, verbose = false;
+        std::string color_flag, diagnostic_style_flag;
         // R6a.9e slice 3 (D792): `crux bind-c --vendor` generates every [c-import.*] of the
         // root package and commits the outputs under vendor/c-import.
         bool vendor = false;
@@ -1618,6 +1956,26 @@ int run_project(int argc, char** argv) {
                 doc_out = value();
             } else if (arg == "--open") {
                 open_site = true;
+            } else if (arg == "--lint") {
+                lint_check = true;
+            } else if (arg == "--doc-check") {
+                doc_check = true;
+            } else if (arg == "--dry-run") {
+                dry_run = true;
+            } else if (arg == "-q" || arg == "--quiet") {
+                quiet = true;
+            } else if (arg == "-v" || arg == "--verbose") {
+                verbose = true;
+            } else if (arg.starts_with("--color=")) {
+                color_flag = arg.substr(8);
+                if (!crux::valid_color_value(color_flag)) {
+                    throw cp::Error("PKG0001", "--color takes auto, always or never");
+                }
+            } else if (arg.starts_with("--diagnostic-style=")) {
+                diagnostic_style_flag = arg.substr(19);
+                if (!crux::valid_diagnostic_style(diagnostic_style_flag)) {
+                    throw cp::Error("PKG0001", "--diagnostic-style takes auto, short or rich");
+                }
             } else if (arg.starts_with("--progress=")) {
                 progress_flag = arg.substr(11);
                 if (!crux::progress::valid_value(progress_flag)) {
@@ -1633,10 +1991,20 @@ int run_project(int argc, char** argv) {
             help();
             return 0;
         }
+        if (quiet && verbose) {
+            throw cp::Error("PKG0001", "--quiet and --verbose cannot be combined");
+        }
+        const bool use_color = crux::resolve_color(color_flag, report.json);
+        const bool use_rich =
+            crux::resolve_rich_style(diagnostic_style_flag, color_flag, report.json);
+        report.color = use_color;
+        report.quiet = quiet;
         // The terminal line is drawn on the console device: while a child runs, this
         // process's stderr points at the capture file (capture_process).
-        const auto progress_mode =
-            crux::progress::resolve(progress_flag, report.json).value_or(crux::progress::Mode::off);
+        const auto progress_mode = (quiet && progress_flag.empty())
+                                       ? crux::progress::Mode::off
+                                       : crux::progress::resolve(progress_flag, report.json)
+                                             .value_or(crux::progress::Mode::off);
         if (!crux::progress::start(progress_mode, progress_mode == crux::progress::Mode::tty)) {
             crux::progress::start(crux::progress::Mode::off);
         }
@@ -1645,6 +2013,9 @@ int run_project(int argc, char** argv) {
             {"CRUX_PROGRESS", crux::progress::enabled() ? "always" : "never"},
             {"CRUX_INTERNAL_PROGRESS_CONSOLE",
              crux::progress::mode() == crux::progress::Mode::tty ? "1" : ""}};
+        const std::vector<std::pair<std::string, std::string>> diag_environment{
+            {"CRUX_COLOR", use_color ? "always" : "never"},
+            {"CRUX_DIAGNOSTIC_STYLE", use_rich ? "rich" : "short"}};
         if (report.command == "--version") {
             std::cout << "crux " CRUX_COMPILER_VERSION "\n";
             return 0;
@@ -1659,8 +2030,8 @@ int run_project(int argc, char** argv) {
                 << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
                    "\"" CRUX_COMPILER_VERSION
                    "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
-                   "\"build\",\"run\",\"test\",\"bench\",\"fuzz\",\"plan\",\"doc\",\"fmt\","
-                   "\"lsp\",\"symbolize\",\"bind-c\",\"update\","
+                   "\"fix\",\"build\",\"run\",\"test\",\"bench\",\"fuzz\",\"clean\",\"plan\","
+                   "\"doc\",\"fmt\",\"lsp\",\"symbolize\",\"explain\",\"bind-c\",\"update\","
                    "\"capabilities\"],"
                    "\"sources\":{\"path\":\"supported\",\"git\":\"supported\",\"registry\":"
                    "\"unsupported\"},"
@@ -1704,10 +2075,20 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
+            ((lint_check || doc_check) && report.command != "check") ||
+            (dry_run && report.command != "fix") ||
+            (report.command == "clean" &&
+             (report.locked || report.offline || (!target.empty() && target != host) ||
+              !error_limit.empty() || !borrow_scale.empty() || !jobs.empty() || no_incremental ||
+              verify_incremental || !cache_dir.empty())) ||
+            (report.command == "fix" && (no_incremental || verify_incremental || !jobs.empty())) ||
             // RF2.d.6 (F-043): `crux check --release` / `--profile release` checks as the
             // release build does (cruxc check --release; the panic gate sees release lowering).
-            ((release && report.command != "check" && !executable_command &&
-              report.command != "test" && !bench_cmd && !fuzz) ||
+            ((release && report.command != "check" && report.command != "fix" &&
+              !executable_command && report.command != "test" && !bench_cmd && !fuzz) ||
+             ((!profile.empty() || !requested_features.empty() || no_default_features ||
+               all_features) &&
+              report.command == "clean") ||
              ((!debug.empty() || !sanitize.empty() || !opt_level.empty() || !lto.empty()) &&
               !executable_command && report.command != "test" && !bench_cmd && !fuzz)) ||
             ((bench_dev || !bench_save.empty() || !bench_ab.empty() || bench_max_ratio) &&
@@ -1715,7 +2096,8 @@ int run_project(int argc, char** argv) {
             (bench_max_ratio && bench_ab.empty()) || (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc") ||
             (!cache_dir.empty() && !executable_command && report.command != "check" &&
-             report.command != "test" && !bench_cmd && !fuzz && report.command != "doc") ||
+             report.command != "fix" && report.command != "test" && !bench_cmd && !fuzz &&
+             report.command != "doc") ||
             ((!test_jobs_str.empty() || !test_excludes.empty() || !test_include_tags.empty() ||
               !test_exclude_tags.empty()) &&
              report.command != "test")) {
@@ -1797,8 +2179,14 @@ int run_project(int argc, char** argv) {
             report.emit(0);
             return 0;
         }
+        if (report.command == "clean") {
+            if (!positional.empty()) {
+                throw cp::Error("PKG0001", "clean takes no positional arguments");
+            }
+            return run_clean_command(manifest, report);
+        }
         static const std::set<std::string> graph_commands = {
-            "fetch", "check", "build", "run", "test", "bench", "plan", "doc", "fuzz"};
+            "fetch", "check", "fix", "build", "run", "test", "bench", "plan", "doc", "fuzz"};
         if (report.command == "bind-c" && !vendor) {
             throw cp::Error("PKG0001", "crux bind-c project mode is crux bind-c --vendor");
         }
@@ -2092,18 +2480,18 @@ int run_project(int argc, char** argv) {
             std::string cpu;
             std::vector<std::string> target_features;
             for (const auto& [id, package] : report.graph->packages) {
-                const bool root_package = id == report.graph->entry;
-                if (!root_package && (!package.cpus.empty() || !package.target_features.empty())) {
+                const bool root_pkg = id == report.graph->entry;
+                if (!root_pkg && (!package.cpus.empty() || !package.target_features.empty())) {
                     throw cp::Error("PKG0001", "[target.*] cpu / features are root package only; "
                                                "dependency " +
                                                    package.name + " sets them");
                 }
                 if (const auto found = package.cpus.find(selected->name);
-                    root_package && found != package.cpus.end()) {
+                    root_pkg && found != package.cpus.end()) {
                     cpu = found->second;
                 }
                 if (const auto found = package.target_features.find(selected->name);
-                    root_package && found != package.target_features.end()) {
+                    root_pkg && found != package.target_features.end()) {
                     target_features = found->second;
                 }
             }
@@ -2125,6 +2513,15 @@ int run_project(int argc, char** argv) {
             const bool panic_gated =
                 !unit_tests && !fuzz &&
                 !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
+            if (verbose && !report.json) {
+                const crux::progress::Hold quiet_progress;
+                const auto& effective_profile = profile_chain.empty()
+                                                    ? std::string(release ? "release" : "dev")
+                                                    : profile_chain.front();
+                std::cerr << "[crux] target=" << selected->name << " profile=" << effective_profile
+                          << " opt=" << opt << " debug=" << debug_level << " lto=" << lto_mode
+                          << '\n';
+            }
             start = std::chrono::steady_clock::now();
             bool noop_missed = false;
             if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
@@ -2136,6 +2533,10 @@ int run_project(int argc, char** argv) {
                     report.compiler = std::move(hit->output);
                     report.phases.push_back({"input_manifest", elapsed(start), true});
                     destination = hit->executable;
+                    if (verbose && !report.json) {
+                        const crux::progress::Hold quiet_progress;
+                        std::cerr << "[crux] cache hit (no-op): " << destination.string() << '\n';
+                    }
                 }
             }
             if (!report.compiler) {
@@ -2148,6 +2549,15 @@ int run_project(int argc, char** argv) {
                                                  selected->name};
                 if (report.json) {
                     command.insert(command.end(), {"--format", "json"});
+                }
+                if (checking && lint_check) {
+                    command.push_back("--lint");
+                }
+                if (checking && doc_check) {
+                    command.push_back("--doc-check");
+                }
+                if (verbose && !report.json) {
+                    command.push_back("--verbose");
                 }
                 if (release) {
                     command.push_back("--release");
@@ -2256,7 +2666,15 @@ int run_project(int argc, char** argv) {
                 }
                 origin.insert(origin.end(), progress_environment.begin(),
                               progress_environment.end());
+                origin.insert(origin.end(), diag_environment.begin(), diag_environment.end());
                 const crux::progress::Hold compiler_draws; // cruxc owns the line meanwhile
+                if (verbose && !report.json) {
+                    std::cerr << "[crux] running:";
+                    for (const auto& part : command) {
+                        std::cerr << ' ' << part;
+                    }
+                    std::cerr << '\n';
+                }
                 report.compiler =
                     crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr, &origin);
                 report.phases.push_back({checking ? "compiler_check" : "compiler_build_and_link",
@@ -2356,7 +2774,8 @@ int run_project(int argc, char** argv) {
                 command.insert(command.end(), {"--error-limit", error_limit});
             }
             start = std::chrono::steady_clock::now();
-            report.compiler = crux::capture_process(command);
+            report.compiler = crux::capture_process(command, SIZE_MAX, false, 0, nullptr, nullptr,
+                                                    &diag_environment);
             report.phases.push_back({"compiler_doc", elapsed(start), std::nullopt});
             const int code = report.compiler->exit_code;
             if (code == 0 && open_site) {
@@ -2451,6 +2870,30 @@ int run_project(int argc, char** argv) {
                                   bench_save.empty() ? fs::path() : fs::absolute(bench_save),
                                   bench_ab.empty() ? fs::path() : fs::absolute(bench_ab),
                                   bench_max_ratio);
+        }
+        if (report.command == "fix") {
+            std::string fix_cpu;
+            std::vector<std::string> fix_target_features;
+            for (const auto& [id, package] : report.graph->packages) {
+                const bool root_pkg = id == report.graph->entry;
+                if (!root_pkg && (!package.cpus.empty() || !package.target_features.empty())) {
+                    throw cp::Error("PKG0001", "[target.*] cpu / features are root package only; "
+                                               "dependency " +
+                                                   package.name + " sets them");
+                }
+                if (const auto found = package.cpus.find(selected->name);
+                    root_pkg && found != package.cpus.end()) {
+                    fix_cpu = found->second;
+                }
+                if (const auto found = package.target_features.find(selected->name);
+                    root_pkg && found != package.target_features.end()) {
+                    fix_target_features = found->second;
+                }
+            }
+            return run_fix_command(root, *report.graph, feature_sets, profile_chain,
+                                   custom_cache_root, custom_cache, *selected, release, fix_cpu,
+                                   fix_target_features, error_limit, borrow_scale, dry_run,
+                                   diag_environment, report);
         }
         const int code = compile(*report.graph, output);
         report.emit(code);

@@ -15,6 +15,7 @@
 #include "config.hpp"
 #include "crash.hpp"
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 #include "doc/check.hpp"
 #include "doc/html.hpp"
 #include "doc/model.hpp"
@@ -107,7 +108,11 @@ void help() {
            "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; "
            "CRUX_FRONTEND), "
            "--progress=auto|always|never (stage progress on stderr; default auto = a "
-           "terminal only; CRUX_PROGRESS)\n";
+           "terminal only; CRUX_PROGRESS), "
+           "--color=auto|always|never (ANSI colors on stderr; default auto; CRUX_COLOR, "
+           "NO_COLOR), "
+           "--diagnostic-style=auto|short|rich (snippet style on stderr; default auto; "
+           "CRUX_DIAGNOSTIC_STYLE), -v/--verbose\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -541,13 +546,24 @@ static int run_compiler(int argc, char** argv) {
     std::vector<std::pair<std::string, std::string>> remap;
     // `--progress=auto|always|never` (progress.hpp); empty = CRUX_PROGRESS, else auto.
     std::string progress_flag;
+    std::string color_flag;
+    std::string diagnostic_style_flag;
+    bool verbose = false;
     const progress::Session progress_session; // every exit clears the progress line
-    // Detect JSON preference even if an earlier argument is invalid.
-    for (int i = 2; i + 1 < argc; ++i) {
-        if (std::string(argv[i]) == "--format" && std::string(argv[i + 1]) == "json") {
+    // Detect JSON/color/style preferences even if an earlier argument is invalid.
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view opt(argv[i]);
+        if (opt == "--format" && i + 1 < argc && std::string_view(argv[i + 1]) == "json") {
             json = true;
+        } else if (opt.starts_with("--color=") && valid_color_value(opt.substr(8))) {
+            color_flag = std::string(opt.substr(8));
+        } else if (opt.starts_with("--diagnostic-style=") &&
+                   valid_diagnostic_style(opt.substr(19))) {
+            diagnostic_style_flag = std::string(opt.substr(19));
         }
     }
+    set_diagnostic_color(resolve_color(color_flag, json));
+    set_diagnostic_style(resolve_rich_style(diagnostic_style_flag, color_flag, json));
     try {
         static const std::set<std::string> known_commands = {
             "help", "--help", "-h", "--version", "capabilities", "check", "build", "run", "doc"};
@@ -787,6 +803,18 @@ static int run_compiler(int argc, char** argv) {
                 if (!progress::valid_value(progress_flag)) {
                     source.fail("E0005", "--progress takes auto, always or never", {0, 0});
                 }
+            } else if (arg.starts_with("--color=")) {
+                color_flag = arg.substr(8);
+                if (!valid_color_value(color_flag)) {
+                    source.fail("E0005", "--color takes auto, always or never", {0, 0});
+                }
+            } else if (arg.starts_with("--diagnostic-style=")) {
+                diagnostic_style_flag = arg.substr(19);
+                if (!valid_diagnostic_style(diagnostic_style_flag)) {
+                    source.fail("E0005", "--diagnostic-style takes auto, short or rich", {0, 0});
+                }
+            } else if (arg == "-v" || arg == "--verbose") {
+                verbose = true;
             } else if (arg.starts_with('-')) {
                 source.fail("E0005", "unknown option '" + arg + "'", {0, 0});
             } else if (input.empty()) {
@@ -922,6 +950,8 @@ static int run_compiler(int argc, char** argv) {
             progress::draw_at_begin(on_stderr);
             progress::start(console || on_stderr ? progress::Mode::tty : *mode, console);
         }
+        set_diagnostic_color(resolve_color(color_flag, json));
+        set_diagnostic_style(resolve_rich_style(diagnostic_style_flag, color_flag, json));
         source.path = fs::absolute(input).lexically_normal().string();
         const auto* selected = find_target(target);
         if (!selected) {
@@ -2067,6 +2097,12 @@ static int run_compiler(int argc, char** argv) {
         // P2 b1: the linked executable's file_product_digest, read with its record from the
         // staged file published unchanged (rename), so the input manifest need not re-read it.
         std::optional<FileDigest> linked_product;
+        if (verbose && !json) {
+            const progress::Hold quiet;
+            std::cerr << "[cruxc] target=" << target << " opt=" << opt_level
+                      << " debug=" << debug_name << " lto=" << (lto_key.empty() ? "off" : lto_key)
+                      << " cgus=" << misses.size() << '/' << cgu_count << " rebuilt\n";
+        }
         if (!hit) {
             active = "code_generation";
             // staged_ir: scratch for a rejected CGU's text (reject); the --emit-llvm texts go
@@ -2608,6 +2644,14 @@ static int run_compiler(int argc, char** argv) {
                     line += argument + "\n";
                 }
                 write_file(*line_file, line);
+            }
+            if (verbose && !json) {
+                const progress::Hold quiet;
+                std::cerr << "[cruxc] link:";
+                for (const auto& argument : link_args) {
+                    std::cerr << ' ' << argument;
+                }
+                std::cerr << '\n';
             }
             ++timings.counters.processes_spawned;
             const progress::Scope link_stage(progress::Stage::link, 1);
