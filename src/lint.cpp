@@ -44,6 +44,12 @@ std::string_view text_of(const Source& source, Span span) {
 }
 
 struct SourceIndex {
+    SourceIndex() = default;
+    SourceIndex(const SourceIndex&) = delete;
+    SourceIndex& operator=(const SourceIndex&) = delete;
+    SourceIndex(SourceIndex&&) = delete;
+    SourceIndex& operator=(SourceIndex&&) = delete;
+    ~SourceIndex() = default;
     std::vector<Span> comments;
     std::unordered_map<std::string_view, std::vector<Span>> code_words;
 };
@@ -64,8 +70,7 @@ size_t skip_quoted_literal(std::string_view text, size_t pos, char quote) {
     return n;
 }
 
-SourceIndex scan_source(std::string_view text) {
-    SourceIndex index;
+void scan_source(std::string_view text, SourceIndex& index) {
     const size_t n = text.size();
     size_t i = 0;
     while (i < n) {
@@ -102,7 +107,6 @@ SourceIndex scan_source(std::string_view text) {
         }
         ++i;
     }
-    return index;
 }
 
 size_t line_start_of(std::string_view text, size_t offset) {
@@ -789,10 +793,8 @@ struct Linter {
                 discarded = true;
             } else if (arm->payload_patterns.empty() && arm->bindings.size() == 1) {
                 const auto& b = arm->bindings[0];
-                if (b == "_") {
-                    discarded = true;
-                } else if (b.size() > 1 && b[0] == '_' && arm->symbols.size() == 1 &&
-                           arm->symbols[0] >= 0 && !used_symbols.contains(arm->symbols[0])) {
+                if (b == "_" || (b.size() > 1 && b[0] == '_' && arm->symbols.size() == 1 &&
+                                 arm->symbols[0] >= 0 && !used_symbols.contains(arm->symbols[0]))) {
                     discarded = true;
                 }
             }
@@ -1160,7 +1162,8 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
             (unit->shipped_std && !program.units[0]->shipped_std)) {
             continue;
         }
-        const SourceIndex index = scan_source(unit->source->text);
+        SourceIndex index;
+        scan_source(unit->source->text, index);
         Linter linter{*unit->source, index, conformance_fns, out, {}};
         for (const auto& f : unit->module.functions) {
             linter.check_function(f);
