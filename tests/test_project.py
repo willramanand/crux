@@ -3504,5 +3504,186 @@ fn main(): i32 {
         self.assertNotIn('\x1b[', short_plain.stderr)
         self.assertNotIn('-->', short_plain.stderr)
 
+    def test_build_dir_manifest_env_cli_precedence_and_clean(self):
+        app = self.new('build-dir-app')
+        manifest = app / 'crux.toml'
+        base = manifest.read_text(encoding='utf-8')
+        exe_name = 'build-dir-app' + ('.exe' if os.name == 'nt' else '')
+
+        # 1. [build] dir relative path
+        manifest.write_text(base + '\n[build]\ndir = "out/artifacts"\n', encoding='utf-8')
+        built = self.invoke('build', '--manifest-path', manifest, '--offline')
+        self.assertEqual(built['status'], 'success', built)
+        self.assertTrue((app / 'out/artifacts/dev' / exe_name).is_file())
+        self.assertFalse((app / '.crux/build').exists())
+
+        # 2. CRUX_BUILD_DIR overrides [build] dir
+        env_dir = self.root / 'env-build-root'
+        env = dict(os.environ, CRUX_BUILD_DIR=str(env_dir))
+        self.invoke('build', '--manifest-path', manifest, '--offline', env=env)
+        self.assertTrue((env_dir / 'dev' / exe_name).is_file())
+
+        # 3. --build-dir overrides CRUX_BUILD_DIR and [build] dir
+        cli_dir = self.root / 'cli-build-root'
+        self.invoke('build', '--manifest-path', manifest, '--build-dir', cli_dir, '--offline', env=env)
+        self.assertTrue((cli_dir / 'dev' / exe_name).is_file())
+
+        # 4. ${ENV_VAR}/sub in [build] dir (target does not exist ahead of time)
+        sdk_root = self.root / 'custom-sdk-root'
+        sdk_root.mkdir()
+        manifest.write_text(base + '\n[build]\ndir = "${CRUX_TEST_BUILD_ROOT}/sub/out"\n', encoding='utf-8')
+        env_var = dict(os.environ, CRUX_TEST_BUILD_ROOT=str(sdk_root))
+        self.invoke('build', '--manifest-path', manifest, '--offline', env=env_var)
+        self.assertTrue((sdk_root / 'sub/out/dev' / exe_name).is_file())
+
+        # 5. crux test uses [build] dir for both unit tests and tests/*.cx integration binaries
+        (app / 'src/main.cx').write_text(
+            'module main;\ntest "ok" {}\nfn main(): i32 { return 0; }\n', encoding='utf-8'
+        )
+        (app / 'tests').mkdir(exist_ok=True)
+        (app / 'tests/smoke.cx').write_text('module smoke;\nfn main(): i32 { return 0; }\n', encoding='utf-8')
+        tested = self.invoke('test', '--manifest-path', manifest, '--offline', env=env_var)
+        self.assertEqual(tested['status'], 'success', tested)
+        self.assertTrue((sdk_root / 'sub/out/dev/tests' / ('build-dir-app-tests' + ('.exe' if os.name == 'nt' else ''))).is_file())
+        self.assertTrue((sdk_root / 'sub/out/dev/tests' / ('smoke' + ('.exe' if os.name == 'nt' else ''))).is_file())
+        self.assertFalse((app / '.crux/build').exists())
+
+        # 6. crux clean removes custom build directory (and refuses unsafe ancestor/root)
+        cleaned = self.invoke('clean', '--manifest-path', manifest, env=env_var)
+        self.assertEqual(cleaned['status'], 'success', cleaned)
+        self.assertFalse((sdk_root / 'sub/out').exists())
+
+        unsafe_self = self.invoke('clean', '--manifest-path', manifest, '--build-dir', app, expected=1)
+        self.assertEqual(unsafe_self['diagnostics'][0]['code'], 'PKG0003', unsafe_self)
+        self.assertTrue((app / 'crux.toml').is_file())
+
+        unsafe_parent = self.invoke('clean', '--manifest-path', manifest, '--build-dir', app.parent, expected=1)
+        self.assertEqual(unsafe_parent['diagnostics'][0]['code'], 'PKG0003', unsafe_parent)
+        self.assertTrue((app / 'crux.toml').is_file())
+
+        # 7. Validation errors (PKG0001 / PKG0002) and option gate
+        abs_path = str(self.root / 'abs-out').replace('\\', '/')
+        for bad_toml in (
+            '[build]\ndir = "' + abs_path + '"\n',
+            '[build]\ndir = "../escape"\n',
+            '[build]\ncopy_to = "../escape"\n',
+            '[build]\ndir = "${CRUX_TEST_BUILD_ROOT}/../escape"\n',
+            '[build]\nunknown = "x"\n',
+            'build = "bad"\n',
+        ):
+            with self.subTest(bad_toml=bad_toml):
+                manifest.write_text(base + '\n' + bad_toml, encoding='utf-8')
+                err = self.invoke('build', '--manifest-path', manifest, '--offline', expected=1)
+                self.assertEqual(err['diagnostics'][0]['code'], 'PKG0001' if 'build = "bad"' not in bad_toml else 'PKG0901', err)
+
+        manifest.write_text(base + '\n[build]\ndir = "${CRUX_MISSING_BUILD_ENV}/out"\n', encoding='utf-8')
+        missing_env = {k: v for k, v in os.environ.items() if k != 'CRUX_MISSING_BUILD_ENV'}
+        err_missing = self.invoke('build', '--manifest-path', manifest, '--offline', expected=1, env=missing_env)
+        self.assertEqual(err_missing['diagnostics'][0]['code'], 'PKG0002', err_missing)
+
+        manifest.write_text(base, encoding='utf-8')
+        for bad_cmd in (
+            ('check', '--build-dir', cli_dir),
+            ('doc', '--build-dir', cli_dir),
+            ('plan', '--build-dir', cli_dir),
+            ('check', '--copy-to', cli_dir),
+            ('test', '--copy-to', cli_dir),
+            ('clean', '--copy-to', cli_dir),
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                err = self.invoke(*bad_cmd, '--manifest-path', manifest, expected=1)
+                self.assertEqual(err['diagnostics'][0]['code'], 'PKG0001', err)
+
+        # 8. Dependency setting [build] is rejected with PKG0001
+        dep = self.new('build-dep', True)
+        (dep / 'crux.toml').write_text((dep / 'crux.toml').read_text(encoding='utf-8') + '\n[build]\ndir = "dep-out"\n', encoding='utf-8')
+        self.invoke('add', 'build_dep', '--path', dep, '--manifest-path', manifest, '--offline')
+        dep_err = self.invoke('build', '--manifest-path', manifest, '--offline', expected=1)
+        self.assertEqual(dep_err['diagnostics'][0]['code'], 'PKG0001', dep_err)
+        self.assertIn('root package only', dep_err['diagnostics'][0]['message'])
+
+        # 9. --help documents --build-dir, --copy-to, CRUX_BUILD_DIR, and [build]
+        help_run = subprocess.run([str(TOOL), '--help'], cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=30 * SLOW)
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        for token in ('--build-dir', '--copy-to', 'CRUX_BUILD_DIR', '[build]'):
+            self.assertIn(token, help_run.stdout)
+
+    def test_copy_to_manifest_cli_cached_rebuild_and_lib_sidecars(self):
+        windows = os.name == 'nt'
+        app = self.new('copy-app')
+        manifest = app / 'crux.toml'
+        base = manifest.read_text(encoding='utf-8')
+        dist_manifest = app / 'dist-manifest'
+        dist_cli = self.root / 'dist-cli'
+        exe_name = 'copy-app' + ('.exe' if windows else '')
+
+        # 1. [build] copy_to on initial build and cached no-op rebuild, plus `crux run`
+        manifest.write_text(base + '\n[build]\ncopy_to = "dist-manifest"\n', encoding='utf-8')
+        built = self.invoke('build', '--manifest-path', manifest, '--offline')
+        self.assertIn(str(dist_manifest / exe_name), built.get('copied_artifacts', []), built)
+        self.assertTrue((dist_manifest / exe_name).is_file())
+        if windows:
+            self.assertTrue((dist_manifest / 'copy-app.pdb').is_file())
+            self.assertIn(str(dist_manifest / 'copy-app.pdb'), built.get('copied_artifacts', []), built)
+
+        # Delete copied artifact and run cached no-op rebuild: must re-copy!
+        (dist_manifest / exe_name).unlink()
+        cached = self.invoke('build', '--manifest-path', manifest, '--offline')
+        self.assertTrue(any(p['name'] == 'input_manifest' and p.get('cache_hit') for p in cached['phases']), cached)
+        self.assertTrue((dist_manifest / exe_name).is_file())
+        self.assertIn(str(dist_manifest / exe_name), cached.get('copied_artifacts', []), cached)
+
+        # --copy-to overrides [build] copy_to and works on `crux run`
+        ran = self.invoke('run', '--manifest-path', manifest, '--copy-to', dist_cli, '--offline')
+        self.assertEqual(ran['status'], 'success', ran)
+        self.assertTrue((dist_cli / exe_name).is_file())
+        self.assertIn(str(dist_cli / exe_name), ran.get('copied_artifacts', []), ran)
+
+        # `crux test` must NOT trigger [build] copy_to
+        (dist_manifest / exe_name).unlink()
+        tested = self.invoke('test', '--manifest-path', manifest, '--offline')
+        self.assertEqual(tested['status'], 'success', tested)
+        self.assertNotIn('copied_artifacts', tested)
+        self.assertFalse((dist_manifest / exe_name).exists())
+
+        # Verbose text mode prints [crux] copied
+        verb = subprocess.run(
+            [str(TOOL), 'build', '--manifest-path', str(manifest), '--offline', '-v'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=45 * SLOW,
+        )
+        self.assertEqual(verb.returncode, 0, verb.stdout + verb.stderr)
+        self.assertIn('[crux] copied', verb.stderr)
+
+        # 2. [lib] shared library + generated header + Windows .lib/.pdb sidecars
+        clib = self.new('copy-clib', True)
+        (clib / 'src/lib.cx').write_text('module lib;\nexport C fn clib_one(): i32 { return 1; }\n', encoding='utf-8')
+        lib_manifest = clib / 'crux.toml'
+        lib_base = lib_manifest.read_text(encoding='utf-8')
+        lib_manifest.write_text(
+            lib_base + '\n[lib]\nkind = "shared"\nname = "cmod"\nheader = "include/cmod.h"\n',
+            encoding='utf-8',
+        )
+        lib_dist = self.root / 'lib-dist'
+        lib_built = self.invoke('build', '--manifest-path', lib_manifest, '--copy-to', lib_dist, '--offline')
+        lib_file = 'cmod.dll' if windows else 'libcmod.so'
+        self.assertTrue((lib_dist / lib_file).is_file(), lib_built)
+        self.assertTrue((lib_dist / 'cmod.h').is_file(), lib_built)
+        copied = lib_built.get('copied_artifacts', [])
+        self.assertIn(str(lib_dist / lib_file), copied)
+        self.assertIn(str(lib_dist / 'cmod.h'), copied)
+        if windows:
+            self.assertTrue((lib_dist / 'cmod.lib').is_file(), copied)
+            self.assertTrue((lib_dist / 'cmod.pdb').is_file(), copied)
+            self.assertIn(str(lib_dist / 'cmod.lib'), copied)
+            self.assertIn(str(lib_dist / 'cmod.pdb'), copied)
+
+        # Cached no-op rebuild of [lib] also re-copies sidecars if removed
+        (lib_dist / lib_file).unlink()
+        (lib_dist / 'cmod.h').unlink()
+        lib_cached = self.invoke('build', '--manifest-path', lib_manifest, '--copy-to', lib_dist, '--offline')
+        self.assertTrue(any(p['name'] == 'input_manifest' and p.get('cache_hit') for p in lib_cached['phases']), lib_cached)
+        self.assertTrue((lib_dist / lib_file).is_file())
+        self.assertTrue((lib_dist / 'cmod.h').is_file())
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

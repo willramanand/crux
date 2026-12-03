@@ -154,13 +154,18 @@ std::vector<std::string> c_import_segments(std::string_view path) {
         start = end + 2;
     }
 }
-fs::path c_import_path(const fs::path& root, const std::string& relative, const std::string& where,
-                       bool directory) {
+fs::path resolve_relative_manifest_path(const fs::path& root, const std::string& relative,
+                                        const std::string& where, bool require_exists,
+                                        bool directory, const std::string& abs_hint = {}) {
     const fs::path given(relative);
+    const bool has_root =
+        given.is_absolute() || given.has_root_name() || given.has_root_directory();
+    if (!relative.empty() && has_root && !abs_hint.empty()) {
+        fail("PKG0001", abs_hint);
+    }
     const bool parent =
         std::any_of(given.begin(), given.end(), [](const fs::path& part) { return part == ".."; });
-    if (relative.empty() || given.is_absolute() || given.has_root_name() ||
-        given.has_root_directory() || parent) {
+    if (relative.empty() || has_root || parent) {
         fail("PKG0001", where + " paths must be relative to the package root, without '..'");
     }
     std::error_code error;
@@ -169,18 +174,24 @@ fs::path c_import_path(const fs::path& root, const std::string& relative, const 
     if (error || inside.empty() || *inside.begin() == ".." || inside.is_absolute()) {
         fail("PKG0001", where + " path resolves outside the package root");
     }
-    if (directory ? !fs::is_directory(path, error) : !fs::is_regular_file(path, error)) {
+    if (require_exists &&
+        (directory ? !fs::is_directory(path, error) : !fs::is_regular_file(path, error))) {
         fail("PKG0002", where + (directory ? " include is not a directory inside the package"
                                            : " header is not a file inside the package"));
     }
     return path;
+}
+fs::path c_import_path(const fs::path& root, const std::string& relative, const std::string& where,
+                       bool directory) {
+    return resolve_relative_manifest_path(root, relative, where, true, directory);
 }
 // Slice 3 (D793): an include root `${NAME}` or `${NAME}/rel/dir` outside the package. Trust
 // rule: the root manifest (D-C288) may name only directories the user's environment points at
 // (an SDK variable such as VULKAN_SDK), never a literal absolute path; NAME is a C identifier,
 // its value an absolute path, `rel` has no `..` / root, and the canonical result (links
 // resolved) stays under the canonical value. Values are never echoed.
-fs::path c_import_env_root(const std::string& text, const std::string& where, fs::path& base_out) {
+fs::path resolve_env_manifest_path(const std::string& text, const std::string& where,
+                                   fs::path& base_out, bool require_exists) {
     const auto close = text.find('}');
     const auto name = close == std::string::npos ? std::string{} : text.substr(2, close - 2);
     const bool identifier = !name.empty() && name.size() <= 64 &&
@@ -210,17 +221,66 @@ fs::path c_import_env_root(const std::string& text, const std::string& where, fs
         fail("PKG0001", where + " environment variable " + name + " must hold an absolute path");
     }
     const auto base = fs::weakly_canonical(base_given, error);
-    const auto path = error ? fs::path{} : fs::weakly_canonical(base / relative, error);
+    const auto path =
+        error ? fs::path{}
+              : (relative.empty() ? base : fs::weakly_canonical(base / relative, error));
     // An empty relative result = no lexical path (another drive / UNC root): outside too.
     const auto inside = path.lexically_relative(base);
-    if (error || path.empty() || inside.empty() || *inside.begin() == "..") {
+    if (error || path.empty() || inside.empty() || *inside.begin() == ".." ||
+        inside.is_absolute()) {
         fail("PKG0001", where + " ${" + name + "} sub-path resolves outside " + name);
     }
-    if (!fs::is_directory(path, error)) {
+    if (require_exists && !fs::is_directory(path, error)) {
         fail("PKG0002", where + " ${" + name + "} include is not a directory");
     }
     base_out = base;
     return path;
+}
+fs::path c_import_env_root(const std::string& text, const std::string& where, fs::path& base_out) {
+    return resolve_env_manifest_path(text, where, base_out, true);
+}
+fs::path resolve_build_path(const fs::path& root, const std::string& raw, const std::string& where,
+                            std::vector<fs::path>& env_bases) {
+    if (!raw.starts_with("${")) {
+        return resolve_relative_manifest_path(
+            root, raw, where, false, true,
+            where + " in crux.toml must be a relative path or ${ENV_VAR}/...; use --build-dir / "
+                    "--copy-to or CRUX_BUILD_DIR for absolute paths");
+    }
+    fs::path base;
+    auto path = resolve_env_manifest_path(raw, where, base, false);
+    if (std::find(env_bases.begin(), env_bases.end(), base) == env_bases.end()) {
+        env_bases.push_back(std::move(base));
+    }
+    return path;
+}
+void parse_build_table(const toml::table& data, const fs::path& canonical_root, Package& package) {
+    if (!data.contains("build")) {
+        return;
+    }
+    const auto* build = data["build"].as_table();
+    if (!build) {
+        fail("PKG0001", "[build] must be a table");
+    }
+    for (const auto& [field, value] : *build) {
+        if (field.str() != "dir" && field.str() != "copy_to") {
+            fail("PKG0001", "[build] supports only the dir and copy_to keys");
+        }
+        const std::string where = "[build] " + std::string(field.str());
+        const auto* text = value.as_string();
+        if (!text || text->get().empty() || text->get().size() > 4096) {
+            fail("PKG0001", where + " must be a non-empty string (at most 4096 bytes)");
+        }
+        const std::string& raw = text->get();
+        auto resolved = resolve_build_path(canonical_root, raw, where, package.build_env_bases);
+        if (field.str() == "dir") {
+            package.build_dir = raw;
+            package.build_dir_path = std::move(resolved);
+        } else {
+            package.copy_to = raw;
+            package.copy_to_path = std::move(resolved);
+        }
+    }
 }
 // `env_bases` collects the canonical `${NAME}` value of each env-rooted entry: bind-c confines
 // the generation to it (not to the entry, which it would canonicalize to the same place).
@@ -575,12 +635,13 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
             key.str() != "native" && key.str() != "profile" && key.str() != "target" &&
             key.str() != "c-import" && key.str() != "c-source" && key.str() != "features" &&
-            key.str() != "lib" && key.str() != "workspace") { // D-B20
+            key.str() != "lib" && key.str() != "workspace" && key.str() != "build") { // D-B20
             fail("PKG0901", "unsupported manifest section: " + shown_key(key.str()) +
                                 "; arbitrary hooks are not executed");
         }
     }
     Package package;
+    parse_build_table(data, fs::canonical(root), package);
     // RF2.a2 (library-output.md): `[lib]`. Untrusted input: the three keys only, `kind` one of
     // two words, `name` a bounded file stem ([A-Za-z0-9_-], <= 64), `header` a contained `.h`
     // path; values are never echoed.
@@ -2080,6 +2141,20 @@ void refuse_virtual_root(const LockScope& scope, const fs::path& root, const cha
 bool virtual_workspace_root(const fs::path& root) {
     const auto workspace = workspace_of(root);
     return workspace && workspace->virtual_root && root == workspace->root;
+}
+std::optional<fs::path> configured_build_dir(const fs::path& root) {
+    const auto canonical_root = fs::canonical(root);
+    const auto manifest = canonical_root / "crux.toml";
+    if (!fs::is_regular_file(manifest)) {
+        return std::nullopt;
+    }
+    const auto data = document(manifest);
+    Package package;
+    parse_build_table(data, canonical_root, package);
+    if (package.build_dir_path.empty()) {
+        return std::nullopt;
+    }
+    return package.build_dir_path;
 }
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;

@@ -145,6 +145,11 @@ struct Package {
     // forward them as cruxc --deny-panic-from / --panic-allowlist when no flag is given.
     std::vector<std::string> lib_deny_panic_from;
     fs::path lib_panic_allowlist;
+    // Configurable build directory and post-build copy destination (`[build] dir` / `copy_to`).
+    // Root/entry package only (build inputs, not resolution inputs).
+    std::string build_dir, copy_to;
+    fs::path build_dir_path, copy_to_path;
+    std::vector<fs::path> build_env_bases;
     Package() = default;
     Package(const Package&) = default;
     Package& operator=(const Package&) = default;
@@ -178,6 +183,8 @@ std::vector<fs::path> directory_sources(const fs::path& directory);
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline = false);
 // D-B20: `root` (canonical, from discover) is a workspace root without its own [package].
 bool virtual_workspace_root(const fs::path& root);
+// Reads and validates `[build] dir` from `root / "crux.toml"` (if present) for `crux clean`.
+std::optional<fs::path> configured_build_dir(const fs::path& root);
 // R6a.9e: where the build cache keeps the generated module of `import` of the package at `root`
 // (`<root>/.crux/c-import/<first segment>/<rest>.cx`), and its bind-c `--module` text.
 fs::path c_import_output(const fs::path& root, const CImport& import);

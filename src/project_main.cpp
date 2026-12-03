@@ -383,6 +383,7 @@ struct Report {
     bool unit_ran = false;
     std::vector<BenchCaseResult> bench_cases;
     bool bench_ran = false;
+    std::vector<std::string> copied_artifacts;
     void emit(int code, const std::string& diagnostic = {}, const std::string& message = {}) const {
         crux::progress::stop(); // the report never lands on the progress line
         if (!json) {
@@ -506,6 +507,13 @@ struct Report {
             }
             std::cout << ']';
         }
+        if (!copied_artifacts.empty()) {
+            std::cout << ",\"copied_artifacts\":[";
+            for (size_t i = 0; i < copied_artifacts.size(); ++i) {
+                std::cout << (i ? "," : "") << crux::json_string(copied_artifacts[i]);
+            }
+            std::cout << ']';
+        }
         std::cout << ",\"diagnostics\":[";
         if (!diagnostic.empty()) {
             std::cout << "{\"code\":" << crux::json_string(diagnostic)
@@ -581,10 +589,10 @@ void print_test_summary(
 // count) followed by `@test::serial` tests on one worker; a panic ends that child process, which
 // continues with the remaining indices of its batch. Nonzero = build failure or failed test.
 template <class Compile>
-int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs::path& root,
+int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs::path& build_root,
                    bool release, const UnitTestOptions& opts) {
     const auto& entry = report.graph->packages.at(report.graph->entry);
-    const auto binary = root / ".crux/build" / (release ? "release" : "dev") / "tests" /
+    const auto binary = build_root / (release ? "release" : "dev") / "tests" /
                         (entry.name + "-tests" + executable_suffix);
     unit_tests = true;
     const int built = compile(*report.graph, binary);
@@ -1025,11 +1033,11 @@ double bench_median(std::vector<double> vals) {
     return (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
 }
 template <class Compile>
-int run_benchmarks(Report& report, Compile& compile, bool& bench_build, const fs::path& root,
+int run_benchmarks(Report& report, Compile& compile, bool& bench_build, const fs::path& build_root,
                    bool release, const std::string& filter, const fs::path& save_path,
                    const fs::path& ab_path, const std::optional<double>& max_ratio) {
     const auto& entry = report.graph->packages.at(report.graph->entry);
-    const auto binary = root / ".crux/build" / (release ? "release" : "dev") / "bench" /
+    const auto binary = build_root / (release ? "release" : "dev") / "bench" /
                         (entry.name + "-bench" + executable_suffix);
     bench_build = true;
     const int built = compile(*report.graph, binary);
@@ -1191,24 +1199,28 @@ std::string format_bytes(uintmax_t bytes) {
     const auto tenths = (bytes * 10) / (uintmax_t{1024} * 1024);
     return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " MiB";
 }
-int run_clean_command(const fs::path& manifest, const Report& report) {
+fs::path resolve_build_root(const fs::path& root, const std::string& cli_build_dir,
+                            const std::optional<fs::path>& manifest_build_dir) {
+    if (!cli_build_dir.empty()) {
+        return fs::absolute(cli_build_dir).lexically_normal();
+    }
+    if (const auto env_build = crux::environment_value("CRUX_BUILD_DIR");
+        env_build && !env_build->empty()) {
+        return fs::absolute(*env_build).lexically_normal();
+    }
+    if (manifest_build_dir && !manifest_build_dir->empty()) {
+        return *manifest_build_dir;
+    }
+    return root / ".crux/build";
+}
+int run_clean_command(const fs::path& manifest, const std::string& cli_build_dir,
+                      const Report& report) {
     const auto root = cp::discover(manifest);
     size_t removed_files = 0;
     size_t removed_dirs = 0;
     uintmax_t removed_bytes = 0;
-    const auto clean_dir = [&](const fs::path& rel) {
+    const auto remove_dir_tree = [&](const fs::path& full) {
         std::error_code ec;
-        const auto full = root / rel;
-        const auto status = fs::symlink_status(full, ec);
-        if (ec || status.type() == fs::file_type::not_found) {
-            return;
-        }
-        if (rel.has_parent_path()) {
-            crux::require_no_links(root, rel.parent_path(), "clean artifact parent");
-        }
-        if (status.type() != fs::file_type::directory) {
-            return;
-        }
         for (const auto& entry : fs::recursive_directory_iterator(
                  full, fs::directory_options::skip_permission_denied, ec)) {
             if (ec) {
@@ -1230,9 +1242,58 @@ int run_clean_command(const fs::path& manifest, const Report& report) {
         }
         ++removed_dirs;
     };
+    const auto clean_dir = [&](const fs::path& rel) {
+        std::error_code ec;
+        const auto full = root / rel;
+        const auto status = fs::symlink_status(full, ec);
+        if (ec || status.type() == fs::file_type::not_found) {
+            return;
+        }
+        if (rel.has_parent_path()) {
+            crux::require_no_links(root, rel.parent_path(), "clean artifact parent");
+        }
+        if (status.type() != fs::file_type::directory) {
+            return;
+        }
+        remove_dir_tree(full);
+    };
+    const auto env_build = crux::environment_value("CRUX_BUILD_DIR");
+    const bool cli_or_env_build = !cli_build_dir.empty() || (env_build && !env_build->empty());
+    const auto effective_build_root = resolve_build_root(
+        root, cli_build_dir, cli_or_env_build ? std::nullopt : cp::configured_build_dir(root));
     clean_dir(".crux");
     clean_dir(fs::path("target") / "fuzz");
     clean_dir(fs::path("build") / "doc");
+    if (!crux::same_path(effective_build_root, root / ".crux/build") &&
+        !crux::same_path(effective_build_root, root / ".crux")) {
+        std::error_code ec;
+        const auto status = fs::symlink_status(effective_build_root, ec);
+        if (!ec && status.type() != fs::file_type::not_found) {
+            if (status.type() == fs::file_type::symlink) {
+                throw cp::Error("PKG0003", "refusing to clean symlink build directory: " +
+                                               effective_build_root.string());
+            }
+            if (status.type() == fs::file_type::directory) {
+                std::error_code canon_ec;
+                const auto canon_target = fs::weakly_canonical(effective_build_root, canon_ec);
+                const auto rel_to_target = root.lexically_relative(canon_target);
+                const bool is_ancestor_of_root = !rel_to_target.empty() &&
+                                                 !rel_to_target.is_absolute() &&
+                                                 *rel_to_target.begin() != "..";
+                if (canon_ec || canon_target.empty() || crux::same_path(canon_target, root) ||
+                    crux::same_path(canon_target, canon_target.root_path()) ||
+                    crux::same_path(canon_target, root.root_path()) || is_ancestor_of_root) {
+                    throw cp::Error("PKG0003", "refusing to clean unsafe build directory: " +
+                                                   effective_build_root.string());
+                }
+                const auto inside = effective_build_root.lexically_relative(root);
+                if (!inside.empty() && !inside.is_absolute() && *inside.begin() != "..") {
+                    crux::require_no_links(root, inside, "clean build directory");
+                }
+                remove_dir_tree(effective_build_root);
+            }
+        }
+    }
     for (const auto* parent : {"target", "build"}) {
         std::error_code ec;
         const auto p = root / parent;
@@ -1498,9 +1559,13 @@ void help() {
            "  crux check [--lint] [--doc-check]\n"
            "  crux fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
            "[--release]\n"
-           "  crux clean [--manifest-path PATH]\n"
+           "  crux clean [--manifest-path PATH] [--build-dir PATH]\n"
            "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
+           "  crux build|run|test|bench|fuzz|clean [--build-dir PATH]  (override .crux/build; "
+           "env CRUX_BUILD_DIR, or [build] dir)\n"
+           "  crux build|run [--copy-to PATH]  (copy built artifact and sidecars to DIR; or "
+           "[build] copy_to)\n"
            "  crux check|build|run [--deny-panic-from=SYM,..] [--panic-allowlist=FILE]  "
            "(export C fns that must not panic; default: [lib] deny-panic-from / "
            "panic-allowlist)\n"
@@ -1734,7 +1799,7 @@ int run_project(int argc, char** argv) {
             crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
         std::string target = host, error_limit, jobs, test_jobs_str, borrow_scale, debug, sanitize,
-                    cache_dir;
+                    cache_dir, build_dir, copy_to;
         std::vector<std::string> test_excludes, test_include_tags, test_exclude_tags;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
         std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
@@ -1944,6 +2009,16 @@ int run_project(int argc, char** argv) {
                 if (cache_dir.empty()) {
                     throw cp::Error("PKG0001", "--cache-dir takes a directory");
                 }
+            } else if (arg == "--build-dir" || arg.starts_with("--build-dir=")) {
+                build_dir = arg == "--build-dir" ? value() : arg.substr(12);
+                if (build_dir.empty()) {
+                    throw cp::Error("PKG0001", "--build-dir takes a directory");
+                }
+            } else if (arg == "--copy-to" || arg.starts_with("--copy-to=")) {
+                copy_to = arg == "--copy-to" ? value() : arg.substr(10);
+                if (copy_to.empty()) {
+                    throw cp::Error("PKG0001", "--copy-to takes a directory");
+                }
             } else if (arg == "--timings") {
                 timings = value();
             } else if (arg == "--path") {
@@ -2069,9 +2144,13 @@ int run_project(int argc, char** argv) {
                             "target is unavailable in this native host toolchain: " + target);
         }
         const bool executable_command = report.command == "build" || report.command == "run";
+        const bool build_dir_command = executable_command || report.command == "test" ||
+                                       bench_cmd || fuzz || report.command == "clean";
         if ((library && report.command != "new") ||
             ((!path.empty() || !git_url.empty() || !git_rev.empty()) && report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
+            (!build_dir.empty() && !build_dir_command) ||
+            (!copy_to.empty() && !executable_command) ||
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
@@ -2183,7 +2262,7 @@ int run_project(int argc, char** argv) {
             if (!positional.empty()) {
                 throw cp::Error("PKG0001", "clean takes no positional arguments");
             }
-            return run_clean_command(manifest, report);
+            return run_clean_command(manifest, build_dir, report);
         }
         static const std::set<std::string> graph_commands = {
             "fetch", "check", "fix", "build", "run", "test", "bench", "plan", "doc", "fuzz"};
@@ -2242,6 +2321,22 @@ int run_project(int argc, char** argv) {
             report.emit(0);
             return 0;
         }
+        for (const auto& [id, package] : report.graph->packages) {
+            if (id != report.graph->entry &&
+                (!package.build_dir.empty() || !package.copy_to.empty())) {
+                throw cp::Error("PKG0001", "[build] is root package only; dependency " +
+                                               package.name + " sets it");
+            }
+        }
+        const auto& entry_build_pkg = report.graph->packages.at(report.graph->entry);
+        const fs::path effective_build_root =
+            resolve_build_root(root, build_dir,
+                               entry_build_pkg.build_dir_path.empty()
+                                   ? std::nullopt
+                                   : std::optional<fs::path>(entry_build_pkg.build_dir_path));
+        const fs::path effective_copy_to = !copy_to.empty()
+                                               ? fs::absolute(copy_to).lexically_normal()
+                                               : entry_build_pkg.copy_to_path;
         if (report.command == "plan") {
             report.emit(0);
             return 0;
@@ -2300,9 +2395,9 @@ int run_project(int argc, char** argv) {
         }
         const bool library_build =
             report.command == "build" && lib_kind.empty() && root_package.entry.stem() == "lib";
-        if (library_build && (!output.empty() || !timings.empty())) {
+        if (library_build && (!output.empty() || !timings.empty() || !copy_to.empty())) {
             throw cp::Error("PKG0001", "a library package builds no executable (crux build "
-                                       "checks it): -o / --timings do not apply");
+                                       "checks it): -o / --timings / --copy-to do not apply");
         }
         // L3 (D639): set while compile() builds the `cruxc --test` or `cruxc --bench` binary.
         bool unit_tests = false;
@@ -2354,29 +2449,32 @@ int run_project(int argc, char** argv) {
                     const auto& stem = entry.lib_name.empty() ? entry.name : entry.lib_name;
                     const bool shared = library_kind == "shared" || library_kind == "reloadable";
                     destination =
-                        root / ".crux/build" /
+                        effective_build_root /
                         (profile_chain.empty() ? (release ? "release" : "dev")
                                                : profile_chain.front()) /
                         ((windows_target ? "" : "lib") + stem +
                          (windows_target ? (shared ? ".dll" : ".lib") : (shared ? ".so" : ".a")));
                 } else if (destination.empty() && fuzz) {
-                    destination = root / ".crux/build" / (release ? "fuzz-release" : "fuzz-dev") /
+                    destination = effective_build_root / (release ? "fuzz-release" : "fuzz-dev") /
                                   (fuzz_directory + executable_suffix);
                 } else if (destination.empty()) {
                     // H5.3a slice 2: a custom profile builds into its own directory.
-                    destination = root / ".crux/build" /
+                    destination = effective_build_root /
                                   (profile_chain.empty() ? (release ? "release" : "dev")
                                                          : profile_chain.front()) /
                                   (entry.name + executable_suffix);
                 }
-                // Default (and test) products live under the project's `.crux`: refuse a planted
-                // link there before cruxc creates, locks or replaces anything through it.
-                const auto inside = destination.lexically_normal().lexically_relative(root);
+                destination = fs::absolute(destination).lexically_normal();
+                // Default (and test) products under `.crux`: refuse a planted link there before
+                // cruxc creates, locks or replaces anything through it.
+                const auto inside = destination.lexically_relative(root);
                 if (!inside.empty() && *inside.begin() == ".crux") {
                     crux::require_no_links(root, inside.parent_path(), "build output directory");
                 }
-                destination = fs::absolute(destination);
                 guard_metadata(destination, "output");
+                if (!destination.parent_path().empty()) {
+                    fs::create_directories(destination.parent_path());
+                }
             }
             // H1.3a: the flag wins, else the root package's profile, else the profile default:
             // dev = full, release = none (D79, flipped at H1.4 once the budgets held: D298).
@@ -2686,6 +2784,63 @@ int run_project(int argc, char** argv) {
             if (unit_tests || bench_build) {
                 return 0; // L3 / G1b: run_unit_tests / run_benchmarks drives the binary
             }
+            if (executable_command && !checking && !fuzz && !effective_copy_to.empty()) {
+                const auto inside_copy = effective_copy_to.lexically_relative(root);
+                if (!inside_copy.empty() && *inside_copy.begin() == ".crux") {
+                    crux::require_no_links(root, inside_copy, "copy_to directory");
+                }
+                std::error_code dir_ec;
+                fs::create_directories(effective_copy_to, dir_ec);
+                if (dir_ec || !fs::is_directory(effective_copy_to, dir_ec)) {
+                    throw cp::Error("PKG0002", "cannot create copy_to directory: " +
+                                                   effective_copy_to.string());
+                }
+                const auto copy_artifact = [&](const fs::path& src, const char* what) {
+                    std::error_code src_ec;
+                    if (src.empty() || !fs::is_regular_file(src, src_ec) || src_ec) {
+                        return;
+                    }
+                    const fs::path dst_file =
+                        (effective_copy_to / src.filename()).lexically_normal();
+                    if (crux::same_path(src, dst_file)) {
+                        return;
+                    }
+                    guard_metadata(dst_file, what);
+                    const fs::path staged =
+                        effective_copy_to / ("." + dst_file.filename().string() + ".crux-copy.tmp");
+                    std::error_code copy_ec;
+                    fs::copy_file(src, staged, fs::copy_options::overwrite_existing, copy_ec);
+                    if (copy_ec) {
+                        std::error_code ignored;
+                        fs::remove(staged, ignored);
+                        throw cp::Error("PKG0002", "cannot copy " + src.string() + " to " +
+                                                       dst_file.string() + ": " +
+                                                       copy_ec.message());
+                    }
+                    crux::publish_file(staged, dst_file);
+                    report.copied_artifacts.push_back(dst_file.string());
+                    if (verbose && !report.json) {
+                        const crux::progress::Hold quiet_progress;
+                        std::cerr << "[crux] copied " << dst_file.string() << '\n';
+                    }
+                };
+                report.copied_artifacts.clear();
+                copy_artifact(destination, "copy output");
+                if (!header.empty()) {
+                    copy_artifact(fs::path(header), "copy C header");
+                }
+                const auto ext = destination.extension();
+                if (ext == ".dll") {
+                    auto implib = destination;
+                    implib.replace_extension(".lib");
+                    copy_artifact(implib, "copy import library");
+                }
+                if (ext == ".exe" || ext == ".dll") {
+                    auto pdb = destination;
+                    pdb.replace_extension(".pdb");
+                    copy_artifact(pdb, "copy PDB");
+                }
+            }
             if (report.command == "run" || report.command == "test") {
                 start = std::chrono::steady_clock::now();
                 report.program =
@@ -2799,8 +2954,8 @@ int run_project(int argc, char** argv) {
                                             : (!jobs.empty() ? *crux::parse_count(jobs) : 0);
             const UnitTestOptions test_options{test_filter, test_excludes, test_include_tags,
                                                test_exclude_tags, test_workers};
-            if (const int code =
-                    run_unit_tests(report, compile, unit_tests, root, release, test_options)) {
+            if (const int code = run_unit_tests(report, compile, unit_tests, effective_build_root,
+                                                release, test_options)) {
                 return code;
             }
             std::vector<fs::path> files;
@@ -2844,7 +2999,7 @@ int run_project(int argc, char** argv) {
                 graph.packages.emplace(program.id, std::move(program));
                 report.compiler.reset();
                 report.program.reset();
-                const auto destination = root / ".crux/build" / (release ? "release" : "dev") /
+                const auto destination = effective_build_root / (release ? "release" : "dev") /
                                          "tests" / (file.stem().string() + executable_suffix);
                 const int code = compile(graph, destination);
                 report.tests.push_back({fs::relative(file, root).generic_string(), code,
@@ -2866,10 +3021,10 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         if (report.command == "bench") {
-            return run_benchmarks(report, compile, bench_build, root, release, test_filter,
-                                  bench_save.empty() ? fs::path() : fs::absolute(bench_save),
-                                  bench_ab.empty() ? fs::path() : fs::absolute(bench_ab),
-                                  bench_max_ratio);
+            return run_benchmarks(
+                report, compile, bench_build, effective_build_root, release, test_filter,
+                bench_save.empty() ? fs::path() : fs::absolute(bench_save),
+                bench_ab.empty() ? fs::path() : fs::absolute(bench_ab), bench_max_ratio);
         }
         if (report.command == "fix") {
             std::string fix_cpu;
