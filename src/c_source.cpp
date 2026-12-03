@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -83,6 +85,53 @@ std::vector<fs::path> split_include_env(std::string_view value) {
     return out;
 }
 
+// Clang's own builtin resource include directory (`<clang>/../lib/clang/<ver>/include` or
+// `<clang>/clang/<ver>/include`) holding `stddef.h`; the highest numeric version wins.
+std::optional<fs::path> clang_builtin_include() {
+    if (std::string_view(CRUX_CLANG_PATH).empty()) {
+        return std::nullopt;
+    }
+    std::error_code ec;
+    const fs::path clang_exe = fs::weakly_canonical(fs::path(CRUX_CLANG_PATH), ec);
+    if (ec || clang_exe.empty() || !clang_exe.is_absolute()) {
+        return std::nullopt;
+    }
+    std::vector<fs::path> found;
+    const fs::path parent = clang_exe.parent_path();
+    for (const fs::path& base : {parent.parent_path() / "lib" / "clang", parent / "clang"}) {
+        std::error_code dir_ec;
+        if (!fs::is_directory(base, dir_ec)) {
+            continue;
+        }
+        std::error_code it_ec;
+        for (fs::directory_iterator it(base, it_ec), end; !it_ec && it != end;
+             it.increment(it_ec)) {
+            std::error_code file_ec;
+            const fs::path inc_dir = it->path() / "include";
+            if (fs::is_regular_file(inc_dir / "stddef.h", file_ec)) {
+                auto canon_inc = fs::weakly_canonical(inc_dir, file_ec);
+                if (!file_ec && !canon_inc.empty()) {
+                    found.push_back(std::move(canon_inc));
+                } else {
+                    found.push_back(inc_dir);
+                }
+            }
+        }
+    }
+    if (found.empty()) {
+        return std::nullopt;
+    }
+    return *std::max_element(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) {
+        const auto version = [](const fs::path& p) {
+            const std::string name = p.parent_path().filename().string();
+            int number = 0;
+            const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
+            return parsed.ec == std::errc() ? number : 0;
+        };
+        return version(a) < version(b);
+    });
+}
+
 std::vector<fs::path> host_system_include_roots() {
     std::vector<fs::path> roots;
     const auto append_all = [&](const std::vector<fs::path>& list) {
@@ -106,6 +155,11 @@ std::vector<fs::path> host_system_include_roots() {
         const auto clang_lib = fs::weakly_canonical(clang_dir.parent_path() / "lib" / "clang", ec);
         if (!ec && fs::is_directory(clang_lib, ec)) {
             roots.push_back(clang_lib);
+        }
+    }
+    if (const auto builtin_inc = clang_builtin_include()) {
+        if (std::find(roots.begin(), roots.end(), *builtin_inc) == roots.end()) {
+            roots.push_back(*builtin_inc);
         }
     }
 #ifdef _WIN32
@@ -550,6 +604,7 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
             const std::string opt_flag = opt_level == 0 ? "-O0" : (opt_level >= 3 ? "-O3" : "-O2");
             const std::string std_flag = "-std=" + effective_std(cs);
             const std::string lang_flag = cs.lang == "c++" ? "c++" : "c";
+            const auto builtin_inc = clang_builtin_include();
 
             for (size_t idx = 0; idx < src_files.size(); ++idx) {
                 const auto& src = src_files[idx];
@@ -557,7 +612,8 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                 std::ostringstream key_buf;
                 key_buf << "crux-cobj-1|" << profile << "|" << target.llvm_triple << "|" << opt_flag
                         << "|" << debug_level << "|" << cs.lang << "|" << effective_std(cs) << "|"
-                        << hash << "|" << idx << "|" << src_digest;
+                        << (builtin_inc ? builtin_inc->generic_string() : "") << "|" << hash << "|"
+                        << idx << "|" << src_digest;
                 const auto compile_key = fingerprint(key_buf.str());
                 const auto stem = "obj_" + std::to_string(idx) + "_" + compile_key.substr(0, 12);
                 const auto obj_path = cs_cache / (stem + ".o");
@@ -600,6 +656,10 @@ CSourceBuildResult prepare_c_sources(const Graph& graph, const FeatureSets& feat
                     argv.push_back(inc.string());
                 }
                 if (std::string_view(target.os) == "windows") {
+                    if (builtin_inc) {
+                        argv.emplace_back("-isystem");
+                        argv.push_back(builtin_inc->string());
+                    }
                     const std::string host_inc = CRUX_HOST_INCLUDE;
                     for (const auto& sys_inc : split_include_env(host_inc)) {
                         argv.emplace_back("-isystem");

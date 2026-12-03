@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -3216,6 +3217,60 @@ fn main(): i32 {
             '}\n'
         )
         self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=42)
+
+    @unittest.skipUnless(platform.machine().lower() in ('amd64', 'x86_64', 'x64'),
+                         'requires x86_64 host for <immintrin.h>')
+    def test_c_source_simd_immintrin_links_on_host(self):
+        app = self.new('csource-simd')
+        (app / 'simd_lib/include').mkdir(parents=True)
+        (app / 'simd_lib/include/simd.h').write_text(
+            '#pragma once\n'
+            '#ifdef __cplusplus\n'
+            'extern "C" {\n'
+            '#endif\n'
+            'int simd_add_f32(void);\n'
+            '#ifdef __cplusplus\n'
+            '}\n'
+            '#endif\n'
+        )
+        (app / 'simd_lib/simd.cpp').write_text(
+            '#include "simd.h"\n'
+            '#include <immintrin.h>\n'
+            'static_assert(sizeof(__m128) == 16, "SSE2 vector type missing");\n'
+            'static_assert(sizeof(__m256) == 32, "AVX2 vector type missing");\n'
+            'static_assert(sizeof(__m512) == 64, "AVX-512 vector type missing");\n'
+            '__attribute__((target("avx2"))) __m256 simd_avx2_probe(__m256 x) {\n'
+            '    return _mm256_add_ps(x, x);\n'
+            '}\n'
+            '__attribute__((target("avx512f"))) __m512 simd_avx512_probe(__m512 x) {\n'
+            '    return _mm512_add_ps(x, x);\n'
+            '}\n'
+            'int simd_add_f32(void) {\n'
+            '    const __m128 a = _mm_set1_ps(1.5f);\n'
+            '    const __m128 b = _mm_set1_ps(2.5f);\n'
+            '    const __m128 sum = _mm_add_ps(a, b);\n'
+            '    return static_cast<int>(_mm_cvtss_f32(sum));\n'
+            '}\n'
+        )
+        (app / 'crux.toml').write_text(
+            '[package]\nname = "csource-simd"\nversion = "0.1.0"\n\n'
+            '[c-source.simd]\n'
+            'lang = "c++"\n'
+            'std = "c++17"\n'
+            'path = "simd_lib"\n'
+            'files = ["simd.cpp"]\n'
+            'includes = ["include"]\n'
+            'headers = ["include/simd.h"]\n'
+            'module = "simdbridge"\n'
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import simdbridge;\n'
+            'fn main(): i32 {\n'
+            '    unsafe { return simdbridge::simd_add_f32(); }\n'
+            '}\n'
+        )
+        self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', expected=4)
 
     def test_r10_opt_level_3_and_profile(self):
         app = self.new('o3-app')
