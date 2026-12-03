@@ -5017,7 +5017,7 @@ class LspTests(unittest.TestCase):
     def test_code_action_remove_unused_import(self):
         # D1105: W0922 on an unused flat import; the quick fix deletes its whole line.
         text=('module main;\nimport std::collection::ArrayList;\nimport std::time::Duration;\n'
-              'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    return xs.len() as i32;\n}\n')
+              'fn main(): i32 {\n    var xs = ArrayList<i32>.new();\n    let _n = xs.len(); return 0;\n}\n')
         main=self.write('unusedimport/main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -7730,6 +7730,37 @@ class LspTests(unittest.TestCase):
 
     def at_range(self,r):
         return (r['start']['line'],r['start']['character'],r['end']['character'])
+
+    def test_code_action_prefix_unused_binding(self):
+        text=(
+            'module main;\n'
+            'fn helper(unused_param: i32): i32 {\n'
+            '    let unused_val = 42;\n'
+            '    return 0;\n'
+            '}\n'
+            'fn main(): i32 {\n'
+            '    return helper(1);\n'
+            '}\n'
+        )
+        main=self.write('unusedbinding/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        got_diags=client.diagnostics(main)['diagnostics']
+        self.assertEqual(
+            sorted((d['code'],d['severity']) for d in got_diags),
+            [('W0923',2),('W0924',2)],
+            got_diags,
+        )
+        got=self.actions(client,main,text)
+        self.assertIn("Prefix unused variable with '_'",got)
+        self.assertIn("Prefix unused parameter with '_'",got)
+        fixed=self.applied(text,got["Prefix unused variable with '_'"][0])
+        self.assertIn('let _unused_val = 42;',fixed)
+        fixed=self.applied(fixed,self.actions(client,main,fixed)["Prefix unused parameter with '_'"][0])
+        self.assertIn('fn helper(_unused_param: i32): i32',fixed)
+        self.change(client,main,2,fixed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

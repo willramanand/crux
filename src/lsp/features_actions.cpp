@@ -1517,6 +1517,12 @@ Json Server::code_actions(Document& document, const Json& params) {
             action("Rewrite as a range `for`", source.path, text, {{span, *warning.fix}}, true);
         } else if (warning.code == "W0921" && warning.fix) {
             action("Remove redundant cast", source.path, text, {{span, *warning.fix}}, true);
+        } else if (warning.code == "W0923" && warning.fix) {
+            action("Prefix unused variable with '_'", source.path, text, {{span, *warning.fix}},
+                   true);
+        } else if (warning.code == "W0924" && warning.fix) {
+            action("Prefix unused parameter with '_'", source.path, text, {{span, *warning.fix}},
+                   true);
         } else if (warning.code == "W0922" && warning.fix) {
             // D1105: a flat unused import goes with its line when it stands alone on it.
             auto removed = span;

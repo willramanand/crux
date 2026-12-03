@@ -522,6 +522,12 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `W0920` | lint (`--lint`, editor): counting C-style `for` that a range `for (i in a..b)` says the same way | [11](11-arrays-views.md) |
 | `W0921` | lint (`--lint`, editor): `x as T` passed to a `T` parameter or returned as `T` when `x` already is `T` or widens to it losslessly; the fix drops `as T` | [3](03-types.md) |
 | `W0922` | lint (`--lint`, editor): an `import` whose name the module never uses (not `pub import`; an import a method resolves through counts as used); the fix removes a flat import | [10](10-modules.md) |
+| `W0923` | lint (`--lint`, editor): unused local variable without an intentionality comment or `_` prefix; the fix prefixes `_` | 13 |
+| `W0924` | lint (`--lint`, editor): unused parameter without an intentionality comment or `_` prefix; the fix prefixes `_` | 13 |
+| `W0925` | lint (`--lint`, editor): lossy, narrowing, sign-changing, float-to-int, or pointer/integer `as` cast without an intentionality comment | [3](03-types.md) |
+| `W0926` | lint (`--lint`, editor): unreachable code after a diverging statement (`return`, `break`, `continue`, `never` call) without an intentionality comment | 13 |
+| `W0927` | lint (`--lint`, editor): unused private function, constant, or global without an intentionality comment | 13 |
+| `W0928` | lint (`--lint`, editor): typed error payload discarded via `err(_)` or unused `_`-prefixed binding without an intentionality comment | 13 |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |

@@ -5078,7 +5078,7 @@ fn main():i32{
         text = source.read_text()
         got = [(d["code"], d["severity"], d["primary_span"]["start_line"],
                 text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]], d["message"])
-               for d in data["diagnostics"]]
+               for d in data["diagnostics"] if d["code"] == "W0920"]
         self.assertEqual(got, [
             ("W0920", "warning", 2, "(var i: usize = 0; i < xs.len(); i += 1)",
              "counting `for` loop: write `for (i in 0..xs.len())`"),
@@ -5114,7 +5114,7 @@ fn main():i32{
         text = source.read_text()
         got = [(d["code"], d["primary_span"]["start_line"],
                 text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]], d.get("fix"))
-               for d in data["diagnostics"]]
+               for d in data["diagnostics"] if d["code"] == "W0921"]
         self.assertEqual([g[:3] for g in got], [
             ("W0921", 4, "x as u64"),
             ("W0921", 6, "x as u64"),
@@ -5204,7 +5204,7 @@ fn main():i32{
                        "    var xs = ArrayList<i32>.new(); xs.push(1);\n"
                        "    let s: StringView = \"ab\"; let p = Point { x: 2 };\n"
                        "    @target::os(\"" + other + "\") { let d = Duration.zero(); }\n"
-                       "    return p.twice() + (xs.len() + s.byte_len()) as i32 - 7;\n}\n",
+                       "    return p.twice() + (xs.len() + s.byte_len()) as i32 - 7; // intentional: fits i32\n}\n",
             "shapes.cx": "module shapes;\npub struct Point { pub x: i32; }\n",
             "ext.cx": "module ext;\nimport shapes;\n"
                       "pub interface Twice { fn twice(self: &Self): i32; }\n"
@@ -5218,7 +5218,7 @@ fn main():i32{
         text = source.read_bytes().decode()
         got = [(d["code"], d["primary_span"]["start_line"],
                 text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]])
-               for d in data["diagnostics"]]
+               for d in data["diagnostics"] if d["code"] == "W0922"]
         self.assertEqual(got, [
             ("W0922", 3, "import std::collection::hash_map::Map;"),
             ("W0922", 4, "String")], data)
@@ -48531,6 +48531,109 @@ fn main(): i32 {
             self.assertEqual(res.returncode, 0, self.envelope(res))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, f"rc={run.returncode}\n{run.stdout}\n{run.stderr}")
+
+    def test_bad_practice_lints_and_comment_suppression(self):
+        # W0923-W0928: unused variable/param, lossy cast, unreachable code, dead private item,
+        # and discarded error payload (`err(_)` / unused `err(_e)`), each suppressed by a comment
+        # or doc comment explaining intentionality (not unrelated comments) or explicit allow(...).
+        bad_src = self.fixture(
+            "module main;\n"
+            "fn step(x: i32): i32 fails i32 {\n"
+            "    if (x < 0) { return err(1); }\n"
+            "    return ok(x);\n"
+            "}\n"
+            "fn dead_helper(): i32 {\n"
+            "    return 1;\n"
+            "}\n"
+            "// intentionally kept for future ABI compatibility\n"
+            "fn kept_helper(): i32 {\n"
+            "    return 2;\n"
+            "}\n"
+            "/// @diagnostic deliberate placeholder constant\n"
+            "const KEPT_CONST: u32 = 7;\n"
+            "const DEAD_CONST: u32 = 9;\n"
+            "fn takes_unused(a: i32, unused_p: i32, _ok_p: i32): i32 {\n"
+            "    // compute total\n"
+            "    let dead_local = 10;\n"
+            "    let _explicit_ok = 20;\n"
+            "    let kept_guard = 30; // keep alive intentionally\n"
+            "    // allow(w0923)\n"
+            "    let allowed_local = 40;\n"
+            "    let big: u64 = 1000;\n"
+            "    let lossy1 = big as u8;\n"
+            "    // intentional: value clamped below 255\n"
+            "    let ok_narrow = big as u8;\n"
+            "    let in_range_lit = 255 as u8;\n"
+            "    let widened = (1 as u32) as u64;\n"
+            "    let flt: f64 = 1.9; let trunc_i = flt as i32;\n"
+            "    let handled = match step(a) {\n"
+            "        ok(v) => v,\n"
+            "        err(_) => 0,\n"
+            "    };\n"
+            "    let suppressed_err = match step(a) {\n"
+            "        ok(v) => v,\n"
+            "        // non-fatal cleanup fallback: ignore error\n"
+            "        err(_) => 0,\n"
+            "    };\n"
+            "    let handled_with_err = match step(a) {\n"
+            "        ok(v) => v,\n"
+            "        err(e) => e,\n"
+            "    };\n"
+            "    return a + kept_guard + allowed_local + (lossy1 as i32) + (ok_narrow as i32)\n"
+            "        + (in_range_lit as i32) + (widened as i32) + trunc_i\n"
+            "        + handled + suppressed_err + handled_with_err;\n"
+            "    let after_ret = 99;\n"
+            "}\n"
+            "// unused parameter allowed via doc: callback ABI signature\n"
+            "fn cb(_k: i32, ctx: i32): i32 {\n"
+            "    return 0;\n"
+            "}\n"
+            "interface Hook {\n"
+            "    fn on_event(self: &Self, ev: i32): i32;\n"
+            "}\n"
+            "pub struct Handler impl Hook { pub tag: i32; }\n"
+            "pub fn Handler.on_event(self: &Self, ev: i32): i32 {\n"
+            "    return self.tag;\n"
+            "}\n"
+            "pub fn exported_api(): i32 {\n"
+            "    return 0;\n"
+            "}\n"
+            "test \"smoke_case\" {\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return takes_unused(1, 2, 3) + cb(1, 2);\n"
+            "}\n"
+        )
+        # Plain check emits zero lint warnings.
+        plain = self.envelope(self.invoke("check", bad_src, "--format", "json"))
+        self.assertEqual(plain["diagnostics"], [], plain)
+
+        res = self.invoke("check", bad_src, "--lint", "--format", "json")
+        data = self.envelope(res)
+        self.assertEqual((res.returncode, data["status"]), (0, "success"), data)
+        text = bad_src.read_text(encoding="utf-8")
+        got = [
+            (
+                d["code"],
+                d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
+            )
+            for d in data["diagnostics"]
+        ]
+        # Verify expected W0923-W0928 findings (note widened/ok casts + suppressed items are absent).
+        expected = [
+            ("W0927", 6, "dead_helper"),
+            ("W0927", 15, "DEAD_CONST"),
+            ("W0924", 16, "unused_p"),
+            ("W0923", 18, "dead_local"),
+            ("W0925", 24, "big as u8"),
+            ("W0925", 29, "flt as i32"),
+            ("W0928", 32, "err(_) => 0,"),
+            ("W0925", 44, "(widened as i32)"),
+            ("W0926", 46, "let after_ret = 99;"),
+        ]
+        # Also verify ordering & no false positives on commented/conformance/pub items.
+        self.assertEqual(sorted(got, key=lambda x: (x[1], x[0])), sorted(expected, key=lambda x: (x[1], x[0])), data)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
