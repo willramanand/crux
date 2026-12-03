@@ -4,9 +4,12 @@
 #include "crux.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -90,6 +93,33 @@ int main(int argc, char** argv) {
         auto whole_tail = text("6c696e652d310a", 2, 20);
         require(!whole_tail.truncated && whole_tail.out == "line-1\nline-1\n",
                 "a tail that fits is kept whole");
+        // Concurrent capture_process calls isolate each child's stdout and stderr cleanly.
+        constexpr size_t worker_count = 8;
+        std::array<std::string, worker_count> errors;
+        std::vector<std::thread> workers;
+        workers.reserve(worker_count);
+        for (size_t i = 0; i < worker_count; ++i) {
+            workers.emplace_back([&, i] {
+                try {
+                    const size_t out_n = 128 + i * 37;
+                    const size_t err_n = 64 + i * 29;
+                    const auto res = crux::capture_process(
+                        {self, "--emit", std::to_string(out_n), std::to_string(err_n)}, 10000);
+                    if (res.exit_code != 7 || res.out != std::string(out_n, 'o') ||
+                        res.err != std::string(err_n, 'e')) {
+                        errors[i] = "concurrent capture mismatch";
+                    }
+                } catch (const std::exception& e) {
+                    errors[i] = e.what();
+                }
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
+        }
+        for (const auto& err : errors) {
+            require(err.empty(), err);
+        }
         std::puts("Process capture tests passed.");
         return 0;
     } catch (const std::exception& error) {

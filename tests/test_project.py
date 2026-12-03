@@ -1275,6 +1275,81 @@ class ProjectTests(unittest.TestCase):
         names=sorted((c['module'],c['name']) for c in report['test_cases'])
         self.assertEqual(names,[('extra','extra'),('main','entry')])
 
+    def test_unit_test_parallel_tags_exclude_and_serial(self):
+        app=self.new('unit-tests-parallel')
+        lock_file=(app/'serial.lock').as_posix()
+        (app/'src/main.cx').write_text(
+            'module main;\n'
+            'import std::fs;\n'
+            'import std::string::StringView;\n'
+            'import std::test::skip;\n'
+            'import std::thread;\n'
+            'import std::time::Duration;\n'
+            'fn main(): i32 { return 0; }\n'
+            'fn serial_step(p: StringView) {\n'
+            '    match fs::exists(p) { ok(e) => { assert(!e); }, err(_) => { assert(false); } }\n'
+            '    match fs::write_file(p, "1".bytes()) { ok() => {}, err(_) => { assert(false); } }\n'
+            '    thread::sleep(Duration.from_millis(35));\n'
+            '    match fs::exists(p) { ok(e) => { assert(e); }, err(_) => { assert(false); } }\n'
+            '    match fs::remove_file(p) { ok() => {}, err(_) => { assert(false); } }\n'
+            '}\n'
+            '@test::tag("fast", "core.v1")\n'
+            'test "alpha" { assert(true); }\n'
+            '@test::tag("slow", "gpu")\n'
+            'test "heavy" { assert(true); }\n'
+            '@test::tag("fast")\n'
+            'test "skip_me" { skip("env"); }\n'
+            'test "panic_me" panics P0009 { assert(false); }\n'
+            'test "fail_me" { assert(false); }\n'
+            '@test::tag("slow")\n'
+            '@test::serial\n'
+            f'test "ser_one" {{ serial_step("{lock_file}"); }}\n'
+            '@test::serial\n'
+            f'test "ser_two" {{ serial_step("{lock_file}"); }}\n'
+        )
+        # Default parallel execution + --test-jobs vs -j 1 give identical ordered test_cases.
+        full=self.invoke('test','--manifest-path',app/'crux.toml','--offline',expected=1)
+        self.assertIn('test_cases',full,full)
+        expected_order=['alpha','heavy','skip_me','panic_me','fail_me','ser_one','ser_two']
+        self.assertEqual([c['name'] for c in full['test_cases']],expected_order)
+        self.assertEqual(full['test_summary'],{'passed':5,'failed':1,'skipped':1,'filtered':0})
+        by_name={c['name']:c for c in full['test_cases']}
+        self.assertEqual(by_name['alpha']['tags'],['fast','core.v1'])
+        self.assertFalse(by_name['alpha']['serial'])
+        self.assertEqual(by_name['heavy']['tags'],['slow','gpu'])
+        self.assertTrue(by_name['ser_one']['serial'])
+        self.assertEqual(by_name['ser_one']['tags'],['slow'])
+        self.assertTrue(by_name['ser_two']['serial'])
+
+        # Repeatable --exclude + --exclude-tag + --test-jobs runs clean passing subset.
+        filtered=self.invoke('test','--exclude','fail_me','--exclude-tag','slow',
+                             '--test-jobs','3','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([c['name'] for c in filtered['test_cases']],
+                         ['alpha','skip_me','panic_me','ser_two'])
+        self.assertEqual(filtered['test_summary'],{'passed':3,'failed':0,'skipped':1,'filtered':3})
+
+        # Positional filter + --exclude + --tag + -j 1.
+        tagged=self.invoke('test','--tag','gpu','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([c['name'] for c in tagged['test_cases']],['heavy'])
+        self.assertEqual(tagged['test_summary'],{'passed':1,'failed':0,'skipped':0,'filtered':6})
+
+        both_tags=self.invoke('test','-j','1','--tag','fast,gpu','--exclude','skip',
+                              '--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([c['name'] for c in both_tags['test_cases']],['alpha','heavy'])
+        self.assertEqual(both_tags['test_summary'],{'passed':2,'failed':0,'skipped':0,'filtered':5})
+
+        # Cache invalidation when only `@test::tag` changes.
+        main_cx=app/'src/main.cx'
+        main_cx.write_text(main_cx.read_text().replace('@test::tag("fast", "core.v1")','@test::tag("gpu")',1))
+        retagged=self.invoke('test','--tag','gpu','--manifest-path',app/'crux.toml','--offline')
+        self.assertEqual([c['name'] for c in retagged['test_cases']],['alpha','heavy'])
+
+        # Test-only flags rejected on other commands.
+        for bad_args in (['build','--exclude','x'],['check','--tag','slow'],
+                         ['build','--exclude-tag','slow'],['build','--test-jobs','2']):
+            bad=self.invoke(*bad_args,'--manifest-path',app/'crux.toml','--offline',expected=1)
+            self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001',bad)
+
     def limited_metadata(self,limit):
         env=dict(os.environ);env['CRUX_INTERNAL_METADATA_LIMIT']=str(limit)
         return env

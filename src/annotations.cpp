@@ -5,8 +5,8 @@
 namespace crux::annotations {
 namespace {
 
-constexpr std::array<std::string_view, 7> namespaces = {"target", "build",   "link", "codegen",
-                                                        "layout", "runtime", "meta"};
+constexpr std::array<std::string_view, 8> namespaces = {"target", "build",   "link", "codegen",
+                                                        "layout", "runtime", "meta", "test"};
 constexpr std::array<std::string_view, 5> annotation_targets = {"struct", "enum", "field",
                                                                 "variant", "fn"};
 constexpr std::array<std::string_view, 1> meta_fields_choices = {"all"};
@@ -24,7 +24,7 @@ constexpr unsigned record = Struct | CStruct | CUnion;
 // on struct since H3.2a, c struct since H3.2b, bits on c struct fields since H3.3a (native +
 // packed H3.3b, checker), gpu (std140 / std430 / scalar) + vec H3.4a, hlsl_cbuffer + cb_element
 // H3.4b.
-constexpr std::array<Entry, 20> table = {{
+constexpr std::array<Entry, 22> table = {{
     {"target",
      "os",
      Declaration,
@@ -157,6 +157,9 @@ constexpr std::array<Entry, 20> table = {{
      "struct and c struct declarations",
      Struct | CStruct,
      {}},
+    // Test filtering and concurrency metadata on `test "..."` declarations.
+    {"test", "tag", Test, Argument::TagList, {}, "test declarations", Test, {}},
+    {"test", "serial", Test, Argument::None, {}, "test declarations", Test, {}},
 }};
 
 std::string_view argument_name(Argument argument) {
@@ -181,6 +184,8 @@ std::string_view argument_name(Argument argument) {
         return "feature_texts";
     case Argument::TargetList:
         return "target_list";
+    case Argument::TagList:
+        return "tag_texts";
     }
     return "none";
 }

@@ -613,7 +613,23 @@ void Backend::emit_entry_point() {
                 if (options.test && f.test) {
                     entries.push_back(module.callee(f.link_name));
                     list += spelled + '\t' + (f.test_panics.empty() ? "-" : f.test_panics) + '\t' +
-                            f.test_name + '\n';
+                            f.test_name;
+                    if (f.test_serial || !f.test_tags.empty()) {
+                        list += '\t';
+                        bool first_meta = true;
+                        if (f.test_serial) {
+                            list += "@serial";
+                            first_meta = false;
+                        }
+                        for (const auto& tag : f.test_tags) {
+                            if (!first_meta) {
+                                list += ',';
+                            }
+                            first_meta = false;
+                            list += tag;
+                        }
+                    }
+                    list += '\n';
                 } else if (options.test && f.bench) {
                     Callee smoke{"$bench.smoke." + std::to_string(smoke_index++),
                                  types.void_type(),

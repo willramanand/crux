@@ -417,8 +417,10 @@ template <class V> void schema(V& v, Function& f) {
     v.flag(CxfTag_closure_rewritten, f.closure_rewritten);
     v.span_field(CxfTag_doc, CxfTag_doc_end, f.doc);
     v.flag(CxfTag_test, f.test);
+    v.flag(CxfTag_test_serial, f.test_serial);
     v.str(CxfTag_test_name, f.test_name);
     v.str(CxfTag_test_panics, f.test_panics);
+    v.strs(CxfTag_test_tags, f.test_tags);
 }
 template <class V> void schema(V& v, Constant& c) {
     v.span(c.span);

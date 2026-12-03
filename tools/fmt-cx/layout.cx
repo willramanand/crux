@@ -899,6 +899,7 @@ fn parse_type(src: StringView, p: &mut Layout) {
 
 // ---- Built-in directives (C++ `annotations::table`, src/annotations.cpp; H3.1a) ----
 // Attach targets (C++ `annotations::Target` bits).
+const to_test: u32 = 1;
 const to_struct: u32 = 2;
 const to_c_struct: u32 = 4;
 const to_c_union: u32 = 8;
@@ -929,11 +930,12 @@ const arg_stream: u32 = 8;
 const arg_feature_list: u32 = 9;
 const arg_target_list: u32 = 10;
 const arg_meta_fields: u32 = 11;
+const arg_tag_list: u32 = 12;
 
 // Registry row number (1-based) of `@space::name`, 0 when unknown (C++ E0801). Row n is the
 // n-th name here; `directive_row` holds its columns.
 fn directive(src: StringView, space: lex::Token, name: lex::Token): u32 {
-    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin runtime::print codegen::target_feature runtime::panic meta::annotation meta::fields ".bytes();
+    let rows = " layout::align layout::packed layout::bits layout::gpu layout::vec layout::cb_element link::dllimport link::name build::embed build::embed_text runtime::lang_item runtime::builtin runtime::print codegen::target_feature runtime::panic meta::annotation meta::fields test::tag test::serial ".bytes();
     let s = space.end - space.start;
     let n = name.end - name.start;
     var row: u32 = 0;
@@ -984,6 +986,8 @@ fn directive_row(row: u32): u32 {
         15 => to_function | to_function << 12 | arg_none << 24,
         16 => to_struct | to_struct << 12 | arg_target_list << 24,
         17 => (to_struct | to_c_struct) | (to_struct | to_c_struct) << 12 | arg_meta_fields << 24,
+        18 => to_test | to_test << 12 | arg_tag_list << 24,
+        19 => to_test | to_test << 12 | arg_none << 24,
         _ => to_expression | to_expression << 12 | arg_embed_path << 24,
     };
 }
@@ -1099,6 +1103,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
     var text = false;
     var constant = false;
     var targets_mask: u32 = 0;
+    var tags_seen = ArrayList<lex::Token>.new();
     var arg = p.tok;
     if (at(src, p, "(")) {
         parenthesized = true;
@@ -1123,6 +1128,11 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
                         fail(p);
                     }
                     targets_mask |= bit;
+                } else if (argument == arg_tag_list) {
+                    if (tag_name(src, arg) == false) {
+                        fail(p);
+                    }
+                    tags_seen.push(arg);
                 }
             } else if (kind == 0) {
                 constant = true; // H3.1b3 (D702): a const name, `m::NAME` across modules
@@ -1133,7 +1143,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
                 fail(p); // C++ E0802
             }
             var extra_count: usize = 0;
-            while (p.failed == 0 && text && (argument == arg_feature_list || argument == arg_target_list) && eat(
+            while (p.failed == 0 && text && (argument == arg_feature_list || argument == arg_target_list || argument == arg_tag_list) && eat(
                 src,
                 p,
                 ","
@@ -1156,6 +1166,25 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
                         break;
                     }
                     targets_mask |= bit;
+                } else if (argument == arg_tag_list) {
+                    if (tag_name(src, more) == false) {
+                        fail(p);
+                        break;
+                    }
+                    var dup = false;
+                    var ti: usize = 0;
+                    while (ti < tags_seen.len()) {
+                        if (same_token_bytes(src, tags_seen[ti], more)) {
+                            dup = true;
+                            break;
+                        }
+                        ti += 1;
+                    }
+                    if (dup) {
+                        fail(p);
+                        break;
+                    }
+                    tags_seen.push(more);
                 }
             }
             if (at(src, p, ",")) {
@@ -1215,7 +1244,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         "WStr"
     ) == false))) {
         fail(p); // C++ E0802: the lang items (D780, SA.5 D785)
-    } else if ((argument == arg_feature_list || argument == arg_target_list) && text == false) {
+    } else if ((argument == arg_feature_list || argument == arg_target_list || argument == arg_tag_list) && text == false) {
         fail(p);
     } else if (argument == arg_meta_fields && (text == false || lex::text_equals(
         src,
@@ -1235,7 +1264,7 @@ fn row_bit(row: u32): u32 {
 // a row does not attach there, E0901 when it has no effect there yet); clears the stack.
 fn attach(p: &mut Layout, target: u32) {
     var row: u32 = 1;
-    while (row <= 17) {
+    while (row <= 19) {
         if ((p.directives & row_bit(row)) != 0) {
             let columns = directive_row(row);
             if ((columns & target & 4095) == 0 || ((columns >> 12) & target & 4095) == 0) {
@@ -1268,6 +1297,11 @@ fn skip_vis_cursor(src: StringView, t_in: lex::Token): lex::Token {
 // C++ `directive_attachable` + the attach kind of the declaration at the current token;
 // 0 = no directive attaches (E0801 before it parses).
 fn directive_target(src: StringView, p: &mut Layout): u32 {
+    if (spells(src, p.tok, "test") && lex::code(lex::next(src, p.tok.end).kind) == 5 && src.byte(
+        lex::next(src, p.tok.end).start
+    ) == b'"') {
+        return to_test;
+    }
     var t = skip_vis_cursor(src, p.tok);
     var second = lex::next(src, t.end);
     if (spells(src, t, "reflect") && (spells(src, second, "struct") || spells(
@@ -1389,7 +1423,38 @@ fn reserved_namespace(src: StringView, t: lex::Token): bool {
         src,
         t,
         "layout"
-    ) || spells(src, t, "runtime") || spells(src, t, "meta");
+    ) || spells(src, t, "runtime") || spells(src, t, "meta") || spells(src, t, "test");
+}
+
+fn same_token_bytes(src: StringView, a: lex::Token, b: lex::Token): bool {
+    if (a.end - a.start != b.end - b.start) {
+        return false;
+    }
+    var i: usize = 0;
+    while (a.start + i < a.end) {
+        if (src.byte(a.start + i) != src.byte(b.start + i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn tag_name(src: StringView, t: lex::Token): bool {
+    let n = t.end - t.start;
+    if (n < 3 || n > 66 || src.byte(t.start) != b'"' || src.byte(t.end - 1) != b'"') {
+        return false;
+    }
+    var i = t.start + 1;
+    while (i + 1 < t.end) {
+        let c = src.byte(i);
+        let ok_ch = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_' || c == b'.' || c == b'-';
+        if (ok_ch == false) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
 }
 
 // H5.3b: `build::feature` / `build::profile` names (C++ `valid_build_name`): 1-64 bytes of
@@ -2446,6 +2511,7 @@ pub fn parse(src: StringView, p: &mut Layout) {
         } else if (at(src, p, "test") && lex::code(following(src, p).kind) == 5 && src.byte(
             following(src, p).start
         ) == b'"') {
+            attach(p, to_test);
             take(src, p); // `test`
             let name_tok = p.tok;
             take(src, p);

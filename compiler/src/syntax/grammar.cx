@@ -5882,6 +5882,8 @@ fn interface_declaration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, u
 
 /// C++ `test_declaration` (at `test`).
 fn test_declaration(g: &mut G, m: &mut Lists, start: usize) fails Stop {
+    g.fn_notes.clear();
+    try attach_builtins(g, 0, at_test);
     discard take(g);
     let literal = take(g);
     buf_clear(g);
@@ -5924,8 +5926,28 @@ fn test_declaration(g: &mut G, m: &mut Lists, start: usize) fails Stop {
     let body = try block(g);
     let end = end_of(g, body);
     let f = leaf(g, ast::k_function, 0, start, end, name);
+    var test_serial = false;
+    for (var i: usize = 0; i < g.fn_notes.len(); i += 1) {
+        let a = g.fn_notes[i];
+        add(g, f, CxfTag.annotations, a);
+        let space = get(g, a, CxfTag.space);
+        let aname = text_of(g, a);
+        if (str_is(g, space, "test") && str_is(g, aname, "serial")) {
+            test_serial = true;
+        } else if (str_is(g, space, "test") && str_is(g, aname, "tag") && (*g.a).has(a, CxfTag.text)) {
+            let first = get(g, a, CxfTag.text);
+            add(g, f, CxfTag.test_tags, first);
+            var more = ArrayList<u32>.new();
+            (*g.a).values(a, CxfTag.more_texts, &mut more);
+            for (var j: usize = 0; j < more.len(); j += 1) {
+                add(g, f, CxfTag.test_tags, more[j]);
+            }
+        }
+    }
+    g.fn_notes.clear();
     add(g, f, CxfTag.body, body);
     add(g, f, CxfTag.test, 1);
+    add_flag(g, f, CxfTag.test_serial, test_serial);
     add(g, f, CxfTag.test_name, test_name);
     add_some(g, f, CxfTag.test_panics, panics);
     m.functions.push(f);
@@ -5994,6 +6016,7 @@ const arg_embed_path: u32 = 7;
 const arg_symbol: u32 = 8;
 const arg_feature_list: u32 = 9;
 const arg_target_list: u32 = 10;
+const arg_tag_list: u32 = 11;
 
 // C++ `annotations::Target` bits.
 const at_struct: u32 = 2;
@@ -6005,6 +6028,23 @@ const at_static: u32 = 64;
 const at_c_function: u32 = 256;
 const at_function: u32 = 512;
 const at_c_field: u32 = 1024;
+const at_test: u32 = 8192;
+
+fn valid_test_tag(g: &mut G, text: u32): bool {
+    let bytes = (*g.a).string_bytes(text);
+    if (bytes.len() == 0 || bytes.len() > 64) {
+        return false;
+    }
+    for (var i: usize = 0; i < bytes.len(); i += 1) {
+        let c = bytes[i];
+        let ok_ch = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') ||
+            (c >= b'0' && c <= b'9') || c == b'_' || c == b'.' || c == b'-';
+        if (ok_ch == false) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /// One host registry query (CxfHost.predicate, modes 2-4).
 fn registry(g: &mut G, name: Slice<u8>, value: Slice<u8>, mode: u32): u64 {
@@ -6155,7 +6195,7 @@ fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
                 return err(bail(g));
             }
             var more: usize = 0;
-            while (argument == arg_feature_list && has_text && at(g, ",")) {
+            while ((argument == arg_feature_list || argument == arg_tag_list) && has_text && at(g, ",")) {
                 discard take(g);
                 let next = take(g);
                 let more_text = try text_argument(g, next);
@@ -6205,6 +6245,28 @@ fn builtin_annotation(g: &mut G, start: usize, space: usize) fails Stop {
         }
     } else if (argument == arg_embed_path || argument == arg_target_list) {
         valid = false;
+    } else if (argument == arg_tag_list) {
+        valid = has_text && valid_test_tag(g, text);
+        if (valid) {
+            var more = ArrayList<u32>.new();
+            (*g.a).values(a, CxfTag.more_texts, &mut more);
+            for (var i: usize = 0; i < more.len(); i += 1) {
+                let mt = more[i];
+                if (valid_test_tag(g, mt) == false || mt == text) {
+                    valid = false;
+                    break;
+                }
+                for (var j: usize = 0; j < i; j += 1) {
+                    if (more[j] == mt) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid == false) {
+                    break;
+                }
+            }
+        }
     } else if (argument == arg_symbol || argument == arg_feature_list) {
         valid = has_text;
     }
@@ -6304,6 +6366,12 @@ fn directive_attachable(g: &mut G): bool {
     let c_record = tok(g, k, "c") && (tok(g, k + 1, "struct") || tok(g, k + 1, "union"));
     let ref_record = tok(g, k, "ref") && tok(g, k + 1, "struct");
     let function = tok(g, k, "fn") || (tok(g, k, "unsafe") && tok(g, k + 1, "fn"));
+    if (k == g.pos && tok(g, k, "test") && k + 1 < count(g) && kind_at(g, k + 1) == lex::text) {
+        let ls = start_at(g, k + 1);
+        if (g.src[ls] == b'"') {
+            return true;
+        }
+    }
     return tok(g, k, "struct") || tok(g, k, "let") || tok(g, k, "var") || tok(g, k, "static") ||
         tok(g, k, "thread_local") || c_record || ref_record || function;
 }

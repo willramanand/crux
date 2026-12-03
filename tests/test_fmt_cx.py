@@ -716,6 +716,8 @@ RENDER_SNIPPETS = {
         b"pub const fn cfn(r: &&mut i32): i32 { let s = Tag { .. }; const for (f in meta::fields<Tag>()) {} return **r; }\n"
         b"@layout::align(16) static G: i32 = 1;\n"
         b"test \"t\" { assert(true); }\n"
+        b"@test::tag(\"slow\", \"gpu\")\n"
+        b"@test::serial\n"
         b"test \"p\" panics P0001 { assert(false); }\n"
         b"bench \"b\" (b: &mut test::Bencher) {}\n"
     ),

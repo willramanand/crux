@@ -1,20 +1,36 @@
 #include "crux.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #include <share.h>
 #include <sys/stat.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -33,6 +49,15 @@ File temporary() {
     if (!file) {
         throw std::runtime_error("cannot create a temporary tool-output stream");
     }
+#ifndef _WIN32
+    const int fd = fileno(file);
+    if (fd >= 0) {
+        const int flags = ::fcntl(fd, F_GETFD);
+        if (flags >= 0) {
+            (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        }
+    }
+#endif
     return File(file, &std::fclose);
 }
 // Windows: a watched capture is a named delete-on-close file, so the watch can open its own
@@ -46,7 +71,8 @@ File watched_temporary(std::wstring& path) {
             break;
         }
         int fd = -1;
-        if (_wsopen_s(&fd, name.data(), _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
+        if (_wsopen_s(&fd, name.data(),
+                      _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY | _O_NOINHERIT,
                       _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0) {
             continue; // the name was taken meanwhile
         }
@@ -71,54 +97,10 @@ int descriptor(FILE* file) {
     return fileno(file);
 #endif
 }
-int duplicate(int fd) {
-#ifdef _WIN32
-    return _dup(fd);
-#else
-    return dup(fd);
-#endif
+std::string timeout_text(unsigned timeout_ms) {
+    return timeout_ms >= 1000 && timeout_ms % 1000 == 0 ? std::to_string(timeout_ms / 1000) + " s"
+                                                        : std::to_string(timeout_ms) + " ms";
 }
-int redirect(int from, int to) {
-#ifdef _WIN32
-    return _dup2(from, to);
-#else
-    return dup2(from, to);
-#endif
-}
-void close_descriptor(int fd) {
-#ifdef _WIN32
-    _close(fd);
-#else
-    close(fd);
-#endif
-}
-class Restore {
-    int output, error;
-
-  public:
-    Restore() : output(duplicate(1)), error(duplicate(2)) {
-        if (output < 0 || error < 0) {
-            if (output >= 0) {
-                close_descriptor(output);
-            }
-            if (error >= 0) {
-                close_descriptor(error);
-            }
-            throw std::runtime_error("cannot preserve tool output descriptors");
-        }
-    }
-    Restore(const Restore&) = delete;
-    Restore& operator=(const Restore&) = delete;
-    Restore(Restore&&) = delete;
-    Restore& operator=(Restore&&) = delete;
-    ~Restore() {
-        std::fflush(nullptr);
-        redirect(output, 1);
-        redirect(error, 2);
-        close_descriptor(output);
-        close_descriptor(error);
-    }
-};
 std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     bool skipped = false;
     if (tail) {
@@ -175,36 +157,8 @@ std::string contents(FILE* file, size_t limit, bool& truncated, bool tail) {
     }
     return result;
 }
-// Saves fd 0 and points it at `file` for the child; restored on scope exit.
-class InputRedirect {
-    int saved = -1;
-
-  public:
-    explicit InputRedirect(FILE* file) {
-        if (!file) {
-            return;
-        }
-        saved = duplicate(0);
-        if (saved < 0 || redirect(descriptor(file), 0) < 0) {
-            if (saved >= 0) {
-                close_descriptor(saved);
-            }
-            throw std::runtime_error("cannot redirect tool input");
-        }
-    }
-    InputRedirect(const InputRedirect&) = delete;
-    InputRedirect& operator=(const InputRedirect&) = delete;
-    InputRedirect(InputRedirect&&) = delete;
-    InputRedirect& operator=(InputRedirect&&) = delete;
-    ~InputRedirect() {
-        if (saved >= 0) {
-            redirect(saved, 0);
-            close_descriptor(saved);
-        }
-    }
-};
 // Removes the named variables from this process's environment (the child inherits what is left)
-// and puts the old values back on scope exit.
+// and puts the old values back on scope exit. Held only across process creation under `spawn_mu`.
 class EnvironmentScrub {
     std::vector<std::pair<std::string, std::optional<std::string>>> saved;
 
@@ -262,8 +216,8 @@ class CaptureReader {
 #ifdef _WIN32
         (void)descriptor;
         // _O_TEMPORARY = the delete share the writer's delete-on-close handle requires.
-        owned =
-            _wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY | _O_TEMPORARY, _SH_DENYNO, 0) == 0;
+        owned = _wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY | _O_TEMPORARY | _O_NOINHERIT,
+                          _SH_DENYNO, 0) == 0;
         if (!owned) {
             fd = -1;
         }
@@ -343,6 +297,103 @@ class CaptureWatch {
         thread.join();
     }
 };
+#ifdef _WIN32
+struct HandleGuard {
+    HANDLE handle = nullptr;
+    HandleGuard() = default;
+    explicit HandleGuard(HANDLE value) : handle(value) {}
+    HandleGuard(const HandleGuard&) = delete;
+    HandleGuard& operator=(const HandleGuard&) = delete;
+    HandleGuard(HandleGuard&& other) noexcept : handle(other.handle) {
+        other.handle = nullptr;
+    }
+    HandleGuard& operator=(HandleGuard&& other) noexcept {
+        if (this != &other) {
+            if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+            handle = other.handle;
+            other.handle = nullptr;
+        }
+        return *this;
+    }
+    ~HandleGuard() {
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+    [[nodiscard]] HANDLE get() const {
+        return handle;
+    }
+};
+struct AttrListGuard {
+    LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+    explicit AttrListGuard(LPPROC_THREAD_ATTRIBUTE_LIST value) : list(value) {}
+    AttrListGuard(const AttrListGuard&) = delete;
+    AttrListGuard& operator=(const AttrListGuard&) = delete;
+    ~AttrListGuard() {
+        if (list != nullptr) {
+            DeleteProcThreadAttributeList(list);
+        }
+    }
+};
+std::wstring utf8_to_wide(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (needed <= 0) {
+        throw std::runtime_error("invalid UTF-8 tool argument");
+    }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), needed);
+    return out;
+}
+std::string quote_windows_command(const std::vector<std::string>& arguments) {
+    std::string command;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        if (i > 0) {
+            command += ' ';
+        }
+        command += '"';
+        size_t slashes = 0;
+        for (const char c : arguments[i]) {
+            if (c == '\\') {
+                ++slashes;
+                continue;
+            }
+            command.append(slashes * (c == '"' ? 2U : 1U), '\\');
+            slashes = 0;
+            if (c == '"') {
+                command += '\\';
+            }
+            command += c;
+        }
+        command.append(slashes * 2U, '\\');
+        command += '"';
+    }
+    return command;
+}
+HandleGuard inheritable_file_handle(FILE* file) {
+    const intptr_t osf = _get_osfhandle(descriptor(file));
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    auto* const source = reinterpret_cast<HANDLE>(osf);
+    if (osf == -1 || source == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("cannot obtain tool stream handle");
+    }
+    HANDLE dup = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &dup, 0, TRUE,
+                         DUPLICATE_SAME_ACCESS)) {
+        throw std::runtime_error("cannot duplicate tool stream handle");
+    }
+    return HandleGuard(dup);
+}
+#endif
+std::mutex& spawn_mutex() {
+    static std::mutex mu;
+    return mu;
+}
 } // namespace
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
@@ -350,8 +401,9 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
                 const std::vector<std::string>* unset_environment,
                 const std::vector<std::pair<std::string, std::string>>* set_environment,
                 const std::function<void(std::string_view)>* watch) {
-    // The project driver is serial. Parallel scheduling needs child-local redirection,
-    // rather than changing this process's descriptors while other threads may write.
+    if (arguments.empty()) {
+        throw std::runtime_error("cannot launch empty command");
+    }
     std::wstring watched_path; // Windows: the watched stdout capture's name
     auto output = watch ? watched_temporary(watched_path) : temporary();
     auto error = temporary();
@@ -363,23 +415,145 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             throw std::runtime_error("cannot prepare tool input");
         }
     }
-    std::cout.flush();
-    std::cerr.flush();
-    std::fflush(nullptr);
-    int status;
+    int status = 0;
+#ifdef _WIN32
+    HandleGuard child_process;
     {
-        Restore restore;
-        InputRedirect redirect_input(source.get());
-        EnvironmentScrub scrub(unset_environment, set_environment);
-        if (redirect(descriptor(output.get()), 1) < 0 || redirect(descriptor(error.get()), 2) < 0) {
-            throw std::runtime_error("cannot redirect tool output");
+        auto h_out = inheritable_file_handle(output.get());
+        auto h_err = inheritable_file_handle(error.get());
+        HandleGuard h_in;
+        if (source) {
+            h_in = inheritable_file_handle(source.get());
+        } else {
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+            HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (nul == INVALID_HANDLE_VALUE) {
+                throw std::runtime_error("cannot open NUL for child input");
+            }
+            h_in = HandleGuard(nul);
         }
+        std::array<HANDLE, 3> handles{h_in.get(), h_out.get(), h_err.get()};
+        SIZE_T attr_size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+        std::vector<std::uint8_t> attr_buffer(attr_size);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        auto* attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buffer.data());
+        if (!InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+            throw std::runtime_error("cannot initialize process attribute list");
+        }
+        const AttrListGuard attr_guard(attr_list);
+        if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       handles.data(), handles.size() * sizeof(HANDLE), nullptr,
+                                       nullptr)) {
+            throw std::runtime_error("cannot configure inherited handles");
+        }
+        std::wstring wide_cmd = utf8_to_wide(quote_windows_command(arguments));
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = h_in.get();
+        si.StartupInfo.hStdOutput = h_out.get();
+        si.StartupInfo.hStdError = h_err.get();
+        si.lpAttributeList = attr_list;
+        PROCESS_INFORMATION pi{};
+        BOOL launched = FALSE;
+        {
+            const std::lock_guard<std::mutex> lock(spawn_mutex());
+            const EnvironmentScrub scrub(unset_environment, set_environment);
+            launched = CreateProcessW(nullptr, wide_cmd.data(), nullptr, nullptr, TRUE,
+                                      EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                      &si.StartupInfo, &pi);
+        }
+        if (!launched) {
+            throw std::runtime_error("cannot launch " + arguments[0]);
+        }
+        CloseHandle(pi.hThread);
+        child_process = HandleGuard(pi.hProcess);
+    }
+    {
         std::optional<CaptureWatch> watching;
         if (watch) {
             watching.emplace(descriptor(output.get()), watched_path, *watch);
         }
-        status = process(arguments, timeout_ms);
+        const DWORD wait_limit = timeout_ms == 0 ? INFINITE : static_cast<DWORD>(timeout_ms);
+        const bool late = WaitForSingleObject(child_process.get(), wait_limit) != WAIT_OBJECT_0;
+        DWORD code = 0;
+        if (late) {
+            TerminateProcess(child_process.get(), 1);
+            WaitForSingleObject(child_process.get(), INFINITE);
+            throw std::runtime_error(arguments[0] + " timed out after " + timeout_text(timeout_ms));
+        }
+        GetExitCodeProcess(child_process.get(), &code);
+        status = static_cast<int>(code);
     }
+#else
+    std::vector<const char*> argv;
+    argv.reserve(arguments.size() + 1);
+    for (const auto& a : arguments) {
+        argv.push_back(a.c_str());
+    }
+    argv.push_back(nullptr);
+    const int out_fd = descriptor(output.get());
+    const int err_fd = descriptor(error.get());
+    const int in_fd = source ? descriptor(source.get()) : -1;
+    std::fflush(output.get());
+    std::fflush(error.get());
+    if (source) {
+        std::fflush(source.get());
+    }
+    pid_t pid = -1;
+    {
+        const std::lock_guard<std::mutex> lock(spawn_mutex());
+        const EnvironmentScrub scrub(unset_environment, set_environment);
+        pid = fork();
+        if (pid == 0) {
+            if (in_fd >= 0 && dup2(in_fd, 0) < 0) {
+                _exit(127);
+            }
+            if (dup2(out_fd, 1) < 0 || dup2(err_fd, 2) < 0) {
+                _exit(127);
+            }
+            execv(argv[0], const_cast<char* const*>(argv.data()));
+            _exit(127);
+        }
+    }
+    if (pid < 0) {
+        throw std::runtime_error("fork failed");
+    }
+    {
+        std::optional<CaptureWatch> watching;
+        if (watch) {
+            watching.emplace(out_fd, watched_path, *watch);
+        }
+        int wait_status = 0;
+        if (timeout_ms != 0) {
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            for (;;) {
+                const auto done = waitpid(pid, &wait_status, WNOHANG);
+                if (done < 0) {
+                    throw std::runtime_error("waitpid failed");
+                }
+                if (done == pid) {
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    kill(pid, SIGKILL);
+                    waitpid(pid, &wait_status, 0);
+                    throw std::runtime_error(arguments[0] + " timed out after " +
+                                             timeout_text(timeout_ms));
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        } else if (waitpid(pid, &wait_status, 0) < 0) {
+            throw std::runtime_error("waitpid failed");
+        }
+        status = WIFEXITED(wait_status) ? WEXITSTATUS(wait_status) : 128 + WTERMSIG(wait_status);
+    }
+#endif
     ProcessOutput result{status, {}, {}};
     result.out = contents(output.get(), limit, result.truncated, tail);
     result.err = contents(error.get(), limit, result.truncated, tail);

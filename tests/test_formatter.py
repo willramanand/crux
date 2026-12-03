@@ -592,30 +592,30 @@ class FormatterTests(unittest.TestCase):
 
     def test_user_annotations_and_const_for(self):
         source=(
-            'module test;\n'
+            'module tags;\n'
             '@meta::annotation("field","struct")\n'
             '@meta::fields("all")\n'
             'pub struct Tag{pub name:StringView="a";pub count:u32=1;}\n'
-            '@test::Tag{name:"p",count:2}@layout::align(8) pub struct Player{'
-            '@test::Tag{name:"hp",count:1}@json::Skip pub hp:u32;'
+            '@tags::Tag{name:"p",count:2}@layout::align(8) pub struct Player{'
+            '@tags::Tag{name:"hp",count:1}@json::Skip pub hp:u32;'
             'score:i32;}\n'
-            '@test::Tag enum Msg{@test::Tag Ping{@test::Tag{name:"v",count:3} pub v:u32},Pong}\n'
-            '@test::Tag fn walk<T>(v:&T){'
+            '@tags::Tag enum Msg{@tags::Tag Ping{@tags::Tag{name:"v",count:3} pub v:u32},Pong}\n'
+            '@tags::Tag fn walk<T>(v:&T){'
             'const for(f in meta::fields<T>()){discard f.name();}'
             'const for<F:Encode>(f in meta::fields<T>()){discard f.name();}'
             '}\n'
         )
         formatted=self.stable(source)
         self.assertIn(b'@meta::annotation("field", "struct")\n@meta::fields("all")\npub struct Tag {',formatted)
-        self.assertIn(b'@test::Tag { name: "p", count: 2 }\n@layout::align(8)\npub struct Player {',formatted)
-        self.assertIn(b'    @test::Tag { name: "hp", count: 1 }\n    @json::Skip\n    pub hp: u32;\n',formatted)
-        self.assertIn(b'@test::Tag\nenum Msg {',formatted)
-        self.assertIn(b'    @test::Tag\n    Ping {\n        @test::Tag { name: "v", count: 3 }\n        pub v: u32\n    },',formatted)
-        self.assertIn(b'@test::Tag\nfn walk<T>(v: &T) {',formatted)
+        self.assertIn(b'@tags::Tag { name: "p", count: 2 }\n@layout::align(8)\npub struct Player {',formatted)
+        self.assertIn(b'    @tags::Tag { name: "hp", count: 1 }\n    @json::Skip\n    pub hp: u32;\n',formatted)
+        self.assertIn(b'@tags::Tag\nenum Msg {',formatted)
+        self.assertIn(b'    @tags::Tag\n    Ping {\n        @tags::Tag { name: "v", count: 3 }\n        pub v: u32\n    },',formatted)
+        self.assertIn(b'@tags::Tag\nfn walk<T>(v: &T) {',formatted)
         self.assertIn(b'    const for (f in meta::fields<T>()) {\n',formatted)
         self.assertIn(b'    const for <F: Encode>(f in meta::fields<T>()) {\n',formatted)
         wrapped=self.stable(source,'wrap="always"\ntrailing_commas="multiline"\n')
-        self.assertIn(b'@test::Tag {\n    name: "p",\n    count: 2,\n}\n@layout::align(8)\npub struct Player {',wrapped)
+        self.assertIn(b'@tags::Tag {\n    name: "p",\n    count: 2,\n}\n@layout::align(8)\npub struct Player {',wrapped)
 
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

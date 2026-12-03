@@ -1742,9 +1742,11 @@ struct Function {
     // named `$test<n>` (no user can name it), checked in every build, lowered only by
     // `cruxc --test` (LoweringOptions::test). `test_panics` = the expected panic code (D640).
     bool test = false;
+    bool test_serial = false;
     bool bench = false;
     bool panic_hook = false;
     std::string test_name, test_panics;
+    std::vector<std::string> test_tags;
 };
 struct Constant {
     std::string name, link_name;

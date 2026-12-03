@@ -1272,10 +1272,12 @@ class Parser {
                            directive_name(a) + " takes an integer literal, a const name or a text",
                            argument.span);
                 }
-                // H7.4 / UA.1: FeatureList / TargetList take comma-separated texts.
+                // H7.4 / UA.1 / Test tags: FeatureList / TargetList / TagList take
+                // comma-separated texts.
                 while (entry &&
                        (entry->argument == annotations::Argument::FeatureList ||
-                        entry->argument == annotations::Argument::TargetList) &&
+                        entry->argument == annotations::Argument::TargetList ||
+                        entry->argument == annotations::Argument::TagList) &&
                        a.text && at(",")) {
                     take();
                     const auto more = take();
@@ -1284,15 +1286,19 @@ class Parser {
                                directive_name(a) +
                                    (entry->argument == annotations::Argument::TargetList
                                         ? " takes target names as texts"
+                                    : entry->argument == annotations::Argument::TagList
+                                        ? " takes tag names as texts"
                                         : " takes feature names as texts"),
                                more.span);
                     }
                     a.more_texts.push_back(decode_text(s, more));
-                    if (a.more_texts.size() > 255) { // + the first > 256 (feature list bound)
+                    if (a.more_texts.size() > 255) { // + the first > 256 (list bound)
                         s.fail("E0802",
                                directive_name(a) +
                                    (entry->argument == annotations::Argument::TargetList
                                         ? " takes at most 256 targets"
+                                    : entry->argument == annotations::Argument::TagList
+                                        ? " takes at most 256 tags"
                                         : " takes at most 256 features"),
                                more.span);
                     }
@@ -1403,6 +1409,36 @@ class Parser {
             check_target(*a.text);
             for (const auto& more : a.more_texts) {
                 check_target(more);
+            }
+            break;
+        }
+        case annotations::Argument::TagList: {
+            if (!a.text) {
+                bad("takes tag names as texts: `@test::tag(\"slow\")`");
+            }
+            std::set<std::string> seen_tags;
+            auto check_tag = [&](const std::string& tag_text) {
+                if (tag_text.empty() || tag_text.size() > 64) {
+                    bad("takes tag names of 1-64 ASCII characters (`a-z`, `A-Z`, `0-9`, `_`, `.`, "
+                        "`-`)");
+                }
+                for (char raw_ch : tag_text) {
+                    const auto ch = static_cast<unsigned char>(raw_ch);
+                    const bool ok_ch = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                                       (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' ||
+                                       ch == '-';
+                    if (!ok_ch) {
+                        bad("invalid tag \"" + tag_text +
+                            "\": use ASCII `a-z`, `A-Z`, `0-9`, `_`, `.`, `-`");
+                    }
+                }
+                if (!seen_tags.insert(tag_text).second) {
+                    bad("repeated tag \"" + tag_text + "\"");
+                }
+            };
+            check_tag(*a.text);
+            for (const auto& more : a.more_texts) {
+                check_tag(more);
             }
             break;
         }
@@ -1587,6 +1623,11 @@ class Parser {
         // SA.6 slice 3: `[pub] [unsafe] fn` takes `@runtime::builtin`.
         const bool function = word == "fn" || (word == "unsafe" && at_token + 1 < ts.size() &&
                                                ts[at_token + 1].text == "fn");
+        if (at_token == pos && ts[at_token].text == "test" && at_token + 1 < ts.size() &&
+            ts[at_token + 1].kind == Token::Text && !ts[at_token + 1].text.empty() &&
+            ts[at_token + 1].text.front() == '"') {
+            return true;
+        }
         // H4.3: `[pub] static NAME: T = init;` takes the Static directives.
         return word == "struct" || word == "let" || word == "var" || word == "static" ||
                word == "thread_local" || c_record || ref_record || function;
@@ -5240,6 +5281,15 @@ class Parser {
         f.test = true;
         f.span = {start, start};
         f.target_conditions = std::move(conditions);
+        attach_builtins(f.annotations, annotations::Test);
+        for (const auto& a : f.annotations) {
+            if (a.space == "test" && a.name == "serial") {
+                f.test_serial = true;
+            } else if (a.space == "test" && a.name == "tag" && a.text) {
+                f.test_tags.push_back(*a.text);
+                f.test_tags.insert(f.test_tags.end(), a.more_texts.begin(), a.more_texts.end());
+            }
+        }
         take(); // `test`
         const auto literal = take();
         f.test_name = decode_text(s, literal);

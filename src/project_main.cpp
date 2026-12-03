@@ -12,17 +12,21 @@
 #include "project.hpp"
 #include "stack.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
 #include <string_view>
+#include <thread>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -337,7 +341,25 @@ struct TestResult {
 // L3 (D639): one `test "name" { }` declaration's outcome.
 struct UnitTestResult {
     std::string module, name, expected_panic, status, out, err, message;
+    bool serial = false;
+    std::vector<std::string> tags;
 };
+struct UnitTestOptions {
+    std::string filter;
+    std::vector<std::string> excludes;
+    std::vector<std::string> include_tags;
+    std::vector<std::string> exclude_tags;
+    size_t jobs = 0; // 0 = auto (hardware_concurrency)
+};
+bool valid_test_tag(std::string_view tag) {
+    if (tag.empty() || tag.size() > 64) {
+        return false;
+    }
+    return std::all_of(tag.begin(), tag.end(), [](unsigned char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+               ch == '_' || ch == '.' || ch == '-';
+    });
+}
 // VG (G1b): one `bench "name" (b: &mut test::Bencher) { }` measurement.
 struct BenchCaseResult {
     std::string module, name;
@@ -433,7 +455,11 @@ struct Report {
                           << ",\"name\":" << crux::json_string(test.name) << ",\"expected_panic\":"
                           << (test.expected_panic.empty() ? "null"
                                                           : crux::json_string(test.expected_panic))
-                          << ",\"status\":" << crux::json_string(test.status)
+                          << ",\"serial\":" << (test.serial ? "true" : "false") << ",\"tags\":[";
+                for (size_t ti = 0; ti < test.tags.size(); ++ti) {
+                    std::cout << (ti ? "," : "") << crux::json_string(test.tags[ti]);
+                }
+                std::cout << "],\"status\":" << crux::json_string(test.status)
                           << ",\"message\":" << crux::json_string(test.message)
                           << ",\"stdout\":" << crux::json_string(test.out)
                           << ",\"stderr\":" << crux::json_string(test.err) << '}';
@@ -540,12 +566,13 @@ void print_test_summary(
     }
     crux::progress::print_line(line);
 }
-// L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, keeps
-// those whose `module::name` contains `filter`, and runs them; a panic ends the process, which
-// is restarted after the failed test. Nonzero = a build failure or a failed test (emitted).
+// L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, filters
+// by `UnitTestOptions`, and runs parallelizable tests across worker threads (default: host core
+// count) followed by `@test::serial` tests on one worker; a panic ends that child process, which
+// continues with the remaining indices of its batch. Nonzero = build failure or failed test.
 template <class Compile>
 int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs::path& root,
-                   bool release, const std::string& filter) {
+                   bool release, const UnitTestOptions& opts) {
     const auto& entry = report.graph->packages.at(report.graph->entry);
     const auto binary = root / ".crux/build" / (release ? "release" : "dev") / "tests" /
                         (entry.name + "-tests" + executable_suffix);
@@ -578,23 +605,61 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         if (second == std::string::npos) {
             throw cp::Error("PKG0010", "test binary listed a malformed line");
         }
+        const auto third = line.find('\t', second + 1);
         const auto panics = line.substr(first + 1, second - first - 1);
-        all.push_back({line.substr(0, first), line.substr(second + 1),
-                       panics == "-" ? std::string() : panics, "", "", "", ""});
+        const auto name = third == std::string::npos ? line.substr(second + 1)
+                                                     : line.substr(second + 1, third - second - 1);
+        bool serial = false;
+        std::vector<std::string> tags;
+        if (third != std::string::npos) {
+            const auto meta = line.substr(third + 1);
+            for (size_t pos = 0; pos <= meta.size();) {
+                const auto comma = std::min(meta.find(',', pos), meta.size());
+                const auto item = meta.substr(pos, comma - pos);
+                if (item == "@serial") {
+                    serial = true;
+                } else if (!item.empty()) {
+                    tags.push_back(item);
+                }
+                pos = comma + 1;
+            }
+        }
+        all.push_back({line.substr(0, first), name, panics == "-" ? std::string() : panics, "", "",
+                       "", "", serial, std::move(tags)});
     }
-    std::vector<size_t> pending;
+    const auto matches_filter = [&](const UnitTestResult& test) -> bool {
+        const std::string full = test.module + "::" + test.name;
+        if (full.find(opts.filter) == std::string::npos) {
+            return false;
+        }
+        for (const auto& excluded : opts.excludes) {
+            if (full.find(excluded) != std::string::npos) {
+                return false;
+            }
+        }
+        auto has_tag = [&](const std::string& wanted) {
+            return std::find(test.tags.begin(), test.tags.end(), wanted) != test.tags.end();
+        };
+        if (!opts.include_tags.empty() &&
+            std::none_of(opts.include_tags.begin(), opts.include_tags.end(), has_tag)) {
+            return false;
+        }
+        if (std::any_of(opts.exclude_tags.begin(), opts.exclude_tags.end(), has_tag)) {
+            return false;
+        }
+        return true;
+    };
+    std::vector<size_t> pending, parallel_pending, serial_pending;
     for (size_t i = 0; i < all.size(); ++i) {
-        if ((all[i].module + "::" + all[i].name).find(filter) != std::string::npos) {
+        if (matches_filter(all[i])) {
             pending.push_back(i);
+            (all[i].serial ? serial_pending : parallel_pending).push_back(i);
         } else {
             ++report.unit_filtered;
         }
     }
     const auto start = std::chrono::steady_clock::now();
     std::vector<bool> done(all.size());
-    // Live progress (progress.hpp): the watch thread counts `crux-test-end` lines as the
-    // binary writes them; after each run the main thread sets the exact count. Each test's
-    // time is from its begin line to its end line (or the run's end), as seen by the watch.
     using Clock = std::chrono::steady_clock;
     const bool live = crux::progress::enabled();
     std::vector<std::string> labels;
@@ -611,42 +676,14 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
     if (live) {
         stage.emplace(crux::progress::Stage::tests, pending.size());
     }
-    std::string partial_line; // the watch's unfinished line (one run at a time)
-    const std::function<void(std::string_view)> watch = [&](std::string_view chunk) {
-        for (const char c : chunk) {
-            if (c != '\n') {
-                if (partial_line.size() < 64) { // markers are short; longer lines are output
-                    partial_line += c;
-                }
-                continue;
-            }
-            std::string_view line(partial_line);
-            if (line.ends_with('\r')) {
-                line.remove_suffix(1);
-            }
-            const bool begin = line.starts_with("crux-test-begin ");
-            if (begin || line.starts_with("crux-test-end ")) {
-                const auto digits = line.substr(begin ? 16 : 14);
-                const auto index = crux::parse_count(std::string(digits));
-                if (index && *index < all.size()) {
-                    (begin ? began : ended)[*index] = Clock::now();
-                    if (begin) {
-                        crux::progress::working_on(&labels[*index]);
-                    } else {
-                        crux::progress::advance();
-                    }
-                }
-            }
-            partial_line.clear();
-        }
-    };
-    // A test result printed to stdout: never on the progress line.
+    std::mutex io_mu;
     const auto print_result = [&](const std::string& text) {
         const crux::progress::Hold hold;
         std::cout << text;
         std::cout.flush();
     };
-    const auto finish = [&](size_t index, bool returned, const std::string& panic) {
+    const auto finish = [&](size_t index, bool returned, const std::string& panic,
+                            bool ended_in_watch) {
         auto& test = all[index];
         const bool expected = test.expected_panic.empty() ? returned : panic == test.expected_panic;
         test.status = expected ? "pass" : "fail";
@@ -658,9 +695,14 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                                             (panic.empty() ? "an abnormal exit" : panic);
         }
         done[index] = true;
-        report.unit_tests.push_back(test);
-        if (!expected) {
-            crux::progress::add(crux::progress::state.failed);
+        std::lock_guard<std::mutex> lock(io_mu);
+        if (live) {
+            if (!expected) {
+                crux::progress::add(crux::progress::state.failed);
+            }
+            if (!ended_in_watch) {
+                crux::progress::advance();
+            }
         }
         if (!report.json) {
             print_result("test " + test.module + "::" + test.name + " ... " +
@@ -674,120 +716,195 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
         test.status = "skipped";
         test.message = reason;
         done[index] = true;
-        report.unit_tests.push_back(test);
-        crux::progress::add(crux::progress::state.skipped);
+        std::lock_guard<std::mutex> lock(io_mu);
+        if (live) {
+            crux::progress::add(crux::progress::state.skipped);
+            crux::progress::advance();
+        }
         if (!report.json) {
             print_result("test " + test.module + "::" + test.name + " ... skipped" +
                          (reason.empty() ? std::string() : ": " + reason) + '\n');
         }
     };
     constexpr int skip_status = 77;
-    size_t next = 0;
     // P2 a1: one run's argv stays under the Windows command-line limit (32767 UTF-16 units,
     // quotes included), so a package with thousands of tests runs them in batches.
     constexpr size_t test_run_command_limit = 16384;
-    while (next < pending.size()) {
-        crux::progress::reset_counts(pending.size(), report.unit_tests.size());
-        std::vector<std::string> run{binary.string(), "--crux-test-run"};
-        size_t length = binary.string().size() + 20;
-        size_t batch_end = next;
-        for (; batch_end < pending.size(); ++batch_end) {
-            auto index = std::to_string(pending[batch_end]);
-            if (batch_end > next && length + index.size() + 3 > test_run_command_limit) {
+    const auto run_slice = [&](const std::vector<size_t>& items, size_t slice_begin,
+                               size_t slice_end) {
+        size_t pos = slice_begin;
+        std::string partial_line;
+        const std::function<void(std::string_view)> watch = [&](std::string_view chunk) {
+            for (const char c : chunk) {
+                if (c != '\n') {
+                    if (partial_line.size() < 64) { // markers are short; longer lines are output
+                        partial_line += c;
+                    }
+                    continue;
+                }
+                std::string_view line(partial_line);
+                if (line.ends_with('\r')) {
+                    line.remove_suffix(1);
+                }
+                const bool begin = line.starts_with("crux-test-begin ");
+                if (begin || line.starts_with("crux-test-end ")) {
+                    const auto digits = line.substr(begin ? 16 : 14);
+                    const auto index = crux::parse_count(std::string(digits));
+                    if (index && *index < all.size()) {
+                        (begin ? began : ended)[*index] = Clock::now();
+                        std::lock_guard<std::mutex> lock(io_mu);
+                        if (begin) {
+                            crux::progress::working_on(&labels[*index]);
+                        } else {
+                            crux::progress::advance();
+                        }
+                    }
+                }
+                partial_line.clear();
+            }
+        };
+        while (pos < slice_end) {
+            partial_line.clear();
+            std::vector<std::string> run{binary.string(), "--crux-test-run"};
+            size_t length = binary.string().size() + 20;
+            size_t batch_end = pos;
+            for (; batch_end < slice_end; ++batch_end) {
+                auto index = std::to_string(items[batch_end]);
+                if (batch_end > pos && length + index.size() + 3 > test_run_command_limit) {
+                    break;
+                }
+                length += index.size() + 3; // quotes + separator
+                run.push_back(std::move(index));
+            }
+            auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr,
+                                                nullptr, nullptr, live ? &watch : nullptr);
+            const auto run_ended = Clock::now();
+            std::optional<size_t> current;
+            std::optional<std::string> skip_reason; // of `current`
+            std::string output;
+            std::istringstream stream(result.out);
+            for (std::string line; std::getline(stream, line);) {
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
+                if (line.starts_with("crux-test-begin ") || line.starts_with("crux-test-end ")) {
+                    const bool begin = line.starts_with("crux-test-begin ");
+                    const auto index = std::stoull(line.substr(begin ? 16 : 14));
+                    if (begin) {
+                        current = index;
+                        skip_reason.reset();
+                        output.clear();
+                    } else if (current == index && index < all.size()) {
+                        while (!output.empty() && output.back() == '\n') {
+                            output.pop_back();
+                        }
+                        all[index].out = output.empty() ? output : output + '\n';
+                        finish(index, true, "", true);
+                        current.reset();
+                        ++pos;
+                    }
+                    continue;
+                }
+                if (current && line.starts_with("crux-test-skip ")) {
+                    skip_reason = line.substr(15);
+                    continue;
+                }
+                if (current) {
+                    output += line + '\n';
+                }
+            }
+            if (live && current && !ended[*current]) {
+                ended[*current] = run_ended; // a skip or a panic ends the run inside the test
+            }
+            if (current && skip_reason && result.exit_code == skip_status) {
+                while (!output.empty() && output.back() == '\n') {
+                    output.pop_back();
+                }
+                all[*current].out = output.empty() ? output : output + '\n';
+                skipped(*current, *skip_reason);
+                ++pos;
+                continue;
+            }
+            if (!current) {
+                if (pos == batch_end && pos < slice_end) {
+                    continue; // this batch ran to the end: start the next one
+                }
+                if (pos < slice_end) {
+                    // Ended between tests (not a panic inside one): every remaining test fails.
+                    for (; pos < slice_end; ++pos) {
+                        all[items[pos]].err = result.err;
+                        finish(items[pos], false, "", false);
+                    }
+                }
                 break;
             }
-            length += index.size() + 3; // quotes + separator
-            run.push_back(std::move(index));
-        }
-        auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr, nullptr,
-                                            nullptr, live ? &watch : nullptr);
-        const auto run_ended = Clock::now();
-        std::optional<size_t> current;
-        std::optional<std::string> skip_reason; // of `current`
-        std::string output;
-        std::istringstream stream(result.out);
-        for (std::string line; std::getline(stream, line);) {
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (line.starts_with("crux-test-begin ") || line.starts_with("crux-test-end ")) {
-                const bool begin = line.starts_with("crux-test-begin ");
-                const auto index = std::stoull(line.substr(begin ? 16 : 14));
-                if (begin) {
-                    current = index;
-                    skip_reason.reset();
-                    output.clear();
-                } else if (current == index && index < all.size()) {
-                    while (!output.empty() && output.back() == '\n') {
-                        output.pop_back();
-                    }
-                    all[index].out = output.empty() ? output : output + '\n';
-                    finish(index, true, "");
-                    current.reset();
-                    ++next;
+            // The process died inside `*current`: the panic line is `file:line:col: Pxxxx: ...`.
+            std::string err = result.err;
+            if (err.find("crux-frame ") != std::string::npos) {
+                std::string warning;
+                try {
+                    err = cp::symbolize_log(binary, err, warning);
+                } catch (const std::exception& error) {
+                    warning = error.what();
                 }
-                continue;
             }
-            if (current && line.starts_with("crux-test-skip ")) {
-                skip_reason = line.substr(15);
-                continue;
+            std::string panic;
+            for (size_t at = err.find(": P"); at != std::string::npos;
+                 at = err.find(": P", at + 1)) {
+                const auto code = err.substr(at + 2, 6);
+                if (code.size() == 6 && code[5] == ':' &&
+                    std::all_of(code.begin() + 1, code.begin() + 5,
+                                [](char c) { return c >= '0' && c <= '9'; })) {
+                    panic = code.substr(0, 5);
+                    break;
+                }
             }
-            if (current) {
-                output += line + '\n';
-            }
-        }
-        if (live && current && !ended[*current]) {
-            ended[*current] = run_ended; // a skip or a panic ends the run inside the test
-        }
-        if (current && skip_reason && result.exit_code == skip_status) {
             while (!output.empty() && output.back() == '\n') {
                 output.pop_back();
             }
             all[*current].out = output.empty() ? output : output + '\n';
-            skipped(*current, *skip_reason);
-            ++next;
-            continue;
+            all[*current].err = err;
+            finish(*current, false, panic, false);
+            ++pos;
         }
-        if (!current) {
-            if (next == batch_end && next < pending.size()) {
-                continue; // this batch ran to the end: start the next one
+    };
+    size_t workers = opts.jobs;
+    if (workers == 0) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        workers = hw > 0 ? static_cast<size_t>(hw) : 1;
+    }
+    workers = std::min(workers, std::max<size_t>(1, parallel_pending.size()));
+    if (!parallel_pending.empty()) {
+        if (workers <= 1) {
+            run_slice(parallel_pending, 0, parallel_pending.size());
+        } else {
+            const size_t chunk = std::clamp<size_t>(parallel_pending.size() / (workers * 4), 1, 32);
+            std::atomic<size_t> cursor{0};
+            std::vector<std::thread> pool;
+            pool.reserve(workers);
+            for (size_t w = 0; w < workers; ++w) {
+                pool.emplace_back([&] {
+                    while (true) {
+                        const size_t begin = cursor.fetch_add(chunk, std::memory_order_relaxed);
+                        if (begin >= parallel_pending.size()) {
+                            break;
+                        }
+                        const size_t end = std::min(begin + chunk, parallel_pending.size());
+                        run_slice(parallel_pending, begin, end);
+                    }
+                });
             }
-            if (next < pending.size()) {
-                // Ended between tests (not a panic inside one): every remaining test fails.
-                for (; next < pending.size(); ++next) {
-                    all[pending[next]].err = result.err;
-                    finish(pending[next], false, "");
-                }
-            }
-            break;
-        }
-        // The process died inside `*current`: the panic line is `file:line:col: Pxxxx: ...`.
-        std::string err = result.err;
-        if (err.find("crux-frame ") != std::string::npos) {
-            std::string warning;
-            try {
-                err = cp::symbolize_log(binary, err, warning);
-            } catch (const std::exception& error) {
-                warning = error.what();
-            }
-        }
-        std::string panic;
-        for (size_t at = err.find(": P"); at != std::string::npos; at = err.find(": P", at + 1)) {
-            const auto code = err.substr(at + 2, 6);
-            if (code.size() == 6 && code[5] == ':' &&
-                std::all_of(code.begin() + 1, code.begin() + 5,
-                            [](char c) { return c >= '0' && c <= '9'; })) {
-                panic = code.substr(0, 5);
-                break;
+            for (auto& worker : pool) {
+                worker.join();
             }
         }
-        while (!output.empty() && output.back() == '\n') {
-            output.pop_back();
-        }
-        all[*current].out = output.empty() ? output : output + '\n';
-        all[*current].err = err;
-        finish(*current, false, panic);
-        ++next;
+    }
+    if (!serial_pending.empty()) {
+        run_slice(serial_pending, 0, serial_pending.size());
+    }
+    report.unit_tests.reserve(pending.size());
+    for (const size_t index : pending) {
+        report.unit_tests.push_back(std::move(all[index]));
     }
     report.phases.push_back({"unit_tests", elapsed(start), std::nullopt});
     size_t failed = 0, skips = 0;
@@ -1069,8 +1186,9 @@ void help() {
            "and c-source cache root; env CRUX_CACHE_DIR)\n"
            "  crux build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
            "dir; a differing object / executable is an error with a repro dump)\n"
-           "  crux test [FILTER] [--release]  (`test` declarations whose module::name contains "
-           "FILTER, then standalone tests/*.cx programs; zero means success)\n"
+           "  crux test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
+           "[-j N] [--test-jobs N] [--release]  (`test` declarations run in parallel by default, "
+           "then `@test::serial` tests and standalone tests/*.cx programs; zero means success)\n"
            "  crux bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
            "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
@@ -1277,7 +1395,9 @@ int run_project(int argc, char** argv) {
         const auto verify_environment =
             crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
-        std::string target = host, error_limit, jobs, borrow_scale, debug, sanitize, cache_dir;
+        std::string target = host, error_limit, jobs, test_jobs_str, borrow_scale, debug, sanitize,
+                    cache_dir;
+        std::vector<std::string> test_excludes, test_include_tags, test_exclude_tags;
         std::string opt_level; // P2 a6 (D-P2.35): `--opt-level=0|1|2|3`; wins over the manifest
         std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
         std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
@@ -1445,6 +1565,40 @@ int run_project(int argc, char** argv) {
                 if (!count || *count == 0) {
                     throw cp::Error("PKG0001", "-j takes a positive decimal thread count");
                 }
+            } else if (arg == "--test-jobs" || arg.starts_with("--test-jobs=")) {
+                test_jobs_str = arg == "--test-jobs" ? value() : arg.substr(12);
+                const auto count = crux::parse_count(test_jobs_str);
+                if (!count || *count == 0) {
+                    throw cp::Error("PKG0001", "--test-jobs takes a positive decimal thread count");
+                }
+            } else if (arg == "--exclude" || arg.starts_with("--exclude=")) {
+                const auto excluded = arg == "--exclude" ? value() : arg.substr(10);
+                if (excluded.empty()) {
+                    throw cp::Error("PKG0001", "--exclude takes a non-empty filter");
+                }
+                test_excludes.push_back(excluded);
+            } else if (arg == "--tag" || arg.starts_with("--tag=") || arg == "--exclude-tag" ||
+                       arg.starts_with("--exclude-tag=")) {
+                const bool excluding = arg == "--exclude-tag" || arg.starts_with("--exclude-tag=");
+                const auto eq = arg.find('=');
+                const std::string raw = eq == std::string::npos ? value() : arg.substr(eq + 1);
+                if (raw.empty()) {
+                    throw cp::Error("PKG0001", std::string(excluding ? "--exclude-tag" : "--tag") +
+                                                   " takes comma-separated tag names");
+                }
+                auto& dest = excluding ? test_exclude_tags : test_include_tags;
+                for (size_t at = 0; at <= raw.size();) {
+                    const auto comma = std::min(raw.find(',', at), raw.size());
+                    const auto tag = raw.substr(at, comma - at);
+                    if (!valid_test_tag(tag)) {
+                        throw cp::Error(
+                            "PKG0001",
+                            std::string(excluding ? "--exclude-tag" : "--tag") +
+                                " takes comma-separated tags (1-64 ASCII a-z, A-Z, 0-9, _, ., -)");
+                    }
+                    dest.push_back(tag);
+                    at = comma + 1;
+                }
             } else if (arg == "-o") {
                 output = value();
             } else if (arg == "--cache-dir") {
@@ -1561,7 +1715,10 @@ int run_project(int argc, char** argv) {
             (bench_max_ratio && bench_ab.empty()) || (passthrough && !fuzz) ||
             ((!doc_out.empty() || open_site) && report.command != "doc") ||
             (!cache_dir.empty() && !executable_command && report.command != "check" &&
-             report.command != "test" && !bench_cmd && !fuzz && report.command != "doc")) {
+             report.command != "test" && !bench_cmd && !fuzz && report.command != "doc") ||
+            ((!test_jobs_str.empty() || !test_excludes.empty() || !test_include_tags.empty() ||
+              !test_exclude_tags.empty()) &&
+             report.command != "test")) {
             throw cp::Error("PKG0001", "option does not apply to the requested command");
         }
         std::string effective_cache_dir = cache_dir;
@@ -2218,8 +2375,13 @@ int run_project(int argc, char** argv) {
             return code;
         }
         if (report.command == "test") {
+            const size_t test_workers = !test_jobs_str.empty()
+                                            ? *crux::parse_count(test_jobs_str)
+                                            : (!jobs.empty() ? *crux::parse_count(jobs) : 0);
+            const UnitTestOptions test_options{test_filter, test_excludes, test_include_tags,
+                                               test_exclude_tags, test_workers};
             if (const int code =
-                    run_unit_tests(report, compile, unit_tests, root, release, test_filter)) {
+                    run_unit_tests(report, compile, unit_tests, root, release, test_options)) {
                 return code;
             }
             std::vector<fs::path> files;

@@ -906,8 +906,10 @@ class Dumper {
         });
         span("doc", f.doc);
         flag("test", f.test);
+        flag("test_serial", f.test_serial);
         text("test_name", f.test_name);
         text("test_panics", f.test_panics);
+        strings("test_tags", f.test_tags);
         --depth;
     }
 

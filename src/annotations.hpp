@@ -33,6 +33,8 @@ enum Target : unsigned {
     // UA.1 (D-GX.79): `enum` and `variant` targets for `@meta::annotation(...)`.
     Enum = 1U << 11,
     Variant = 1U << 12,
+    // Test declarations (`@test::tag(...)`, `@test::serial`).
+    Test = 1U << 13,
 };
 
 enum class Argument {
@@ -46,6 +48,7 @@ enum class Argument {
     Symbol,             // `@link::name("sym")`: a C symbol text (R6a.8; checked E0603 / E0611)
     FeatureList,        // `@codegen::target_feature("avx2", "fma")`: 1+ texts (H7.4, E0802)
     TargetList,         // `@meta::annotation("field", "struct")`: 1+ texts from `choices` (UA.1)
+    TagList,            // `@test::tag("slow", "gpu")`: 1+ tag texts
 };
 
 struct Entry {

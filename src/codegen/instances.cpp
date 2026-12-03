@@ -31,7 +31,8 @@ static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instanti
 // P2 b4 slice 2: lazy_body / body_portable are skipped (a generic body is never lazy).
 // D1106: package_only is checker-only visibility (skipped, like public_symbol).
 // UA.1: user_annotations (+32 bytes) copied in create().
-static_assert(sizeof(Function) == 2072,
+// test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
+static_assert(sizeof(Function) == 2104,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif

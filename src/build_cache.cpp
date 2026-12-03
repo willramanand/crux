@@ -502,6 +502,11 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                                 field(hasher, f.link_name);
                                 field(hasher, f.test_panics);
                                 field(hasher, f.test_name);
+                                field(hasher, f.test_serial ? "1" : "0");
+                                for (const auto& tag : f.test_tags) {
+                                    field(hasher, "tag");
+                                    field(hasher, tag);
+                                }
                             } else if ((context.test_build || context.bench_build) && f.bench) {
                                 field(hasher, "b");
                                 field(hasher, unit->module.name);

@@ -49,7 +49,8 @@ uint64_t annotation_bits(const annotations::Entry& entry) {
     constexpr uint64_t target_mask = 0xffffffU;
     // UA3: the 12-bit fields of ABI 6 dropped `Variant` (bit 12); the highest Target must fit.
     static_assert(uint64_t{annotations::Variant} <= target_mask &&
-                  uint64_t{annotations::Enum} <= target_mask);
+                  uint64_t{annotations::Enum} <= target_mask &&
+                  uint64_t{annotations::Test} <= target_mask);
     const uint64_t refused = entry.lands.empty() ? 0U : (~uint64_t{entry.effective} & target_mask);
     return (static_cast<uint64_t>(entry.argument) + 1U) |
            ((uint64_t{entry.targets} & target_mask) << 8U) | (refused << 32U);

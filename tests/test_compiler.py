@@ -25757,7 +25757,8 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                                     'runtime::builtin','runtime::print',  # SA.6 slice 3 (D-C296), slice 2 (D-C295)
                                     'runtime::panic',  # RO.5: process panic hook
                                     'meta::annotation','meta::fields',  # UA.1 / UA.6: user annotations & field reflection
-                                    'codegen::target_feature'})  # H7.4
+                                    'codegen::target_feature',  # H7.4
+                                    'test::tag','test::serial'})
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual(rows['meta::annotation']['choices'],['struct','enum','field','variant','fn'])
@@ -25767,7 +25768,33 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                           'build::embed','build::embed_text',
                           'link::dllimport','link::name','runtime::lang_item',
                           'runtime::builtin','runtime::print','runtime::panic',
-                          'meta::annotation','meta::fields','codegen::target_feature'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+                          'meta::annotation','meta::fields','codegen::target_feature',
+                          'test::tag','test::serial'})  # bits: c struct since H3.3a; gpu + vec H3.4a
+
+    def test_test_tag_and_serial_annotations(self):
+        good=('module ttags;\n'
+              '@test::tag("slow", "gpu.smoke-1")\n'
+              '@test::serial\n'
+              'test "heavy" { assert(true); }\n'
+              '@test::tag("quick")\n'
+              'test "failing" panics P0009 { assert(false); }\n'
+              'fn main() {}\n')
+        for frontend in ('cxx','crux'):
+            with self.subTest(frontend=frontend):
+                self.accept(good,env={'CRUX_FRONTEND':frontend})
+        for bad,code in [
+            ('@test::serial fn f(){}', 'E0801'),
+            ('@test::tag("slow") bench "b" (b: &mut test::Bencher){}', 'E0801'),
+            ('@test::serial(1) test "t"{}', 'E0802'),
+            ('@test::tag() test "t"{}', 'E0802'),
+            ('@test::tag("") test "t"{}', 'E0802'),
+            ('@test::tag("bad space") test "t"{}', 'E0802'),
+            ('@test::tag("dup","dup") test "t"{}', 'E0802'),
+            ('@test::tag("a") @test::tag("b") test "t"{}', 'E0803'),
+        ]:
+            with self.subTest(bad=bad):
+                data=self.reject('module bad; '+bad+' fn main(){}',code)
+                self.assertEqual(data['diagnostics'][0]['code'],code,data)
 
     def test_layout_align_records(self):
         # H3.1b (layout-control.md L5, L6, L30): the size / offset bytes are pinned against
