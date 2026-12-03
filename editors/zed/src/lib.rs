@@ -1,13 +1,14 @@
-//! Zed extension for Crux.
+//! Zed extension for Clynx (formerly Crux).
 //!
 //! Syntax (highlighting, brackets, indentation, outline) comes from the tree-sitter grammar
 //! declared in `extension.toml`. Language intelligence comes only from the project CLI's
-//! language server, `crux lsp`, which this extension starts when `crux` is on the
-//! worktree's PATH. The extension contains no language logic of its own.
+//! language server, `clynx lsp` (with legacy `crux lsp` fallback), which this extension starts
+//! when `clynx` or `crux` is on the worktree's PATH. The extension contains no language logic of its own.
 
 use zed_extension_api::{self as zed, LanguageServerId, Result};
 
-const SERVER_BINARY: &str = "crux";
+const PRIMARY_BINARY: &str = "clynx";
+const LEGACY_BINARY: &str = "crux";
 
 struct CruxExtension;
 
@@ -21,13 +22,16 @@ impl zed::Extension for CruxExtension {
         _language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<zed::Command> {
-        let command = worktree.which(SERVER_BINARY).ok_or_else(|| {
-            format!(
-                "Crux language server unavailable: `{SERVER_BINARY}` was not found on PATH. \
-                 Install the Crux toolchain (which provides `{SERVER_BINARY} lsp`) and make sure \
-                 it is on PATH for this worktree. Syntax highlighting works without it."
-            )
-        })?;
+        let command = worktree
+            .which(PRIMARY_BINARY)
+            .or_else(|| worktree.which(LEGACY_BINARY))
+            .ok_or_else(|| {
+                format!(
+                    "Clynx language server unavailable: neither `{PRIMARY_BINARY}` nor `{LEGACY_BINARY}` was found on PATH. \
+                     Install the Clynx toolchain (which provides `{PRIMARY_BINARY} lsp`) and make sure \
+                     it is on PATH for this worktree. Syntax highlighting works without it."
+                )
+            })?;
         Ok(zed::Command {
             command,
             args: vec!["lsp".to_string()],
@@ -51,9 +55,14 @@ impl zed::Extension for CruxExtension {
         _language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<Option<zed::serde_json::Value>> {
-        let settings = zed::settings::LspSettings::for_worktree(SERVER_BINARY, worktree)
+        let settings = zed::settings::LspSettings::for_worktree("clynx", worktree)
             .ok()
             .and_then(|lsp| lsp.settings)
+            .or_else(|| {
+                zed::settings::LspSettings::for_worktree(LEGACY_BINARY, worktree)
+                    .ok()
+                    .and_then(|lsp| lsp.settings)
+            })
             .unwrap_or_else(|| zed::serde_json::json!({}));
         Ok(Some(zed::serde_json::json!({ "crux": settings })))
     }

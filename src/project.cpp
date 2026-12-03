@@ -30,10 +30,11 @@ GitFetch git_fetch = GitFetch::unprepared;
 // H5.3a slice 2: crux.lock format 2 adds per-package `features`. VG G3a (PK.2): format 3 adds
 // `[[c_source]]` pins & license metadata.
 constexpr int64_t lock_format_version = 3;
-void check_lock_format(const toml::table& data) {
+void check_lock_format(const toml::table& data, const fs::path& lock_file) {
     if (data["format_version"].value_or(int64_t{0}) != lock_format_version) {
-        fail("PKG0007", "crux.lock is not format 3 (earlier locks are no longer read); delete "
-                        "crux.lock and run crux fetch");
+        const std::string name = lock_file.filename().string();
+        fail("PKG0007", name + " is not format 3 (earlier locks are no longer read); delete " +
+                            name + " and run " + std::string(invoked_brand_cli()) + " fetch");
     }
 }
 // Whether any entry occupies `path`. Unlike fs::exists this does not follow symlinks, so a
@@ -51,9 +52,33 @@ bool occupied(const fs::path& path) {
     }
     return true;
 }
+std::optional<fs::path> manifest_in(const fs::path& directory) {
+    std::error_code err_clynx, err_crux;
+    fs::path clynx = directory / "clynx.toml";
+    fs::path crux = directory / "crux.toml";
+    const bool has_clynx = fs::is_regular_file(clynx, err_clynx);
+    const bool has_crux = fs::is_regular_file(crux, err_crux);
+    if (has_clynx && has_crux) {
+        fail("PKG0001", "found both clynx.toml and crux.toml in " + directory.string() +
+                            "; remove crux.toml or finish migrating");
+    }
+    if (has_clynx) {
+        return clynx;
+    }
+    if (has_crux) {
+        return crux;
+    }
+    return std::nullopt;
+}
 // A directory holding a manifest entry, a dangling symlink included, is its own package.
 bool has_manifest(const fs::path& directory) {
-    return occupied(directory / "crux.toml");
+    return occupied(directory / "clynx.toml") || occupied(directory / "crux.toml");
+}
+fs::path required_manifest_in(const fs::path& directory) {
+    if (auto found = manifest_in(directory)) {
+        return *found;
+    }
+    return directory / "clynx.toml";
 }
 std::string text(const toml::table& table) {
     std::ostringstream out;
@@ -396,7 +421,8 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
                     fail("PKG0001", where + " module must be at least two identifiers joined "
                                             "by :: (like vk::raw)");
                 }
-                if (segments.front() == "std" || segments.front() == "crux") {
+                if (segments.front() == "std" || segments.front() == "crux" ||
+                    segments.front() == "clynx") {
                     fail("PKG0001", where + " module must not start with the reserved root " +
                                         segments.front());
                 }
@@ -629,7 +655,7 @@ std::map<std::string, CSource> c_sources_from_toml(const toml::node& node) {
 }
 Package package_at(const fs::path& root, const fs::path& workspace,
                    const toml::table* replacement = nullptr) {
-    auto data = replacement ? *replacement : document(root / "crux.toml");
+    auto data = replacement ? *replacement : document(required_manifest_in(root));
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "package" && key.str() != "dependencies" && key.str() != "tool" &&
@@ -823,7 +849,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     const auto* declaration = data["package"].as_table();
     if (!declaration) {
-        fail("PKG0001", "crux.toml requires [package]");
+        fail("PKG0001", "manifest requires [package]");
     }
     if (declaration->contains("build") || declaration->contains("hooks")) {
         fail("PKG0901", "ordinary packages cannot execute arbitrary build hooks");
@@ -1874,6 +1900,19 @@ bool valid_alias(const std::string& value) {
                c == '_';
     });
 }
+std::optional<fs::path> find_manifest_file(const fs::path& directory) {
+    return manifest_in(directory);
+}
+bool is_clynx_project(const fs::path& directory) {
+    const auto found = manifest_in(directory);
+    return found && found->filename() == "clynx.toml";
+}
+std::string state_dir_name(const fs::path& root) {
+    return is_clynx_project(root) ? ".clynx" : ".crux";
+}
+fs::path lock_path(const fs::path& scope_root) {
+    return scope_root / (is_clynx_project(scope_root) ? "clynx.lock" : "crux.lock");
+}
 fs::path discover(const fs::path& start) {
     auto root = fs::absolute(start).lexically_normal();
     if (!fs::exists(root)) {
@@ -1881,17 +1920,19 @@ fs::path discover(const fs::path& start) {
     }
     if (fs::is_regular_file(root)) {
         const auto name = root.filename().string();
-        if (name != "crux.toml") {
-            fail("PKG0001", "--manifest-path must name crux.toml or its containing directory");
+        if (name != "clynx.toml" && name != "crux.toml") {
+            fail("PKG0001",
+                 "--manifest-path must name clynx.toml, crux.toml, or their containing directory");
         }
         root = root.parent_path();
     }
     for (;;) {
-        if (fs::is_regular_file(root / "crux.toml")) {
+        if (manifest_in(root)) {
             return fs::canonical(root);
         }
         if (root == root.parent_path()) {
-            fail("PKG0002", "no crux.toml found; create a project with crux new NAME");
+            fail("PKG0002", "no clynx.toml or crux.toml found; create a project with " +
+                                std::string(invoked_brand_cli()) + " new NAME");
         }
         root = root.parent_path();
     }
@@ -1974,11 +2015,11 @@ struct Workspace {
 // directory inside the root (`contained`: no absolute path, no escape through `..` or links)
 // holding a crux.toml without its own `[workspace]`, no repeats. Values are never echoed.
 std::optional<Workspace> workspace_at(const fs::path& directory) {
-    std::error_code error;
-    if (!fs::is_regular_file(directory / "crux.toml", error)) {
+    const auto manifest = manifest_in(directory);
+    if (!manifest) {
         return std::nullopt;
     }
-    const auto data = document(directory / "crux.toml");
+    const auto data = document(*manifest);
     if (!data.contains("workspace")) {
         return std::nullopt;
     }
@@ -2010,14 +2051,15 @@ std::optional<Workspace> workspace_at(const fs::path& directory) {
             fail("PKG0001", where + " must be a relative package directory");
         }
         auto member = contained(workspace.root, *relative);
-        if (!fs::is_regular_file(member / "crux.toml", error)) {
-            fail("PKG0002", where + " has no crux.toml");
+        const auto member_manifest = manifest_in(member);
+        if (!member_manifest) {
+            fail("PKG0002", where + " has no clynx.toml or crux.toml");
         }
         member = fs::canonical(member);
         if (!seen.insert(member).second) {
             fail("PKG0001", where + " repeats a member or names the workspace root");
         }
-        if (document(member / "crux.toml").contains("workspace")) {
+        if (document(*member_manifest).contains("workspace")) {
             fail("PKG0001", where + " declares its own [workspace]; workspaces do not nest");
         }
         workspace.members.push_back(member);
@@ -2034,12 +2076,16 @@ std::optional<Workspace> workspace_at(const fs::path& directory) {
 // file (PK.1 review): see `broken_ancestor`.
 enum class BrokenAncestor { may_list, not_a_workspace, lists_others };
 BrokenAncestor broken_ancestor(const fs::path& ancestor, const fs::path& root) {
+    const auto manifest = manifest_in(ancestor);
+    if (!manifest) {
+        return BrokenAncestor::not_a_workspace;
+    }
     toml::table data;
     try {
-        data = document(ancestor / "crux.toml");
+        data = document(*manifest);
     } catch (const Error&) {
         // Unparsable: only a file that mentions a workspace could have been meant as one.
-        const auto input = read_bounded(ancestor / "crux.toml", metadata_size_limit());
+        const auto input = read_bounded(*manifest, metadata_size_limit());
         return input.status == BoundedRead::Ok && input.text.find("workspace") == std::string::npos
                    ? BrokenAncestor::not_a_workspace
                    : BrokenAncestor::may_list;
@@ -2131,9 +2177,12 @@ void member_view(Graph& graph, const fs::path& root, const LockScope& scope) {
 }
 void refuse_virtual_root(const LockScope& scope, const fs::path& root, const char* command) {
     if (scope.workspace && scope.workspace->virtual_root && root == scope.workspace->root) {
+        const std::string mname =
+            manifest_in(root) ? manifest_in(root)->filename().string() : std::string("clynx.toml");
         fail("PKG0001", std::string(command) +
                             " needs a package; run it in a workspace member (--manifest-path "
-                            "MEMBER/crux.toml)");
+                            "MEMBER/" +
+                            mname + ")");
     }
 }
 } // namespace
@@ -2144,11 +2193,11 @@ bool virtual_workspace_root(const fs::path& root) {
 }
 std::optional<fs::path> configured_build_dir(const fs::path& root) {
     const auto canonical_root = fs::canonical(root);
-    const auto manifest = canonical_root / "crux.toml";
-    if (!fs::is_regular_file(manifest)) {
+    const auto manifest = manifest_in(canonical_root);
+    if (!manifest) {
         return std::nullopt;
     }
-    const auto data = document(manifest);
+    const auto data = document(*manifest);
     Package package;
     parse_build_table(data, canonical_root, package);
     if (package.build_dir_path.empty()) {
@@ -2159,17 +2208,22 @@ std::optional<fs::path> configured_build_dir(const fs::path& root) {
 Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;
     const auto scope = lock_scope(root);
-    const auto lock = scope.root / "crux.lock";
+    const auto lock = lock_path(scope.root);
+    if (is_clynx_project(scope.root) && !fs::is_regular_file(lock) &&
+        fs::is_regular_file(scope.root / "crux.lock") && (locked || !prepare)) {
+        fail("PKG0007", "missing clynx.lock (legacy crux.lock found); run clynx migrate or "
+                        "clynx fetch");
+    }
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
-        check_lock_format(data);
+        check_lock_format(data, lock);
         if (auto graph = locked_selection(scope.root, data, scope.members)) {
             member_view(*graph, root, scope);
             return *graph;
         }
         if (locked || !prepare) {
-            fail("PKG0007", "lockfile is stale; run crux fetch without --locked to resolve the "
-                            "declaration change");
+            fail("PKG0007", "lockfile is stale; run " + std::string(invoked_brand_cli()) +
+                                " fetch without --locked to resolve the declaration change");
         }
         auto graph = fresh_graph(scope.root, nullptr, scope.members);
         write_metadata(lock, text(with_c_import_rows(locked_graph(graph), data)));
@@ -2177,11 +2231,13 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
         return graph;
     }
     if (locked) {
-        fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
+        fail("PKG0007", "missing " + lock.filename().string() + "; run " +
+                            std::string(invoked_brand_cli()) + " fetch before using --locked");
     }
     auto graph = fresh_graph(scope.root, nullptr, scope.members);
     if (!prepare && graph.packages.size() > 1) {
-        fail("PKG0007", "dependencies are not prepared; run crux fetch explicitly before checking");
+        fail("PKG0007", "dependencies are not prepared; run " + std::string(invoked_brand_cli()) +
+                            " fetch explicitly before checking");
     }
     if (prepare) {
         write_metadata(lock, text(locked_graph(graph)));
@@ -2190,7 +2246,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     return graph;
 }
 fs::path c_import_output(const fs::path& root, const CImport& import) {
-    auto path = root / ".crux" / "c-import";
+    auto path = root / state_dir_name(root) / "c-import";
     const auto segments = c_import_segments(import.module);
     for (const auto& segment : segments) {
         path /= segment;
@@ -2293,7 +2349,7 @@ std::vector<CImportLock> c_import_rows(const toml::table& data) {
 }
 } // namespace
 std::vector<CImportLock> read_c_import_lock(const fs::path& root) {
-    const auto lock = lock_scope(root).root / "crux.lock"; // D-B20: the workspace lock
+    const auto lock = lock_path(lock_scope(root).root); // D-B20: the workspace lock
     if (!fs::is_regular_file(lock)) {
         return {};
     }
@@ -2301,10 +2357,11 @@ std::vector<CImportLock> read_c_import_lock(const fs::path& root) {
 }
 void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
                           const std::vector<CImportLock>& current, bool locked) {
-    const auto lock = lock_scope(root).root / "crux.lock"; // D-B20: the workspace lock
+    const auto lock = lock_path(lock_scope(root).root); // D-B20: the workspace lock
     if (!fs::is_regular_file(lock)) {
         if (locked) {
-            fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
+            fail("PKG0007", "missing " + lock.filename().string() + "; run " +
+                                std::string(invoked_brand_cli()) + " fetch before using --locked");
         }
         return; // resolve writes the lock first; nothing to record into
     }
@@ -2318,11 +2375,11 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
             std::string message = "[c-import.";
             message += row.name;
             if (found == old.end()) {
-                message += "] has no crux.lock row for target ";
+                message += "] has no " + lock.filename().string() + " row for target ";
                 message += target;
             } else if (found->generator != row.generator || found->headers != row.headers ||
                        found->output != row.output) {
-                message += "] drifted from crux.lock (";
+                message += "] drifted from " + lock.filename().string() + " (";
                 message += found->generator != row.generator ? "generator"
                            : found->headers != row.headers   ? "headers"
                                                              : "output";
@@ -2330,7 +2387,8 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
             } else {
                 continue;
             }
-            message += "; run crux build without --locked to update the lock";
+            message += "; run " + std::string(invoked_brand_cli()) +
+                       " build without --locked to update the lock";
             fail("PKG0007", message);
         }
         return;
@@ -2400,8 +2458,9 @@ void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
             synthetic.id = id;
             synthetic.name = alias;
             synthetic.version = "0.0.0";
-            synthetic.root =
-                fs::canonical(entry.root / (vendored ? "vendor" : ".crux") / "c-import" / alias);
+            const auto state_dir = state_dir_name(entry.root);
+            synthetic.root = fs::canonical(
+                entry.root / (vendored ? std::string("vendor") : state_dir) / "c-import" / alias);
             synthetic.source_root = synthetic.root;
             if (segments.size() == 1) {
                 synthetic.entry = fs::canonical(output);
@@ -2414,7 +2473,7 @@ void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
     }
 }
 std::vector<CSourceLock> read_c_source_lock(const fs::path& root) {
-    const auto lock = lock_scope(root).root / "crux.lock";
+    const auto lock = lock_path(lock_scope(root).root);
     std::vector<CSourceLock> rows;
     if (!fs::is_regular_file(lock)) {
         return rows;
@@ -2468,10 +2527,11 @@ std::vector<CSourceLock> read_c_source_lock(const fs::path& root) {
 }
 void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& current,
                           bool locked) {
-    const auto lock = lock_scope(root).root / "crux.lock";
+    const auto lock = lock_path(lock_scope(root).root);
     if (!fs::is_regular_file(lock)) {
         if (locked && !current.empty()) {
-            fail("PKG0007", "missing crux.lock; run crux fetch before using --locked");
+            fail("PKG0007", "missing " + lock.filename().string() + "; run " +
+                                std::string(invoked_brand_cli()) + " fetch before using --locked");
         }
         return;
     }
@@ -2482,8 +2542,8 @@ void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& 
                 old.begin(), old.end(), [&](const CSourceLock& o) { return o.name == row.name; });
             if (found == old.end() || found->source != row.source || found->git != row.git ||
                 found->rev != row.rev || found->checksum != row.checksum) {
-                fail("PKG0007", "[c-source." + row.name +
-                                    "] drifted from crux.lock; run without --locked to update");
+                fail("PKG0007", "[c-source." + row.name + "] drifted from " +
+                                    lock.filename().string() + "; run without --locked to update");
             }
         }
         return;
@@ -2518,7 +2578,8 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     }
     const auto scope = lock_scope(root);
     refuse_virtual_root(scope, root, "add");
-    const auto lock = scope.root / "crux.lock";
+    const auto lock = lock_path(scope.root);
+    const auto manifest_path = required_manifest_in(root);
     const bool from_git = !source.git.empty();
     if (from_git == !source.path.empty() || from_git == source.rev.empty()) {
         fail("PKG0001",
@@ -2540,7 +2601,7 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
         }
         entry = toml::table{{"path", portable(selected, root)}};
     }
-    auto manifest = document(root / "crux.toml");
+    auto manifest = document(manifest_path);
     auto* dependencies = manifest["dependencies"].as_table();
     if (!dependencies) {
         manifest.insert("dependencies", toml::table{});
@@ -2563,12 +2624,12 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
              "add would change dependency resolution under --locked; no files were modified");
     }
     if (fs::is_regular_file(lock)) {
-        check_lock_format(document(lock));
+        check_lock_format(document(lock), lock);
     }
     dependencies->insert_or_assign(alias, std::move(entry));
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
     auto candidate = fresh_graph(scope.root, &manifest, scope.members, root);
-    writable_metadata(root / "crux.toml");
+    writable_metadata(manifest_path);
     writable_metadata(lock);
     // Check both sizes before writing either, so a refusal leaves the pair consistent.
     const auto manifest_text = text(manifest);
@@ -2577,24 +2638,24 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
         fresh_lock = with_c_import_rows(std::move(fresh_lock), document(lock));
     }
     const auto lock_text = text(fresh_lock);
-    check_metadata_size(root / "crux.toml", manifest_text);
+    check_metadata_size(manifest_path, manifest_text);
     check_metadata_size(lock, lock_text);
     // Both are staged before either is published; lock first, so a failed second rename leaves
     // the user-authored manifest exactly as it was.
-    write_changed({{lock, lock_text}, {root / "crux.toml", manifest_text}});
+    write_changed({{lock, lock_text}, {manifest_path, manifest_text}});
 }
 Graph update(const fs::path& root, const std::string& alias, bool offline) {
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
     const auto scope = lock_scope(root);
-    const auto lock = scope.root / "crux.lock";
+    const auto lock = lock_path(scope.root);
     std::optional<toml::table> old;
     if (fs::is_regular_file(lock)) {
         old = document(lock);
-        check_lock_format(*old);
+        check_lock_format(*old, lock);
     }
     if (!alias.empty()) {
         refuse_virtual_root(scope, root, "update ALIAS");
-        const auto manifest = document(root / "crux.toml");
+        const auto manifest = document(required_manifest_in(root));
         const auto* entry = manifest["dependencies"][alias].as_table();
         if (!valid_alias(alias) || !entry) {
             fail("PKG0001", "update names no dependency of the root package: " + shown_key(alias));
@@ -2702,7 +2763,7 @@ std::string graph_json(const Graph& graph) {
     }
     return result + ']';
 }
-void create(const fs::path& destination, bool library) {
+void create(const fs::path& destination, bool library, bool clynx_mode) {
     if (fs::exists(destination)) {
         fail("PKG0003", "new project destination already exists: " + destination.string());
     }
@@ -2716,10 +2777,120 @@ void create(const fs::path& destination, bool library) {
     const auto entry = library ? "src/lib.cx" : "src/main.cx";
     const auto manifest = text(toml::table{
         {"package", toml::table{{"name", name}, {"version", "0.1.0"}, {"entry", entry}}}});
-    write_file(destination / "crux.toml", manifest);
+    write_file(destination / (clynx_mode ? "clynx.toml" : "crux.toml"), manifest);
     write_file(destination / entry, library ? "module lib;\n\npub fn value(): i32 { return 42; }\n"
                                             : "module main;\n\nfn main(): i32 { return 0; }\n");
-    write_file(destination / ".gitignore", "/.crux/\n");
+    write_file(destination / ".gitignore", clynx_mode ? "/.clynx/\n" : "/.crux/\n");
     resolve(fs::canonical(destination), false, true);
+}
+
+MigrationReport migrate(const fs::path& root, bool dry_run) {
+    const auto scope = lock_scope(root);
+    MigrationReport report;
+    report.root = scope.root;
+    report.dry_run = dry_run;
+
+    std::vector<fs::path> directories{scope.root};
+    for (const auto& member : scope.members) {
+        if (std::find(directories.begin(), directories.end(), member) == directories.end()) {
+            directories.push_back(member);
+        }
+    }
+
+    const auto migrate_gitignore = [&](const fs::path& dir) {
+        const auto gi = dir / ".gitignore";
+        std::error_code ec;
+        if (!fs::is_regular_file(gi, ec)) {
+            return;
+        }
+        auto read = read_bounded(gi, metadata_size_limit());
+        if (read.status != BoundedRead::Ok) {
+            return;
+        }
+        std::string updated = read.text;
+        bool changed = false;
+        for (const auto& [from_pat, to_pat] :
+             {std::pair<std::string_view, std::string_view>{"/.crux/", "/.clynx/"},
+              std::pair<std::string_view, std::string_view>{".crux/", ".clynx/"},
+              std::pair<std::string_view, std::string_view>{"/.crux", "/.clynx"}}) {
+            size_t pos = 0;
+            while ((pos = updated.find(from_pat, pos)) != std::string::npos) {
+                // Only replace the line/token if it isn't already `.clynx` or `.crux-fmt.toml`
+                if (updated.compare(pos, from_pat.size(), from_pat) == 0 &&
+                    (pos + from_pat.size() >= updated.size() ||
+                     updated[pos + from_pat.size()] == '\n' ||
+                     updated[pos + from_pat.size()] == '\r' ||
+                     updated[pos + from_pat.size()] == ' ' ||
+                     updated[pos + from_pat.size()] == '\t')) {
+                    updated.replace(pos, from_pat.size(), to_pat);
+                    pos += to_pat.size();
+                    changed = true;
+                } else {
+                    pos += from_pat.size();
+                }
+            }
+        }
+        if (changed) {
+            if (!dry_run) {
+                write_file(gi, updated);
+            }
+            report.steps.push_back({"update_gitignore", gi.string(), gi.string(),
+                                    "updated .gitignore /.crux -> /.clynx"});
+        }
+    };
+
+    const auto rename_entry = [&](const std::string& kind, const fs::path& src, const fs::path& dst,
+                                  const std::string& note) {
+        if (!dry_run) {
+            std::error_code ec;
+            fs::rename(src, dst, ec);
+            if (ec) {
+                fail("PKG0003",
+                     "cannot rename " + src.string() + " to " + dst.string() + ": " + ec.message());
+            }
+        }
+        report.steps.push_back({kind, src.string(), dst.string(), note});
+    };
+
+    for (const auto& dir : directories) {
+        std::error_code ec;
+        const auto legacy_manifest = dir / "crux.toml";
+        const auto new_manifest = dir / "clynx.toml";
+        const bool has_legacy_manifest = fs::is_regular_file(legacy_manifest, ec);
+        const bool has_new_manifest = fs::is_regular_file(new_manifest, ec);
+        if (has_legacy_manifest && has_new_manifest) {
+            fail("PKG0001", "both clynx.toml and crux.toml exist in " + dir.string() +
+                                "; remove crux.toml or resolve before migrating");
+        }
+        if (has_legacy_manifest) {
+            rename_entry("rename_manifest", legacy_manifest, new_manifest,
+                         "crux.toml -> clynx.toml");
+        }
+
+        const auto legacy_lock = dir / "crux.lock";
+        const auto new_lock = dir / "clynx.lock";
+        const bool has_legacy_lock = fs::is_regular_file(legacy_lock, ec);
+        const bool has_new_lock = fs::is_regular_file(new_lock, ec);
+        if (has_legacy_lock && has_new_lock) {
+            report.warnings.push_back("skipped lock rename in " + dir.string() +
+                                      ": both crux.lock and clynx.lock exist");
+        } else if (has_legacy_lock) {
+            rename_entry("rename_lock", legacy_lock, new_lock, "crux.lock -> clynx.lock");
+        }
+
+        const auto legacy_state = dir / ".crux";
+        const auto new_state = dir / ".clynx";
+        const bool has_legacy_state = fs::exists(legacy_state, ec);
+        const bool has_new_state = fs::exists(new_state, ec);
+        if (has_legacy_state && has_new_state) {
+            report.warnings.push_back("skipped state dir rename in " + dir.string() +
+                                      ": both .crux and .clynx exist");
+        } else if (has_legacy_state) {
+            rename_entry("rename_state_dir", legacy_state, new_state, ".crux -> .clynx");
+        }
+
+        migrate_gitignore(dir);
+    }
+    return report;
 }
 } // namespace crux::project

@@ -3274,7 +3274,7 @@ class LspTests(unittest.TestCase):
         registration=request['params']['registrations'][0]
         self.assertEqual(registration['method'],'workspace/didChangeWatchedFiles')
         self.assertEqual([w['globPattern'] for w in registration['registerOptions']['watchers']],
-                         ['**/*.cx','**/crux.toml','**/crux.lock','**/docs/manual/13-diagnostics.md'])
+                         ['**/*.cx','**/clynx.toml','**/clynx.lock','**/crux.toml','**/crux.lock','**/docs/manual/13-diagnostics.md'])
         client.send({'jsonrpc':'2.0','id':request['id'],'result':None})
         client.alive()
         plain=self.client()

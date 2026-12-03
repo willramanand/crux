@@ -1222,14 +1222,43 @@ fs::path resolve_build_root(const fs::path& root, const std::string& cli_build_d
     if (!cli_build_dir.empty()) {
         return fs::absolute(cli_build_dir).lexically_normal();
     }
-    if (const auto env_build = crux::environment_value("CRUX_BUILD_DIR");
-        env_build && !env_build->empty()) {
+    if (const auto env_build = crux::clynx_env("BUILD_DIR"); env_build && !env_build->empty()) {
         return fs::absolute(*env_build).lexically_normal();
     }
     if (manifest_build_dir && !manifest_build_dir->empty()) {
         return *manifest_build_dir;
     }
-    return root / ".crux/build";
+    return root / cp::state_dir_name(root) / "build";
+}
+fs::path find_compiler_binary() {
+    if (const auto configured = crux::clynx_env("COMPILER"); configured && !configured->empty()) {
+        const fs::path path(*configured);
+        if (fs::is_regular_file(path)) {
+            return path;
+        }
+        throw cp::Error("PKG0002",
+                        configured->c_str() + std::string(" is missing; check CLYNX_COMPILER"));
+    }
+    const auto dir = crux::executable_path().parent_path();
+    const bool legacy = crux::invoked_as_legacy_crux();
+    fs::path primary = dir / (std::string(legacy ? "cruxc" : "clynxc") + executable_suffix);
+    if (fs::is_regular_file(primary)) {
+        return primary;
+    }
+    const fs::path secondary = dir / (std::string(legacy ? "clynxc" : "cruxc") + executable_suffix);
+    if (fs::is_regular_file(secondary)) {
+        return secondary;
+    }
+    throw cp::Error("PKG0002", std::string(crux::invoked_brand_compiler()) +
+                                   " is missing; install both executables from the same " +
+                                   (legacy ? "Crux" : "Clynx") + " toolchain");
+}
+void warn_if_legacy_cli(bool json, bool quiet) {
+    static std::atomic<bool> warned{false};
+    if (!json && !quiet && crux::should_warn_legacy_binary() && !warned.exchange(true)) {
+        std::cerr << "warning: 'crux' is deprecated; use 'clynx' instead (run 'clynx migrate' "
+                     "to update project files; set CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n";
+    }
 }
 int run_clean_command(const fs::path& manifest, const std::string& cli_build_dir,
                       const Report& report) {
@@ -1275,15 +1304,19 @@ int run_clean_command(const fs::path& manifest, const std::string& cli_build_dir
         }
         remove_dir_tree(full);
     };
-    const auto env_build = crux::environment_value("CRUX_BUILD_DIR");
+    const auto env_build = crux::clynx_env("BUILD_DIR");
     const bool cli_or_env_build = !cli_build_dir.empty() || (env_build && !env_build->empty());
+    const auto state_dir = cp::state_dir_name(root);
     const auto effective_build_root = resolve_build_root(
         root, cli_build_dir, cli_or_env_build ? std::nullopt : cp::configured_build_dir(root));
+    clean_dir(".clynx");
     clean_dir(".crux");
     clean_dir(fs::path("target") / "fuzz");
     clean_dir(fs::path("build") / "doc");
-    if (!crux::same_path(effective_build_root, root / ".crux/build") &&
-        !crux::same_path(effective_build_root, root / ".crux")) {
+    if (!crux::same_path(effective_build_root, root / state_dir / "build") &&
+        !crux::same_path(effective_build_root, root / state_dir) &&
+        !crux::same_path(effective_build_root, root / ".clynx/build") &&
+        !crux::same_path(effective_build_root, root / ".crux/build")) {
         std::error_code ec;
         const auto status = fs::symlink_status(effective_build_root, ec);
         if (!ec && status.type() != fs::file_type::not_found) {
@@ -1351,17 +1384,13 @@ int run_fix_command(const fs::path& root, const cp::Graph& graph,
                     const std::string& borrow_scale, bool dry_run,
                     const std::vector<std::pair<std::string, std::string>>& diag_environment,
                     Report& report) {
-    const auto compiler =
-        crux::executable_path().parent_path() / (std::string("cruxc") + executable_suffix);
-    if (!fs::is_regular_file(compiler)) {
-        throw cp::Error("PKG0002",
-                        "cruxc is missing; install both executables from the same Crux toolchain");
-    }
+    const auto compiler = find_compiler_binary();
     const auto& entry = graph.packages.at(graph.entry);
+    const auto state_dir = cp::state_dir_name(root);
     if (!custom_cache) {
-        crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+        crux::require_no_links(root, fs::path(state_dir) / "compiler", "cache directory");
     }
-    const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
+    const auto cache_root = custom_cache ? custom_cache_root : (root / state_dir / "compiler");
     PlanFile plan(cp::source_plan(graph, feature_sets, profile_chain));
     std::vector<std::string> cmd{
         compiler.string(),  "check",        entry.entry.string(), "--source-plan",
@@ -1568,72 +1597,101 @@ int run_fix_command(const fs::path& root, const cp::Graph& graph,
     return 0;
 }
 void help() {
+    const std::string cli(crux::invoked_brand_cli());
+    const std::string cc(crux::invoked_brand_compiler());
+    const std::string title = crux::invoked_as_legacy_crux() ? "Crux" : "Clynx";
     std::cout
-        << "Crux project tool " CRUX_COMPILER_VERSION "\n"
-           "  crux new DIRECTORY [--lib]\n"
-           "  crux add ALIAS --path DIRECTORY | --git URL --rev HASH\n"
-           "  crux update [ALIAS] [--manifest-path PATH] [--offline]\n"
-           "  crux fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-           "  crux check [--lint] [--doc-check]\n"
-           "  crux fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
+        << title << " project tool " CRUX_COMPILER_VERSION "\n"
+        << "  " << cli << " new DIRECTORY [--lib]\n"
+        << "  " << cli << " migrate [--dry-run] [--manifest-path PATH] [--format json]\n"
+        << "  " << cli << " add ALIAS --path DIRECTORY | --git URL --rev HASH\n"
+        << "  " << cli << " update [ALIAS] [--manifest-path PATH] [--offline]\n"
+        << "  " << cli
+        << " fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
+        << "  " << cli << " check [--lint] [--doc-check]\n"
+        << "  " << cli
+        << " fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
            "[--release]\n"
-           "  crux clean [--manifest-path PATH] [--build-dir PATH]\n"
-           "  crux build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
+        << "  " << cli << " clean [--manifest-path PATH] [--build-dir PATH]\n"
+        << "  " << cli
+        << " build|run [--release] [-o PATH] [--timings PATH.json] [-j N]  (codegen "
            "threads)\n"
-           "  crux build|run|test|bench|fuzz|clean [--build-dir PATH]  (override .crux/build; "
-           "env CRUX_BUILD_DIR, or [build] dir)\n"
-           "  crux build|run [--copy-to PATH]  (copy built artifact and sidecars to DIR; or "
+        << "  " << cli
+        << " build|run|test|bench|fuzz|clean [--build-dir PATH]  (override .clynx/build; "
+           "env CLYNX_BUILD_DIR / CRUX_BUILD_DIR, or [build] dir)\n"
+        << "  " << cli
+        << " build|run [--copy-to PATH]  (copy built artifact and sidecars to DIR; or "
            "[build] copy_to)\n"
-           "  crux check|build|run [--deny-panic-from=SYM,..] [--panic-allowlist=FILE]  "
+        << "  " << cli
+        << " check|build|run [--deny-panic-from=SYM,..] [--panic-allowlist=FILE]  "
            "(export C fns that must not panic; default: [lib] deny-panic-from / "
            "panic-allowlist)\n"
-           "  crux check|build|run|test [--profile NAME] [--features A,B] "
+        << "  " << cli
+        << " check|build|run|test [--profile NAME] [--features A,B] "
            "[--no-default-features] [--all-features]  ([features], [profile.<name>] inherits)\n"
-           "  crux check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
+        << "  " << cli
+        << " check|build|run|test [--error-limit N]  (per-file parser errors, 0 = "
            "unlimited)\n"
-           "  crux check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
+        << "  " << cli
+        << " check|build|run|test [--borrow-work-scale N]  (borrow-check work budget per "
            "function x N, 0 = unlimited)\n"
-           "  crux build|run|test [--no-incremental]  (read no build cache: a clean-equivalent "
-           "build; env CRUX_NO_INCREMENTAL=1)\n"
-           "  crux check|build|run|test|bench|fuzz|doc [--cache-dir PATH]  (override "
-           ".crux/compiler "
-           "and c-source cache root; env CRUX_CACHE_DIR)\n"
-           "  crux build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
+        << "  " << cli
+        << " build|run|test [--no-incremental]  (read no build cache: a clean-equivalent "
+           "build; env CLYNX_NO_INCREMENTAL=1)\n"
+        << "  " << cli
+        << " check|build|run|test|bench|fuzz|doc [--cache-dir PATH]  (override "
+           ".clynx/compiler and c-source cache root; env CLYNX_CACHE_DIR / CRUX_CACHE_DIR)\n"
+        << "  " << cli
+        << " build|run|test [--verify-incremental]  (then a clean shadow build in a temp "
            "dir; a differing object / executable is an error with a repro dump)\n"
-           "  crux test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
+        << "  " << cli
+        << " test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
            "[-j N] [--test-jobs N] [--release]  (`test` declarations run in parallel by default, "
            "then `@test::serial` tests and standalone tests/*.cx programs; zero means success)\n"
-           "  crux bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
-           "  crux build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
+        << "  " << cli
+        << " bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
+        << "  " << cli
+        << " build|run|test [--debug[=none|lines|full]]  (debug info; bare = full; "
            "default: [profile.dev|release] debug, else dev full, release none)\n"
-           "  crux build|run|test [--opt-level=0|1|2|3]  (1 = fast-dev, 3 = O3; default: "
+        << "  " << cli
+        << " build|run|test [--opt-level=0|1|2|3]  (1 = fast-dev, 3 = O3; default: "
            "[profile.dev|release] opt-level, else dev 0, release 2)\n"
-           "  crux build|run|test [--lto=off|thin]  (default: [profile.dev|release] lto, else "
+        << "  " << cli
+        << " build|run|test [--lto=off|thin]  (default: [profile.dev|release] lto, else "
            "off)\n"
-           "  crux build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
-           "sanitize, else none; crux capabilities lists the sets)\n"
-           "  crux fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
+        << "  " << cli
+        << " build|run|test [--sanitize=none|address]  (default: [profile.dev|release] "
+           "sanitize, else none; "
+        << cli << " capabilities lists the sets)\n"
+        << "  " << cli
+        << " fuzz MODULE::FN [--sanitize=fuzzer|address,fuzzer] [-- LIBFUZZER-ARGS]  "
            "(default address,fuzzer; corpus target/fuzz/MODULE.FN/corpus)\n"
-           "  crux bind-c --header H --module M --target T --out F  (C header -> Crux "
-           "bindings; crux bind-c --help)\n"
-           "  crux bind-c --vendor [--manifest-path PATH] [--target T]  ([c-import.*] outputs "
+        << "  " << cli
+        << " bind-c --header H --module M --target T --out F  (C header -> Clynx "
+           "bindings; "
+        << cli << " bind-c --help)\n"
+        << "  " << cli
+        << " bind-c --vendor [--manifest-path PATH] [--target T]  ([c-import.*] outputs "
            "-> vendor/c-import, builds then need no libclang)\n"
-           "  crux symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
+        << "  " << cli
+        << " symbolize EXE [LOG]  (panic trace -> function at file:line; LOG default "
            "stdin)\n"
-           "  crux explain CODE [--color=auto|always|never]  (explain a diagnostic code, e.g. "
+        << "  " << cli
+        << " explain CODE [--color=auto|always|never]  (explain a diagnostic code, e.g. "
            "E0202)\n"
-           "  crux doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
-           "  crux fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
-           "  crux fmt --stdin --stdin-filepath PATH\n"
-           "  crux lsp [--stdio]  (language server over stdio; analysis only)\n"
-           "  crux capabilities [--format json]\n"
-           "  cruxc check|build FILE.cx  (direct standalone compiler)\n"
-           "  -q, --quiet / -v, --verbose  (suppress status output / print resolved config and "
+        << "  " << cli << " doc [--out DIR] [--open]  (API doc site, default build/doc)\n"
+        << "  " << cli
+        << " fmt [FILE|DIR|@LIST]... [--check] [--config PATH]  (no operand = package)\n"
+        << "  " << cli << " fmt --stdin --stdin-filepath PATH\n"
+        << "  " << cli << " lsp [--stdio]  (language server over stdio; analysis only)\n"
+        << "  " << cli << " capabilities [--format json]\n"
+        << "  " << cc << " check|build FILE.cx  (direct standalone compiler)\n"
+        << "  -q, --quiet / -v, --verbose  (suppress status output / print resolved config and "
            "commands)\n"
-           "  --color=auto|always|never / --diagnostic-style=auto|short|rich  (diagnostic output)\n"
-           "  --progress=auto|always|never  (build / run / test stage progress on stderr; default "
-           "auto = a terminal only; CRUX_PROGRESS)\n"
-           "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
+        << "  --color=auto|always|never / --diagnostic-style=auto|short|rich  (diagnostic output)\n"
+        << "  --progress=auto|always|never  (build / run / test stage progress on stderr; default "
+           "auto = a terminal only; CLYNX_PROGRESS)\n"
+        << "Project machine reports embed compiler JSON as compiler_report_json; no human prose is "
            "parsed.\n";
 }
 // D70: the no-op check of `cruxc build` (src/noop.hpp, the same code cruxc runs first), run in
@@ -1659,9 +1717,10 @@ noop_in_process(const fs::path& compiler, const std::string& plan_text,
             return std::nullopt;
         }
         crux::NoopRequest request;
-        // P3.7 (D-P3.17): cruxc defaults to `crux` unless CRUX_FRONTEND overrides it.
-        if (const auto env = crux::environment_value("CRUX_FRONTEND"); env && !env->empty()) {
-            request.frontend = *env;
+        // P3.7 (D-P3.17): clynxc/cruxc defaults to `crux` unless CLYNX_FRONTEND / CRUX_FRONTEND
+        // overrides it.
+        if (const auto env = crux::clynx_env("FRONTEND"); env && !env->empty()) {
+            request.frontend = *env == "clynx" ? std::string("crux") : *env;
         } else {
             request.frontend = "crux";
         }
@@ -1813,8 +1872,7 @@ int run_project(int argc, char** argv) {
         bool no_incremental = false;
         // CRUX_VERIFY_INCREMENTAL is the flag's alias: it must also skip the in-process no-op, or
         // the stale no-op hit it exists to catch is never compared.
-        const auto verify_environment =
-            crux::environment_value("CRUX_VERIFY_INCREMENTAL").value_or("");
+        const auto verify_environment = crux::clynx_env("VERIFY_INCREMENTAL").value_or("");
         bool verify_incremental = !verify_environment.empty() && verify_environment != "0";
         std::string target = host, error_limit, jobs, test_jobs_str, borrow_scale, debug, sanitize,
                     cache_dir, build_dir, copy_to;
@@ -2092,6 +2150,7 @@ int run_project(int argc, char** argv) {
             crux::resolve_rich_style(diagnostic_style_flag, color_flag, report.json);
         report.color = use_color;
         report.quiet = quiet;
+        warn_if_legacy_cli(report.json, report.quiet);
         // The terminal line is drawn on the console device: while a child runs, this
         // process's stderr points at the capture file (capture_process).
         const auto progress_mode = (quiet && progress_flag.empty())
@@ -2101,16 +2160,25 @@ int run_project(int argc, char** argv) {
         if (!crux::progress::start(progress_mode, progress_mode == crux::progress::Mode::tty)) {
             crux::progress::start(crux::progress::Mode::off);
         }
-        // cruxc inherits the decision (its stderr is captured, so it cannot see the terminal).
+        // Compiler child inherits the decision (its stderr is captured, so it cannot see the
+        // terminal).
         const std::vector<std::pair<std::string, std::string>> progress_environment{
+            {"CLYNX_PROGRESS", crux::progress::enabled() ? "always" : "never"},
             {"CRUX_PROGRESS", crux::progress::enabled() ? "always" : "never"},
             {"CRUX_INTERNAL_PROGRESS_CONSOLE",
              crux::progress::mode() == crux::progress::Mode::tty ? "1" : ""}};
         const std::vector<std::pair<std::string, std::string>> diag_environment{
+            {"CLYNX_COLOR", use_color ? "always" : "never"},
             {"CRUX_COLOR", use_color ? "always" : "never"},
-            {"CRUX_DIAGNOSTIC_STYLE", use_rich ? "rich" : "short"}};
+            {"CLYNX_DIAGNOSTIC_STYLE", use_rich ? "rich" : "short"},
+            {"CRUX_DIAGNOSTIC_STYLE", use_rich ? "rich" : "short"},
+            {"CLYNX_NO_DEPRECATION_WARNINGS", "1"}};
         if (report.command == "--version") {
-            std::cout << "crux " CRUX_COMPILER_VERSION "\n";
+            if (crux::invoked_as_legacy_crux()) {
+                std::cout << "crux " CRUX_COMPILER_VERSION "\n";
+            } else {
+                std::cout << "clynx " CRUX_COMPILER_VERSION " (formerly Crux)\n";
+            }
             return 0;
         }
         const auto* selected = crux::find_target(target);
@@ -2120,9 +2188,11 @@ int run_project(int argc, char** argv) {
         report.target = selected;
         if (report.command == "capabilities") {
             std::cout
-                << "{\"schema_version\":\"1.0\",\"component\":\"crux\",\"tool_version\":"
-                   "\"" CRUX_COMPILER_VERSION
-                   "\",\"compiler\":\"cruxc\",\"commands\":[\"new\",\"add\",\"fetch\",\"check\","
+                << "{\"schema_version\":\"1.0\",\"component\":\"" << crux::invoked_brand_cli()
+                << "\",\"tool_version\":"
+                   "\"" CRUX_COMPILER_VERSION "\",\"compiler\":\""
+                << crux::invoked_brand_compiler()
+                << "\",\"commands\":[\"new\",\"migrate\",\"add\",\"fetch\",\"check\","
                    "\"fix\",\"build\",\"run\",\"test\",\"bench\",\"fuzz\",\"clean\",\"plan\","
                    "\"doc\",\"fmt\",\"lsp\",\"symbolize\",\"explain\",\"bind-c\",\"update\","
                    "\"capabilities\"],"
@@ -2173,7 +2243,12 @@ int run_project(int argc, char** argv) {
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
             ((lint_check || doc_check) && report.command != "check") ||
-            (dry_run && report.command != "fix") ||
+            (dry_run && report.command != "fix" && report.command != "migrate") ||
+            (report.command == "migrate" &&
+             (report.locked || report.offline || (!target.empty() && target != host) ||
+              !error_limit.empty() || !borrow_scale.empty() || !jobs.empty() || no_incremental ||
+              verify_incremental || !cache_dir.empty() || release || !profile.empty() ||
+              !requested_features.empty() || no_default_features || all_features)) ||
             (report.command == "clean" &&
              (report.locked || report.offline || (!target.empty() && target != host) ||
               !error_limit.empty() || !borrow_scale.empty() || !jobs.empty() || no_incremental ||
@@ -2202,7 +2277,7 @@ int run_project(int argc, char** argv) {
         }
         std::string effective_cache_dir = cache_dir;
         if (effective_cache_dir.empty()) {
-            if (const auto env_cache = crux::environment_value("CRUX_CACHE_DIR");
+            if (const auto env_cache = crux::clynx_env("CACHE_DIR");
                 env_cache && !env_cache->empty()) {
                 effective_cache_dir = *env_cache;
             }
@@ -2247,8 +2322,62 @@ int run_project(int argc, char** argv) {
             if (positional.size() != 1 || report.locked) {
                 throw cp::Error("PKG0001", "new requires one destination and cannot use --locked");
             }
-            cp::create(fs::absolute(positional[0]).lexically_normal(), library);
+            cp::create(fs::absolute(positional[0]).lexically_normal(), library,
+                       !crux::invoked_as_legacy_crux());
             report.emit(0);
+            return 0;
+        }
+        if (report.command == "migrate") {
+            if (!positional.empty()) {
+                throw cp::Error("PKG0001", "migrate takes no positional arguments");
+            }
+            const auto root = cp::discover(manifest);
+            const auto migrated = cp::migrate(root, dry_run);
+            if (report.json) {
+                auto steps = crux::lsp::Json::array();
+                for (const auto& step : migrated.steps) {
+                    steps.push(crux::lsp::Json::object()
+                                   .set("kind", crux::lsp::Json::string(step.kind))
+                                   .set("from", crux::lsp::Json::string(step.from))
+                                   .set("to", crux::lsp::Json::string(step.to))
+                                   .set("note", crux::lsp::Json::string(step.note)));
+                }
+                auto warnings = crux::lsp::Json::array();
+                for (const auto& w : migrated.warnings) {
+                    warnings.push(crux::lsp::Json::string(w));
+                }
+                std::cout << crux::lsp::Json::object()
+                                 .set("status", crux::lsp::Json::string("success"))
+                                 .set("command", crux::lsp::Json::string("migrate"))
+                                 .set("dry_run", crux::lsp::Json::boolean(migrated.dry_run))
+                                 .set("root", crux::lsp::Json::string(migrated.root.string()))
+                                 .set("steps", std::move(steps))
+                                 .set("warnings", std::move(warnings))
+                                 .dump()
+                          << '\n';
+            } else {
+                for (const auto& w : migrated.warnings) {
+                    std::cerr << "warning: " << w << '\n';
+                }
+                if (!report.quiet) {
+                    const auto p = crux::ansi_palette(report.color);
+                    if (migrated.steps.empty()) {
+                        std::cerr << "Already migrated to Clynx (" << migrated.root.string()
+                                  << "; .cx files unchanged)\n";
+                    } else {
+                        for (const auto& step : migrated.steps) {
+                            std::cout << (dry_run ? "[dry-run] " : "") << step.note << " ("
+                                      << step.from << ")\n";
+                        }
+                        std::cerr << (dry_run ? p.cyan_bold : p.green_bold)
+                                  << (dry_run ? "Dry run:" : "Migrated") << p.reset << ' '
+                                  << migrated.steps.size() << " item(s) under "
+                                  << migrated.root.string()
+                                  << " (.cx files unchanged; CRUX_* env vars remain supported as "
+                                     "fallback)\n";
+                    }
+                }
+            }
             return 0;
         }
         if (report.command == "add") {
@@ -2394,45 +2523,43 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         cp::attach_c_imports(*report.graph, cs_build.synthetic_c_imports);
-        auto compiler =
-            crux::executable_path().parent_path() / (std::string("cruxc") + executable_suffix);
-        if (!fs::is_regular_file(compiler)) {
-            throw cp::Error(
-                "PKG0002",
-                "cruxc is missing; install both executables from the same Crux toolchain");
-        }
-        // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `crux new --lib` layout)
-        // has no `main`, so `crux build` checks it (no executable) instead of failing E0107.
-        // RF2.a2 (library-output.md): a `[lib]` table makes `crux build` link that library
-        // (cruxc --lib) instead; nothing to run.
+        const auto compiler = find_compiler_binary();
+        // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `clynx new --lib` layout)
+        // has no `main`, so `build` checks it (no executable) instead of failing E0107.
+        // RF2.a2 (library-output.md): a `[lib]` table makes `build` link that library instead.
         const auto& root_package = report.graph->packages.at(report.graph->entry);
         const std::string& lib_kind = root_package.lib_kind;
         if (!lib_kind.empty() && (report.command == "run" || report.command == "fuzz")) {
-            throw cp::Error("PKG0001", "a [lib] package builds a library: crux " + report.command +
-                                           " has nothing to run");
+            throw cp::Error("PKG0001", "a [lib] package builds a library: " +
+                                           std::string(crux::invoked_brand_cli()) + " " +
+                                           report.command + " has nothing to run");
         }
         const bool library_build =
             report.command == "build" && lib_kind.empty() && root_package.entry.stem() == "lib";
         if (library_build && (!output.empty() || !timings.empty() || !copy_to.empty())) {
-            throw cp::Error("PKG0001", "a library package builds no executable (crux build "
-                                       "checks it): -o / --timings / --copy-to do not apply");
+            throw cp::Error("PKG0001", "a library package builds no executable (build checks it): "
+                                       "-o / --timings / --copy-to do not apply");
         }
-        // L3 (D639): set while compile() builds the `cruxc --test` or `cruxc --bench` binary.
+        // L3 (D639): set while compile() builds the `--test` or `--bench` binary.
         bool unit_tests = false;
         bool bench_build = false;
+        const auto root_state_dir = cp::state_dir_name(root);
         auto compile = [&](const cp::Graph& graph, fs::path destination) {
             const bool checking = report.command == "check" || library_build;
             const auto& entry = graph.packages.at(graph.entry);
-            // cruxc checks its cache root from `compiler` down; `.crux` is the project's.
             if (!custom_cache) {
-                crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+                crux::require_no_links(root, fs::path(root_state_dir) / "compiler",
+                                       "cache directory");
             }
             const auto plan_text = cp::source_plan(graph, feature_sets, profile_chain);
-            const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
+            const auto cache_root =
+                custom_cache ? custom_cache_root : (root / root_state_dir / "compiler");
             auto guard_metadata = [&](const fs::path& written, const char* what) {
                 for (const auto& [id, package] : graph.packages) {
                     (void)id;
-                    if (crux::same_path(written, package.root / "crux.toml") ||
+                    if (crux::same_path(written, package.root / "clynx.toml") ||
+                        crux::same_path(written, package.root / "clynx.lock") ||
+                        crux::same_path(written, package.root / "crux.toml") ||
                         crux::same_path(written, package.root / "crux.lock")) {
                         throw cp::Error("PKG0003",
                                         std::string(what) +
@@ -2483,10 +2610,11 @@ int run_project(int argc, char** argv) {
                                   (entry.name + executable_suffix);
                 }
                 destination = fs::absolute(destination).lexically_normal();
-                // Default (and test) products under `.crux`: refuse a planted link there before
-                // cruxc creates, locks or replaces anything through it.
+                // Default (and test) products under state dir: refuse a planted link there before
+                // compiler creates, locks or replaces anything through it.
                 const auto inside = destination.lexically_relative(root);
-                if (!inside.empty() && *inside.begin() == ".crux") {
+                if (!inside.empty() &&
+                    (*inside.begin() == ".clynx" || *inside.begin() == ".crux")) {
                     crux::require_no_links(root, inside.parent_path(), "build output directory");
                 }
                 guard_metadata(destination, "output");
@@ -2918,15 +3046,15 @@ int run_project(int argc, char** argv) {
             return 0;
         };
         if (report.command == "doc") {
-            // `crux doc` = `cruxc doc --format html` on the entry package; the source plan carries
-            // the manifest name + version (crux-doc.md "HTML site", D319, D328); cruxc refuses a
-            // page over an input.
             const auto& graph = *report.graph;
             const auto& entry = graph.packages.at(graph.entry);
+            const auto doc_state_dir = cp::state_dir_name(root);
             if (!custom_cache) {
-                crux::require_no_links(root, fs::path(".crux") / "compiler", "cache directory");
+                crux::require_no_links(root, fs::path(doc_state_dir) / "compiler",
+                                       "cache directory");
             }
-            const auto cache_root = custom_cache ? custom_cache_root : (root / ".crux/compiler");
+            const auto cache_root =
+                custom_cache ? custom_cache_root : (root / doc_state_dir / "compiler");
             const auto site = (doc_out.empty() ? root / "build" / "doc" : fs::absolute(doc_out))
                                   .lexically_normal();
             PlanFile plan(cp::source_plan(graph, feature_sets, profile_chain));
@@ -3084,6 +3212,7 @@ int run_project(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    crux::set_invoked_program(argc > 0 ? argv[0] : "");
     driver_start = std::chrono::steady_clock::now();
     crux::tune_process();
     try {

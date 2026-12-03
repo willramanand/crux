@@ -182,9 +182,10 @@ Json Server::initialize(const Json& params) {
                                         .set("changeNotifications", Json::boolean(true))));
     return Json::object()
         .set("capabilities", std::move(capabilities))
-        .set("serverInfo", Json::object()
-                               .set("name", Json::string("crux-lsp"))
-                               .set("version", Json::string(CRUX_COMPILER_VERSION)));
+        .set("serverInfo",
+             Json::object()
+                 .set("name", Json::string(invoked_as_legacy_crux() ? "crux-lsp" : "clynx-lsp"))
+                 .set("version", Json::string(CRUX_COMPILER_VERSION)));
 }
 namespace {
 // What a request's params must hold before its handler runs (security: every method declares

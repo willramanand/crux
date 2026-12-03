@@ -297,7 +297,7 @@ bool stderr_terminal() {
 std::optional<Mode> resolve(std::string_view flag, bool json) {
     std::string value(flag);
     if (value.empty()) {
-        value = environment_value("CRUX_PROGRESS").value_or("");
+        value = clynx_env("PROGRESS").value_or("");
         if (!valid_value(value)) {
             value = "auto"; // a stray environment value never fails a build
         }

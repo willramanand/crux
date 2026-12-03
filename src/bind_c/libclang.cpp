@@ -68,7 +68,7 @@ Loaded& state() {
     return loaded;
 }
 std::filesystem::path configured_path() {
-    if (const auto chosen = environment_value("CRUX_LIBCLANG"); chosen && !chosen->empty()) {
+    if (const auto chosen = clynx_env("LIBCLANG"); chosen && !chosen->empty()) {
         return std::filesystem::path(*chosen);
     }
     return std::filesystem::path(CRUX_LIBCLANG_LIBRARY);

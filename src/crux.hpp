@@ -93,6 +93,15 @@ struct Source {
 };
 // Value of an environment variable, or nullopt when unset; throws if it cannot be inspected.
 std::optional<std::string> environment_value(const char* name);
+// Value of `CLYNX_<suffix>`, falling back to legacy `CRUX_<suffix>` when unset.
+std::optional<std::string> clynx_env(const char* suffix);
+// Program-invocation brand tracking (`clynx`/`clynxc` vs legacy `crux`/`cruxc`).
+void set_invoked_program(const char* argv0);
+bool invoked_as_legacy_crux();
+std::string_view invoked_brand_cli();
+std::string_view invoked_brand_compiler();
+bool stderr_is_terminal();
+bool should_warn_legacy_binary();
 // `ceiling`, or a lower decimal count from the test-only variable `name`; garbage, empty or larger
 // values leave `ceiling`, so the override can only tighten a bound.
 size_t internal_lowered_limit(const char* name, size_t ceiling);

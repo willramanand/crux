@@ -1,4 +1,4 @@
-name = "Crux"
+name = "Clynx"
 grammar = "crux"
 code_fence_block_name = "crux"
 path_suffixes = ["cx"]

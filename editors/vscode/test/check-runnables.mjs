@@ -5,6 +5,8 @@ import { findMain, maxLensDocument, projectRoot, runTarget } from "../src/runnab
 
 const root = path.resolve("/work/app");
 const exists = (p) => p === path.join(root, "crux.toml");
+const clynxRoot = path.resolve("/work/clynx-app");
+const clynxExists = (p) => p === path.join(clynxRoot, "clynx.toml");
 
 const main = "module app;\n\nfn main(): i32 {\n    return 0;\n}\n";
 assert.equal(findMain(main), main.indexOf("fn main"));
@@ -40,5 +42,6 @@ assert.equal(runTarget(path.join(root, "src", "tests", "x.cx"), main, exists).ki
 assert.equal(runTarget(path.join(root, "src", "lib.cx"), "fn helper(): i32 { return 1; }\n", exists), undefined);
 assert.equal(runTarget(path.resolve("/elsewhere/main.cx"), main, exists), undefined);
 assert.equal(projectRoot(path.join(root, "a", "b", "c.cx"), exists), root);
+assert.equal(projectRoot(path.join(clynxRoot, "a", "b", "c.cx"), clynxExists), clynxRoot);
 
 console.log("check-runnables: ok");

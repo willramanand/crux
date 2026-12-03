@@ -33,8 +33,8 @@ void set_variable(const char* name, const std::string& value) {
 #endif
 }
 
-bool switched_on(const char* name) {
-    const auto value = environment_value(name).value_or("");
+bool switched_on(const char* suffix) {
+    const auto value = clynx_env(suffix).value_or("");
     return !value.empty() && value != "0";
 }
 
@@ -165,7 +165,8 @@ void write_dump(const fs::path& dir, const std::vector<std::string>& incremental
     char** variables = environ;
 #endif
     for (char** variable = variables; variable && *variable; ++variable) {
-        if (std::string_view(*variable).starts_with("CRUX_")) {
+        const std::string_view entry(*variable);
+        if (entry.starts_with("CLYNX_") || entry.starts_with("CRUX_")) {
             inputs += *variable;
             inputs += '\n';
         }
@@ -192,7 +193,7 @@ std::optional<std::vector<std::string>> verify_incremental_arguments(int argc, c
     if (argc < 2 || std::string_view(argv[1]) != "build") {
         return std::nullopt;
     }
-    bool requested = switched_on("CRUX_VERIFY_INCREMENTAL");
+    bool requested = switched_on("VERIFY_INCREMENTAL");
     std::vector<std::string> arguments;
     for (int i = 1; i < argc; ++i) {
         if (std::string_view(argv[i]) == "--verify-incremental") {
@@ -210,18 +211,21 @@ std::optional<std::vector<std::string>> verify_incremental_arguments(int argc, c
 int verify_incremental(const std::vector<std::string>& arguments) {
     // The children must not verify again (nor take this process's kill switch: the first one
     // is the incremental build under test).
+    set_variable("CLYNX_VERIFY_INCREMENTAL", "");
     set_variable("CRUX_VERIFY_INCREMENTAL", "");
+    const std::string brand(invoked_brand_compiler());
     for (const char* refused : {"--emit-obj", "--emit-llvm", "--no-incremental"}) {
         if (has_argument(arguments, refused)) {
-            std::fprintf(stderr, "cruxc: error: --verify-incremental does not combine with %s\n",
-                         refused);
+            std::fprintf(stderr, "%s: error: --verify-incremental does not combine with %s\n",
+                         brand.c_str(), refused);
             return 1;
         }
     }
-    if (switched_on("CRUX_NO_INCREMENTAL")) {
-        std::fputs("cruxc: error: --verify-incremental with CRUX_NO_INCREMENTAL set compares two "
-                   "clean builds; unset it\n",
-                   stderr);
+    if (switched_on("NO_INCREMENTAL")) {
+        std::fprintf(stderr,
+                     "%s: error: --verify-incremental with CLYNX_NO_INCREMENTAL / "
+                     "CRUX_NO_INCREMENTAL set compares two clean builds; unset it\n",
+                     brand.c_str());
         return 1;
     }
     const auto self = executable_path().string();

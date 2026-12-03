@@ -1,9 +1,9 @@
 id = "crux"
-name = "Crux"
-version = "0.4.0"
+name = "Clynx"
+version = "0.4.1"
 schema_version = 1
-authors = ["Crux contributors"]
-description = "Crux language support: syntax highlighting, brackets, indentation, outline, and the `crux lsp` language server."
+authors = ["Clynx contributors"]
+description = "Clynx (formerly Crux) language support: syntax highlighting, brackets, indentation, outline, and the `clynx lsp` language server."
 
 # The grammar lives in this repository (editors/tree-sitter-crux). Zed clones `repository`
 # at `rev` and compiles `path`/src/parser.c + scanner.c to wasm. `rev` must be a commit that contains the
@@ -17,5 +17,5 @@ rev = "eff85cff6809f4994b20299622778155d46ef1d5"
 path = "editors/tree-sitter-crux"
 
 [language_servers.crux]
-name = "Crux Language Server"
-languages = ["Crux"]
+name = "Clynx Language Server"
+languages = ["Clynx"]

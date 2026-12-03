@@ -212,7 +212,7 @@ bool resolve_color(std::string_view flag, bool json, bool for_stdout) {
     if (flag == "never") {
         return false;
     }
-    if (const auto env_color = environment_value("CRUX_COLOR"); env_color && !env_color->empty()) {
+    if (const auto env_color = clynx_env("COLOR"); env_color && !env_color->empty()) {
         if (*env_color == "always") {
             (void)enable_terminal_vt(for_stdout);
             return true;
@@ -244,8 +244,7 @@ bool resolve_rich_style(std::string_view style_flag, std::string_view color_flag
     if (style_flag == "short") {
         return false;
     }
-    if (const auto env_style = environment_value("CRUX_DIAGNOSTIC_STYLE");
-        env_style && !env_style->empty()) {
+    if (const auto env_style = clynx_env("DIAGNOSTIC_STYLE"); env_style && !env_style->empty()) {
         if (*env_style == "rich") {
             return true;
         }
@@ -253,7 +252,7 @@ bool resolve_rich_style(std::string_view style_flag, std::string_view color_flag
             return false;
         }
     }
-    const auto env_color = environment_value("CRUX_COLOR");
+    const auto env_color = clynx_env("COLOR");
     return progress::stderr_terminal() || color_flag == "always" ||
            (env_color && *env_color == "always");
 }

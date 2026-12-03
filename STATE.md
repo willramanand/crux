@@ -1,16 +1,19 @@
-# Crux status
+# Clynx status (formerly Crux)
 
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
-- **Focused `R5c` Stdlib Pass + Scalar Math/Ops Helpers Complete (2026-12-02):**
-  - **Ops & scalar math (`std::ops`, `std::math`, `AllocRef.clone`)**: `ops::min`/`max`/`clamp`, `Ordering.reverse`/`then`/`then_with`, `Reverse<T>`; sealed `f32`/`f64` `.min`/`.max`/`.lerp`/`.total_compare`/`.is_nan`/`.is_finite`/`.is_infinite` (plus built-in `.clamp`); sealed integer `.min`/`.max`/`.clamp`/`.abs`/`.abs_diff` across all 12 integer types; `AllocRef.clone()`.
-  - **Slice algorithms & sort (`std::slice`, `std::slice::sort`)**: `Search`, `rfind`, `position`, `rposition`, `partition_point`, `binary_search(_by, _by_key)`, `is_sorted(_by)`, `compare`, `rotate_left`/`rotate_right`, `iter`/`iter_mut`, `chunks`/`chunks_exact`/`windows`/`chunks_mut`, unstable introsort `sort_unstable(_by, _by_key)`, `select_nth_unstable(_by)`, and stable adaptive merge sort `sort`/`try_sort`/`sort_in`/`try_sort_in`/`sort_by(_in)`/`sort_by_key`.
-  - **Collections (`std::collection`)**: `ArrayList` (`with_capacity(_in)`/`try_with_capacity(_in)`, `retain`/`retain_mut`, `dedup(_by, _by_key)`, `drain`, `split_off`, `append`, `resize`, `iter`/`iter_mut`), `Map.get_or`, `Map/Set.with_capacity`, `Deque<T>`, `BinaryHeap<T>` (`ops::Reverse<T>`), and growable `BitSet` (const-generic `InlineList`/`FixedBitSet` await `DF.5`).
-- **R10 Runtime Codegen Performance & Fast Release Builds Complete (2026-12-01):** `windows-r10-ab.json` at `0.64–1.02×` Clang `-O2`; `V-006` deferred by user request (`2026-12-01`).
+- **Clynx Rename + Migration Path & Configurable `[build] dir` / `copy_to` Complete (2026-12-03):**
+  - Renamed user-facing brand to **Clynx** (`clynx`, `clynxc`, `clynx.toml`, `clynx.lock`, `.clynx/`, `CLYNX_*`, `clynx migrate`, updated editors + `docs/MIGRATION-CLYNX.md`) while keeping `.cx` extensions and full backwards compatibility (`crux`/`cruxc` aliases, `crux.toml`/`crux.lock`/`.crux/` fallback, `CRUX_*` fallback).
+  - Added `[build] dir` / `copy_to`, `--build-dir` / `--copy-to`, `CLYNX_BUILD_DIR`, sidecar artifact copy (including no-op cache hits), and `clean` support for custom build directories.
+- **Milestone 4 (`DF.5a`/`DF.5b` Const Generics & `InlineList`/`FixedBitSet`/`SmallList`) Complete (2026-12-03):**
+  - Implemented integer const generic parameters (`const N: usize` and integer types) across functions, methods, structs/enums, impls, destructors, and closures (`crux-deep-16`, `"const_generics"` capability), array-length inference, const item args, parametric length arithmetic, `N` as value in bodies, and full `--frontend=crux` self-hosted parity.
+  - Added `InlineList<linear T, const N: usize>`, `FixedBitSet<const BITS: usize>`, and `SmallList<linear T, const N: usize>` to `std::collection` (and updated `docs/std-index.md`).
+- **DX Polish + Parallel `test` Runner + `c-source` Builtin Fix Complete (2026-12-03):**
+  - Rich colored diagnostics, `clean`/`fix`, `--lint`/`--doc-check`, 7 LSP code actions, dynamic parallel `test` workers + `@test::tag`/`@test::serial` + thread-safe `capture_process`, and Windows `c-source` Clang resource headers.
 
 ## Next
-- Complete `DF.5a`/`DF.5b` const generic parameters before `InlineList<T, N>` / `FixedBitSet<BITS>`, and run `R5c.8` phase-end benchmarks when targeted.
+- Run `R5c.8` / `R5d` benchmarks when targeted and continue standard library / graphics milestones.
 
 ## User Review Pending
 - Design calls: `D-P3.*`, `D1104-1125`, `D-GX.*`, `D-P2.*`, `D-R5c.10-20`.

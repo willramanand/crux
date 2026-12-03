@@ -63,56 +63,68 @@ using namespace crux;
 namespace {
 const char* const host = host_target().name;
 void help() {
-    std::cout
-        << "Crux " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
-           "  cruxc check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
-           "  cruxc doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
-           "  cruxc doc FILE.cx --format html --out DIR [--std-root DIR]\n"
-           "  cruxc build FILE.cx [-o PATH] [--release] [--format json]\n"
-           "  cruxc run FILE.cx [--release]\n"
-           "  cruxc build|run FILE.cx [--opt-level=0|1|2|3] (default 0, 2 with --release; "
-           "1 = fast-dev, 3 = O3)\n"
-           "  cruxc build|run FILE.cx [--lto=off|thin] (ThinLTO bitcode + cross-CGU link; "
-           "optimizing builds)\n"
-           "  cruxc build|run FILE.cx [--debug=none|lines|full] "
-           "[--remap-path-prefix=FROM=TO]...\n"
-           "  cruxc build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
-           "[--fuzz-target=FN]\n"
-           "  cruxc build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
-           "default on, off with --release)\n"
-           "  cruxc check|build|run FILE.cx [--deny-panic-from=SYM,..]... "
-           "[--panic-allowlist=FILE] (export C fns that must not panic)\n"
-           "  cruxc check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
-           "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
-           "  cruxc check|build|run FILE.cx [--cpu=x86-64-v3|native] [--target-feature=+a,-b]... "
-           "(@target::feature; target-cpu / target-features)\n"
-           "  cruxc capabilities [--format json]\n"
-           "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
-           "DIRECTORY, --target "
-        << host
-        << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
-           "--trace-resources, --emit-llvm (keep the cache slot's "
-           "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
-           "no link; any --target), --lib shared|static (build: a library of the "
-           "`export C fn`s, no main), --emit-header PATH.h (with --lib: their C "
-           "header), --error-limit N (per-file parser "
-           "errors, default "
-        << default_error_limit
-        << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
-           "function x N, default "
-        << default_borrow_work_scale
-        << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
-           "thread), --no-incremental (build: read no cache, like a clean build; "
-           "CRUX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
-           "build in a temp dir, objects + executable compared; CRUX_VERIFY_INCREMENTAL=1), "
-           "--frontend=cxx|crux (default crux for check/build/run, cxx in cruxc0 and doc; "
-           "CRUX_FRONTEND), "
-           "--progress=auto|always|never (stage progress on stderr; default auto = a "
-           "terminal only; CRUX_PROGRESS), "
-           "--color=auto|always|never (ANSI colors on stderr; default auto; CRUX_COLOR, "
-           "NO_COLOR), "
-           "--diagnostic-style=auto|short|rich (snippet style on stderr; default auto; "
-           "CRUX_DIAGNOSTIC_STYLE), -v/--verbose\n";
+    const std::string cc(crux::invoked_brand_compiler());
+    const std::string cli(crux::invoked_brand_cli());
+    const std::string title = crux::invoked_as_legacy_crux() ? "Crux" : "Clynx";
+    std::cout << title << " " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
+              << "  " << cc
+              << " check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
+              << "  " << cc << " doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
+              << "  " << cc << " doc FILE.cx --format html --out DIR [--std-root DIR]\n"
+              << "  " << cc << " build FILE.cx [-o PATH] [--release] [--format json]\n"
+              << "  " << cc << " run FILE.cx [--release]\n"
+              << "  " << cc
+              << " build|run FILE.cx [--opt-level=0|1|2|3] (default 0, 2 with --release; "
+                 "1 = fast-dev, 3 = O3)\n"
+              << "  " << cc
+              << " build|run FILE.cx [--lto=off|thin] (ThinLTO bitcode + cross-CGU link; "
+                 "optimizing builds)\n"
+              << "  " << cc
+              << " build|run FILE.cx [--debug=none|lines|full] "
+                 "[--remap-path-prefix=FROM=TO]...\n"
+              << "  " << cc
+              << " build|run FILE.cx [--sanitize=address|fuzzer|address,fuzzer|thread] "
+                 "[--fuzz-target=FN]\n"
+              << "  " << cc
+              << " build|run FILE.cx [--unsafe-checks=on|off] (P0008 raw pointer checks; "
+                 "default on, off with --release)\n"
+              << "  " << cc
+              << " check|build|run FILE.cx [--deny-panic-from=SYM,..]... "
+                 "[--panic-allowlist=FILE] (export C fns that must not panic)\n"
+              << "  " << cc
+              << " check|build|run FILE.cx [--profile=NAME] [--feature=NAME]... "
+                 "[--declare-feature=NAME]... (@build::profile / @build::feature)\n"
+              << "  " << cc
+              << " check|build|run FILE.cx [--cpu=x86-64-v3|native] [--target-feature=+a,-b]... "
+                 "(@target::feature; target-cpu / target-features)\n"
+              << "  " << cc << " capabilities [--format json]\n"
+              << "Options: --module-root DIRECTORY or --source-plan INPUTS.toml, --cache-root "
+                 "DIRECTORY, --target "
+              << host
+              << ", --timings PATH.json, --emit-layout PATH.json (record layouts), "
+                 "--trace-resources, --emit-llvm (keep the cache slot's "
+                 "ir/<cgu>.ll), --emit-obj (build: one object per CGU into the -o directory, "
+                 "no link; any --target), --lib shared|static (build: a library of the "
+                 "`export C fn`s, no main), --emit-header PATH.h (with --lib: their C "
+                 "header), --error-limit N (per-file parser "
+                 "errors, default "
+              << default_error_limit
+              << ", 0 = unlimited), --borrow-work-scale N (borrow-check work budget per "
+                 "function x N, default "
+              << default_borrow_work_scale
+              << ", 0 = unlimited), -j N (codegen threads, default: one per hardware "
+                 "thread), --no-incremental (build: read no cache, like a clean build; "
+                 "CLYNX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
+                 "build in a temp dir, objects + executable compared; CLYNX_VERIFY_INCREMENTAL=1), "
+                 "--frontend=cxx|crux|clynx (default crux/clynx for check/build/run, cxx in doc; "
+                 "CLYNX_FRONTEND), "
+                 "--progress=auto|always|never (stage progress on stderr; default auto = a "
+                 "terminal only; CLYNX_PROGRESS), "
+                 "--color=auto|always|never (ANSI colors on stderr; default auto; CLYNX_COLOR, "
+                 "NO_COLOR), "
+                 "--diagnostic-style=auto|short|rich (snippet style on stderr; default auto; "
+                 "CLYNX_DIAGNOSTIC_STYLE), -v/--verbose (CLI: "
+              << cli << ")\n";
 }
 std::string target_capabilities() {
     std::string result = "[";
@@ -509,14 +521,15 @@ static int run_compiler(int argc, char** argv) {
     // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
     // would; the records are still written.
     bool no_incremental = incremental_disabled_by_environment();
-    // P3.7 (D-P3.17, D-P3.14): `--frontend=cxx|crux`, else CRUX_FRONTEND, else `crux` for
-    // check/build/run in cruxc (`doc` and `cruxc0` stay on `cxx`).
+    // P3.7 (D-P3.17, D-P3.14): `--frontend=cxx|crux|clynx`, else CLYNX_FRONTEND / CRUX_FRONTEND,
+    // else `crux` for check/build/run (`doc` and `cruxc0` stay on `cxx`).
     auto default_frontend = [&]() -> std::string {
-        if (const auto env = environment_value("CRUX_FRONTEND"); env && !env->empty()) {
-            if (!frontend_cx::linked() && *env == "crux") {
+        if (const auto env = clynx_env("FRONTEND"); env && !env->empty()) {
+            std::string normalized = *env == "clynx" ? std::string("crux") : *env;
+            if (!frontend_cx::linked() && normalized == "crux") {
                 return "cxx";
             }
-            return *env;
+            return normalized;
         }
         return frontend_cx::linked() && command != "doc" ? "crux" : "cxx";
     };
@@ -564,6 +577,11 @@ static int run_compiler(int argc, char** argv) {
     }
     set_diagnostic_color(resolve_color(color_flag, json));
     set_diagnostic_style(resolve_rich_style(diagnostic_style_flag, color_flag, json));
+    if (!json && should_warn_legacy_binary()) {
+        std::fputs("warning: 'cruxc' is deprecated; use 'clynxc' instead (set "
+                   "CLYNX_NO_DEPRECATION_WARNINGS=1 to silence)\n",
+                   stderr);
+    }
     try {
         static const std::set<std::string> known_commands = {
             "help", "--help", "-h", "--version", "capabilities", "check", "build", "run", "doc"};
@@ -828,7 +846,11 @@ static int run_compiler(int argc, char** argv) {
             return 0;
         }
         if (command == "--version") {
-            std::cout << "cruxc " CRUX_COMPILER_VERSION "\n";
+            if (invoked_as_legacy_crux()) {
+                std::cout << "cruxc " CRUX_COMPILER_VERSION "\n";
+            } else {
+                std::cout << "clynxc " CRUX_COMPILER_VERSION " (formerly Crux)\n";
+            }
             return 0;
         }
         if (command == "capabilities") {
@@ -915,8 +937,11 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "--lib reloadable is dev-only and cannot be used with --release",
                         {0, 0});
         }
+        if (frontend == "clynx") {
+            frontend = "crux";
+        }
         if (frontend != "cxx" && frontend != "crux") {
-            source.fail("E0005", "--frontend / CRUX_FRONTEND must be cxx or crux", {0, 0});
+            source.fail("E0005", "--frontend / CLYNX_FRONTEND must be cxx, clynx, or crux", {0, 0});
         }
         if (frontend == "crux" && !frontend_cx::linked()) {
             source.fail("E0005",
@@ -3095,6 +3120,7 @@ static int run_compiler(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    crux::set_invoked_program(argc > 0 ? argv[0] : "");
     crux::tune_process();
     try {
         // P2 b8: `build --verify-incremental` (or CRUX_VERIFY_INCREMENTAL=1) runs this build and

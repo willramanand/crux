@@ -170,6 +170,10 @@ struct Graph {
     Graph& operator=(const Graph&) = default;
 };
 bool valid_alias(const std::string& text);
+std::optional<fs::path> find_manifest_file(const fs::path& directory);
+bool is_clynx_project(const fs::path& directory);
+std::string state_dir_name(const fs::path& root);
+fs::path lock_path(const fs::path& scope_root);
 fs::path discover(const fs::path& start);
 // crux fmt inputs: the package's .cx sources (source root, tests/, examples/, the entry; not
 // nested packages), and every .cx file under a directory. Sorted, without links, hidden
@@ -241,7 +245,17 @@ std::string source_plan(const Graph& graph, const FeatureSets& features,
                         const std::vector<std::string>& profiles);
 std::string source_plan(const Graph& graph);
 std::string graph_json(const Graph& graph);
-void create(const fs::path& destination, bool library);
+void create(const fs::path& destination, bool library, bool clynx_mode = true);
+struct MigrationStep {
+    std::string kind, from, to, note;
+};
+struct MigrationReport {
+    fs::path root;
+    bool dry_run = false;
+    std::vector<MigrationStep> steps;
+    std::vector<std::string> warnings;
+};
+MigrationReport migrate(const fs::path& root, bool dry_run);
 // H1.6 (D85): `log` with each `crux-frame` line of a panic trace rewritten through
 // llvm-symbolizer against `executable`; unchanged (and `warning` set) when it cannot.
 std::string symbolize_log(const fs::path& executable, const std::string& log, std::string& warning);

@@ -82,7 +82,7 @@ void scan(const fs::path& folder, std::vector<fs::path>& manifests, std::vector<
         if (!entry.is_regular_file(kind)) {
             continue;
         }
-        if (name == "crux.toml") {
+        if (name == "clynx.toml" || name == "crux.toml") {
             manifests.push_back(normal(entry.path().parent_path()));
         } else if (entry.path().extension() == ".cx" && name != workspace_entry_name) {
             sources.push_back(normal(entry.path()));

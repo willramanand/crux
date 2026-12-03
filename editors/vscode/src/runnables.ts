@@ -76,11 +76,11 @@ export function nonCode(text: string): Array<[number, number]> {
     return ranges;
 }
 
-/** The nearest directory at or above `file`'s that holds crux.toml, or undefined. */
+/** The nearest directory at or above `file`'s that holds clynx.toml or crux.toml, or undefined. */
 export function projectRoot(file: string, exists: (p: string) => boolean = isFile): string | undefined {
     let directory = path.dirname(path.resolve(file));
     for (let depth = 0; depth < maxProjectDepth; ++depth) {
-        if (exists(path.join(directory, "crux.toml"))) {
+        if (exists(path.join(directory, "clynx.toml")) || exists(path.join(directory, "crux.toml"))) {
             return directory;
         }
         const parent = path.dirname(directory);

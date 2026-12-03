@@ -1,9 +1,9 @@
-# Crux editor support
+# Clynx (formerly Crux) editor support
 
 Editor stages E1a / E1b (docs/archive/spec/Crux_Editor_Tooling_Requirements.md): the editors highlight,
-bracket-match and indent Crux code from their own grammars; they never decide whether code is
+bracket-match and indent Clynx (`.cx`) code from their own grammars; they never decide whether code is
 valid and contain no formatting or analysis logic. Language intelligence comes from the language
-server `crux lsp` (docs/LSP.md), which both extensions start from the installed `crux`.
+server `clynx lsp` (with legacy `crux lsp` fallback), which both extensions start from PATH.
 
 | Directory | What |
 | --- | --- |

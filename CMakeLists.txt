@@ -472,6 +472,17 @@ target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 install(TARGETS cruxc crux RUNTIME DESTINATION bin)
+# Primary Clynx CLI and compiler executables (`crux`/`cruxc` kept as backwards-compatible aliases).
+set(CLYNX_BIN "${CMAKE_CURRENT_BINARY_DIR}/clynx${CMAKE_EXECUTABLE_SUFFIX}")
+set(CLYNXC_BIN "${CMAKE_CURRENT_BINARY_DIR}/clynxc${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_command(OUTPUT "${CLYNX_BIN}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:crux>" "${CLYNX_BIN}"
+  DEPENDS crux COMMENT "Publishing clynx CLI alias" VERBATIM)
+add_custom_command(OUTPUT "${CLYNXC_BIN}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:cruxc>" "${CLYNXC_BIN}"
+  DEPENDS cruxc COMMENT "Publishing clynxc compiler alias" VERBATIM)
+add_custom_target(clynx-bins ALL DEPENDS "${CLYNX_BIN}" "${CLYNXC_BIN}")
+install(PROGRAMS "${CLYNX_BIN}" "${CLYNXC_BIN}" DESTINATION bin)
 # S1 slice 8: the Crux formatter CLI `fmt-cx` (tools/fmt-cx/main.cx), built by the in-tree cruxc.
 # D-C263 (S1.9b slice 2): every configuration builds it and installs it beside `crux`, so a
 # shipped `crux fmt` runs the Crux engine (src/format_main.cpp run_fmt_cx looks next to itself).
@@ -1290,6 +1301,9 @@ if(BUILD_TESTING)
   # Tree-sitter grammar name (R3b.7b; stdlib only, so it never skips).
   add_test(NAME editor-manifests COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_editor_manifests.py")
   set_tests_properties(editor-manifests PROPERTIES LABELS fast)
+  add_test(NAME clynx-migration COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_clynx_migration.py"
+    "$<TARGET_FILE:crux>" "${CLYNX_BIN}" "$<TARGET_FILE:cruxc>" "${CLYNXC_BIN}" "${CMAKE_CURRENT_BINARY_DIR}/test-clynx-migration-work")
+  set_tests_properties(clynx-migration PROPERTIES LABELS fast TIMEOUT 180)
   # Benchmark project generator (docs/architecture/fast-builds.md step 1): 10 builds, so not "fast".
   # The C twin links with plain clang, so it gets the configured SDK paths ("|"-joined: a CMake
   # list would split into separate arguments; prefixed so an empty value is never dropped) and

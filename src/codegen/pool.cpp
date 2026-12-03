@@ -104,7 +104,7 @@ void set_frontend_jobs(size_t jobs) {
 }
 size_t frontend_workers(size_t count) {
     size_t jobs = frontend_jobs.load();
-    if (const auto forced = environment_value("CRUX_FRONTEND_THREADS")) {
+    if (const auto forced = clynx_env("FRONTEND_THREADS")) {
         if (const auto parsed = parse_count(*forced); parsed && *parsed > 0) {
             jobs = *parsed;
         }

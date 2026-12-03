@@ -45,7 +45,8 @@ Stamp stamp(const fs::path& path, bool existence_only = false) {
 }
 // The manifest root's manifest and lock, then every package manifest the graph read.
 std::vector<Stamp> root_stamps(const fs::path& root) {
-    return {stamp(root / "crux.toml"), stamp(root / "crux.lock")};
+    return {stamp(root / "clynx.toml"), stamp(root / "clynx.lock"), stamp(root / "crux.toml"),
+            stamp(root / "crux.lock")};
 }
 struct CachedGraph {
     cp::Graph graph;
@@ -91,6 +92,7 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
     // (the lock's declaration fingerprint includes the entry). No watcher is needed for these.
     for (const auto& [id, package] : entry->graph.packages) {
         (void)id;
+        entry->stamps.push_back(stamp(package.root / "clynx.toml"));
         entry->stamps.push_back(stamp(package.root / "crux.toml"));
         for (const auto* candidate : {"src/main.cx", "src/lib.cx"}) {
             entry->stamps.push_back(stamp(package.root / candidate, true));
@@ -211,7 +213,8 @@ ProjectContext project_context(const fs::path& file) {
     std::optional<fs::path> manifest_root;
     for (auto directory = file.parent_path();; directory = directory.parent_path()) {
         std::error_code error;
-        if (fs::is_regular_file(directory / "crux.toml", error)) {
+        if (fs::is_regular_file(directory / "clynx.toml", error) ||
+            fs::is_regular_file(directory / "crux.toml", error)) {
             manifest_root = directory;
             break;
         }
@@ -426,9 +429,9 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             hold_observer.emplace(std::move(observer));
         }
         try {
-            // P3.7 (D-P3.14): dispatch to cxf_recheck hook when registered and CRUX_FRONTEND !=
-            // cxx.
-            const auto frontend = environment_value("CRUX_FRONTEND");
+            // P3.7 (D-P3.14): dispatch to cxf_recheck hook when registered and CLYNX_FRONTEND /
+            // CRUX_FRONTEND != cxx.
+            const auto frontend = clynx_env("FRONTEND");
             const bool use_crux_recheck = !frontend || frontend->empty() || *frontend != "cxx";
             if (!use_crux_recheck || !try_recheck_hook(program, false, needs_full)) {
                 recheck_root(program, false, needs_full);
@@ -1254,8 +1257,8 @@ void Server::register_watchers() {
         return;
     }
     auto watchers = Json::array();
-    for (const auto* pattern :
-         {"**/*.cx", "**/crux.toml", "**/crux.lock", "**/docs/manual/13-diagnostics.md"}) {
+    for (const auto* pattern : {"**/*.cx", "**/clynx.toml", "**/clynx.lock", "**/crux.toml",
+                                "**/crux.lock", "**/docs/manual/13-diagnostics.md"}) {
         watchers.push(Json::object().set("globPattern", Json::string(pattern)));
     }
     auto registration =

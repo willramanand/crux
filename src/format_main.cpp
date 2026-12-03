@@ -88,7 +88,7 @@ void replace(FileEdit& edit) {
 // same arguments and the same standard input bytes, so refusals keep C++ line:col diagnostics
 // (fmt-cx applies no edits before a refusal).
 std::optional<int> run_fmt_cx(int argc, char** argv, const std::string* standard_input) {
-    if (environment_value("CRUX_FMT_ENGINE") == "cxx") {
+    if (clynx_env("FMT_ENGINE") == "cxx") {
         return std::nullopt;
     }
     try {
@@ -302,8 +302,9 @@ int run_formatter(int argc, char** argv) {
             }
             // CRUX_FMT_ENGINE=crux (stage-install): a fallback to the C++ path is an error, so a
             // missing or failing fmt-cx cannot pass for the Crux engine.
-            if (environment_value("CRUX_FMT_ENGINE") == "crux") {
-                throw FormatError("FMT0002", "CRUX_FMT_ENGINE=crux: fmt-cx did not run or refused");
+            if (const auto engine = clynx_env("FMT_ENGINE");
+                engine && (*engine == "crux" || *engine == "clynx")) {
+                throw FormatError("FMT0002", "CLYNX_FMT_ENGINE: fmt-cx did not run or refused");
             }
         }
         // Operands: a file is formatted as given (twice is an error); a directory, or no operand

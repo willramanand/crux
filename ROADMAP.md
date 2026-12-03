@@ -1,7 +1,7 @@
-# Crux roadmap
+# Clynx roadmap (formerly Crux)
 
 Dependency order, not a promise of simultaneous work. Authority: `docs/Crux_Language_Spec.md` (one folded spec) +
-`docs/design_extensions_manifest.json`. Status detail: `docs/IMPLEMENTATION.md`. Current step: `STATE.md`.
+`docs/design_extensions_manifest.json`. Status detail: `docs/IMPLEMENTATION.md`. Current step: `STATE.md`. Migration guide: `docs/MIGRATION-CLYNX.md`.
 Checkbox = verified (build + tests + rejection tests; user-visible = live run). Sign-off lists name manual parts.
 North star: simplicity of C + features/safety of Rust, balanced. Targets: libraries, games, graphics, native apps.
 Every feature: does it keep the language small and readable? Does it build fast?
@@ -17,6 +17,7 @@ Debug-info rule (from H1): every new lowering feature emits debug info + a scrip
 - **P2 + P3 complete & hardened (2026-12-01, `51d923164`)**: `## P2` (parallel/incremental O0/O1/O2 codegen + module summaries + owned instances + `--no-incremental`/`--verify-incremental`) and `## P3` (`--frontend=crux` default, data-oriented frontend + borrow + lowering parity) are complete, verified across full serial gates (`G1, G8, G2, G7, G12, G3 202/202, G4 196/196, G10 TSan 196/196`), and signed off (`100k` one-body `229.6–239.7 ms < 300 ms` user-accepted). Self-hosting S3-S6 stays in `## S` backlog.
 - **`## VF` Vortex friction fixes complete (2026-12-01)**: `V-003` (`crux test` entry CGU cache invalidation), `V-004` (`std::env::current_exe`), `V-005` (`std::time::SystemTime` & `DateTime`), and `V-007` (`longPathAware` manifests + `crux --cache-dir` / `CRUX_CACHE_DIR`) implemented and verified on Windows and Linux.
 - **`## R10` complete (2026-12-01)**: Runtime Codegen Performance & Fast Release Builds complete (`0.64–1.02×` Clang `-O2` across all 5 runtime kernels, `slice_bounds` `48.856 -> 10.428 ms`, `ecs_aos` `18.223` vs MSVC `24.767 ms`; `vortex` `-O1`/`-O2` cold `11.7×`/`10.2×`, `100k` `-O2` one-body `293.4 ms`, `-O3`, `--cpu=native`, `--lto=thin`, `--timings` pass split, and `scripts/bench_r10.py`; `V-006` scalar/SIMD noise parity deferred by user request `2026-12-01` and excluded from `R10`).
+- **Milestone 4 + `[build]` Config + Clynx Rename complete (2026-12-03)**: `DF.5a`/`DF.5b` const generic parameters, `InlineList<T, const N: usize>`, `FixedBitSet<const BITS: usize>`, `SmallList<T, const N: usize>`, `[build] dir`/`copy_to` + `--build-dir`/`--copy-to`, and user-facing rename to **Clynx** (`clynx`/`clynxc`, `clynx.toml`/`clynx.lock`/`.clynx/`, `CLYNX_*`, `clynx migrate`, `.cx` unchanged, full legacy `crux` compatibility).
 
 **Order (user 2026-11-19, critical path to self-hosting + Rhift; supersedes older order notes):**
 - Lane A: stopgap S1 -> T1 -> stopgap S2 -> R4 (R4a -> R4a+ -> R4b ..) -> **L** core ergonomics -> R5 -> R6a -> **HX1** ->

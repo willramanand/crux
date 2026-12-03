@@ -27,9 +27,9 @@ export interface CruxApi {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<CruxApi> {
-    output = vscode.window.createOutputChannel("Crux", { log: true });
+    output = vscode.window.createOutputChannel("Clynx", { log: true });
     context.subscriptions.push(output);
-    const manifestWatcher = vscode.workspace.createFileSystemWatcher("**/crux.toml", false, true, false);
+    const manifestWatcher = vscode.workspace.createFileSystemWatcher("**/{clynx,crux}.toml", false, true, false);
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration(async (event) => {
             if (event.affectsConfiguration("crux.server")) {
@@ -99,15 +99,18 @@ async function runTask(kind: "run" | "test", root?: unknown): Promise<void> {
     if (!directory && active?.uri.scheme === "file") {
         directory = projectRoot(active.uri.fsPath);
     }
-    // Only a directory that holds crux.toml (a command argument is caller input).
-    if (!directory || !path.isAbsolute(directory) || !isFile(path.join(directory, "crux.toml"))) {
-        void vscode.window.showWarningMessage("Crux: no crux.toml found for this file.");
+    // Only a directory that holds clynx.toml or crux.toml (a command argument is caller input).
+    if (!directory || !path.isAbsolute(directory) ||
+        (!isFile(path.join(directory, "clynx.toml")) && !isFile(path.join(directory, "crux.toml")))) {
+        void vscode.window.showWarningMessage("Clynx: no clynx.toml or crux.toml found for this file.");
         return;
     }
-    const configured = vscode.workspace.getConfiguration("crux.server").get<string>("path", "crux").trim() || "crux";
-    const command = resolveExecutable(configured);
+    const configured = vscode.workspace.getConfiguration("crux.server").get<string>("path", "crux").trim();
+    const command = configured && configured !== "crux"
+        ? resolveExecutable(configured)
+        : (resolveExecutable("clynx") ?? resolveExecutable("crux"));
     if (!command) {
-        void vscode.window.showWarningMessage(`Crux: '${configured}' not found; set 'crux.server.path'.`);
+        void vscode.window.showWarningMessage(`Clynx: '${configured || "clynx"}' not found; set 'crux.server.path'.`);
         return;
     }
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(directory)) ?? vscode.TaskScope.Workspace;
@@ -143,13 +146,15 @@ async function startServer(): Promise<void> {
         log("language server disabled (crux.server.enabled = false)");
         return;
     }
-    const configured = config.get<string>("path", "crux").trim() || "crux";
-    const command = resolveExecutable(configured);
+    const configured = config.get<string>("path", "crux").trim();
+    const command = configured && configured !== "crux"
+        ? resolveExecutable(configured)
+        : (resolveExecutable("clynx") ?? resolveExecutable("crux"));
     if (!command) {
-        log(`'${configured}' not found; syntax highlighting only`);
+        log(`'${configured || "clynx"}' not found; syntax highlighting only`);
         void warn(
-            `Crux language server not found ('${configured}'). Syntax highlighting still works. ` +
-                "Install the Crux toolchain or set 'crux.server.path'.",
+            `Clynx language server not found ('${configured || "clynx"}'). Syntax highlighting still works. ` +
+                "Install the Clynx toolchain or set 'crux.server.path'.",
         );
         return;
     }
@@ -186,7 +191,7 @@ async function startServer(): Promise<void> {
         },
     };
 
-    client = new LanguageClient("crux", "Crux Language Server", serverOptions, clientOptions);
+    client = new LanguageClient("crux", "Clynx Language Server", serverOptions, clientOptions);
     try {
         await client.start();
         log(`started '${command} lsp'`);

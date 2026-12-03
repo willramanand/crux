@@ -506,12 +506,12 @@ std::string sanitizers_json(const TargetDescription& target) {
 }
 
 std::string frontend_from_environment() {
-    auto value = environment_value("CRUX_FRONTEND");
+    auto value = clynx_env("FRONTEND");
     return value && !value->empty() ? *value : std::string("cxx");
 }
 
 bool incremental_disabled_by_environment() {
-    const auto value = environment_value("CRUX_NO_INCREMENTAL").value_or("");
+    const auto value = clynx_env("NO_INCREMENTAL").value_or("");
     return !value.empty() && value != "0";
 }
 
