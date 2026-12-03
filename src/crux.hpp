@@ -978,7 +978,10 @@ struct Type {
                     // doubling alias chain is not walked as a tree.
                     : (element == other.element || *element == *other.element) &&
                           (form != Result || error == other.error || *error == *other.error) &&
-                          (form != Array || length == other.length));
+                          (form != Array || (!length_expr && !other.length_expr
+                                                 ? length == other.length
+                                                 : length_expr && other.length_expr &&
+                                                       length_text == other.length_text)));
     }
 };
 // One argument of a parsed `<...>` list (D559): a type, or a constant expression (an integer
@@ -2356,6 +2359,7 @@ struct DeferredStorageCheck {
     Type type;
     Span span;
     Unit* unit;
+    bool allow_uninit = false;
 };
 struct ResolutionIndex;
 struct BodySummaries;
@@ -2583,6 +2587,16 @@ RecordLayout record_layout(const Program& program, const Structure& structure);
 StorageLayout simd_layout(const Type& simd);
 // Whether `type` holds a sized array by value; valid once traits are final.
 bool contains_array(const Program& program, const Type& type);
+// DF.5: canonical spelling and substitution of parametric array length expressions (`u8[N]`,
+// `u64[(BITS + 63) / 64]`), shared between the checker and generic monomorphization.
+std::string canonical_length_text(const Expr& expr);
+Type rebuild_array_type(Type element, const Type& template_array);
+Type substitute_array_length(const Program& program, Type element, const Type& array_type,
+                             const std::function<const Type*(std::string_view)>& lookup,
+                             Source* source, Span span);
+bool const_argument(const Type& t);
+Wide const_argument_value(const Type& t);
+std::string const_argument_text(Wide value);
 // Fills the memos lowering reads through `const Program&` (contains_array's per-nominal-type
 // map) for every structure and enumeration, so lowering CGUs on worker threads only reads the
 // Program (P1c 13). Call after check(), before lowering starts.
@@ -3003,7 +3017,7 @@ std::string interface_text(const Module& module);
 const Expr* inline_projection(const Function& f);
 std::string projection_text(const Function& f, const Expr& body);
 // The unit's public interface folded with those of everything it imports, transitively (P1c 14a):
-// BLAKE3("crux-deep-15\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
+// BLAKE3("crux-deep-16\n" + <interface_text byte count> + "\n" + interface_text + the deep hash
 // of each distinct direct import, in deep_import_order), 64 hex digits. Equal deep hashes = the
 // unit's own interface and every interface it can observe are unchanged, so dependents need no
 // rebuild. Independent of unit indices (adding an unrelated module shifts them, not the hash).

@@ -1,0 +1,296 @@
+/// Fixed-width inline dense bitset (`FixedBitSet<const BITS: usize>`, R5c.7, D-R5c.16).
+/// Users import it through the facade: `import std::collection::FixedBitSet;`.
+module std::collection::fixed_bit_set;
+
+import std::iter;
+import std::ops;
+
+/// Inline dense bitset storing `BITS` bits directly in `(BITS + 63) / 64` `u64` words with
+/// zero heap allocation. Unused tail bits past `BITS` are kept zeroed by all operations.
+pub struct FixedBitSet<const BITS: usize> impl ops::Eq {
+    words: u64[(BITS + 63) / 64];
+}
+
+/// Share invariant: `FixedBitSet` stores only `u64` words with no interior mutability.
+FixedBitSet<const BITS: usize> impl unsafe Share;
+
+/// Transfer invariant: `FixedBitSet` owns its inline `u64` words by value.
+FixedBitSet<const BITS: usize> impl unsafe Transfer;
+
+/// ReloadSafe invariant: `FixedBitSet` holds only `u64` words with no code pointers.
+FixedBitSet<const BITS: usize> impl unsafe ReloadSafe;
+
+/// An empty fixed-capacity bitset with all `BITS` bits cleared.
+pub fn FixedBitSet.new(): Self {
+    return FixedBitSet<BITS> { words: [0 as u64; (BITS + 63) / 64] };
+}
+
+/// Maximum number of bits addressable (`BITS`).
+pub fn FixedBitSet.capacity(self: &Self): usize {
+    return BITS;
+}
+
+/// Alias matching `BitSet.bit_capacity()`.
+pub fn FixedBitSet.bit_capacity(self: &Self): usize {
+    return BITS;
+}
+
+/// Number of backing `u64` words.
+pub fn FixedBitSet.word_count(self: &Self): usize {
+    return (BITS + 63) / 64;
+}
+
+/// Slice view over the backing `u64` words.
+pub fn FixedBitSet.as_slice(self: &Self): Slice<u64> from self {
+    return &self.words;
+}
+
+/// Counts set bits via hardware `popcnt` per word (P2).
+pub fn FixedBitSet.len(self: &Self): usize {
+    let n = (BITS + 63) / 64;
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < n) {
+        total += self.words[i].count_ones() as usize;
+        i += 1;
+    }
+    return total;
+}
+
+/// Alias for `len()` (popcount of set bits).
+pub fn FixedBitSet.count_ones(self: &Self): usize {
+    return self.len();
+}
+
+/// True when no bit is set.
+pub fn FixedBitSet.is_empty(self: &Self): bool {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        if (self.words[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when `bit < BITS` and `bit` is set.
+pub fn FixedBitSet.contains(self: &Self, bit: usize): bool {
+    if (bit >= BITS) {
+        return false;
+    }
+    let w = bit / 64;
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    return (self.words[w] & mask) != 0;
+}
+
+/// Sets `bit` (panics unless `bit < BITS`); returns `true` if `bit` was previously unset.
+pub fn FixedBitSet.insert(self: &mut Self, bit: usize): bool {
+    assert(bit < BITS, "FixedBitSet: bit index out of bounds");
+    let w = bit / 64;
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    let prev = self.words[w];
+    self.words[w] = prev | mask;
+    return (prev & mask) == 0;
+}
+
+/// Clears `bit`; returns `true` if `bit` was previously set (`false` when `bit >= BITS`).
+pub fn FixedBitSet.remove(self: &mut Self, bit: usize): bool {
+    if (bit >= BITS) {
+        return false;
+    }
+    let w = bit / 64;
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    let prev = self.words[w];
+    self.words[w] = prev & ~mask;
+    return (prev & mask) != 0;
+}
+
+/// Sets `bit` to `value` (panics if `value` is `true` and `bit >= BITS`).
+pub fn FixedBitSet.set(self: &mut Self, bit: usize, value: bool) {
+    if (value) {
+        discard self.insert(bit);
+    } else {
+        discard self.remove(bit);
+    }
+}
+
+/// Flips `bit` (panics unless `bit < BITS`) and returns its new state.
+pub fn FixedBitSet.toggle(self: &mut Self, bit: usize): bool {
+    assert(bit < BITS, "FixedBitSet: bit index out of bounds");
+    let w = bit / 64;
+    let mask = (1 as u64) << ((bit & 63) as u64);
+    let next = self.words[w] ^ mask;
+    self.words[w] = next;
+    return (next & mask) != 0;
+}
+
+/// Clears every bit to zero.
+pub fn FixedBitSet.clear(self: &mut Self) {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        self.words[i] = 0;
+        i += 1;
+    }
+}
+
+/// Sets all valid bits in `0..BITS` while leaving unused high tail bits zero.
+pub fn FixedBitSet.fill(self: &mut Self) {
+    if (BITS == 0) {
+        return;
+    }
+    let n = (BITS + 63) / 64;
+    let all_ones: u64 = 18446744073709551615;
+    var i: usize = 0;
+    while (i + 1 < n) {
+        self.words[i] = all_ones;
+        i += 1;
+    }
+    let rem = BITS & 63;
+    if (rem == 0) {
+        self.words[n - 1] = all_ones;
+    } else {
+        self.words[n - 1] = ((1 as u64) << (rem as u64)) - 1;
+    }
+}
+
+/// Index of the smallest set bit, or `null` when empty.
+pub fn FixedBitSet.first_one(self: &Self): usize? {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        let w = self.words[i];
+        if (w != 0) {
+            return i * 64 + (w.trailing_zeros() as usize);
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Index of the largest set bit, or `null` when empty.
+pub fn FixedBitSet.last_one(self: &Self): usize? {
+    var i = (BITS + 63) / 64;
+    while (i > 0) {
+        i -= 1;
+        let w = self.words[i];
+        if (w != 0) {
+            return i * 64 + ((63 - w.leading_zeros()) as usize);
+        }
+    }
+    return null;
+}
+
+/// Exact word-wise equality across all `(BITS + 63) / 64` words.
+pub fn FixedBitSet.eq(self: &Self, other: &Self): bool {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        if (self.words[i] != other.words[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when every bit in `self` is also set in `other`.
+pub fn FixedBitSet.is_subset(self: &Self, other: &FixedBitSet<BITS>): bool {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        if ((self.words[i] & ~other.words[i]) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// True when every bit in `other` is also set in `self`.
+pub fn FixedBitSet.is_superset(self: &Self, other: &FixedBitSet<BITS>): bool {
+    return other.is_subset(self);
+}
+
+/// True when `self` and `other` share no set bit.
+pub fn FixedBitSet.is_disjoint(self: &Self, other: &FixedBitSet<BITS>): bool {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        if ((self.words[i] & other.words[i]) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Computes `self |= other` in place.
+pub fn FixedBitSet.union_with(self: &mut Self, other: &FixedBitSet<BITS>) {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        self.words[i] = self.words[i] | other.words[i];
+        i += 1;
+    }
+}
+
+/// Computes `self &= other` in place.
+pub fn FixedBitSet.intersect_with(self: &mut Self, other: &FixedBitSet<BITS>) {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        self.words[i] = self.words[i] & other.words[i];
+        i += 1;
+    }
+}
+
+/// Computes `self &= ~other` in place.
+pub fn FixedBitSet.difference_with(self: &mut Self, other: &FixedBitSet<BITS>) {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        self.words[i] = self.words[i] & ~other.words[i];
+        i += 1;
+    }
+}
+
+/// Computes `self ^= other` in place.
+pub fn FixedBitSet.symmetric_difference_with(self: &mut Self, other: &FixedBitSet<BITS>) {
+    let n = (BITS + 63) / 64;
+    var i: usize = 0;
+    while (i < n) {
+        self.words[i] = self.words[i] ^ other.words[i];
+        i += 1;
+    }
+}
+
+/// Iterator yielding set bit indices in ascending order (`for (bit in bs.iter())`).
+pub fn FixedBitSet.iter(self: &Self): FixedBitSetIter from self {
+    return FixedBitSetIter { words: self.as_slice(), word_idx: 0, cur_word: 0 };
+}
+
+/// Iterator yielding set bit indices in ascending order (`FixedBitSet.iter`).
+pub ref struct FixedBitSetIter impl iter::Iterator {
+    words: Slice<u64>;
+    word_idx: usize;
+    cur_word: u64;
+}
+
+type FixedBitSetIter.Item = usize;
+
+/// Yields the next smallest set bit index, or `null` at the end.
+pub fn FixedBitSetIter.next(self: &mut Self): usize? {
+    while (self.cur_word == 0) {
+        if (self.word_idx >= self.words.len()) {
+            return null;
+        }
+        self.cur_word = self.words[self.word_idx];
+        self.word_idx += 1;
+    }
+    let bit = self.cur_word.trailing_zeros() as usize;
+    self.cur_word = self.cur_word & (self.cur_word - 1);
+    return (self.word_idx - 1) * 64 + bit;
+}

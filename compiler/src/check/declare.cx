@@ -184,6 +184,8 @@ pub struct C {
     m_unit: u32;
     m_member: u32;
     length: u64;
+    len_is_param: bool;
+    len_param: u32;
     depth: u32;
     pointee: bool;
     sc_name: ArrayList<u32>;
@@ -1162,6 +1164,7 @@ struct Generic {
     /// Template parameters: name id, flags (tp_ref | tp_const | tp_linear | tp_bounded).
     tp_name: ArrayList<u32>;
     tp_flags: ArrayList<u8>;
+    tp_const_type: ArrayList<u32>;
     /// Per template parameter its resolved bounds (bounds pass): marks (tpm_*), interfaces
     /// (i_if from 	p_if_first; each its written args in i_args).
     tp_marks: ArrayList<u8>;
@@ -1238,6 +1241,12 @@ struct Generic {
     /// Resolutions that set a C++ Type::spelling (alias use, target C scalar); body_type reads
     /// it (D-P3.200).
     spelled: u32;
+    /// Parametric array length expression nodes (0 = int_lit, 1 = param, 2 = neg, 3..6 = + - * /).
+    pl_kind: ArrayList<u8>;
+    pl_val: ArrayList<u64>;
+    pl_left: ArrayList<u32>;
+    pl_right: ArrayList<u32>;
+    pl_text: ArrayList<u32>;
 }
 
 const tp_ref: u8 = 1;
@@ -1266,6 +1275,7 @@ fn Generic.new(): Generic {
         ast_count: 0,
         tp_name: ArrayList<u32>.new(),
         tp_flags: ArrayList<u8>.new(),
+        tp_const_type: ArrayList<u32>.new(),
         tp_marks: ArrayList<u8>.new(),
         tp_if_first: ArrayList<u32>.new(),
         tp_if_count: ArrayList<u32>.new(),
@@ -1320,6 +1330,11 @@ fn Generic.new(): Generic {
         resolving: 0,
         rp_memo: ArrayList<u64>.new(),
         spelled: 0,
+        pl_kind: ArrayList<u8>.new(),
+        pl_val: ArrayList<u64>.new(),
+        pl_left: ArrayList<u32>.new(),
+        pl_right: ArrayList<u32>.new(),
+        pl_text: ArrayList<u32>.new(),
     };
 }
 
@@ -1328,6 +1343,7 @@ fn Generic.reset(self: &mut Generic) {
     self.ast_count = 0;
     self.tp_name.clear();
     self.tp_flags.clear();
+    self.tp_const_type.clear();
     self.tp_marks.clear();
     self.tp_if_first.clear();
     self.tp_if_count.clear();
@@ -1381,6 +1397,12 @@ fn Generic.reset(self: &mut Generic) {
     self.positions = 0;
     self.resolving = 0;
     self.rp_memo.clear();
+    self.spelled = 0;
+    self.pl_kind.clear();
+    self.pl_val.clear();
+    self.pl_left.clear();
+    self.pl_right.clear();
+    self.pl_text.clear();
 }
 
 pub fn C.new(): C {
@@ -1476,6 +1498,8 @@ pub fn C.new(): C {
         m_unit: 0,
         m_member: 0,
         length: 0,
+        len_is_param: false,
+        len_param: 0,
         depth: 0,
         pointee: false,
         sc_name: ArrayList<u32>.new(),
@@ -3630,8 +3654,21 @@ fn conditional_owner(c: &mut C, v: &View, root: u32, d: u32): u64 {
             for (var j: u32 = 0; same && j < heads; j += 1) {
                 let g = child(c, v, s, CxfTag.generics, j, ast::k_generic);
                 let h = child(c, v, d, CxfTag.statement_generics, j, ast::k_generic);
+                let g_const = g != 0 && view::has(v, g, CxfTag.const_type);
+                let h_const = h != 0 && view::has(v, h, CxfTag.const_type);
+                var const_ok = !g_const && !h_const;
+                if (g_const) {
+                    const_ok = h != 0 && view::count(v, h, CxfTag.bounds) == 0 &&
+                        !flag(v, h, CxfTag.linear) && !flag(v, h, CxfTag.ref);
+                    if (const_ok && h_const) {
+                        let gt = child(c, v, g, CxfTag.const_type, 0, ast::k_type);
+                        let ht = child(c, v, h, CxfTag.const_type, 0, ast::k_type);
+                        const_ok = gt != 0 && ht != 0 &&
+                            slice::eq<u8>(type_name(v, gt), type_name(v, ht));
+                    }
+                }
                 same = g != 0 && h != 0 && slice::eq<u8>(view::name(v, g), view::name(v, h)) &&
-                    !view::has(v, g, CxfTag.const_type);
+                    const_ok;
             }
             if (same) {
                 return ((pass as u64) << 32) | (i as u64 + 1);
@@ -4023,15 +4060,43 @@ fn adopt_owner_generics(c: &mut C, v: &View, root: u32, f: u32, member: bool): u
             }
         }
     }
-    // D1071: a bare re-spell (no bounds) reports through reject_explicit_owner_args.
+    // D1071: a bare re-spell (no bounds, no const type) reports through reject_explicit_owner_args.
     let bounded = view::count(v, f, CxfTag.owner_bounds);
-    var respell = bounded != 0;
+    var any_bounds = false;
+    var any_const = false;
     for (var i: u32 = 0; i < bounded; i += 1) {
         let b = child(c, v, f, CxfTag.owner_bounds, i, ast::k_generic);
-        respell = respell && b != 0 && view::count(v, b, CxfTag.bounds) == 0;
+        if (b != 0 && view::count(v, b, CxfTag.bounds) != 0) {
+            any_bounds = true;
+        }
+        if (b != 0 && view::has(v, b, CxfTag.const_type)) {
+            any_const = true;
+        }
     }
+    let respell = bounded != 0 && !any_bounds && !any_const;
     let bounds_start = view::num(v, f, CxfTag.owner_bounds_span, 0);
     let bounds_end = view::num(v, f, CxfTag.owner_bounds_span_end, 0);
+    if (bounded != 0 && !any_bounds && any_const) {
+        var any_linear = false;
+        if (params != 0) {
+            let pcount = view::count(v, params, CxfTag.generics);
+            for (var i: u32 = 0; i < pcount; i += 1) {
+                let gp = child(c, v, params, CxfTag.generics, i, ast::k_generic);
+                if (gp != 0 && flag(v, gp, CxfTag.linear)) {
+                    any_linear = true;
+                }
+            }
+        }
+        if (!any_linear) {
+            msg_start(c);
+            msg_text(c, "parameters come from `");
+            c.msg.extend_from_slice(owner);
+            msg_text(c, "`; write `fn ");
+            c.msg.extend_from_slice(name);
+            msg_text(c, "`");
+            return fail(c, "E0419", bounds_start, bounds_end);
+        }
+    }
     if (params == 0 && stmt_params == 0 && sealed != sealed_view && sealed != sealed_optional) {
         if (bounded != 0 && !respell) {
             msg_start(c);
@@ -4144,13 +4209,28 @@ fn owner_bounds_fit(c: &mut C, v: &View, f: u32, adopted: Slice<u32>): bool {
         let g = adopted[i];
         var owner_name = "T".bytes();
         var owner_linear = false;
+        var owner_const = false;
         if (g != 0) {
             owner_name = view::name(v, g);
             owner_linear = flag(v, g, CxfTag.linear);
+            owner_const = view::has(v, g, CxfTag.const_type);
         }
-        if (!slice::eq<u8>(view::name(v, w), owner_name) || view::has(v, w, CxfTag.const_type) ||
-            (flag(v, w, CxfTag.linear) && !owner_linear) || flag(v, w, CxfTag.ref) ||
-            view::has(v, w, CxfTag.fn_bound)) {
+        if (!slice::eq<u8>(view::name(v, w), owner_name) ||
+            flag(v, w, CxfTag.ref) || view::has(v, w, CxfTag.fn_bound)) {
+            return false;
+        }
+        if (owner_const) {
+            if (flag(v, w, CxfTag.linear) || view::count(v, w, CxfTag.bounds) != 0) {
+                return false;
+            }
+            if (view::has(v, w, CxfTag.const_type)) {
+                let gt = child(c, v, g, CxfTag.const_type, 0, ast::k_type);
+                let wt = child(c, v, w, CxfTag.const_type, 0, ast::k_type);
+                if (gt == 0 || wt == 0 || !slice::eq<u8>(type_name(v, gt), type_name(v, wt))) {
+                    return false;
+                }
+            }
+        } else if (view::has(v, w, CxfTag.const_type) || (flag(v, w, CxfTag.linear) && !owner_linear)) {
             return false;
         }
     }
@@ -4230,11 +4310,19 @@ fn fn_generics(c: &mut C, v: &View, f: u32): u8 {
             start = v.starts[g as usize];
             end = v.ends[g as usize];
             is_const = view::has(v, g, CxfTag.const_type);
-        }
-        if (is_const) {
-            msg_start(c);
-            msg_text(c, "const generic parameters are not checked yet");
-            return fail(c, "E0901", start, end);
+            if (is_const) {
+                let const_type = child(c, v, g, CxfTag.const_type, 0, ast::k_type);
+                if (!integer_type(v, const_type)) {
+                    let gname = view::name(v, g);
+                    msg_start(c);
+                    msg_text(c, "const parameter '");
+                    c.msg.extend_from_slice(gname);
+                    msg_text(c, "' needs an integer type (`const ");
+                    c.msg.extend_from_slice(gname);
+                    msg_text(c, ": usize`)");
+                    return fail(c, "E0102", start, end);
+                }
+            }
         }
         let id = c.g_names[first + i];
         let r = parameter_name(c, id, start, end, true);
@@ -4729,6 +4817,7 @@ fn record_unit(c: &mut C, v: &View, start: usize) {
             if (onode == sealed_onode) {
                 c.g.tp_name.push(c.names.intern("T".bytes()));
                 c.g.tp_flags.push(0);
+                c.g.tp_const_type.push(0);
                 c.g.tp_marks.push(0);
                 c.g.tp_if_first.push(c.g.bi_if.len() as u32);
                 c.g.tp_if_count.push(0);
@@ -5762,8 +5851,13 @@ fn record_params(c: &mut C, v: &View, node: u32) {
         if (flag(v, g, CxfTag.ref)) {
             flags |= tp_ref;
         }
+        var const_tid: u32 = 0;
         if (view::has(v, g, CxfTag.const_type)) {
             flags |= tp_const;
+            let ct = child(c, v, g, CxfTag.const_type, 0, ast::k_type);
+            if (ct != 0) {
+                const_tid = c.names.intern(type_name(v, ct));
+            }
         }
         if (flag(v, g, CxfTag.linear)) {
             flags |= tp_linear;
@@ -5773,6 +5867,7 @@ fn record_params(c: &mut C, v: &View, node: u32) {
         }
         c.g.tp_name.push(c.names.intern(view::name(v, g)));
         c.g.tp_flags.push(flags);
+        c.g.tp_const_type.push(const_tid);
         c.g.tp_marks.push(0);
         c.g.tp_if_first.push(c.g.bi_if.len() as u32);
         c.g.tp_if_count.push(0);
@@ -10450,9 +10545,14 @@ fn statement_target_type(c: &mut C, v: &View, d: u32): u8 {
             for (var i: usize = 0; i < tcount; i += 1) {
                 let sg = child(c, v, d, CxfTag.statement_generics, i as u32, ast::k_generic);
                 let tname_id = c.g.tp_name[first + i];
+                let t_is_const = (c.g.tp_flags[first + i] & tp_const) != 0;
+                var const_ok = !t_is_const && (sg == 0 || !view::has(v, sg, CxfTag.const_type));
+                if (t_is_const && sg != 0) {
+                    const_ok = view::count(v, sg, CxfTag.bounds) == 0 &&
+                        !flag(v, sg, CxfTag.linear) && !flag(v, sg, CxfTag.ref);
+                }
                 if (sg == 0 || !slice::eq<u8>(c.names.bytes_of(tname_id), view::name(v, sg)) ||
-                    (c.g.tp_flags[first + i] & tp_const) != 0 ||
-                    view::has(v, sg, CxfTag.const_type)) {
+                    !const_ok) {
                     msg_start(c);
                     msg_text(c, "conditional conformance parameter '");
                     if (sg != 0) {
@@ -10805,6 +10905,15 @@ pub fn sig_result(c: &mut C, k: u32): u32 {
 /// Fn record `k` returns `never`.
 pub fn sig_never(c: &mut C, k: u32): bool {
     return c.s.fs_never[k as usize] != 0;
+}
+
+/// Array `t` has a parametric constant length expression.
+pub fn array_is_param(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_array) {
+        return false;
+    }
+    let sec = c.types.second(t);
+    return sec != table::unsized && sec >= table::param_len_base;
 }
 
 /// TypeId `t`'s kind (types/table.cx k_*), operands.
@@ -11278,6 +11387,17 @@ pub fn fn_tparams(c: &mut C, k: u32): u32 {
 /// Pool type parameter `p`'s name id.
 pub fn tparam_name(c: &mut C, p: u32): u32 {
     return c.g.tp_name[p as usize];
+}
+
+pub fn tparam_const(c: &mut C, p: u32): bool {
+    return (p as usize) < c.g.tp_flags.len() && (c.g.tp_flags[p as usize] & tp_const) != 0;
+}
+
+pub fn tparam_const_type(c: &mut C, p: u32): u32 {
+    if ((p as usize) >= c.g.tp_const_type.len()) {
+        return 0;
+    }
+    return c.g.tp_const_type[p as usize];
 }
 
 /// Pool type parameter `p`: its tp_* flags | marks << 8 | interface bound count << 16
@@ -11828,15 +11948,6 @@ fn fn_pointer_impl(c: &mut C, k: u32, allow_generic: bool): u32 {
     if (!allow_generic && c.s.fn_tp_n[idx] != 0) {
         return 0;
     }
-    if (allow_generic && c.s.fn_tp_n[idx] != 0) {
-        let tp0 = c.s.fn_tp[idx] as usize;
-        let tpn = c.s.fn_tp_n[idx] as usize;
-        for (var i: usize = 0; i < tpn; i += 1) {
-            if ((c.g.tp_flags[tp0 + i] & tp_const) != 0) {
-                return 0;
-            }
-        }
-    }
     let fbits = c.s.fs_abi[idx];
     if ((fbits & 32) != 0) {
         return 0;
@@ -12332,7 +12443,14 @@ pub fn resolve_type_path(c: &mut C, u: u32, name: Slice<u8>, args: Slice<u32>): 
                                     for (var j: usize = 0; j < tp_n && can_inst; j += 1) {
                                         let flags = c.g.tp_flags[first + j];
                                         let arg = args[j];
-                                        if ((flags & tp_const) != 0 || is_void(c, arg) ||
+                                        let ak = c.types.kind(arg);
+                                        if ((flags & tp_const) != 0) {
+                                            if (ak != table::k_const && ak != table::k_param) {
+                                                can_inst = false;
+                                            }
+                                            continue;
+                                        }
+                                        if (ak == table::k_const || is_void(c, arg) ||
                                             ((flags & tp_bounded) != 0 && !self_args &&
                                              !tparam_plain(c, (first + j) as u32, arg, true, u,
                                                            no_index, 0)) ||
@@ -14182,7 +14300,7 @@ fn c_size_zero(c: &mut C, t: u32, depth: u32): u8 {
     }
     if (k == table::k_array) {
         let length = c.types.second(t);
-        if (length == table::unsized) {
+        if (length == table::unsized || length >= table::param_len_base) {
             return size_unknown;
         }
         if (length == 0) {
@@ -14770,7 +14888,7 @@ fn push_frame(c: &mut C, first: usize, count: usize, base: usize, bound: bool): 
     for (var i: usize = 0; i < count; i += 1) {
         let flags = c.g.tp_flags[first + i];
         var arg: u32 = 0;
-        if (bound && (flags & tp_const) == 0) {
+        if (bound) {
             arg = c.g.args[base + i];
         }
         var linear: u8 = 0;
@@ -15612,13 +15730,18 @@ fn resolve_shape(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
             if (x == 0) {
                 return stop;
             }
+            c.len_is_param = false;
             let folded = fold_length(c, v, x);
             if (folded != ok) {
                 return folded;
             }
+            if (c.len_is_param) {
+                c.rt = c.types.make(table::k_array, element, table::param_len_base + c.len_param);
+                return ok;
+            }
             length = c.length;
         }
-        if (length >= table::unsized as u64) {
+        if (length >= table::param_len_base as u64) {
             return punt(c, "array-length");
         }
         c.rt = c.types.make(table::k_array, element, length as u32);
@@ -16352,9 +16475,13 @@ fn simd_instance(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     if (x == 0) {
         return stop;
     }
+    c.len_is_param = false;
     let folded = fold_length(c, v, x);
     if (folded != ok) {
         return folded;
+    }
+    if (c.len_is_param) {
+        return punt(c, "array-length-param");
     }
     let lanes = c.length;
     let cs = v.starts[count_arg as usize];
@@ -16660,15 +16787,15 @@ fn self_instance(c: &mut C, n: usize): u8 {
     let base = c.g.args.len();
     for (var i: usize = 0; i < count; i += 1) {
         let flags = c.g.tp_flags[first + i];
+        let name = c.g.tp_name[first + i];
         if ((flags & tp_const) != 0) {
-            c.g.args.truncate(base);
-            return punt(c, "type-const-arg");
+            c.g.args.push(c.types.make(table::k_param, name, 0));
+            continue;
         }
         var r: u32 = 0;
         if ((flags & tp_ref) != 0) {
             r = 1;
         }
-        let name = c.g.tp_name[first + i];
         let arg = c.types.make(table::k_param, name, r);
         c.g.args.push(arg);
     }
@@ -17450,6 +17577,204 @@ fn result_positions(c: &mut C, t: u32): u64 {
     return count;
 }
 
+fn const_arg_fits_type(c: &mut C, val: u64, neg: bool, const_type_id: u32,
+                       pname_id: u32, owner_name: Slice<u8>, start: u32, end: u32): bool {
+    if (const_type_id == 0) {
+        return true;
+    }
+    var signed = false;
+    var w: u32 = 0;
+    {
+        let tname = c.names.bytes_of(const_type_id);
+        signed = tname.len() != 0 && tname[0] == b'i';
+        w = bits(tname);
+    }
+    var ok_range = false;
+    if (!signed) {
+        if (!neg || val == 0) {
+            if (w == 8) {
+                ok_range = val <= 255;
+            } else if (w == 16) {
+                ok_range = val <= 65535;
+            } else if (w == 32) {
+                ok_range = val <= 4294967295;
+            } else {
+                ok_range = true;
+            }
+        }
+    } else {
+        var max_pos: u64 = 0x7fffffffffffffff;
+        if (w == 8) {
+            max_pos = 127;
+        } else if (w == 16) {
+            max_pos = 32767;
+        } else if (w == 32) {
+            max_pos = 2147483647;
+        }
+        if (neg && val != 0) {
+            ok_range = val <= max_pos + 1;
+        } else {
+            ok_range = val <= max_pos;
+        }
+    }
+    if (ok_range) {
+        return true;
+    }
+    msg_start(c);
+    msg_text(c, "constant argument ");
+    if (neg && val != 0) {
+        c.msg.push(b'-');
+    }
+    number(&mut c.msg, val);
+    msg_text(c, " for '");
+    c.msg.extend_from_slice(c.names.bytes_of(pname_id));
+    msg_text(c, "' does not fit in ");
+    c.msg.extend_from_slice(c.names.bytes_of(const_type_id));
+    msg_text(c, " in '");
+    c.msg.extend_from_slice(owner_name);
+    c.msg.push(b'\'');
+    fail(c, "E0102", start, end);
+    return false;
+}
+
+fn make_const_arg_tid(c: &mut C, val: u64, neg: bool): u32 {
+    var text = ArrayList<u8>.new();
+    let is_neg = neg && val != 0;
+    if (is_neg) {
+        text.push(b'-');
+    }
+    number(&mut text, val);
+    let tid = c.names.intern(text.as_slice());
+    return c.types.make(table::k_const, tid, bit(is_neg) as u32);
+}
+
+fn resolve_const_scope(c: &mut C, id: u32, pname_id: u32, owner_name: Slice<u8>,
+                       start: u32, end: u32, out_tid: &mut u32): u8 {
+    for (var k = c.sc_name.len(); k > c.g.sc_base; k -= 1) {
+        let idx = k - 1;
+        if (c.sc_name[idx] == id) {
+            if (c.sc_const[idx] == 0) {
+                msg_start(c);
+                msg_text(c, "constant parameter '");
+                c.msg.extend_from_slice(c.names.bytes_of(pname_id));
+                msg_text(c, "' of '");
+                c.msg.extend_from_slice(owner_name);
+                msg_text(c, "' takes a constant, not a type");
+                return fail(c, "E0102", start, end);
+            }
+            if (idx < c.g.sc_bound.len() && c.g.sc_bound[idx] != 0) {
+                *out_tid = c.g.sc_bound[idx];
+            } else {
+                *out_tid = c.types.make(table::k_param, id, 0);
+            }
+            return ok;
+        }
+    }
+    return 255;
+}
+
+fn resolve_const_arg(c: &mut C, v: &View, w: u32, const_type_id: u32,
+                     pname_id: u32, owner_name: Slice<u8>): u8 {
+    let ws = v.starts[w as usize];
+    let we = v.ends[w as usize];
+    if (view::has(v, w, CxfTag.value)) {
+        let x = child(c, v, w, CxfTag.value, 0, ast::k_expr);
+        if (x == 0) {
+            return stop;
+        }
+        let sub = v.subs[x as usize];
+        if (sub == e_name) {
+            let name = view::name(v, x);
+            var has_dot = false;
+            for (var i: usize = 0; i < name.len(); i += 1) {
+                if (name[i] == b'.') {
+                    has_dot = true;
+                }
+            }
+            if (!has_dot) {
+                var out_tid: u32 = 0;
+                let nid = c.names.intern(name);
+                let sr = resolve_const_scope(c, nid, pname_id, owner_name, ws, we, &mut out_tid);
+                if (sr != 255) {
+                    c.rt = out_tid;
+                    return sr;
+                }
+            }
+        }
+        var target_expr = x;
+        var neg = false;
+        if (sub == e_unary && slice::eq<u8>(view::name(v, x), "-".bytes())) {
+            let inner = child(c, v, x, CxfTag.args, 0, ast::k_expr);
+            if (inner == 0) {
+                return stop;
+            }
+            if (v.subs[inner as usize] == e_integer && view::num(v, inner, CxfTag.literal, 0) == 0) {
+                target_expr = inner;
+                neg = true;
+            }
+        }
+        if (v.subs[target_expr as usize] == e_integer && view::num(v, target_expr, CxfTag.literal, 0) == 0) {
+            var val: u64 = 0;
+            if (!parse_const_int(view::name(v, target_expr), &mut val)) {
+                msg_start(c);
+                msg_text(c, "constant argument integer literal overflows u64");
+                return fail(c, "E0102", ws, we);
+            }
+            if (!const_arg_fits_type(c, val, neg, const_type_id, pname_id, owner_name, ws, we)) {
+                return poison;
+            }
+            c.rt = make_const_arg_tid(c, val, neg);
+            return ok;
+        }
+        c.len_is_param = false;
+        let fr = fold_length(c, v, x);
+        if (fr != ok) {
+            return fr;
+        }
+        if (c.len_is_param) {
+            msg_start(c);
+            msg_text(c, "arithmetic in const generic arguments is not checked yet");
+            return fail(c, "E0901", ws, we);
+        }
+        if (!const_arg_fits_type(c, c.length, false, const_type_id, pname_id, owner_name, ws, we)) {
+            return poison;
+        }
+        c.rt = make_const_arg_tid(c, c.length, false);
+        return ok;
+    }
+    let at = child(c, v, w, CxfTag.type_, 0, ast::k_type);
+    if (at == 0) {
+        return stop;
+    }
+    if (v.subs[at as usize] != ast::ty_named || view::has(v, at, CxfTag.args) ||
+        view::num(v, at, CxfTag.form, 0) != 0) {
+        msg_start(c);
+        msg_text(c, "constant parameter '");
+        c.msg.extend_from_slice(c.names.bytes_of(pname_id));
+        msg_text(c, "' of '");
+        c.msg.extend_from_slice(owner_name);
+        msg_text(c, "' takes a constant, not a type");
+        return fail(c, "E0102", ws, we);
+    }
+    let name = type_name(v, at);
+    var has_dot = false;
+    for (var i: usize = 0; i < name.len(); i += 1) {
+        if (name[i] == b'.') {
+            has_dot = true;
+        }
+    }
+    if (!has_dot) {
+        var out_tid: u32 = 0;
+        let nid = c.names.intern(name);
+        let sr = resolve_const_scope(c, nid, pname_id, owner_name, ws, we, &mut out_tid);
+        if (sr != 255) {
+            c.rt = out_tid;
+            return sr;
+        }
+    }
+    return punt(c, "type-const-arg");
+}
+
 // instantiate_type: `Name<..>` in a field type (`t` has args; g.args is free from its length).
 fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     let name = view::name(v, t);
@@ -17581,15 +17906,27 @@ fn instantiate(c: &mut C, v: &View, t: u32, start: u32, end: u32): u8 {
     var concrete = true;
     for (var i: usize = 0; i < count; i += 1) {
         let flags = c.g.tp_flags[first + i];
-        if ((flags & tp_const) != 0) {
-            return punt(c, "type-const-arg");
-        }
         let w = child(c, v, list, CxfTag.item, i as u32, ast::k_type_argument);
         if (w == 0) {
             return stop;
         }
         let ws = v.starts[w as usize];
         let we = v.ends[w as usize];
+        if ((flags & tp_const) != 0) {
+            if (a != 0) {
+                return punt(c, "type-const-arg");
+            }
+            let cr = resolve_const_arg(c, v, w, c.g.tp_const_type[first + i],
+                                       c.g.tp_name[first + i], name);
+            if (cr != ok) {
+                c.g.args.truncate(base);
+                return cr;
+            }
+            let arg = c.rt;
+            concrete = concrete && !mentions_param(c, arg);
+            c.g.args.push(arg);
+            continue;
+        }
         if (view::has(v, w, CxfTag.value)) {
             msg_start(c);
             msg_text(c, "type parameter '");
@@ -18664,7 +19001,7 @@ fn plain_size(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): b
     }
     if (k == table::k_array) {
         let length = c.types.second(t);
-        if (length == table::unsized) {
+        if (length == table::unsized || length >= table::param_len_base) {
             return false;
         }
         let e = c.types.operand(t);
@@ -18758,7 +19095,7 @@ fn lay_part(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 
         return lay_punt;
     }
     let k = c.types.kind(t);
-    if (k == table::k_param) {
+    if (k == table::k_param || k == table::k_const) {
         return lay_empty;
     }
     if (k == table::k_scalar) {
@@ -18811,7 +19148,7 @@ fn lay_part(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 
     }
     if (k == table::k_array) {
         let length = c.types.second(t);
-        if (length == table::unsized) {
+        if (length == table::unsized || length >= table::param_len_base) {
             return lay_empty;
         }
         var es: u64 = 0;
@@ -19110,7 +19447,7 @@ pub fn zero_valid(c: &mut C, t: u32, depth: u32): bool {
     }
     if (k == table::k_array) {
         let element = c.types.operand(t);
-        return c.types.second(t) != table::unsized && zero_valid(c, element, depth + 1);
+        return c.types.second(t) < table::param_len_base && zero_valid(c, element, depth + 1);
     }
     if (k == table::k_optional) {
         let element = c.types.operand(t);
@@ -19535,6 +19872,120 @@ fn assoc_find(c: &mut C, x: usize, key: u32, match_args: bool, args: Slice<u32>)
     return no_index;
 }
 
+fn subst_param_len(c: &mut C, tp_first: u32, tp_count: u32, args: Slice<u32>, src_kind: u8,
+                   base: usize, pl: u32, is_param: &mut bool, out_val: &mut u64): u32 {
+    let kind = c.g.pl_kind[pl as usize];
+    if (kind == 0) {
+        *is_param = false;
+        *out_val = c.g.pl_val[pl as usize];
+        return pl;
+    }
+    if (kind == 1) {
+        let pname = c.g.pl_left[pl as usize];
+        for (var i: u32 = 0; i < tp_count; i += 1) {
+            if (c.g.tp_name[(tp_first + i) as usize] == pname) {
+                var bound_arg: u32 = 0;
+                if (src_kind == 0) {
+                    bound_arg = c.g.i_arg_pool[base + i as usize];
+                } else if (src_kind == 1) {
+                    bound_arg = c.g.args[base + i as usize];
+                } else if (src_kind == 2) {
+                    bound_arg = c.q.args[base + i as usize];
+                } else {
+                    bound_arg = args[i as usize];
+                }
+                if (c.types.kind(bound_arg) == table::k_const) {
+                    if (c.types.second(bound_arg) != 0) {
+                        return no_index;
+                    }
+                    var v64: u64 = 0;
+                    if (!parse_const_int(c.names.bytes_of(c.types.operand(bound_arg)), &mut v64)) {
+                        return no_index;
+                    }
+                    *is_param = false;
+                    *out_val = v64;
+                    return 0;
+                }
+                if (c.types.kind(bound_arg) == table::k_param) {
+                    *is_param = true;
+                    return make_param_len(c, 1, 0, c.types.operand(bound_arg), 0);
+                }
+            }
+        }
+        *is_param = true;
+        return pl;
+    }
+    if (kind == 2) {
+        var lp = false;
+        var lv: u64 = 0;
+        let ln = subst_param_len(c, tp_first, tp_count, args, src_kind, base,
+                                 c.g.pl_left[pl as usize], &mut lp, &mut lv);
+        if (ln == no_index) {
+            return no_index;
+        }
+        if (lp) {
+            *is_param = true;
+            return make_param_len(c, 2, 0, ln, 0);
+        }
+        if (lv != 0) {
+            return no_index;
+        }
+        *is_param = false;
+        *out_val = 0;
+        return 0;
+    }
+    var lp = false;
+    var lv: u64 = 0;
+    let ln = subst_param_len(c, tp_first, tp_count, args, src_kind, base,
+                             c.g.pl_left[pl as usize], &mut lp, &mut lv);
+    if (ln == no_index) {
+        return no_index;
+    }
+    var rp = false;
+    var rv: u64 = 0;
+    let rn = subst_param_len(c, tp_first, tp_count, args, src_kind, base,
+                             c.g.pl_right[pl as usize], &mut rp, &mut rv);
+    if (rn == no_index) {
+        return no_index;
+    }
+    if (lp || rp) {
+        var lnode = ln;
+        if (!lp) {
+            lnode = make_param_len(c, 0, lv, 0, 0);
+        }
+        var rnode = rn;
+        if (!rp) {
+            rnode = make_param_len(c, 0, rv, 0, 0);
+        }
+        *is_param = true;
+        return make_param_len(c, kind, 0, lnode, rnode);
+    }
+    let max: u64 = 0xffffffffffffffff;
+    if (kind == 3) {
+        if (lv > max - rv) {
+            return no_index;
+        }
+        *out_val = lv + rv;
+    } else if (kind == 4) {
+        if (lv < rv) {
+            return no_index;
+        }
+        *out_val = lv - rv;
+    } else if (kind == 5) {
+        if (rv != 0 && lv > max / rv) {
+            return no_index;
+        }
+        *out_val = lv * rv;
+    } else {
+        if (rv == 0) {
+            return no_index;
+        }
+        *out_val = lv / rv;
+    }
+    *is_param = false;
+    return 0;
+}
+
 fn subst_args(c: &mut C, tp_first: u32, tp_count: u32, args: Slice<u32>, src_kind: u8,
               base: usize, t: u32, depth: u32): u32 {
     if (t == 0 || depth > 32) {
@@ -19634,7 +20085,25 @@ fn subst_args(c: &mut C, tp_first: u32, tp_count: u32, args: Slice<u32>, src_kin
         if (m1 == 0) {
             return 0;
         }
-        return c.types.make(k, m1, sec);
+        var next_sec = sec;
+        if (k == table::k_array && sec != table::unsized && sec >= table::param_len_base) {
+            var is_param = false;
+            var out_val: u64 = 0;
+            let next_pl = subst_param_len(c, tp_first, tp_count, args, src_kind, base,
+                                          sec - table::param_len_base, &mut is_param, &mut out_val);
+            if (next_pl == no_index) {
+                return 0;
+            }
+            if (is_param) {
+                next_sec = table::param_len_base + next_pl;
+            } else {
+                if (out_val >= table::param_len_base as u64) {
+                    return 0;
+                }
+                next_sec = out_val as u32;
+            }
+        }
+        return c.types.make(k, m1, next_sec);
     }
     return 0;
 }
@@ -20568,6 +21037,9 @@ fn mentions_param(c: &mut C, t: u32): bool {
     if (k == table::k_param) {
         return true;
     }
+    if (k == table::k_array && array_is_param(c, t)) {
+        return true;
+    }
     if (k == table::k_struct || k == table::k_enum) {
         let i = instance_of(c, t);
         return i != 0 && c.g.i_params[i - 1] == 1;
@@ -21074,9 +21546,54 @@ const e_name: u8 = 3;
 const e_unary: u8 = 5;
 const e_binary: u8 = 6;
 
-// checker.cpp fold_length_value (`c.length`): integer literals, this module's const items with
-// a literal value (s6), `-` and `+ - * /` over them. Calls, layout queries, dotted / imported
-// names, const parameters and computed constants punt.
+fn append_pl_text(c: &mut C, pl: u32, out: &mut ArrayList<u8>) {
+    let tid = c.g.pl_text[pl as usize];
+    out.extend_from_slice(c.names.bytes_of(tid));
+}
+
+fn make_param_len(c: &mut C, kind: u8, val: u64, left: u32, right: u32): u32 {
+    var text = ArrayList<u8>.new();
+    if (kind == 0) {
+        number(&mut text, val);
+    } else if (kind == 1) {
+        text.extend_from_slice(c.names.bytes_of(left));
+    } else if (kind == 2) {
+        text.extend_from_slice("(-".bytes());
+        append_pl_text(c, left, &mut text);
+        text.push(b')');
+    } else {
+        text.push(b'(');
+        append_pl_text(c, left, &mut text);
+        if (kind == 3) {
+            text.extend_from_slice(" + ".bytes());
+        } else if (kind == 4) {
+            text.extend_from_slice(" - ".bytes());
+        } else if (kind == 5) {
+            text.extend_from_slice(" * ".bytes());
+        } else {
+            text.extend_from_slice(" / ".bytes());
+        }
+        append_pl_text(c, right, &mut text);
+        text.push(b')');
+    }
+    let tid = c.names.intern(text.as_slice());
+    for (var i: usize = 0; i < c.g.pl_kind.len(); i += 1) {
+        if (c.g.pl_kind[i] == kind && c.g.pl_val[i] == val &&
+            c.g.pl_left[i] == left && c.g.pl_right[i] == right && c.g.pl_text[i] == tid) {
+            return i as u32;
+        }
+    }
+    let idx = c.g.pl_kind.len() as u32;
+    c.g.pl_kind.push(kind);
+    c.g.pl_val.push(val);
+    c.g.pl_left.push(left);
+    c.g.pl_right.push(right);
+    c.g.pl_text.push(tid);
+    return idx;
+}
+
+// checker.cpp fold_length_value (`c.length` or `c.len_is_param`/`c.len_param`): integer literals,
+// this module's const items, const parameters, and `-` / `+ - * /` over them.
 fn fold_length(c: &mut C, v: &View, x: u32): u8 {
     let start = v.starts[x as usize];
     let end = v.ends[x as usize];
@@ -21094,12 +21611,21 @@ fn fold_length(c: &mut C, v: &View, x: u32): u8 {
             if (a == 0) {
                 return punt(c, "array-length");
             }
+            c.len_is_param = false;
             let r = fold_length(c, v, a);
             if (r != ok) {
                 return r;
             }
+            let left_is_param = c.len_is_param;
+            let left_param = c.len_param;
             let left = c.length;
             if (unary_minus) {
+                if (left_is_param) {
+                    c.len_is_param = true;
+                    c.len_param = make_param_len(c, 2, 0, left_param, 0);
+                    return ok;
+                }
+                c.len_is_param = false;
                 c.length = 0;
                 if (left != 0) {
                     return length_invalid(c, "negative result", start, end);
@@ -21110,11 +21636,36 @@ fn fold_length(c: &mut C, v: &View, x: u32): u8 {
             if (b == 0) {
                 return punt(c, "array-length");
             }
+            c.len_is_param = false;
             let rb = fold_length(c, v, b);
             if (rb != ok) {
                 return rb;
             }
+            let right_is_param = c.len_is_param;
+            let right_param = c.len_param;
             let right = c.length;
+            if (left_is_param || right_is_param) {
+                var lp = left_param;
+                if (!left_is_param) {
+                    lp = make_param_len(c, 0, left, 0, 0);
+                }
+                var rp = right_param;
+                if (!right_is_param) {
+                    rp = make_param_len(c, 0, right, 0, 0);
+                }
+                var kind: u8 = 3;
+                if (op[0] == b'-') {
+                    kind = 4;
+                } else if (op[0] == b'*') {
+                    kind = 5;
+                } else if (op[0] == b'/') {
+                    kind = 6;
+                }
+                c.len_is_param = true;
+                c.len_param = make_param_len(c, kind, 0, lp, rp);
+                return ok;
+            }
+            c.len_is_param = false;
             let max: u64 = 0xffffffffffffffff;
             if (op[0] == b'+') {
                 if (left > max - right) {
@@ -21229,9 +21780,35 @@ fn length_name(c: &mut C, v: &View, x: u32, start: u32, end: u32): u8 {
         }
     }
     let id = c.names.intern(name);
-    for (var i: usize = 0; i < c.sc_name.len(); i += 1) {
-        if (c.sc_name[i] == id) {
-            return punt(c, "array-length-param");
+    for (var i = c.sc_name.len(); i > 0; i -= 1) {
+        let idx = i - 1;
+        if (c.sc_name[idx] == id) {
+            if (c.sc_const[idx] == 0) {
+                return punt(c, "array-length-param");
+            }
+            if (idx < c.g.sc_bound.len() && c.g.sc_bound[idx] != 0) {
+                let b = c.g.sc_bound[idx];
+                if (c.types.kind(b) == table::k_const) {
+                    if (c.types.second(b) != 0) {
+                        return length_invalid(c, "negative result", start, end);
+                    }
+                    var v64: u64 = 0;
+                    if (!parse_const_int(c.names.bytes_of(c.types.operand(b)), &mut v64)) {
+                        return punt(c, "array-length-param");
+                    }
+                    c.len_is_param = false;
+                    c.length = v64;
+                    return ok;
+                }
+                if (c.types.kind(b) == table::k_param) {
+                    c.len_is_param = true;
+                    c.len_param = make_param_len(c, 1, 0, c.types.operand(b), 0);
+                    return ok;
+                }
+            }
+            c.len_is_param = true;
+            c.len_param = make_param_len(c, 1, 0, id, 0);
+            return ok;
         }
     }
     if (imported_kind(c, name) != 0) {
@@ -21315,9 +21892,10 @@ fn const_literal(c: &mut C, v: &View, k: u32): u8 {
         saved_reason.extend_from_slice(c.punt_reason.as_slice());
         c.punt = false;
         c.depth += 1;
+        c.len_is_param = false;
         let fr = fold_length(c, v, x);
         c.depth -= 1;
-        let bad_fold = fr != ok || c.punt || c.diag_count != saved_count;
+        let bad_fold = fr != ok || c.len_is_param || c.punt || c.diag_count != saved_count;
         c.errors = saved_errors;
         c.diag_count = saved_count;
         c.diag_text.truncate(saved_len);
@@ -21484,7 +22062,8 @@ fn references_borrowing(c: &mut C, t: u32): bool {
 fn type_text(c: &mut C, t: u32) {
     let k = c.types.kind(t);
     let a = c.types.operand(t);
-    if ((k >= table::k_struct && k <= table::k_scalar) || k == table::k_fn || k == table::k_dyn) {
+    if ((k >= table::k_struct && k <= table::k_scalar) || k == table::k_fn || k == table::k_dyn ||
+        k == table::k_const) {
         c.tname.extend_from_slice(c.names.bytes_of(a));
         return;
     }
@@ -21532,7 +22111,11 @@ fn type_text(c: &mut C, t: u32) {
         c.tname.push(b'[');
         let length = c.types.second(t);
         if (length != table::unsized) {
-            number(&mut c.tname, length as u64);
+            if (length >= table::param_len_base) {
+                c.tname.extend_from_slice(c.names.bytes_of(c.g.pl_text[(length - table::param_len_base) as usize]));
+            } else {
+                number(&mut c.tname, length as u64);
+            }
         }
         c.tname.push(b']');
     } else if (k == table::k_result) {
@@ -21565,6 +22148,10 @@ fn display_type(c: &mut C, t: u32): bool {
             }
         }
         c.msg.push(b')');
+        return true;
+    }
+    if (k == table::k_const) {
+        c.msg.extend_from_slice(c.names.bytes_of(a));
         return true;
     }
     if (k >= table::k_struct && k <= table::k_scalar) {
@@ -21663,7 +22250,11 @@ fn display_type(c: &mut C, t: u32): bool {
         c.msg.push(b'[');
         let length = c.types.second(t);
         if (length != table::unsized) {
-            number(&mut c.msg, length as u64);
+            if (length >= table::param_len_base) {
+                c.msg.extend_from_slice(c.names.bytes_of(c.g.pl_text[(length - table::param_len_base) as usize]));
+            } else {
+                number(&mut c.msg, length as u64);
+            }
         }
         c.msg.push(b']');
         return true;
@@ -22010,6 +22601,7 @@ pub fn push_const_for_scope(c: &mut C, v: &View, unit: u32, scope: u32, scope_n:
             let at = (scope + i) as usize;
             let tp_n = c.g.tp_name[at];
             let tp_fl = c.g.tp_flags[at];
+            let tp_ct = c.g.tp_const_type[at];
             let tp_mk = c.g.tp_marks[at];
             let tp_iff = c.g.tp_if_first[at];
             let tp_ifc = c.g.tp_if_count[at];
@@ -22017,6 +22609,7 @@ pub fn push_const_for_scope(c: &mut C, v: &View, unit: u32, scope: u32, scope_n:
             let tp_fk = c.g.tp_fn_kind[at];
             c.g.tp_name.push(tp_n);
             c.g.tp_flags.push(tp_fl);
+            c.g.tp_const_type.push(tp_ct);
             c.g.tp_marks.push(tp_mk);
             c.g.tp_if_first.push(tp_iff);
             c.g.tp_if_count.push(tp_ifc);
@@ -22042,6 +22635,7 @@ pub fn push_const_for_scope(c: &mut C, v: &View, unit: u32, scope: u32, scope_n:
     }
     c.g.tp_name.push(p_name);
     c.g.tp_flags.push(flags);
+    c.g.tp_const_type.push(0);
     c.g.tp_marks.push(0);
     c.g.tp_if_first.push(c.g.bi_if.len() as u32);
     c.g.tp_if_count.push(0);

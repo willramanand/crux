@@ -29,7 +29,11 @@ pub const k_fn: u8 = 13;
 /// An Interface referent (`&I`, `&Fn(A): R`, `own FnOnce(..)`): a = its C++ Type name id
 /// (`module.I` / `Fn(..)`), b = 0; a closure one keeps its signature parts like a k_fn.
 pub const k_dyn: u8 = 14;
+/// A concrete const generic argument (operand a = interned decimal text id, b = 1 if negative).
+pub const k_const: u8 = 15;
 pub const unsized: u32 = 0xffffffff;
+/// Array `second` >= `param_len_base` (and < `unsized`) encodes a parametric length expression id.
+pub const param_len_base: u32 = 0x80000000;
 
 /// TypeId k (1-based) = (kinds[k - 1], ab[k - 1] >> 32, ab[k - 1] & 0xffffffff); 0 = no type.
 /// Open addressing over `slots` (0 = empty, else an id), kept at most half full.

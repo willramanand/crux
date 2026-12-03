@@ -13667,6 +13667,34 @@ fn try_static_fn_value(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool):
 // Non-local bare name resolution (`e_name` in expression & hint): scalar / float constants,
 // module `static` / `extern C` globals, function pointer values, or unknown identifier (`E0100`).
 fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: bool): u32 {
+    let name = text(b, cx, v, e);
+    if (b.g_tp_n != 0) {
+        let nid = declare::find_name(cx, name);
+        if (nid != 0) {
+            for (var i: u32 = b.g_tp_n; i > 0; i -= 1) {
+                let tp = b.g_tp + (i - 1);
+                if (declare::tparam_name(cx, tp) == nid && declare::tparam_const(cx, tp)) {
+                    let ctid = declare::tparam_const_type(cx, tp);
+                    let cname = declare::name_text(cx, ctid);
+                    var ct = t_none;
+                    for (var k: u32 = t_void; k <= t_f64; k += 1) {
+                        if (slice::eq<u8>(cname, type_name(k))) {
+                            ct = k;
+                            break;
+                        }
+                    }
+                    if (ct == t_none) {
+                        punt(b, "const-param-type".bytes());
+                        return t_none;
+                    }
+                    if (!for_hint) {
+                        set_type(b, e, ct);
+                    }
+                    return ct;
+                }
+            }
+        }
+    }
     let c = module_constant(b, cx, v, e);
     if (c != 0) {
         let ct = constant_type(v, c);
@@ -13683,7 +13711,6 @@ fn bare_name(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, for_hint: b
         }
         return ct;
     }
-    let name = text(b, cx, v, e);
     if (!declare::has_symbol(cx, b.unit_index, name)) {
         declare::unit_const_query(cx, b.unit_index, b.unit_index, name);
         let cstat = declare::unit_const_status(cx);
@@ -16008,7 +16035,7 @@ fn subscript(b: &mut B, cx: &mut C, v: &View, e: u32) {
     } else {
         declare::type_second(cx, id) as u64
     };
-    if ((simd_base || length != table::unsized as u64) &&
+    if ((simd_base || (length != table::unsized as u64 && length < table::param_len_base as u64)) &&
         (cflag(b, a1) == c_wide ||
          (cflag(b, a1) == c_int && cvalue(b, a1) >= 0 &&
           cvalue(b, a1) as u64 >= length))) {
@@ -18597,7 +18624,8 @@ fn plain_bits(cx: &mut C, t: u32, depth: u32): bool {
     let k = declare::type_kind(cx, t);
     if (k == table::k_array) {
         let inner = declare::type_operand(cx, t);
-        return declare::type_second(cx, t) != table::unsized && plain_bits(cx, inner, depth + 1);
+        return declare::type_second(cx, t) != table::unsized && !declare::array_is_param(cx, t) &&
+               plain_bits(cx, inner, depth + 1);
     }
     if (k != table::k_scalar) {
         return false;

@@ -1,0 +1,305 @@
+/// Fixed-capacity stack/inline list with zero heap allocations (R5c.6, D-R5c.15).
+/// Users import it through the facade: `import std::collection::InlineList;`.
+module std::collection::inline_list;
+
+import std::iter;
+import std::memory;
+import std::ops;
+import std::slice;
+
+/// Pointer spellings for `transmute` across `Uninit<T[N]>`.
+type ElemPtr<linear T> = T*;
+type ConstElemPtr<linear T> = const T*;
+
+/// Error returned by fallible `InlineList` insertion when the buffer has reached capacity `N`.
+pub struct Full impl ops::Eq {}
+
+/// All `Full` values are identical.
+pub fn Full.eq(self: &Self, other: &Self): bool {
+    return true;
+}
+
+/// A fixed-capacity list storing up to `N` elements inline (`Uninit<T[N]>`).
+/// Never allocates heap memory. A linear `T` makes `InlineList<T, N>` linear too: its elements
+/// must be removed and consumed, then `destroy_empty()` ends the empty container.
+pub struct InlineList<linear T, const N: usize> impl ops::Index, ops::IndexMut {
+    data: memory::Uninit<T[N]>;
+    length: usize;
+}
+
+/// Share invariant: through `&InlineList<T, N>` only initialized slots `0..len()` are read.
+InlineList<T: Share, const N: usize> impl unsafe Share;
+
+/// Transfer invariant: the buffer owns its `0..len()` elements exclusively and moves them bitwise.
+InlineList<T: Transfer, const N: usize> impl unsafe Transfer;
+
+/// ReloadSafe invariant: no DLL-local code pointers exist when `T: ReloadSafe`.
+InlineList<T: ReloadSafe, const N: usize> impl unsafe ReloadSafe;
+
+type InlineList.Output = T;
+
+fn elem_ptr<linear T, const N: usize>(data: &InlineList<T, N>): const T* {
+    unsafe {
+        return memory::transmute<ConstElemPtr<T>>(data.data.as_ptr());
+    }
+}
+
+fn elem_mut_ptr<linear T, const N: usize>(data: &mut InlineList<T, N>): T* {
+    unsafe {
+        return memory::transmute<ElemPtr<T>>(data.data.as_mut_ptr());
+    }
+}
+
+/// An empty fixed-capacity list with space for `N` elements inline.
+pub fn InlineList.new(): Self {
+    return InlineList<T, N> { data: memory::Uninit<T[N]>.new(), length: 0, };
+}
+
+/// The number of elements currently stored.
+pub fn InlineList.len(self: &Self): usize {
+    return self.length;
+}
+
+/// The fixed capacity `N`.
+pub fn InlineList.capacity(self: &Self): usize {
+    return N;
+}
+
+/// Number of free slots remaining before reaching capacity `N`.
+pub fn InlineList.remaining(self: &Self): usize {
+    return N - self.length;
+}
+
+/// True when the list holds zero elements.
+pub fn InlineList.is_empty(self: &Self): bool {
+    return self.length == 0;
+}
+
+/// True when `len() == capacity()`.
+pub fn InlineList.is_full(self: &Self): bool {
+    return self.length == N;
+}
+
+/// Appends `value`. Traps (`P0009`) if the list is already full (`len() == N`).
+pub fn InlineList.push(self: &mut Self, value: T) {
+    assert(self.length < N, "InlineList: push on a full list");
+    unsafe {
+        elem_mut_ptr(self).add(self.length).write(move value);
+    }
+    self.length += 1;
+}
+
+/// Appends `value` if room remains, else drops `value` and returns `Full` (D-R5c.15).
+pub fn InlineList<T, const N: usize>.try_push(self: &mut Self, value: T) fails Full {
+    if (self.length >= N) {
+        return err(Full {});
+    }
+    unsafe {
+        elem_mut_ptr(self).add(self.length).write(move value);
+    }
+    self.length += 1;
+    return ok();
+}
+
+/// Removes and returns the last element, or `null` when empty.
+pub fn InlineList.pop(self: &mut Self): T? {
+    if (self.length == 0) {
+        return null;
+    }
+    self.length -= 1;
+    unsafe {
+        return elem_mut_ptr(self).add(self.length).read();
+    }
+}
+
+/// Shared reference to element `i`, or `null` if out of bounds.
+pub fn InlineList.get(self: &Self, i: usize): &T? from self {
+    if (i >= self.length) {
+        return null;
+    }
+    unsafe {
+        return &*elem_ptr(self).add(i);
+    }
+}
+
+/// Mutable reference to element `i`, or `null` if out of bounds.
+pub fn InlineList.get_mut(self: &mut Self, i: usize): &mut T? from self {
+    if (i >= self.length) {
+        return null;
+    }
+    unsafe {
+        return &mut *elem_mut_ptr(self).add(i);
+    }
+}
+
+/// Shared reference to the first element, or `null` when empty.
+pub fn InlineList.first(self: &Self): &T? from self {
+    return self.get(0);
+}
+
+/// Shared reference to the last element, or `null` when empty.
+pub fn InlineList.last(self: &Self): &T? from self {
+    if (self.length == 0) {
+        return null;
+    }
+    return self.get(self.length - 1);
+}
+
+/// Shifts `index..length` one slot right and writes `value` at `index`.
+fn InlineList.place(self: &mut Self, index: usize, value: T) {
+    let base = elem_mut_ptr(self);
+    unsafe {
+        let at = base.add(index);
+        if (index < self.length) {
+            memory::copy(at.cast_const(), at.add(1), self.length - index);
+        }
+        at.write(move value);
+    }
+    self.length += 1;
+}
+
+/// Inserts `value` at `index`, shifting trailing elements right. Panics if `index > len()` or full.
+pub fn InlineList.insert(self: &mut Self, index: usize, value: T) {
+    assert(index <= self.length, "InlineList: insert index out of range");
+    assert(self.length < N, "InlineList: insert on a full list");
+    self.place(index, move value);
+}
+
+/// Inserts `value` at `index`; drops `value` and returns `Full` if already full. Panics if `index > len()`.
+pub fn InlineList<T, const N: usize>.try_insert(self: &mut Self, index: usize, value: T) fails Full {
+    assert(index <= self.length, "InlineList: insert index out of range");
+    if (self.length >= N) {
+        return err(Full {});
+    }
+    self.place(index, move value);
+    return ok();
+}
+
+/// Removes and returns element `index`, shifting trailing elements left. Panics unless `index < len()`.
+pub fn InlineList.remove(self: &mut Self, index: usize): T {
+    assert(index < self.length, "InlineList: remove index out of range");
+    self.length -= 1;
+    let base = elem_mut_ptr(self);
+    unsafe {
+        let at = base.add(index);
+        let value = at.read();
+        if (index < self.length) {
+            memory::copy(at.add(1).cast_const(), at, self.length - index);
+        }
+        return move value;
+    }
+}
+
+/// Removes and returns element `index` by swapping in the last element in O(1). Panics unless `index < len()`.
+pub fn InlineList.swap_remove(self: &mut Self, index: usize): T {
+    assert(index < self.length, "InlineList: swap_remove index out of range");
+    self.length -= 1;
+    let base = elem_mut_ptr(self);
+    unsafe {
+        let at = base.add(index);
+        let value = at.read();
+        if (index != self.length) {
+            memory::copy_nonoverlapping(base.add(self.length).cast_const(), at, 1);
+        }
+        return move value;
+    }
+}
+
+/// Keeps the first `n` elements and drops the rest, first to last. No effect if `n >= len()`.
+pub fn InlineList<T, const N: usize>.truncate(self: &mut Self, n: usize) {
+    if (n >= self.length) {
+        return;
+    }
+    let end = self.length;
+    self.length = n;
+    let base = elem_mut_ptr(self);
+    var i = n;
+    while (i < end) {
+        unsafe {
+            let gone = base.add(i).read();
+        }
+        i += 1;
+    }
+}
+
+/// Drops all elements, first to last, leaving capacity `N` ready for reuse.
+pub fn InlineList<T, const N: usize>.clear(self: &mut Self) {
+    self.truncate(0);
+}
+
+/// Shared slice view of initialized elements.
+pub fn InlineList<T, const N: usize>.as_slice(self: &Self): Slice<T> from self {
+    unsafe {
+        return Slice.from_raw_parts(self, elem_ptr(self), self.length);
+    }
+}
+
+/// Mutable slice view of initialized elements.
+pub fn InlineList<T, const N: usize>.as_mut_slice(self: &mut Self): SliceMut<T> from self {
+    let p = elem_mut_ptr(self);
+    let n = self.length;
+    unsafe {
+        return SliceMut.from_raw_parts_mut(self, p, n);
+    }
+}
+
+/// Iterator over shared element references.
+pub fn InlineList<T, const N: usize>.iter(self: &Self): slice::SliceIter<T> from self {
+    return self.as_slice().iter();
+}
+
+/// Iterator over mutable element references.
+pub fn InlineList<T, const N: usize>.iter_mut(self: &mut Self): slice::SliceIterMut<T> from self {
+    return self.as_mut_slice().iter_mut();
+}
+
+InlineList<T: ops::Eq, const N: usize> impl ops::Eq;
+
+/// Element-wise equality over initialized elements.
+pub fn InlineList<T: ops::Eq, const N: usize>.eq(self: &Self, other: &Self): bool {
+    if (self.length != other.length) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < self.length) {
+        if (!self[i].eq(&other[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// `list[i]`: panics unless `i < len()`.
+pub fn InlineList.index(self: &Self, i: usize): &T from self {
+    assert(i < self.length, "InlineList: index out of bounds");
+    unsafe {
+        return &*elem_ptr(self).add(i);
+    }
+}
+
+/// `list[i] = v`, `&mut list[i]`: panics unless `i < len()`.
+pub fn InlineList.index_mut(self: &mut Self, i: usize): &mut T from self {
+    assert(i < self.length, "InlineList: index out of bounds");
+    unsafe {
+        return &mut *elem_mut_ptr(self).add(i);
+    }
+}
+
+/// Consumes an empty `InlineList` (required to terminate a list of linear `T`). Panics unless empty.
+pub fn InlineList.destroy_empty(self: Self) {
+    assert(self.length == 0, "InlineList: destroy_empty on a non-empty list");
+}
+
+/// Drops initialized elements `0..len()` in order; uninitialized slots past `len()` are untouched.
+drop fn InlineList(self: &mut Self) {
+    let base = elem_mut_ptr(self);
+    var i: usize = 0;
+    while (i < self.length) {
+        unsafe {
+            let gone = base.add(i).read();
+        }
+        i += 1;
+    }
+    self.length = 0;
+}

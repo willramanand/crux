@@ -1891,34 +1891,6 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
 // c5 slice 7 (D484): a const argument of a generic type's instance (`Buf<u8, 4>`) is kept in
 // the instance's args as a Named type spelled by its decimal value (no type name starts with
 // a digit or '-'), so names, link names and lookups treat it like any other argument.
-bool const_argument(const Type& t) {
-    if (t.form != Type::Named) {
-        return false;
-    }
-    const auto& n = t.name;
-    return !n.empty() && (n[0] == '-' || (n[0] >= '0' && n[0] <= '9'));
-}
-Wide const_argument_value(const Type& t) {
-    const std::string text = t.name.str();
-    const bool negative = text[0] == '-';
-    Wide value = 0;
-    for (size_t i = negative ? 1 : 0; i < text.size(); ++i) {
-        value = value * 10 + (text[i] - '0');
-    }
-    return negative ? -value : value;
-}
-std::string const_argument_text(Wide value) {
-    const bool negative = value < 0;
-    if (negative) {
-        value = -value;
-    }
-    std::string digits;
-    do {
-        digits.insert(digits.begin(), static_cast<char>('0' + static_cast<int>(value % 10)));
-        value /= 10;
-    } while (value != 0);
-    return negative ? "-" + digits : digits;
-}
 // The const parameter `name` in scope (a generic type's own fields or an instance's), if any.
 const GenericParam* const_parameter(const Program& program, std::string_view name) {
     if (!program.type_parameters) {
@@ -1937,6 +1909,20 @@ const GenericParam* const_parameter(const Program& program, std::string_view nam
 // Set when a fold reached a template's own const parameter (placeholder 1): arithmetic over it
 // is checked per instance, not on the template (`u8[N - 2]` is valid for N >= 2).
 thread_local bool fold_placeholder = false;
+// Set when resolving `std::memory::Uninit<T>`'s type argument or field (`never_drops = true`):
+// `Uninit<T[N]>` provides uninitialized raw storage without ever constructing or dropping a
+// linear-element array value.
+thread_local bool allow_uninit_linear_array = false;
+struct UninitLinearArrayScope {
+    bool saved;
+    explicit UninitLinearArrayScope(bool enable)
+        : saved(std::exchange(allow_uninit_linear_array, allow_uninit_linear_array || enable)) {}
+    UninitLinearArrayScope(const UninitLinearArrayScope&) = delete;
+    UninitLinearArrayScope& operator=(const UninitLinearArrayScope&) = delete;
+    ~UninitLinearArrayScope() {
+        allow_uninit_linear_array = saved;
+    }
+};
 // Top-level fold entries clear the flag and restore it on exit, so a fold that reaches a bare
 // const-parameter leaf (no Unary / Binary around it) never leaks the flag into a later fold.
 struct PlaceholderScope {
@@ -1953,6 +1939,7 @@ struct PlaceholderScope {
 using Bindings = std::vector<std::optional<Type>>;
 bool mentions_type_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.form == Type::Array && t.length_expr != nullptr) ||
            (t.element && mentions_type_parameter(*t.element)) ||
            (t.error && mentions_type_parameter(*t.error)) ||
            (t.params && std::ranges::any_of(
@@ -2002,7 +1989,17 @@ Type substitute_generic_params(Program& program, const std::vector<GenericParam>
                             substitute_generic_params(program, generics, *t.error, bound));
     }
     if (t.form == Type::Array) {
-        return Type::array(std::move(element), t.length, t.length_text);
+        return substitute_array_length(
+            program, std::move(element), t,
+            [&](std::string_view param_name) -> const Type* {
+                for (size_t i = 0; i < generics.size() && i < bound.size(); ++i) {
+                    if (generics[i].name == param_name && bound[i]) {
+                        return &*bound[i];
+                    }
+                }
+                return nullptr;
+            },
+            nullptr, t.length_expr ? t.length_expr->span : Span{});
     }
     return Type::compose(t.form, std::move(element));
 }
@@ -2070,7 +2067,143 @@ const Function* ready_const_fn(Program& program, Unit& unit, const std::string& 
     }
     return nullptr;
 }
-Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+struct LengthFold {
+    Wide value = 0;
+    std::unique_ptr<Expr> expr;
+};
+std::unique_ptr<Expr> make_length_int(Wide value, Span span) {
+    auto out = std::make_unique<Expr>();
+    out->kind = Expr::Integer;
+    out->span = span;
+    out->text = const_argument_text(value);
+    out->constant = value;
+    return out;
+}
+std::unique_ptr<Expr> make_length_name(std::string name, Span span) {
+    auto out = std::make_unique<Expr>();
+    out->kind = Expr::Name;
+    out->span = span;
+    out->text = std::move(name);
+    return out;
+}
+std::unique_ptr<Expr> make_length_unary(std::string op, std::unique_ptr<Expr> inner, Span span) {
+    auto out = std::make_unique<Expr>();
+    out->kind = Expr::Unary;
+    out->span = span;
+    out->text = std::move(op);
+    out->args.push_back(std::move(inner));
+    return out;
+}
+std::unique_ptr<Expr> make_length_binary(std::string op, std::unique_ptr<Expr> lhs,
+                                         std::unique_ptr<Expr> rhs, Span span) {
+    auto out = std::make_unique<Expr>();
+    out->kind = Expr::Binary;
+    out->span = span;
+    out->text = std::move(op);
+    out->args.push_back(std::move(lhs));
+    out->args.push_back(std::move(rhs));
+    return out;
+}
+template <typename FailFn>
+Wide eval_length_binary(Wide a, Wide b, std::string_view op, const FailFn& invalid) {
+    const Wide limit = (Wide{1} << 64) - 1;
+    if (op == "+") {
+        if (a + b > limit) {
+            invalid("overflow");
+        }
+        return a + b;
+    }
+    if (op == "-") {
+        if (a < b) {
+            invalid("negative result");
+        }
+        return a - b;
+    }
+    if (op == "*") {
+        if (b != 0 && a > limit / b) {
+            invalid("overflow");
+        }
+        return a * b;
+    }
+    if (b == 0) {
+        invalid("division by zero");
+    }
+    return a / b;
+}
+std::optional<Wide> find_checked_int_constant(Program& program, Unit& unit, const std::string& name,
+                                              Span span, const LocalNames* locals,
+                                              const char* context, bool require_found) {
+    auto& source = *unit.source;
+    const auto root = name.substr(0, name.find('.'));
+    if (locals && (*locals)(root)) {
+        if (!require_found) {
+            return std::nullopt;
+        }
+        source.fail("E0102",
+                    std::string(context) + " name const items; '" + root + "' is a local binding",
+                    span);
+    }
+    if (name.find('.') != std::string::npos) {
+        bool parameter = false;
+        each_named_parameter(program.type_parameters, root, [&](const GenericParam& p) {
+            parameter = parameter || !p.const_type;
+        });
+        if (parameter) {
+            if (!require_found) {
+                return std::nullopt;
+            }
+            source.fail("E0901",
+                        "an associated constant '" + name +
+                            "' as an array length in a generic body is not supported yet "
+                            "(lengths fold before instances); use a concrete type's "
+                            "constant, or a slice",
+                        span);
+        }
+    }
+    Module* target = &unit.module;
+    std::string member = name;
+    if (auto selected = module_member(program, unit, name)) {
+        target = selected->first;
+        member = selected->second;
+    } else if (name.find('.') != std::string::npos && find_constant(unit.module, name)) {
+        // R4-11: a concrete conformance's `const S.N` is a module constant named "S.N".
+    } else if (name.find('.') != std::string::npos) {
+        if (!require_found) {
+            return std::nullopt;
+        }
+        source.fail("E0110",
+                    std::string("unknown module qualification in ") + context + " '" + name + "'",
+                    span);
+    }
+    if (const Constant* found = find_constant(*target, member)) {
+        const Constant& constant = *found;
+        if (target != &unit.module && !constant.public_symbol) {
+            source.fail("E0111", "constant '" + name + "' is private to module " + target->name,
+                        span);
+        }
+        refuse_std_internal(program, unit, *target, member, name, span);
+        if (constant.poisoned) {
+            throw Poisoned{};
+        }
+        if (!constant.expr->constant) {
+            source.fail("E0102",
+                        std::string(context) + " constant '" + name +
+                            "' must be declared before use with an integer value",
+                        span);
+        }
+        if (!constant.type.integer()) {
+            source.fail("E0102",
+                        std::string(context) + " constant '" + name + "' must have an integer type",
+                        span);
+        }
+        return *constant.expr->constant;
+    }
+    if (require_found) {
+        source.fail("E0100", "unknown constant '" + name + "' in " + context, span);
+    }
+    return std::nullopt;
+}
+LengthFold fold_length_node(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     auto& source = *unit.source;
     auto invalid = [&](const std::string& what) {
         source.fail("E0501", "invalid array length arithmetic: " + what, e.span);
@@ -2122,7 +2255,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             }
             previous_digit = true;
         }
-        return value;
+        return {value, nullptr};
     }
     case Expr::Name: {
         if (const auto* p = const_parameter(program, e.text)) {
@@ -2130,88 +2263,34 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             // leaf) folds a placeholder 1 so `T[N]` checks its element type once.
             if (!const_argument(p->type)) {
                 fold_placeholder = true;
-                return 1;
+                return {1, make_length_name(p->name, e.span)};
             }
             const Wide value = const_argument_value(p->type);
             if (value < 0) {
                 invalid("const parameter '" + e.text + "' is negative");
             }
-            return value;
+            return {value, nullptr};
         }
-        const auto root = e.text.substr(0, e.text.find('.'));
-        if (locals && (*locals)(root)) {
-            source.fail("E0102",
-                        "array lengths name const items; '" + root + "' is a local binding",
-                        e.span);
+        const Wide value =
+            *find_checked_int_constant(program, unit, e.text, e.span, locals, "array length", true);
+        if (value < 0) {
+            invalid("constant '" + e.text + "' is negative");
         }
-        if (e.text.find('.') != std::string::npos) {
-            // D1015: `T.NAME` (R4-11 associated const) folds per instance, but lengths fold
-            // once on the generic body (no per-instance array types yet) -> refuse precisely.
-            // Checked first: a type parameter shadows a same-named type's `const S.N`.
-            bool parameter = false;
-            each_named_parameter(program.type_parameters, root, [&](const GenericParam& p) {
-                parameter = parameter || !p.const_type;
-            });
-            if (parameter) {
-                source.fail("E0901",
-                            "an associated constant '" + e.text +
-                                "' as an array length in a generic body is not supported yet "
-                                "(lengths fold before instances); use a concrete type's "
-                                "constant, or a slice",
-                            e.span);
-            }
-        }
-        Module* target = &unit.module;
-        std::string member = e.text;
-        if (auto selected = module_member(program, unit, e.text)) {
-            target = selected->first;
-            member = selected->second;
-        } else if (e.text.find('.') != std::string::npos && find_constant(unit.module, e.text)) {
-            // R4-11: a concrete conformance's `const S.N` is a module constant named "S.N".
-        } else if (e.text.find('.') != std::string::npos) {
-            source.fail("E0110", "unknown module qualification in array length '" + e.text + "'",
-                        e.span);
-        }
-        if (const Constant* found = find_constant(*target, member)) {
-            const Constant& constant = *found;
-            if (target != &unit.module && !constant.public_symbol) {
-                source.fail("E0111",
-                            "constant '" + e.text + "' is private to module " + target->name,
-                            e.span);
-            }
-            refuse_std_internal(program, unit, *target, member, e.text, e.span);
-            if (constant.poisoned) {
-                throw Poisoned{};
-            }
-            if (!constant.expr->constant) {
-                source.fail("E0102",
-                            "array length constant '" + e.text +
-                                "' must be declared before use with an integer value",
-                            e.span);
-            }
-            if (!constant.type.integer()) {
-                source.fail("E0102",
-                            "array length constant '" + e.text + "' must have an integer type",
-                            e.span);
-            }
-            const Wide value = *constant.expr->constant;
-            if (value < 0) {
-                invalid("constant '" + e.text + "' is negative");
-            }
-            return value;
-        }
-        source.fail("E0100", "unknown constant '" + e.text + "' in array length", e.span);
+        return {value, nullptr};
     }
     case Expr::Unary:
         if (e.text == "-") {
             const bool outer = std::exchange(fold_placeholder, false);
-            const Wide value = fold_length_value(program, unit, *e.args[0], locals);
+            LengthFold child = fold_length_node(program, unit, *e.args[0], locals);
             const bool parametric = fold_placeholder;
             fold_placeholder = outer || parametric;
-            if (value != 0 && !parametric) {
+            if (child.expr) {
+                return {0, make_length_unary("-", std::move(child.expr), e.span)};
+            }
+            if (child.value != 0 && !parametric) {
                 invalid("negative result");
             }
-            return 0;
+            return {0, nullptr};
         }
         break;
     case Expr::Binary: {
@@ -2220,35 +2299,19 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             break;
         }
         const bool outer = std::exchange(fold_placeholder, false);
-        const Wide a = fold_length_value(program, unit, *e.args[0], locals);
-        const Wide b = fold_length_value(program, unit, *e.args[1], locals);
+        LengthFold a = fold_length_node(program, unit, *e.args[0], locals);
+        LengthFold b = fold_length_node(program, unit, *e.args[1], locals);
         const bool parametric = fold_placeholder;
         fold_placeholder = outer || parametric;
+        if (a.expr || b.expr) {
+            auto lhs = a.expr ? std::move(a.expr) : make_length_int(a.value, e.args[0]->span);
+            auto rhs = b.expr ? std::move(b.expr) : make_length_int(b.value, e.args[1]->span);
+            return {1, make_length_binary(op, std::move(lhs), std::move(rhs), e.span)};
+        }
         if (parametric) {
-            return 1; // template placeholder: the instance folds the real length
+            return {1, nullptr};
         }
-        if (op == "+") {
-            if (a + b > limit) {
-                invalid("overflow");
-            }
-            return a + b;
-        }
-        if (op == "-") {
-            if (a < b) {
-                invalid("negative result");
-            }
-            return a - b;
-        }
-        if (op == "*") {
-            if (b != 0 && a > limit / b) {
-                invalid("overflow");
-            }
-            return a * b;
-        }
-        if (b == 0) {
-            invalid("division by zero");
-        }
-        return a / b;
+        return {eval_length_binary(a.value, b.value, op, invalid), nullptr};
     }
     case Expr::Call:
         if (const auto query = layout_query_name(program, unit, e)) {
@@ -2268,7 +2331,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             const Type t =
                 resolve_type(program, unit, (*e.type_args)[0].type, (*e.type_args)[0].span, locals);
             if (*query == "offset_of") {
-                return Wide(offset_path(program, unit, t, e));
+                return {Wide(offset_path(program, unit, t, e)), nullptr};
             }
             if (!e.args.empty()) {
                 source.fail("E0102", "memory::" + *query + "<T>() takes no arguments", e.span);
@@ -2282,7 +2345,8 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                                 ">() is not a constant here (a sized, concrete type is needed)",
                             e.span);
             }
-            return Wide(*query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid));
+            return {Wide(*query == "size_of" ? types.alloc_size(*laid) : types.alignment(*laid)),
+                    nullptr};
         }
         if (const Function* f = ready_const_fn(program, unit, e.text)) {
             // L-7 slice 3: a const fn whose body is checked runs here (body-local types).
@@ -2295,7 +2359,14 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             std::vector<Wide> values;
             values.reserve(e.args.size());
             for (const auto& arg : e.args) {
-                values.push_back(fold_length_value(program, unit, *arg, locals));
+                LengthFold folded = fold_length_node(program, unit, *arg, locals);
+                if (folded.expr) {
+                    source.fail("E0901",
+                                "const fn calls in array lengths cannot depend on a const "
+                                "generic parameter yet",
+                                arg->span);
+                }
+                values.push_back(folded.value);
             }
             // L-7 slice 6 review: a generic const fn (`u8[stride_of<T>()]`) runs per instance
             // with the same template-keyed resolver and hooks as const items.
@@ -2325,7 +2396,7 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
             if (!outcome.value) {
                 source.fail("E0835", "array length: " + outcome.error, e.span);
             }
-            return *outcome.value;
+            return {*outcome.value, nullptr};
         }
         [[fallthrough]];
     case Expr::MethodCall:
@@ -2341,6 +2412,9 @@ Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalN
                 "+ - * /",
                 e.span);
 }
+Wide fold_length_value(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
+    return fold_length_node(program, unit, e, locals).value;
+}
 uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNames* locals) {
     const PlaceholderScope placeholder_scope;
     const Wide value = fold_length_value(program, unit, e, locals);
@@ -2350,6 +2424,22 @@ uint64_t fold_length(Program& program, Unit& unit, const Expr& e, const LocalNam
                           e.span);
     }
     return static_cast<uint64_t>(value);
+}
+Type resolve_array_type(Program& program, Unit& unit, Type element, const Expr& length_expr,
+                        const LocalNames* locals) {
+    const PlaceholderScope placeholder_scope;
+    LengthFold folded = fold_length_node(program, unit, length_expr, locals);
+    if (folded.expr) {
+        std::shared_ptr<const Expr> shared_expr = std::move(folded.expr);
+        Type made = Type::array(std::move(element), 1, canonical_length_text(*shared_expr));
+        made.length_expr = std::move(shared_expr);
+        return made;
+    }
+    if (folded.value > Wide{INT64_MAX}) {
+        unit.source->fail("E0002", "array length exceeds 2^63 - 1 elements (64-bit signed index)",
+                          length_expr.span);
+    }
+    return Type::array(std::move(element), static_cast<uint64_t>(folded.value));
 }
 Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
                   const LocalNames* locals = nullptr);
@@ -2460,7 +2550,12 @@ void canonical_type_text(const Type& t, std::string& out) {
         }
     }
     if (t.form == Type::Array) {
-        out += 'A' + std::to_string(t.length) + ':';
+        if (t.length_expr) {
+            out += "AE" + std::to_string(t.length_text.size()) + ':';
+            out.append(t.length_text);
+        } else {
+            out += 'A' + std::to_string(t.length) + ':';
+        }
     }
     if (t.element) {
         canonical_type_text(*t.element, out);
@@ -2469,8 +2564,137 @@ void canonical_type_text(const Type& t, std::string& out) {
         canonical_type_text(*t.error, out);
     }
 }
+LengthFold substitute_length_node(const Expr& e,
+                                  const std::function<const Type*(std::string_view)>& lookup,
+                                  Source* source) {
+    auto invalid = [&](const std::string& what) -> void {
+        const std::string msg = "invalid array length arithmetic: " + what;
+        if (source) {
+            source->fail("E0501", msg, e.span);
+        }
+        throw std::runtime_error(msg);
+    };
+    switch (e.kind) {
+    case Expr::Integer:
+        return {*e.constant, nullptr};
+    case Expr::Name:
+        if (const Type* bound = lookup(e.text)) {
+            if (const_argument(*bound)) {
+                const Wide value = const_argument_value(*bound);
+                if (value < 0) {
+                    invalid("const parameter '" + e.text + "' is negative");
+                }
+                return {value, nullptr};
+            }
+            if (bound->form == Type::Parameter) {
+                return {1, make_length_name(bound->name.str(), e.span)};
+            }
+        }
+        return {1, make_length_name(e.text, e.span)};
+    case Expr::Unary: {
+        LengthFold inner = substitute_length_node(*e.args[0], lookup, source);
+        if (inner.expr) {
+            return {0, make_length_unary(e.text, std::move(inner.expr), e.span)};
+        }
+        if (inner.value != 0) {
+            invalid("negative result");
+        }
+        return {0, nullptr};
+    }
+    case Expr::Binary: {
+        LengthFold a = substitute_length_node(*e.args[0], lookup, source);
+        LengthFold b = substitute_length_node(*e.args[1], lookup, source);
+        if (a.expr || b.expr) {
+            auto lhs = a.expr ? std::move(a.expr) : make_length_int(a.value, e.args[0]->span);
+            auto rhs = b.expr ? std::move(b.expr) : make_length_int(b.value, e.args[1]->span);
+            return {1, make_length_binary(e.text, std::move(lhs), std::move(rhs), e.span)};
+        }
+        return {eval_length_binary(a.value, b.value, e.text, invalid), nullptr};
+    }
+    default:
+        return {1, make_length_name(e.text, e.span)};
+    }
+}
 } // namespace
 } // namespace crux
+bool crux::const_argument(const Type& t) {
+    if (t.form != Type::Named) {
+        return false;
+    }
+    const auto& n = t.name;
+    return !n.empty() && (n[0] == '-' || (n[0] >= '0' && n[0] <= '9'));
+}
+crux::Wide crux::const_argument_value(const Type& t) {
+    const std::string text = t.name.str();
+    const bool negative = text[0] == '-';
+    Wide value = 0;
+    for (size_t i = negative ? 1 : 0; i < text.size(); ++i) {
+        value = value * 10 + (text[i] - '0');
+    }
+    return negative ? -value : value;
+}
+std::string crux::const_argument_text(Wide value) {
+    const bool negative = value < 0;
+    if (negative) {
+        value = -value;
+    }
+    std::string digits;
+    do {
+        digits.insert(digits.begin(), static_cast<char>('0' + static_cast<int>(value % 10)));
+        value /= 10;
+    } while (value != 0);
+    return negative ? "-" + digits : digits;
+}
+std::string crux::canonical_length_text(const Expr& expr) {
+    switch (expr.kind) {
+    case Expr::Integer:
+        return expr.constant ? const_argument_text(*expr.constant) : expr.text;
+    case Expr::Name:
+        return expr.text;
+    case Expr::Unary:
+        return "(" + expr.text + canonical_length_text(*expr.args[0]) + ")";
+    case Expr::Binary:
+        return "(" + canonical_length_text(*expr.args[0]) + " " + expr.text + " " +
+               canonical_length_text(*expr.args[1]) + ")";
+    default:
+        return expr.text;
+    }
+}
+crux::Type crux::rebuild_array_type(Type element, const Type& template_array) {
+    if (!template_array.length_expr) {
+        return Type::array(std::move(element), template_array.length, template_array.length_text);
+    }
+    Type made =
+        Type::array(std::move(element), 1, canonical_length_text(*template_array.length_expr));
+    made.length_expr = template_array.length_expr;
+    return made;
+}
+crux::Type crux::substitute_array_length(const Program& program, Type element,
+                                         const Type& array_type,
+                                         const std::function<const Type*(std::string_view)>& lookup,
+                                         Source* source, Span span) {
+    if (!array_type.length_expr) {
+        return Type::array(std::move(element), array_type.length, array_type.length_text);
+    }
+    Source* err_source =
+        source ? source : (!program.units.empty() ? program.units[0]->source : nullptr);
+    const Span use_span = (span.start != 0 || span.end != 0) ? span : array_type.length_expr->span;
+    LengthFold folded = substitute_length_node(*array_type.length_expr, lookup, err_source);
+    if (folded.expr) {
+        std::shared_ptr<const Expr> shared_expr = std::move(folded.expr);
+        Type made = Type::array(std::move(element), 1, canonical_length_text(*shared_expr));
+        made.length_expr = std::move(shared_expr);
+        return made;
+    }
+    if (folded.value > Wide{INT64_MAX}) {
+        const std::string msg = "array length exceeds 2^63 - 1 elements (64-bit signed index)";
+        if (err_source) {
+            err_source->fail("E0002", msg, use_span);
+        }
+        throw std::runtime_error(msg);
+    }
+    return Type::array(std::move(element), static_cast<uint64_t>(folded.value));
+}
 std::string crux::instance_link_name(const std::string& base, const std::vector<Type>& args) {
     std::string text = "crux-instance-1\n" + std::to_string(args.size()) + ';';
     for (const auto& argument : args) {
@@ -3057,6 +3281,7 @@ bool type_mentions_parameter(const Type& t) {
     // RF2.d.6 (F-035): `ArenaList<&Fn(&mut Pass<T>)>` is parametric through the Fn leaf's
     // params, so a generic body's clone substitutes it.
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.form == Type::Array && t.length_expr != nullptr) ||
            (t.element && type_mentions_parameter(*t.element)) ||
            (t.error && type_mentions_parameter(*t.error)) ||
            ((t.signature_leaf() || t.is_tuple_type()) &&
@@ -3396,9 +3621,23 @@ class InstanceNesting {
         --program.instance_nesting;
     }
 };
+Type const_arg_range_check(Source& source, const GenericParam& param, const std::string& owner,
+                           Wide value, Span span) {
+    const Type& want = *param.const_type;
+    const auto bits = static_cast<int>(want.bits());
+    const Wide low = want.signed_int() ? -(Wide{1} << (bits - 1)) : Wide{0};
+    const Wide high = want.signed_int() ? (Wide{1} << (bits - 1)) - 1 : (Wide{1} << bits) - 1;
+    if (value < low || value > high) {
+        source.fail("E0102",
+                    "const argument " + const_argument_text(value) + " is out of range for '" +
+                        param.name + ": " + want.name + "' of '" + owner + "'",
+                    span);
+    }
+    return Type{const_argument_text(value)};
+}
 // D484: the argument for `const N: usize`: an integer literal (optionally `-`), folded like an
-// array length and range-checked against N's type, or an enclosing const parameter (`Buf<T, N>`
-// in Buf's own fields). A type there is E0102.
+// array length and range-checked against N's type, an integer const item (`CAP`, `mod::CAP`), or
+// an enclosing const parameter (`Buf<T, N>`). A type there is E0102.
 Type const_type_argument(Program& program, Unit& unit, const GenericParam& param,
                          const std::string& owner, const TypeArgument& written,
                          const LocalNames* locals) {
@@ -3416,6 +3655,11 @@ Type const_type_argument(Program& program, Unit& unit, const GenericParam& param
                 }
                 return enclosing->type;
             }
+            if (const auto found =
+                    find_checked_int_constant(program, unit, t.name.str(), written.span, locals,
+                                              "const generic argument", false)) {
+                return const_arg_range_check(source, param, owner, *found, written.span);
+            }
         }
         source.fail("E0102",
                     "const parameter '" + param.name + "' of '" + owner +
@@ -3424,25 +3668,19 @@ Type const_type_argument(Program& program, Unit& unit, const GenericParam& param
     }
     const Expr& e = *written.value;
     const bool negative = e.kind == Expr::Unary && e.text == "-";
-    Wide value = 0;
+    LengthFold folded;
     {
         const PlaceholderScope placeholder_scope;
-        value = fold_length_value(program, unit, negative ? *e.args[0] : e, locals);
+        folded = fold_length_node(program, unit, negative ? *e.args[0] : e, locals);
     }
-    if (negative) {
-        value = -value;
-    }
-    const Type& want = *param.const_type;
-    const auto bits = static_cast<int>(want.bits());
-    const Wide low = want.signed_int() ? -(Wide{1} << (bits - 1)) : Wide{0};
-    const Wide high = want.signed_int() ? (Wide{1} << (bits - 1)) - 1 : (Wide{1} << bits) - 1;
-    if (value < low || value > high) {
-        source.fail("E0102",
-                    "const argument " + const_argument_text(value) + " is out of range for '" +
-                        param.name + ": " + want.name + "' of '" + owner + "'",
+    if (folded.expr) {
+        source.fail("E0901",
+                    "const generic arguments cannot compute arithmetic on enclosing const "
+                    "parameters yet; pass the const parameter directly",
                     written.span);
     }
-    return Type{const_argument_text(value)};
+    const Wide value = negative ? -folded.value : folded.value;
+    return const_arg_range_check(source, param, owner, value, written.span);
 }
 // AX (D-C250): a type name other languages use -> a note naming the Crux spelling, or null.
 const char* foreign_type_note(std::string_view name) {
@@ -3536,6 +3774,9 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                                   "' takes a type, not a constant",
                               written[i].span);
         }
+        const bool uninit_arg =
+            structure && is_memory_module(structure->module_name) && structure->name == "Uninit";
+        const UninitLinearArrayScope uninit_scope(uninit_arg);
         auto arg = written[i].resolved
                        ? written[i].type
                        : resolve_type(program, unit, written[i].type, written[i].span, locals);
@@ -4290,7 +4531,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                             return Type::result(std::move(element), map(*t.error));
                         }
                         if (t.form == Type::Array) {
-                            return Type::array(std::move(element), t.length, t.length_text);
+                            return rebuild_array_type(std::move(element), t);
                         }
                         return Type::compose(t.form, std::move(element));
                     };
@@ -4301,6 +4542,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                     }
                     return;
                 }
+                const UninitLinearArrayScope uninit_scope(instance.type.traits->never_drops);
                 for (size_t i = 0; i < structure->fields.size(); ++i) {
                     const auto& field = structure->fields[i];
                     auto resolved = resolve_type(program, *structure->generic_unit,
@@ -4662,9 +4904,9 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
             return Type::array(std::move(element), Type::unsized);
         }
         // Parsed lengths carry an expression; internally composed array types are resolved.
-        const auto length =
-            type.length_expr ? fold_length(program, unit, *type.length_expr, locals) : type.length;
-        return Type::array(std::move(element), length);
+        return type.length_expr ? resolve_array_type(program, unit, std::move(element),
+                                                     *type.length_expr, locals)
+                                : Type::array(std::move(element), type.length);
     }
     if (type.form == Type::Optional) {
         auto element = resolve_type(program, unit, *type.element, span, locals);
@@ -5036,7 +5278,7 @@ Type resolve_type(Program& program, Unit& unit, const Type& type, Span span,
         if (program.instance_nesting > 0) {
             // A field of an instance being made: its layout (and `own L<T>?` reaches the
             // pointee's) is not measured yet, settle_pending_instances checks it.
-            program.deferred_storage.push_back({resolved, span, &unit});
+            program.deferred_storage.push_back({resolved, span, &unit, allow_uninit_linear_array});
             return resolved;
         }
         validate_array_storage(program, *unit.source, resolved, span);
@@ -5443,7 +5685,7 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
                     return Type::result(std::move(element), map(*t.error));
                 }
                 if (t.form == Type::Array) {
-                    return Type::array(std::move(element), t.length, t.length_text);
+                    return rebuild_array_type(std::move(element), t);
                 }
                 return Type::compose(t.form, std::move(element));
             };
@@ -5510,7 +5752,7 @@ static void reproject_instance_fields(Program& program) {
                 return Type::result(std::move(element), map(*t.error));
             }
             if (t.form == Type::Array) {
-                return Type::array(std::move(element), t.length, t.length_text);
+                return rebuild_array_type(std::move(element), t);
             }
             return Type::compose(t.form, std::move(element));
         };
@@ -6089,7 +6331,8 @@ bool holds_linear_parameter(const Program& program, const Type& type) {
 }
 // E0901 for an array whose element holds a `<linear T>` parameter, anywhere inside `type`.
 void reject_linear_arrays(const Program& program, Source& source, const Type& type, Span span) {
-    if (type.form == Type::Array && holds_linear_parameter(program, *type.element)) {
+    if (!allow_uninit_linear_array && type.form == Type::Array &&
+        holds_linear_parameter(program, *type.element)) {
         source.fail("E0901", "arrays of linear elements are not implemented yet", span);
     }
     if (type.element) {
@@ -6105,7 +6348,8 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
     if (!program.type_facts) {
         program.type_facts = std::make_unique<std::unordered_map<const std::string*, TypeFacts>>();
     }
-    if (type.form == Type::Array && holds_linear_parameter(program, *type.element)) {
+    if (!allow_uninit_linear_array && type.form == Type::Array &&
+        holds_linear_parameter(program, *type.element)) {
         source.fail("E0901", "arrays of linear elements are not implemented yet", span);
     }
     // DF.1b: a view of any other element type is allowed; the per-name memo below would skip
@@ -6141,7 +6385,9 @@ void validate_array_storage(const Program& program, Source& source, const Type& 
                         std::to_string(storage_limit) + " bytes)",
                     span);
     }
-    facts.storage_valid = true; // unordered_map references survive the rehashes above
+    if (!allow_uninit_linear_array) {
+        facts.storage_valid = true; // unordered_map references survive the rehashes above
+    }
 }
 // R4c c5: the instances made in a body (traits_final) get their layout once the outermost one
 // has every field resolved, through the same measure_layout the layouts pass uses (a by-value
@@ -6173,6 +6419,7 @@ void settle_pending_instances(Program& program) {
             measure_layout(program, active, *type, *owner->source, span);
         }
         for (const auto& check : checks) {
+            const UninitLinearArrayScope uninit_scope(check.allow_uninit);
             validate_array_storage(program, *check.unit->source, check.type, check.span);
         }
     } catch (...) {
@@ -9878,10 +10125,11 @@ class Checker {
         if (want.form == Type::Array) {
             // RF2.d.7 (F-047): `Slice<Self.Item>` / `Self.Item[N]` (requirement_type refused a
             // bare `Self` element); the length folds in the interface's unit.
-            const auto length = want.length == Type::unsized || !want.length_expr
-                                    ? want.length
-                                    : fold_length(program, owner, *want.length_expr, nullptr);
-            return Type::array(std::move(element), length);
+            if (want.length != Type::unsized && want.length_expr) {
+                return resolve_array_type(program, owner, std::move(element), *want.length_expr,
+                                          nullptr);
+            }
+            return Type::array(std::move(element), want.length);
         }
         return Type::compose(want.form, std::move(element));
     }
@@ -10076,7 +10324,7 @@ class Checker {
                     return Type::result(std::move(element), defaults(*t.error));
                 }
                 if (t.form == Type::Array) {
-                    return Type::array(std::move(element), t.length, t.length_text);
+                    return rebuild_array_type(std::move(element), t);
                 }
                 return Type::compose(t.form, std::move(element));
             };
@@ -10512,6 +10760,20 @@ class Checker {
     static std::optional<size_t> parameter_index(const Function& f, const Type& t) {
         return generic_parameter_index(f, t);
     }
+    static bool length_mentions_unbound(const Function& f, const Expr& e, const Bindings& bound) {
+        if (e.kind == Expr::Name) {
+            auto index = parameter_index(f, Type{e.text});
+            return index && !bound[*index];
+        }
+        if (e.kind == Expr::Unary) {
+            return length_mentions_unbound(f, *e.args[0], bound);
+        }
+        if (e.kind == Expr::Binary) {
+            return length_mentions_unbound(f, *e.args[0], bound) ||
+                   length_mentions_unbound(f, *e.args[1], bound);
+        }
+        return false;
+    }
     bool mentions_unbound(const Function& f, const Type& t, const Bindings& bound) const {
         if (t.form == Type::Parameter) {
             auto index = parameter_index(f, t);
@@ -10522,6 +10784,10 @@ class Checker {
             return args && std::any_of(args->begin(), args->end(), [&](const Type& arg) {
                        return mentions_unbound(f, arg, bound);
                    });
+        }
+        if (t.form == Type::Array && t.length_expr &&
+            length_mentions_unbound(f, *t.length_expr, bound)) {
+            return true;
         }
         return (t.element && mentions_unbound(f, *t.element, bound)) ||
                (t.error && mentions_unbound(f, *t.error, bound));
@@ -10594,8 +10860,52 @@ class Checker {
             actual.element->element) {
             return unify(f, *pattern.element->element, *actual.element->element, bound);
         }
-        if (pattern.form == Type::Array && pattern.length != actual.length) {
-            return false;
+        if (pattern.form == Type::Array) {
+            if (pattern.length == Type::unsized || actual.length == Type::unsized) {
+                if (pattern.length != actual.length) {
+                    return false;
+                }
+            } else if (!pattern.length_expr) {
+                if (actual.length_expr || pattern.length != actual.length) {
+                    return false;
+                }
+            } else if (pattern.length_expr->kind == Expr::Name) {
+                auto index = parameter_index(f, Type{pattern.length_expr->text});
+                if (!index) {
+                    if (!actual.length_expr || pattern.length_text != actual.length_text) {
+                        return false;
+                    }
+                } else if (!actual.length_expr) {
+                    Type inferred{const_argument_text(Wide(actual.length))};
+                    if (!bound[*index]) {
+                        bound[*index] = std::move(inferred);
+                    } else if (*bound[*index] != inferred) {
+                        return false;
+                    }
+                } else if (actual.length_expr->kind == Expr::Name) {
+                    Type inferred{actual.length_expr->text};
+                    inferred.form = Type::Parameter;
+                    if (!bound[*index]) {
+                        bound[*index] = std::move(inferred);
+                    } else if (*bound[*index] != inferred) {
+                        return false;
+                    }
+                } else {
+                    const Type substituted = substitute(f, pattern, bound);
+                    if (!substituted.length_expr || substituted.length_text != actual.length_text) {
+                        return false;
+                    }
+                }
+            } else {
+                const Type substituted = substitute(f, pattern, bound);
+                if (substituted.length_expr) {
+                    if (!actual.length_expr || substituted.length_text != actual.length_text) {
+                        return false;
+                    }
+                } else if (actual.length_expr || substituted.length != actual.length) {
+                    return false;
+                }
+            }
         }
         if (pattern.signature_leaf()) { // RF2.d.2 (F-035): parameters unify pairwise
             if (!actual.signature_leaf() || pattern.params->size() != actual.params->size()) {
@@ -10680,9 +10990,28 @@ class Checker {
                        e->span);
             }
             for (size_t i = 0; i < written.size(); ++i) {
-                if (written[i].value) {
-                    s.fail("E0901", "const generic arguments are not checked yet", written[i].span);
+                const auto& param = f.generics[first + i];
+                if (param.const_type) {
+                    if (written[i].resolved) {
+                        bound[first + i] = written[i].type;
+                    } else {
+                        const LocalNames locals = local_names();
+                        bound[first + i] =
+                            const_type_argument(program, unit, param, e->text, written[i], &locals);
+                    }
+                    continue;
                 }
+                if (written[i].value) {
+                    s.fail("E0102",
+                           "type parameter '" + param.name + "' of '" + e->text +
+                               "' takes a type, not a constant",
+                           written[i].span);
+                }
+                const bool uninit_arg =
+                    e->type_args_on_type && ((f.method_type && f.method_type->traits &&
+                                              f.method_type->traits->never_drops) ||
+                                             (f.result.traits && f.result.traits->never_drops));
+                const UninitLinearArrayScope uninit_scope(uninit_arg);
                 bound[first + i] = written[i].resolved
                                        ? written[i].type
                                        : resolve_local(written[i].type, written[i].span);
@@ -10797,12 +11126,27 @@ class Checker {
             if (!bound[i]) {
                 // D459: D115 names an E04xx code, not indexed yet.
                 s.fail("E0102",
-                       "cannot infer type parameter '" + f.generics[i].name + "' of '" + e->text +
+                       std::string("cannot infer ") +
+                           (f.generics[i].const_type ? "const" : "type") + " parameter '" +
+                           f.generics[i].name + "' of '" + e->text +
                            "'; write it explicitly: " + e->text + "<..>(..)",
                        e->span);
             }
             const auto& p = f.generics[i];
             const Type& argument = *bound[i];
+            if (p.const_type) {
+                if (const_argument(argument)) {
+                    const_arg_range_check(s, p, e->text, const_argument_value(argument), e->span);
+                } else if (const auto* enclosing = const_parameter(program, argument.name.str());
+                           enclosing && enclosing->const_type->name != p.const_type->name) {
+                    s.fail("E0102",
+                           "const parameter '" + p.name + "' of '" + e->text + "' has type " +
+                               p.const_type->name + ", got '" + enclosing->name + "' of type " +
+                               enclosing->const_type->name,
+                           e->span);
+                }
+                continue;
+            }
             const auto unmet = [&](const std::string& bound_name, const char* code,
                                    const std::string& hint = {}) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
@@ -12506,13 +12850,11 @@ class Checker {
         walk_stmt = [&](S& st) { stmt(stmt, st); };
         stmt(stmt, f.body);
     }
-    // RF2.d.7 (Veyl): a non-capturing literal generic over the enclosing fn's type params (the
-    // parser gave it them, D755); a const param keeps the E0901.
+    // RF2.d.7 (Veyl): a non-capturing literal generic over the enclosing fn's parameters (the
+    // parser gave it them, D755).
     bool parametric_closure(const Function& f) const {
         return f.closure && !f.generics.empty() && current_function &&
-               !current_function->generics.empty() &&
-               std::ranges::none_of(f.generics,
-                                    [](const GenericParam& g) { return g.const_type.has_value(); });
+               !current_function->generics.empty();
     }
     // R4d d3: `$closure<N>` when it names a closure literal of this module that captures.
     Function* capturing_closure(const std::string& name, Span span) {
@@ -17503,6 +17845,11 @@ class Checker {
             if (qualified_value_end(e->text) != std::string::npos) {
                 return std::nullopt; // `m::C.x`: typed where it is checked (Name case)
             }
+            if (!local_root(e->text) && !e->type_args) {
+                if (const GenericParam* p = const_parameter(program, e->text)) {
+                    return *p->const_type;
+                }
+            }
             return lookup(e->text, e->span).type;
         }
         if (e->kind == Expr::Call &&
@@ -18397,10 +18744,12 @@ class Checker {
                 s.fail("E0102", "an array literal requires an expected fixed array type T[N]",
                        e->span);
             }
-            if (e->args.size() != expected->length) {
+            if (expected->length_expr || e->args.size() != expected->length) {
                 s.fail("E0102",
                        "array literal has " + std::to_string(e->args.size()) +
-                           " elements; expected " + std::to_string(expected->length),
+                           " elements; expected " +
+                           (expected->length_expr ? expected->length_text
+                                                  : std::to_string(expected->length)),
                        e->span);
             }
             for (auto& element : e->args) {
@@ -18415,12 +18764,33 @@ class Checker {
                        e->span);
             }
             const LocalNames locals = local_names();
-            const uint64_t count = fold_length(program, unit, *e->count, &locals);
-            if (count != expected->length) {
-                s.fail("E0102",
-                       "repeat literal has " + std::to_string(count) + " elements; expected " +
-                           std::to_string(expected->length),
-                       e->count->span);
+            const PlaceholderScope placeholder_scope;
+            LengthFold count = fold_length_node(program, unit, *e->count, &locals);
+            if (count.expr) {
+                const std::string got_text = canonical_length_text(*count.expr);
+                if (!expected->length_expr || got_text != expected->length_text) {
+                    s.fail("E0102",
+                           "repeat literal has length '" + got_text + "'; expected " +
+                               (expected->length_expr ? expected->length_text
+                                                      : std::to_string(expected->length)),
+                           e->count->span);
+                }
+                e->count = std::shared_ptr<const Expr>(std::move(count.expr));
+            } else {
+                if (count.value > Wide{INT64_MAX}) {
+                    s.fail("E0002", "array length exceeds 2^63 - 1 elements (64-bit signed index)",
+                           e->count->span);
+                }
+                if (expected->length_expr ||
+                    static_cast<uint64_t>(count.value) != expected->length) {
+                    s.fail("E0102",
+                           "repeat literal has " +
+                               std::to_string(static_cast<uint64_t>(count.value)) +
+                               " elements; expected " +
+                               (expected->length_expr ? expected->length_text
+                                                      : std::to_string(expected->length)),
+                           e->count->span);
+                }
             }
             // DF.1a: `[null; N]` fills each slot with a fresh `null` (no value is copied).
             if (!expected->element->copyable() &&
@@ -18447,7 +18817,7 @@ class Checker {
             }
             expression(e->args[1], Type{"usize"});
             const auto& base = e->args[0]->type;
-            if (e->args[1]->constant && base.length != Type::unsized &&
+            if (e->args[1]->constant && !base.length_expr && base.length != Type::unsized &&
                 *e->args[1]->constant >= static_cast<Wide>(base.length)) {
                 s.fail("E0501", "constant index is out of bounds for " + base.name,
                        e->args[1]->span);
@@ -18860,6 +19230,21 @@ class Checker {
                     }
                     expression(e, expected);
                     return;
+                }
+            }
+            if (!local_root(e->text) && !e->type_args) {
+                if (const GenericParam* p = const_parameter(program, e->text)) {
+                    e->type = *p->const_type;
+                    e->symbol = -1;
+                    e->constant.reset();
+                    e->floating_constant.reset();
+                    e->link_name.clear();
+                    e->is_place = false;
+                    e->mutable_place = false;
+                    if (const_argument(p->type)) {
+                        e->constant = const_argument_value(p->type);
+                    }
+                    break;
                 }
             }
             const auto& b = lookup(e->text, e->span);
@@ -23498,8 +23883,12 @@ class Phases {
         }
         std::set<std::string> names;
         for (auto& p : f.generics) {
-            if (p.const_type) {
-                source.fail("E0901", "const generic parameters are not checked yet", p.span);
+            if (p.const_type && (p.const_type->form != Type::Named || p.const_type->args ||
+                                 !p.const_type->integer())) {
+                source.fail("E0102",
+                            "const parameter '" + p.name + "' needs an integer type (`const " +
+                                p.name + ": usize`)",
+                            p.span);
             }
             if (!names.insert(p.name).second) {
                 source.fail("E0101", "duplicate type parameter '" + p.name + "'", p.span);
@@ -23583,6 +23972,17 @@ class Phases {
     // R5c.1 (D-R5c.11): a bounded member `fn Owner<T: B>.m` names every owner param, in order,
     // by its declared name and adds bounds to them (the member answers only instances meeting
     // them; a call on another instance is E0414). Anything else re-spelled is E0419.
+    static bool const_head_param_matches(const GenericParam& decl, const GenericParam& head) {
+        if (decl.name != head.name || head.linear || head.ref || head.fn_bound ||
+            !head.bounds.empty()) {
+            return false;
+        }
+        if (!head.const_type) {
+            return true;
+        }
+        return head.const_type->form == Type::Named && !head.const_type->args &&
+               head.const_type->name == decl.const_type->name;
+    }
     static void merge_owner_bounds(const Function& f, const std::string& owner,
                                    std::vector<GenericParam>& generics, Source* source) {
         bool fits = f.owner_bounds.size() == generics.size();
@@ -23590,8 +23990,11 @@ class Phases {
             const auto& written = f.owner_bounds[i];
             // RF2.d.3 (D1071): `linear` may be re-spelled only where the owner declares it;
             // leaving it out narrows the member to non-linear arguments (see below).
-            fits = written.name == generics[i].name && !written.const_type &&
-                   (!written.linear || generics[i].linear) && !written.ref && !written.fn_bound;
+            fits = generics[i].const_type
+                       ? const_head_param_matches(generics[i], written)
+                       : (written.name == generics[i].name && !written.const_type &&
+                          (!written.linear || generics[i].linear) && !written.ref &&
+                          !written.fn_bound);
         }
         if (!fits) {
             if (source) {
@@ -23621,7 +24024,9 @@ class Phases {
             const auto& written = f.owner_bounds[i];
             // D1071: `fn List<T>.clear` on `struct List<linear T>` would drop linear elements,
             // so a re-spelled param without `linear` admits only non-linear arguments (E0102).
-            p.linear = written.linear;
+            if (!p.const_type) {
+                p.linear = written.linear;
+            }
             p.bound_args.resize(p.bounds.size());
             for (size_t j = 0; j < written.bounds.size(); ++j) {
                 p.bounds.push_back(written.bounds[j]);
@@ -23752,10 +24157,24 @@ class Phases {
                 stmt_owner_target = rec.target;
             }
         }
-        // D1071: a bare re-spell (no bounds) reports through reject_explicit_owner_args.
-        const bool respell =
-            !f.owner_bounds.empty() &&
-            std::ranges::all_of(f.owner_bounds, [](const auto& p) { return p.bounds.empty(); });
+        // D1071: a bare re-spell (no bounds, no const type) reports through
+        // reject_explicit_owner_args; a const-annotated re-spell without bounds (`fn InlineList<T,
+        // const N: usize>.m`) narrows `linear` if the owner has a `linear` parameter, else fails
+        // E0419 below.
+        const bool any_bounds =
+            std::ranges::any_of(f.owner_bounds, [](const auto& p) { return !p.bounds.empty(); });
+        const bool any_const = std::ranges::any_of(
+            f.owner_bounds, [](const auto& p) { return p.const_type.has_value(); });
+        const bool any_linear =
+            owner_params &&
+            std::ranges::any_of(*owner_params, [](const auto& p) { return p.linear; });
+        const bool respell = !f.owner_bounds.empty() && !any_bounds && !any_const;
+        if (!f.owner_bounds.empty() && !any_bounds && any_const && !any_linear && source) {
+            source->fail("E0419",
+                         "parameters come from `" + owner + "`; write `fn " + owner + "." +
+                             f.name.substr(f.name.find('.') + 1) + "`",
+                         f.owner_bounds_span);
+        }
         if (!owner_params && !f.owner_bounds.empty() && source && !respell) {
             std::string message = "`";
             message += owner;
@@ -25477,7 +25896,12 @@ class Phases {
                 return false;
             }
             for (size_t i = 0; i < generics.size(); ++i) {
-                if (generics[i].name != decl.statement_generics[i].name || generics[i].const_type) {
+                const auto& sg = decl.statement_generics[i];
+                if (generics[i].const_type) {
+                    if (!const_head_param_matches(generics[i], sg)) {
+                        return false;
+                    }
+                } else if (generics[i].name != sg.name || sg.const_type) {
                     return false;
                 }
             }
@@ -25947,7 +26371,7 @@ class Phases {
                         return Type::result(std::move(element), map(*t.error));
                     }
                     if (t.form == Type::Array) {
-                        return Type::array(std::move(element), t.length, t.length_text);
+                        return rebuild_array_type(std::move(element), t);
                     }
                     return Type::compose(t.form, std::move(element));
                 }
@@ -25990,7 +26414,8 @@ class Phases {
                              ? found->second
                              : fold_length(program, *c.owner, *want.length_expr, nullptr);
             }
-            return got.form == Type::Array && got.element && got.length == length &&
+            return got.form == Type::Array && !got.length_expr && got.element &&
+                   got.length == length &&
                    requirement_matches(*want.element, *got.element, c, span);
         }
         if (want.form != got.form || !got.element) {
@@ -26085,14 +26510,16 @@ class Phases {
                                       impl.target_span);
                 }
                 for (size_t i = 0; i < generics.size(); ++i) {
-                    if (generics[i].name != impl.statement_generics[i].name ||
-                        generics[i].const_type || impl.statement_generics[i].const_type) {
+                    const auto& sg = impl.statement_generics[i];
+                    const bool ok = generics[i].const_type
+                                        ? const_head_param_matches(generics[i], sg)
+                                        : (generics[i].name == sg.name && !sg.const_type);
+                    if (!ok) {
                         unit.source->fail("E0102",
-                                          "conditional conformance parameter '" +
-                                              impl.statement_generics[i].name +
+                                          "conditional conformance parameter '" + sg.name +
                                               "' must match declaration parameter '" +
                                               generics[i].name + "' in name and order",
-                                          impl.statement_generics[i].span);
+                                          sg.span);
                     }
                 }
                 Type shape{impl.target.name};
@@ -28700,6 +29127,8 @@ class Phases {
                     continue;
                 }
                 each(*unit.source, structure, [&] {
+                    const UninitLinearArrayScope uninit_scope(structure.type.traits &&
+                                                              structure.type.traits->never_drops);
                     for (const auto& field : structure.fields) {
                         validate_array_storage(program, *unit.source, field.type, field.span);
                     }
@@ -30231,7 +30660,7 @@ const std::string& deep_interface_hash(const Program& program, size_t unit) {
         const auto text = interface_text(program.units[at]->module) + "reexports\n" +
                           imported_symbol_identities(program, at, true);
         Hasher hasher;
-        hasher.update("crux-deep-15\n").update(std::to_string(text.size()) + '\n').update(text);
+        hasher.update("crux-deep-16\n").update(std::to_string(text.size()) + '\n').update(text);
         for (auto import : imports) {
             if (memo[import].empty()) {
                 // Unreachable: every import was pushed above this unit, so it is hashed first.

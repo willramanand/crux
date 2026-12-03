@@ -83,7 +83,7 @@ bool validate_tables(const CxfTables& t, size_t expected_units, std::string& err
         for (uint32_t id = 1; id <= t.type_count; ++id) {
             const uint32_t idx = id - 1;
             const uint8_t kind = t.type_kinds[idx];
-            if (kind < 1 || kind > 14) {
+            if (kind < 1 || kind > 15) {
                 return fail_msg(error, "type kind out of range");
             }
             if (!span_ok(t.type_name_offs[idx], t.type_name_lens[idx], t.str_bytes_len)) {
@@ -1124,11 +1124,20 @@ class TypeRehydrator {
         if (name.ends_with(']') && name.rfind('[') != std::string_view::npos) {
             const auto lbrack = find_matching_open(name, '[', ']');
             if (lbrack != std::string_view::npos) {
+                const auto len_str = name.substr(lbrack + 1, name.size() - lbrack - 2);
                 uint64_t len = 0;
-                if (parse_u64(name.substr(lbrack + 1, name.size() - lbrack - 2), len)) {
+                if (parse_u64(len_str, len)) {
                     return Type::array(from_name(unwrap_single_parens(name.substr(0, lbrack)),
                                                  generics, depth + 1),
                                        len);
+                }
+                if (!len_str.empty()) {
+                    Type arr = Type::array(from_name(unwrap_single_parens(name.substr(0, lbrack)),
+                                                     generics, depth + 1),
+                                           0);
+                    arr.length_text = std::string(len_str);
+                    arr.name = TypeName(std::string(name));
+                    return arr;
                 }
             }
         }
@@ -1745,8 +1754,18 @@ class TypeRehydrator {
             result = Type::compose(Type::ConstPointer, rehydrate_id(a, generics));
             break;
         case 11:
-            result = Type::array(rehydrate_id(a, generics),
-                                 b == UINT32_MAX ? Type::unsized : uint64_t{b});
+            if (b != UINT32_MAX && b >= 0x80000000U) {
+                result = Type::array(rehydrate_id(a, generics), 0);
+                if (const auto lbrack = find_matching_open(full_name, '[', ']');
+                    lbrack != std::string_view::npos && full_name.ends_with(']')) {
+                    result.length_text =
+                        std::string(full_name.substr(lbrack + 1, full_name.size() - lbrack - 2));
+                }
+                result.name = TypeName(std::string(full_name));
+            } else {
+                result = Type::array(rehydrate_id(a, generics),
+                                     b == UINT32_MAX ? Type::unsized : uint64_t{b});
+            }
             break;
         case 12:
             result = Type::result(rehydrate_id(a, generics), rehydrate_id(b, generics));
@@ -1808,6 +1827,12 @@ Type preserve_type_metadata(const Type& existing, Type rehydrated) {
         if (existing.error && rehydrated.error) {
             rehydrated.error = std::make_shared<const Type>(
                 preserve_type_metadata(*existing.error, *rehydrated.error));
+        }
+        if (existing.form == Type::Array && existing.length_expr && !rehydrated.length_expr) {
+            rehydrated.length = existing.length;
+            rehydrated.length_expr = existing.length_expr;
+            rehydrated.length_text = existing.length_text;
+            rehydrated.name = existing.name;
         }
         if (existing.params && rehydrated.params &&
             existing.params->size() == rehydrated.params->size()) {

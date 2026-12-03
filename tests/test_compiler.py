@@ -12592,7 +12592,7 @@ fn main(): i32 {
         # c-debt-batch7 (debt is1-c4b-docs): generic fns / structs / enums + bounds run, so only
         # const parameters on aliases / fns wait (old output listed "generics" as unsupported).
         caps = json.loads(self.invoke("capabilities", "--format", "json").stdout)
-        for feature in ("generic_functions", "generic_structs", "generic_enums", "interface_bounds"):
+        for feature in ("generic_functions", "generic_structs", "generic_enums", "interface_bounds", "const_generics"):
             self.assertIn(feature, caps["features"])
         self.assertNotIn("generics", caps["unsupported"])
         self.assertIn("generic_const_parameters", caps["unsupported"])
@@ -14249,7 +14249,7 @@ fn main(): i32 {
         # fns (test_generic_fn_checked_once); const params, impl methods with type params stay E0901 (D468).
         # c5 slice 1 checks generic structs / enums (test_generic_types); args on a non-generic type stay E0901.
         refused = [
-            "fn id<const N: usize>(x: i32): i32 { return x; } fn main() {}",
+            "interface I<const N: usize> { fn m(self: &Self): i32; } fn main() {}",
             "type Bytes<const N: usize> = u8[N]; fn main() {}",
             "struct Holder { x: i32; } fn f(b: &Map<u8, Holder>) {} fn main() {}",
             "fn f(m: Mat<3, -4>) {} fn main() {}",
@@ -15368,9 +15368,8 @@ fn main(): i32 {
             with self.subTest(case=name):
                 self.reject(prelude + body, code)
         # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds); const params
-        # on struct / enum types since c5 slice 7 (test_generic_type_const_params); methods on
-        # a const-generic type wait for c6.
-        for body in ("struct S<const N: usize> { a: u8; } fn S.m(self: &Self) {} fn main() {}",
+        # on struct / enum types / methods / fns check cleanly; interface const params still wait.
+        for body in ("interface I<const N: usize> { fn m(self: &Self); } fn main() {}",
                      "struct Holder { a: u8; } fn main() { let b = new Holder<u8> { a: 1 }; }"):
             with self.subTest(body=body):
                 self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
@@ -15919,6 +15918,178 @@ fn main(): i32 {
         self.native(text, exit_code=14)
         data = self.reject(text.replace("T2<5>", "T2<1>"), "E0501")
         self.assertTrue(any("negative result" in d["message"] for d in data["diagnostics"]), data)
+
+    def test_df5a_const_generic_functions_and_inference(self):
+        cfg = (
+            "module cfg;\n"
+            "pub const CAP: usize = 4;\n"
+            "pub const NEG: i32 = -7;\n"
+        )
+        main_src = (
+            "module main;\n"
+            "import cfg;\n"
+            "const LOCAL_CAP: usize = 4;\n"
+            "fn sum<const N: usize>(a: &f32[N]): f32 {\n"
+            "    var s: f32 = 0.0;\n"
+            "    for (var i: usize = 0; i < N; i += 1) { s += a[i]; }\n"
+            "    return s + (N as f32);\n"
+            "}\n"
+            "fn neg_val<const M: i32>(): i32 { return M; }\n"
+            "fn pick_slot<const N: usize>(k: usize): i32 {\n"
+            "    var buckets: (i32?)[N] = [null; N];\n"
+            "    let f = fn(x: usize): usize => (x + k) % N;\n"
+            "    buckets[f(1)] = 42;\n"
+            "    return buckets[f(1)] ?? 0;\n"
+            "}\n"
+            "fn pred<const N: usize>(): usize {\n"
+            "    return N - 1;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let a: f32[4] = [1.0, 2.0, 3.0, 4.0];\n"
+            "    let s1 = sum(&a) as i32;\n"
+            "    let s2 = sum<LOCAL_CAP>(&a) as i32;\n"
+            "    let s3 = sum<cfg::CAP>(&a) as i32;\n"
+            "    if (s1 != 14 || s2 != 14 || s3 != 14) { return 1; }\n"
+            "    if (neg_val<-1>() != -1 || neg_val<cfg::NEG>() != -7) { return 2; }\n"
+            "    if (pick_slot<5>(12) != 42) { return 4; }\n"
+            "    if (pred<5>() != 4) { return 5; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for frontend in ("crux", "cxx"):
+            for mode in ("debug", "release"):
+                with self.subTest(frontend=frontend, mode=mode):
+                    folder = RUN / f"df5a_{frontend}_{mode}"
+                    folder.mkdir(exist_ok=True)
+                    (folder / "cfg.cx").write_text(cfg, encoding="utf-8")
+                    src = folder / "main.cx"
+                    src.write_text(main_src, encoding="utf-8")
+                    exe = folder / ("prog.exe" if os.name == "nt" else "prog")
+                    args = ["build", src, "-o", exe, f"--frontend={frontend}", "--format", "json"]
+                    if mode == "release":
+                        args.append("--release")
+                    res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                    data = self.envelope(res)
+                    self.assertEqual(res.returncode, 0, data)
+                    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
+        # K17: `N - 1` at `N = 0` inside a generic body compiles cleanly and traps at runtime.
+        k17 = (
+            "module tests::k17;\n"
+            "fn pred<const N: usize>(): usize { return N - 1; }\n"
+            "fn main(): i32 {\n"
+            "    let x = pred<0>();\n"
+            "    return x as i32;\n"
+            "}\n"
+        )
+        for frontend in ("crux", "cxx"):
+            with self.subTest(k17=frontend):
+                source = self.fixture(k17)
+                exe = source.parent / ("k17.exe" if os.name == "nt" else "k17")
+                res = self.invoke("build", source, "-o", exe, f"--frontend={frontend}", "--format", "json")
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("P0001", run.stderr)
+
+    def test_df5b_const_generic_types_methods_and_destructors(self):
+        text = (
+            "module tests::df5b;\n"
+            "import std::cell::Cell;\n"
+            "import std::ops;\n"
+            "import std::shared::Shared;\n"
+            "struct BucketMap<K, V, const N: usize> {\n"
+            "    slots: (V?)[N];\n"
+            "    log: Shared<Cell<i32>>;\n"
+            "}\n"
+            "drop fn BucketMap(self: &mut Self) {\n"
+            "    let c = self.log.get();\n"
+            "    c.set(c.get() + (N as i32));\n"
+            "}\n"
+            "BucketMap<K: ops::Eq, V: ops::Eq, const N: usize> impl ops::Eq;\n"
+            "fn BucketMap<K: ops::Eq, V: ops::Eq, const N: usize>.eq(self: &Self, other: &Self): bool {\n"
+            "    for (var i: usize = 0; i < N; i += 1) {\n"
+            "        if let va = &self.slots[i] {\n"
+            "            if let vb = &other.slots[i] {\n"
+            "                if (!va.eq(vb)) { return false; }\n"
+            "            } else { return false; }\n"
+            "        } else { if let vb = &other.slots[i] { return false; } }\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n"
+            "fn BucketMap.empty(log: Shared<Cell<i32>>): Self {\n"
+            "    return BucketMap<K, V, N> { slots: [null; N], log: move log };\n"
+            "}\n"
+            "fn BucketMap.put(self: &mut Self, key: usize, val: V) {\n"
+            "    self.slots[key % N] = val;\n"
+            "}\n"
+            "fn BucketMap.get(self: &Self, key: usize): V? {\n"
+            "    return self.slots[key % N];\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let log = Shared.new(Cell.new(0));\n"
+            "    {\n"
+            "        var m1 = BucketMap<u32, i32, 8>.empty(log.clone());\n"
+            "        var m2 = BucketMap<u32, i32, 8>.empty(log.clone());\n"
+            "        m1.put(11, 99);\n"
+            "        m2.put(3, 99);\n"
+            "        if ((m1.get(19) ?? 0) != 99) { return 1; }\n"
+            "        if (!(m1 == m2)) { return 2; }\n"
+            "    }\n"
+            "    if (log.get().get() != 16) { return 3; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                source = self.fixture(text)
+                exe = source.parent / ("df5b.exe" if os.name == "nt" else "df5b")
+                args = ["build", source, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+        prelude = (
+            "module tests::df5b_bad;\n"
+            "fn same_len<const N: usize>(a: &i32[N], b: &i32[N]): usize { return N; }\n"
+            "fn take_u8<const N: u8>(): u8 { return N; }\n"
+            "struct Big<const N: usize> { bytes: u8[N]; }\n"
+        )
+        cases = {
+            "inferred length mismatch": (
+                "fn main() { let a = [1, 2, 3]; let b = [1, 2, 3, 4]; discard same_len(&a, &b); }",
+                "E0102", "error",
+            ),
+            "negative for usize": (
+                "fn main() { let a = [1]; discard same_len<-1>(&a, &a); }",
+                "E0102", "error",
+            ),
+            "u8 overflow": (
+                "fn main() { discard take_u8<300>(); }",
+                "E0102", "error",
+            ),
+            "non-integer const param": (
+                "fn bad<const X: f32>(): f32 { return X; } fn main() {}",
+                "E0102", "error",
+            ),
+            "aggregate over 1 MiB": (
+                "fn main() { let b: Big<2000000>? = null; }",
+                "E0002", "error",
+            ),
+            "interface const param": (
+                "interface I<const N: usize> { fn f(): usize; } fn main() {}",
+                "E0901", "unsupported",
+            ),
+        }
+        for label, (body, code, status) in cases.items():
+            with self.subTest(case=label):
+                self.reject(prelude + body, code, status=status)
 
     def test_generic_literal_field_inference(self):
         # c5 slice 7 (D485): a bare generic literal / variant payload with no expected instance
@@ -46485,6 +46656,337 @@ fn main(): i32 {
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 0, mode=mode, build_timeout=60)
+
+    def test_r5c_inline_list(self):
+        ir_src = self.fixture(
+            "module tests::il_ir;\n"
+            "import std::collection::InlineList;\n"
+            "fn main(): i32 {\n"
+            "    var xs = InlineList<i32, 4>.new();\n"
+            "    xs.push(10); xs.push(20);\n"
+            "    return xs[0] + xs[1];\n"
+            "}\n"
+        )
+        exe_out = ir_src.parent / ("il_ir.exe" if os.name == "nt" else "il_ir")
+        ir_res = self.invoke("build", ir_src, "--emit-llvm", "-o", exe_out, "--format", "json", timeout=60)
+        ir_data = self.envelope(ir_res)
+        self.assertEqual(ir_res.returncode, 0, ir_data)
+        records = [p for p in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(p.read_text())["output"] == str(exe_out)]
+        self.assertTrue(records, "expected metadata record for --emit-llvm output")
+        ir_text = slot_ir(records[0].parent)
+        il_bodies = [m.group(0) for m in re.finditer(
+            r"^define [^\n]*@(?:crux_fn_(?:tests\.il_ir|std\.collection\.inline_list)\$|\"crux_drop\$std\.collection\.inline_list\.)[^\n]*\{.*?^\}",
+            ir_text, re.M | re.S)]
+        self.assertTrue(il_bodies, "expected InlineList / main IR definitions")
+        for body_ir in il_bodies:
+            for sym in ("crux_allocate", "crux_reallocate", "crux_deallocate", "alloc_ref", "Heap"):
+                self.assertNotIn(sym, body_ir)
+
+        program = (
+            "module tests::il_full;\n"
+            "import std::cell::Cell;\n"
+            "import std::collection::Full;\n"
+            "import std::collection::InlineList;\n"
+            "import std::shared::Shared;\n"
+            "struct Tracked { id: i32; log: Shared<Cell<i32>>; }\n"
+            "drop fn Tracked(self: &mut Tracked) { let c = self.log.get(); c.set(c.get() * 10 + self.id); }\n"
+            "fn mk(id: i32, log: &Shared<Cell<i32>>): Tracked { return Tracked { id: id, log: log.clone() }; }\n"
+            "fn main(): i32 {\n"
+            "    let log = Shared.new(Cell.new(0));\n"
+            "    {\n"
+            "        var xs = InlineList<Tracked, 4>.new();\n"
+            "        if (xs.capacity() != 4 || xs.remaining() != 4 || !xs.is_empty() || xs.is_full()) { return 1; }\n"
+            "        xs.push(mk(1, &log));\n"
+            "        xs.push(mk(3, &log));\n"
+            "        xs.insert(1, mk(2, &log));\n"
+            "        match (xs.try_insert(0, mk(4, &log))) {\n"
+            "            ok() => { if (xs.len() != 4 || !xs.is_full() || xs.remaining() != 0) { return 2; } }\n"
+            "            err(_) => { return 3; }\n"
+            "        }\n"
+            "        // Full -> try_push / try_insert drop rejected values cleanly.\n"
+            "        match (xs.try_push(mk(9, &log))) { ok() => { return 4; } err(_) => {} }\n"
+            "        if (log.get().get() != 9) { return 5; }\n"
+            "        match (xs.try_insert(1, mk(8, &log))) { ok() => { return 6; } err(_) => {} }\n"
+            "        if (log.get().get() != 98) { return 7; }\n"
+            "        // Elements are [4, 1, 2, 3]; remove 1, swap_remove 0 -> remaining [3, 2].\n"
+            "        { let _r1 = xs.remove(1); }\n"
+            "        { let _r2 = xs.swap_remove(0); }\n"
+            "        if (log.get().get() != 9814 || xs.len() != 2) { return 8; }\n"
+            "        if let popped = xs.pop() {\n"
+            "            if (popped.id != 2) { return 9; }\n"
+            "        } else { return 10; }\n"
+            "        // xs now has [3]; drops 2 on pop, then 3 on scope exit (tails never dropped).\n"
+            "        if (xs.first() == null || xs.last() == null || (xs.first() ?? &xs[0]).id != 3) { return 11; }\n"
+            "    }\n"
+            "    if (log.get().get() != 981423) { return 12; }\n"
+            "    // Copyable ops: truncate, clear, as_slice, as_mut_slice, iter, iter_mut, Index, Eq.\n"
+            "    var a = InlineList<i32, 5>.new();\n"
+            "    var b = InlineList<i32, 5>.new();\n"
+            "    for (var i: i32 = 1; i <= 4; i += 1) { a.push(i); b.push(i); }\n"
+            "    if (!(a == b)) { return 13; }\n"
+            "    for (v in a.iter_mut()) { *v *= 2; }\n"
+            "    if (a == b || a[2] != 6) { return 14; }\n"
+            "    var total: i32 = 0;\n"
+            "    for (v in a.iter()) { total += *v; }\n"
+            "    if (total != 20) { return 15; }\n"
+            "    a.truncate(2);\n"
+            "    let sl = a.as_slice();\n"
+            "    if (sl.len() != 2 || sl[0] != 2 || sl[1] != 4) { return 16; }\n"
+            "    let sm = a.as_mut_slice(); sm[1] = 40;\n"
+            "    if (a[1] != 40 || *(a.get(1) ?? &a[0]) != 40) { return 17; }\n"
+            "    if let ptr = a.get_mut(0) { *ptr = 7; } else { return 18; }\n"
+            "    if (a[0] != 7) { return 19; }\n"
+            "    a.clear();\n"
+            "    if (!a.is_empty() || a.pop() != null) { return 20; }\n"
+            "    // Zero-capacity InlineList.\n"
+            "    var z = InlineList<i32, 0>.new();\n"
+            "    if (!z.is_full() || !z.is_empty() || z.capacity() != 0) { return 21; }\n"
+            "    match (z.try_push(1)) { ok() => { return 22; } err(_) => {} }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        lin_prog = (
+            "module tests::il_lin;\n"
+            "import std::collection::InlineList;\n"
+            "linear struct Token { id: i32; }\n"
+            "fn Token.take(self: Token): i32 { return self.id; }\n"
+            "fn main(): i32 {\n"
+            "    var lin = InlineList<Token, 2>.new();\n"
+            "    lin.push(Token { id: 5 });\n"
+            "    lin.push(Token { id: 6 });\n"
+            "    var sum_tok: i32 = 0;\n"
+            "    if let tok = lin.pop() { sum_tok += (move tok).take(); } else { (move lin).destroy_empty(); return 1; }\n"
+            "    if let tok = lin.pop() { sum_tok += (move tok).take(); } else { (move lin).destroy_empty(); return 2; }\n"
+            "    if (sum_tok != 11) { (move lin).destroy_empty(); return 3; }\n"
+            "    (move lin).destroy_empty();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                src = self.fixture(program)
+                exe = src.parent / ("il.exe" if os.name == "nt" else "il")
+                args = ["build", src, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+            with self.subTest(linear_mode=mode):
+                self.native(lin_prog, exit_code=0, mode=mode, build_timeout=60)
+
+        trap_full = (
+            "module tests::il_trap;\n"
+            "import std::collection::InlineList;\n"
+            "fn main(): i32 {\n"
+            "    var xs = InlineList<i32, 2>.new();\n"
+            "    xs.push(1); xs.push(2); xs.push(3);\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        trap_src = self.fixture(trap_full)
+        trap_exe = trap_src.parent / ("il_trap.exe" if os.name == "nt" else "il_trap")
+        trap_res = self.invoke("build", trap_src, "-o", trap_exe, "--format", "json", timeout=60)
+        self.assertEqual(trap_res.returncode, 0, self.envelope(trap_res))
+        trap_run = subprocess.run([str(trap_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(trap_run.returncode, 0)
+        self.assertIn("P0009", trap_run.stderr)
+        self.assertIn("InlineList: push on a full list", trap_run.stderr)
+
+    def test_r5c_fixed_bit_set(self):
+        program = (
+            "module tests::fbs;\n"
+            "import std::collection::FixedBitSet;\n"
+            "fn main(): i32 {\n"
+            "    // Width 0 edge case.\n"
+            "    var b0 = FixedBitSet<0>.new();\n"
+            "    if (b0.capacity() != 0 || b0.word_count() != 0 || !b0.is_empty()) { return 1; }\n"
+            "    b0.fill();\n"
+            "    if (b0.len() != 0 || b0.first_one() != null || b0.last_one() != null) { return 2; }\n"
+            "    // Width 1 edge case.\n"
+            "    var b1 = FixedBitSet<1>.new();\n"
+            "    if (b1.capacity() != 1 || b1.word_count() != 1) { return 3; }\n"
+            "    b1.fill();\n"
+            "    if (b1.len() != 1 || (b1.first_one() ?? 9) != 0 || (b1.last_one() ?? 9) != 0) { return 4; }\n"
+            "    if (b1.as_slice()[0] != 1) { return 5; }\n"
+            "    // Widths 63 and 64.\n"
+            "    var b63 = FixedBitSet<63>.new(); b63.fill();\n"
+            "    if (b63.len() != 63 || (b63.last_one() ?? 0) != 62) { return 6; }\n"
+            "    var b64 = FixedBitSet<64>.new(); b64.fill();\n"
+            "    if (b64.len() != 64 || (b64.last_one() ?? 0) != 63) { return 7; }\n"
+            "    // Width 65 (non-aligned tail masking) & set algebra + iter + Eq.\n"
+            "    var a = FixedBitSet<65>.new();\n"
+            "    a.fill();\n"
+            "    if (a.word_count() != 2 || a.len() != 65 || (a.last_one() ?? 0) != 64) { return 8; }\n"
+            "    if (a.as_slice()[1] != 1) { return 9; }\n"
+            "    a.clear();\n"
+            "    if (!a.is_empty() || a.count_ones() != 0) { return 10; }\n"
+            "    if (!a.insert(0) || a.insert(0) || !a.insert(64)) { return 11; }\n"
+            "    if (!a.toggle(10) || a.toggle(10) || !a.contains(64)) { return 12; }\n"
+            "    a.set(5, true); a.set(64, false);\n"
+            "    if (!a.contains(5) || a.contains(64) || a.remove(64)) { return 13; }\n"
+            "    var b = FixedBitSet<65>.new();\n"
+            "    discard b.insert(5); discard b.insert(63);\n"
+            "    var u = a;\n"
+            "    u.union_with(&b);\n"
+            "    var cnt: usize = 0; var last: usize = 0;\n"
+            "    for (idx in u.iter()) { cnt += 1; last = idx; }\n"
+            "    if (cnt != 3 || last != 63 || !a.is_subset(&u) || !u.is_superset(&b)) { return 14; }\n"
+            "    var inter = a; inter.intersect_with(&b);\n"
+            "    if (inter.len() != 1 || !inter.contains(5)) { return 15; }\n"
+            "    var diff = u; diff.difference_with(&b);\n"
+            "    if (diff.len() != 1 || !diff.contains(0) || !diff.is_disjoint(&b)) { return 16; }\n"
+            "    var sym = a; sym.symmetric_difference_with(&b);\n"
+            "    if (sym.len() != 2 || !sym.contains(0) || !sym.contains(63)) { return 17; }\n"
+            "    var eq_copy = sym;\n"
+            "    if (!(sym == eq_copy) || (sym == a)) { return 18; }\n"
+            "    // Width 128.\n"
+            "    var b128 = FixedBitSet<128>.new();\n"
+            "    discard b128.insert(1); discard b128.insert(127);\n"
+            "    if (b128.word_count() != 2 || (b128.first_one() ?? 0) != 1 || (b128.last_one() ?? 0) != 127) { return 19; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                src = self.fixture(program)
+                exe = src.parent / ("fbs.exe" if os.name == "nt" else "fbs")
+                args = ["build", src, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
+        oob_fbs = (
+            "module tests::fbs_oob;\n"
+            "import std::collection::FixedBitSet;\n"
+            "fn main(): i32 { var b = FixedBitSet<65>.new(); discard b.insert(65); return 0; }\n"
+        )
+        oob_src = self.fixture(oob_fbs)
+        oob_exe = oob_src.parent / ("fbs_oob.exe" if os.name == "nt" else "fbs_oob")
+        oob_res = self.invoke("build", oob_src, "-o", oob_exe, "--format", "json", timeout=60)
+        self.assertEqual(oob_res.returncode, 0, self.envelope(oob_res))
+        oob_run = subprocess.run([str(oob_exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(oob_run.returncode, 0)
+        self.assertIn("P0009", oob_run.stderr)
+        self.assertIn("FixedBitSet: bit index out of bounds", oob_run.stderr)
+
+    def test_r5d_small_list(self):
+        program = (
+            "module tests::sl;\n"
+            "import std::cell::Cell;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::collection::SmallList;\n"
+            "import std::memory;\n"
+            "import std::memory::AllocError;\n"
+            "import std::memory::AllocRef;\n"
+            "import std::memory::Heap;\n"
+            "import std::memory::testing::Counting;\n"
+            "import std::memory::testing::Failing;\n"
+            "import std::shared::Shared;\n"
+            "import std::sync::AtomicShared;\n"
+            "struct Tracked { id: i64; log: Shared<Cell<i64>>; }\n"
+            "drop fn Tracked(self: &mut Tracked) { let c = self.log.get(); c.set(c.get() * 10 + self.id); }\n"
+            "fn mk(id: i64, log: &Shared<Cell<i64>>): Tracked { return Tracked { id: id, log: log.clone() }; }\n"
+            "fn main(): i32 {\n"
+            "    let log = Shared.new(Cell.new(0 as i64));\n"
+            "    let ctr = AtomicShared.new(Counting.new(Heap {}));\n"
+            "    let cref = AllocRef.shared(ctr.clone());\n"
+            "    // Inline phase: 0 heap allocations while len <= N, including move-by-value.\n"
+            "    {\n"
+            "        var xs = SmallList<Tracked, 3>.new_in(cref.clone());\n"
+            "        xs.push(mk(1, &log)); xs.push(mk(2, &log)); xs.push(mk(3, &log));\n"
+            "        if (xs.is_spilled() || ctr.get().live_bytes() != 0 || xs.capacity() != 3) { return 1; }\n"
+            "        var moved = move xs;\n"
+            "        if (moved.is_spilled() || ctr.get().live_bytes() != 0 || moved[1].id != 2) { return 2; }\n"
+            "        // Spill on push #4.\n"
+            "        moved.push(mk(4, &log));\n"
+            "        if (!moved.is_spilled() || ctr.get().live_bytes() == 0 || moved.len() != 4) { return 3; }\n"
+            "        var spilled_moved = move moved;\n"
+            "        if (!spilled_moved.is_spilled() || spilled_moved[3].id != 4) { return 4; }\n"
+            "        // Truncate back under N and shrink_to_fit returns inline & frees heap buffer.\n"
+            "        spilled_moved.truncate(2);\n"
+            "        if (log.get().get() != 34) { return 5; }\n"
+            "        spilled_moved.shrink_to_fit();\n"
+            "        if (spilled_moved.is_spilled() || ctr.get().live_bytes() != 0 || spilled_moved.len() != 2) { return 6; }\n"
+            "    }\n"
+            "    if (log.get().get() != 3412 || ctr.get().live_bytes() != 0) { return 7; }\n"
+            "    // Failing allocator: inline works, spill fails cleanly and drops rejected item.\n"
+            "    log.get().set(0);\n"
+            "    let fail_ref = AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0)));\n"
+            "    {\n"
+            "        var fl = SmallList<Tracked, 2>.new_in(fail_ref.clone());\n"
+            "        match (fl.try_push(mk(1, &log))) { ok() => {} err(_) => { return 8; } }\n"
+            "        match (fl.try_insert(0, mk(2, &log))) { ok() => {} err(_) => { return 9; } }\n"
+            "        match (fl.try_push(mk(7, &log))) { ok() => { return 10; } err(_) => {} }\n"
+            "        let fail_ref2 = AllocRef.shared(AtomicShared.new(Failing.new(Heap {}, 0)));\n"
+            "        var fl_ins = SmallList<Tracked, 1>.new_in(move fail_ref2);\n"
+            "        match (fl_ins.try_push(mk(3, &log))) { ok() => {} err(_) => { return 11; } }\n"
+            "        match (fl_ins.try_insert(1, mk(8, &log))) { ok() => { return 11; } err(_) => {} }\n"
+            "        if (log.get().get() != 78 || fl.len() != 2 || fl[0].id != 2 || fl[1].id != 1 || fl_ins.len() != 1) { return 12; }\n"
+            "    }\n"
+            "    if (log.get().get() != 78321) { return 13; }\n"
+            "    // Parity against ArrayList across operations.\n"
+            "    var sl = SmallList<i32, 3>.new();\n"
+            "    var al = ArrayList<i32>.new();\n"
+            "    for (var i: i32 = 1; i <= 7; i += 1) { sl.push(i); al.push(i); }\n"
+            "    sl.insert(2, 99); al.insert(2, 99);\n"
+            "    if (sl.remove(0) != al.remove(0)) { return 14; }\n"
+            "    if (sl.swap_remove(1) != al.swap_remove(1)) { return 15; }\n"
+            "    if ((sl.pop() ?? -1) != (al.pop() ?? -1)) { return 16; }\n"
+            "    if (sl.len() != al.len()) { return 17; }\n"
+            "    for (v in sl.iter_mut()) { *v += 1; }\n"
+            "    for (v in al.iter_mut()) { *v += 1; }\n"
+            "    for (var i: usize = 0; i < al.len(); i += 1) {\n"
+            "        if (sl[i] != al[i]) { return 18; }\n"
+            "    }\n"
+            "    var sl2 = SmallList<i32, 3>.new();\n"
+            "    for (v in sl.iter()) { sl2.push(*v); }\n"
+            "    if (!(sl == sl2)) { return 19; }\n"
+            "    sl2.clear(); if (!sl2.is_empty()) { return 20; }\n"
+            "    var z = SmallList<i32, 0>.new();\n"
+            "    z.push(11); z.push(22);\n"
+            "    if (!z.is_spilled() || z.len() != 2 || z[0] + z[1] != 33) { return 21; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        lin_prog = (
+            "module tests::sl_lin;\n"
+            "import std::collection::SmallList;\n"
+            "linear struct Token { id: i32; }\n"
+            "fn Token.take(self: Token): i32 { return self.id; }\n"
+            "fn main(): i32 {\n"
+            "    var lin = SmallList<Token, 0>.new();\n"
+            "    lin.push(Token { id: 10 });\n"
+            "    lin.push(Token { id: 20 });\n"
+            "    var sum_t: i32 = 0;\n"
+            "    if let t = lin.pop() { sum_t += (move t).take(); }\n"
+            "    if let t = lin.pop() { sum_t += (move t).take(); }\n"
+            "    if (sum_t != 30) { (move lin).destroy_empty(); return 1; }\n"
+            "    (move lin).destroy_empty();\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                src = self.fixture(program)
+                exe = src.parent / ("sl.exe" if os.name == "nt" else "sl")
+                args = ["build", src, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
+            with self.subTest(linear_mode=mode):
+                self.native(lin_prog, exit_code=0, mode=mode, build_timeout=60)
 
     def test_r5d_ergonomics_temp_borrows(self):
         # DF.6b e8 (D-DF3): `&expr` on any non-place value creates a statement-scoped temporary

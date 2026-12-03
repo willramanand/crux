@@ -47,6 +47,7 @@ const std::string& recheck_mode() {
 }
 bool mentions_parameter(const Type& t) {
     return t.form == Type::Parameter || (t.traits && t.traits->parametric) ||
+           (t.form == Type::Array && t.length_expr != nullptr) ||
            (t.element && mentions_parameter(*t.element)) ||
            (t.error && mentions_parameter(*t.error)) ||
            (t.params &&
@@ -526,7 +527,28 @@ class Instantiator {
             return made;
         }
         if (t.form == Type::Array) {
-            return Type::array(std::move(element), t.length, t.length_text);
+            Type made = substitute_array_length(
+                program, std::move(element), t,
+                [&](std::string_view param_name) -> const Type* {
+                    if (generic && arguments) {
+                        for (size_t i = 0; i < generic->generics.size() && i < arguments->size();
+                             ++i) {
+                            if (generic->generics[i].name == param_name) {
+                                return &(*arguments)[i];
+                            }
+                        }
+                    }
+                    return nullptr;
+                },
+                program.units[request_unit]->source, request_span);
+            if (!made.length_expr && made.length != Type::unsized &&
+                storage_layout(program, made).size > storage_limit) {
+                fail(request_unit, "E0002",
+                     "implementation limit: a value may occupy at most 1 MiB (" +
+                         std::to_string(storage_limit) + " bytes)",
+                     request_span);
+            }
+            return made;
         }
         return Type::compose(t.form, std::move(element));
     }
@@ -1740,6 +1762,16 @@ class Instantiator {
         c->count = e.count;
         c->type = substitute(e.type);
         c->cast_type = substitute(e.cast_type);
+        if (e.kind == Expr::ArrayRepeat && e.count && !c->type.length_expr &&
+            c->type.form == Type::Array && c->type.length != Type::unsized) {
+            auto count_expr = std::make_unique<Expr>();
+            count_expr->kind = Expr::Integer;
+            count_expr->span = e.count->span;
+            count_expr->text = std::to_string(c->type.length);
+            count_expr->type = Type{"usize"};
+            count_expr->constant = Wide(c->type.length);
+            c->count = std::move(count_expr);
+        }
         // The checker saw `T*`, not `void*`: an instance with T = void must not reach the GEP.
         if (e.kind == Expr::PointerMethod && pointer_arithmetic_method(e.text) &&
             c->args[0]->type.pointer() && *c->args[0]->type.element == Type{"void"}) {
@@ -1821,6 +1853,33 @@ class Instantiator {
         }
         if (e.kind == Expr::Name && e.bound_interface) {
             associated_constant(*c);
+        }
+        if (e.kind == Expr::Name && e.symbol == -1 && e.dyn_slot != Expr::fn_pointer_slot &&
+            !e.bound_interface && e.link_name.empty() && generic && arguments) {
+            for (size_t i = 0; i < generic->generics.size() && i < arguments->size(); ++i) {
+                const auto& gp = generic->generics[i];
+                if (gp.const_type && gp.name == e.text && const_argument((*arguments)[i])) {
+                    const Wide value = const_argument_value((*arguments)[i]);
+                    c->constant = value;
+                    c->literal = Expr::Literal::Number;
+                    if (value >= 0) {
+                        c->kind = Expr::Integer;
+                        c->text = const_argument_text(value);
+                    } else {
+                        c->kind = Expr::Unary;
+                        c->text = "-";
+                        auto pos = std::make_unique<Expr>();
+                        pos->kind = Expr::Integer;
+                        pos->span = e.span;
+                        pos->text = const_argument_text(-value);
+                        pos->type = c->type;
+                        pos->literal = Expr::Literal::Number;
+                        c->args.clear();
+                        c->args.push_back(std::move(pos));
+                    }
+                    break;
+                }
+            }
         }
         // d4 slice 4 (D756): `own Fn(..)` of a generic fn's closure fills its vtable here too.
         if (e.kind == Expr::Cast && e.link_name.empty() &&

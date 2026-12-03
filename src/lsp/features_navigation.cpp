@@ -594,7 +594,7 @@ std::vector<GenericSite> generic_sites(const Module& module, const std::vector<T
         return params.empty() ? 0 : declaration_end(tokens, params.back().span.end, braced);
     };
     for (const auto& function : module.functions) {
-        add(function.generics, function.name, function.body ? function.body->span.end : 0);
+        add(function.generics, function.name, function.body ? function.body->span.end : 0, true);
     }
     for (const auto& structure : module.structures) {
         if (!structure.instance_of) {

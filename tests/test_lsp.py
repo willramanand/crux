@@ -5902,7 +5902,7 @@ class LspTests(unittest.TestCase):
         client=self.client()
         client.open(main,text)
         codes=[d.get('code') for d in client.diagnostics(main)['diagnostics']]
-        self.assertIn('E0901',codes)
+        self.assertEqual(codes,['E0102'])
         value=lambda *args,**kw: self.hover_at(client,main,text,*args,**kw)['contents']['value']
         first=value('T:',inside=0)
         self.assertIn('```crux\nT: Hash + Eq\n```',first)

@@ -4933,6 +4933,9 @@ class BorrowChecker {
             if (!e.link_name.empty()) {
                 return {{{global_root(e.link_name), {}}, {}, false, true}};
             }
+            if (e.symbol < 0) {
+                return {};
+            }
             if (const auto* local = state.local(e.symbol)) {
                 if (!overwrite && local->status != Local::Ready) {
                     fail_local_moved(*local, "place was moved", e.span);
@@ -5722,6 +5725,9 @@ class BorrowChecker {
                                 "with `&`",
                                 e.span);
                 }
+                return unknown(e.type);
+            }
+            if (e.symbol < 0 && e.type.integer()) {
                 return unknown(e.type);
             }
             const auto* found = state.local(e.symbol);
