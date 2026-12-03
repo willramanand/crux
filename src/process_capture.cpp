@@ -446,8 +446,8 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         }
         const AttrListGuard attr_guard(attr_list);
         if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                       handles.data(), handles.size() * sizeof(HANDLE), nullptr,
-                                       nullptr)) {
+                                       static_cast<void*>(handles.data()),
+                                       handles.size() * sizeof(HANDLE), nullptr, nullptr)) {
             throw std::runtime_error("cannot configure inherited handles");
         }
         std::wstring wide_cmd = utf8_to_wide(quote_windows_command(arguments));
