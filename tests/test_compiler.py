@@ -41532,7 +41532,7 @@ fn main(): i32 {
 """
         src = self.fixture(src_text, name="nc_streams_freed.cx")
         exe = src.with_name("nc_streams_freed" + (".exe" if os.name == "nt" else ""))
-        res = self.invoke("build", src, "-o", exe, "--format", "json")
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
         self.assertEqual(res.returncode, 0, self.envelope(res))
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
@@ -41633,7 +41633,226 @@ fn main(): i32 {
 """
         src = self.fixture(src_text, name="nc_stop_sending_credit.cx")
         exe = src.with_name("nc_stop_sending_credit" + (".exe" if os.name == "nt" else ""))
-        res = self.invoke("build", src, "-o", exe, "--format", "json")
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")
+
+    def test_quic_identity_load_and_export(self):
+        src_text = """module nc_identity_load_export;
+import std::collection::ArrayList;
+import std::net::addr as net;
+import std::net::quic;
+import std::slice;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::Instant;
+
+fn pump(cli: &mut quic::Engine, srv: &mut quic::Engine, now: Instant) {
+    let cli_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    let srv_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var tx = quic::Transmit.new();
+    var rounds: usize = 0;
+    while (rounds < 256) {
+        var moved = false;
+        while (cli.poll_transmit(now, &mut tx)) {
+            moved = true;
+            srv.handle_datagram(now, cli_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        while (srv.poll_transmit(now, &mut tx)) {
+            moved = true;
+            cli.handle_datagram(now, srv_addr, tx.payload.as_slice(), tx.ecn.as_u8());
+        }
+        if (!moved) { break; }
+        rounds += 1;
+    }
+}
+
+fn verify_handshake_roundtrip(srv_id: quic::Identity, pin: u8[32]): i32 fails quic::Error {
+    let alpn: StringView[1] = ["cairn-id-test"];
+    var scfg = try quic::ServerConfig.new(move srv_id, &alpn[..]);
+    scfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 4433);
+    var srv = try quic::Engine.server(move scfg);
+    var ccfg = try quic::ClientConfig.new(quic::Trust.pinned_one(pin), &alpn[..]);
+    ccfg.local_addr = net::SocketAddr.v4(127, 0, 0, 1, 50000);
+    var cli = try quic::Engine.client(move ccfg);
+
+    let t0 = Instant.now();
+    let cid = try cli.connect(t0, net::SocketAddr.v4(127, 0, 0, 1, 4433), "localhost");
+    pump(&mut cli, &mut srv, t0);
+
+    var c_conn = false;
+    var s_conn = false;
+    var srv_cid = cid;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .connected { conn: _ } = ev { c_conn = true; }
+        } else { break; }
+    }
+    while (true) {
+        if let ev = srv.poll_event() {
+            match ev {
+                .incoming { conn, remote: _ } => { srv_cid = conn; },
+                .connected { conn: _ } => { s_conn = true; },
+                _ => {},
+            }
+        } else { break; }
+    }
+    if (!c_conn || !s_conn) { return ok(40); }
+
+    let sid = try cli.open_bidi_stream(cid);
+    discard try cli.write(cid, sid, "ping".bytes(), true);
+    let t1 = t0.checked_add(Duration.from_millis(5)) ?? t0;
+    pump(&mut cli, &mut srv, t1);
+
+    var buf: u8[16] = [0; 16];
+    var got_req = false;
+    while (true) {
+        if let ev = srv.poll_event() {
+            if let .readable { conn: _, stream } = ev {
+                let n = try srv.read(srv_cid, stream, &mut buf[..]);
+                let fin = try srv.stream_finished(srv_cid, stream);
+                if (!fin || !slice::eq<u8>(&buf[..n], "ping".bytes())) { return ok(41); }
+                discard try srv.write(srv_cid, stream, "pong".bytes(), true);
+                got_req = true;
+            }
+        } else { break; }
+    }
+    if (!got_req) { return ok(42); }
+
+    let t2 = t0.checked_add(Duration.from_millis(10)) ?? t0;
+    pump(&mut cli, &mut srv, t2);
+    var got_resp = false;
+    while (true) {
+        if let ev = cli.poll_event() {
+            if let .readable { conn: _, stream } = ev {
+                let n = try cli.read(cid, stream, &mut buf[..]);
+                let fin = try cli.stream_finished(cid, stream);
+                if (!fin || !slice::eq<u8>(&buf[..n], "pong".bytes())) { return ok(43); }
+                got_resp = true;
+            }
+        } else { break; }
+    }
+    if (!got_resp) { return ok(44); }
+    return ok(0);
+}
+
+fn starts_with(haystack: Slice<u8>, prefix: Slice<u8>): bool {
+    if (haystack.len() < prefix.len()) { return false; }
+    return slice::eq<u8>(&haystack[..prefix.len()], prefix);
+}
+
+fn hash_eq(a: u8[32], b: u8[32]): bool {
+    var i: usize = 0;
+    while (i < 32) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn expect_der_err(cert_der: Slice<u8>, key_der: Slice<u8>, expected: quic::ErrorKind): bool {
+    match quic::Identity.from_der(cert_der, key_der) {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == expected; },
+    }
+}
+
+fn expect_pem_err(cert_pem: Slice<u8>, key_pem: Slice<u8>, expected: quic::ErrorKind): bool {
+    match quic::Identity.from_pem(cert_pem, key_pem) {
+        ok(_) => { return false; },
+        err(e) => { return e.kind == expected; },
+    }
+}
+
+fn append_slice(dst: &mut ArrayList<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < src.len()) {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+fn run(): i32 fails quic::Error {
+    let names: StringView[2] = ["localhost", "127.0.0.1"];
+    let orig = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let orig_hash = orig.cert_hash();
+    let orig_cert_der = orig.cert_der();
+    let orig_key_der = orig.key_der();
+    if (orig_cert_der.len() < 100 || orig_key_der.len() <= 32) { return ok(10); }
+
+    let orig_cert_pem = try orig.cert_pem();
+    let orig_key_pem = try orig.key_pem();
+    if (!starts_with(orig_cert_pem.as_slice(), "-----BEGIN CERTIFICATE-----".bytes())) { return ok(11); }
+    if (!starts_with(orig_key_pem.as_slice(), "-----BEGIN PRIVATE KEY-----".bytes())) { return ok(12); }
+
+    // 1. from_der round-trip + handshake
+    let from_der_id = try quic::Identity.from_der(orig_cert_der, orig_key_der);
+    if (!hash_eq(orig_hash, from_der_id.cert_hash())) { return ok(13); }
+    if (!slice::eq<u8>(orig_cert_der, from_der_id.cert_der())) { return ok(14); }
+    if (!slice::eq<u8>(orig_key_der, from_der_id.key_der())) { return ok(15); }
+    if (!slice::eq<u8>(from_der_id.description().bytes(), "Identity(<redacted>)".bytes())) { return ok(16); }
+    let rc_der = try verify_handshake_roundtrip(move from_der_id, orig_hash);
+    if (rc_der != 0) { return ok(rc_der); }
+
+    // 2. from_pem round-trip + handshake
+    let from_pem_id = try quic::Identity.from_pem(orig_cert_pem.as_slice(), orig_key_pem.as_slice());
+    if (!hash_eq(orig_hash, from_pem_id.cert_hash())) { return ok(17); }
+    if (!slice::eq<u8>(orig_cert_der, from_pem_id.cert_der())) { return ok(18); }
+    if (!slice::eq<u8>(orig_key_der, from_pem_id.key_der())) { return ok(19); }
+    let rc_pem = try verify_handshake_roundtrip(move from_pem_id, orig_hash);
+    if (rc_pem != 0) { return ok(100 + rc_pem); }
+
+    // 3. Negative cases
+    let empty = &orig_cert_der[..0];
+    if (!expect_der_err(empty, orig_key_der, .invalid_input)) { return ok(50); }
+    if (!expect_der_err(orig_cert_der, empty, .invalid_input)) { return ok(51); }
+    if (!expect_pem_err(empty, orig_key_pem.as_slice(), .invalid_input)) { return ok(52); }
+    if (!expect_pem_err(orig_cert_pem.as_slice(), empty, .invalid_input)) { return ok(53); }
+
+    let truncated_cert = &orig_cert_der[..16];
+    let truncated_key = &orig_key_der[..8];
+    if (!expect_der_err(truncated_cert, orig_key_der, .tls)) { return ok(54); }
+    if (!expect_der_err(orig_cert_der, truncated_key, .tls)) { return ok(55); }
+
+    var cert_trailing = ArrayList<u8>.new();
+    append_slice(&mut cert_trailing, orig_cert_der);
+    cert_trailing.push(0);
+    if (!expect_der_err(cert_trailing.as_slice(), orig_key_der, .tls)) { return ok(56); }
+
+    var key_trailing = ArrayList<u8>.new();
+    append_slice(&mut key_trailing, orig_key_der);
+    key_trailing.push(0);
+    if (!expect_der_err(orig_cert_der, key_trailing.as_slice(), .tls)) { return ok(57); }
+
+    if (!expect_pem_err("not a pem".bytes(), orig_key_pem.as_slice(), .tls)) { return ok(58); }
+    if (!expect_pem_err(orig_cert_pem.as_slice(), "not a pem".bytes(), .tls)) { return ok(59); }
+
+    // Mismatched keypair
+    let other = try quic::Identity.self_signed(&names[..], Duration.from_secs(3600));
+    let other_key_pem = try other.key_pem();
+    if (!expect_der_err(orig_cert_der, other.key_der(), .tls)) { return ok(60); }
+    if (!expect_pem_err(orig_cert_pem.as_slice(), other_key_pem.as_slice(), .tls)) { return ok(61); }
+
+    // Encrypted PEM must reject immediately without prompting stdin
+    let enc_pkcs8 = "-----BEGIN ENCRYPTED PRIVATE KEY-----\\nAAAA\\n-----END ENCRYPTED PRIVATE KEY-----\\n".bytes();
+    if (!expect_pem_err(orig_cert_pem.as_slice(), enc_pkcs8, .tls)) { return ok(62); }
+    let enc_trad = "-----BEGIN EC PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\\n\\nAAAA\\n-----END EC PRIVATE KEY-----\\n".bytes();
+    if (!expect_pem_err(orig_cert_pem.as_slice(), enc_trad, .tls)) { return ok(63); }
+
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(rc) => { return rc; },
+        err(_) => { return 99; },
+    }
+}
+"""
+        src = self.fixture(src_text, name="nc_identity_load_export.cx")
+        exe = src.with_name("nc_identity_load_export" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src, "-o", exe, "--format", "json", timeout=120)
         self.assertEqual(res.returncode, 0, self.envelope(res))
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, f"rc={run.returncode} {run.stdout} {run.stderr}")

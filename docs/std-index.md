@@ -84,7 +84,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (24 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
-- `std::net::quic::tls` (13 items, `stdlib/std/net/quic/tls.cx`)
+- `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (35 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
@@ -125,7 +125,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::mutex` (17 items, `stdlib/std/sync/mutex.cx`)
 - `std::sync::once` (6 items, `stdlib/std/sync/once.cx`)
 - `std::sys::vendor::argon2` (7 items, `stdlib/std/sys/vendor/argon2.cx`)
-- `std::sys::vendor::awslc` (29 items, `stdlib/std/sys/vendor/awslc.cx`)
+- `std::sys::vendor::awslc` (35 items, `stdlib/std/sys/vendor/awslc.cx`)
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
@@ -2799,7 +2799,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Identity.description` | fn | `pub fn Identity.description(self: &Self): StringView` | Redacted human-readable description (never discloses private key material). |
 | `Identity.cert_hash` | fn | `pub fn Identity.cert_hash(self: &Self): u8[32]` | Returns the SHA-256 digest of the leaf certificate DER bytes for pinning (`Trust.pinned`). |
 | `Identity.cert_der` | fn | `pub fn Identity.cert_der(self: &Self): Slice<u8> from self` | Returns the DER-encoded X.509 certificate bytes. |
+| `Identity.key_der` | fn | `pub fn Identity.key_der(self: &Self): Slice<u8> from self` | Returns the DER-encoded private key bytes. |
 | `Identity.self_signed` | fn | `pub fn Identity.self_signed(names: Slice<StringView>, validity: Duration): Identity fails Error` | Generates a P-256 EC key pair and self-signed X.509v3 certificate covering `names` (IP addresses or DNS hostnames) for `validity` duration (`D-GX.60`). |
+| `Identity.from_der` | fn | `pub fn Identity.from_der(cert_der: Slice<u8>, key_der: Slice<u8>): Identity fails Error` | Loads an `Identity` from DER-encoded X.509 certificate and private key bytes (PKCS#8 or legacy EC/RSA/DSA DER), verifying that the key matches the certificate. |
+| `Identity.from_pem` | fn | `pub fn Identity.from_pem(cert_pem: Slice<u8>, key_pem: Slice<u8>): Identity fails Error` | Loads an `Identity` from PEM-encoded X.509 certificate and unencrypted private key bytes, verifying that the key matches the certificate. |
+| `Identity.cert_pem` | fn | `pub fn Identity.cert_pem(self: &Self): ArrayList<u8> fails Error` | Exports the X.509 certificate in PEM format. |
+| `Identity.key_pem` | fn | `pub fn Identity.key_pem(self: &Self): ArrayList<u8> fails Error` | Exports the private key in unencrypted PKCS#8 PEM format. |
 | `Trust` | enum | `pub enum Trust` | Server verification policy for QUIC clients (`D-GX.60`: strict SHA-256 certificate pinning). |
 | `Trust.pinned_one` | fn | `pub fn Trust.pinned_one(hash: u8[32]): Self` | Creates a `Trust.pinned` containing a single SHA-256 certificate hash. |
 | `ServerConfig` | struct | `pub struct ServerConfig` | QUIC server configuration. |
@@ -3656,6 +3661,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `bignum_st` | c struct | `pub c struct bignum_st` | Binding of the C type `bignum_st`. |
 | `X509_NAME` | type | `pub type X509_NAME = X509_name_st` | Binding of the C type `X509_NAME`. |
 | `BIGNUM` | type | `pub type BIGNUM = bignum_st` | Binding of the C type `BIGNUM`. |
+| `crypto_ex_data_st` | c struct | `pub c struct crypto_ex_data_st` | Binding of the C type `crypto_ex_data_st`. |
+| `bio_st` | c struct | `pub c struct bio_st` | Binding of the C type `bio_st`. |
+| `bio_method_st` | c struct | `pub c struct bio_method_st` | Binding of the C type `bio_method_st`. |
+| `BIO_METHOD` | type | `pub type BIO_METHOD = bio_method_st` | Binding of the C type `BIO_METHOD`. |
+| `BIO` | type | `pub type BIO = bio_st` | Binding of the C type `BIO`. |
 | `blake2b_state_st` | c struct | `pub c struct blake2b_state_st` | Binding of the C type `blake2b_state_st`. |
 | `BLAKE2B_CTX` | type | `pub type BLAKE2B_CTX = blake2b_state_st` | Binding of the C type `BLAKE2B_CTX`. |
 | `conf_st` | c struct | `pub c struct conf_st` | Binding of the C type `conf_st`. |
@@ -3665,6 +3675,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `EVP_MD` | type | `pub type EVP_MD = env_md_st` | Binding of the C type `EVP_MD`. |
 | `evp_aead_ctx_st` | c struct | `pub c struct evp_aead_ctx_st` | Binding of the C type `evp_aead_ctx_st`. |
 | `EVP_AEAD_CTX` | type | `pub type EVP_AEAD_CTX = evp_aead_ctx_st` | Binding of the C type `EVP_AEAD_CTX`. |
+| `EVP_CIPHER` | type | `pub type EVP_CIPHER = evp_cipher_st` | Binding of the C type `EVP_CIPHER`. |
 | `EVP_PKEY` | type | `pub type EVP_PKEY = evp_pkey_st` | Binding of the C type `EVP_PKEY`. |
 | `md5_state_st` | c struct | `pub c struct md5_state_st` | Binding of the C type `md5_state_st`. |
 | `sha_state_st` | c struct | `pub c struct sha_state_st` | Binding of the C type `sha_state_st`. |

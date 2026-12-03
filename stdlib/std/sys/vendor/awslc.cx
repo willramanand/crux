@@ -53,6 +53,9 @@ pub c opaque x509_st;
 /// Binding of the C type `evp_pkey_st`.
 pub c opaque evp_pkey_st;
 
+/// Binding of the C type `evp_cipher_st`.
+pub c opaque evp_cipher_st;
+
 /// Binding of the C type `X509_NAME`.
 pub type X509_NAME = X509_name_st;
 
@@ -61,6 +64,79 @@ pub c opaque X509_REQ;
 
 /// Binding of the C type `BIGNUM`.
 pub type BIGNUM = bignum_st;
+
+/// Binding of the C type `stack_st_void`.
+pub c opaque stack_st_void;
+
+/// Binding of the C type `crypto_ex_data_st`.
+pub c struct crypto_ex_data_st {
+    /// C field `sk`.
+    pub sk: stack_st_void*?;
+}
+
+/// Binding of the C type `bio_st`.
+pub c struct bio_st {
+    /// C field `method`.
+    pub method: (const bio_method_st*)?;
+    /// C field `ex_data`.
+    pub ex_data: crypto_ex_data_st;
+    /// C field `callback_ex`.
+    pub callback_ex: (extern C fn(bio_st*?, c_int, (const c_char*)?, c_ulong, c_int, c_long, c_int, c_ulong*?): c_long)?;
+    /// C field `callback`.
+    pub callback: (extern C fn(bio_st*?, c_int, (const c_char*)?, c_int, c_long, c_long): c_long)?;
+    /// C field `cb_arg`.
+    pub cb_arg: c_char*?;
+    /// C field `init`.
+    pub init: c_int;
+    /// C field `shutdown`.
+    pub shutdown: c_int;
+    /// C field `flags`.
+    pub flags: c_int;
+    /// C field `retry_reason`.
+    pub retry_reason: c_int;
+    /// C field `num`.
+    pub num: c_int;
+    /// C field `references`.
+    pub references: c_uint;
+    /// C field `ptr`.
+    pub ptr: void*?;
+    /// C field `next_bio`.
+    pub next_bio: bio_st*?;
+    /// C field `num_read`.
+    pub num_read: u64;
+    /// C field `num_write`.
+    pub num_write: u64;
+}
+
+/// Binding of the C type `bio_method_st`.
+pub c struct bio_method_st {
+    /// C field `type_`.
+    pub type_: c_int;
+    /// C field `name`.
+    pub name: (const c_char*)?;
+    /// C field `bwrite`.
+    pub bwrite: (extern C fn(bio_st*?, (const c_char*)?, c_int): c_int)?;
+    /// C field `bread`.
+    pub bread: (extern C fn(bio_st*?, c_char*?, c_int): c_int)?;
+    /// C field `bputs`.
+    pub bputs: (extern C fn(bio_st*?, (const c_char*)?): c_int)?;
+    /// C field `bgets`.
+    pub bgets: (extern C fn(bio_st*?, c_char*?, c_int): c_int)?;
+    /// C field `ctrl`.
+    pub ctrl: (extern C fn(bio_st*?, c_int, c_long, void*?): c_long)?;
+    /// C field `create`.
+    pub create: (extern C fn(bio_st*?): c_int)?;
+    /// C field `destroy`.
+    pub destroy: (extern C fn(bio_st*?): c_int)?;
+    /// C field `callback_ctrl`.
+    pub callback_ctrl: (extern C fn(bio_st*?, c_int, (extern C fn(bio_st*?, c_int, c_int): c_long)?): c_long)?;
+}
+
+/// Binding of the C type `BIO_METHOD`.
+pub type BIO_METHOD = bio_method_st;
+
+/// Binding of the C type `BIO`.
+pub type BIO = bio_st;
 
 /// Binding of the C type `blake2b_state_st`.
 pub c struct blake2b_state_st {
@@ -158,6 +234,9 @@ pub c struct evp_aead_ctx_st {
 
 /// Binding of the C type `EVP_AEAD_CTX`.
 pub type EVP_AEAD_CTX = evp_aead_ctx_st;
+
+/// Binding of the C type `EVP_CIPHER`.
+pub type EVP_CIPHER = evp_cipher_st;
 
 /// Binding of the C type `EVP_PKEY`.
 pub type EVP_PKEY = evp_pkey_st;
@@ -638,6 +717,26 @@ pub extern C fn OPENSSL_sk_value(sk: (const OPENSSL_STACK*)?, i: c_size): void*?
 @link::name("crux_aws_lc_5_12_OPENSSL_sk_push")
 pub extern C fn OPENSSL_sk_push(sk: OPENSSL_STACK*?, p: void*?): c_size;
 
+/// Binding of the C function `BIO_new`.
+@link::name("crux_aws_lc_5_12_BIO_new")
+pub extern C fn BIO_new(method: (const BIO_METHOD*)?): BIO*?;
+
+/// Binding of the C function `BIO_free`.
+@link::name("crux_aws_lc_5_12_BIO_free")
+pub extern C fn BIO_free(bio: BIO*?): c_int;
+
+/// Binding of the C function `BIO_s_mem`.
+@link::name("crux_aws_lc_5_12_BIO_s_mem")
+pub extern C fn BIO_s_mem(): (const BIO_METHOD*)?;
+
+/// Binding of the C function `BIO_new_mem_buf`.
+@link::name("crux_aws_lc_5_12_BIO_new_mem_buf")
+pub extern C fn BIO_new_mem_buf(buf: (const void*)?, len: ossl_ssize_t): BIO*?;
+
+/// Binding of the C function `BIO_mem_contents`.
+@link::name("crux_aws_lc_5_12_BIO_mem_contents")
+pub extern C fn BIO_mem_contents(bio: (const BIO*)?, out_contents: (const u8*)*?, out_len: c_size*?): c_int;
+
 /// Binding of the C function `BN_free`.
 @link::name("crux_aws_lc_5_12_BN_free")
 pub extern C fn BN_free(bn: BIGNUM*?);
@@ -677,6 +776,10 @@ pub extern C fn EVP_PBE_scrypt(password: (const c_char*)?, password_len: c_size,
 /// Binding of the C function `i2d_PrivateKey`.
 @link::name("crux_aws_lc_5_12_i2d_PrivateKey")
 pub extern C fn i2d_PrivateKey(key: (const EVP_PKEY*)?, outp: u8**?): c_int;
+
+/// Binding of the C function `d2i_AutoPrivateKey`.
+@link::name("crux_aws_lc_5_12_d2i_AutoPrivateKey")
+pub extern C fn d2i_AutoPrivateKey(out: EVP_PKEY**?, inp: (const u8*)*?, len: c_long): EVP_PKEY*?;
 
 /// Binding of the C function `X25519`.
 @link::name("crux_aws_lc_5_12_X25519")
@@ -744,6 +847,10 @@ pub extern C fn X509_get_subject_name(x509: (const X509*)?): X509_NAME*?;
 /// Binding of the C function `X509_get0_pubkey`.
 @link::name("crux_aws_lc_5_12_X509_get0_pubkey")
 pub extern C fn X509_get0_pubkey(x509: (const X509*)?): EVP_PKEY*?;
+
+/// Binding of the C function `X509_check_private_key`.
+@link::name("crux_aws_lc_5_12_X509_check_private_key")
+pub extern C fn X509_check_private_key(x509: (const X509*)?, pkey: (const EVP_PKEY*)?): c_int;
 
 /// Binding of the C function `X509_get_ext_by_NID`.
 @link::name("crux_aws_lc_5_12_X509_get_ext_by_NID")
@@ -816,6 +923,22 @@ pub extern C fn X509V3_EXT_conf_nid(conf: lhash_st_CONF_VALUE*?, ctx: (const X50
 /// Binding of the C function `X509_get_serialNumber`.
 @link::name("crux_aws_lc_5_12_X509_get_serialNumber")
 pub extern C fn X509_get_serialNumber(x509: X509*?): ASN1_INTEGER*?;
+
+/// Binding of the C function `PEM_read_bio_X509`.
+@link::name("crux_aws_lc_5_12_PEM_read_bio_X509")
+pub extern C fn PEM_read_bio_X509(bp: BIO*?, x: X509**?, cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?, u: void*?): X509*?;
+
+/// Binding of the C function `PEM_write_bio_X509`.
+@link::name("crux_aws_lc_5_12_PEM_write_bio_X509")
+pub extern C fn PEM_write_bio_X509(bp: BIO*?, x: X509*?): c_int;
+
+/// Binding of the C function `PEM_read_bio_PrivateKey`.
+@link::name("crux_aws_lc_5_12_PEM_read_bio_PrivateKey")
+pub extern C fn PEM_read_bio_PrivateKey(bp: BIO*?, x: EVP_PKEY**?, cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?, u: void*?): EVP_PKEY*?;
+
+/// Binding of the C function `PEM_write_bio_PrivateKey`.
+@link::name("crux_aws_lc_5_12_PEM_write_bio_PrivateKey")
+pub extern C fn PEM_write_bio_PrivateKey(bp: BIO*?, x: EVP_PKEY*?, enc: (const EVP_CIPHER*)?, pass: (const c_uchar*)?, pass_len: c_int, cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?, u: void*?): c_int;
 
 /// Binding of the C function `TLS_method`.
 @link::name("crux_aws_lc_5_12_TLS_method")
