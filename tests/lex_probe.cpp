@@ -55,6 +55,13 @@ std::vector<size_t> module_ends(const crux::Module& module) {
     for (const auto& function : module.functions) {
         statement_ends(*function.body, ends);
     }
+    for (const auto& interface : module.interfaces) {
+        for (const auto& requirement : interface.requirements) {
+            if (requirement.body) {
+                statement_ends(*requirement.body, ends);
+            }
+        }
+    }
     for (const auto& constant : module.constants) {
         expression_ends(*constant.expr, ends);
     }
@@ -77,6 +84,9 @@ std::vector<size_t> module_ends(const crux::Module& module) {
             }
         }
     };
+    for (const auto& condition : module.target_conditions) {
+        ends.push_back(condition.span.end);
+    }
     annotation_ends(module.imports);
     annotation_ends(module.functions);
     annotation_ends(module.structures);

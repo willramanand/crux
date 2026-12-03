@@ -62,6 +62,13 @@ Syntax syntax(Source& source) {
     for (const auto& function : module.functions) {
         statement_ends(*function.body, result.statement_ends);
     }
+    for (const auto& interface : module.interfaces) {
+        for (const auto& requirement : interface.requirements) {
+            if (requirement.body) {
+                statement_ends(*requirement.body, result.statement_ends);
+            }
+        }
+    }
     for (const auto& constant : module.constants) {
         expression_ends(*constant.expr, result.statement_ends);
     }

@@ -41,12 +41,7 @@ SKIP_DIRS = {".git", ".claude", "third_party"}
 JOBS = int(os.environ.get("CRUX_TEST_JOBS") or os.cpu_count() or 4)
 # Known fmt-cx gaps (each a docs/hardening-debt.md row). UA user annotations (`@ns::Type {..}`,
 # `@meta::*`, annotated fields / variants): fmt-cx refuses them (FMT0003) until the twin port.
-GAP_FILES = {
-    "examples/net_codec/chunk.cx",
-    "examples/net_codec/main.cx",
-    "examples/net_codec/net.cx",
-    "stdlib/std/json/typed.cx",
-}
+GAP_FILES = set()
 # D-C261: `crux fmt` runs fmt-cx when it sits beside crux; this harness compares fmt-cx against the
 # C++ formatter, so every `crux fmt` it spawns takes the C++ oracle path.
 os.environ["CRUX_FMT_ENGINE"] = "cxx"
@@ -707,6 +702,23 @@ RENDER_SNIPPETS = {
     "reject-capture-twice": b"module m;\nfn f(y: i32) { let x = fn[move y, move y]() {}; }\n",
     "reject-capture-shadowed": b"module m;\nfn f(y: i32) { let x = fn[move y](y: i32) {}; }\n",
     "reject-capture-other-fn": b"module m;\nfn g(y: i32) {}\nfn f() { let x = fn[move y]() {}; }\n",
+    # V-009 fixes: test/bench, module annotations, user annotations, struct field defaults + ..,
+    # const fn / const for, generic interface bounds, &&T, interface default bodies, align on static.
+    "render-v009-grammar": (
+        b"@build::feature(\"foo\") module m;\n"
+        b"import net;\n"
+        b"@meta::annotation(\"struct\", \"field\", \"variant\", \"fn\")\n"
+        b"pub struct Tag { pub x: i32 = 1; }\n"
+        b"@net::Tag { x: 2 }\n"
+        b"pub struct S<T: ops::Mul<f32>> { a: i32 = 0; }\n"
+        b"interface I { fn m(self: &Self): i32 { return 1; } }\n"
+        b"@codegen::target_feature(\"avx2\")\n"
+        b"pub const fn cfn(r: &&mut i32): i32 { let s = Tag { .. }; const for (f in meta::fields<Tag>()) {} return **r; }\n"
+        b"@layout::align(16) static G: i32 = 1;\n"
+        b"test \"t\" { assert(true); }\n"
+        b"test \"p\" panics P0001 { assert(false); }\n"
+        b"bench \"b\" (b: &mut test::Bencher) {}\n"
+    ),
 }
 
 DEEP_PROGRAM = """module fmt_cx_check;
