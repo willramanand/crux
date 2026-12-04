@@ -1,0 +1,1472 @@
+/// RFC 9000 QUIC variable-length integers, RFC 7541 Appendix B Huffman string coding, and
+/// RFC 9204 QPACK header compression in static-table mode (`MAX_TABLE_CAPACITY = 0`).
+///
+/// Layer: os.
+module std::http::qpack;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::http::types::eq_sv;
+import std::string::String;
+import std::string::StringView;
+
+/// Maximum value representable by an RFC 9000 §16 62-bit QUIC variable-length integer.
+pub const MAX_VARINT: u64 = 4611686018427387903;
+
+/// Returns the encoded byte length (`1`, `2`, `4`, or `8`, or `0` if out of range) for QUIC varint `value`.
+pub fn varint_encoded_len(value: u64): usize {
+    if (value < 64) {
+        return 1;
+    }
+    if (value < 16384) {
+        return 2;
+    }
+    if (value < 1073741824) {
+        return 4;
+    }
+    if (value <= MAX_VARINT) {
+        return 8;
+    }
+    return 0;
+}
+
+/// Appends `value` encoded as an RFC 9000 §16 QUIC variable-length integer to `dst`.
+/// Returns `false` if `value > MAX_VARINT`.
+pub fn encode_varint(dst: &mut ArrayList<u8>, value: u64): bool {
+    if (value < 64) {
+        dst.push(value as u8);
+        return true;
+    }
+    if (value < 16384) {
+        dst.push((0x40 | ((value >> 8) & 0x3f)) as u8);
+        dst.push((value & 0xff) as u8);
+        return true;
+    }
+    if (value < 1073741824) {
+        dst.push((0x80 | ((value >> 24) & 0x3f)) as u8);
+        dst.push(((value >> 16) & 0xff) as u8);
+        dst.push(((value >> 8) & 0xff) as u8);
+        dst.push((value & 0xff) as u8);
+        return true;
+    }
+    if (value <= MAX_VARINT) {
+        dst.push((0xc0 | ((value >> 56) & 0x3f)) as u8);
+        dst.push(((value >> 48) & 0xff) as u8);
+        dst.push(((value >> 40) & 0xff) as u8);
+        dst.push(((value >> 32) & 0xff) as u8);
+        dst.push(((value >> 24) & 0xff) as u8);
+        dst.push(((value >> 16) & 0xff) as u8);
+        dst.push(((value >> 8) & 0xff) as u8);
+        dst.push((value & 0xff) as u8);
+        return true;
+    }
+    return false;
+}
+
+/// Decodes a QUIC variable-length integer from `src[*pos..]` advancing `*pos`, or returns `null` when truncated.
+pub fn decode_varint(src: Slice<u8>, pos: &mut usize): u64? {
+    let start = *pos;
+    if (start >= src.len()) {
+        return null;
+    }
+    let first = src[start];
+    let prefix = first >> 6;
+    let len: usize = if (prefix == 0) {
+        1
+    } else if (prefix == 1) {
+        2
+    } else if (prefix == 2) {
+        4
+    } else {
+        8
+    };
+    if (start + len > src.len()) {
+        return null;
+    }
+    var val: u64 = (first & 0x3f) as u64;
+    var i: usize = 1;
+    while (i < len) {
+        val = (val << 8) | (src[start + i] as u64);
+        i += 1;
+    }
+    *pos = start + len;
+    return val;
+}
+
+/// Classification of QPACK and Huffman decoding failures.
+pub enum QpackErrorKind: u8 impl fmt::Describe {
+    /// Input ended before a complete prefix integer, varint, or string literal.
+    truncated,
+    /// Invalid representation, out-of-range static index, or integer overflow.
+    decompression_failed,
+    /// Field section requires dynamic table state while capacity is 0.
+    dynamic_table_unsupported,
+    /// Malformed RFC 7541 Huffman bit sequence, premature EOS, or invalid padding.
+    huffman,
+    /// Decoded header name or value is not valid UTF-8.
+    invalid_utf8,
+    /// Decoded field section exceeded `max_headers` or `max_header_bytes`.
+    limit_exceeded,
+}
+
+/// Returns a short human-readable description of the QPACK error.
+pub fn QpackErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .truncated => "truncated QPACK data",
+        .decompression_failed => "QPACK decompression failed",
+        .dynamic_table_unsupported => "QPACK dynamic table references unsupported",
+        .huffman => "invalid QPACK Huffman encoding",
+        .invalid_utf8 => "non-UTF-8 QPACK header text",
+        .limit_exceeded => "QPACK field section exceeds configured limits",
+    };
+}
+
+/// Decoded or encoded HTTP/3 header field pair `(name, value)`.
+pub struct QpackHeader {
+    /// Field name (lowercase ASCII for HTTP/3 header fields and `:pseudo` headers).
+    pub name: String;
+    /// Field value text.
+    pub value: String;
+}
+
+/// RFC 9204 Appendix A static table size.
+pub const STATIC_TABLE_LEN: usize = 99;
+
+/// Returns `(name, value)` for RFC 9204 Appendix A static table `index`, or `null` if `index >= 99`.
+pub fn static_entry(index: usize): (StringView, StringView)? {
+    return match index {
+        0 => (":authority", ""),
+        1 => (":path", "/"),
+        2 => ("age", "0"),
+        3 => ("content-disposition", ""),
+        4 => ("content-length", "0"),
+        5 => ("cookie", ""),
+        6 => ("date", ""),
+        7 => ("etag", ""),
+        8 => ("if-modified-since", ""),
+        9 => ("if-none-match", ""),
+        10 => ("last-modified", ""),
+        11 => ("link", ""),
+        12 => ("location", ""),
+        13 => ("referer", ""),
+        14 => ("set-cookie", ""),
+        15 => (":method", "CONNECT"),
+        16 => (":method", "DELETE"),
+        17 => (":method", "GET"),
+        18 => (":method", "HEAD"),
+        19 => (":method", "OPTIONS"),
+        20 => (":method", "POST"),
+        21 => (":method", "PUT"),
+        22 => (":scheme", "http"),
+        23 => (":scheme", "https"),
+        24 => (":status", "103"),
+        25 => (":status", "200"),
+        26 => (":status", "304"),
+        27 => (":status", "404"),
+        28 => (":status", "503"),
+        29 => ("accept", "*/*"),
+        30 => ("accept", "application/dns-message"),
+        31 => ("accept-encoding", "gzip, deflate, br"),
+        32 => ("accept-ranges", "bytes"),
+        33 => ("access-control-allow-headers", "cache-control"),
+        34 => ("access-control-allow-headers", "content-type"),
+        35 => ("access-control-allow-origin", "*"),
+        36 => ("cache-control", "max-age=0"),
+        37 => ("cache-control", "max-age=2592000"),
+        38 => ("cache-control", "max-age=604800"),
+        39 => ("cache-control", "no-cache"),
+        40 => ("cache-control", "no-store"),
+        41 => ("cache-control", "public, max-age=31536000"),
+        42 => ("content-encoding", "br"),
+        43 => ("content-encoding", "gzip"),
+        44 => ("content-type", "application/dns-message"),
+        45 => ("content-type", "application/javascript"),
+        46 => ("content-type", "application/json"),
+        47 => ("content-type", "application/x-www-form-urlencoded"),
+        48 => ("content-type", "image/gif"),
+        49 => ("content-type", "image/jpeg"),
+        50 => ("content-type", "image/png"),
+        51 => ("content-type", "text/css"),
+        52 => ("content-type", "text/html; charset=utf-8"),
+        53 => ("content-type", "text/plain"),
+        54 => ("content-type", "text/plain;charset=utf-8"),
+        55 => ("range", "bytes=0-"),
+        56 => ("strict-transport-security", "max-age=31536000"),
+        57 => ("strict-transport-security", "max-age=31536000; includesubdomains"),
+        58 => ("strict-transport-security", "max-age=31536000; includesubdomains; preload"),
+        59 => ("vary", "accept-encoding"),
+        60 => ("vary", "origin"),
+        61 => ("x-content-type-options", "nosniff"),
+        62 => ("x-xss-protection", "1; mode=block"),
+        63 => (":status", "100"),
+        64 => (":status", "204"),
+        65 => (":status", "206"),
+        66 => (":status", "302"),
+        67 => (":status", "400"),
+        68 => (":status", "403"),
+        69 => (":status", "421"),
+        70 => (":status", "425"),
+        71 => (":status", "500"),
+        72 => ("accept-language", ""),
+        73 => ("access-control-allow-credentials", "FALSE"),
+        74 => ("access-control-allow-credentials", "TRUE"),
+        75 => ("access-control-allow-headers", "*"),
+        76 => ("access-control-allow-methods", "get"),
+        77 => ("access-control-allow-methods", "get, post, options"),
+        78 => ("access-control-allow-methods", "options"),
+        79 => ("access-control-expose-headers", "content-length"),
+        80 => ("access-control-request-headers", "content-type"),
+        81 => ("access-control-request-method", "get"),
+        82 => ("access-control-request-method", "post"),
+        83 => ("alt-svc", "clear"),
+        84 => ("authorization", ""),
+        85 => ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"),
+        86 => ("early-data", "1"),
+        87 => ("expect-ct", ""),
+        88 => ("forwarded", ""),
+        89 => ("if-range", ""),
+        90 => ("origin", ""),
+        91 => ("purpose", "prefetch"),
+        92 => ("server", ""),
+        93 => ("timing-allow-origin", "*"),
+        94 => ("upgrade-insecure-requests", "1"),
+        95 => ("user-agent", ""),
+        96 => ("x-forwarded-for", ""),
+        97 => ("x-frame-options", "deny"),
+        98 => ("x-frame-options", "sameorigin"),
+        _ => null,
+    };
+}
+
+/// Finds the RFC 9204 static table index matching both `name` and `value`, if present.
+pub fn find_static_exact(name: StringView, value: StringView): usize? {
+    var i: usize = 0;
+    while (i < STATIC_TABLE_LEN) {
+        if let entry = static_entry(i) {
+            if (eq_sv(entry.0, name) && eq_sv(entry.1, value)) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Finds the first RFC 9204 static table index matching `name`, if present.
+pub fn find_static_name(name: StringView): usize? {
+    var i: usize = 0;
+    while (i < STATIC_TABLE_LEN) {
+        if let entry = static_entry(i) {
+            if (eq_sv(entry.0, name)) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+const HUFF_BITS: u8[256] = [
+    13,
+    23,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    24,
+    30,
+    28,
+    28,
+    30,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    30,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    28,
+    6,
+    10,
+    10,
+    12,
+    13,
+    6,
+    8,
+    11,
+    10,
+    10,
+    8,
+    11,
+    8,
+    6,
+    6,
+    6,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    7,
+    8,
+    15,
+    6,
+    12,
+    10,
+    13,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    8,
+    7,
+    8,
+    13,
+    19,
+    13,
+    14,
+    6,
+    15,
+    5,
+    6,
+    5,
+    6,
+    5,
+    6,
+    6,
+    6,
+    5,
+    7,
+    7,
+    6,
+    6,
+    6,
+    5,
+    6,
+    7,
+    6,
+    5,
+    5,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    15,
+    11,
+    14,
+    13,
+    28,
+    20,
+    22,
+    20,
+    20,
+    22,
+    22,
+    22,
+    23,
+    22,
+    23,
+    23,
+    23,
+    23,
+    23,
+    24,
+    23,
+    24,
+    24,
+    22,
+    23,
+    24,
+    23,
+    23,
+    23,
+    23,
+    21,
+    22,
+    23,
+    22,
+    23,
+    23,
+    24,
+    22,
+    21,
+    20,
+    22,
+    22,
+    23,
+    23,
+    21,
+    23,
+    22,
+    22,
+    24,
+    21,
+    22,
+    23,
+    23,
+    21,
+    21,
+    22,
+    21,
+    23,
+    22,
+    23,
+    23,
+    20,
+    22,
+    22,
+    22,
+    23,
+    22,
+    22,
+    23,
+    26,
+    26,
+    20,
+    19,
+    22,
+    23,
+    22,
+    25,
+    26,
+    26,
+    26,
+    27,
+    27,
+    26,
+    24,
+    25,
+    19,
+    21,
+    26,
+    27,
+    27,
+    26,
+    27,
+    24,
+    21,
+    21,
+    26,
+    26,
+    28,
+    27,
+    27,
+    27,
+    20,
+    24,
+    20,
+    21,
+    22,
+    21,
+    21,
+    23,
+    22,
+    22,
+    25,
+    25,
+    24,
+    24,
+    26,
+    23,
+    26,
+    27,
+    26,
+    26,
+    27,
+    27,
+    27,
+    27,
+    27,
+    28,
+    27,
+    27,
+    27,
+    27,
+    27,
+    26
+];
+
+const HUFF_CODE: u32[256] = [
+    0x1ff8,
+    0x7fffd8,
+    0xfffffe2,
+    0xfffffe3,
+    0xfffffe4,
+    0xfffffe5,
+    0xfffffe6,
+    0xfffffe7,
+    0xfffffe8,
+    0xffffea,
+    0x3ffffffc,
+    0xfffffe9,
+    0xfffffea,
+    0x3ffffffd,
+    0xfffffeb,
+    0xfffffec,
+    0xfffffed,
+    0xfffffee,
+    0xfffffef,
+    0xffffff0,
+    0xffffff1,
+    0xffffff2,
+    0x3ffffffe,
+    0xffffff3,
+    0xffffff4,
+    0xffffff5,
+    0xffffff6,
+    0xffffff7,
+    0xffffff8,
+    0xffffff9,
+    0xffffffa,
+    0xffffffb,
+    0x14,
+    0x3f8,
+    0x3f9,
+    0xffa,
+    0x1ff9,
+    0x15,
+    0xf8,
+    0x7fa,
+    0x3fa,
+    0x3fb,
+    0xf9,
+    0x7fb,
+    0xfa,
+    0x16,
+    0x17,
+    0x18,
+    0x0,
+    0x1,
+    0x2,
+    0x19,
+    0x1a,
+    0x1b,
+    0x1c,
+    0x1d,
+    0x1e,
+    0x1f,
+    0x5c,
+    0xfb,
+    0x7ffc,
+    0x20,
+    0xffb,
+    0x3fc,
+    0x1ffa,
+    0x21,
+    0x5d,
+    0x5e,
+    0x5f,
+    0x60,
+    0x61,
+    0x62,
+    0x63,
+    0x64,
+    0x65,
+    0x66,
+    0x67,
+    0x68,
+    0x69,
+    0x6a,
+    0x6b,
+    0x6c,
+    0x6d,
+    0x6e,
+    0x6f,
+    0x70,
+    0x71,
+    0x72,
+    0xfc,
+    0x73,
+    0xfd,
+    0x1ffb,
+    0x7fff0,
+    0x1ffc,
+    0x3ffc,
+    0x22,
+    0x7ffd,
+    0x3,
+    0x23,
+    0x4,
+    0x24,
+    0x5,
+    0x25,
+    0x26,
+    0x27,
+    0x6,
+    0x74,
+    0x75,
+    0x28,
+    0x29,
+    0x2a,
+    0x7,
+    0x2b,
+    0x76,
+    0x2c,
+    0x8,
+    0x9,
+    0x2d,
+    0x77,
+    0x78,
+    0x79,
+    0x7a,
+    0x7b,
+    0x7ffe,
+    0x7fc,
+    0x3ffd,
+    0x1ffd,
+    0xffffffc,
+    0xfffe6,
+    0x3fffd2,
+    0xfffe7,
+    0xfffe8,
+    0x3fffd3,
+    0x3fffd4,
+    0x3fffd5,
+    0x7fffd9,
+    0x3fffd6,
+    0x7fffda,
+    0x7fffdb,
+    0x7fffdc,
+    0x7fffdd,
+    0x7fffde,
+    0xffffeb,
+    0x7fffdf,
+    0xffffec,
+    0xffffed,
+    0x3fffd7,
+    0x7fffe0,
+    0xffffee,
+    0x7fffe1,
+    0x7fffe2,
+    0x7fffe3,
+    0x7fffe4,
+    0x1fffdc,
+    0x3fffd8,
+    0x7fffe5,
+    0x3fffd9,
+    0x7fffe6,
+    0x7fffe7,
+    0xffffef,
+    0x3fffda,
+    0x1fffdd,
+    0xfffe9,
+    0x3fffdb,
+    0x3fffdc,
+    0x7fffe8,
+    0x7fffe9,
+    0x1fffde,
+    0x7fffea,
+    0x3fffdd,
+    0x3fffde,
+    0xfffff0,
+    0x1fffdf,
+    0x3fffdf,
+    0x7fffeb,
+    0x7fffec,
+    0x1fffe0,
+    0x1fffe1,
+    0x3fffe0,
+    0x1fffe2,
+    0x7fffed,
+    0x3fffe1,
+    0x7fffee,
+    0x7fffef,
+    0xfffea,
+    0x3fffe2,
+    0x3fffe3,
+    0x3fffe4,
+    0x7ffff0,
+    0x3fffe5,
+    0x3fffe6,
+    0x7ffff1,
+    0x3ffffe0,
+    0x3ffffe1,
+    0xfffeb,
+    0x7fff1,
+    0x3fffe7,
+    0x7ffff2,
+    0x3fffe8,
+    0x1ffffec,
+    0x3ffffe2,
+    0x3ffffe3,
+    0x3ffffe4,
+    0x7ffffde,
+    0x7ffffdf,
+    0x3ffffe5,
+    0xfffff1,
+    0x1ffffed,
+    0x7fff2,
+    0x1fffe3,
+    0x3ffffe6,
+    0x7ffffe0,
+    0x7ffffe1,
+    0x3ffffe7,
+    0x7ffffe2,
+    0xfffff2,
+    0x1fffe4,
+    0x1fffe5,
+    0x3ffffe8,
+    0x3ffffe9,
+    0xffffffd,
+    0x7ffffe3,
+    0x7ffffe4,
+    0x7ffffe5,
+    0xfffec,
+    0xfffff3,
+    0xfffed,
+    0x1fffe6,
+    0x3fffe9,
+    0x1fffe7,
+    0x1fffe8,
+    0x7ffff3,
+    0x3fffea,
+    0x3fffeb,
+    0x1ffffee,
+    0x1ffffef,
+    0xfffff4,
+    0xfffff5,
+    0x3ffffea,
+    0x7ffff4,
+    0x3ffffeb,
+    0x7ffffe6,
+    0x3ffffec,
+    0x3ffffed,
+    0x7ffffe7,
+    0x7ffffe8,
+    0x7ffffe9,
+    0x7ffffea,
+    0x7ffffeb,
+    0xffffffe,
+    0x7ffffec,
+    0x7ffffed,
+    0x7ffffee,
+    0x7ffffef,
+    0x7fffff0,
+    0x3ffffee
+];
+
+const DECODE_SYMS: u16[257] = [
+    48,
+    49,
+    50,
+    97,
+    99,
+    101,
+    105,
+    111,
+    115,
+    116,
+    32,
+    37,
+    45,
+    46,
+    47,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    61,
+    65,
+    95,
+    98,
+    100,
+    102,
+    103,
+    104,
+    108,
+    109,
+    110,
+    112,
+    114,
+    117,
+    58,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    89,
+    106,
+    107,
+    113,
+    118,
+    119,
+    120,
+    121,
+    122,
+    38,
+    42,
+    44,
+    59,
+    88,
+    90,
+    33,
+    34,
+    40,
+    41,
+    63,
+    39,
+    43,
+    124,
+    35,
+    62,
+    0,
+    36,
+    64,
+    91,
+    93,
+    126,
+    94,
+    125,
+    60,
+    96,
+    123,
+    92,
+    195,
+    208,
+    128,
+    130,
+    131,
+    162,
+    184,
+    194,
+    224,
+    226,
+    153,
+    161,
+    167,
+    172,
+    176,
+    177,
+    179,
+    209,
+    216,
+    217,
+    227,
+    229,
+    230,
+    129,
+    132,
+    133,
+    134,
+    136,
+    146,
+    154,
+    156,
+    160,
+    163,
+    164,
+    169,
+    170,
+    173,
+    178,
+    181,
+    185,
+    186,
+    187,
+    189,
+    190,
+    196,
+    198,
+    228,
+    232,
+    233,
+    1,
+    135,
+    137,
+    138,
+    139,
+    140,
+    141,
+    143,
+    147,
+    149,
+    150,
+    151,
+    152,
+    155,
+    157,
+    158,
+    165,
+    166,
+    168,
+    174,
+    175,
+    180,
+    182,
+    183,
+    188,
+    191,
+    197,
+    231,
+    239,
+    9,
+    142,
+    144,
+    145,
+    148,
+    159,
+    171,
+    206,
+    215,
+    225,
+    236,
+    237,
+    199,
+    207,
+    234,
+    235,
+    192,
+    193,
+    200,
+    201,
+    202,
+    205,
+    210,
+    213,
+    218,
+    219,
+    238,
+    240,
+    242,
+    243,
+    255,
+    203,
+    204,
+    211,
+    212,
+    214,
+    221,
+    222,
+    223,
+    241,
+    244,
+    245,
+    246,
+    247,
+    248,
+    250,
+    251,
+    252,
+    253,
+    254,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    11,
+    12,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    127,
+    220,
+    249,
+    10,
+    13,
+    22,
+    256
+];
+
+const BUCKET_LEN: u8[21] = [
+    5,
+    6,
+    7,
+    8,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    30
+];
+
+const BUCKET_MIN: u32[21] = [
+    0x0,
+    0x14,
+    0x5c,
+    0xf8,
+    0x3f8,
+    0x7fa,
+    0xffa,
+    0x1ff8,
+    0x3ffc,
+    0x7ffc,
+    0x7fff0,
+    0xfffe6,
+    0x1fffdc,
+    0x3fffd2,
+    0x7fffd8,
+    0xffffea,
+    0x1ffffec,
+    0x3ffffe0,
+    0x7ffffde,
+    0xfffffe2,
+    0x3ffffffc
+];
+
+const BUCKET_CNT: u16[21] = [
+    10,
+    26,
+    32,
+    6,
+    5,
+    3,
+    2,
+    6,
+    2,
+    3,
+    3,
+    8,
+    13,
+    26,
+    29,
+    12,
+    4,
+    15,
+    19,
+    29,
+    4
+];
+
+const BUCKET_OFF: u16[21] = [
+    0,
+    10,
+    36,
+    68,
+    74,
+    79,
+    82,
+    84,
+    90,
+    92,
+    95,
+    98,
+    106,
+    119,
+    145,
+    174,
+    186,
+    190,
+    205,
+    224,
+    253
+];
+
+/// Encodes `src` bytes using the RFC 7541 Appendix B static Huffman table,
+/// padding the final partial octet with `1` bits per RFC 7541 §5.2.
+pub fn huffman_encode(src: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var acc: u64 = 0;
+    var nbits: u8 = 0;
+    var i: usize = 0;
+    while (i < src.len()) {
+        let sym = src[i] as usize;
+        let bits = HUFF_BITS[sym];
+        let code = HUFF_CODE[sym] as u64;
+        acc = (acc << (bits as u64)) | code;
+        nbits += bits;
+        while (nbits >= 8) {
+            let shift = (nbits - 8) as u64;
+            out.push(((acc >> shift) & 0xff) as u8);
+            nbits -= 8;
+            if (nbits == 0) {
+                acc = 0;
+            } else {
+                acc = acc & (((1 as u64) << (nbits as u64)) - 1);
+            }
+        }
+        i += 1;
+    }
+    if (nbits > 0) {
+        let pad = (8 - nbits) as u64;
+        let last = (((acc << pad) | (((1 as u64) << pad) - 1)) & 0xff) as u8;
+        out.push(last);
+    }
+    return move out;
+}
+
+/// Decodes RFC 7541 Appendix B Huffman-encoded octets into raw bytes (`<= max_out`).
+///
+/// @fails Returns `QpackErrorKind.huffman` on invalid EOS padding or malformed bit sequence,
+/// or `.limit_exceeded` if the decoded length exceeds `max_out`.
+pub fn huffman_decode(src: Slice<u8>, max_out: usize): ArrayList<u8> fails QpackErrorKind {
+    var out = ArrayList<u8>.new();
+    var acc: u64 = 0;
+    var nbits: u8 = 0;
+    var idx: usize = 0;
+    while (idx < src.len() || nbits >= 5) {
+        while (nbits <= 56 && idx < src.len()) {
+            acc = (acc << 8) | (src[idx] as u64);
+            nbits += 8;
+            idx += 1;
+        }
+        if (nbits < 5) {
+            break;
+        }
+        var matched = false;
+        var need_more = false;
+        var bi: usize = 0;
+        while (bi < 21) {
+            let l = BUCKET_LEN[bi];
+            if (nbits < l) {
+                if (idx < src.len()) {
+                    need_more = true;
+                }
+                break;
+            }
+            let shift = (nbits - l) as u64;
+            let mask = ((1 as u64) << (l as u64)) - 1;
+            let code = ((acc >> shift) & mask) as u32;
+            let min_c = BUCKET_MIN[bi];
+            let cnt = BUCKET_CNT[bi] as u32;
+            if (code >= min_c && (code - min_c) < cnt) {
+                let sym = DECODE_SYMS[(BUCKET_OFF[bi] as usize) + ((code - min_c) as usize)];
+                if (sym == 256) {
+                    return err(.huffman);
+                }
+                if (out.len() >= max_out) {
+                    return err(.limit_exceeded);
+                }
+                out.push(sym as u8);
+                nbits -= l;
+                if (nbits == 0) {
+                    acc = 0;
+                } else {
+                    acc = acc & (((1 as u64) << (nbits as u64)) - 1);
+                }
+                matched = true;
+                break;
+            }
+            bi += 1;
+        }
+        if (!matched) {
+            if (need_more) {
+                continue;
+            }
+            if (idx >= src.len() && nbits <= 7) {
+                break;
+            }
+            return err(.huffman);
+        }
+    }
+    if (nbits > 0) {
+        if (nbits > 7) {
+            return err(.huffman);
+        }
+        let eos_pad = ((1 as u64) << (nbits as u64)) - 1;
+        if ((acc & eos_pad) != eos_pad) {
+            return err(.huffman);
+        }
+    }
+    return ok(move out);
+}
+
+fn encode_prefix_int(
+    dst: &mut ArrayList<u8>,
+    first_prefix: u8,
+    prefix_bits: u8,
+    value: usize
+) {
+    let max_pref = (((1 as usize) << (prefix_bits as usize)) - 1);
+    if (value < max_pref) {
+        dst.push(first_prefix | (value as u8));
+        return;
+    }
+    dst.push(first_prefix | (max_pref as u8));
+    var rem = value - max_pref;
+    while (rem >= 128) {
+        dst.push(((rem & 0x7f) | 0x80) as u8);
+        rem = rem >> 7;
+    }
+    dst.push((rem & 0x7f) as u8);
+}
+
+fn decode_prefix_int(src: Slice<u8>, pos: &mut usize, prefix_bits: u8): usize fails QpackErrorKind {
+    if (*pos >= src.len()) {
+        return err(.truncated);
+    }
+    let max_pref = (((1 as usize) << (prefix_bits as usize)) - 1);
+    let first = src[*pos];
+    *pos += 1;
+    var val = (first as usize) & max_pref;
+    if (val < max_pref) {
+        return ok(val);
+    }
+    var m: usize = 0;
+    while (true) {
+        if (*pos >= src.len()) {
+            return err(.truncated);
+        }
+        let b = src[*pos];
+        *pos += 1;
+        if (m >= 56) {
+            return err(.decompression_failed);
+        }
+        val += ((b & 0x7f) as usize) << m;
+        if ((b & 0x80) == 0) {
+            break;
+        }
+        m += 7;
+    }
+    return ok(val);
+}
+
+fn encode_str_literal(
+    dst: &mut ArrayList<u8>,
+    prefix_mask: u8,
+    h_bit: u8,
+    prefix_bits: u8,
+    text: StringView,
+    allow_huffman: bool
+) {
+    let b = text.bytes();
+    if (allow_huffman && b.len() > 0) {
+        let h = huffman_encode(b);
+        if (h.len() < b.len()) {
+            encode_prefix_int(dst, prefix_mask | h_bit, prefix_bits, h.len());
+            var i: usize = 0;
+            while (i < h.len()) {
+                dst.push(h[i]);
+                i += 1;
+            }
+            return;
+        }
+    }
+    encode_prefix_int(dst, prefix_mask, prefix_bits, b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        dst.push(b[i]);
+        i += 1;
+    }
+}
+
+fn decode_str_literal(
+    src: Slice<u8>,
+    pos: &mut usize,
+    h_bit: u8,
+    prefix_bits: u8,
+    max_len: usize
+): String fails QpackErrorKind {
+    if (*pos >= src.len()) {
+        return err(.truncated);
+    }
+    let is_huff = (src[*pos] & h_bit) != 0;
+    let byte_len = try decode_prefix_int(src, pos, prefix_bits);
+    if (byte_len > max_len || *pos + byte_len > src.len()) {
+        if (*pos + byte_len > src.len()) {
+            return err(.truncated);
+        }
+        return err(.limit_exceeded);
+    }
+    let raw_slice = &src[*pos..(*pos + byte_len)];
+    *pos += byte_len;
+    if (is_huff) {
+        let decoded = try huffman_decode(raw_slice, max_len);
+        return match String.from_utf8(move decoded) {
+            ok(s) => ok(move s),
+            err(_) => err(.invalid_utf8),
+        };
+    }
+    var buf = ArrayList<u8>.new();
+    buf.reserve(raw_slice.len());
+    var i: usize = 0;
+    while (i < raw_slice.len()) {
+        buf.push(raw_slice[i]);
+        i += 1;
+    }
+    return match String.from_utf8(move buf) {
+        ok(s) => ok(move s),
+        err(_) => err(.invalid_utf8),
+    };
+}
+
+fn encode_field_section_impl(
+    dst: &mut ArrayList<u8>,
+    headers: Slice<QpackHeader>,
+    use_huffman: bool
+) {
+    // QPACK Encoded Field Section Prefix (RFC 9204 §4.5.1): Required Insert Count = 0, S=0, Delta Base = 0.
+    dst.push(0x00);
+    dst.push(0x00);
+    var i: usize = 0;
+    while (i < headers.len()) {
+        let nm = headers[i].name.view();
+        let vl = headers[i].value.view();
+        if let exact_idx = find_static_exact(nm, vl) {
+            // Indexed Field Line (1 T=1 Index(6+))
+            encode_prefix_int(dst, 0xc0, 6, exact_idx);
+        } else if let name_idx = find_static_name(nm) {
+            // Literal Field Line With Name Reference (0 1 N=0 T=1 NameIndex(4+), Value H + 7+)
+            encode_prefix_int(dst, 0x50, 4, name_idx);
+            encode_str_literal(dst, 0x00, 0x80, 7, vl, use_huffman);
+        } else {
+            // Literal Field Line With Literal Name (0 0 1 N=0 H Name(3+), Value H + 7+)
+            encode_str_literal(dst, 0x20, 0x08, 3, nm, use_huffman);
+            encode_str_literal(dst, 0x00, 0x80, 7, vl, use_huffman);
+        }
+        i += 1;
+    }
+}
+
+/// Encodes `headers` into `dst` as an RFC 9204 QPACK field section (static-table mode, plain literals).
+pub fn encode_field_section(dst: &mut ArrayList<u8>, headers: Slice<QpackHeader>) {
+    encode_field_section_impl(dst, headers, false);
+}
+
+/// Encodes `headers` into `dst` as an RFC 9204 QPACK field section using Huffman string literals when shorter.
+pub fn encode_field_section_huffman(dst: &mut ArrayList<u8>, headers: Slice<QpackHeader>) {
+    encode_field_section_impl(dst, headers, true);
+}
+
+/// Decodes an RFC 9204 QPACK encoded field section in static-table mode (`Required Insert Count == 0`),
+/// enforcing `max_headers` and `max_header_bytes` (RFC 9114 §4.2.2 field-section size accounting).
+///
+/// @fails Returns `QpackErrorKind` on malformed encoding, dynamic-table dependency, invalid Huffman/UTF-8, or limit overflow.
+pub fn decode_field_section(data: Slice<u8>, max_headers: usize, max_header_bytes: usize): ArrayList<QpackHeader> fails QpackErrorKind {
+    var pos: usize = 0;
+    let ric = try decode_prefix_int(data, &mut pos, 8);
+    if (ric != 0) {
+        return err(.dynamic_table_unsupported);
+    }
+    let delta_base = try decode_prefix_int(data, &mut pos, 7);
+    discard delta_base;
+
+    var out = ArrayList<QpackHeader>.new();
+    var total_bytes: usize = 0;
+    while (pos < data.len()) {
+        if (out.len() >= max_headers) {
+            return err(.limit_exceeded);
+        }
+        let first = data[pos];
+        var nm = String.new();
+        var vl = String.new();
+        if ((first & 0x80) != 0) {
+            // Indexed Field Line: 1 T Index(6+)
+            if ((first & 0x40) == 0) {
+                return err(.dynamic_table_unsupported);
+            }
+            let idx = try decode_prefix_int(data, &mut pos, 6);
+            if let entry = static_entry(idx) {
+                nm = String.from(entry.0);
+                vl = String.from(entry.1);
+            } else {
+                return err(.decompression_failed);
+            }
+        } else if ((first & 0xc0) == 0x40) {
+            // Literal Field Line With Name Reference: 0 1 N T NameIndex(4+)
+            if ((first & 0x10) == 0) {
+                return err(.dynamic_table_unsupported);
+            }
+            let idx = try decode_prefix_int(data, &mut pos, 4);
+            if let entry = static_entry(idx) {
+                nm = String.from(entry.0);
+            } else {
+                return err(.decompression_failed);
+            }
+            vl = try decode_str_literal(data, &mut pos, 0x80, 7, max_header_bytes);
+        } else if ((first & 0xe0) == 0x20) {
+            // Literal Field Line With Literal Name: 0 0 1 N H Name(3+)
+            nm = try decode_str_literal(data, &mut pos, 0x08, 3, max_header_bytes);
+            vl = try decode_str_literal(data, &mut pos, 0x80, 7, max_header_bytes);
+        } else {
+            // 000xxxxx: Indexed Field Line With Post-Base Index / Literal With Post-Base Name Reference
+            return err(.dynamic_table_unsupported);
+        }
+        // RFC 9114 §4.2.2: field line size = name + value + 32 bytes overhead.
+        let line_size = nm.view().byte_len() + vl.view().byte_len() + 32;
+        if (total_bytes + line_size > max_header_bytes) {
+            return err(.limit_exceeded);
+        }
+        total_bytes += line_size;
+        out.push(QpackHeader { name: move nm, value: move vl });
+    }
+    return ok(move out);
+}

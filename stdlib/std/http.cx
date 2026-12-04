@@ -3,6 +3,7 @@
 /// `ShutdownToken`, `ChunkProducer`).
 ///
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
+/// For HTTP/3 (`h3` over QUIC) and QPACK, import `std::http::h3` and `std::http::qpack`.
 ///
 /// Layer: os.
 module std::http;

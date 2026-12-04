@@ -60,8 +60,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http` (25 items, `stdlib/std/http.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
 - `std::http::h2` (1 items, `stdlib/std/http/h2.cx`)
+- `std::http::h3` (35 items, `stdlib/std/http/h3.cx`)
 - `std::http::message` (29 items, `stdlib/std/http/message.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
+- `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
 - `std::http::router` (66 items, `stdlib/std/http/router.cx`)
 - `std::http::types` (48 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
@@ -1585,6 +1587,46 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
 
+## `std::http::h3`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `H3_ALPN:` | const | `pub const H3_ALPN: StringView = "h3"` | ALPN identifier negotiated for HTTP/3 over QUIC v1 (RFC 9114 §3.1). |
+| `H3_NO_ERROR:` | const | `pub const H3_NO_ERROR: u64 = 0x0100` | RFC 9114 §8.1 Graceful shutdown (`H3_NO_ERROR`). |
+| `H3_GENERAL_PROTOCOL_ERROR:` | const | `pub const H3_GENERAL_PROTOCOL_ERROR: u64 = 0x0101` | RFC 9114 §8.1 Protocol violation (`H3_GENERAL_PROTOCOL_ERROR`). |
+| `H3_INTERNAL_ERROR:` | const | `pub const H3_INTERNAL_ERROR: u64 = 0x0102` | RFC 9114 §8.1 Internal failure (`H3_INTERNAL_ERROR`). |
+| `H3_STREAM_CREATION_ERROR:` | const | `pub const H3_STREAM_CREATION_ERROR: u64 = 0x0103` | RFC 9114 §8.1 Forbidden or duplicate stream creation (`H3_STREAM_CREATION_ERROR`). |
+| `H3_CLOSED_CRITICAL_STREAM:` | const | `pub const H3_CLOSED_CRITICAL_STREAM: u64 = 0x0104` | RFC 9114 §8.1 Critical unidirectional stream closed (`H3_CLOSED_CRITICAL_STREAM`). |
+| `H3_FRAME_UNEXPECTED:` | const | `pub const H3_FRAME_UNEXPECTED: u64 = 0x0105` | RFC 9114 §8.1 Unexpected or reserved frame type (`H3_FRAME_UNEXPECTED`). |
+| `H3_FRAME_ERROR:` | const | `pub const H3_FRAME_ERROR: u64 = 0x0106` | RFC 9114 §8.1 Malformed frame syntax (`H3_FRAME_ERROR`). |
+| `H3_EXCESSIVE_LOAD:` | const | `pub const H3_EXCESSIVE_LOAD: u64 = 0x0107` | RFC 9114 §8.1 Peer exceeded capacity or load limits (`H3_EXCESSIVE_LOAD`). |
+| `H3_ID_ERROR:` | const | `pub const H3_ID_ERROR: u64 = 0x0108` | RFC 9114 §8.1 Invalid push or stream identifier (`H3_ID_ERROR`). |
+| `H3_SETTINGS_ERROR:` | const | `pub const H3_SETTINGS_ERROR: u64 = 0x0109` | RFC 9114 §8.1 Invalid or duplicate SETTINGS parameter (`H3_SETTINGS_ERROR`). |
+| `H3_MISSING_SETTINGS:` | const | `pub const H3_MISSING_SETTINGS: u64 = 0x010a` | RFC 9114 §8.1 Non-SETTINGS frame arrived before initial SETTINGS (`H3_MISSING_SETTINGS`). |
+| `H3_REQUEST_REJECTED:` | const | `pub const H3_REQUEST_REJECTED: u64 = 0x010b` | RFC 9114 §8.1 Stream rejected prior to processing (`H3_REQUEST_REJECTED`). |
+| `H3_REQUEST_CANCELLED:` | const | `pub const H3_REQUEST_CANCELLED: u64 = 0x010c` | RFC 9114 §8.1 Request cancelled by peer (`H3_REQUEST_CANCELLED`). |
+| `H3_REQUEST_INCOMPLETE:` | const | `pub const H3_REQUEST_INCOMPLETE: u64 = 0x010d` | RFC 9114 §8.1 Request stream terminated before full HTTP message (`H3_REQUEST_INCOMPLETE`). |
+| `H3_MESSAGE_ERROR:` | const | `pub const H3_MESSAGE_ERROR: u64 = 0x010e` | RFC 9114 §8.1 Malformed HTTP header or pseudo-header (`H3_MESSAGE_ERROR`). |
+| `H3_CONNECT_ERROR:` | const | `pub const H3_CONNECT_ERROR: u64 = 0x010f` | RFC 9114 §8.1 CONNECT failure (`H3_CONNECT_ERROR`). |
+| `H3_VERSION_FALLBACK:` | const | `pub const H3_VERSION_FALLBACK: u64 = 0x0110` | RFC 9114 §8.1 Client should retry over HTTP/1.1 (`H3_VERSION_FALLBACK`). |
+| `QPACK_DECOMPRESSION_FAILED:` | const | `pub const QPACK_DECOMPRESSION_FAILED: u64 = 0x0200` | RFC 9204 §8 QPACK decompression failure (`QPACK_DECOMPRESSION_FAILED`). |
+| `alt_svc_value` | fn | `pub fn alt_svc_value(port: u16, max_age_secs: u64): String` | Formats an HTTP `Alt-Svc` header value advertising HTTP/3 on UDP `port` (e.g. |
+| `server_config` | fn | `pub fn server_config(identity: quic::Identity): quic::ServerConfig fails quic::Error` | Builds a `quic::ServerConfig` advertising the `"h3"` ALPN protocol. |
+| `client_config` | fn | `pub fn client_config(trust: quic::Trust): quic::ClientConfig fails quic::Error` | Builds a `quic::ClientConfig` advertising the `"h3"` ALPN protocol with `trust`. |
+| `serve_endpoint_with_drain` | fn | `pub fn serve_endpoint_with_drain(app: &AtomicShared<App>, endpoint: &mut quic::Endpoint, shutdown: &ShutdownToken, drain_timeout: Duration ): bool fails quic::Error` | Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` until `shutdown.shutdown()` is signaled, sending HTTP/3 `GOAWAY` frames and waiting up to `drain_timeout` for active request... |
+| `serve_endpoint` | fn | `pub fn serve_endpoint(app: &AtomicShared<App>, endpoint: &mut quic::Endpoint, shutdown: &ShutdownToken ) fails quic::Error` | Runs the HTTP/3 server loop over `endpoint` until `shutdown.shutdown()`, draining in-flight requests for up to 10 seconds. |
+| `serve_with_drain` | fn | `pub fn serve_with_drain(app: &AtomicShared<App>, addr: net::SocketAddr, identity: quic::Identity, shutdown: &ShutdownToken, drain_timeout: Duration ): bool fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`. |
+| `serve` | fn | `pub fn serve(app: &AtomicShared<App>, addr: net::SocketAddr, identity: quic::Identity, shutdown: &ShutdownToken ) fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `shutdown.shutdown()`, draining up to 10 seconds. |
+| `H3Client` | struct | `pub struct H3Client` | Multiplexed HTTP/3 client session backed by a single QUIC connection (`std::net::quic::Endpoint`). |
+| `H3Client.connect` | fn | `pub fn H3Client.connect(remote: net::SocketAddr, server_name: StringView, trust: quic::Trust ): Self fails quic::Error` | Connects an HTTP/3 client to `remote` expecting TLS identity `server_name` and verifying via `trust`. |
+| `H3Client.endpoint` | fn | `pub fn H3Client.endpoint(self: &mut Self): &mut quic::Endpoint from self` | Borrows the underlying `quic::Endpoint` for low-level inspection or raw QUIC stream tests. |
+| `H3Client.conn_id` | fn | `pub fn H3Client.conn_id(self: &Self): quic::ConnId` | Returns the active QUIC connection handle `ConnId`. |
+| `H3Client.start_request` | fn | `pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fails quic::Error` | Starts sending HTTP/3 request `req` on a newly opened bidirectional stream without blocking for its response, enabling full stream multiplexing over `self`. |
+| `H3Client.track_stream` | fn | `pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId)` | Ensures response state tracking exists for an externally opened raw bidirectional `stream` on `self.engine()`. |
+| `H3Client.await_response` | fn | `pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout: Duration): Response fails quic::Error` | Waits up to `timeout` for the HTTP/3 response on `stream` to complete and returns `Response`. |
+| `H3Client.send` | fn | `pub fn H3Client.send(self: &mut Self, req: &Request, timeout: Duration): Response fails quic::Error` | Sends HTTP/3 request `req` and waits up to `timeout` for its complete `Response`. |
+| `H3Client.close` | fn | `pub fn H3Client.close(self: &mut Self)` | Closes the underlying QUIC HTTP/3 connection cleanly with `H3_NO_ERROR`. |
+
 ## `std::http::message`
 
 | Item | Kind | Signature | Doc |
@@ -1628,6 +1670,27 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HttpReader.new` | fn | `pub fn HttpReader.new(limits: ServerLimits): Self` | Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`. |
 | `HttpReader.read_head` | fn | `pub fn HttpReader.read_head<ref S: io::Read>(self: &mut Self, stream: &mut S, limits: ServerLimits, remote_addr: StringView ): ParsedHead? fails HttpError` | Reads and parses only the HTTP/1.1 request line and headers from `stream`, stopping right after `\r\n\r\n` so policy/content-type checks execute before reading any body bytes. |
 | `HttpReader.read_body` | fn | `pub fn HttpReader.read_body<ref S: io::Read>(self: &mut Self, stream: &mut S, dst: &mut ArrayList<u8>, max_body_bytes: usize ) fails HttpError` | Decodes the remaining request body (content-length or chunked) into `dst`, enforcing `max_body_bytes` and preserving any trailing pipelined bytes for subsequent keep-alive requests. |
+
+## `std::http::qpack`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_VARINT:` | const | `pub const MAX_VARINT: u64 = 4611686018427387903` | Maximum value representable by an RFC 9000 §16 62-bit QUIC variable-length integer. |
+| `varint_encoded_len` | fn | `pub fn varint_encoded_len(value: u64): usize` | Returns the encoded byte length (`1`, `2`, `4`, or `8`, or `0` if out of range) for QUIC varint `value`. |
+| `encode_varint` | fn | `pub fn encode_varint(dst: &mut ArrayList<u8>, value: u64): bool` | Appends `value` encoded as an RFC 9000 §16 QUIC variable-length integer to `dst`. |
+| `decode_varint` | fn | `pub fn decode_varint(src: Slice<u8>, pos: &mut usize): u64?` | Decodes a QUIC variable-length integer from `src[*pos..]` advancing `*pos`, or returns `null` when truncated. |
+| `QpackErrorKind:` | enum | `pub enum QpackErrorKind: u8 impl fmt::Describe` | Classification of QPACK and Huffman decoding failures. |
+| `QpackErrorKind.description` | fn | `pub fn QpackErrorKind.description(self: &Self): StringView` | Returns a short human-readable description of the QPACK error. |
+| `QpackHeader` | struct | `pub struct QpackHeader` | Decoded or encoded HTTP/3 header field pair `(name, value)`. |
+| `STATIC_TABLE_LEN:` | const | `pub const STATIC_TABLE_LEN: usize = 99` | RFC 9204 Appendix A static table size. |
+| `static_entry` | fn | `pub fn static_entry(index: usize): (StringView, StringView)?` | Returns `(name, value)` for RFC 9204 Appendix A static table `index`, or `null` if `index >= 99`. |
+| `find_static_exact` | fn | `pub fn find_static_exact(name: StringView, value: StringView): usize?` | Finds the RFC 9204 static table index matching both `name` and `value`, if present. |
+| `find_static_name` | fn | `pub fn find_static_name(name: StringView): usize?` | Finds the first RFC 9204 static table index matching `name`, if present. |
+| `huffman_encode` | fn | `pub fn huffman_encode(src: Slice<u8>): ArrayList<u8>` | Encodes `src` bytes using the RFC 7541 Appendix B static Huffman table, padding the final partial octet with `1` bits per RFC 7541 §5.2. |
+| `huffman_decode` | fn | `pub fn huffman_decode(src: Slice<u8>, max_out: usize): ArrayList<u8> fails QpackErrorKind` | Decodes RFC 7541 Appendix B Huffman-encoded octets into raw bytes (`<= max_out`). |
+| `encode_field_section` | fn | `pub fn encode_field_section(dst: &mut ArrayList<u8>, headers: Slice<QpackHeader>)` | Encodes `headers` into `dst` as an RFC 9204 QPACK field section (static-table mode, plain literals). |
+| `encode_field_section_huffman` | fn | `pub fn encode_field_section_huffman(dst: &mut ArrayList<u8>, headers: Slice<QpackHeader>)` | Encodes `headers` into `dst` as an RFC 9204 QPACK field section using Huffman string literals when shorter. |
+| `decode_field_section` | fn | `pub fn decode_field_section(data: Slice<u8>, max_headers: usize, max_header_bytes: usize): ArrayList<QpackHeader> fails QpackErrorKind` | Decodes an RFC 9204 QPACK encoded field section in static-table mode (`Required Insert Count == 0`), enforcing `max_headers` and `max_header_bytes` (RFC 9114 §4.2.2 field-section size accounting). |
 
 ## `std::http::router`
 

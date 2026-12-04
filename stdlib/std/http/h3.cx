@@ -1,0 +1,1643 @@
+/// RFC 9114 HTTP/3 (`h3`) multiplexed server and client over `std::net::quic` (`ngtcp2` + `aws-lc`)
+/// and RFC 9204 static-table QPACK header compression (`std::http::qpack`).
+///
+/// Layer: os.
+module std::http::h3;
+
+import std::collection::ArrayList;
+import std::http::message::ChunkProducer;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::message::ResponseBody;
+import std::http::qpack;
+import std::http::qpack::QpackHeader;
+import std::http::router::App;
+import std::http::router::ShutdownToken;
+import std::http::types::Headers;
+import std::http::types::Method;
+import std::http::types::QueryParam;
+import std::http::types::ServerLimits;
+import std::http::types::Status;
+import std::http::types::Uri;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::net::addr as net;
+import std::net::quic;
+import std::string::String;
+import std::string::StringView;
+import std::sync::AtomicShared;
+import std::time::Duration;
+import std::time::Instant;
+
+/// ALPN identifier negotiated for HTTP/3 over QUIC v1 (RFC 9114 §3.1).
+pub const H3_ALPN: StringView = "h3";
+
+// RFC 9114 §7.2 HTTP/3 frame types.
+const FRAME_DATA: u64 = 0x00;
+const FRAME_HEADERS: u64 = 0x01;
+const FRAME_CANCEL_PUSH: u64 = 0x03;
+const FRAME_SETTINGS: u64 = 0x04;
+const FRAME_PUSH_PROMISE: u64 = 0x05;
+const FRAME_GOAWAY: u64 = 0x07;
+const FRAME_MAX_PUSH_ID: u64 = 0x0d;
+
+// RFC 9114 §6.2 & RFC 9204 §4.2 unidirectional stream types.
+const STREAM_TYPE_CONTROL: u64 = 0x00;
+const STREAM_TYPE_PUSH: u64 = 0x01;
+const STREAM_TYPE_QPACK_ENCODER: u64 = 0x02;
+const STREAM_TYPE_QPACK_DECODER: u64 = 0x03;
+
+// RFC 9114 §7.2.4.1 & RFC 9204 §5 SETTINGS identifiers.
+const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
+const SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x06;
+const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
+
+/// RFC 9114 §8.1 Graceful shutdown (`H3_NO_ERROR`).
+pub const H3_NO_ERROR: u64 = 0x0100;
+/// RFC 9114 §8.1 Protocol violation (`H3_GENERAL_PROTOCOL_ERROR`).
+pub const H3_GENERAL_PROTOCOL_ERROR: u64 = 0x0101;
+/// RFC 9114 §8.1 Internal failure (`H3_INTERNAL_ERROR`).
+pub const H3_INTERNAL_ERROR: u64 = 0x0102;
+/// RFC 9114 §8.1 Forbidden or duplicate stream creation (`H3_STREAM_CREATION_ERROR`).
+pub const H3_STREAM_CREATION_ERROR: u64 = 0x0103;
+/// RFC 9114 §8.1 Critical unidirectional stream closed (`H3_CLOSED_CRITICAL_STREAM`).
+pub const H3_CLOSED_CRITICAL_STREAM: u64 = 0x0104;
+/// RFC 9114 §8.1 Unexpected or reserved frame type (`H3_FRAME_UNEXPECTED`).
+pub const H3_FRAME_UNEXPECTED: u64 = 0x0105;
+/// RFC 9114 §8.1 Malformed frame syntax (`H3_FRAME_ERROR`).
+pub const H3_FRAME_ERROR: u64 = 0x0106;
+/// RFC 9114 §8.1 Peer exceeded capacity or load limits (`H3_EXCESSIVE_LOAD`).
+pub const H3_EXCESSIVE_LOAD: u64 = 0x0107;
+/// RFC 9114 §8.1 Invalid push or stream identifier (`H3_ID_ERROR`).
+pub const H3_ID_ERROR: u64 = 0x0108;
+/// RFC 9114 §8.1 Invalid or duplicate SETTINGS parameter (`H3_SETTINGS_ERROR`).
+pub const H3_SETTINGS_ERROR: u64 = 0x0109;
+/// RFC 9114 §8.1 Non-SETTINGS frame arrived before initial SETTINGS (`H3_MISSING_SETTINGS`).
+pub const H3_MISSING_SETTINGS: u64 = 0x010a;
+/// RFC 9114 §8.1 Stream rejected prior to processing (`H3_REQUEST_REJECTED`).
+pub const H3_REQUEST_REJECTED: u64 = 0x010b;
+/// RFC 9114 §8.1 Request cancelled by peer (`H3_REQUEST_CANCELLED`).
+pub const H3_REQUEST_CANCELLED: u64 = 0x010c;
+/// RFC 9114 §8.1 Request stream terminated before full HTTP message (`H3_REQUEST_INCOMPLETE`).
+pub const H3_REQUEST_INCOMPLETE: u64 = 0x010d;
+/// RFC 9114 §8.1 Malformed HTTP header or pseudo-header (`H3_MESSAGE_ERROR`).
+pub const H3_MESSAGE_ERROR: u64 = 0x010e;
+/// RFC 9114 §8.1 CONNECT failure (`H3_CONNECT_ERROR`).
+pub const H3_CONNECT_ERROR: u64 = 0x010f;
+/// RFC 9114 §8.1 Client should retry over HTTP/1.1 (`H3_VERSION_FALLBACK`).
+pub const H3_VERSION_FALLBACK: u64 = 0x0110;
+/// RFC 9204 §8 QPACK decompression failure (`QPACK_DECOMPRESSION_FAILED`).
+pub const QPACK_DECOMPRESSION_FAILED: u64 = 0x0200;
+
+/// Formats an HTTP `Alt-Svc` header value advertising HTTP/3 on UDP `port` (e.g. `h3=":443"; ma=86400`).
+pub fn alt_svc_value(port: u16, max_age_secs: u64): String {
+    var s = String.from("h3=\":");
+    s.push_str(u64_to_string(port as u64).view());
+    s.push_str("\"; ma=");
+    s.push_str(u64_to_string(max_age_secs).view());
+    return move s;
+}
+
+/// Builds a `quic::ServerConfig` advertising the `"h3"` ALPN protocol.
+///
+/// @fails Returns `quic::Error` if configuration initialization fails.
+pub fn server_config(identity: quic::Identity): quic::ServerConfig fails quic::Error {
+    let alpn: StringView[1] = [H3_ALPN];
+    return quic::ServerConfig.new(move identity, &alpn[..]);
+}
+
+/// Builds a `quic::ClientConfig` advertising the `"h3"` ALPN protocol with `trust`.
+///
+/// @fails Returns `quic::Error` if configuration initialization fails.
+pub fn client_config(trust: quic::Trust): quic::ClientConfig fails quic::Error {
+    let alpn: StringView[1] = [H3_ALPN];
+    return quic::ClientConfig.new(move trust, &alpn[..]);
+}
+
+fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var v = value;
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    while (v > 0) {
+        digits[count] = (48 + (v % 10)) as u8;
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn u64_to_string(v: u64): String {
+    var buf = ArrayList<u8>.new();
+    push_u64_dec(&mut buf, v);
+    return String.from_utf8_lossy(buf.as_slice());
+}
+
+fn ascii_lower_string(s: StringView): String {
+    let b = s.bytes();
+    var out = ArrayList<u8>.new();
+    out.reserve(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        var c = b[i];
+        if (c >= 65 && c <= 90) {
+            c = c + 32;
+        }
+        out.push(c);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn has_uppercase_ascii(sv: StringView): bool {
+    let b = sv.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] >= 65 && b[i] <= 90) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn is_forbidden_h3_header(nm: StringView, vl: StringView): bool {
+    if (eq_ascii_icase(nm, "connection") || eq_ascii_icase(nm, "keep-alive") || eq_ascii_icase(
+        nm,
+        "proxy-connection"
+    ) || eq_ascii_icase(nm, "transfer-encoding") || eq_ascii_icase(nm, "upgrade")) {
+        return true;
+    }
+    if (eq_ascii_icase(nm, "te") && !eq_ascii_icase(vl, "trailers")) {
+        return true;
+    }
+    return false;
+}
+
+fn write_frame(dst: &mut ArrayList<u8>, frame_type: u64, payload: Slice<u8>) {
+    discard qpack::encode_varint(dst, frame_type);
+    discard qpack::encode_varint(dst, payload.len() as u64);
+    var i: usize = 0;
+    while (i < payload.len()) {
+        dst.push(payload[i]);
+        i += 1;
+    }
+}
+
+fn write_data_frame_header(dst: &mut ArrayList<u8>, payload_len: u64) {
+    discard qpack::encode_varint(dst, FRAME_DATA);
+    discard qpack::encode_varint(dst, payload_len);
+}
+
+fn build_settings_stream_init(max_field_section_size: usize): ArrayList<u8> {
+    var payload = ArrayList<u8>.new();
+    discard qpack::encode_varint(&mut payload, SETTINGS_QPACK_MAX_TABLE_CAPACITY);
+    discard qpack::encode_varint(&mut payload, 0);
+    discard qpack::encode_varint(&mut payload, SETTINGS_MAX_FIELD_SECTION_SIZE);
+    discard qpack::encode_varint(&mut payload, max_field_section_size as u64);
+    discard qpack::encode_varint(&mut payload, SETTINGS_QPACK_BLOCKED_STREAMS);
+    discard qpack::encode_varint(&mut payload, 0);
+
+    var wire = ArrayList<u8>.new();
+    discard qpack::encode_varint(&mut wire, STREAM_TYPE_CONTROL);
+    write_frame(&mut wire, FRAME_SETTINGS, payload.as_slice());
+    return move wire;
+}
+
+fn build_goaway_frame(stream_id: i64): ArrayList<u8> {
+    var payload = ArrayList<u8>.new();
+    var id_u64: u64 = 0;
+    if (stream_id >= 0) {
+        id_u64 = stream_id as u64;
+    }
+    discard qpack::encode_varint(&mut payload, id_u64);
+    var frame = ArrayList<u8>.new();
+    write_frame(&mut frame, FRAME_GOAWAY, payload.as_slice());
+    return move frame;
+}
+
+fn parse_next_frame(buf: Slice<u8>, pos: &mut usize): (u64, usize, usize)? {
+    var cur = *pos;
+    var ftype: u64 = 0;
+    if let t = qpack::decode_varint(buf, &mut cur) {
+        ftype = t;
+    } else {
+        return null;
+    }
+    var plen: u64 = 0;
+    if let l = qpack::decode_varint(buf, &mut cur) {
+        plen = l;
+    } else {
+        return null;
+    }
+    let avail = (buf.len() - cur) as u64;
+    if (plen > avail) {
+        return null;
+    }
+    let start = cur;
+    let len = plen as usize;
+    *pos = cur + len;
+    return (ftype, start, len);
+}
+
+fn compact_buf(buf: &mut ArrayList<u8>, pos: &mut usize) {
+    if (*pos == 0) {
+        return;
+    }
+    if (*pos >= buf.len()) {
+        buf.clear();
+        *pos = 0;
+        return;
+    }
+    if (*pos >= 4096) {
+        var next = ArrayList<u8>.new();
+        next.reserve(buf.len() - *pos);
+        var i = *pos;
+        while (i < buf.len()) {
+            next.push((*buf)[i]);
+            i += 1;
+        }
+        *buf = move next;
+        *pos = 0;
+    }
+}
+
+fn is_reserved_h2_frame_type(t: u64): bool {
+    return t == 0x02 || t == 0x06 || t == 0x08 || t == 0x09;
+}
+
+fn validate_settings_payload(payload: Slice<u8>): u64? {
+    var pos: usize = 0;
+    var seen = ArrayList<u64>.new();
+    while (pos < payload.len()) {
+        var id: u64 = 0;
+        if let v = qpack::decode_varint(payload, &mut pos) {
+            id = v;
+        } else {
+            return H3_FRAME_ERROR;
+        }
+        if let val = qpack::decode_varint(payload, &mut pos) {
+            discard val;
+        } else {
+            return H3_FRAME_ERROR;
+        }
+        // RFC 9114 §7.2.4.1: HTTP/2 settings identifiers are forbidden.
+        if (id == 0x00 || id == 0x02 || id == 0x03 || id == 0x04 || id == 0x05) {
+            return H3_SETTINGS_ERROR;
+        }
+        var si: usize = 0;
+        while (si < seen.len()) {
+            if (seen[si] == id) {
+                return H3_SETTINGS_ERROR;
+            }
+            si += 1;
+        }
+        seen.push(id);
+    }
+    return null;
+}
+
+struct H3UniStream {
+    stream: quic::StreamId;
+    buf: ArrayList<u8>;
+}
+
+struct H3ReqStream {
+    stream: quic::StreamId;
+    phase: u8; // 0 = awaiting HEADERS, 1 = reading DATA / trailers, 2 = error
+    fin_seen: bool;
+    err_status: u16;
+    err_detail: String;
+    conn_err: u64;
+    buf: ArrayList<u8>;
+    pos: usize;
+    method: Method;
+    raw_method: String;
+    uri: Uri;
+    headers: Headers;
+    body_buf: ArrayList<u8>;
+}
+
+fn placeholder_uri(): Uri {
+    return match Uri.parse("/") {
+        ok(u) => move u,
+        err(_) => Uri {
+            raw: String.from("/"),
+            path: String.from("/"),
+            raw_query: null,
+            query: ArrayList<QueryParam>.new(),
+        },
+    };
+}
+
+fn H3ReqStream.new(stream: quic::StreamId): Self {
+    return H3ReqStream {
+        stream: stream,
+        phase: 0,
+        fin_seen: false,
+        err_status: 0,
+        err_detail: String.new(),
+        conn_err: 0,
+        buf: ArrayList<u8>.new(),
+        pos: 0,
+        method: .get,
+        raw_method: String.from("GET"),
+        uri: placeholder_uri(),
+        headers: Headers.new(),
+        body_buf: ArrayList<u8>.new(),
+    };
+}
+
+fn set_req_http_err(st: &mut H3ReqStream, status: u16, detail: StringView) {
+    if (st.err_status == 0) {
+        st.err_status = status;
+        st.err_detail = String.from(detail);
+        st.phase = 2;
+    }
+}
+
+fn validate_and_apply_headers(
+    st: &mut H3ReqStream,
+    fields: Slice<QpackHeader>,
+    trailers: bool
+) {
+    var saw_regular = false;
+    var saw_method = false;
+    var saw_scheme = false;
+    var saw_path = false;
+    var saw_authority = false;
+    var method_sv = String.new();
+    var path_sv = String.new();
+    var auth_sv = String.new();
+
+    var i: usize = 0;
+    while (i < fields.len()) {
+        let nm = fields[i].name.view();
+        let vl = fields[i].value.view();
+        if (nm.starts_with(":")) {
+            if (trailers || saw_regular) {
+                set_req_http_err(st, 400, "Invalid HTTP/3 pseudo-header placement");
+                return;
+            }
+            if (eq_sv(nm, ":method")) {
+                if (saw_method || vl.byte_len() == 0) {
+                    set_req_http_err(st, 400, "Invalid or duplicate :method pseudo-header");
+                    return;
+                }
+                saw_method = true;
+                method_sv = String.from(vl);
+            } else if (eq_sv(nm, ":scheme")) {
+                if (saw_scheme || vl.byte_len() == 0) {
+                    set_req_http_err(st, 400, "Invalid or duplicate :scheme pseudo-header");
+                    return;
+                }
+                saw_scheme = true;
+            } else if (eq_sv(nm, ":path")) {
+                if (saw_path || vl.byte_len() == 0) {
+                    set_req_http_err(st, 400, "Invalid or duplicate :path pseudo-header");
+                    return;
+                }
+                saw_path = true;
+                path_sv = String.from(vl);
+            } else if (eq_sv(nm, ":authority")) {
+                if (saw_authority || !is_valid_header_value(vl)) {
+                    set_req_http_err(st, 400, "Invalid or duplicate :authority pseudo-header");
+                    return;
+                }
+                saw_authority = true;
+                auth_sv = String.from(vl);
+            } else {
+                set_req_http_err(st, 400, "Unsupported HTTP/3 pseudo-header");
+                return;
+            }
+        } else {
+            saw_regular = true;
+            if (has_uppercase_ascii(nm) || !is_valid_header_name(nm) || !is_valid_header_value(vl)) {
+                set_req_http_err(st, 400, "Invalid HTTP/3 header name or value");
+                return;
+            }
+            if (is_forbidden_h3_header(nm, vl)) {
+                set_req_http_err(st, 400, "Connection-specific header forbidden in HTTP/3");
+                return;
+            }
+            discard st.headers.append(nm, vl);
+        }
+        i += 1;
+    }
+
+    if (trailers) {
+        return;
+    }
+    if (!saw_method || !saw_scheme || !saw_path) {
+        set_req_http_err(st, 400, "Missing required HTTP/3 pseudo-header");
+        return;
+    }
+    match Uri.parse(path_sv.view()) {
+        ok(u) => {
+            st.uri = move u;
+        },
+        err(e) => {
+            set_req_http_err(st, 400, e.description());
+            return;
+        },
+    }
+    if (saw_authority && !st.headers.contains("host")) {
+        discard st.headers.set("host", auth_sv.view());
+    }
+    st.method = Method.parse(method_sv.view());
+    st.raw_method = move method_sv;
+    st.phase = 1;
+}
+
+fn process_req_stream_frames(st: &mut H3ReqStream, limits: ServerLimits) {
+    while (st.conn_err == 0) {
+        let slice = st.buf.as_slice();
+        if let f = parse_next_frame(slice, &mut st.pos) {
+            let ftype = f.0;
+            let p_start = f.1;
+            let p_len = f.2;
+            let payload = &st.buf.as_slice()[p_start..(p_start + p_len)];
+            if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_SETTINGS || ftype == FRAME_GOAWAY || ftype == FRAME_CANCEL_PUSH || ftype == FRAME_MAX_PUSH_ID || ftype == FRAME_PUSH_PROMISE) {
+                st.conn_err = H3_FRAME_UNEXPECTED;
+                return;
+            }
+            if (ftype == FRAME_HEADERS) {
+                if (st.phase == 2) {
+                    continue;
+                }
+                match qpack::decode_field_section(
+                    payload,
+                    limits.max_header_count,
+                    limits.max_header_bytes
+                ) {
+                    ok(fields) => {
+                        let is_trailers = st.phase == 1;
+                        validate_and_apply_headers(st, fields.as_slice(), is_trailers);
+                    },
+                    err(qe) => {
+                        match qe {
+                            .limit_exceeded => {
+                                set_req_http_err(st, 431, "HTTP/3 request headers exceed limits");
+                            },
+                            _ => {
+                                st.conn_err = QPACK_DECOMPRESSION_FAILED;
+                                return;
+                            },
+                        }
+                    },
+                }
+            } else if (ftype == FRAME_DATA) {
+                if (st.phase == 0) {
+                    st.conn_err = H3_FRAME_UNEXPECTED;
+                    return;
+                }
+                if (st.phase == 2) {
+                    continue;
+                }
+                if (st.body_buf.len() + p_len > limits.max_body_bytes) {
+                    set_req_http_err(st, 413, "HTTP/3 request body exceeds max_body_bytes");
+                } else {
+                    var k: usize = 0;
+                    while (k < p_len) {
+                        st.body_buf.push(payload[k]);
+                        k += 1;
+                    }
+                }
+            } else {
+                // Unknown or GREASE frame types are ignored per RFC 9114 §9.
+            }
+        } else {
+            break;
+        }
+    }
+    compact_buf(&mut st.buf, &mut st.pos);
+}
+
+struct H3ServerConn {
+    conn: quic::ConnId;
+    remote_str: String;
+    ctrl_out_opened: bool;
+    ctrl_out_stream: quic::StreamId;
+    ctrl_in_stream: i64?;
+    ctrl_in_buf: ArrayList<u8>;
+    ctrl_in_pos: usize;
+    saw_client_settings: bool;
+    qpack_enc_stream: i64?;
+    qpack_dec_stream: i64?;
+    uni_streams: ArrayList<H3UniStream>;
+    req_streams: ArrayList<H3ReqStream>;
+    goaway_sent: bool;
+    last_stream_id: i64;
+}
+
+fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
+    return H3ServerConn {
+        conn: conn,
+        remote_str: remote.to_string(),
+        ctrl_out_opened: false,
+        ctrl_out_stream: quic::StreamId.from_raw(-1),
+        ctrl_in_stream: null,
+        ctrl_in_buf: ArrayList<u8>.new(),
+        ctrl_in_pos: 0,
+        saw_client_settings: false,
+        qpack_enc_stream: null,
+        qpack_dec_stream: null,
+        uni_streams: ArrayList<H3UniStream>.new(),
+        req_streams: ArrayList<H3ReqStream>.new(),
+        goaway_sent: false,
+        last_stream_id: 0,
+    };
+}
+
+fn find_conn_idx(conns: &ArrayList<H3ServerConn>, conn: quic::ConnId): usize? {
+    var i: usize = 0;
+    while (i < (*conns).len()) {
+        if ((*conns)[i].conn == conn) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn find_uni_idx(list: &ArrayList<H3UniStream>, stream: quic::StreamId): usize? {
+    var i: usize = 0;
+    while (i < (*list).len()) {
+        if ((*list)[i].stream == stream) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn find_req_idx(list: &ArrayList<H3ReqStream>, stream: quic::StreamId): usize? {
+    var i: usize = 0;
+    while (i < (*list).len()) {
+        if ((*list)[i].stream == stream) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn read_all_stream_bytes(
+    eng: &mut quic::Engine,
+    conn: quic::ConnId,
+    stream: quic::StreamId,
+    dst: &mut ArrayList<u8>
+): bool {
+    var scratch: u8[8192] = [0; 8192];
+    while (true) {
+        match eng.read(conn, stream, &mut scratch[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                var k: usize = 0;
+                while (k < n) {
+                    dst.push(scratch[k]);
+                    k += 1;
+                }
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return match eng.stream_finished(conn, stream) {
+        ok(done) => done,
+        err(_) => false,
+    };
+}
+
+fn process_control_stream(sc: &mut H3ServerConn): u64? {
+    while (true) {
+        let s = sc.ctrl_in_buf.as_slice();
+        if let f = parse_next_frame(s, &mut sc.ctrl_in_pos) {
+            let ftype = f.0;
+            let p_start = f.1;
+            let p_len = f.2;
+            let payload = &sc.ctrl_in_buf.as_slice()[p_start..(p_start + p_len)];
+            if (is_reserved_h2_frame_type(ftype) || ftype == FRAME_DATA || ftype == FRAME_HEADERS || ftype == FRAME_PUSH_PROMISE) {
+                return H3_FRAME_UNEXPECTED;
+            }
+            if (!sc.saw_client_settings) {
+                if (ftype != FRAME_SETTINGS) {
+                    return H3_MISSING_SETTINGS;
+                }
+                sc.saw_client_settings = true;
+                if let err_code = validate_settings_payload(payload) {
+                    return err_code;
+                }
+            } else if (ftype == FRAME_SETTINGS) {
+                return H3_FRAME_UNEXPECTED;
+            }
+        } else {
+            break;
+        }
+    }
+    compact_buf(&mut sc.ctrl_in_buf, &mut sc.ctrl_in_pos);
+    return null;
+}
+
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+    return (*produce)(buf);
+}
+
+fn build_h3_response_headers(resp: &Response): ArrayList<QpackHeader> {
+    var hdrs = ArrayList<QpackHeader>.new();
+    hdrs.push(
+        QpackHeader {
+            name: String.from(":status"),
+            value: u64_to_string((*resp).status.code as u64)
+        }
+    );
+    let raw_hdrs = (*resp).headers.as_slice();
+    var saw_cl = false;
+    var i: usize = 0;
+    while (i < raw_hdrs.len()) {
+        let nm = raw_hdrs[i].name.view();
+        let vl = raw_hdrs[i].value.view();
+        if (!is_forbidden_h3_header(nm, vl) && !eq_ascii_icase(nm, "content-length") && is_valid_header_name(
+            nm
+        ) && is_valid_header_value(vl)) {
+            hdrs.push(
+                QpackHeader { name: ascii_lower_string(nm), value: String.from(vl) }
+            );
+        } else if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+            hdrs.push(
+                QpackHeader {
+                    name: String.from("content-length"),
+                    value: String.from(vl)
+                }
+            );
+            saw_cl = true;
+        }
+        i += 1;
+    }
+    let no_body_status = (*resp).status.code == 204 || (*resp).status.code == 304 || ((*resp).status.code >= 100 && (*resp).status.code < 200);
+    if (!no_body_status && !saw_cl) {
+        match &(*resp).body {
+            .empty => {
+                hdrs.push(
+                    QpackHeader {
+                        name: String.from("content-length"),
+                        value: String.from("0")
+                    }
+                );
+            },
+            .bytes { data } => {
+                hdrs.push(
+                    QpackHeader {
+                        name: String.from("content-length"),
+                        value: u64_to_string((*data).len() as u64),
+                    }
+                );
+            },
+            .file { file: _, content_len } => {
+                hdrs.push(
+                    QpackHeader {
+                        name: String.from("content-length"),
+                        value: u64_to_string(*content_len),
+                    }
+                );
+            },
+            .stream { produce: _ } => {},
+        }
+    }
+    return move hdrs;
+}
+
+fn send_h3_response(
+    eng: &mut quic::Engine,
+    conn: quic::ConnId,
+    stream: quic::StreamId,
+    resp: Response,
+    is_head: bool
+) {
+    var mut_resp = move resp;
+    let q_hdrs = build_h3_response_headers(&mut_resp);
+    var encoded_hdrs = ArrayList<u8>.new();
+    qpack::encode_field_section(&mut encoded_hdrs, q_hdrs.as_slice());
+
+    var head_frame = ArrayList<u8>.new();
+    write_frame(&mut head_frame, FRAME_HEADERS, encoded_hdrs.as_slice());
+
+    let no_body_status = mut_resp.status.code == 204 || mut_resp.status.code == 304 || (mut_resp.status.code >= 100 && mut_resp.status.code < 200);
+    let has_body = !is_head && !no_body_status && match &mut_resp.body {
+        .empty => false,
+        .bytes { data } => (*data).len() > 0,
+        .file { file: _, content_len } => *content_len > 0,
+        .stream { produce: _ } => true,
+    };
+
+    if (!has_body) {
+        discard eng.write(conn, stream, head_frame.as_slice(), true);
+        return;
+    }
+    discard eng.write(conn, stream, head_frame.as_slice(), false);
+
+    match &mut mut_resp.body {
+        .empty => {},
+        .bytes { data } => {
+            var df_head = ArrayList<u8>.new();
+            write_data_frame_header(&mut df_head, (*data).len() as u64);
+            discard eng.write(conn, stream, df_head.as_slice(), false);
+            discard eng.write(conn, stream, (*data).as_slice(), true);
+        },
+        .file { file, content_len } => {
+            var df_head = ArrayList<u8>.new();
+            write_data_frame_header(&mut df_head, *content_len);
+            discard eng.write(conn, stream, df_head.as_slice(), false);
+            var rem = *content_len;
+            var tmp: u8[16384] = [0; 16384];
+            while (rem > 0) {
+                var want: usize = 16384;
+                if (rem < (want as u64)) {
+                    want = rem as usize;
+                }
+                match (*file).read(&mut tmp[0..want]) {
+                    ok(got) => {
+                        if (got == 0) {
+                            discard eng.reset_stream(conn, stream, H3_INTERNAL_ERROR);
+                            return;
+                        }
+                        rem -= got as u64;
+                        discard eng.write(conn, stream, &tmp[0..got], rem == 0);
+                    },
+                    err(_) => {
+                        discard eng.reset_stream(conn, stream, H3_INTERNAL_ERROR);
+                        return;
+                    },
+                }
+            }
+        },
+        .stream { produce } => {
+            var chunk_buf = ArrayList<u8>.new();
+            while (next_stream_chunk(produce, &mut chunk_buf)) {
+                if (!chunk_buf.is_empty()) {
+                    var df_head = ArrayList<u8>.new();
+                    write_data_frame_header(&mut df_head, chunk_buf.len() as u64);
+                    discard eng.write(conn, stream, df_head.as_slice(), false);
+                    discard eng.write(conn, stream, chunk_buf.as_slice(), false);
+                    chunk_buf.clear();
+                }
+            }
+            if (!chunk_buf.is_empty()) {
+                var df_tail = ArrayList<u8>.new();
+                write_data_frame_header(&mut df_tail, chunk_buf.len() as u64);
+                discard eng.write(conn, stream, df_tail.as_slice(), false);
+                discard eng.write(conn, stream, chunk_buf.as_slice(), true);
+            } else {
+                var empty_arr: u8[0] = [];
+                discard eng.write(conn, stream, &empty_arr[..], true);
+            }
+        },
+    }
+}
+
+fn error_response_for_h3(status: u16, detail: StringView): Response {
+    if (status == 431) {
+        return Response.problem(431, "Request Header Fields Too Large", detail);
+    }
+    if (status == 413) {
+        return Response.problem(413, "Payload Too Large", detail);
+    }
+    return Response.problem(400, "Bad Request", detail);
+}
+
+fn finish_server_req_stream(
+    app: &App,
+    eng: &mut quic::Engine,
+    sc: &mut H3ServerConn,
+    r_idx: usize
+) {
+    var rs = sc.req_streams.swap_remove(r_idx);
+    let sid = rs.stream;
+    let limits = (*app).limits();
+    if (rs.err_status != 0) {
+        let resp = error_response_for_h3(rs.err_status, rs.err_detail.view());
+        send_h3_response(eng, sc.conn, sid, move resp, false);
+        return;
+    }
+    if (rs.phase == 0) {
+        let resp = Response.problem(400, "Bad Request", "Missing HTTP/3 request headers");
+        send_h3_response(eng, sc.conn, sid, move resp, false);
+        return;
+    }
+    let is_head = rs.method == Method.head;
+    if (rs.body_buf.len() > limits.max_body_bytes) {
+        let too_big = Response.problem(413, "Payload Too Large", "HTTP/3 body too large");
+        send_h3_response(eng, sc.conn, sid, move too_big, is_head);
+        return;
+    }
+    let req = Request {
+        method: rs.method,
+        raw_method: move rs.raw_method,
+        uri: move rs.uri,
+        version_major: 3,
+        version_minor: 0,
+        headers: move rs.headers,
+        path_params: ArrayList<QueryParam>.new(),
+        remote_addr: String.from(sc.remote_str.view()),
+        body_buf: move rs.body_buf,
+        body_loaded: true,
+    };
+    let resp = (*app).dispatch(move req);
+    send_h3_response(eng, sc.conn, sid, move resp, is_head);
+}
+
+fn handle_uni_stream_data(
+    eng: &mut quic::Engine,
+    sc: &mut H3ServerConn,
+    stream: quic::StreamId
+) {
+    if let cid = sc.ctrl_in_stream {
+        if (cid == stream.raw) {
+            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut sc.ctrl_in_buf);
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+                return;
+            }
+            if let cerr = process_control_stream(sc) {
+                discard eng.close(Instant.now(), sc.conn, cerr);
+            }
+            return;
+        }
+    }
+    if let qenc = sc.qpack_enc_stream {
+        if (qenc == stream.raw) {
+            var tmp = ArrayList<u8>.new();
+            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut tmp);
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+            }
+            return;
+        }
+    }
+    if let qdec = sc.qpack_dec_stream {
+        if (qdec == stream.raw) {
+            var tmp = ArrayList<u8>.new();
+            let fin = read_all_stream_bytes(eng, sc.conn, stream, &mut tmp);
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+            }
+            return;
+        }
+    }
+
+    var ui = find_uni_idx(&sc.uni_streams, stream);
+    if (ui == null) {
+        sc.uni_streams.push(H3UniStream { stream: stream, buf: ArrayList<u8>.new() });
+        ui = sc.uni_streams.len() - 1;
+    }
+    var u_idx: usize = 0;
+    if let v = ui {
+        u_idx = v;
+    }
+    let fin = read_all_stream_bytes(
+        eng,
+        sc.conn,
+        stream,
+        &mut sc.uni_streams[u_idx].buf
+    );
+    var pos: usize = 0;
+    if let stype = qpack::decode_varint(
+        sc.uni_streams[u_idx].buf.as_slice(),
+        &mut pos
+    ) {
+        var entry = sc.uni_streams.swap_remove(u_idx);
+        if (stype == STREAM_TYPE_CONTROL) {
+            if (sc.ctrl_in_stream != null) {
+                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+                return;
+            }
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+                return;
+            }
+            sc.ctrl_in_stream = stream.raw;
+            var k = pos;
+            while (k < entry.buf.len()) {
+                sc.ctrl_in_buf.push(entry.buf[k]);
+                k += 1;
+            }
+            if let cerr = process_control_stream(sc) {
+                discard eng.close(Instant.now(), sc.conn, cerr);
+            }
+        } else if (stype == STREAM_TYPE_PUSH) {
+            discard eng.close(Instant.now(), sc.conn, H3_FRAME_UNEXPECTED);
+        } else if (stype == STREAM_TYPE_QPACK_ENCODER) {
+            if (sc.qpack_enc_stream != null) {
+                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+                return;
+            }
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+                return;
+            }
+            sc.qpack_enc_stream = stream.raw;
+        } else if (stype == STREAM_TYPE_QPACK_DECODER) {
+            if (sc.qpack_dec_stream != null) {
+                discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
+                return;
+            }
+            if (fin) {
+                discard eng.close(Instant.now(), sc.conn, H3_CLOSED_CRITICAL_STREAM);
+                return;
+            }
+            sc.qpack_dec_stream = stream.raw;
+        } else {
+            // Unknown uni stream type (RFC 9114 §6.2): stop_sending + ignore.
+            discard eng.stop_sending(sc.conn, stream, H3_NO_ERROR);
+        }
+    }
+}
+
+fn handle_bidi_stream_data(
+    app: &App,
+    eng: &mut quic::Engine,
+    sc: &mut H3ServerConn,
+    stream: quic::StreamId
+) {
+    if (!stream.is_client_initiated()) {
+        return;
+    }
+    var ri = find_req_idx(&sc.req_streams, stream);
+    if (ri == null) {
+        if (sc.goaway_sent) {
+            discard eng.reset_stream(sc.conn, stream, H3_REQUEST_REJECTED);
+            return;
+        }
+        sc.req_streams.push(H3ReqStream.new(stream));
+        ri = sc.req_streams.len() - 1;
+        if (stream.raw > sc.last_stream_id) {
+            sc.last_stream_id = stream.raw;
+        }
+    }
+    var r_idx: usize = 0;
+    if let v = ri {
+        r_idx = v;
+    }
+    let fin = read_all_stream_bytes(
+        eng,
+        sc.conn,
+        stream,
+        &mut sc.req_streams[r_idx].buf
+    );
+    process_req_stream_frames(&mut sc.req_streams[r_idx], (*app).limits());
+    if (sc.req_streams[r_idx].conn_err != 0) {
+        let code = sc.req_streams[r_idx].conn_err;
+        discard sc.req_streams.swap_remove(r_idx);
+        discard eng.close(Instant.now(), sc.conn, code);
+        return;
+    }
+    if (fin) {
+        finish_server_req_stream(app, eng, sc, r_idx);
+    }
+}
+
+fn total_active_requests(conns: &ArrayList<H3ServerConn>): usize {
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < (*conns).len()) {
+        total += (*conns)[i].req_streams.len();
+        i += 1;
+    }
+    return total;
+}
+
+/// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` until
+/// `shutdown.shutdown()` is signaled, sending HTTP/3 `GOAWAY` frames and waiting up to
+/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
+/// drained cleanly before `drain_timeout`.
+///
+/// @fails Returns `quic::Error` on fatal UDP I/O errors.
+pub fn serve_endpoint_with_drain(
+    app: &AtomicShared<App>,
+    endpoint: &mut quic::Endpoint,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails quic::Error {
+    var conns = ArrayList<H3ServerConn>.new();
+    let app_ref = (*app).get();
+    let limits = (*app_ref).limits();
+    var draining = false;
+    var drain_started = Instant.now();
+
+    while (true) {
+        if (!draining && (*shutdown).is_shutdown()) {
+            draining = true;
+            drain_started = Instant.now();
+            var gi: usize = 0;
+            while (gi < conns.len()) {
+                if (conns[gi].ctrl_out_opened && !conns[gi].goaway_sent) {
+                    conns[gi].goaway_sent = true;
+                    let g_frame = build_goaway_frame(conns[gi].last_stream_id);
+                    discard (*endpoint).engine().write(
+                        conns[gi].conn,
+                        conns[gi].ctrl_out_stream,
+                        g_frame.as_slice(),
+                        false
+                    );
+                }
+                gi += 1;
+            }
+        }
+        if (draining && (total_active_requests(&conns) == 0 || drain_started.elapsed() >= drain_timeout)) {
+            break;
+        }
+
+        try (*endpoint).pump(Duration.from_millis(2));
+        var progressed = false;
+        while (true) {
+            let ev_opt = (*endpoint).engine().poll_event();
+            if let ev = move ev_opt {
+                progressed = true;
+                match move ev {
+                    .incoming { conn, remote } => {
+                        if (draining || (limits.max_connections > 0 && conns.len() >= limits.max_connections)) {
+                            discard (*endpoint).engine().close(
+                                Instant.now(),
+                                conn,
+                                H3_EXCESSIVE_LOAD
+                            );
+                        } else if (find_conn_idx(&conns, conn) == null) {
+                            conns.push(H3ServerConn.new(conn, remote));
+                        }
+                    },
+                    .connected { conn } => {
+                        if let idx = find_conn_idx(&conns, conn) {
+                            if (!conns[idx].ctrl_out_opened) {
+                                match (*endpoint).engine().open_uni_stream(conn) {
+                                    ok(cs) => {
+                                        let wire = build_settings_stream_init(
+                                            limits.max_header_bytes
+                                        );
+                                        discard (*endpoint).engine().write(
+                                            conn,
+                                            cs,
+                                            wire.as_slice(),
+                                            false
+                                        );
+                                        conns[idx].ctrl_out_opened = true;
+                                        conns[idx].ctrl_out_stream = cs;
+                                    },
+                                    err(_) => {},
+                                }
+                            }
+                        }
+                    },
+                    .stream_opened { conn, stream } => {
+                        if let idx = find_conn_idx(&conns, conn) {
+                            let sc = &mut conns[idx];
+                            if (stream.is_uni()) {
+                                handle_uni_stream_data((*endpoint).engine(), sc, stream);
+                            } else {
+                                handle_bidi_stream_data(
+                                    app_ref,
+                                    (*endpoint).engine(),
+                                    sc,
+                                    stream
+                                );
+                            }
+                        }
+                    },
+                    .readable { conn, stream } => {
+                        if let idx = find_conn_idx(&conns, conn) {
+                            let sc = &mut conns[idx];
+                            if (stream.is_uni()) {
+                                handle_uni_stream_data((*endpoint).engine(), sc, stream);
+                            } else {
+                                handle_bidi_stream_data(
+                                    app_ref,
+                                    (*endpoint).engine(),
+                                    sc,
+                                    stream
+                                );
+                            }
+                        }
+                    },
+                    .stream_reset { conn, stream, code: _ } => {
+                        if let idx = find_conn_idx(&conns, conn) {
+                            if let ri = find_req_idx(&conns[idx].req_streams, stream) {
+                                discard conns[idx].req_streams.swap_remove(ri);
+                            }
+                        }
+                    },
+                    .closed { conn, reason: _ } => {
+                        if let idx = find_conn_idx(&conns, conn) {
+                            discard conns.swap_remove(idx);
+                        }
+                    },
+                    _ => {},
+                }
+            } else {
+                break;
+            }
+        }
+        if (progressed) {
+            try (*endpoint).pump(Duration.from_millis(1));
+        }
+    }
+
+    let clean = total_active_requests(&conns) == 0;
+    try (*endpoint).pump(Duration.from_millis(5));
+    var ci: usize = 0;
+    while (ci < conns.len()) {
+        discard (*endpoint).engine().close(Instant.now(), conns[ci].conn, H3_NO_ERROR);
+        ci += 1;
+    }
+    discard (*endpoint).pump(Duration.from_millis(5));
+    return ok(clean);
+}
+
+/// Runs the HTTP/3 server loop over `endpoint` until `shutdown.shutdown()`, draining in-flight
+/// requests for up to 10 seconds.
+///
+/// @fails Returns `quic::Error` on fatal UDP I/O errors.
+pub fn serve_endpoint(
+    app: &AtomicShared<App>,
+    endpoint: &mut quic::Endpoint,
+    shutdown: &ShutdownToken
+) fails quic::Error {
+    discard try serve_endpoint_with_drain(app, endpoint, shutdown, Duration.from_secs(10));
+    return ok();
+}
+
+/// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app`
+/// concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`.
+///
+/// @fails Returns `quic::Error` if binding or TLS setup fails.
+pub fn serve_with_drain(
+    app: &AtomicShared<App>,
+    addr: net::SocketAddr,
+    identity: quic::Identity,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails quic::Error {
+    let scfg = try server_config(move identity);
+    var ep = try quic::Endpoint.server(addr, move scfg);
+    return serve_endpoint_with_drain(app, &mut ep, shutdown, drain_timeout);
+}
+
+/// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app`
+/// concurrently until `shutdown.shutdown()`, draining up to 10 seconds.
+///
+/// @fails Returns `quic::Error` if binding or TLS setup fails.
+pub fn serve(
+    app: &AtomicShared<App>,
+    addr: net::SocketAddr,
+    identity: quic::Identity,
+    shutdown: &ShutdownToken
+) fails quic::Error {
+    discard try serve_with_drain(
+        app,
+        addr,
+        move identity,
+        shutdown,
+        Duration.from_secs(10)
+    );
+    return ok();
+}
+
+struct H3CliRespStream {
+    stream: quic::StreamId;
+    buf: ArrayList<u8>;
+    pos: usize;
+    saw_headers: bool;
+    fin_seen: bool;
+    status: Status;
+    headers: Headers;
+    body: ArrayList<u8>;
+}
+
+fn find_cli_resp_idx(list: &ArrayList<H3CliRespStream>, stream: quic::StreamId): usize? {
+    var i: usize = 0;
+    while (i < (*list).len()) {
+        if ((*list)[i].stream == stream) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Multiplexed HTTP/3 client session backed by a single QUIC connection (`std::net::quic::Endpoint`).
+pub struct H3Client {
+    ep: quic::Endpoint;
+    conn: quic::ConnId;
+    authority: String;
+    ctrl_stream: quic::StreamId;
+    srv_ctrl_stream: i64?;
+    srv_ctrl_buf: ArrayList<u8>;
+    srv_ctrl_pos: usize;
+    saw_srv_settings: bool;
+    saw_goaway: bool;
+    uni_streams: ArrayList<H3UniStream>;
+    responses: ArrayList<H3CliRespStream>;
+}
+
+/// Connects an HTTP/3 client to `remote` expecting TLS identity `server_name` and verifying via `trust`.
+///
+/// @fails Returns `quic::Error` on configuration, UDP bind, or QUIC/TLS handshake failure.
+pub fn H3Client.connect(
+    remote: net::SocketAddr,
+    server_name: StringView,
+    trust: quic::Trust
+): Self fails quic::Error {
+    let cfg = try client_config(move trust);
+    let bind_addr = match remote.ip {
+        .v4 { addr: _ } => net::SocketAddr.v4(0, 0, 0, 0, 0),
+        .v6 { addr: _ } => net::SocketAddr.v6(net::Ipv6Addr.unspecified(), 0),
+    };
+    var ep = try quic::Endpoint.client(bind_addr, move cfg);
+    let conn = try ep.engine().connect(Instant.now(), remote, server_name);
+    let started = Instant.now();
+    var ready = false;
+    while (!ready) {
+        if (started.elapsed() >= Duration.from_secs(10)) {
+            return err(quic::Error.new(.io));
+        }
+        try ep.pump(Duration.from_millis(2));
+        while (true) {
+            let ev_opt = ep.engine().poll_event();
+            if let ev = move ev_opt {
+                match move ev {
+                    .connected { conn: ev_c } => {
+                        if (ev_c == conn) {
+                            ready = true;
+                        }
+                    },
+                    .closed { conn: ev_c, reason: _ } => {
+                        if (ev_c == conn) {
+                            return err(quic::Error.new(.closed));
+                        }
+                    },
+                    _ => {},
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    let ctrl_s = try ep.engine().open_uni_stream(conn);
+    let settings_wire = build_settings_stream_init(16384);
+    discard try ep.engine().write(conn, ctrl_s, settings_wire.as_slice(), false);
+    try ep.pump(Duration.from_millis(1));
+    return ok(
+        H3Client {
+            ep: move ep,
+            conn: conn,
+            authority: String.from(server_name),
+            ctrl_stream: ctrl_s,
+            srv_ctrl_stream: null,
+            srv_ctrl_buf: ArrayList<u8>.new(),
+            srv_ctrl_pos: 0,
+            saw_srv_settings: false,
+            saw_goaway: false,
+            uni_streams: ArrayList<H3UniStream>.new(),
+            responses: ArrayList<H3CliRespStream>.new(),
+        }
+    );
+}
+
+/// Borrows the underlying `quic::Endpoint` for low-level inspection or raw QUIC stream tests.
+pub fn H3Client.endpoint(self: &mut Self): &mut quic::Endpoint from self {
+    return &mut self.ep;
+}
+
+/// Returns the active QUIC connection handle `ConnId`.
+pub fn H3Client.conn_id(self: &Self): quic::ConnId {
+    return self.conn;
+}
+
+/// Starts sending HTTP/3 request `req` on a newly opened bidirectional stream without blocking for its response,
+/// enabling full stream multiplexing over `self`.
+///
+/// @fails Returns `quic::Error` if opening the QUIC stream or queuing frames fails.
+pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fails quic::Error {
+    let stream = try self.ep.engine().open_bidi_stream(self.conn);
+    var qh = ArrayList<QpackHeader>.new();
+    qh.push(
+        QpackHeader {
+            name: String.from(":method"),
+            value: String.from((*req).method.as_str())
+        }
+    );
+    qh.push(QpackHeader { name: String.from(":scheme"), value: String.from("https") });
+    if let h = (*req).headers.get("host") {
+        qh.push(
+            QpackHeader { name: String.from(":authority"), value: String.from(h) }
+        );
+    } else {
+        qh.push(
+            QpackHeader {
+                name: String.from(":authority"),
+                value: String.from(self.authority.view())
+            }
+        );
+    }
+    qh.push(
+        QpackHeader {
+            name: String.from(":path"),
+            value: String.from((*req).uri.raw.view())
+        }
+    );
+
+    let rh = (*req).headers.as_slice();
+    var i: usize = 0;
+    while (i < rh.len()) {
+        let nm = rh[i].name.view();
+        let vl = rh[i].value.view();
+        if (!eq_ascii_icase(nm, "host") && !is_forbidden_h3_header(nm, vl)) {
+            qh.push(
+                QpackHeader { name: ascii_lower_string(nm), value: String.from(vl) }
+            );
+        }
+        i += 1;
+    }
+
+    var hdr_payload = ArrayList<u8>.new();
+    qpack::encode_field_section(&mut hdr_payload, qh.as_slice());
+    var head_frame = ArrayList<u8>.new();
+    write_frame(&mut head_frame, FRAME_HEADERS, hdr_payload.as_slice());
+
+    let has_body = (*req).body_buf.len() > 0;
+    discard try self.ep.engine().write(
+        self.conn,
+        stream,
+        head_frame.as_slice(),
+        !has_body
+    );
+    if (has_body) {
+        var df_head = ArrayList<u8>.new();
+        write_data_frame_header(&mut df_head, (*req).body_buf.len() as u64);
+        discard try self.ep.engine().write(self.conn, stream, df_head.as_slice(), false);
+        discard try self.ep.engine().write(
+            self.conn,
+            stream,
+            (*req).body_buf.as_slice(),
+            true
+        );
+    }
+    self.responses.push(
+        H3CliRespStream {
+            stream: stream,
+            buf: ArrayList<u8>.new(),
+            pos: 0,
+            saw_headers: false,
+            fin_seen: false,
+            status: Status.from_code(0),
+            headers: Headers.new(),
+            body: ArrayList<u8>.new(),
+        }
+    );
+    return ok(stream);
+}
+
+fn parse_status_u16(s: StringView): u16? {
+    let b = s.bytes();
+    if (b.len() != 3) {
+        return null;
+    }
+    var val: u16 = 0;
+    var i: usize = 0;
+    while (i < 3) {
+        if (b[i] < 48 || b[i] > 57) {
+            return null;
+        }
+        val = val * 10 + ((b[i] - 48) as u16);
+        i += 1;
+    }
+    return val;
+}
+
+fn drain_cli_resp_frames(cli: &mut H3Client, idx: usize) fails quic::Error {
+    let rs = &mut cli.responses[idx];
+    while (true) {
+        let sl = rs.buf.as_slice();
+        if let f = parse_next_frame(sl, &mut rs.pos) {
+            let ftype = f.0;
+            let p_start = f.1;
+            let p_len = f.2;
+            let payload = &rs.buf.as_slice()[p_start..(p_start + p_len)];
+            if (ftype == FRAME_HEADERS) {
+                match qpack::decode_field_section(payload, 256, 65536) {
+                    ok(fields) => {
+                        if (!rs.saw_headers) {
+                            rs.saw_headers = true;
+                            var fi: usize = 0;
+                            while (fi < fields.len()) {
+                                let nm = fields[fi].name.view();
+                                let vl = fields[fi].value.view();
+                                if (eq_sv(nm, ":status")) {
+                                    if let code = parse_status_u16(vl) {
+                                        rs.status = Status.from_code(code);
+                                    } else {
+                                        return err(quic::Error.new(.protocol));
+                                    }
+                                } else if (!nm.starts_with(":")) {
+                                    discard rs.headers.append(nm, vl);
+                                }
+                                fi += 1;
+                            }
+                        }
+                    },
+                    err(_) => {
+                        return err(quic::Error.new(.protocol));
+                    },
+                }
+            } else if (ftype == FRAME_DATA) {
+                if (!rs.saw_headers) {
+                    return err(quic::Error.new(.protocol));
+                }
+                var k: usize = 0;
+                while (k < p_len) {
+                    rs.body.push(payload[k]);
+                    k += 1;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    compact_buf(&mut rs.buf, &mut rs.pos);
+    return ok();
+}
+
+fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
+    while (true) {
+        let ev_opt = cli.ep.engine().poll_event();
+        if let ev = move ev_opt {
+            match move ev {
+                .stream_opened { conn: _, stream } => {
+                    if (stream.is_uni()) {
+                        var tmp = ArrayList<u8>.new();
+                        discard read_all_stream_bytes(
+                            cli.ep.engine(),
+                            cli.conn,
+                            stream,
+                            &mut tmp
+                        );
+                        if (cli.srv_ctrl_stream == null) {
+                            var p: usize = 0;
+                            if let st = qpack::decode_varint(tmp.as_slice(), &mut p) {
+                                if (st == STREAM_TYPE_CONTROL) {
+                                    cli.srv_ctrl_stream = stream.raw;
+                                    var k = p;
+                                    while (k < tmp.len()) {
+                                        cli.srv_ctrl_buf.push(tmp[k]);
+                                        k += 1;
+                                    }
+                                }
+                            }
+                        }
+                    } else if let ri = find_cli_resp_idx(&cli.responses, stream) {
+                        let fin = read_all_stream_bytes(
+                            cli.ep.engine(),
+                            cli.conn,
+                            stream,
+                            &mut cli.responses[ri].buf
+                        );
+                        if (fin) {
+                            cli.responses[ri].fin_seen = true;
+                        }
+                        try drain_cli_resp_frames(cli, ri);
+                    }
+                },
+                .readable { conn: _, stream } => {
+                    if (stream.is_uni()) {
+                        var matched_ctrl = false;
+                        if let sc_id = cli.srv_ctrl_stream {
+                            if (sc_id == stream.raw) {
+                                matched_ctrl = true;
+                            }
+                        }
+                        if (matched_ctrl) {
+                            discard read_all_stream_bytes(
+                                cli.ep.engine(),
+                                cli.conn,
+                                stream,
+                                &mut cli.srv_ctrl_buf
+                            );
+                            while (true) {
+                                let sl = cli.srv_ctrl_buf.as_slice();
+                                if let f = parse_next_frame(sl, &mut cli.srv_ctrl_pos) {
+                                    if (f.0 == FRAME_SETTINGS) {
+                                        cli.saw_srv_settings = true;
+                                    } else if (f.0 == FRAME_GOAWAY) {
+                                        cli.saw_goaway = true;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            compact_buf(&mut cli.srv_ctrl_buf, &mut cli.srv_ctrl_pos);
+                        } else {
+                            var tmp = ArrayList<u8>.new();
+                            discard read_all_stream_bytes(
+                                cli.ep.engine(),
+                                cli.conn,
+                                stream,
+                                &mut tmp
+                            );
+                        }
+                    } else if let ri = find_cli_resp_idx(&cli.responses, stream) {
+                        let fin = read_all_stream_bytes(
+                            cli.ep.engine(),
+                            cli.conn,
+                            stream,
+                            &mut cli.responses[ri].buf
+                        );
+                        if (fin) {
+                            cli.responses[ri].fin_seen = true;
+                        }
+                        try drain_cli_resp_frames(cli, ri);
+                    }
+                },
+                .closed { conn: ev_c, reason: _ } => {
+                    if (ev_c == cli.conn) {
+                        return err(quic::Error.new(.closed));
+                    }
+                },
+                _ => {},
+            }
+        } else {
+            break;
+        }
+    }
+    return ok();
+}
+
+/// Ensures response state tracking exists for an externally opened raw bidirectional `stream` on `self.engine()`.
+pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId) {
+    if (find_cli_resp_idx(&self.responses, stream) == null) {
+        self.responses.push(
+            H3CliRespStream {
+                stream: stream,
+                buf: ArrayList<u8>.new(),
+                pos: 0,
+                saw_headers: false,
+                fin_seen: false,
+                status: Status.from_code(0),
+                headers: Headers.new(),
+                body: ArrayList<u8>.new(),
+            }
+        );
+    }
+}
+
+/// Waits up to `timeout` for the HTTP/3 response on `stream` to complete and returns `Response`.
+///
+/// @fails Returns `quic::Error` on timeout, connection closure, or malformed response frames.
+pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout: Duration): Response fails quic::Error {
+    self.track_stream(stream);
+    let started = Instant.now();
+    while (true) {
+        try drain_cli_events(self);
+        if let ri = find_cli_resp_idx(&self.responses, stream) {
+            if (self.responses[ri].fin_seen) {
+                var item = self.responses.swap_remove(ri);
+                if (!item.saw_headers) {
+                    return err(quic::Error.new(.protocol));
+                }
+                return ok(
+                    Response {
+                        status: item.status,
+                        headers: move item.headers,
+                        body: ResponseBody.bytes { data: move item.body },
+                    }
+                );
+            }
+        }
+        if (started.elapsed() >= timeout) {
+            return err(quic::Error.new(.io));
+        }
+        try self.ep.pump(Duration.from_millis(2));
+    }
+}
+
+/// Sends HTTP/3 request `req` and waits up to `timeout` for its complete `Response`.
+///
+/// @fails Returns `quic::Error` on stream send, timeout, or response decoding failure.
+pub fn H3Client.send(self: &mut Self, req: &Request, timeout: Duration): Response fails quic::Error {
+    let sid = try self.start_request(req);
+    return self.await_response(sid, timeout);
+}
+
+/// Closes the underlying QUIC HTTP/3 connection cleanly with `H3_NO_ERROR`.
+pub fn H3Client.close(self: &mut Self) {
+    discard self.ep.engine().close(Instant.now(), self.conn, H3_NO_ERROR);
+    discard self.ep.pump(Duration.from_millis(5));
+}
