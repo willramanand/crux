@@ -1,0 +1,670 @@
+/// SQL dialects, bound parameters, decoded row values, annotations, and `decode_row<T>`
+/// (`std::sql`, Design A).
+///
+/// Layer: os.
+module std::sql::value;
+
+import std::collection::ArrayList;
+import std::memory::core as memory;
+import std::meta;
+import std::ops::Eq;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+/// Target SQL dialect controlling identifier quoting and pagination SQL generation.
+pub enum Dialect impl Eq {
+    /// Embedded SQLite3 (`"ident"`, `LIMIT ? OFFSET ?`).
+    sqlite,
+    /// Microsoft SQL Server via ODBC (`[ident]`, `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`).
+    mssql,
+    /// PostgreSQL via ODBC (`"ident"`, `LIMIT ? OFFSET ?`).
+    postgres,
+    /// MySQL / MariaDB via ODBC (`` `ident` ``, `LIMIT ? OFFSET ?`).
+    mysql,
+}
+
+fn Dialect.tag(self: &Self): u8 {
+    return match *self {
+        .sqlite => 0,
+        .mssql => 1,
+        .postgres => 2,
+        .mysql => 3,
+    };
+}
+
+/// Equality check for `Dialect`.
+pub fn Dialect.eq(self: &Self, other: &Self): bool {
+    return self.tag() == other.tag();
+}
+
+/// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
+pub fn Dialect.quote_ident(self: &Self, name: StringView): String {
+    let qbyte: u8 = match *self {
+        .mssql => b']',
+        .mysql => b'`',
+        .sqlite => b'"',
+        .postgres => b'"',
+    };
+    let open_byte: u8 = match *self {
+        .mssql => b'[',
+        .mysql => b'`',
+        .sqlite => b'"',
+        .postgres => b'"',
+    };
+    var buf = ArrayList<u8>.new();
+    buf.push(open_byte);
+    let src = name.bytes();
+    var i: usize = 0;
+    while (i < src.len()) {
+        let b = src[i];
+        if (b == qbyte) {
+            buf.push(qbyte);
+        }
+        buf.push(b);
+        i += 1;
+    }
+    buf.push(qbyte);
+    match String.from_utf8(move buf) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+/// Marks a struct with its SQL table name (`@sql::Table { name: "players" }`).
+@meta::annotation("struct")
+pub ref struct Table {
+    /// SQL table name.
+    pub name: StringView;
+}
+
+/// Marks the primary-key field on a `@sql::Table` struct (`@sql::PrimaryKey`).
+@meta::annotation("field")
+pub struct PrimaryKey {}
+
+/// Overrides the SQL column name for a struct field (`@sql::Column { name: "motd" }`).
+@meta::annotation("field")
+pub ref struct Column {
+    /// SQL column name or alias.
+    pub name: StringView;
+}
+
+/// Causes `decode_row<T>` to fail with `SqlErrorKind.extra_column` when unmapped columns appear.
+@meta::annotation("struct")
+pub struct DenyExtraColumns {}
+
+/// Normalized cell value read from a database result set.
+pub enum SqlValue {
+    /// SQL `NULL`.
+    null_val,
+    /// Boolean value (`BIT`, `BOOLEAN`, or integer `0`/`1`).
+    bool_val { pub v: bool },
+    /// 64-bit signed integer (`INTEGER`, `BIGINT`, etc.).
+    i64_val { pub v: i64 },
+    /// 64-bit IEEE-754 floating-point number (`REAL`, `DOUBLE PRECISION`).
+    f64_val { pub v: f64 },
+    /// UTF-8 text column (`TEXT`, `VARCHAR`, `NVARCHAR`, etc.).
+    text_val { pub v: String },
+    /// Raw binary column (`BLOB`, `BYTEA`, `VARBINARY`).
+    bytes_val { pub v: ArrayList<u8> },
+}
+
+/// Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC.
+pub enum SqlParam {
+    /// Bind SQL `NULL`.
+    null_val,
+    /// Bind boolean.
+    bool_val { pub v: bool },
+    /// Bind 64-bit signed integer.
+    i64_val { pub v: i64 },
+    /// Bind 64-bit float.
+    f64_val { pub v: f64 },
+    /// Bind UTF-8 text.
+    text_val { pub v: String },
+    /// Bind raw bytes.
+    bytes_val { pub v: ArrayList<u8> },
+}
+
+/// Clones a `SqlParam`.
+pub fn SqlParam.clone_param(self: &Self): SqlParam {
+    match self {
+        .null_val => {
+            return SqlParam.null_val;
+        },
+        .bool_val { v } => {
+            return SqlParam.bool_val { v: *v };
+        },
+        .i64_val { v } => {
+            return SqlParam.i64_val { v: *v };
+        },
+        .f64_val { v } => {
+            return SqlParam.f64_val { v: *v };
+        },
+        .text_val { v } => {
+            return SqlParam.text_val { v: String.from(v.view()) };
+        },
+        .bytes_val { v } => {
+            var copy = ArrayList<u8>.new();
+            copy.extend_from_slice(v.as_slice());
+            return SqlParam.bytes_val { v: move copy };
+        },
+    }
+}
+
+/// Returns a SQL `NULL` parameter.
+pub fn SqlParam.null_param(): SqlParam {
+    return SqlParam.null_val;
+}
+
+/// Returns a boolean parameter.
+pub fn SqlParam.of_bool(v: bool): SqlParam {
+    return SqlParam.bool_val { v: v };
+}
+
+/// Returns an `i32` integer parameter.
+pub fn SqlParam.of_i32(v: i32): SqlParam {
+    return SqlParam.i64_val { v: v as i64 };
+}
+
+/// Returns an `i64` integer parameter.
+pub fn SqlParam.of_i64(v: i64): SqlParam {
+    return SqlParam.i64_val { v: v };
+}
+
+/// Returns an `f64` floating-point parameter.
+pub fn SqlParam.of_f64(v: f64): SqlParam {
+    return SqlParam.f64_val { v: v };
+}
+
+/// Returns an owned UTF-8 text parameter copied from any `Text`.
+pub fn SqlParam.of_text<ref T: Text>(text: T): SqlParam {
+    return SqlParam.text_val { v: String.from(text.view()) };
+}
+
+/// Returns an owned binary `BLOB` parameter copied from `bytes`.
+pub fn SqlParam.of_bytes(bytes: Slice<u8>): SqlParam {
+    var copy = ArrayList<u8>.new();
+    copy.extend_from_slice(bytes);
+    return SqlParam.bytes_val { v: move copy };
+}
+
+/// Inspectable parameterized SQL statement emitted by helpers or handed to `exec_stmt`.
+pub struct SqlStatement {
+    /// SQL text with `?` placeholders.
+    pub sql: String;
+    /// Bound parameters in placeholder order.
+    pub params: ArrayList<SqlParam>;
+}
+
+/// Single named column cell inside a `Row`.
+pub struct NamedCell {
+    /// Column name or alias returned by the query.
+    pub name: String;
+    /// Decoded normalized value.
+    pub val: SqlValue;
+}
+
+/// A single database result row holding column names and normalized `SqlValue` cells.
+pub struct Row {
+    cells: ArrayList<NamedCell>;
+}
+
+/// Creates an empty `Row`.
+pub fn Row.new(): Row {
+    return Row { cells: ArrayList<NamedCell>.new() };
+}
+
+/// Appends a column cell to `self`.
+pub fn Row.push<ref T: Text>(self: &mut Self, name: T, val: SqlValue) {
+    self.cells.push(NamedCell { name: String.from(name.view()), val: move val });
+}
+
+/// Number of columns in `self`.
+pub fn Row.len(self: &Self): usize {
+    return self.cells.len();
+}
+
+/// True when the row has zero columns.
+pub fn Row.is_empty(self: &Self): bool {
+    return self.cells.is_empty();
+}
+
+/// Returns the column name at 0-based `index`.
+pub fn Row.col_name(self: &Self, index: usize): StringView from self {
+    return self.cells[index].name.view();
+}
+
+/// Returns a reference to the cell value at 0-based `index`.
+pub fn Row.get_at(self: &Self, index: usize): &SqlValue from self {
+    return &self.cells[index].val;
+}
+
+fn same_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+/// Finds the first cell matching `col` (case-sensitive UTF-8 exact match), or `null`.
+pub fn Row.find_col(self: &Self, col: StringView): &SqlValue? from self {
+    var i: usize = 0;
+    while (i < self.cells.len()) {
+        if (same_sv(self.cells[i].name.view(), col)) {
+            return &self.cells[i].val;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Decodes a single `SqlValue` into a strongly typed Clynx value.
+pub interface SqlDecode {
+    /// Converts `val` into `Self` or fails with `SqlError`.
+    fn from_sql(val: &SqlValue): Self fails SqlError;
+}
+
+/// Encodes a Clynx value into an owned `SqlParam`.
+pub interface SqlEncode {
+    /// Converts `&self` into an owned `SqlParam`.
+    fn to_sql_param(self: &Self): SqlParam;
+}
+
+fn decode_signed_range(val: &SqlValue, min: i64, max: i64): i64 fails SqlError {
+    match val {
+        .i64_val { v } => {
+            if (*v < min || *v > max) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(*v);
+        },
+        .bool_val { v } => {
+            let n: i64 = if (*v) { 1 } else { 0 };
+            if (n < min || n > max) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(n);
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        .f64_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .text_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .bytes_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+fn decode_unsigned_range(val: &SqlValue, max: u64): u64 fails SqlError {
+    match val {
+        .i64_val { v } => {
+            if (*v < 0 || (*v as u64) > max) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(*v as u64);
+        },
+        .bool_val { v } => {
+            let n: u64 = if (*v) { 1 } else { 0 };
+            if (n > max) {
+                return err(SqlError.of(.narrowing_overflow));
+            }
+            return ok(n);
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        .f64_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .text_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .bytes_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+bool impl SqlDecode, SqlEncode;
+/// Decodes SQL `bool` or `0`/`1` integer into `bool`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn bool.from_sql(val: &SqlValue): bool fails SqlError {
+    match val {
+        .bool_val { v } => {
+            return ok(*v);
+        },
+        .i64_val { v } => {
+            if (*v == 0) {
+                return ok(false);
+            }
+            if (*v == 1) {
+                return ok(true);
+            }
+            return err(SqlError.of(.narrowing_overflow));
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        .f64_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .text_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .bytes_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+/// Encodes `bool` as `SqlParam.bool_val`.
+pub fn bool.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.bool_val { v: *self };
+}
+
+i8 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `i8`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError {
+    let n = try decode_signed_range(val, -128, 127);
+    return ok(n as i8);
+}
+/// Encodes `i8` as `SqlParam.i64_val`.
+pub fn i8.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+i16 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `i16`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn i16.from_sql(val: &SqlValue): i16 fails SqlError {
+    let n = try decode_signed_range(val, -32768, 32767);
+    return ok(n as i16);
+}
+/// Encodes `i16` as `SqlParam.i64_val`.
+pub fn i16.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+i32 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `i32`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn i32.from_sql(val: &SqlValue): i32 fails SqlError {
+    let n = try decode_signed_range(val, -2147483648, 2147483647);
+    return ok(n as i32);
+}
+/// Encodes `i32` as `SqlParam.i64_val`.
+pub fn i32.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+i64 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `i64`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError {
+    return match val {
+        .i64_val { v } => ok(*v),
+        .bool_val { v } => ok(if (*v) { 1 } else { 0 }),
+        .null_val => err(SqlError.of(.unexpected_null)),
+        .f64_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .text_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
+    };
+}
+/// Encodes `i64` as `SqlParam.i64_val`.
+pub fn i64.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self };
+}
+
+u8 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `u8`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn u8.from_sql(val: &SqlValue): u8 fails SqlError {
+    let n = try decode_unsigned_range(val, 255);
+    return ok(n as u8);
+}
+/// Encodes `u8` as `SqlParam.i64_val`.
+pub fn u8.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+u16 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `u16`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn u16.from_sql(val: &SqlValue): u16 fails SqlError {
+    let n = try decode_unsigned_range(val, 65535);
+    return ok(n as u16);
+}
+/// Encodes `u16` as `SqlParam.i64_val`.
+pub fn u16.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+u32 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` into `u32`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn u32.from_sql(val: &SqlValue): u32 fails SqlError {
+    let n = try decode_unsigned_range(val, 4294967295);
+    return ok(n as u32);
+}
+/// Encodes `u32` as `SqlParam.i64_val`.
+pub fn u32.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+u64 impl SqlDecode, SqlEncode;
+/// Decodes non-negative `i64` SQL value into `u64`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError {
+    return decode_unsigned_range(val, 9223372036854775807);
+}
+/// Encodes `u64` as signed `SqlParam.i64_val` (values above `i64::MAX` clamp on SQLite signed int64).
+pub fn u64.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.i64_val { v: *self as i64 };
+}
+
+f64 impl SqlDecode, SqlEncode;
+/// Decodes `SqlValue` numeric value into `f64`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn f64.from_sql(val: &SqlValue): f64 fails SqlError {
+    return match val {
+        .f64_val { v } => ok(*v),
+        .i64_val { v } => ok(*v as f64),
+        .null_val => err(SqlError.of(.unexpected_null)),
+        .bool_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .text_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
+    };
+}
+/// Encodes `f64` as `SqlParam.f64_val`.
+pub fn f64.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.f64_val { v: *self };
+}
+
+f32 impl SqlDecode, SqlEncode;
+/// Decodes numeric `SqlValue` into `f32`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn f32.from_sql(val: &SqlValue): f32 fails SqlError {
+    let x = try f64.from_sql(val);
+    return ok(x as f32);
+}
+/// Encodes `f32` as `SqlParam.f64_val`.
+pub fn f32.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.f64_val { v: *self as f64 };
+}
+
+std::string::String impl SqlDecode, SqlEncode;
+/// Decodes UTF-8 `SqlValue.text_val` into `String`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn std::string::String.from_sql(val: &SqlValue): std::string::String fails SqlError {
+    return match val {
+        .text_val { v } => ok(String.from(v.view())),
+        .null_val => err(SqlError.of(.unexpected_null)),
+        .bool_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .i64_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .f64_val { v: _ } => err(SqlError.of(.type_mismatch)),
+        .bytes_val { v: _ } => err(SqlError.of(.type_mismatch)),
+    };
+}
+/// Encodes `String` as `SqlParam.text_val`.
+pub fn std::string::String.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.text_val { v: String.from(self.view()) };
+}
+
+/// Owned SQL byte buffer wrapper implementing `SqlDecode` and `SqlEncode` cleanly on every frontend.
+pub struct SqlBytes impl SqlDecode, SqlEncode, Eq {
+    /// Raw byte payload.
+    pub data: ArrayList<u8>;
+}
+
+/// Decodes `SqlValue.bytes_val` into `SqlBytes`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn SqlBytes.from_sql(val: &SqlValue): SqlBytes fails SqlError {
+    match val {
+        .bytes_val { v } => {
+            var copy = ArrayList<u8>.new();
+            copy.extend_from_slice(v.as_slice());
+            return ok(SqlBytes { data: move copy });
+        },
+        .null_val => {
+            return err(SqlError.of(.unexpected_null));
+        },
+        .bool_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .i64_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .f64_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+        .text_val { v: _ } => {
+            return err(SqlError.of(.type_mismatch));
+        },
+    }
+}
+
+/// Encodes `SqlBytes` as `SqlParam.bytes_val`.
+pub fn SqlBytes.to_sql_param(self: &Self): SqlParam {
+    return SqlParam.of_bytes(self.data.as_slice());
+}
+
+/// Equality check for `SqlBytes`.
+pub fn SqlBytes.eq(self: &Self, other: &Self): bool {
+    return self.data.eq(&other.data);
+}
+
+Option<T: SqlDecode> impl SqlDecode;
+/// Decodes SQL `NULL` as `null` and non-null cells via `T.from_sql`.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn Option<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError {
+    match val {
+        .null_val => {
+            return ok(null);
+        },
+        _ => {
+            let inner = try T.from_sql(val);
+            return ok(move inner);
+        },
+    }
+}
+
+Option<T: SqlEncode> impl SqlEncode;
+/// Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`.
+pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam {
+    if let inner = self {
+        return inner.to_sql_param();
+    }
+    return SqlParam.null_val;
+}
+
+type BytePtr = u8*;
+type FieldPtr<T> = T*;
+
+/// Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override).
+/// Fails with `missing_column`, `unexpected_null`, `narrowing_overflow`, `type_mismatch`, or
+/// `extra_column` (when `T` carries `@sql::DenyExtraColumns`) and safely drops any partial prefix.
+/// @fails SqlError on SQL value mismatch, NULL in non-nullable type, overflow, or missing column.
+pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_column));
+    }
+    if (meta::of<T>().has<DenyExtraColumns>()) {
+        var i: usize = 0;
+        while (i < row.len()) {
+            let cname = row.col_name(i);
+            var matched = false;
+            const for <F>(f in meta::fields<T>()) {
+                if (!matched) {
+                    var target = f.name();
+                    if let ca = f.annotation<Column>() {
+                        target = ca.name;
+                    }
+                    if (same_sv(target, cname)) {
+                        matched = true;
+                    }
+                }
+            }
+            if (!matched) {
+                return err(SqlError.with_detail(.extra_column, 0, cname));
+            }
+            i += 1;
+        }
+    }
+
+    var slot = memory::Uninit<T>.new();
+    var init_count: usize = 0;
+    var failed: SqlError? = null;
+    const for <F: SqlDecode>(f in meta::fields<T>()) {
+        if (failed == null) {
+            var col_name = f.name();
+            if let ca = f.annotation<Column>() {
+                col_name = ca.name;
+            }
+            if let cell = row.find_col(col_name) {
+                match F.from_sql(cell) {
+                    ok(v) => {
+                        unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                            fp.write(move v);
+                        }
+                        init_count += 1;
+                    },
+                    err(e) => {
+                        if (e.detail.is_empty() || e.code == 0) {
+                            failed = SqlError.with_detail(e.kind, e.code, col_name);
+                        } else {
+                            failed = move e;
+                        }
+                    },
+                }
+            } else {
+                failed = SqlError.with_detail(.missing_column, 0, col_name);
+            }
+        }
+    }
+    if let err_val = move failed {
+        const for <F>(f in meta::fields<T>()) {
+            if (f.index() < init_count) {
+                unsafe {
+                    let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                    let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                    discard fp.read();
+                }
+            }
+        }
+        return err(move err_val);
+    }
+    unsafe {
+        return ok(slot.assume_init());
+    }
+}

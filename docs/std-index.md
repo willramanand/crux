@@ -113,6 +113,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
+- `std::sql` (38 items, `stdlib/std/sql.cx`)
+- `std::sql::conn` (36 items, `stdlib/std/sql/conn.cx`)
+- `std::sql::error` (8 items, `stdlib/std/sql/error.cx`)
+- `std::sql::odbc` (9 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::sqlite` (13 items, `stdlib/std/sql/sqlite.cx`)
+- `std::sql::table` (59 items, `stdlib/std/sql/table.cx`)
+- `std::sql::value` (60 items, `stdlib/std/sql/value.cx`)
 - `std::string` (49 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -130,6 +137,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
 - `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
+- `std::sys::vendor::sqlite` (22 items, `stdlib/std/sys/vendor/sqlite.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (19 items, `stdlib/std/task.cx`)
@@ -3543,6 +3551,264 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Caller.eq` | fn | `pub fn Caller.eq(self: &Self, other: &Caller): bool` | Identity equality between two `Caller` values (comparing their static call-site records). |
 | `here` | fn | `pub fn here(at: Caller): Caller` | Returns the call site where `source::here()` itself was invoked (like Zig `@src`). |
 
+## `std::sql`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SqlError` | re-export | `pub import std::sql::error::SqlError` |  |
+| `SqlErrorKind` | re-export | `pub import std::sql::error::SqlErrorKind` |  |
+| `Column` | re-export | `pub import std::sql::value::Column` |  |
+| `DenyExtraColumns` | re-export | `pub import std::sql::value::DenyExtraColumns` |  |
+| `Dialect` | re-export | `pub import std::sql::value::Dialect` |  |
+| `NamedCell` | re-export | `pub import std::sql::value::NamedCell` |  |
+| `PrimaryKey` | re-export | `pub import std::sql::value::PrimaryKey` |  |
+| `Row` | re-export | `pub import std::sql::value::Row` |  |
+| `SqlBytes` | re-export | `pub import std::sql::value::SqlBytes` |  |
+| `SqlDecode` | re-export | `pub import std::sql::value::SqlDecode` |  |
+| `SqlEncode` | re-export | `pub import std::sql::value::SqlEncode` |  |
+| `SqlParam` | re-export | `pub import std::sql::value::SqlParam` |  |
+| `SqlStatement` | re-export | `pub import std::sql::value::SqlStatement` |  |
+| `SqlValue` | re-export | `pub import std::sql::value::SqlValue` |  |
+| `Table` | re-export | `pub import std::sql::value::Table` |  |
+| `decode_row` | re-export | `pub import std::sql::value::decode_row` |  |
+| `SqliteConn` | re-export | `pub import std::sql::sqlite::SqliteConn` |  |
+| `sqlite_version` | re-export | `pub import std::sql::sqlite::sqlite_version` |  |
+| `OdbcConn` | re-export | `pub import std::sql::odbc::OdbcConn` |  |
+| `is_odbc_available` | re-export | `pub import std::sql::odbc::is_odbc_available` |  |
+| `Connection` | re-export | `pub import std::sql::conn::Connection` |  |
+| `SqlExecutor` | re-export | `pub import std::sql::conn::SqlExecutor` |  |
+| `Tx` | re-export | `pub import std::sql::conn::Tx` |  |
+| `DeleteQuery` | re-export | `pub import std::sql::table::DeleteQuery` |  |
+| `SelectQuery` | re-export | `pub import std::sql::table::SelectQuery` |  |
+| `SortDir` | re-export | `pub import std::sql::table::SortDir` |  |
+| `UpdateQuery` | re-export | `pub import std::sql::table::UpdateQuery` |  |
+| `delete_from` | re-export | `pub import std::sql::table::delete_from` |  |
+| `exec_delete` | re-export | `pub import std::sql::table::exec_delete` |  |
+| `exec_delete_all` | re-export | `pub import std::sql::table::exec_delete_all` |  |
+| `exec_update` | re-export | `pub import std::sql::table::exec_update` |  |
+| `exec_update_all` | re-export | `pub import std::sql::table::exec_update_all` |  |
+| `fetch_all` | re-export | `pub import std::sql::table::fetch_all` |  |
+| `fetch_one` | re-export | `pub import std::sql::table::fetch_one` |  |
+| `find` | re-export | `pub import std::sql::table::find` |  |
+| `find_i64` | re-export | `pub import std::sql::table::find_i64` |  |
+| `select` | re-export | `pub import std::sql::table::select` |  |
+| `update` | re-export | `pub import std::sql::table::update` |  |
+
+## `std::sql::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SqlExecutor` | interface | `pub interface SqlExecutor` | Shared execution contract implemented by both `Connection` and `Tx`. |
+| `Connection` | struct | `pub struct Connection impl SqlExecutor` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
+| `Connection.open_sqlite_memory` | fn | `pub fn Connection.open_sqlite_memory(): Connection fails SqlError` | Opens a fresh isolated in-memory SQLite3 database. |
+| `Connection.open_sqlite` | fn | `pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError` | Opens or creates a SQLite3 database file at `path`. |
+| `Connection.open_sqlite_readonly` | fn | `pub fn Connection.open_sqlite_readonly<ref P: PathLike>(path: P): Connection fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
+| `Connection.connect_odbc` | fn | `pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Connection fails SqlError` | Connects to SQL Server, PostgreSQL, MySQL, or another ODBC 3.8 driver at `conn_str`. |
+| `Connection.dialect` | fn | `pub fn Connection.dialect(self: &Self): Dialect` | Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`). |
+| `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC connections. |
+| `Connection.last_insert_rowid` | fn | `pub fn Connection.last_insert_rowid(self: &Self): i64?` | Returns SQLite `last_insert_rowid()`, or `null` when backed by ODBC. |
+| `Connection.exec_sv` | fn | `pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes raw SQL (`exec_sv` conformance for `SqlExecutor`). |
+| `Connection.query_rows_sv` | fn | `pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows (`query_rows_sv` conformance for `SqlExecutor`). |
+| `Connection.exec` | fn | `pub fn Connection.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement (`INSERT`, `UPDATE`, `DELETE`, DDL) and returns affected rows. |
+| `Connection.exec_stmt` | fn | `pub fn Connection.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` and returns affected rows. |
+| `Connection.query_rows` | fn | `pub fn Connection.query_rows<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam> ): ArrayList<Row> fails SqlError` | Executes a parameterized SQL query and returns raw `Row` values. |
+| `Connection.query` | fn | `pub fn Connection.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a parameterized SQL query and maps every row into struct `T` by field name / `@sql::Column`. |
+| `Connection.find` | fn | `pub fn Connection.find<T: meta::Record>(self: &mut Self, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` (`null` if missing). |
+| `Connection.find_i64` | fn | `pub fn Connection.find_i64<T: meta::Record>(self: &mut Self, id: i64): T? fails SqlError` | Looks up one row of `T` by an `i64` `@sql::PrimaryKey` (`null` if missing). |
+| `Connection.query_one` | fn | `pub fn Connection.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes a query expecting 0 or 1 row (`null` if empty, `SqlErrorKind.multiple_rows` if >1 row). |
+| `Connection.scalar` | fn | `pub fn Connection.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query (0 rows -> `not_found`, >1 rows -> `multiple_rows`). |
+| `Connection.scalar_opt` | fn | `pub fn Connection.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional single-column scalar query (`null` if 0 rows or scalar value is `NULL`). |
+| `Tx` | ref struct | `pub ref struct Tx impl SqlExecutor` | RAII database transaction handle borrowing its `Connection`. |
+| `Connection.begin` | fn | `pub fn Connection.begin(self: &mut Self): Tx fails SqlError from self` | Begins a new transaction borrowing `self`. |
+| `Connection.transaction` | fn | `pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlError>): R fails SqlError` | Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`. |
+| `Tx.commit` | fn | `pub fn Tx.commit(self: &mut Self) fails SqlError` | Commits this transaction explicitly. |
+| `Tx.rollback` | fn | `pub fn Tx.rollback(self: &mut Self) fails SqlError` | Rolls back this transaction explicitly. |
+| `Tx.dialect` | fn | `pub fn Tx.dialect(self: &Self): Dialect` | Returns the active SQL dialect of the underlying connection. |
+| `Tx.exec_sv` | fn | `pub fn Tx.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes parameterized raw SQL inside this transaction (`SqlExecutor` conformance). |
+| `Tx.query_rows_sv` | fn | `pub fn Tx.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this transaction (`SqlExecutor` conformance). |
+| `Tx.exec` | fn | `pub fn Tx.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement inside this transaction. |
+| `Tx.exec_stmt` | fn | `pub fn Tx.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this transaction. |
+| `Tx.query` | fn | `pub fn Tx.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes a query inside this transaction and maps all rows to struct `T`. |
+| `Tx.find` | fn | `pub fn Tx.find<T: meta::Record>(self: &mut Self, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` inside this transaction (`null` if missing). |
+| `Tx.find_i64` | fn | `pub fn Tx.find_i64<T: meta::Record>(self: &mut Self, id: i64): T? fails SqlError` | Looks up one row of `T` by an `i64` `@sql::PrimaryKey` inside this transaction (`null` if missing). |
+| `Tx.query_one` | fn | `pub fn Tx.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes a query inside this transaction expecting 0 or 1 row (`null` on 0, error on >1). |
+| `Tx.scalar` | fn | `pub fn Tx.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query inside this transaction. |
+| `Tx.scalar_opt` | fn | `pub fn Tx.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional scalar query inside this transaction. |
+
+## `std::sql::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SqlErrorKind` | enum | `pub enum SqlErrorKind impl Eq` | Portable SQL failure category; driver-specific details remain on `SqlError`. |
+| `SqlErrorKind.eq` | fn | `pub fn SqlErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `SqlErrorKind`. |
+| `SqlErrorKind.summary` | fn | `pub fn SqlErrorKind.summary(self: &Self): StringView` | Returns a stable human-readable summary for `kind`. |
+| `SqlError` | struct | `pub struct SqlError impl Eq, fmt::Describe` | Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`. |
+| `SqlError.of` | fn | `pub fn SqlError.of(kind: SqlErrorKind): Self` | Constructs a `SqlError` with no driver code and the default kind message. |
+| `SqlError.with_detail` | fn | `pub fn SqlError.with_detail<ref T: Text>(kind: SqlErrorKind, code: i32, detail: T): Self` | Constructs a `SqlError` with a native engine code and diagnostic detail. |
+| `SqlError.description` | fn | `pub fn SqlError.description(self: &Self): StringView` | Human-readable description for `$"{e}"` interpolation and `main fails SqlError`. |
+| `SqlError.eq` | fn | `pub fn SqlError.eq(self: &Self, other: &Self): bool` | Structural equality on `SqlError`. |
+
+## `std::sql::odbc`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `is_odbc_available` | fn | `pub fn is_odbc_available(): bool` | Returns `true` when an OS ODBC driver manager (`odbc32.dll` / `libodbc.so.2`) can be loaded. |
+| `OdbcConn` | struct | `pub struct OdbcConn` | Dynamic ODBC 3.8 connection for SQL Server, PostgreSQL, MySQL, and compatible drivers. |
+| `OdbcConn.connect` | fn | `pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fails SqlError` | Connects to an ODBC data source with connection string `conn_str` and SQL `dialect`. |
+| `OdbcConn.dialect` | fn | `pub fn OdbcConn.dialect(self: &Self): Dialect` | Returns the configured SQL dialect of this ODBC connection. |
+| `OdbcConn.exec` | fn | `pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`). |
+| `OdbcConn.query_rows` | fn | `pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized ODBC query and materializes all returned rows. |
+| `OdbcConn.begin_tx` | fn | `pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError` | Disables ODBC autocommit to start an explicit transaction. |
+| `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction and re-enables autocommit. |
+| `OdbcConn.rollback_tx` | fn | `pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back the current ODBC transaction and re-enables autocommit. |
+
+## `std::sql::sqlite`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SqliteConn` | struct | `pub struct SqliteConn` | Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`). |
+| `SqliteConn.open_memory` | fn | `pub fn SqliteConn.open_memory(): SqliteConn fails SqlError` | Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout. |
+| `SqliteConn.open` | fn | `pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout). |
+| `SqliteConn.open_readonly` | fn | `pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
+| `SqliteConn.set_busy_timeout_ms` | fn | `pub fn SqliteConn.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Sets SQLite's lock-wait busy timeout in milliseconds (`sqlite3_busy_timeout`). |
+| `SqliteConn.last_insert_rowid` | fn | `pub fn SqliteConn.last_insert_rowid(self: &Self): i64` | Returns the SQLite `last_insert_rowid()` for the most recent `INSERT` on this connection. |
+| `sqlite_version` | fn | `pub fn sqlite_version(): String` | Returns the vendored SQLite version string (e.g. |
+| `SqliteConn.exec` | fn | `pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`). |
+| `SqliteConn.query_rows` | fn | `pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized SQLite query and materializes all returned rows. |
+| `SqliteConn.exec_raw` | fn | `pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError` | Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`). |
+| `SqliteConn.begin_tx` | fn | `pub fn SqliteConn.begin_tx(self: &mut Self) fails SqlError` | Begins a write-safe SQLite transaction (`BEGIN IMMEDIATE`). |
+| `SqliteConn.commit_tx` | fn | `pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError` | Commits an active SQLite transaction (`COMMIT`). |
+| `SqliteConn.rollback_tx` | fn | `pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back an active SQLite transaction (`ROLLBACK`). |
+
+## `std::sql::table`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SortDir` | enum | `pub enum SortDir impl Eq` | Sort ordering direction for `SelectQuery.order_by`. |
+| `SortDir.eq` | fn | `pub fn SortDir.eq(self: &Self, other: &Self): bool` | Equality check for `SortDir`. |
+| `SelectQuery` | struct | `pub struct SelectQuery<T: meta::Record>` | Composable single-table `SELECT` builder with verified column names and inspectable SQL. |
+| `select` | fn | `pub fn select<T: meta::Record>(): SelectQuery<T> fails SqlError` | Creates a new `SelectQuery<T>` for a `@sql::Table` model struct. |
+| `SelectQuery.where_eq` | fn | `pub fn SelectQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col = ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_ne` | fn | `pub fn SelectQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <> ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_lt` | fn | `pub fn SelectQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col < ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_lte` | fn | `pub fn SelectQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <= ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_gt` | fn | `pub fn SelectQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col > ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_gte` | fn | `pub fn SelectQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col >= ?` after checking that `field` exists on `T`. |
+| `SelectQuery.where_is_null` | fn | `pub fn SelectQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NULL` after checking that `field` exists on `T`. |
+| `SelectQuery.where_not_null` | fn | `pub fn SelectQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NOT NULL` after checking that `field` exists on `T`. |
+| `SelectQuery.order_by` | fn | `pub fn SelectQuery.order_by<ref S: Text>(self: &mut Self, field: S, dir: SortDir) fails SqlError` | Appends an `ORDER BY col ASC\|DESC` clause after checking that `field` exists on `T`. |
+| `SelectQuery.limit` | fn | `pub fn SelectQuery.limit(self: &mut Self, n: u64)` | Sets the maximum number of returned rows. |
+| `SelectQuery.offset` | fn | `pub fn SelectQuery.offset(self: &mut Self, n: u64)` | Sets the row offset for pagination. |
+| `SelectQuery.to_sql` | fn | `pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails SqlError` | Renders the parameterized SQL statement for `dialect` without executing any query. |
+| `UpdateQuery` | struct | `pub struct UpdateQuery<T: meta::Record>` | Composable single-table `UPDATE` builder with explicit safety guard against accidental full-table updates. |
+| `update` | fn | `pub fn update<T: meta::Record>(): UpdateQuery<T> fails SqlError` | Creates a new `UpdateQuery<T>` for a `@sql::Table` model struct. |
+| `UpdateQuery.set` | fn | `pub fn UpdateQuery.set<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col = ?` to the `SET` clause after checking `field` exists on `T`. |
+| `UpdateQuery.where_eq` | fn | `pub fn UpdateQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col = ?` to the `WHERE` clause. |
+| `UpdateQuery.where_ne` | fn | `pub fn UpdateQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <> ?` to the `WHERE` clause. |
+| `UpdateQuery.where_lt` | fn | `pub fn UpdateQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col < ?` to the `WHERE` clause. |
+| `UpdateQuery.where_lte` | fn | `pub fn UpdateQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <= ?` to the `WHERE` clause. |
+| `UpdateQuery.where_gt` | fn | `pub fn UpdateQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col > ?` to the `WHERE` clause. |
+| `UpdateQuery.where_gte` | fn | `pub fn UpdateQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col >= ?` to the `WHERE` clause. |
+| `UpdateQuery.where_is_null` | fn | `pub fn UpdateQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NULL` to the `WHERE` clause. |
+| `UpdateQuery.where_not_null` | fn | `pub fn UpdateQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NOT NULL` to the `WHERE` clause. |
+| `UpdateQuery.to_sql` | fn | `pub fn UpdateQuery.to_sql(self: &Self, dialect: Dialect, allow_unfiltered: bool): SqlStatement fails SqlError` | Renders the parameterized `UPDATE` statement for `dialect`; refuses empty `WHERE` unless `allow_unfiltered` is `true`. |
+| `DeleteQuery` | struct | `pub struct DeleteQuery<T: meta::Record>` | Composable single-table `DELETE` builder with explicit safety guard against accidental full-table deletes. |
+| `delete_from` | fn | `pub fn delete_from<T: meta::Record>(): DeleteQuery<T> fails SqlError` | Creates a new `DeleteQuery<T>` for a `@sql::Table` model struct. |
+| `DeleteQuery.where_eq` | fn | `pub fn DeleteQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col = ?` to the `WHERE` clause. |
+| `DeleteQuery.where_ne` | fn | `pub fn DeleteQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <> ?` to the `WHERE` clause. |
+| `DeleteQuery.where_lt` | fn | `pub fn DeleteQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col < ?` to the `WHERE` clause. |
+| `DeleteQuery.where_lte` | fn | `pub fn DeleteQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col <= ?` to the `WHERE` clause. |
+| `DeleteQuery.where_gt` | fn | `pub fn DeleteQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col > ?` to the `WHERE` clause. |
+| `DeleteQuery.where_gte` | fn | `pub fn DeleteQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col >= ?` to the `WHERE` clause. |
+| `DeleteQuery.where_is_null` | fn | `pub fn DeleteQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NULL` to the `WHERE` clause. |
+| `DeleteQuery.where_not_null` | fn | `pub fn DeleteQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError` | Adds `col IS NOT NULL` to the `WHERE` clause. |
+| `DeleteQuery.to_sql` | fn | `pub fn DeleteQuery.to_sql(self: &Self, dialect: Dialect, allow_unfiltered: bool): SqlStatement fails SqlError` | Renders the parameterized `DELETE` statement for `dialect`; refuses empty `WHERE` unless `allow_unfiltered` is `true`. |
+| `find` | fn | `pub fn find<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, pk: SqlParam): T? fails SqlError` | Looks up one row of `T` by its `@sql::PrimaryKey` (`null` if missing; works on `Connection` or `Tx`). |
+| `find_i64` | fn | `pub fn find_i64<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, id: i64): T? fails SqlError` | Convenience `find` taking an `i64` primary key. |
+| `SelectQuery.all` | fn | `pub fn SelectQuery.all(self: &Self, conn: &mut Connection): ArrayList<T> fails SqlError` | Executes `SelectQuery<T>` on a `Connection` and decodes all rows. |
+| `SelectQuery.all_tx` | fn | `pub fn SelectQuery.all_tx(self: &Self, tx: &mut Tx): ArrayList<T> fails SqlError` | Executes `SelectQuery<T>` inside a `Tx` and decodes all rows. |
+| `SelectQuery.one` | fn | `pub fn SelectQuery.one(self: &Self, conn: &mut Connection): T? fails SqlError` | Executes `SelectQuery<T>` on a `Connection` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `SelectQuery.one_tx` | fn | `pub fn SelectQuery.one_tx(self: &Self, tx: &mut Tx): T? fails SqlError` | Executes `SelectQuery<T>` inside a `Tx` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `UpdateQuery.exec` | fn | `pub fn UpdateQuery.exec(self: &Self, conn: &mut Connection): u64 fails SqlError` | Executes `UpdateQuery<T>` on a `Connection` returning affected rows (refuses empty `WHERE` with `unfiltered_update`). |
+| `UpdateQuery.exec_tx` | fn | `pub fn UpdateQuery.exec_tx(self: &Self, tx: &mut Tx): u64 fails SqlError` | Executes `UpdateQuery<T>` inside a `Tx` returning affected rows (refuses empty `WHERE` with `unfiltered_update`). |
+| `UpdateQuery.exec_all` | fn | `pub fn UpdateQuery.exec_all(self: &Self, conn: &mut Connection): u64 fails SqlError` | Executes `UpdateQuery<T>` on a `Connection` allowing an empty `WHERE` clause (deliberate full-table update). |
+| `UpdateQuery.exec_all_tx` | fn | `pub fn UpdateQuery.exec_all_tx(self: &Self, tx: &mut Tx): u64 fails SqlError` | Executes `UpdateQuery<T>` inside a `Tx` allowing an empty `WHERE` clause (deliberate full-table update). |
+| `DeleteQuery.exec` | fn | `pub fn DeleteQuery.exec(self: &Self, conn: &mut Connection): u64 fails SqlError` | Executes `DeleteQuery<T>` on a `Connection` returning affected rows (refuses empty `WHERE` with `unfiltered_delete`). |
+| `DeleteQuery.exec_tx` | fn | `pub fn DeleteQuery.exec_tx(self: &Self, tx: &mut Tx): u64 fails SqlError` | Executes `DeleteQuery<T>` inside a `Tx` returning affected rows (refuses empty `WHERE` with `unfiltered_delete`). |
+| `DeleteQuery.exec_all` | fn | `pub fn DeleteQuery.exec_all(self: &Self, conn: &mut Connection): u64 fails SqlError` | Executes `DeleteQuery<T>` on a `Connection` allowing an empty `WHERE` clause (deliberate full-table delete). |
+| `DeleteQuery.exec_all_tx` | fn | `pub fn DeleteQuery.exec_all_tx(self: &Self, tx: &mut Tx): u64 fails SqlError` | Executes `DeleteQuery<T>` inside a `Tx` allowing an empty `WHERE` clause (deliberate full-table delete). |
+| `fetch_all` | fn | `pub fn fetch_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): ArrayList<T> fails SqlError` | Executes `SelectQuery<T>` on `Connection` or `Tx` and decodes all rows. |
+| `fetch_one` | fn | `pub fn fetch_one<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): T? fails SqlError` | Executes `SelectQuery<T>` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `exec_update` | fn | `pub fn exec_update<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &UpdateQuery<T>): u64 fails SqlError` | Executes a filtered `UpdateQuery<T>` returning affected rows (refuses empty `WHERE`). |
+| `exec_update_all` | fn | `pub fn exec_update_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &UpdateQuery<T> ): u64 fails SqlError` | Executes an `UpdateQuery<T>` allowing an empty `WHERE` clause (deliberate full-table update). |
+| `exec_delete` | fn | `pub fn exec_delete<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &DeleteQuery<T>): u64 fails SqlError` | Executes a filtered `DeleteQuery<T>` returning affected rows (refuses empty `WHERE`). |
+| `exec_delete_all` | fn | `pub fn exec_delete_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &DeleteQuery<T> ): u64 fails SqlError` | Executes a `DeleteQuery<T>` allowing an empty `WHERE` clause (deliberate full-table delete). |
+
+## `std::sql::value`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Dialect` | enum | `pub enum Dialect impl Eq` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
+| `Dialect.eq` | fn | `pub fn Dialect.eq(self: &Self, other: &Self): bool` | Equality check for `Dialect`. |
+| `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
+| `Table` | ref struct | `pub ref struct Table` | Marks a struct with its SQL table name (`@sql::Table { name: "players" }`). |
+| `PrimaryKey` | struct | `pub struct PrimaryKey` | Marks the primary-key field on a `@sql::Table` struct (`@sql::PrimaryKey`). |
+| `Column` | ref struct | `pub ref struct Column` | Overrides the SQL column name for a struct field (`@sql::Column { name: "motd" }`). |
+| `DenyExtraColumns` | struct | `pub struct DenyExtraColumns` | Causes `decode_row<T>` to fail with `SqlErrorKind.extra_column` when unmapped columns appear. |
+| `SqlValue` | enum | `pub enum SqlValue` | Normalized cell value read from a database result set. |
+| `SqlParam` | enum | `pub enum SqlParam` | Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC. |
+| `SqlParam.clone_param` | fn | `pub fn SqlParam.clone_param(self: &Self): SqlParam` | Clones a `SqlParam`. |
+| `SqlParam.null_param` | fn | `pub fn SqlParam.null_param(): SqlParam` | Returns a SQL `NULL` parameter. |
+| `SqlParam.of_bool` | fn | `pub fn SqlParam.of_bool(v: bool): SqlParam` | Returns a boolean parameter. |
+| `SqlParam.of_i32` | fn | `pub fn SqlParam.of_i32(v: i32): SqlParam` | Returns an `i32` integer parameter. |
+| `SqlParam.of_i64` | fn | `pub fn SqlParam.of_i64(v: i64): SqlParam` | Returns an `i64` integer parameter. |
+| `SqlParam.of_f64` | fn | `pub fn SqlParam.of_f64(v: f64): SqlParam` | Returns an `f64` floating-point parameter. |
+| `SqlParam.of_text` | fn | `pub fn SqlParam.of_text<ref T: Text>(text: T): SqlParam` | Returns an owned UTF-8 text parameter copied from any `Text`. |
+| `SqlParam.of_bytes` | fn | `pub fn SqlParam.of_bytes(bytes: Slice<u8>): SqlParam` | Returns an owned binary `BLOB` parameter copied from `bytes`. |
+| `SqlStatement` | struct | `pub struct SqlStatement` | Inspectable parameterized SQL statement emitted by helpers or handed to `exec_stmt`. |
+| `NamedCell` | struct | `pub struct NamedCell` | Single named column cell inside a `Row`. |
+| `Row` | struct | `pub struct Row` | A single database result row holding column names and normalized `SqlValue` cells. |
+| `Row.new` | fn | `pub fn Row.new(): Row` | Creates an empty `Row`. |
+| `Row.push` | fn | `pub fn Row.push<ref T: Text>(self: &mut Self, name: T, val: SqlValue)` | Appends a column cell to `self`. |
+| `Row.len` | fn | `pub fn Row.len(self: &Self): usize` | Number of columns in `self`. |
+| `Row.is_empty` | fn | `pub fn Row.is_empty(self: &Self): bool` | True when the row has zero columns. |
+| `Row.col_name` | fn | `pub fn Row.col_name(self: &Self, index: usize): StringView from self` | Returns the column name at 0-based `index`. |
+| `Row.get_at` | fn | `pub fn Row.get_at(self: &Self, index: usize): &SqlValue from self` | Returns a reference to the cell value at 0-based `index`. |
+| `Row.find_col` | fn | `pub fn Row.find_col(self: &Self, col: StringView): &SqlValue? from self` | Finds the first cell matching `col` (case-sensitive UTF-8 exact match), or `null`. |
+| `SqlDecode` | interface | `pub interface SqlDecode` | Decodes a single `SqlValue` into a strongly typed Clynx value. |
+| `SqlEncode` | interface | `pub interface SqlEncode` | Encodes a Clynx value into an owned `SqlParam`. |
+| `bool.from_sql` | fn | `pub fn bool.from_sql(val: &SqlValue): bool fails SqlError` | Decodes SQL `bool` or `0`/`1` integer into `bool`. |
+| `bool.to_sql_param` | fn | `pub fn bool.to_sql_param(self: &Self): SqlParam` | Encodes `bool` as `SqlParam.bool_val`. |
+| `i8.from_sql` | fn | `pub fn i8.from_sql(val: &SqlValue): i8 fails SqlError` | Decodes `SqlValue` into `i8`. |
+| `i8.to_sql_param` | fn | `pub fn i8.to_sql_param(self: &Self): SqlParam` | Encodes `i8` as `SqlParam.i64_val`. |
+| `i16.from_sql` | fn | `pub fn i16.from_sql(val: &SqlValue): i16 fails SqlError` | Decodes `SqlValue` into `i16`. |
+| `i16.to_sql_param` | fn | `pub fn i16.to_sql_param(self: &Self): SqlParam` | Encodes `i16` as `SqlParam.i64_val`. |
+| `i32.from_sql` | fn | `pub fn i32.from_sql(val: &SqlValue): i32 fails SqlError` | Decodes `SqlValue` into `i32`. |
+| `i32.to_sql_param` | fn | `pub fn i32.to_sql_param(self: &Self): SqlParam` | Encodes `i32` as `SqlParam.i64_val`. |
+| `i64.from_sql` | fn | `pub fn i64.from_sql(val: &SqlValue): i64 fails SqlError` | Decodes `SqlValue` into `i64`. |
+| `i64.to_sql_param` | fn | `pub fn i64.to_sql_param(self: &Self): SqlParam` | Encodes `i64` as `SqlParam.i64_val`. |
+| `u8.from_sql` | fn | `pub fn u8.from_sql(val: &SqlValue): u8 fails SqlError` | Decodes `SqlValue` into `u8`. |
+| `u8.to_sql_param` | fn | `pub fn u8.to_sql_param(self: &Self): SqlParam` | Encodes `u8` as `SqlParam.i64_val`. |
+| `u16.from_sql` | fn | `pub fn u16.from_sql(val: &SqlValue): u16 fails SqlError` | Decodes `SqlValue` into `u16`. |
+| `u16.to_sql_param` | fn | `pub fn u16.to_sql_param(self: &Self): SqlParam` | Encodes `u16` as `SqlParam.i64_val`. |
+| `u32.from_sql` | fn | `pub fn u32.from_sql(val: &SqlValue): u32 fails SqlError` | Decodes `SqlValue` into `u32`. |
+| `u32.to_sql_param` | fn | `pub fn u32.to_sql_param(self: &Self): SqlParam` | Encodes `u32` as `SqlParam.i64_val`. |
+| `u64.from_sql` | fn | `pub fn u64.from_sql(val: &SqlValue): u64 fails SqlError` | Decodes non-negative `i64` SQL value into `u64`. |
+| `u64.to_sql_param` | fn | `pub fn u64.to_sql_param(self: &Self): SqlParam` | Encodes `u64` as signed `SqlParam.i64_val` (values above `i64::MAX` clamp on SQLite signed int64). |
+| `f64.from_sql` | fn | `pub fn f64.from_sql(val: &SqlValue): f64 fails SqlError` | Decodes `SqlValue` numeric value into `f64`. |
+| `f64.to_sql_param` | fn | `pub fn f64.to_sql_param(self: &Self): SqlParam` | Encodes `f64` as `SqlParam.f64_val`. |
+| `f32.from_sql` | fn | `pub fn f32.from_sql(val: &SqlValue): f32 fails SqlError` | Decodes numeric `SqlValue` into `f32`. |
+| `f32.to_sql_param` | fn | `pub fn f32.to_sql_param(self: &Self): SqlParam` | Encodes `f32` as `SqlParam.f64_val`. |
+| `std::string::String.from_sql` | fn | `pub fn std::string::String.from_sql(val: &SqlValue): std::string::String fails SqlError` | Decodes UTF-8 `SqlValue.text_val` into `String`. |
+| `std::string::String.to_sql_param` | fn | `pub fn std::string::String.to_sql_param(self: &Self): SqlParam` | Encodes `String` as `SqlParam.text_val`. |
+| `SqlBytes` | struct | `pub struct SqlBytes impl SqlDecode, SqlEncode, Eq` | Owned SQL byte buffer wrapper implementing `SqlDecode` and `SqlEncode` cleanly on every frontend. |
+| `SqlBytes.from_sql` | fn | `pub fn SqlBytes.from_sql(val: &SqlValue): SqlBytes fails SqlError` | Decodes `SqlValue.bytes_val` into `SqlBytes`. |
+| `SqlBytes.to_sql_param` | fn | `pub fn SqlBytes.to_sql_param(self: &Self): SqlParam` | Encodes `SqlBytes` as `SqlParam.bytes_val`. |
+| `SqlBytes.eq` | fn | `pub fn SqlBytes.eq(self: &Self, other: &Self): bool` | Equality check for `SqlBytes`. |
+| `Option.from_sql` | fn | `pub fn Option<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError` | Decodes SQL `NULL` as `null` and non-null cells via `T.from_sql`. |
+| `Option.to_sql_param` | fn | `pub fn Option<T: SqlEncode>.to_sql_param(self: &Self): SqlParam` | Encodes `null` as `SqlParam.null_val` or delegates to inner `SqlEncode`. |
+| `decode_row` | fn | `pub fn decode_row<T: meta::Record>(row: &Row): T fails SqlError` | Maps columns of `row` directly into struct `T` by field name (or `@sql::Column` override). |
+
 ## `std::string`
 
 | Item | Kind | Signature | Doc |
@@ -4019,6 +4285,33 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `NGTCP2_WRITE_DATAGRAM_FLAG_MORE:` | const | `pub const NGTCP2_WRITE_DATAGRAM_FLAG_MORE: c_uint = 1` | Binding of the C constant `NGTCP2_WRITE_DATAGRAM_FLAG_MORE`. |
 | `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2:` | const | `pub const NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2: u64 = 90` | Binding of the C constant `NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2`. |
 | `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN:` | const | `pub const NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN: u64 = 41` | Binding of the C constant `NGTCP2_CRYPTO_MAX_REGULAR_TOKENLEN`. |
+
+## `std::sys::vendor::sqlite`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `sqlite_int64` | type | `pub type sqlite_int64 = c_longlong` | Binding of the C type `sqlite_int64`. |
+| `sqlite_uint64` | type | `pub type sqlite_uint64 = c_ulonglong` | Binding of the C type `sqlite_uint64`. |
+| `sqlite3_int64` | type | `pub type sqlite3_int64 = sqlite_int64` | Binding of the C type `sqlite3_int64`. |
+| `sqlite3_uint64` | type | `pub type sqlite3_uint64 = sqlite_uint64` | Binding of the C type `sqlite3_uint64`. |
+| `sqlite3_destructor_type` | type | `pub type sqlite3_destructor_type = extern C fn(void*?)` | Binding of the C type `sqlite3_destructor_type`. |
+| `SQLITE_OK:` | const | `pub const SQLITE_OK: c_int = 0` | Binding of the C constant `SQLITE_OK`. |
+| `SQLITE_ERROR:` | const | `pub const SQLITE_ERROR: c_int = 1` | Binding of the C constant `SQLITE_ERROR`. |
+| `SQLITE_BUSY:` | const | `pub const SQLITE_BUSY: c_int = 5` | Binding of the C constant `SQLITE_BUSY`. |
+| `SQLITE_LOCKED:` | const | `pub const SQLITE_LOCKED: c_int = 6` | Binding of the C constant `SQLITE_LOCKED`. |
+| `SQLITE_ROW:` | const | `pub const SQLITE_ROW: c_int = 100` | Binding of the C constant `SQLITE_ROW`. |
+| `SQLITE_DONE:` | const | `pub const SQLITE_DONE: c_int = 101` | Binding of the C constant `SQLITE_DONE`. |
+| `SQLITE_OPEN_READONLY:` | const | `pub const SQLITE_OPEN_READONLY: c_int = 1` | Binding of the C constant `SQLITE_OPEN_READONLY`. |
+| `SQLITE_OPEN_READWRITE:` | const | `pub const SQLITE_OPEN_READWRITE: c_int = 2` | Binding of the C constant `SQLITE_OPEN_READWRITE`. |
+| `SQLITE_OPEN_CREATE:` | const | `pub const SQLITE_OPEN_CREATE: c_int = 4` | Binding of the C constant `SQLITE_OPEN_CREATE`. |
+| `SQLITE_OPEN_MEMORY:` | const | `pub const SQLITE_OPEN_MEMORY: c_int = 128` | Binding of the C constant `SQLITE_OPEN_MEMORY`. |
+| `SQLITE_OPEN_NOMUTEX:` | const | `pub const SQLITE_OPEN_NOMUTEX: c_int = 32768` | Binding of the C constant `SQLITE_OPEN_NOMUTEX`. |
+| `SQLITE_OPEN_FULLMUTEX:` | const | `pub const SQLITE_OPEN_FULLMUTEX: c_int = 65536` | Binding of the C constant `SQLITE_OPEN_FULLMUTEX`. |
+| `SQLITE_INTEGER:` | const | `pub const SQLITE_INTEGER: c_int = 1` | Binding of the C constant `SQLITE_INTEGER`. |
+| `SQLITE_FLOAT:` | const | `pub const SQLITE_FLOAT: c_int = 2` | Binding of the C constant `SQLITE_FLOAT`. |
+| `SQLITE_BLOB:` | const | `pub const SQLITE_BLOB: c_int = 4` | Binding of the C constant `SQLITE_BLOB`. |
+| `SQLITE_NULL:` | const | `pub const SQLITE_NULL: c_int = 5` | Binding of the C constant `SQLITE_NULL`. |
+| `SQLITE_TEXT:` | const | `pub const SQLITE_TEXT: c_int = 3` | Binding of the C constant `SQLITE_TEXT`. |
 
 ## `std::sys::vendor::zstd`
 

@@ -1,0 +1,793 @@
+/// Optional Design-A table helpers (`std::sql::table`): PK `find`, mutable filter/sort/page
+/// `SelectQuery<T>`, and guarded `UpdateQuery<T>` / `DeleteQuery<T>` sharing `SqlExecutor`
+/// (`Connection` & `Tx`), `SqlParam`, and `decode_row<T>`.
+///
+/// Layer: os.
+module std::sql::table;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::meta;
+import std::ops::Eq;
+import std::sql::conn::Connection;
+import std::sql::conn::SqlExecutor;
+import std::sql::conn::Tx;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::value::Column;
+import std::sql::value::Dialect;
+import std::sql::value::PrimaryKey;
+import std::sql::value::Row;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlStatement;
+import std::sql::value::Table;
+import std::sql::value::decode_row;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+/// Sort ordering direction for `SelectQuery.order_by`.
+pub enum SortDir impl Eq {
+    /// Ascending (`ASC`).
+    asc,
+    /// Descending (`DESC`).
+    desc,
+}
+
+/// Equality check for `SortDir`.
+pub fn SortDir.eq(self: &Self, other: &Self): bool {
+    let a: u8 = match *self {
+        .asc => 0,
+        .desc => 1,
+    };
+    let b: u8 = match *other {
+        .asc => 0,
+        .desc => 1,
+    };
+    return a == b;
+}
+
+enum PredOp {
+    eq,
+    ne,
+    lt,
+    lte,
+    gt,
+    gte,
+    is_null,
+    is_not_null,
+}
+
+struct Pred {
+    col: String;
+    op: PredOp;
+    val: SqlParam;
+}
+
+struct Assignment {
+    col: String;
+    val: SqlParam;
+}
+
+struct OrderClause {
+    col: String;
+    dir: SortDir;
+}
+
+fn same_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn require_table<T: meta::Record>(): StringView fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    if let tbl = meta::of<T>().annotation<Table>() {
+        return ok(tbl.name);
+    }
+    return err(SqlError.of(.missing_table_metadata));
+}
+
+fn require_pk_col<T: meta::Record>(): StringView fails SqlError {
+    var pk: StringView? = null;
+    const for <F>(f in meta::fields<T>()) {
+        if (f.has<PrimaryKey>()) {
+            var cname = f.name();
+            if let ca = f.annotation<Column>() {
+                cname = ca.name;
+            }
+            if (pk != null) {
+                return err(
+                    SqlError.with_detail(
+                        .missing_table_metadata,
+                        0,
+                        "multiple @PrimaryKey fields"
+                    )
+                );
+            }
+            pk = cname;
+        }
+    }
+    if let col = pk {
+        return ok(col);
+    }
+    return err(SqlError.of(.missing_table_metadata));
+}
+
+fn resolve_col<T: meta::Record>(field_or_col: StringView): StringView fails SqlError {
+    var found: StringView? = null;
+    const for <F>(f in meta::fields<T>()) {
+        if (found == null) {
+            var cname = f.name();
+            if let ca = f.annotation<Column>() {
+                cname = ca.name;
+            }
+            if (same_sv(f.name(), field_or_col) || same_sv(cname, field_or_col)) {
+                found = cname;
+            }
+        }
+    }
+    if let col = found {
+        return ok(col);
+    }
+    return err(SqlError.with_detail(.unknown_field, 0, field_or_col));
+}
+
+fn append_where_clause(
+    sql: &mut String,
+    binds: &mut ArrayList<SqlParam>,
+    filters: &ArrayList<Pred>,
+    dialect: Dialect,
+) {
+    if (filters.is_empty()) {
+        return;
+    }
+    sql.push_str(" WHERE ");
+    var i: usize = 0;
+    while (i < filters.len()) {
+        if (i > 0) {
+            sql.push_str(" AND ");
+        }
+        let quoted = dialect.quote_ident(filters[i].col.view());
+        sql.push_str(quoted.view());
+        match filters[i].op {
+            .is_null => {
+                sql.push_str(" IS NULL");
+            },
+            .is_not_null => {
+                sql.push_str(" IS NOT NULL");
+            },
+            .eq => {
+                sql.push_str(" = ?");
+                binds.push(filters[i].val.clone_param());
+            },
+            .ne => {
+                sql.push_str(" <> ?");
+                binds.push(filters[i].val.clone_param());
+            },
+            .lt => {
+                sql.push_str(" < ?");
+                binds.push(filters[i].val.clone_param());
+            },
+            .lte => {
+                sql.push_str(" <= ?");
+                binds.push(filters[i].val.clone_param());
+            },
+            .gt => {
+                sql.push_str(" > ?");
+                binds.push(filters[i].val.clone_param());
+            },
+            .gte => {
+                sql.push_str(" >= ?");
+                binds.push(filters[i].val.clone_param());
+            },
+        }
+        i += 1;
+    }
+}
+
+/// Composable single-table `SELECT` builder with verified column names and inspectable SQL.
+pub struct SelectQuery<T: meta::Record> {
+    table: String;
+    filters: ArrayList<Pred>;
+    orders: ArrayList<OrderClause>;
+    limit_val: u64?;
+    offset_val: u64?;
+}
+
+/// Creates a new `SelectQuery<T>` for a `@sql::Table` model struct.
+/// @fails SqlError with `missing_table_metadata` if `T` has hidden fields or lacks `@sql::Table`.
+pub fn select<T: meta::Record>(): SelectQuery<T> fails SqlError {
+    let tname = try require_table<T>();
+    return ok(
+        SelectQuery<T> {
+            table: String.from(tname),
+            filters: ArrayList<Pred>.new(),
+            orders: ArrayList<OrderClause>.new(),
+            limit_val: null,
+            offset_val: null,
+        }
+    );
+}
+
+fn add_pred<T: meta::Record>(
+    filters: &mut ArrayList<Pred>,
+    field: StringView,
+    op: PredOp,
+    val: SqlParam,
+) fails SqlError {
+    let col = try resolve_col<T>(field);
+    filters.push(Pred { col: String.from(col), op: op, val: move val });
+    return ok();
+}
+
+/// Adds `col = ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .eq, move val);
+}
+
+/// Adds `col <> ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .ne, move val);
+}
+
+/// Adds `col < ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lt, move val);
+}
+
+/// Adds `col <= ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lte, move val);
+}
+
+/// Adds `col > ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gt, move val);
+}
+
+/// Adds `col >= ?` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gte, move val);
+}
+
+/// Adds `col IS NULL` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .is_null, SqlParam.null_val);
+}
+
+/// Adds `col IS NOT NULL` after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(
+        &mut self.filters,
+        field.view(),
+        .is_not_null,
+        SqlParam.null_val
+    );
+}
+
+/// Appends an `ORDER BY col ASC|DESC` clause after checking that `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn SelectQuery.order_by<ref S: Text>(self: &mut Self, field: S, dir: SortDir) fails SqlError {
+    let col = try resolve_col<T>(field.view());
+    self.orders.push(OrderClause { col: String.from(col), dir: dir });
+    return ok();
+}
+
+/// Sets the maximum number of returned rows.
+pub fn SelectQuery.limit(self: &mut Self, n: u64) {
+    self.limit_val = n;
+}
+
+/// Sets the row offset for pagination.
+pub fn SelectQuery.offset(self: &mut Self, n: u64) {
+    self.offset_val = n;
+}
+
+/// Renders the parameterized SQL statement for `dialect` without executing any query.
+/// @fails SqlError with `unsupported_dialect_feature` for invalid SQL Server pagination (`OFFSET` without `ORDER BY`, or values > `i64::MAX`).
+pub fn SelectQuery.to_sql(self: &Self, dialect: Dialect): SqlStatement fails SqlError {
+    var sql = String.from("SELECT ");
+    var binds = ArrayList<SqlParam>.new();
+    if (dialect == .mssql && self.offset_val == null) {
+        if let lim = self.limit_val {
+            if (lim > 9223372036854775807) {
+                return err(SqlError.of(.unsupported_dialect_feature));
+            }
+            sql.push_str("TOP ");
+            var storage: u8[32] = [0; 32];
+            var fbuf = fmt::Buffer.over(&mut storage);
+            discard fbuf.try_write($"{lim}");
+            unsafe {
+                sql.push_str(StringView.from_utf8_unchecked(fbuf.as_bytes()));
+            }
+            sql.push_str(" ");
+        }
+    }
+
+    var first = true;
+    const for <F>(f in meta::fields<T>()) {
+        if (!first) {
+            sql.push_str(", ");
+        }
+        first = false;
+        var cname = f.name();
+        if let ca = f.annotation<Column>() {
+            cname = ca.name;
+        }
+        let qcol = dialect.quote_ident(cname);
+        sql.push_str(qcol.view());
+    }
+    sql.push_str(" FROM ");
+    let qtbl = dialect.quote_ident(self.table.view());
+    sql.push_str(qtbl.view());
+    append_where_clause(&mut sql, &mut binds, &self.filters, dialect);
+
+    if (!self.orders.is_empty()) {
+        sql.push_str(" ORDER BY ");
+        var i: usize = 0;
+        while (i < self.orders.len()) {
+            if (i > 0) {
+                sql.push_str(", ");
+            }
+            let qord = dialect.quote_ident(self.orders[i].col.view());
+            sql.push_str(qord.view());
+            if (self.orders[i].dir == .desc) {
+                sql.push_str(" DESC");
+            } else {
+                sql.push_str(" ASC");
+            }
+            i += 1;
+        }
+    }
+
+    if (dialect == .mssql) {
+        if let off = self.offset_val {
+            if (self.orders.is_empty()) {
+                return err(
+                    SqlError.with_detail(
+                        .unsupported_dialect_feature,
+                        0,
+                        "SQL Server OFFSET requires ORDER BY"
+                    )
+                );
+            }
+            if (off > 9223372036854775807) {
+                return err(SqlError.of(.unsupported_dialect_feature));
+            }
+            sql.push_str(" OFFSET ? ROWS");
+            binds.push(SqlParam.of_i64(off as i64));
+            if let lim = self.limit_val {
+                if (lim > 9223372036854775807) {
+                    return err(SqlError.of(.unsupported_dialect_feature));
+                }
+                sql.push_str(" FETCH NEXT ? ROWS ONLY");
+                binds.push(SqlParam.of_i64(lim as i64));
+            }
+        }
+    } else {
+        if let lim = self.limit_val {
+            if (lim > 9223372036854775807) {
+                return err(SqlError.of(.unsupported_dialect_feature));
+            }
+            sql.push_str(" LIMIT ?");
+            binds.push(SqlParam.of_i64(lim as i64));
+        }
+        if let off = self.offset_val {
+            if (off > 9223372036854775807) {
+                return err(SqlError.of(.unsupported_dialect_feature));
+            }
+            if (self.limit_val == null) {
+                sql.push_str(" LIMIT -1");
+            }
+            sql.push_str(" OFFSET ?");
+            binds.push(SqlParam.of_i64(off as i64));
+        }
+    }
+    return ok(SqlStatement { sql: move sql, params: move binds });
+}
+
+/// Composable single-table `UPDATE` builder with explicit safety guard against accidental full-table updates.
+pub struct UpdateQuery<T: meta::Record> {
+    table: String;
+    sets: ArrayList<Assignment>;
+    filters: ArrayList<Pred>;
+}
+
+/// Creates a new `UpdateQuery<T>` for a `@sql::Table` model struct.
+/// @fails SqlError with `missing_table_metadata` if `T` lacks `@sql::Table` or has hidden fields.
+pub fn update<T: meta::Record>(): UpdateQuery<T> fails SqlError {
+    let tname = try require_table<T>();
+    return ok(
+        UpdateQuery<T> {
+            table: String.from(tname),
+            sets: ArrayList<Assignment>.new(),
+            filters: ArrayList<Pred>.new(),
+        }
+    );
+}
+
+/// Adds `col = ?` to the `SET` clause after checking `field` exists on `T`.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.set<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    let col = try resolve_col<T>(field.view());
+    self.sets.push(Assignment { col: String.from(col), val: move val });
+    return ok();
+}
+
+/// Adds `col = ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .eq, move val);
+}
+
+/// Adds `col <> ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .ne, move val);
+}
+
+/// Adds `col < ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lt, move val);
+}
+
+/// Adds `col <= ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lte, move val);
+}
+
+/// Adds `col > ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gt, move val);
+}
+
+/// Adds `col >= ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gte, move val);
+}
+
+/// Adds `col IS NULL` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .is_null, SqlParam.null_val);
+}
+
+/// Adds `col IS NOT NULL` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn UpdateQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(
+        &mut self.filters,
+        field.view(),
+        .is_not_null,
+        SqlParam.null_val
+    );
+}
+
+/// Renders the parameterized `UPDATE` statement for `dialect`; refuses empty `WHERE` unless `allow_unfiltered` is `true`.
+/// @fails SqlError with `invalid_argument` when `SET` is empty or `unfiltered_update` when `WHERE` is empty and `!allow_unfiltered`.
+pub fn UpdateQuery.to_sql(self: &Self, dialect: Dialect, allow_unfiltered: bool): SqlStatement fails SqlError {
+    if (self.sets.is_empty()) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "UPDATE requires at least one set() assignment"
+            )
+        );
+    }
+    if (self.filters.is_empty() && !allow_unfiltered) {
+        return err(SqlError.of(.unfiltered_update));
+    }
+    var sql = String.from("UPDATE ");
+    let qtbl = dialect.quote_ident(self.table.view());
+    sql.push_str(qtbl.view());
+    sql.push_str(" SET ");
+    var binds = ArrayList<SqlParam>.new();
+    var i: usize = 0;
+    while (i < self.sets.len()) {
+        if (i > 0) {
+            sql.push_str(", ");
+        }
+        let qcol = dialect.quote_ident(self.sets[i].col.view());
+        sql.push_str(qcol.view());
+        sql.push_str(" = ?");
+        binds.push(self.sets[i].val.clone_param());
+        i += 1;
+    }
+    append_where_clause(&mut sql, &mut binds, &self.filters, dialect);
+    return ok(SqlStatement { sql: move sql, params: move binds });
+}
+
+/// Composable single-table `DELETE` builder with explicit safety guard against accidental full-table deletes.
+pub struct DeleteQuery<T: meta::Record> {
+    table: String;
+    filters: ArrayList<Pred>;
+}
+
+/// Creates a new `DeleteQuery<T>` for a `@sql::Table` model struct.
+/// @fails SqlError with `missing_table_metadata` if `T` lacks `@sql::Table` or has hidden fields.
+pub fn delete_from<T: meta::Record>(): DeleteQuery<T> fails SqlError {
+    let tname = try require_table<T>();
+    return ok(
+        DeleteQuery<T> { table: String.from(tname), filters: ArrayList<Pred>.new(), }
+    );
+}
+
+/// Adds `col = ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .eq, move val);
+}
+
+/// Adds `col <> ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_ne<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .ne, move val);
+}
+
+/// Adds `col < ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_lt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lt, move val);
+}
+
+/// Adds `col <= ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_lte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .lte, move val);
+}
+
+/// Adds `col > ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_gt<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gt, move val);
+}
+
+/// Adds `col >= ?` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_gte<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .gte, move val);
+}
+
+/// Adds `col IS NULL` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_is_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(&mut self.filters, field.view(), .is_null, SqlParam.null_val);
+}
+
+/// Adds `col IS NOT NULL` to the `WHERE` clause.
+/// @fails SqlError with `unknown_field` if `field` is not on `T`.
+pub fn DeleteQuery.where_not_null<ref S: Text>(self: &mut Self, field: S) fails SqlError {
+    return add_pred<T>(
+        &mut self.filters,
+        field.view(),
+        .is_not_null,
+        SqlParam.null_val
+    );
+}
+
+/// Renders the parameterized `DELETE` statement for `dialect`; refuses empty `WHERE` unless `allow_unfiltered` is `true`.
+/// @fails SqlError with `unfiltered_delete` when `WHERE` is empty and `!allow_unfiltered`.
+pub fn DeleteQuery.to_sql(self: &Self, dialect: Dialect, allow_unfiltered: bool): SqlStatement fails SqlError {
+    if (self.filters.is_empty() && !allow_unfiltered) {
+        return err(SqlError.of(.unfiltered_delete));
+    }
+    var sql = String.from("DELETE FROM ");
+    let qtbl = dialect.quote_ident(self.table.view());
+    sql.push_str(qtbl.view());
+    var binds = ArrayList<SqlParam>.new();
+    append_where_clause(&mut sql, &mut binds, &self.filters, dialect);
+    return ok(SqlStatement { sql: move sql, params: move binds });
+}
+
+/// Looks up one row of `T` by its `@sql::PrimaryKey` (`null` if missing; works on `Connection` or `Tx`).
+/// @fails SqlError if `T` lacks metadata, backend query fails, or row decoding fails.
+pub fn find<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, pk: SqlParam): T? fails SqlError {
+    let pk_col = try require_pk_col<T>();
+    var q = try select<T>();
+    try q.where_eq(pk_col, move pk);
+    let stmt = try q.to_sql((*conn).dialect());
+    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    if (rows.is_empty()) {
+        return ok(null);
+    }
+    if (rows.len() > 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    let item = try decode_row<T>(&rows[0]);
+    return ok(move item);
+}
+
+/// Convenience `find` taking an `i64` primary key.
+/// @fails SqlError if `T` lacks metadata, backend query fails, or row decoding fails.
+pub fn find_i64<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, id: i64): T? fails SqlError {
+    return find<T, E>(conn, SqlParam.of_i64(id));
+}
+
+fn decode_rows<T: meta::Record>(rows: &ArrayList<Row>): ArrayList<T> fails SqlError {
+    var out = ArrayList<T>.new();
+    var i: usize = 0;
+    while (i < rows.len()) {
+        let item = try decode_row<T>(&rows[i]);
+        out.push(move item);
+        i += 1;
+    }
+    return ok(move out);
+}
+
+fn decode_one_row<T: meta::Record>(rows: &ArrayList<Row>): T? fails SqlError {
+    if (rows.is_empty()) {
+        return ok(null);
+    }
+    if (rows.len() > 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    let item = try decode_row<T>(&rows[0]);
+    return ok(move item);
+}
+
+/// Executes `SelectQuery<T>` on a `Connection` and decodes all rows.
+/// @fails SqlError if SQL generation, backend execution, or decoding fails.
+pub fn SelectQuery.all(self: &Self, conn: &mut Connection): ArrayList<T> fails SqlError {
+    let stmt = try self.to_sql(conn.dialect());
+    let rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_rows<T>(&rows);
+}
+
+/// Executes `SelectQuery<T>` inside a `Tx` and decodes all rows.
+/// @fails SqlError if SQL generation, transaction execution, or decoding fails.
+pub fn SelectQuery.all_tx(self: &Self, tx: &mut Tx): ArrayList<T> fails SqlError {
+    let stmt = try self.to_sql(tx.dialect());
+    let rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_rows<T>(&rows);
+}
+
+/// Executes `SelectQuery<T>` on a `Connection` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
+/// @fails SqlError if SQL generation, backend execution, row count, or decoding fails.
+pub fn SelectQuery.one(self: &Self, conn: &mut Connection): T? fails SqlError {
+    let stmt = try self.to_sql(conn.dialect());
+    let rows = try conn.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_one_row<T>(&rows);
+}
+
+/// Executes `SelectQuery<T>` inside a `Tx` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
+/// @fails SqlError if SQL generation, transaction execution, row count, or decoding fails.
+pub fn SelectQuery.one_tx(self: &Self, tx: &mut Tx): T? fails SqlError {
+    let stmt = try self.to_sql(tx.dialect());
+    let rows = try tx.query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    return decode_one_row<T>(&rows);
+}
+
+/// Executes `UpdateQuery<T>` on a `Connection` returning affected rows (refuses empty `WHERE` with `unfiltered_update`).
+/// @fails SqlError with `unfiltered_update`, `invalid_argument`, or backend execution error.
+pub fn UpdateQuery.exec(self: &Self, conn: &mut Connection): u64 fails SqlError {
+    let stmt = try self.to_sql(conn.dialect(), false);
+    return conn.exec_stmt(&stmt);
+}
+
+/// Executes `UpdateQuery<T>` inside a `Tx` returning affected rows (refuses empty `WHERE` with `unfiltered_update`).
+/// @fails SqlError with `unfiltered_update`, `invalid_argument`, or transaction execution error.
+pub fn UpdateQuery.exec_tx(self: &Self, tx: &mut Tx): u64 fails SqlError {
+    let stmt = try self.to_sql(tx.dialect(), false);
+    return tx.exec_stmt(&stmt);
+}
+
+/// Executes `UpdateQuery<T>` on a `Connection` allowing an empty `WHERE` clause (deliberate full-table update).
+/// @fails SqlError with `invalid_argument` or backend execution error.
+pub fn UpdateQuery.exec_all(self: &Self, conn: &mut Connection): u64 fails SqlError {
+    let stmt = try self.to_sql(conn.dialect(), true);
+    return conn.exec_stmt(&stmt);
+}
+
+/// Executes `UpdateQuery<T>` inside a `Tx` allowing an empty `WHERE` clause (deliberate full-table update).
+/// @fails SqlError with `invalid_argument` or transaction execution error.
+pub fn UpdateQuery.exec_all_tx(self: &Self, tx: &mut Tx): u64 fails SqlError {
+    let stmt = try self.to_sql(tx.dialect(), true);
+    return tx.exec_stmt(&stmt);
+}
+
+/// Executes `DeleteQuery<T>` on a `Connection` returning affected rows (refuses empty `WHERE` with `unfiltered_delete`).
+/// @fails SqlError with `unfiltered_delete` or backend execution error.
+pub fn DeleteQuery.exec(self: &Self, conn: &mut Connection): u64 fails SqlError {
+    let stmt = try self.to_sql(conn.dialect(), false);
+    return conn.exec_stmt(&stmt);
+}
+
+/// Executes `DeleteQuery<T>` inside a `Tx` returning affected rows (refuses empty `WHERE` with `unfiltered_delete`).
+/// @fails SqlError with `unfiltered_delete` or transaction execution error.
+pub fn DeleteQuery.exec_tx(self: &Self, tx: &mut Tx): u64 fails SqlError {
+    let stmt = try self.to_sql(tx.dialect(), false);
+    return tx.exec_stmt(&stmt);
+}
+
+/// Executes `DeleteQuery<T>` on a `Connection` allowing an empty `WHERE` clause (deliberate full-table delete).
+/// @fails SqlError on backend execution error.
+pub fn DeleteQuery.exec_all(self: &Self, conn: &mut Connection): u64 fails SqlError {
+    let stmt = try self.to_sql(conn.dialect(), true);
+    return conn.exec_stmt(&stmt);
+}
+
+/// Executes `DeleteQuery<T>` inside a `Tx` allowing an empty `WHERE` clause (deliberate full-table delete).
+/// @fails SqlError on transaction execution error.
+pub fn DeleteQuery.exec_all_tx(self: &Self, tx: &mut Tx): u64 fails SqlError {
+    let stmt = try self.to_sql(tx.dialect(), true);
+    return tx.exec_stmt(&stmt);
+}
+
+/// Executes `SelectQuery<T>` on `Connection` or `Tx` and decodes all rows.
+/// @fails SqlError if SQL generation, backend execution, or decoding fails.
+pub fn fetch_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): ArrayList<T> fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect());
+    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    var out = ArrayList<T>.new();
+    var i: usize = 0;
+    while (i < rows.len()) {
+        let item = try decode_row<T>(&rows[i]);
+        out.push(move item);
+        i += 1;
+    }
+    return ok(move out);
+}
+
+/// Executes `SelectQuery<T>` expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1).
+/// @fails SqlError if SQL generation, backend execution, row count, or decoding fails.
+pub fn fetch_one<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &SelectQuery<T>): T? fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect());
+    let rows = try (*conn).query_rows_sv(stmt.sql.view(), stmt.params.as_slice());
+    if (rows.is_empty()) {
+        return ok(null);
+    }
+    if (rows.len() > 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    let item = try decode_row<T>(&rows[0]);
+    return ok(move item);
+}
+
+/// Executes a filtered `UpdateQuery<T>` returning affected rows (refuses empty `WHERE`).
+/// @fails SqlError with `unfiltered_update`, `invalid_argument`, or backend execution error.
+pub fn exec_update<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &UpdateQuery<T>): u64 fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect(), false);
+    return (*conn).exec_sv(stmt.sql.view(), stmt.params.as_slice());
+}
+
+/// Executes an `UpdateQuery<T>` allowing an empty `WHERE` clause (deliberate full-table update).
+/// @fails SqlError with `invalid_argument` or backend execution error.
+pub fn exec_update_all<T: meta::Record, ref E: SqlExecutor>(
+    conn: &mut E,
+    q: &UpdateQuery<T>
+): u64 fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect(), true);
+    return (*conn).exec_sv(stmt.sql.view(), stmt.params.as_slice());
+}
+
+/// Executes a filtered `DeleteQuery<T>` returning affected rows (refuses empty `WHERE`).
+/// @fails SqlError with `unfiltered_delete` or backend execution error.
+pub fn exec_delete<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &DeleteQuery<T>): u64 fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect(), false);
+    return (*conn).exec_sv(stmt.sql.view(), stmt.params.as_slice());
+}
+
+/// Executes a `DeleteQuery<T>` allowing an empty `WHERE` clause (deliberate full-table delete).
+/// @fails SqlError on backend execution error.
+pub fn exec_delete_all<T: meta::Record, ref E: SqlExecutor>(
+    conn: &mut E,
+    q: &DeleteQuery<T>
+): u64 fails SqlError {
+    let stmt = try q.to_sql((*conn).dialect(), true);
+    return (*conn).exec_sv(stmt.sql.view(), stmt.params.as_slice());
+}

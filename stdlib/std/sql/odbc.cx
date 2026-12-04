@@ -1,0 +1,842 @@
+/// Dynamic ODBC 3.8 backend (`std::sql`, Design A) loaded at runtime via `std::dylib`
+/// for SQL Server, PostgreSQL, MySQL, and any compatible ODBC driver.
+///
+/// Layer: os.
+module std::sql::odbc;
+
+import std::collection::ArrayList;
+import std::dylib::Library;
+import std::ffi::CString;
+import std::memory::core as memory;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::value::Dialect;
+import std::sql::value::Row;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const SQL_SUCCESS: c_short = 0;
+const SQL_SUCCESS_WITH_INFO: c_short = 1;
+const SQL_NO_DATA: c_short = 100;
+
+const SQL_HANDLE_ENV: c_short = 1;
+const SQL_HANDLE_DBC: c_short = 2;
+const SQL_HANDLE_STMT: c_short = 3;
+
+const SQL_ATTR_ODBC_VERSION: c_int = 200;
+const SQL_ATTR_AUTOCOMMIT: c_int = 102;
+const SQL_AUTOCOMMIT_OFF: usize = 0;
+const SQL_AUTOCOMMIT_ON: usize = 1;
+const SQL_IS_UINTEGER: c_int = -5;
+
+const SQL_COMMIT: c_short = 0;
+const SQL_ROLLBACK: c_short = 1;
+
+const SQL_DRIVER_NOPROMPT: c_ushort = 0;
+const SQL_PARAM_INPUT: c_short = 1;
+const SQL_NULL_DATA: isize = -1;
+const SQL_NTS: c_int = -3;
+
+// ODBC C types
+const SQL_C_CHAR: c_short = 1;
+const SQL_C_DOUBLE: c_short = 8;
+const SQL_C_BIT: c_short = -7;
+const SQL_C_BINARY: c_short = -2;
+const SQL_C_SBIGINT: c_short = -25;
+
+// ODBC SQL types
+const SQL_DECIMAL: c_short = 3;
+const SQL_NUMERIC: c_short = 2;
+const SQL_SMALLINT: c_short = 5;
+const SQL_INTEGER: c_short = 4;
+const SQL_REAL: c_short = 7;
+const SQL_FLOAT: c_short = 6;
+const SQL_DOUBLE: c_short = 8;
+const SQL_BIT: c_short = -7;
+const SQL_TINYINT: c_short = -6;
+const SQL_BIGINT: c_short = -5;
+const SQL_VARCHAR: c_short = 12;
+const SQL_BINARY: c_short = -2;
+const SQL_VARBINARY: c_short = -3;
+const SQL_LONGVARBINARY: c_short = -4;
+
+type SqlAllocHandleFn = extern C fn(c_short, void*?, void**?): c_short;
+type SqlFreeHandleFn = extern C fn(c_short, void*?): c_short;
+type SqlSetEnvAttrFn = extern C fn(void*?, c_int, void*?, c_int): c_short;
+type SqlSetConnectAttrFn = extern C fn(void*?, c_int, void*?, c_int): c_short;
+type SqlDriverConnectAFn = extern C fn(
+    void*?,
+    void*?,
+    (const c_char*)?,
+    c_short,
+    c_char*?,
+    c_short,
+    c_short*?,
+    c_ushort
+): c_short;
+type SqlDisconnectFn = extern C fn(void*?): c_short;
+type SqlPrepareAFn = extern C fn(void*?, (const c_char*)?, c_int): c_short;
+type SqlBindParameterFn = extern C fn(
+    void*?,
+    c_ushort,
+    c_short,
+    c_short,
+    c_short,
+    usize,
+    c_short,
+    void*?,
+    isize,
+    isize*?
+): c_short;
+type SqlExecuteFn = extern C fn(void*?): c_short;
+type SqlNumResultColsFn = extern C fn(void*?, c_short*?): c_short;
+type SqlDescribeColAFn = extern C fn(
+    void*?,
+    c_ushort,
+    c_char*?,
+    c_short,
+    c_short*?,
+    c_short*?,
+    usize*?,
+    c_short*?,
+    c_short*?
+): c_short;
+type SqlFetchFn = extern C fn(void*?): c_short;
+type SqlGetDataFn = extern C fn(void*?, c_ushort, c_short, void*?, isize, isize*?): c_short;
+type SqlRowCountFn = extern C fn(void*?, isize*?): c_short;
+type SqlEndTranFn = extern C fn(c_short, void*?, c_short): c_short;
+type SqlGetDiagRecAFn = extern C fn(
+    c_short,
+    void*?,
+    c_short,
+    c_char*?,
+    c_int*?,
+    c_char*?,
+    c_short,
+    c_short*?
+): c_short;
+
+fn odbc_ok(rc: c_short): bool {
+    return rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO;
+}
+
+@target::os("windows")
+fn open_odbc_library(): Library fails SqlError {
+    unsafe {
+        match Library.open("odbc32.dll") {
+            ok(lib) => {
+                return ok(move lib);
+            },
+            err(e) => {
+                return err(
+                    SqlError.with_detail(.driver_unavailable, 0, e.os_message.view())
+                );
+            },
+        }
+    }
+}
+
+@target::os("linux")
+fn open_odbc_library(): Library fails SqlError {
+    unsafe {
+        match Library.open("libodbc.so.2") {
+            ok(lib) => {
+                return ok(move lib);
+            },
+            err(_) => {
+                match Library.open("libodbc.so") {
+                    ok(lib) => {
+                        return ok(move lib);
+                    },
+                    err(e) => {
+                        return err(
+                            SqlError.with_detail(
+                                .driver_unavailable,
+                                0,
+                                e.os_message.view()
+                            )
+                        );
+                    },
+                }
+            },
+        }
+    }
+}
+
+@target::os("macos")
+fn open_odbc_library(): Library fails SqlError {
+    unsafe {
+        match Library.open("libodbc.2.dylib") {
+            ok(lib) => {
+                return ok(move lib);
+            },
+            err(e) => {
+                return err(
+                    SqlError.with_detail(.driver_unavailable, 0, e.os_message.view())
+                );
+            },
+        }
+    }
+}
+
+/// Returns `true` when an OS ODBC driver manager (`odbc32.dll` / `libodbc.so.2`) can be loaded.
+pub fn is_odbc_available(): bool {
+    match open_odbc_library() {
+        ok(_) => {
+            return true;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn load_sym<F>(lib: &Library, name: StringView): F fails SqlError {
+    unsafe {
+        match lib.symbol<F>(name) {
+            ok(s) => {
+                return ok(s.get());
+            },
+            err(_) => {
+                return err(SqlError.with_detail(.driver_unavailable, 0, name));
+            },
+        }
+    }
+}
+
+struct OdbcApi {
+    alloc_handle: SqlAllocHandleFn;
+    free_handle: SqlFreeHandleFn;
+    set_env_attr: SqlSetEnvAttrFn;
+    set_connect_attr: SqlSetConnectAttrFn;
+    driver_connect: SqlDriverConnectAFn;
+    disconnect: SqlDisconnectFn;
+    prepare: SqlPrepareAFn;
+    bind_parameter: SqlBindParameterFn;
+    execute: SqlExecuteFn;
+    num_result_cols: SqlNumResultColsFn;
+    describe_col: SqlDescribeColAFn;
+    fetch: SqlFetchFn;
+    get_data: SqlGetDataFn;
+    row_count: SqlRowCountFn;
+    end_tran: SqlEndTranFn;
+    get_diag_rec: SqlGetDiagRecAFn;
+}
+
+fn load_api(lib: &Library): OdbcApi fails SqlError {
+    return ok(
+        OdbcApi {
+            alloc_handle: try load_sym<SqlAllocHandleFn>(lib, "SQLAllocHandle"),
+            free_handle: try load_sym<SqlFreeHandleFn>(lib, "SQLFreeHandle"),
+            set_env_attr: try load_sym<SqlSetEnvAttrFn>(lib, "SQLSetEnvAttr"),
+            set_connect_attr: try load_sym<SqlSetConnectAttrFn>(lib, "SQLSetConnectAttr"),
+            driver_connect: try load_sym<SqlDriverConnectAFn>(lib, "SQLDriverConnectA"),
+            disconnect: try load_sym<SqlDisconnectFn>(lib, "SQLDisconnect"),
+            prepare: try load_sym<SqlPrepareAFn>(lib, "SQLPrepareA"),
+            bind_parameter: try load_sym<SqlBindParameterFn>(lib, "SQLBindParameter"),
+            execute: try load_sym<SqlExecuteFn>(lib, "SQLExecute"),
+            num_result_cols: try load_sym<SqlNumResultColsFn>(lib, "SQLNumResultCols"),
+            describe_col: try load_sym<SqlDescribeColAFn>(lib, "SQLDescribeColA"),
+            fetch: try load_sym<SqlFetchFn>(lib, "SQLFetch"),
+            get_data: try load_sym<SqlGetDataFn>(lib, "SQLGetData"),
+            row_count: try load_sym<SqlRowCountFn>(lib, "SQLRowCount"),
+            end_tran: try load_sym<SqlEndTranFn>(lib, "SQLEndTran"),
+            get_diag_rec: try load_sym<SqlGetDiagRecAFn>(lib, "SQLGetDiagRecA"),
+        }
+    );
+}
+
+fn diag_error(api: &OdbcApi, htype: c_short, handle: void*?): SqlError {
+    var state: u8[6] = [0; 6];
+    var msg: u8[512] = [0; 512];
+    var native_err: c_int = 0;
+    var text_len: c_short = 0;
+    unsafe {
+        let rc = (api.get_diag_rec)(
+            htype,
+            handle,
+            1,
+            memory::transmute<c_char*>(&raw mut state[0]),
+            &raw mut native_err,
+            memory::transmute<c_char*>(&raw mut msg[0]),
+            512,
+            &raw mut text_len,
+        );
+        if (odbc_ok(rc)) {
+            var detail = String.from("ODBC [");
+            detail.push_str(String.from_utf8_lossy((&state)[0..5]).view());
+            detail.push_str("] ");
+            let msg_n: usize = if (text_len > 0 && (text_len as usize) < 512) {
+                text_len as usize
+            } else {
+                0
+            };
+            detail.push_str(String.from_utf8_lossy((&msg)[0..msg_n]).view());
+            return SqlError.with_detail(.odbc_error, native_err as i32, detail.view());
+        }
+    }
+    return SqlError.of(.odbc_error);
+}
+
+struct OdbcStmtGuard {
+    free_handle: SqlFreeHandleFn;
+    handle: void*?;
+}
+
+drop fn OdbcStmtGuard(self: &mut OdbcStmtGuard) {
+    if (self.handle != null) {
+        unsafe {
+            discard (self.free_handle)(SQL_HANDLE_STMT, self.handle);
+        }
+        self.handle = null;
+    }
+}
+
+/// Dynamic ODBC 3.8 connection for SQL Server, PostgreSQL, MySQL, and compatible drivers.
+pub struct OdbcConn {
+    lib: Library;
+    api: OdbcApi;
+    env: void*?;
+    dbc: void*?;
+    dialect_val: Dialect;
+    connected: bool;
+}
+
+drop fn OdbcConn(self: &mut OdbcConn) {
+    unsafe {
+        if (self.connected && self.dbc != null) {
+            discard (self.api.disconnect)(self.dbc);
+            self.connected = false;
+        }
+        if (self.dbc != null) {
+            discard (self.api.free_handle)(SQL_HANDLE_DBC, self.dbc);
+            self.dbc = null;
+        }
+        if (self.env != null) {
+            discard (self.api.free_handle)(SQL_HANDLE_ENV, self.env);
+            self.env = null;
+        }
+    }
+}
+
+/// Connects to an ODBC data source with connection string `conn_str` and SQL `dialect`.
+/// @fails SqlError with `driver_unavailable` if no ODBC manager exists, or `odbc_error` on connect failure.
+pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fails SqlError {
+    let cds = match CString.from(conn_str.view()) {
+        ok(c) => move c,
+        err(_) => {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "ODBC connection string contains NUL"
+                )
+            );
+        },
+    };
+    let lib = try open_odbc_library();
+    let api = try load_api(&lib);
+    var env: void*? = null;
+    var dbc: void*? = null;
+    unsafe {
+        if (!odbc_ok(
+            (api.alloc_handle)(
+                SQL_HANDLE_ENV,
+                null,
+                memory::transmute<void**?>(&raw mut env)
+            )
+        )) {
+            return err(SqlError.with_detail(.odbc_error, 0, "SQLAllocHandle(ENV) failed"));
+        }
+        let ver_ptr = memory::transmute<void*?>(3 as usize);
+        if (!odbc_ok((api.set_env_attr)(env, SQL_ATTR_ODBC_VERSION, ver_ptr, 0))) {
+            let e = diag_error(&api, SQL_HANDLE_ENV, env);
+            discard (api.free_handle)(SQL_HANDLE_ENV, env);
+            return err(move e);
+        }
+        if (!odbc_ok(
+            (api.alloc_handle)(
+                SQL_HANDLE_DBC,
+                env,
+                memory::transmute<void**?>(&raw mut dbc)
+            )
+        )) {
+            let e = diag_error(&api, SQL_HANDLE_ENV, env);
+            discard (api.free_handle)(SQL_HANDLE_ENV, env);
+            return err(move e);
+        }
+        var out_len: c_short = 0;
+        let rc = (api.driver_connect)(
+            dbc,
+            null,
+            cds.ptr(),
+            SQL_NTS as c_short,
+            null,
+            0,
+            &raw mut out_len,
+            SQL_DRIVER_NOPROMPT,
+        );
+        if (!odbc_ok(rc)) {
+            let e = diag_error(&api, SQL_HANDLE_DBC, dbc);
+            discard (api.free_handle)(SQL_HANDLE_DBC, dbc);
+            discard (api.free_handle)(SQL_HANDLE_ENV, env);
+            return err(move e);
+        }
+    }
+    return ok(
+        OdbcConn {
+            lib: move lib,
+            api: api,
+            env: env,
+            dbc: dbc,
+            dialect_val: dialect,
+            connected: true,
+        }
+    );
+}
+
+/// Returns the configured SQL dialect of this ODBC connection.
+pub fn OdbcConn.dialect(self: &Self): Dialect {
+    return self.dialect_val;
+}
+
+struct OdbcBindSlot {
+    i64_buf: i64;
+    f64_buf: f64;
+    u8_buf: u8;
+    bytes_buf: ArrayList<u8>;
+    ind: isize;
+}
+
+fn prepare_and_execute(conn: &mut OdbcConn, sql: StringView, params: Slice<SqlParam>,): OdbcStmtGuard fails SqlError {
+    if (sql.byte_len() == 0) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "empty SQL string"));
+    }
+    let csql = match CString.from(sql) {
+        ok(c) => move c,
+        err(_) => {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "SQL string contains NUL byte")
+            );
+        },
+    };
+    var raw_stmt: void*? = null;
+    unsafe {
+        if (!odbc_ok(
+            (conn.api.alloc_handle)(
+                SQL_HANDLE_STMT,
+                conn.dbc,
+                memory::transmute<void**?>(&raw mut raw_stmt)
+            )
+        )) {
+            return err(diag_error(&conn.api, SQL_HANDLE_DBC, conn.dbc));
+        }
+    }
+    var guard = OdbcStmtGuard { free_handle: conn.api.free_handle, handle: raw_stmt };
+    unsafe {
+        if (!odbc_ok((conn.api.prepare)(guard.handle, csql.ptr(), SQL_NTS))) {
+            return err(diag_error(&conn.api, SQL_HANDLE_STMT, guard.handle));
+        }
+    }
+    // Keep bound buffers and indicator lengths alive until SQLExecute finishes.
+    var slots = ArrayList<OdbcBindSlot>.new();
+    var i: usize = 0;
+    while (i < params.len()) {
+        slots.push(
+            OdbcBindSlot {
+                i64_buf: 0,
+                f64_buf: 0.0,
+                u8_buf: 0,
+                bytes_buf: ArrayList<u8>.new(),
+                ind: 0,
+            }
+        );
+        i += 1;
+    }
+    i = 0;
+    while (i < params.len()) {
+        let param_idx = (i + 1) as c_ushort;
+        var ctype: c_short = SQL_C_CHAR;
+        var stype: c_short = SQL_VARCHAR;
+        var col_size: usize = 1;
+        var val_ptr: void*? = null;
+        var buf_len: isize = 0;
+        unsafe {
+            match &params[i] {
+                .null_val => {
+                    slots[i].ind = SQL_NULL_DATA;
+                    ctype = SQL_C_CHAR;
+                    stype = SQL_VARCHAR;
+                    val_ptr = null;
+                },
+                .bool_val { v } => {
+                    slots[i].u8_buf = if (*v) { 1 } else { 0 };
+                    slots[i].ind = 0;
+                    ctype = SQL_C_BIT;
+                    stype = SQL_BIT;
+                    val_ptr = memory::transmute<void*?>(&raw mut slots[i].u8_buf);
+                },
+                .i64_val { v } => {
+                    slots[i].i64_buf = *v;
+                    slots[i].ind = 0;
+                    ctype = SQL_C_SBIGINT;
+                    stype = SQL_BIGINT;
+                    val_ptr = memory::transmute<void*?>(&raw mut slots[i].i64_buf);
+                },
+                .f64_val { v } => {
+                    slots[i].f64_buf = *v;
+                    slots[i].ind = 0;
+                    ctype = SQL_C_DOUBLE;
+                    stype = SQL_DOUBLE;
+                    val_ptr = memory::transmute<void*?>(&raw mut slots[i].f64_buf);
+                },
+                .text_val { v } => {
+                    let bs = v.view().bytes();
+                    slots[i].bytes_buf.extend_from_slice(bs);
+                    slots[i].bytes_buf.push(0);
+                    slots[i].ind = bs.len() as isize;
+                    ctype = SQL_C_CHAR;
+                    stype = SQL_VARCHAR;
+                    col_size = if (bs.len() == 0) { 1 } else { bs.len() };
+                    buf_len = slots[i].bytes_buf.len() as isize;
+                    val_ptr = memory::transmute<void*?>(
+                        slots[i].bytes_buf.as_mut_slice().as_mut_ptr()
+                    );
+                },
+                .bytes_val { v } => {
+                    let bs = v.as_slice();
+                    slots[i].bytes_buf.extend_from_slice(bs);
+                    if (slots[i].bytes_buf.is_empty()) {
+                        slots[i].bytes_buf.push(0);
+                    }
+                    slots[i].ind = bs.len() as isize;
+                    ctype = SQL_C_BINARY;
+                    stype = SQL_VARBINARY;
+                    col_size = if (bs.len() == 0) { 1 } else { bs.len() };
+                    buf_len = slots[i].bytes_buf.len() as isize;
+                    val_ptr = memory::transmute<void*?>(
+                        slots[i].bytes_buf.as_mut_slice().as_mut_ptr()
+                    );
+                },
+            }
+            let brc = (conn.api.bind_parameter)(
+                guard.handle,
+                param_idx,
+                SQL_PARAM_INPUT,
+                ctype,
+                stype,
+                col_size,
+                0,
+                val_ptr,
+                buf_len,
+                &raw mut slots[i].ind,
+            );
+            if (!odbc_ok(brc)) {
+                return err(diag_error(&conn.api, SQL_HANDLE_STMT, guard.handle));
+            }
+        }
+        i += 1;
+    }
+    unsafe {
+        let erc = (conn.api.execute)(guard.handle);
+        if (!odbc_ok(erc) && erc != SQL_NO_DATA) {
+            return err(diag_error(&conn.api, SQL_HANDLE_STMT, guard.handle));
+        }
+    }
+    return ok(move guard);
+}
+
+/// Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`).
+/// @fails SqlError on invalid SQL/parameters or ODBC execution failure.
+pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
+    var guard = try prepare_and_execute(self, sql, params);
+    var count: isize = 0;
+    unsafe {
+        let rc = (self.api.row_count)(guard.handle, &raw mut count);
+        if (!odbc_ok(rc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+        }
+    }
+    if (count < 0) {
+        return ok(0);
+    }
+    return ok(count as u64);
+}
+
+fn is_integer_sql_type(t: c_short): bool {
+    return t == SQL_INTEGER || t == SQL_SMALLINT || t == SQL_TINYINT || t == SQL_BIGINT;
+}
+
+fn is_float_sql_type(t: c_short): bool {
+    return t == SQL_REAL || t == SQL_FLOAT || t == SQL_DOUBLE;
+}
+
+fn is_binary_sql_type(t: c_short): bool {
+    return t == SQL_BINARY || t == SQL_VARBINARY || t == SQL_LONGVARBINARY;
+}
+
+fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): ArrayList<u8>? fails SqlError {
+    var out = ArrayList<u8>.new();
+    var chunk: u8[1024] = [0; 1024];
+    unsafe {
+        while (true) {
+            var ind: isize = 0;
+            let rc = (api.get_data)(
+                stmt,
+                col,
+                ctype,
+                memory::transmute<void*?>(&raw mut chunk[0]),
+                1024,
+                &raw mut ind,
+            );
+            if (rc == SQL_NO_DATA) {
+                break;
+            }
+            if (!odbc_ok(rc)) {
+                return err(diag_error(api, SQL_HANDLE_STMT, stmt));
+            }
+            if (ind == SQL_NULL_DATA) {
+                return ok(null);
+            }
+            var got: usize = if (ctype == SQL_C_CHAR) { 1023 } else { 1024 };
+            if (ind >= 0 && (ind as usize) < got) {
+                got = ind as usize;
+            }
+            out.extend_from_slice((&chunk)[0..got]);
+            if (rc == SQL_SUCCESS) {
+                break;
+            }
+        }
+    }
+    return ok(move out);
+}
+
+/// Executes a parameterized ODBC query and materializes all returned rows.
+/// @fails SqlError on invalid SQL/parameters, ODBC failure, or invalid UTF-8 text column.
+pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
+    var guard = try prepare_and_execute(self, sql, params);
+    var col_count: c_short = 0;
+    unsafe {
+        if (!odbc_ok((self.api.num_result_cols)(guard.handle, &raw mut col_count))) {
+            return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+        }
+    }
+    var col_names = ArrayList<String>.new();
+    var col_types = ArrayList<c_short>.new();
+    var c: c_short = 1;
+    while (c <= col_count) {
+        var name_buf: u8[256] = [0; 256];
+        var name_len: c_short = 0;
+        var sql_type: c_short = SQL_VARCHAR;
+        var col_size: usize = 0;
+        var dec: c_short = 0;
+        var nullable: c_short = 0;
+        unsafe {
+            let drc = (self.api.describe_col)(
+                guard.handle,
+                c as c_ushort,
+                memory::transmute<c_char*>(&raw mut name_buf[0]),
+                256,
+                &raw mut name_len,
+                &raw mut sql_type,
+                &raw mut col_size,
+                &raw mut dec,
+                &raw mut nullable,
+            );
+            if (!odbc_ok(drc)) {
+                return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+            }
+        }
+        let nlen: usize = if (name_len > 0 && (name_len as usize) < 256) {
+            name_len as usize
+        } else {
+            0
+        };
+        col_names.push(String.from_utf8_lossy((&name_buf)[0..nlen]));
+        col_types.push(sql_type);
+        c += 1;
+    }
+
+    var rows = ArrayList<Row>.new();
+    while (true) {
+        var frc: c_short = SQL_SUCCESS;
+        unsafe {
+            frc = (self.api.fetch)(guard.handle);
+        }
+        if (frc == SQL_NO_DATA) {
+            break;
+        }
+        if (!odbc_ok(frc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+        }
+        var row = Row.new();
+        var i: usize = 0;
+        while (i < col_names.len()) {
+            let col_idx = (i + 1) as c_ushort;
+            let stype = col_types[i];
+            if (stype == SQL_BIT) {
+                var bv: u8 = 0;
+                var ind: isize = 0;
+                unsafe {
+                    let rc = (self.api.get_data)(
+                        guard.handle,
+                        col_idx,
+                        SQL_C_BIT,
+                        memory::transmute<void*?>(&raw mut bv),
+                        1,
+                        &raw mut ind
+                    );
+                    if (!odbc_ok(rc)) {
+                        return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+                    }
+                }
+                if (ind == SQL_NULL_DATA) {
+                    row.push(col_names[i].view(), SqlValue.null_val);
+                } else {
+                    row.push(col_names[i].view(), SqlValue.bool_val { v: bv != 0 });
+                }
+            } else if (is_integer_sql_type(stype)) {
+                var iv: i64 = 0;
+                var ind: isize = 0;
+                unsafe {
+                    let rc = (self.api.get_data)(
+                        guard.handle,
+                        col_idx,
+                        SQL_C_SBIGINT,
+                        memory::transmute<void*?>(&raw mut iv),
+                        8,
+                        &raw mut ind
+                    );
+                    if (!odbc_ok(rc)) {
+                        return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+                    }
+                }
+                if (ind == SQL_NULL_DATA) {
+                    row.push(col_names[i].view(), SqlValue.null_val);
+                } else {
+                    row.push(col_names[i].view(), SqlValue.i64_val { v: iv });
+                }
+            } else if (is_float_sql_type(stype)) {
+                var fv: f64 = 0.0;
+                var ind: isize = 0;
+                unsafe {
+                    let rc = (self.api.get_data)(
+                        guard.handle,
+                        col_idx,
+                        SQL_C_DOUBLE,
+                        memory::transmute<void*?>(&raw mut fv),
+                        8,
+                        &raw mut ind
+                    );
+                    if (!odbc_ok(rc)) {
+                        return err(diag_error(&self.api, SQL_HANDLE_STMT, guard.handle));
+                    }
+                }
+                if (ind == SQL_NULL_DATA) {
+                    row.push(col_names[i].view(), SqlValue.null_val);
+                } else {
+                    row.push(col_names[i].view(), SqlValue.f64_val { v: fv });
+                }
+            } else if (is_binary_sql_type(stype)) {
+                if let bs = try read_var_data(
+                    &self.api,
+                    guard.handle,
+                    col_idx,
+                    SQL_C_BINARY
+                ) {
+                    row.push(col_names[i].view(), SqlValue.bytes_val { v: move bs });
+                } else {
+                    row.push(col_names[i].view(), SqlValue.null_val);
+                }
+            } else {
+                // Character, decimal/numeric strings, timestamps -> normalized text_val
+                discard SQL_DECIMAL;
+                discard SQL_NUMERIC;
+                if let bs = try read_var_data(&self.api, guard.handle, col_idx, SQL_C_CHAR) {
+                    match String.from_utf8(move bs) {
+                        ok(s) => {
+                            row.push(
+                                col_names[i].view(),
+                                SqlValue.text_val { v: move s }
+                            );
+                        },
+                        err(_) => {
+                            return err(
+                                SqlError.with_detail(
+                                    .odbc_error,
+                                    0,
+                                    "invalid UTF-8 returned from ODBC text column"
+                                )
+                            );
+                        },
+                    }
+                } else {
+                    row.push(col_names[i].view(), SqlValue.null_val);
+                }
+            }
+            i += 1;
+        }
+        rows.push(move row);
+    }
+    return ok(move rows);
+}
+
+/// Disables ODBC autocommit to start an explicit transaction.
+/// @fails SqlError when the driver rejects `SQL_ATTR_AUTOCOMMIT = OFF`.
+pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError {
+    unsafe {
+        let off_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_OFF);
+        let rc = (self.api.set_connect_attr)(
+            self.dbc,
+            SQL_ATTR_AUTOCOMMIT,
+            off_ptr,
+            SQL_IS_UINTEGER
+        );
+        if (!odbc_ok(rc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+        }
+    }
+    return ok();
+}
+
+/// Commits the current ODBC transaction and re-enables autocommit.
+/// @fails SqlError when `SQLEndTran(SQL_COMMIT)` fails.
+pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError {
+    unsafe {
+        let rc = (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_COMMIT);
+        let on_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_ON);
+        discard (self.api.set_connect_attr)(
+            self.dbc,
+            SQL_ATTR_AUTOCOMMIT,
+            on_ptr,
+            SQL_IS_UINTEGER
+        );
+        if (!odbc_ok(rc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+        }
+    }
+    return ok();
+}
+
+/// Rolls back the current ODBC transaction and re-enables autocommit.
+/// @fails SqlError when `SQLEndTran(SQL_ROLLBACK)` fails.
+pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError {
+    unsafe {
+        let rc = (self.api.end_tran)(SQL_HANDLE_DBC, self.dbc, SQL_ROLLBACK);
+        let on_ptr = memory::transmute<void*?>(SQL_AUTOCOMMIT_ON);
+        discard (self.api.set_connect_attr)(
+            self.dbc,
+            SQL_ATTR_AUTOCOMMIT,
+            on_ptr,
+            SQL_IS_UINTEGER
+        );
+        if (!odbc_ok(rc)) {
+            return err(diag_error(&self.api, SQL_HANDLE_DBC, self.dbc));
+        }
+    }
+    return ok();
+}

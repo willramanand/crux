@@ -1,0 +1,44 @@
+/// Cross-platform SQL database access (native SQLite 3.54.1 + dynamic ODBC for SQL Server,
+/// PostgreSQL, and MySQL) and optional single-table helpers (`std::sql`, Design A).
+///
+/// Layer: os (facade over `sql::{error, value, sqlite, odbc, conn, table}`).
+module std::sql;
+
+pub import std::sql::error::SqlError;
+pub import std::sql::error::SqlErrorKind;
+pub import std::sql::value::Column;
+pub import std::sql::value::DenyExtraColumns;
+pub import std::sql::value::Dialect;
+pub import std::sql::value::NamedCell;
+pub import std::sql::value::PrimaryKey;
+pub import std::sql::value::Row;
+pub import std::sql::value::SqlBytes;
+pub import std::sql::value::SqlDecode;
+pub import std::sql::value::SqlEncode;
+pub import std::sql::value::SqlParam;
+pub import std::sql::value::SqlStatement;
+pub import std::sql::value::SqlValue;
+pub import std::sql::value::Table;
+pub import std::sql::value::decode_row;
+pub import std::sql::sqlite::SqliteConn;
+pub import std::sql::sqlite::sqlite_version;
+pub import std::sql::odbc::OdbcConn;
+pub import std::sql::odbc::is_odbc_available;
+pub import std::sql::conn::Connection;
+pub import std::sql::conn::SqlExecutor;
+pub import std::sql::conn::Tx;
+pub import std::sql::table::DeleteQuery;
+pub import std::sql::table::SelectQuery;
+pub import std::sql::table::SortDir;
+pub import std::sql::table::UpdateQuery;
+pub import std::sql::table::delete_from;
+pub import std::sql::table::exec_delete;
+pub import std::sql::table::exec_delete_all;
+pub import std::sql::table::exec_update;
+pub import std::sql::table::exec_update_all;
+pub import std::sql::table::fetch_all;
+pub import std::sql::table::fetch_one;
+pub import std::sql::table::find;
+pub import std::sql::table::find_i64;
+pub import std::sql::table::select;
+pub import std::sql::table::update;

@@ -2045,6 +2045,7 @@ budget = merge gate (user 2026-11-22, doc §4.2).
 
 - [ ] JSON (`std::json` J.1/J.2/J.4/J.5 + `std::string::float` landed in `docs/architecture/std-json.md`; J.7 typed decode landed in UA; J.3/J.6/J.8 hardening deferred); compression (`std::compress::{lz4,zstd}`) + hashing & crypto (`std::crypto::{sha2,sha3,blake2,blake3,hmac,hkdf,aead,ed25519,x25519,kdf,password}`) landed as `experimental` (`docs/architecture/vortex-net-crypto.md` NC.1–NC.4); `zlib-ng` + Vortex asset packer remain open
 - [ ] More collections, native integration
+- [x] SQL database access (`std::sql`, Design A): vendored native SQLite 3.54.1 (`std::sys::vendor::sqlite`, prefixed `crux_sqlite_3_54_*`), dynamic ODBC 3.8 bridge (`std::sql::odbc` for SQL Server, PostgreSQL, MySQL), `Connection` + RAII `Tx` + `SqlExecutor`, `decode_row<T>` via `const for`, and `std::sql::table` helpers (`find`, `SelectQuery`, `UpdateQuery`, `DeleteQuery` with unfiltered guards and cross-dialect `to_sql`)
 
 ## R8 Concurrency I: threads + jobs (spec §12 staging, user 2026-11-18) — design: `docs/architecture/concurrency.md`
 (steps R8.1-R8.8 + D-R8.1..14 there; rows below = scope, tick per doc step)

@@ -1,0 +1,66 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (`std::sql::sqlite` backend).
+module = "std::sys::vendor::sqlite"
+out = "stdlib/std/sys/vendor/sqlite.cx"
+headers = ["sqlite3.h"]
+
+constants = [
+  "SQLITE_OK",
+  "SQLITE_ERROR",
+  "SQLITE_BUSY",
+  "SQLITE_LOCKED",
+  "SQLITE_ROW",
+  "SQLITE_DONE",
+  "SQLITE_INTEGER",
+  "SQLITE_FLOAT",
+  "SQLITE_TEXT",
+  "SQLITE_BLOB",
+  "SQLITE_NULL",
+  "SQLITE_OPEN_READONLY",
+  "SQLITE_OPEN_READWRITE",
+  "SQLITE_OPEN_CREATE",
+  "SQLITE_OPEN_MEMORY",
+  "SQLITE_OPEN_FULLMUTEX",
+  "SQLITE_OPEN_NOMUTEX",
+]
+
+types = [
+  "sqlite_int64",
+  "sqlite_uint64",
+  "sqlite3",
+  "sqlite3_stmt",
+  "sqlite3_int64",
+  "sqlite3_uint64",
+  "sqlite3_destructor_type",
+]
+
+functions = [
+  "sqlite3_libversion",
+  "sqlite3_open_v2",
+  "sqlite3_close_v2",
+  "sqlite3_busy_timeout",
+  "sqlite3_errcode",
+  "sqlite3_extended_errcode",
+  "sqlite3_errmsg",
+  "sqlite3_changes64",
+  "sqlite3_last_insert_rowid",
+  "sqlite3_prepare_v2",
+  "sqlite3_finalize",
+  "sqlite3_reset",
+  "sqlite3_clear_bindings",
+  "sqlite3_step",
+  "sqlite3_bind_parameter_count",
+  "sqlite3_bind_null",
+  "sqlite3_bind_int64",
+  "sqlite3_bind_double",
+  "sqlite3_bind_text64",
+  "sqlite3_bind_blob64",
+  "sqlite3_column_count",
+  "sqlite3_column_name",
+  "sqlite3_column_type",
+  "sqlite3_column_int64",
+  "sqlite3_column_double",
+  "sqlite3_column_text",
+  "sqlite3_column_blob",
+  "sqlite3_column_bytes",
+  "sqlite3_exec",
+]

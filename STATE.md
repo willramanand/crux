@@ -3,6 +3,8 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+- **`std::sql` & `std::sql::table` Complete (Design A, 2026-12-04):**
+  - Vendored native SQLite 3.54.1 (`third_party/vendor/sqlite`, prefixed `crux_sqlite_3_54_*`, `std::sys::vendor::sqlite`) + dynamic ODBC 3.8 driver bridge (`std::sql::odbc` via `std::dylib`), unified `Connection` + RAII auto-rollback `Tx` + shared `SqlExecutor`, `const for` `decode_row<T>` with checked narrowing and `Option<T>` NULL handling, and `std::sql::table` (`find`, `SelectQuery<T>`, `UpdateQuery<T>`, `DeleteQuery<T>`, `exec_update_all` / `exec_delete_all` explicit guards, SQLite/MSSQL/PostgreSQL/MySQL dialect SQL generation).
 - **`std::collection::{Store, Handle}` Complete (`R5.11`, 2026-12-04):**
   - Implemented `std::collection::store::{Store, Handle, StoreEntry, StoreEntryMut, StoreIter, StoreIterMut, StoreHandles}` with process-unique `u64` store identity (`Atomic<u64>`), `u32` index/generation, slot retirement at `u32::MAX`, `get_two_mut` / `try_get_two_mut` (`TwoMut<T>`), `with_first_generation` exhaustion testing, `AllocRef` + `try_*` twins, and promoted `tests/ergonomics/scene_graph/` (bringing ergonomics corpus to **9/10** natural, `0` source workarounds).
 - **Game-Dev Ergonomics `GE.1`–`GE.4` Complete (2026-12-03):**

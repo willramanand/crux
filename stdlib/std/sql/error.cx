@@ -1,0 +1,133 @@
+/// SQL error types and diagnostic codes (`std::sql`, Design A).
+///
+/// Layer: os.
+module std::sql::error;
+
+import std::fmt;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+/// Portable SQL failure category; driver-specific details remain on `SqlError`.
+pub enum SqlErrorKind impl Eq {
+    /// Expected result column was absent from the row.
+    missing_column,
+    /// Unexpected extra column while `@sql::DenyExtraColumns` is active.
+    extra_column,
+    /// Database returned `NULL` for a non-nullable struct field.
+    unexpected_null,
+    /// Numeric value exceeded the destination integer type's range.
+    narrowing_overflow,
+    /// Column value could not be decoded into the destination Clynx type.
+    type_mismatch,
+    /// Single-row query returned more than one row.
+    multiple_rows,
+    /// Required row or scalar was absent (0 rows returned).
+    not_found,
+    /// Model struct lacks `@sql::Table` or `@sql::PrimaryKey` metadata.
+    missing_table_metadata,
+    /// Column name or field name is not present on the model struct.
+    unknown_field,
+    /// Refused `UPDATE` with empty `WHERE` clause (use explicit unfiltered helper).
+    unfiltered_update,
+    /// Refused `DELETE` with empty `WHERE` clause (use explicit unfiltered helper).
+    unfiltered_delete,
+    /// Active SQL dialect cannot represent the requested query shape (e.g. MSSQL `OFFSET` without `ORDER BY`).
+    unsupported_dialect_feature,
+    /// Dynamic ODBC manager shared library is unavailable on this host.
+    driver_unavailable,
+    /// Native SQLite3 C engine reported an error (`SqlError.code` holds the SQLite result code).
+    sqlite_error,
+    /// Dynamic ODBC driver reported an error (`SqlError.detail` holds SQLSTATE + driver text).
+    odbc_error,
+    /// Operation attempted on a committed or rolled-back transaction.
+    transaction_closed,
+    /// Caller supplied invalid query or connection arguments.
+    invalid_argument,
+}
+
+fn SqlErrorKind.tag(self: &Self): u8 {
+    return match *self {
+        .missing_column => 0,
+        .extra_column => 1,
+        .unexpected_null => 2,
+        .narrowing_overflow => 3,
+        .type_mismatch => 4,
+        .multiple_rows => 5,
+        .not_found => 6,
+        .missing_table_metadata => 7,
+        .unknown_field => 8,
+        .unfiltered_update => 9,
+        .unfiltered_delete => 10,
+        .unsupported_dialect_feature => 11,
+        .driver_unavailable => 12,
+        .sqlite_error => 13,
+        .odbc_error => 14,
+        .transaction_closed => 15,
+        .invalid_argument => 16,
+    };
+}
+
+/// Equality check for `SqlErrorKind`.
+pub fn SqlErrorKind.eq(self: &Self, other: &Self): bool {
+    return self.tag() == other.tag();
+}
+
+/// Returns a stable human-readable summary for `kind`.
+pub fn SqlErrorKind.summary(self: &Self): StringView {
+    return match *self {
+        .missing_column => "missing result column",
+        .extra_column => "unexpected extra column in row",
+        .unexpected_null => "unexpected SQL NULL for non-nullable field",
+        .narrowing_overflow => "integer value out of range for target type",
+        .type_mismatch => "column value type mismatch",
+        .multiple_rows => "expected at most one row, got multiple",
+        .not_found => "query returned no rows",
+        .missing_table_metadata => "missing @sql::Table or @sql::PrimaryKey metadata",
+        .unknown_field => "unknown column or struct field",
+        .unfiltered_update => "refused unfiltered UPDATE (use exec_update_all for full-table update)",
+        .unfiltered_delete => "refused unfiltered DELETE (use exec_delete_all for full-table delete)",
+        .unsupported_dialect_feature => "unsupported SQL dialect operation",
+        .driver_unavailable => "ODBC driver manager library unavailable",
+        .sqlite_error => "SQLite engine error",
+        .odbc_error => "ODBC driver error",
+        .transaction_closed => "transaction already committed or rolled back",
+        .invalid_argument => "invalid SQL argument",
+    };
+}
+
+/// Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`.
+pub struct SqlError impl Eq, fmt::Describe {
+    /// Portable error category.
+    pub kind: SqlErrorKind;
+    /// Native SQLite/ODBC error code (`0` when diagnosed in Clynx).
+    pub code: i32;
+    /// Engine diagnostic detail or offending column/field name.
+    pub detail: String;
+}
+
+/// Constructs a `SqlError` with no driver code and the default kind message.
+pub fn SqlError.of(kind: SqlErrorKind): Self {
+    return SqlError { kind: kind, code: 0, detail: String.from(kind.summary()), };
+}
+
+/// Constructs a `SqlError` with a native engine code and diagnostic detail.
+pub fn SqlError.with_detail<ref T: Text>(kind: SqlErrorKind, code: i32, detail: T): Self {
+    return SqlError { kind: kind, code: code, detail: String.from(detail.view()), };
+}
+
+/// Human-readable description for `$"{e}"` interpolation and `main fails SqlError`.
+pub fn SqlError.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return self.kind.summary();
+}
+
+/// Structural equality on `SqlError`.
+pub fn SqlError.eq(self: &Self, other: &Self): bool {
+    return self.kind == other.kind && self.code == other.code && self.detail.view().byte_len() == other.detail.view().byte_len() && self.detail.view().starts_with(
+        other.detail.view()
+    );
+}

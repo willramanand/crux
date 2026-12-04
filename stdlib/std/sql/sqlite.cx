@@ -1,0 +1,424 @@
+/// Native SQLite 3.54.1 backend (`std::sql`, Design A) backed by `std::sys::vendor::sqlite`.
+///
+/// Layer: os.
+module std::sql::sqlite;
+
+import std::collection::ArrayList;
+import std::ffi::CString;
+import std::memory::core as memory;
+import std::path::PathLike;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::value::Row;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::view::Text;
+import std::sys::vendor::sqlite as sys;
+
+const SQLITE_UTF8: c_uchar = 1;
+const EMPTY_BYTE: u8 = 0;
+
+ref struct StmtGuard {
+    stmt: sys::sqlite3_stmt*?;
+}
+
+drop fn StmtGuard(self: &mut StmtGuard) {
+    if (self.stmt != null) {
+        unsafe {
+            discard sys::sqlite3_finalize(self.stmt);
+        }
+        self.stmt = null;
+    }
+}
+
+/// Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`).
+pub struct SqliteConn {
+    db: sys::sqlite3*?;
+}
+
+drop fn SqliteConn(self: &mut SqliteConn) {
+    if (self.db != null) {
+        unsafe {
+            discard sys::sqlite3_close_v2(self.db);
+        }
+        self.db = null;
+    }
+}
+
+unsafe fn cstr_to_string(ptr: (const c_char*)?, max_len: usize, fallback: StringView): String {
+    if let p = ptr {
+        unsafe {
+            let up = memory::transmute<const u8*>(p);
+            var bytes = ArrayList<u8>.new();
+            var n: usize = 0;
+            while (n < max_len) {
+                let b = *up.add(n);
+                if (b == 0) {
+                    break;
+                }
+                bytes.push(b);
+                n += 1;
+            }
+            return String.from_utf8_lossy(bytes.as_slice());
+        }
+    }
+    return String.from(fallback);
+}
+
+fn sqlite_errmsg(db: sys::sqlite3*?, code: c_int): SqlError {
+    if (db == null) {
+        return SqlError.with_detail(.sqlite_error, code as i32, "sqlite3 handle unavailable");
+    }
+    unsafe {
+        let msg_ptr = sys::sqlite3_errmsg(db);
+        let msg = cstr_to_string(msg_ptr, 4096, "sqlite3 error");
+        return SqlError.with_detail(.sqlite_error, code as i32, msg.view());
+    }
+}
+
+fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
+    var raw_db: sys::sqlite3*? = null;
+    unsafe {
+        let pp = memory::transmute<sys::sqlite3**?>(&raw mut raw_db);
+        let rc = sys::sqlite3_open_v2(cpath.ptr(), pp, flags, null);
+        if (rc != sys::SQLITE_OK) {
+            let err_val = sqlite_errmsg(raw_db, rc);
+            if (raw_db != null) {
+                discard sys::sqlite3_close_v2(raw_db);
+            }
+            return err(move err_val);
+        }
+        discard sys::sqlite3_busy_timeout(raw_db, 5000);
+    }
+    return ok(SqliteConn { db: raw_db });
+}
+
+/// Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout.
+/// @fails SqlError if SQLite cannot initialize the database handle.
+pub fn SqliteConn.open_memory(): SqliteConn fails SqlError {
+    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_MEMORY | sys::SQLITE_OPEN_FULLMUTEX;
+    let mem_path = match CString.from(":memory:") {
+        ok(c) => move c,
+        err(_) => {
+            return err(SqlError.of(.invalid_argument));
+        },
+    };
+    return open_with_cpath(&mem_path, flags);
+}
+
+fn path_to_cstr<ref P: PathLike>(path: P): CString fails SqlError {
+    let pv = path.as_path_view();
+    let bytes = pv.as_bytes();
+    if (!utf8::validate(bytes)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "sqlite path must be valid UTF-8")
+        );
+    }
+    unsafe {
+        let sv = StringView.from_utf8_unchecked(bytes);
+        match CString.from(sv) {
+            ok(c) => {
+                return ok(move c);
+            },
+            err(_) => {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "sqlite path contains interior NUL"
+                    )
+                );
+            },
+        }
+    }
+}
+
+/// Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout).
+/// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite fails to open the file.
+pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError {
+    let flags = sys::SQLITE_OPEN_READWRITE | sys::SQLITE_OPEN_CREATE | sys::SQLITE_OPEN_FULLMUTEX;
+    let cpath = try path_to_cstr(move path);
+    return open_with_cpath(&cpath, flags);
+}
+
+/// Opens an existing SQLite3 database file at `path` in read-only mode.
+/// @fails SqlError on invalid UTF-8/NUL in `path` or when SQLite cannot open the file.
+pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError {
+    let flags = sys::SQLITE_OPEN_READONLY | sys::SQLITE_OPEN_FULLMUTEX;
+    let cpath = try path_to_cstr(move path);
+    return open_with_cpath(&cpath, flags);
+}
+
+/// Sets SQLite's lock-wait busy timeout in milliseconds (`sqlite3_busy_timeout`).
+/// @fails SqlError when SQLite rejects the timeout value.
+pub fn SqliteConn.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError {
+    unsafe {
+        let rc = sys::sqlite3_busy_timeout(self.db, ms as c_int);
+        if (rc != sys::SQLITE_OK) {
+            return err(sqlite_errmsg(self.db, rc));
+        }
+    }
+    return ok();
+}
+
+/// Returns the SQLite `last_insert_rowid()` for the most recent `INSERT` on this connection.
+pub fn SqliteConn.last_insert_rowid(self: &Self): i64 {
+    unsafe {
+        return sys::sqlite3_last_insert_rowid(self.db) as i64;
+    }
+}
+
+/// Returns the vendored SQLite version string (e.g. `"3.54.1"`).
+pub fn sqlite_version(): String {
+    unsafe {
+        return cstr_to_string(sys::sqlite3_libversion(), 64, "unknown");
+    }
+}
+
+fn prepare_stmt(db: sys::sqlite3*?, sql: StringView): StmtGuard fails SqlError {
+    let n = sql.byte_len();
+    if (n == 0) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "empty SQL string"));
+    }
+    if (n > 1073741824) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "SQL string too large"));
+    }
+    var raw_stmt: sys::sqlite3_stmt*? = null;
+    unsafe {
+        let sql_ptr = memory::transmute<(const c_char*)?>(sql.bytes().as_ptr());
+        let pp = memory::transmute<sys::sqlite3_stmt**?>(&raw mut raw_stmt);
+        let rc = sys::sqlite3_prepare_v2(db, sql_ptr, n as c_int, pp, null);
+        if (rc != sys::SQLITE_OK) {
+            return err(sqlite_errmsg(db, rc));
+        }
+        if (raw_stmt == null) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL statement produced no executable query"
+                )
+            );
+        }
+    }
+    return ok(StmtGuard { stmt: raw_stmt });
+}
+
+fn bind_params(
+    db: sys::sqlite3*?,
+    stmt: sys::sqlite3_stmt*?,
+    params: Slice<SqlParam>
+) fails SqlError {
+    unsafe {
+        let expected = sys::sqlite3_bind_parameter_count(stmt) as usize;
+        if (params.len() != expected) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "bound parameter count mismatch")
+            );
+        }
+        var i: usize = 0;
+        while (i < params.len()) {
+            let idx = (i + 1) as c_int;
+            var rc: c_int = sys::SQLITE_OK;
+            match &params[i] {
+                .null_val => {
+                    rc = sys::sqlite3_bind_null(stmt, idx);
+                },
+                .bool_val { v } => {
+                    rc = sys::sqlite3_bind_int64(stmt, idx, if (*v) { 1 } else { 0 });
+                },
+                .i64_val { v } => {
+                    rc = sys::sqlite3_bind_int64(stmt, idx, *v as sys::sqlite3_int64);
+                },
+                .f64_val { v } => {
+                    rc = sys::sqlite3_bind_double(stmt, idx, *v);
+                },
+                .text_val { v } => {
+                    let bytes = v.view().bytes();
+                    let ptr: (const c_char*)? = if (bytes.len() == 0) {
+                        memory::transmute<(const c_char*)?>(&raw EMPTY_BYTE)
+                    } else {
+                        memory::transmute<(const c_char*)?>(bytes.as_ptr())
+                    };
+                    rc = sys::sqlite3_bind_text64(
+                        stmt,
+                        idx,
+                        ptr,
+                        bytes.len() as sys::sqlite3_uint64,
+                        null,
+                        SQLITE_UTF8
+                    );
+                },
+                .bytes_val { v } => {
+                    let bytes = v.as_slice();
+                    let ptr: (const void*)? = if (bytes.len() == 0) {
+                        memory::transmute<(const void*)?>(&raw EMPTY_BYTE)
+                    } else {
+                        memory::transmute<(const void*)?>(bytes.as_ptr())
+                    };
+                    rc = sys::sqlite3_bind_blob64(
+                        stmt,
+                        idx,
+                        ptr,
+                        bytes.len() as sys::sqlite3_uint64,
+                        null
+                    );
+                },
+            }
+            if (rc != sys::SQLITE_OK) {
+                return err(sqlite_errmsg(db, rc));
+            }
+            i += 1;
+        }
+    }
+    return ok();
+}
+
+/// Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`).
+/// @fails SqlError when prepare, bind, or execution fails.
+pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
+    var guard = try prepare_stmt(self.db, sql);
+    try bind_params(self.db, guard.stmt, params);
+    unsafe {
+        while (true) {
+            let rc = sys::sqlite3_step(guard.stmt);
+            if (rc == sys::SQLITE_DONE) {
+                break;
+            }
+            if (rc == sys::SQLITE_ROW) {
+                continue;
+            }
+            return err(sqlite_errmsg(self.db, rc));
+        }
+        let changed = sys::sqlite3_changes64(self.db);
+        if (changed < 0) {
+            return ok(0);
+        }
+        return ok(changed as u64);
+    }
+}
+
+/// Executes a parameterized SQLite query and materializes all returned rows.
+/// @fails SqlError when prepare, bind, execution, or UTF-8 decoding fails.
+pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
+    var guard = try prepare_stmt(self.db, sql);
+    try bind_params(self.db, guard.stmt, params);
+    var rows = ArrayList<Row>.new();
+    unsafe {
+        let col_count = sys::sqlite3_column_count(guard.stmt);
+        while (true) {
+            let rc = sys::sqlite3_step(guard.stmt);
+            if (rc == sys::SQLITE_DONE) {
+                break;
+            }
+            if (rc != sys::SQLITE_ROW) {
+                return err(sqlite_errmsg(self.db, rc));
+            }
+            var row = Row.new();
+            var c: c_int = 0;
+            while (c < col_count) {
+                let cname_ptr = sys::sqlite3_column_name(guard.stmt, c);
+                let col_name = cstr_to_string(cname_ptr, 4096, "col");
+                let ty = sys::sqlite3_column_type(guard.stmt, c);
+                if (ty == sys::SQLITE_NULL) {
+                    row.push(col_name.view(), SqlValue.null_val);
+                } else if (ty == sys::SQLITE_INTEGER) {
+                    let iv = sys::sqlite3_column_int64(guard.stmt, c) as i64;
+                    row.push(col_name.view(), SqlValue.i64_val { v: iv });
+                } else if (ty == sys::SQLITE_FLOAT) {
+                    let fv = sys::sqlite3_column_double(guard.stmt, c);
+                    row.push(col_name.view(), SqlValue.f64_val { v: fv });
+                } else if (ty == sys::SQLITE_TEXT) {
+                    let tptr = sys::sqlite3_column_text(guard.stmt, c);
+                    let tlen = sys::sqlite3_column_bytes(guard.stmt, c);
+                    if (tptr == null || tlen <= 0) {
+                        row.push(
+                            col_name.view(),
+                            SqlValue.text_val { v: String.new() }
+                        );
+                    } else {
+                        var bytes = ArrayList<u8>.new();
+                        var k: usize = 0;
+                        let up = memory::transmute<const u8*>(tptr);
+                        let n = tlen as usize;
+                        while (k < n) {
+                            bytes.push(*up.add(k));
+                            k += 1;
+                        }
+                        match String.from_utf8(move bytes) {
+                            ok(s) => {
+                                row.push(col_name.view(), SqlValue.text_val { v: move s });
+                            },
+                            err(_) => {
+                                return err(
+                                    SqlError.with_detail(
+                                        .sqlite_error,
+                                        0,
+                                        "invalid UTF-8 returned from SQLite TEXT column"
+                                    )
+                                );
+                            },
+                        }
+                    }
+                } else {
+                    let bptr = sys::sqlite3_column_blob(guard.stmt, c);
+                    let blen = sys::sqlite3_column_bytes(guard.stmt, c);
+                    var bytes = ArrayList<u8>.new();
+                    if (bptr != null && blen > 0) {
+                        let up = memory::transmute<const u8*>(bptr);
+                        let n = blen as usize;
+                        var k: usize = 0;
+                        while (k < n) {
+                            bytes.push(*up.add(k));
+                            k += 1;
+                        }
+                    }
+                    row.push(col_name.view(), SqlValue.bytes_val { v: move bytes });
+                }
+                c += 1;
+            }
+            rows.push(move row);
+        }
+    }
+    return ok(move rows);
+}
+
+/// Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`).
+/// @fails SqlError when SQLite reports an error.
+pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError {
+    unsafe {
+        let rc = sys::sqlite3_exec(self.db, csql.ptr(), null, null, null);
+        if (rc != sys::SQLITE_OK) {
+            return err(sqlite_errmsg(self.db, rc));
+        }
+    }
+    return ok();
+}
+
+/// Begins a write-safe SQLite transaction (`BEGIN IMMEDIATE`).
+/// @fails SqlError when starting the transaction fails.
+pub fn SqliteConn.begin_tx(self: &mut Self) fails SqlError {
+    let empty = ArrayList<SqlParam>.new();
+    discard try self.exec("BEGIN IMMEDIATE", empty.as_slice());
+    return ok();
+}
+
+/// Commits an active SQLite transaction (`COMMIT`).
+/// @fails SqlError when committing fails.
+pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError {
+    let empty = ArrayList<SqlParam>.new();
+    discard try self.exec("COMMIT", empty.as_slice());
+    return ok();
+}
+
+/// Rolls back an active SQLite transaction (`ROLLBACK`).
+/// @fails SqlError when rollback fails.
+pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError {
+    let empty = ArrayList<SqlParam>.new();
+    discard try self.exec("ROLLBACK", empty.as_slice());
+    return ok();
+}

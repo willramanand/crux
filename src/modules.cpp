@@ -1807,7 +1807,7 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
     // Bare names, resolved by the linker's own SDK search (link_library_argument). No bcrypt
     // row (VG5): the OS random source is the runtime's lazy builtins.a member os_random.o,
     // whose own directive names bcrypt, so only programs that reach it link the library.
-    static constexpr std::array<Row, 7> table{{
+    static constexpr std::array<Row, 8> table{{
         {"std.os.windows.ole", "windows", "ole32"},
         {"std.os.windows.bstr", "windows", "oleaut32"},
         {"std.net.udp", "windows", "ws2_32"},
@@ -1815,6 +1815,7 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
         {"std.sys.vendor.awslc", "linux", "pthread"},
         {"std.sys.vendor.argon2", "linux", "pthread"},
         {"std.sys.vendor.ngtcp2", "windows", "ws2_32"},
+        {"std.sys.vendor.sqlite", "linux", "pthread"},
     }};
     std::vector<std::string_view> libs;
     if (shipped_std) {
@@ -1830,13 +1831,14 @@ std::vector<std::string_view> module_system_links(std::string_view module, bool 
 std::vector<std::string> module_vendor_links(std::string_view module, bool shipped_std) {
     // `links = [...]` of shipped std modules (vendored-c.md step 6, D-C35): module -> vendored
     // libraries (names under lib/crux/vendor).
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 6> std_links{{
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 7> std_links{{
         {"std.compress.lz4", "lz4"},
         {"std.compress.zstd", "zstd"},
         {"std.sys.vendor.awslc", "aws-lc"},
         {"std.sys.vendor.blake3", "blake3"},
         {"std.sys.vendor.argon2", "argon2"},
         {"std.sys.vendor.ngtcp2", "ngtcp2"},
+        {"std.sys.vendor.sqlite", "sqlite"},
     }};
     std::vector<std::string> libs;
     if (shipped_std) {
