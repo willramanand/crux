@@ -57,12 +57,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (23 items, `stdlib/std/http.cx`)
-- `std::http::controller` (41 items, `stdlib/std/http/controller.cx`)
-- `std::http::message` (27 items, `stdlib/std/http/message.cx`)
+- `std::http` (25 items, `stdlib/std/http.cx`)
+- `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
+- `std::http::h2` (1 items, `stdlib/std/http/h2.cx`)
+- `std::http::message` (29 items, `stdlib/std/http/message.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
-- `std::http::router` (53 items, `stdlib/std/http/router.cx`)
-- `std::http::types` (50 items, `stdlib/std/http/types.cx`)
+- `std::http::router` (66 items, `stdlib/std/http/router.cx`)
+- `std::http::types` (48 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -84,7 +85,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
-- `std::meta` (34 items, `stdlib/std/meta.cx`)
+- `std::meta` (46 items, `stdlib/std/meta.cx`)
 - `std::net` (28 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
@@ -121,13 +122,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (38 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (36 items, `stdlib/std/sql/conn.cx`)
-- `std::sql::error` (8 items, `stdlib/std/sql/error.cx`)
-- `std::sql::odbc` (9 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::sqlite` (13 items, `stdlib/std/sql/sqlite.cx`)
-- `std::sql::table` (59 items, `stdlib/std/sql/table.cx`)
-- `std::sql::value` (60 items, `stdlib/std/sql/value.cx`)
+- `std::sql` (49 items, `stdlib/std/sql.cx`)
+- `std::sql::conn` (64 items, `stdlib/std/sql/conn.cx`)
+- `std::sql::error` (7 items, `stdlib/std/sql/error.cx`)
+- `std::sql::odbc` (16 items, `stdlib/std/sql/odbc.cx`)
+- `std::sql::pool` (17 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::sqlite` (21 items, `stdlib/std/sql/sqlite.cx`)
+- `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
+- `std::sql::value` (61 items, `stdlib/std/sql/value.cx`)
 - `std::string` (49 items, `stdlib/std/string.cx`)
 - `std::string::ascii` (14 items, `stdlib/std/string/ascii.cx`)
 - `std::string::float` (10 items, `stdlib/std/string/float.cx`)
@@ -145,6 +147,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::llhttp` (10 items, `stdlib/std/sys/vendor/llhttp.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
+- `std::sys::vendor::nghttp2` (25 items, `stdlib/std/sys/vendor/nghttp2.cx`)
 - `std::sys::vendor::ngtcp2` (137 items, `stdlib/std/sys/vendor/ngtcp2.cx`)
 - `std::sys::vendor::sqlite` (22 items, `stdlib/std/sys/vendor/sqlite.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
@@ -1500,6 +1503,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ChunkProducer` | re-export | `pub import std::http::message::ChunkProducer` |  |
 | `Request` | re-export | `pub import std::http::message::Request` |  |
 | `Response` | re-export | `pub import std::http::message::Response` |  |
 | `ResponseBody` | re-export | `pub import std::http::message::ResponseBody` |  |
@@ -1513,6 +1517,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RequestContext` | re-export | `pub import std::http::router::RequestContext` |  |
 | `RouteMeta` | re-export | `pub import std::http::router::RouteMeta` |  |
 | `RouteTemplate` | re-export | `pub import std::http::router::RouteTemplate` |  |
+| `ShutdownToken` | re-export | `pub import std::http::router::ShutdownToken` |  |
 | `Header` | re-export | `pub import std::http::types::Header` |  |
 | `Headers` | re-export | `pub import std::http::types::Headers` |  |
 | `HttpError` | re-export | `pub import std::http::types::HttpError` |  |
@@ -1560,6 +1565,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `IntoHttpError` | interface | `pub interface IntoHttpError` | Trait implemented by domain/application error types convertible into RFC 7807 `HttpProblem`. |
 | `val_mod::ValidationErrors.into_http_problem` | fn | `pub fn val_mod::ValidationErrors.into_http_problem(self: Self): HttpProblem` | Converts standalone `ValidationErrors` into an RFC 7807 `400 Bad Request` problem response. |
 | `result_to_response` | fn | `pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response` | Converts `Result<T, E>` from a handler or service into a concrete `Response`. |
+| `Result.into_response` | fn | `pub fn Result<T: IntoResponse, E: IntoHttpError>.into_response(self: Self): Response` | Converts `Result<T, E>` into an HTTP `Response` via `IntoResponse` and `IntoHttpError`. |
 | `EndpointSpec` | struct | `pub struct EndpointSpec` | Metadata descriptor extracted from controller method annotations using `meta::annotation<controller::Route>(Ctrl.fn)`. |
 | `EndpointSpec.of` | fn | `pub fn EndpointSpec.of(route: Route?): Self fails ConfigError` | Extracts `@controller::Route` metadata into an `EndpointSpec`. |
 | `EndpointSpec.with_tag` | fn | `pub fn EndpointSpec.with_tag(self: Self, key: StringView, value: StringView): Self` | Attaches an application-defined metadata tag `(key, value)` (visible to route checks, policies, and after-hooks). |
@@ -1569,6 +1575,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`, preserving defaults from `Input.default_input()` for absent optional `@Query` params and validating `... |
 | `mount` | fn | `pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
 | `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode... |
+| `mount_ctx` | fn | `pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(&C, &mut RequestContext ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound `Input` struct (`PreAuth -> Handler -> AfterHook`). |
+| `register_with` | fn | `pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before mounting so callers can attach metadata tags, Stage 1 PreAuth... |
+| `register` | fn | `pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError` | Discovers and registers every `@controller::Route`-annotated method on `C` onto `app`. |
+
+## `std::http::h2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
 
 ## `std::http::message`
 
@@ -1585,7 +1600,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Request.header` | fn | `pub fn Request.header(self: &Self, name: StringView): StringView? from self` | Returns the first request header value matching `name` (case-insensitive), or `null`. |
 | `Request.content_type` | fn | `pub fn Request.content_type(self: &Self): StringView? from self` | Returns the `Content-Type` header value, or `null`. |
 | `Request.is_json_content_type` | fn | `pub fn Request.is_json_content_type(self: &Self): bool` | Returns `true` when `Content-Type` is `application/json` or `application/*+json` (ignoring `; ...` parameters). |
-| `ResponseBody` | enum | `pub enum ResponseBody` | Outgoing HTTP response body representation (empty, buffered bytes, or streamed file). |
+| `ChunkProducer` | type | `pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool` | Stateful chunk producer callback for `Response.chunked`. |
+| `ResponseBody` | enum | `pub enum ResponseBody` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback). |
 | `Response` | struct | `pub struct Response` | HTTP response value written to an `io::Write` transport stream or inspected in tests. |
 | `Response.new` | fn | `pub fn Response.new(status: Status): Self` | Creates an empty response with `status`. |
 | `Response.text` | fn | `pub fn Response.text(code: u16, body: StringView): Self` | Creates a `text/plain; charset=utf-8` response. |
@@ -1597,9 +1613,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Response.problem` | fn | `pub fn Response.problem(code: u16, title: StringView, detail: StringView): Self` | Creates an RFC 7807 `application/problem+json` response from `(code, title, detail)`. |
 | `Response.problem_json` | fn | `pub fn Response.problem_json(code: u16, raw_problem_json: String): Self` | Creates an `application/problem+json` response from pre-serialized JSON. |
 | `Response.file` | fn | `pub fn Response.file(code: u16, content_type: StringView, file: File, content_len: u64): Self` | Creates a streaming response reading `content_len` bytes directly from `file` in 64 KiB chunks. |
+| `Response.chunked` | fn | `pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self` | Creates a streaming HTTP/1.1 `Transfer-Encoding: chunked` response driven by `produce`. |
 | `Response.with_header` | fn | `pub fn Response.with_header(self: Self, name: StringView, value: StringView): Self fails HttpError` | Sets or replaces response header `(name, value)`. |
 | `Response.body_bytes` | fn | `pub fn Response.body_bytes(self: &Self): Slice<u8> from self` | Returns in-memory response body bytes (empty slice for `.empty` or streamed `.file`). |
-| `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body`. |
+| `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body` (`0` for `.empty` or `.stream`). |
 | `Response.write_to` | fn | `pub fn Response.write_to<ref W: io::Write>(self: &mut Self, w: &mut W, keep_alive: bool, is_head: bool ) fails IoError` | Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for `HEAD`) to `w`. |
 
 ## `std::http::parser`
@@ -1616,24 +1633,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ConfigErrorKind` | enum | `pub enum ConfigErrorKind impl Eq, fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
-| `ConfigErrorKind.eq` | fn | `pub fn ConfigErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `ConfigErrorKind`. |
+| `ConfigErrorKind:` | enum | `pub enum ConfigErrorKind: u8 impl fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
 | `ConfigErrorKind.description` | fn | `pub fn ConfigErrorKind.description(self: &Self): StringView` | Human-readable description for `ConfigErrorKind`. |
 | `ConfigError` | struct | `pub struct ConfigError impl fmt::Describe` | Configuration or route-registration error caught during setup or `app.validate_routes()`. |
 | `ConfigError.of` | fn | `pub fn ConfigError.of(kind: ConfigErrorKind, route: StringView, detail: StringView): Self` | Constructs a `ConfigError`. |
 | `ConfigError.description` | fn | `pub fn ConfigError.description(self: &Self): StringView` | Human-readable description for `ConfigError`. |
-| `PipelineStage` | enum | `pub enum PipelineStage impl Eq, fmt::Describe` | Fixed request pipeline stage identifier observed by audit and telemetry after-hooks. |
-| `PipelineStage.eq` | fn | `pub fn PipelineStage.eq(self: &Self, other: &Self): bool` | Equality check for `PipelineStage`. |
+| `PipelineStage:` | enum | `pub enum PipelineStage: u8 impl fmt::Describe` | Fixed request pipeline stage identifier observed by audit and telemetry after-hooks. |
 | `PipelineStage.description` | fn | `pub fn PipelineStage.description(self: &Self): StringView` | Human-readable name for `PipelineStage`. |
 | `PipelineOutcome` | struct | `pub struct PipelineOutcome` | Summary passed to after-hooks regardless of whether Stage 1 policies, binding, validation, or the handler finished. |
 | `PipelineOutcome.tag` | fn | `pub fn PipelineOutcome.tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
 | `RouteTemplate` | struct | `pub struct RouteTemplate` | Parsed URL path template supporting static segments and `{param}` captures. |
 | `RouteTemplate.join` | fn | `pub fn RouteTemplate.join(prefix: StringView, sub_path: StringView): String` | Joins a controller prefix (e.g. |
-| `RouteTemplate.parse` | fn | `pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError` | Parses and validates a route pattern string (for example `"/worlds/{world_id}/players/{player_id}"`). |
+| `RouteTemplate.parse` | fn | `pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError` | Parses and validates a route pattern string supporting `{param}` and final `{*wildcard}` captures (for example `"/files/{*rest}"`). |
 | `RouteTemplate.pattern` | fn | `pub fn RouteTemplate.pattern(self: &Self): StringView` | Returns the canonical normalized route pattern string. |
+| `RouteTemplate.is_wildcard_route` | fn | `pub fn RouteTemplate.is_wildcard_route(self: &Self): bool` | Returns `true` if this template ends with a catch-all `{*wildcard}` segment. |
 | `RouteTemplate.param_names` | fn | `pub fn RouteTemplate.param_names(self: &Self): Slice<String> from self` | Returns the ordered slice of `{param}` names declared in this template. |
 | `RouteTemplate.has_param` | fn | `pub fn RouteTemplate.has_param(self: &Self, name: StringView): bool` | Returns `true` if `name` is declared as a `{param}` segment in this template. |
-| `RouteTemplate.matches` | fn | `pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>?` | Matches `request_path` against this template, returning captured `{param}` values or `null`. |
+| `RouteTemplate.matches` | fn | `pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>?` | Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`. |
 | `RequestContext` | struct | `pub struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
 | `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
 | `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
@@ -1664,9 +1680,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks. |
 | `App.dispatch_ctx` | fn | `pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response` | Dispatches an initialized `RequestContext` through the fixed pipeline: `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`. |
 | `App.dispatch` | fn | `pub fn App.dispatch(self: &Self, req: Request): Response` | Dispatches an in-memory `Request` without sockets (ideal for deterministic controller unit tests). |
+| `ShutdownToken` | struct | `pub struct ShutdownToken` | Cooperative graceful shutdown coordinator shared across concurrent `App.serve*` accept loops and workers. |
+| `ShutdownToken.new` | fn | `pub fn ShutdownToken.new(): Self` | Creates a new active `ShutdownToken`. |
+| `ShutdownToken.clone` | fn | `pub fn ShutdownToken.clone(self: &Self): Self` | Clones a handle referring to the same underlying shutdown state. |
+| `ShutdownToken.shutdown` | fn | `pub fn ShutdownToken.shutdown(self: &Self)` | Signals workers and accept loops to stop accepting new connections and close keep-alive sessions. |
+| `ShutdownToken.is_shutdown` | fn | `pub fn ShutdownToken.is_shutdown(self: &Self): bool` | Returns `true` once `shutdown()` has been signaled. |
+| `ShutdownToken.active_connections` | fn | `pub fn ShutdownToken.active_connections(self: &Self): usize` | Returns the current number of active worker connections tracked by this token. |
+| `ShutdownToken.wait_drained` | fn | `pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool` | Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`. |
+| `App.serve_conn_with_shutdown` | fn | `pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions. |
 | `App.serve_conn` | fn | `pub fn App.serve_conn<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), lazily reading request bodies only when the matched handler calls `ctx.read_body()`. |
+| `App.serve_h2_conn_with_shutdown` | fn | `pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown. |
+| `App.serve_h2_conn` | fn | `pub fn App.serve_h2_conn<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream`. |
 | `App.serve_one` | fn | `pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError` | Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests). |
 | `App.serve_one_tls` | fn | `pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError` | Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly. |
+| `App.serve_with_drain` | fn | `pub fn App.serve_with_drain(app: &AtomicShared<App>, listener: &TcpListener, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active worker connections to finish. |
+| `App.serve` | fn | `pub fn App.serve(app: &AtomicShared<App>, listener: &TcpListener, shutdown: &ShutdownToken )` | Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`, draining in-flight connections for up to 10 seconds. |
+| `App.serve_tls_with_drain` | fn | `pub fn App.serve_tls_with_drain(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop until `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active worker connections to finish. |
+| `App.serve_tls` | fn | `pub fn App.serve_tls(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, shutdown: &ShutdownToken )` | Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`, draining in-flight connections for up to 10 seconds. |
 | `App.serve_listener` | fn | `pub fn App.serve_listener(self: &Self, listener: &TcpListener)` | Runs a sequential accept loop over plaintext TCP `listener`. |
 | `App.serve_tls_listener` | fn | `pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext)` | Runs a sequential accept loop over TLS `listener` using `tls_ctx`. |
 
@@ -1674,8 +1704,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Method` | enum | `pub enum Method impl Eq, fmt::Describe` | HTTP request methods defined by RFC 9110. |
-| `Method.eq` | fn | `pub fn Method.eq(self: &Self, other: &Self): bool` | Equality check for `Method`. |
+| `Method:` | enum | `pub enum Method: u8 impl fmt::Describe` | HTTP request methods defined by RFC 9110. |
 | `Method.parse` | fn | `pub fn Method.parse(name: StringView): Self` | Parses an HTTP method token (case-sensitive per RFC 9110, fallback `.other`). |
 | `Method.as_str` | fn | `pub fn Method.as_str(self: &Self): StringView` | Canonical uppercase method name. |
 | `Method.description` | fn | `pub fn Method.description(self: &Self): StringView` | Human-readable description for `Method`. |
@@ -1697,8 +1726,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Status.internal_server_error` | fn | `pub fn Status.internal_server_error(): Self` | `500 Internal Server Error` |
 | `Status.reason` | fn | `pub fn Status.reason(self: &Self): StringView` | Standard HTTP reason phrase for `self.code`. |
 | `Status.description` | fn | `pub fn Status.description(self: &Self): StringView` | Human-readable reason phrase for `fmt::Describe`. |
-| `HttpErrorKind` | enum | `pub enum HttpErrorKind impl Eq` | Portable HTTP error categories. |
-| `HttpErrorKind.eq` | fn | `pub fn HttpErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `HttpErrorKind`. |
+| `HttpErrorKind:` | enum | `pub enum HttpErrorKind: u8` | Portable HTTP error categories. |
 | `HttpError` | struct | `pub struct HttpError impl fmt::Describe` | HTTP parsing, framing, or transport error. |
 | `HttpError.of` | fn | `pub fn HttpError.of(kind: HttpErrorKind): Self` | Constructs an `HttpError` with default text for `kind`. |
 | `HttpError.with_detail` | fn | `pub fn HttpError.with_detail(kind: HttpErrorKind, detail: StringView): Self` | Constructs an `HttpError` with a custom diagnostic `detail`. |
@@ -1723,7 +1751,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Uri.query_get` | fn | `pub fn Uri.query_get(self: &Self, key: StringView): StringView? from self` | Returns the first query parameter value for `key`, or `null` if absent. |
 | `Uri.query_all` | fn | `pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String>` | Returns all query parameter values matching `key` in request order. |
 | `ServerLimits` | struct | `pub struct ServerLimits` | Resource limits protecting the HTTP/1.1 server against slow/oversized inputs. |
-| `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests). |
+| `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests, `256` max concurrent connections). |
 
 ## `std::io`
 
@@ -2989,6 +3017,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Variant.has` | fn | `pub fn Variant.has<ref A>(self: Self): bool` | Returns `true` if the variant carries a user annotation of type `A`. |
 | `Variant.is` | fn | `pub fn Variant.is(self: Self, e: &E): bool` | Returns `true` if enum value `e` currently holds this variant. |
 | `Variant.fields` | fn | `pub fn Variant.fields(self: Self)` | Returns the compile-time payload field sequence of this variant. |
+| `Method` | struct | `pub struct Method<linear ref T>` | Compile-time descriptor for an inherent method or associated function on `T`. |
+| `methods` | fn | `pub fn methods<ref T: Record>()` | Returns the compile-time sequence of inherent methods/functions of record `T`. |
+| `Method.name` | fn | `pub fn Method.name(self: Self): StringView` | Returns the method's short declared identifier (without owner type prefix). |
+| `Method.index` | fn | `pub fn Method.index(self: Self): usize` | Returns the zero-based visible index of the method within `meta::methods<T>()`. |
+| `Method.arity` | fn | `pub fn Method.arity(self: Self): usize` | Returns the total parameter count of the method (including `self` if present). |
+| `Method.has_receiver` | fn | `pub fn Method.has_receiver(self: Self): bool` | Returns `true` if the method takes a `self` receiver parameter. |
+| `Method.annotation` | fn | `pub fn Method.annotation<ref A>(self: Self): A?` | Returns the attached user annotation value of type `A` on the method, or `null` if absent. |
+| `Method.has` | fn | `pub fn Method.has<ref A>(self: Self): bool` | Returns `true` if the method carries a user annotation of type `A`. |
+| `Method.as_fn` | fn | `pub fn Method.as_fn<ref F>(self: Self): F?` | Returns the underlying method as a function pointer of exact type `F`, or `null` on signature mismatch. |
+| `Method.match_fn0` | fn | `pub fn Method.match_fn0(self: Self)` | Compile-time iterable matching zero fixed prefix parameters followed by loop-bound trailing parameters and return type `<A0..., R>`. |
+| `Method.match_fn1` | fn | `pub fn Method.match_fn1<linear ref P0>(self: Self)` | Compile-time iterable matching one fixed prefix parameter `P0` followed by `<A0..., R>`. |
+| `Method.match_fn2` | fn | `pub fn Method.match_fn2<linear ref P0, linear ref P1>(self: Self)` | Compile-time iterable matching two fixed prefix parameters `(P0, P1)` followed by `<A0..., R>`. |
 
 ## `std::net`
 
@@ -3909,6 +3949,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `SqlError` | re-export | `pub import std::sql::error::SqlError` |  |
 | `SqlErrorKind` | re-export | `pub import std::sql::error::SqlErrorKind` |  |
+| `AutoIncrement` | re-export | `pub import std::sql::value::AutoIncrement` |  |
 | `Column` | re-export | `pub import std::sql::value::Column` |  |
 | `DenyExtraColumns` | re-export | `pub import std::sql::value::DenyExtraColumns` |  |
 | `Dialect` | re-export | `pub import std::sql::value::Dialect` |  |
@@ -3922,14 +3963,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlStatement` | re-export | `pub import std::sql::value::SqlStatement` |  |
 | `SqlValue` | re-export | `pub import std::sql::value::SqlValue` |  |
 | `Table` | re-export | `pub import std::sql::value::Table` |  |
+| `decode_enum` | re-export | `pub import std::sql::value::decode_enum` |  |
 | `decode_row` | re-export | `pub import std::sql::value::decode_row` |  |
 | `SqliteConn` | re-export | `pub import std::sql::sqlite::SqliteConn` |  |
 | `sqlite_version` | re-export | `pub import std::sql::sqlite::sqlite_version` |  |
 | `OdbcConn` | re-export | `pub import std::sql::odbc::OdbcConn` |  |
 | `is_odbc_available` | re-export | `pub import std::sql::odbc::is_odbc_available` |  |
 | `Connection` | re-export | `pub import std::sql::conn::Connection` |  |
+| `Rows` | re-export | `pub import std::sql::conn::Rows` |  |
+| `Savepoint` | re-export | `pub import std::sql::conn::Savepoint` |  |
 | `SqlExecutor` | re-export | `pub import std::sql::conn::SqlExecutor` |  |
+| `Statement` | re-export | `pub import std::sql::conn::Statement` |  |
 | `Tx` | re-export | `pub import std::sql::conn::Tx` |  |
+| `Pool` | re-export | `pub import std::sql::pool::Pool` |  |
+| `PoolConfig` | re-export | `pub import std::sql::pool::PoolConfig` |  |
+| `PooledConn` | re-export | `pub import std::sql::pool::PooledConn` |  |
 | `DeleteQuery` | re-export | `pub import std::sql::table::DeleteQuery` |  |
 | `SelectQuery` | re-export | `pub import std::sql::table::SelectQuery` |  |
 | `SortDir` | re-export | `pub import std::sql::table::SortDir` |  |
@@ -3943,6 +3991,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `fetch_one` | re-export | `pub import std::sql::table::fetch_one` |  |
 | `find` | re-export | `pub import std::sql::table::find` |  |
 | `find_i64` | re-export | `pub import std::sql::table::find_i64` |  |
+| `insert` | re-export | `pub import std::sql::table::insert` |  |
+| `insert_auto` | re-export | `pub import std::sql::table::insert_auto` |  |
+| `insert_sql` | re-export | `pub import std::sql::table::insert_sql` |  |
 | `select` | re-export | `pub import std::sql::table::select` |  |
 | `update` | re-export | `pub import std::sql::table::update` |  |
 
@@ -3950,8 +4001,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `SqlExecutor` | interface | `pub interface SqlExecutor` | Shared execution contract implemented by both `Connection` and `Tx`. |
-| `Connection` | struct | `pub struct Connection impl SqlExecutor` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
+| `SqlExecutor` | interface | `pub interface SqlExecutor` | Shared execution contract implemented by `Connection`, `Tx`, and `Savepoint`. |
+| `Connection` | struct | `pub struct Connection impl SqlExecutor, unsafe Transfer` | Unified database connection over embedded SQLite3 or dynamic ODBC (SQL Server, PostgreSQL, MySQL). |
 | `Connection.open_sqlite_memory` | fn | `pub fn Connection.open_sqlite_memory(): Connection fails SqlError` | Opens a fresh isolated in-memory SQLite3 database. |
 | `Connection.open_sqlite` | fn | `pub fn Connection.open_sqlite<ref P: PathLike>(path: P): Connection fails SqlError` | Opens or creates a SQLite3 database file at `path`. |
 | `Connection.open_sqlite_readonly` | fn | `pub fn Connection.open_sqlite_readonly<ref P: PathLike>(path: P): Connection fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
@@ -3971,7 +4022,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.scalar` | fn | `pub fn Connection.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query (0 rows -> `not_found`, >1 rows -> `multiple_rows`). |
 | `Connection.scalar_opt` | fn | `pub fn Connection.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional single-column scalar query (`null` if 0 rows or scalar value is `NULL`). |
 | `Tx` | ref struct | `pub ref struct Tx impl SqlExecutor` | RAII database transaction handle borrowing its `Connection`. |
-| `Connection.begin` | fn | `pub fn Connection.begin(self: &mut Self): Tx fails SqlError from self` | Begins a new transaction borrowing `self`. |
+| `Connection.begin` | fn | `pub fn Connection.begin(self: &mut Self): Tx fails SqlError from self` | Begins a new immediate/backend transaction borrowing `self`. |
+| `Connection.begin_deferred` | fn | `pub fn Connection.begin_deferred(self: &mut Self): Tx fails SqlError from self` | Begins a deferred read/write transaction borrowing `self` (`BEGIN DEFERRED` on SQLite). |
 | `Connection.transaction` | fn | `pub fn Connection.transaction<R>(self: &mut Self, f: fn(&mut Tx): Result<R, SqlError>): R fails SqlError` | Runs `f(&mut tx)` inside a transaction, committing on `ok` and rolling back on `err`. |
 | `Tx.commit` | fn | `pub fn Tx.commit(self: &mut Self) fails SqlError` | Commits this transaction explicitly. |
 | `Tx.rollback` | fn | `pub fn Tx.rollback(self: &mut Self) fails SqlError` | Rolls back this transaction explicitly. |
@@ -3986,13 +4038,39 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Tx.query_one` | fn | `pub fn Tx.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes a query inside this transaction expecting 0 or 1 row (`null` on 0, error on >1). |
 | `Tx.scalar` | fn | `pub fn Tx.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T fails SqlError` | Executes a single-column scalar query inside this transaction. |
 | `Tx.scalar_opt` | fn | `pub fn Tx.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam>): T? fails SqlError` | Executes an optional scalar query inside this transaction. |
+| `Statement` | ref struct | `pub ref struct Statement` | Reusable compiled SQL statement borrowing its `Connection`, `Tx`, or `Savepoint`. |
+| `Rows` | ref struct | `pub ref struct Rows` | Streaming forward-only row cursor borrowing a prepared `Statement`. |
+| `Connection.prepare` | fn | `pub fn Connection.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` borrowing `self`. |
+| `Tx.prepare` | fn | `pub fn Tx.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` inside this active transaction. |
+| `Statement.exec` | fn | `pub fn Statement.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared statement with `params` and returns affected row count. |
+| `Statement.query_rows` | fn | `pub fn Statement.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared statement and materializes all returned rows. |
+| `Statement.query` | fn | `pub fn Statement.query<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): ArrayList<T> fails SqlError` | Executes this prepared statement and maps all returned rows into `T`. |
+| `Statement.query_one` | fn | `pub fn Statement.query_one<T: meta::Record>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this prepared statement expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `Statement.scalar` | fn | `pub fn Statement.scalar<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T fails SqlError` | Executes this prepared statement expecting 1 row with 1 column decoded as `T`. |
+| `Statement.scalar_opt` | fn | `pub fn Statement.scalar_opt<T: SqlDecode>(self: &mut Self, params: Slice<SqlParam>): T? fails SqlError` | Executes this prepared statement expecting 0 or 1 row with 1 nullable column decoded as `T?`. |
+| `Statement.cursor` | fn | `pub fn Statement.cursor(self: &mut Self, params: Slice<SqlParam>): Rows fails SqlError from self` | Binds `params` and opens a streaming `Rows` cursor borrowing `self`. |
+| `Rows.next` | fn | `pub fn Rows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from the streaming cursor (`null` when exhausted). |
+| `Rows.next_as` | fn | `pub fn Rows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError` | Fetches the next row from the streaming cursor and decodes it directly into `T`. |
+| `Savepoint` | ref struct | `pub ref struct Savepoint impl SqlExecutor` | RAII nested transaction savepoint borrowing its parent `Tx`. |
+| `Tx.savepoint` | fn | `pub fn Tx.savepoint(self: &mut Self, name: StringView): Savepoint fails SqlError from self` | Opens a named nested savepoint inside this active transaction. |
+| `Savepoint.release` | fn | `pub fn Savepoint.release(self: &mut Self) fails SqlError` | Commits/releases this savepoint into its parent transaction. |
+| `Savepoint.rollback` | fn | `pub fn Savepoint.rollback(self: &mut Self) fails SqlError` | Explicitly rolls back changes made since this savepoint was created. |
+| `Savepoint.dialect` | fn | `pub fn Savepoint.dialect(self: &Self): Dialect` | Returns the active SQL dialect. |
+| `Savepoint.exec_sv` | fn | `pub fn Savepoint.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes parameterized raw SQL inside this savepoint (`SqlExecutor` conformance). |
+| `Savepoint.query_rows_sv` | fn | `pub fn Savepoint.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows inside this savepoint (`SqlExecutor` conformance). |
+| `Savepoint.prepare` | fn | `pub fn Savepoint.prepare(self: &mut Self, sql: StringView): Statement fails SqlError from self` | Compiles `sql` into a reusable `Statement` inside this active savepoint. |
+| `Savepoint.exec` | fn | `pub fn Savepoint.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement inside this savepoint. |
+| `Savepoint.exec_stmt` | fn | `pub fn Savepoint.exec_stmt(self: &mut Self, stmt: &SqlStatement): u64 fails SqlError` | Executes an inspectable `SqlStatement` inside this savepoint. |
+| `Savepoint.query` | fn | `pub fn Savepoint.query<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | Executes a query inside this savepoint and maps all rows to struct `T`. |
+| `Savepoint.query_one` | fn | `pub fn Savepoint.query_one<T: meta::Record>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes a query inside this savepoint expecting 0 or 1 row (`null` on 0, `multiple_rows` on >1). |
+| `Savepoint.scalar` | fn | `pub fn Savepoint.scalar<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T fails SqlError` | Executes a single-column scalar query inside this savepoint. |
+| `Savepoint.scalar_opt` | fn | `pub fn Savepoint.scalar_opt<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): T? fails SqlError` | Executes an optional scalar query inside this savepoint. |
 
 ## `std::sql::error`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `SqlErrorKind` | enum | `pub enum SqlErrorKind impl Eq` | Portable SQL failure category; driver-specific details remain on `SqlError`. |
-| `SqlErrorKind.eq` | fn | `pub fn SqlErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `SqlErrorKind`. |
+| `SqlErrorKind:` | enum | `pub enum SqlErrorKind: u8` | Portable SQL failure category; driver-specific details remain on `SqlError`. |
 | `SqlErrorKind.summary` | fn | `pub fn SqlErrorKind.summary(self: &Self): StringView` | Returns a stable human-readable summary for `kind`. |
 | `SqlError` | struct | `pub struct SqlError impl Eq, fmt::Describe` | Rich SQL failure carrying portable `kind`, engine error `code`, and optional `detail`. |
 | `SqlError.of` | fn | `pub fn SqlError.of(kind: SqlErrorKind): Self` | Constructs a `SqlError` with no driver code and the default kind message. |
@@ -4005,20 +4083,49 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `is_odbc_available` | fn | `pub fn is_odbc_available(): bool` | Returns `true` when an OS ODBC driver manager (`odbc32.dll` / `libodbc.so.2`) can be loaded. |
-| `OdbcConn` | struct | `pub struct OdbcConn` | Dynamic ODBC 3.8 connection for SQL Server, PostgreSQL, MySQL, and compatible drivers. |
+| `OdbcConn` | struct | `pub struct OdbcConn impl unsafe Transfer` | Dynamic ODBC 3.8 connection for SQL Server, PostgreSQL, MySQL, and compatible drivers. |
 | `OdbcConn.connect` | fn | `pub fn OdbcConn.connect<ref S: Text>(conn_str: S, dialect: Dialect): OdbcConn fails SqlError` | Connects to an ODBC data source with connection string `conn_str` and SQL `dialect`. |
 | `OdbcConn.dialect` | fn | `pub fn OdbcConn.dialect(self: &Self): Dialect` | Returns the configured SQL dialect of this ODBC connection. |
 | `OdbcConn.exec` | fn | `pub fn OdbcConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized ODBC statement and returns affected row count (`SQLRowCount`). |
 | `OdbcConn.query_rows` | fn | `pub fn OdbcConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized ODBC query and materializes all returned rows. |
+| `OdbcStmt` | ref struct | `pub ref struct OdbcStmt` | Reusable prepared ODBC statement handle borrowing its `OdbcConn` (`SQLFreeHandle` on drop). |
+| `OdbcRows` | ref struct | `pub ref struct OdbcRows` | Streaming row cursor over a prepared ODBC statement (`SQLFreeStmt(SQL_CLOSE)` on drop). |
+| `OdbcConn.prepare` | fn | `pub fn OdbcConn.prepare(self: &mut Self, sql: StringView): OdbcStmt fails SqlError from self` | Compiles `sql` into a reusable `OdbcStmt` borrowing `self`. |
+| `OdbcStmt.exec` | fn | `pub fn OdbcStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared ODBC statement and returns affected row count. |
+| `OdbcStmt.query_rows` | fn | `pub fn OdbcStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared ODBC statement and materializes all returned rows. |
+| `OdbcStmt.cursor` | fn | `pub fn OdbcStmt.cursor(self: &mut Self, params: Slice<SqlParam>): OdbcRows fails SqlError from self` | Executes this prepared ODBC statement with `params` and returns a streaming row cursor. |
+| `OdbcRows.next` | fn | `pub fn OdbcRows.next(self: &mut Self): Row? fails SqlError` | Fetches the next row from this ODBC cursor, returning `null` after the last row. |
 | `OdbcConn.begin_tx` | fn | `pub fn OdbcConn.begin_tx(self: &mut Self) fails SqlError` | Disables ODBC autocommit to start an explicit transaction. |
 | `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction and re-enables autocommit. |
 | `OdbcConn.rollback_tx` | fn | `pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back the current ODBC transaction and re-enables autocommit. |
+
+## `std::sql::pool`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `PoolConfig` | struct | `pub struct PoolConfig` | Configuration options for `sql::Pool`. |
+| `PoolConfig.default` | fn | `pub fn PoolConfig.default(): PoolConfig` | Returns recommended default pool configuration (`max_size: 8`, `acquire_timeout: 5s`, `sqlite_busy_timeout_ms: 5000`, `sqlite_wal: true`). |
+| `Pool` | struct | `pub struct Pool impl unsafe Share, unsafe Transfer` | Thread-safe, clonable handle to a bounded pool of SQL `Connection`s. |
+| `PooledConn` | struct | `pub struct PooledConn impl SqlExecutor` | Checked-out connection lease returned by `Pool.acquire()`. |
+| `Pool.sqlite` | fn | `pub fn Pool.sqlite(path: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe SQLite connection pool backed by database file `path`. |
+| `Pool.sqlite_memory` | fn | `pub fn Pool.sqlite_memory(cfg: PoolConfig): Pool fails SqlError` | Opens an in-memory SQLite connection pool backed by a single shared `:memory:` database. |
+| `Pool.odbc` | fn | `pub fn Pool.odbc(conn_str: StringView, dialect: Dialect, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe ODBC connection pool for `conn_str` and `dialect`. |
+| `Pool.clone` | fn | `pub fn Pool.clone(self: &Self): Pool` | Clones a handle pointing to the same underlying connection pool. |
+| `Pool.acquire` | fn | `pub fn Pool.acquire(self: &Self): PooledConn fails SqlError` | Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`. |
+| `Pool.idle_count` | fn | `pub fn Pool.idle_count(self: &Self): usize` | Returns the number of currently idle connections buffered in the pool. |
+| `Pool.active_count` | fn | `pub fn Pool.active_count(self: &Self): usize` | Returns the number of connections currently checked out (`PooledConn` handles alive). |
+| `Pool.close` | fn | `pub fn Pool.close(self: &Self)` | Marks the pool closed, closes all currently idle connections, and wakes any waiting callers. |
+| `PooledConn.conn` | fn | `pub fn PooledConn.conn(self: &mut Self): &mut Connection from self` | Borrows the checked-out `Connection` mutably (`begin`, `prepare`, `savepoint`, raw SQL). |
+| `PooledConn.discard_conn` | fn | `pub fn PooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed rather than returned to the idle pool when dropped. |
+| `PooledConn.dialect` | fn | `pub fn PooledConn.dialect(self: &Self): Dialect` | Returns the active backend SQL dialect for this checked-out connection. |
+| `PooledConn.exec_sv` | fn | `pub fn PooledConn.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement on the checked-out connection. |
+| `PooledConn.query_rows_sv` | fn | `pub fn PooledConn.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw `Row` objects on the checked-out connection. |
 
 ## `std::sql::sqlite`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `SqliteConn` | struct | `pub struct SqliteConn` | Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`). |
+| `SqliteConn` | struct | `pub struct SqliteConn impl unsafe Transfer` | Safe RAII SQLite3 database connection (single handle; closed on drop via `sqlite3_close_v2`). |
 | `SqliteConn.open_memory` | fn | `pub fn SqliteConn.open_memory(): SqliteConn fails SqlError` | Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout. |
 | `SqliteConn.open` | fn | `pub fn SqliteConn.open<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens or creates a SQLite3 database file at `path` (read/write, 5s busy timeout). |
 | `SqliteConn.open_readonly` | fn | `pub fn SqliteConn.open_readonly<ref P: PathLike>(path: P): SqliteConn fails SqlError` | Opens an existing SQLite3 database file at `path` in read-only mode. |
@@ -4027,8 +4134,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `sqlite_version` | fn | `pub fn sqlite_version(): String` | Returns the vendored SQLite version string (e.g. |
 | `SqliteConn.exec` | fn | `pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`). |
 | `SqliteConn.query_rows` | fn | `pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes a parameterized SQLite query and materializes all returned rows. |
+| `SqliteStmt` | ref struct | `pub ref struct SqliteStmt` | Reusable prepared SQLite statement borrowing its `SqliteConn` (`sqlite3_finalize` on drop). |
+| `SqliteRows` | ref struct | `pub ref struct SqliteRows` | Streaming row cursor over a prepared SQLite statement (`sqlite3_reset` on drop or completion). |
+| `SqliteConn.prepare` | fn | `pub fn SqliteConn.prepare(self: &mut Self, sql: StringView): SqliteStmt fails SqlError from self` | Compiles `sql` into a reusable `SqliteStmt` borrowing `self`. |
+| `SqliteStmt.exec` | fn | `pub fn SqliteStmt.exec(self: &mut Self, params: Slice<SqlParam>): u64 fails SqlError` | Executes this prepared SQLite statement with `params` and returns affected row count. |
+| `SqliteStmt.query_rows` | fn | `pub fn SqliteStmt.query_rows(self: &mut Self, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Executes this prepared SQLite statement and materializes all returned rows. |
+| `SqliteStmt.cursor` | fn | `pub fn SqliteStmt.cursor(self: &mut Self, params: Slice<SqlParam>): SqliteRows fails SqlError from self` | Binds `params` and opens a streaming row cursor borrowing `self`. |
+| `SqliteRows.next` | fn | `pub fn SqliteRows.next(self: &mut Self): Row? fails SqlError` | Advances the SQLite cursor to the next row, returning `null` after the last row. |
 | `SqliteConn.exec_raw` | fn | `pub fn SqliteConn.exec_raw(self: &mut Self, csql: &CString) fails SqlError` | Executes an unparameterized SQLite control command (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`). |
 | `SqliteConn.begin_tx` | fn | `pub fn SqliteConn.begin_tx(self: &mut Self) fails SqlError` | Begins a write-safe SQLite transaction (`BEGIN IMMEDIATE`). |
+| `SqliteConn.begin_deferred_tx` | fn | `pub fn SqliteConn.begin_deferred_tx(self: &mut Self) fails SqlError` | Begins a read-deferred SQLite transaction (`BEGIN DEFERRED`). |
 | `SqliteConn.commit_tx` | fn | `pub fn SqliteConn.commit_tx(self: &mut Self) fails SqlError` | Commits an active SQLite transaction (`COMMIT`). |
 | `SqliteConn.rollback_tx` | fn | `pub fn SqliteConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back an active SQLite transaction (`ROLLBACK`). |
 
@@ -4036,8 +4151,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `SortDir` | enum | `pub enum SortDir impl Eq` | Sort ordering direction for `SelectQuery.order_by`. |
-| `SortDir.eq` | fn | `pub fn SortDir.eq(self: &Self, other: &Self): bool` | Equality check for `SortDir`. |
+| `SortDir:` | enum | `pub enum SortDir: u8` | Sort ordering direction for `SelectQuery.order_by`. |
 | `SelectQuery` | struct | `pub struct SelectQuery<T: meta::Record>` | Composable single-table `SELECT` builder with verified column names and inspectable SQL. |
 | `select` | fn | `pub fn select<T: meta::Record>(): SelectQuery<T> fails SqlError` | Creates a new `SelectQuery<T>` for a `@sql::Table` model struct. |
 | `SelectQuery.where_eq` | fn | `pub fn SelectQuery.where_eq<ref S: Text>(self: &mut Self, field: S, val: SqlParam) fails SqlError` | Adds `col = ?` after checking that `field` exists on `T`. |
@@ -4095,18 +4209,22 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `exec_update_all` | fn | `pub fn exec_update_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &UpdateQuery<T> ): u64 fails SqlError` | Executes an `UpdateQuery<T>` allowing an empty `WHERE` clause (deliberate full-table update). |
 | `exec_delete` | fn | `pub fn exec_delete<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &DeleteQuery<T>): u64 fails SqlError` | Executes a filtered `DeleteQuery<T>` returning affected rows (refuses empty `WHERE`). |
 | `exec_delete_all` | fn | `pub fn exec_delete_all<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, q: &DeleteQuery<T> ): u64 fails SqlError` | Executes a `DeleteQuery<T>` allowing an empty `WHERE` clause (deliberate full-table delete). |
+| `insert_sql` | fn | `pub fn insert_sql<T: meta::Record>(dialect: Dialect, value: &T, skip_auto_inc: bool,): SqlStatement fails SqlError` | Builds an `INSERT INTO <table> (...) VALUES (...)` `SqlStatement` from `value`. |
+| `insert` | fn | `pub fn insert<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts all fields of `value` into its `@sql::Table` and returns the affected row count (`1`). |
+| `insert_auto` | fn | `pub fn insert_auto<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts `value` into its `@sql::Table`, skipping `@sql::AutoIncrement` fields so the database assigns keys. |
 
 ## `std::sql::value`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Dialect` | enum | `pub enum Dialect impl Eq` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
-| `Dialect.eq` | fn | `pub fn Dialect.eq(self: &Self, other: &Self): bool` | Equality check for `Dialect`. |
+| `Dialect:` | enum | `pub enum Dialect: u8` | Target SQL dialect controlling identifier quoting and pagination SQL generation. |
 | `Dialect.quote_ident` | fn | `pub fn Dialect.quote_ident(self: &Self, name: StringView): String` | Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes. |
 | `Table` | ref struct | `pub ref struct Table` | Marks a struct with its SQL table name (`@sql::Table { name: "players" }`). |
 | `PrimaryKey` | struct | `pub struct PrimaryKey` | Marks the primary-key field on a `@sql::Table` struct (`@sql::PrimaryKey`). |
 | `Column` | ref struct | `pub ref struct Column` | Overrides the SQL column name for a struct field (`@sql::Column { name: "motd" }`). |
 | `DenyExtraColumns` | struct | `pub struct DenyExtraColumns` | Causes `decode_row<T>` to fail with `SqlErrorKind.extra_column` when unmapped columns appear. |
+| `AutoIncrement` | struct | `pub struct AutoIncrement` | Marks a database-generated field (for example an `INTEGER PRIMARY KEY` identity column) skipped by `table::insert_auto`. |
+| `decode_enum` | fn | `pub fn decode_enum<E, I: SqlDecode, F: Fn(I): E?>(val: &SqlValue, from_raw: F): E fails SqlError` | Decodes an integer-backed fieldless enum from a SQL cell via its backing integer `I` and `from_raw`. |
 | `SqlValue` | enum | `pub enum SqlValue` | Normalized cell value read from a database result set. |
 | `SqlParam` | enum | `pub enum SqlParam` | Owned parameter value bound cleanly to `?` placeholders across SQLite and ODBC. |
 | `SqlParam.clone_param` | fn | `pub fn SqlParam.clone_param(self: &Self): SqlParam` | Clones a `SqlParam`. |
@@ -4510,6 +4628,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LZ4F_HEADER_SIZE_MIN:` | const | `pub const LZ4F_HEADER_SIZE_MIN: c_int = 7` | Binding of the C constant `LZ4F_HEADER_SIZE_MIN`. |
 | `LZ4F_HEADER_SIZE_MAX:` | const | `pub const LZ4F_HEADER_SIZE_MAX: c_int = 19` | Binding of the C constant `LZ4F_HEADER_SIZE_MAX`. |
 | `LZ4F_MAGICNUMBER:` | const | `pub const LZ4F_MAGICNUMBER: c_uint = 407708164` | Binding of the C constant `LZ4F_MAGICNUMBER`. |
+
+## `std::sys::vendor::nghttp2`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `nghttp2_ssize` | type | `pub type nghttp2_ssize = c_ptrdiff` | Binding of the C type `nghttp2_ssize`. |
+| `nghttp2_info` | c struct | `pub c struct nghttp2_info` | Binding of the C type `nghttp2_info`. |
+| `nghttp2_nv` | c struct | `pub c struct nghttp2_nv` | Binding of the C type `nghttp2_nv`. |
+| `nghttp2_frame_hd` | c struct | `pub c struct nghttp2_frame_hd` | Binding of the C type `nghttp2_frame_hd`. |
+| `nghttp2_data_source_read_callback2` | type | `pub type nghttp2_data_source_read_callback2 = extern C fn(nghttp2_session*?, i32, u8*?, c_size, u32*?, nghttp2_data_source*?, void*?): nghttp2_ssize` | Binding of the C type `nghttp2_data_source_read_callback2`. |
+| `nghttp2_data_provider2` | c struct | `pub c struct nghttp2_data_provider2` | Binding of the C type `nghttp2_data_provider2`. |
+| `nghttp2_data` | c struct | `pub c struct nghttp2_data` | Binding of the C type `nghttp2_data`. |
+| `nghttp2_priority_spec` | c struct | `pub c struct nghttp2_priority_spec` | Binding of the C type `nghttp2_priority_spec`. |
+| `nghttp2_headers` | c struct | `pub c struct nghttp2_headers` | Binding of the C type `nghttp2_headers`. |
+| `nghttp2_priority` | c struct | `pub c struct nghttp2_priority` | Binding of the C type `nghttp2_priority`. |
+| `nghttp2_rst_stream` | c struct | `pub c struct nghttp2_rst_stream` | Binding of the C type `nghttp2_rst_stream`. |
+| `nghttp2_settings_entry` | c struct | `pub c struct nghttp2_settings_entry` | Binding of the C type `nghttp2_settings_entry`. |
+| `nghttp2_settings` | c struct | `pub c struct nghttp2_settings` | Binding of the C type `nghttp2_settings`. |
+| `nghttp2_push_promise` | c struct | `pub c struct nghttp2_push_promise` | Binding of the C type `nghttp2_push_promise`. |
+| `nghttp2_ping` | c struct | `pub c struct nghttp2_ping` | Binding of the C type `nghttp2_ping`. |
+| `nghttp2_goaway` | c struct | `pub c struct nghttp2_goaway` | Binding of the C type `nghttp2_goaway`. |
+| `nghttp2_window_update` | c struct | `pub c struct nghttp2_window_update` | Binding of the C type `nghttp2_window_update`. |
+| `nghttp2_extension` | c struct | `pub c struct nghttp2_extension` | Binding of the C type `nghttp2_extension`. |
+| `nghttp2_on_frame_recv_callback` | type | `pub type nghttp2_on_frame_recv_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int` | Binding of the C type `nghttp2_on_frame_recv_callback`. |
+| `nghttp2_on_data_chunk_recv_callback` | type | `pub type nghttp2_on_data_chunk_recv_callback = extern C fn(nghttp2_session*?, u8, i32, (const u8*)?, c_size, void*?): c_int` | Binding of the C type `nghttp2_on_data_chunk_recv_callback`. |
+| `nghttp2_on_stream_close_callback` | type | `pub type nghttp2_on_stream_close_callback = extern C fn(nghttp2_session*?, i32, u32, void*?): c_int` | Binding of the C type `nghttp2_on_stream_close_callback`. |
+| `nghttp2_on_begin_headers_callback` | type | `pub type nghttp2_on_begin_headers_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, void*?): c_int` | Binding of the C type `nghttp2_on_begin_headers_callback`. |
+| `nghttp2_on_header_callback` | type | `pub type nghttp2_on_header_callback = extern C fn(nghttp2_session*?, (const nghttp2_frame*)?, (const u8*)?, c_size, (const u8*)?, c_size, u8, void*?): c_int` | Binding of the C type `nghttp2_on_header_callback`. |
+| `NGHTTP2_VERSION_NUM:` | const | `pub const NGHTTP2_VERSION_NUM: c_int = 82432` | Binding of the C constant `NGHTTP2_VERSION_NUM`. |
+| `NGHTTP2_CLIENT_MAGIC_LEN:` | const | `pub const NGHTTP2_CLIENT_MAGIC_LEN: c_int = 24` | Binding of the C constant `NGHTTP2_CLIENT_MAGIC_LEN`. |
 
 ## `std::sys::vendor::ngtcp2`
 
