@@ -3,6 +3,8 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+- **`std::collection::{Store, Handle}` Complete (`R5.11`, 2026-12-04):**
+  - Implemented `std::collection::store::{Store, Handle, StoreEntry, StoreEntryMut, StoreIter, StoreIterMut, StoreHandles}` with process-unique `u64` store identity (`Atomic<u64>`), `u32` index/generation, slot retirement at `u32::MAX`, `get_two_mut` / `try_get_two_mut` (`TwoMut<T>`), `with_first_generation` exhaustion testing, `AllocRef` + `try_*` twins, and promoted `tests/ergonomics/scene_graph/` (bringing ergonomics corpus to **9/10** natural, `0` source workarounds).
 - **Game-Dev Ergonomics `GE.1`–`GE.4` Complete (2026-12-03):**
   - Added `TwoMut<T>`, `slice::get_two_mut` / `try_get_two_mut`, sealed `SliceMut.{split_first_mut, split_last_mut, split_at_mut, get_two_mut, try_get_two_mut}`, `ArrayList.{get_two_mut, try_get_two_mut}`, fixed `&mut` field reborrows through `&mut RefStruct` / `own RefStruct`, and fixed Clynx frontend `preserve_type_metadata` const-array length preservation.
   - Implemented Field-Scoped Method Receivers (`D-C118`, `GE.2`): same-module fixpoint inference + `.{...}` syntax, `E0201`/`E0102` checks, interface hash, `crux fmt` & `fmt-cx` support, `W0929` lint, LSP hover + code actions (`"Write inferred receiver view"`, `"Narrow receiver view"`), and `borrow-model` seeds (`0 unsound`).

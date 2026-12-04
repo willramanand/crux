@@ -1,7 +1,8 @@
-/// Growable collections (R5.4a, R5.10, R5c): `ArrayList<T>`, `Deque<T>`, `BinaryHeap<T>`,
-/// `BitSet`, `Map<K, V>`, and `Set<T>`. Each allocating container stores its allocator as an
-/// `AllocRef` (`.new()` for the global heap, `.using(a)` for custom allocators) and separates
-/// panicking calls (`push` / `insert` / `reserve`) from `try_* fails AllocError` twins.
+/// Growable collections (R5.4a, R5.10, R5.11, R5c): `ArrayList<T>`, `Deque<T>`, `BinaryHeap<T>`,
+/// `BitSet`, `Map<K, V>`, `Set<T>`, `OrderedMap<K, V>`, `OrderedSet<T>`, `Store<T>`, and
+/// `Handle<T>`. Each allocating container stores its allocator as an `AllocRef` (`.new()` for
+/// the global heap, `.using(a)` for custom allocators) and separates panicking calls (`push` /
+/// `insert` / `reserve`) from `try_* fails AllocError` twins.
 module std::collection;
 
 pub import std::collection::binary_heap::BinaryHeap;
@@ -62,3 +63,10 @@ pub import std::collection::inline_list::Full;
 pub import std::collection::fixed_bit_set::FixedBitSet;
 pub import std::collection::fixed_bit_set::FixedBitSetIter;
 pub import std::collection::small_list::SmallList;
+pub import std::collection::store::Handle;
+pub import std::collection::store::Store;
+pub import std::collection::store::StoreEntry;
+pub import std::collection::store::StoreEntryMut;
+pub import std::collection::store::StoreHandles;
+pub import std::collection::store::StoreIter;
+pub import std::collection::store::StoreIterMut;

@@ -13,7 +13,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
-- `std::collection` (56 items, `stdlib/std/collection.cx`)
+- `std::collection` (63 items, `stdlib/std/collection.cx`)
 - `std::collection::array_list` (62 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
@@ -26,6 +26,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::ordered_map` (48 items, `stdlib/std/collection/ordered_map.cx`)
 - `std::collection::ordered_set` (47 items, `stdlib/std/collection/ordered_set.cx`)
 - `std::collection::small_list` (38 items, `stdlib/std/collection/small_list.cx`)
+- `std::collection::store` (43 items, `stdlib/std/collection/store.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
 - `std::compress::lz4` (31 items, `stdlib/std/compress/lz4.cx`)
@@ -232,6 +233,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FixedBitSet` | re-export | `pub import std::collection::fixed_bit_set::FixedBitSet` |  |
 | `FixedBitSetIter` | re-export | `pub import std::collection::fixed_bit_set::FixedBitSetIter` |  |
 | `SmallList` | re-export | `pub import std::collection::small_list::SmallList` |  |
+| `Handle` | re-export | `pub import std::collection::store::Handle` |  |
+| `Store` | re-export | `pub import std::collection::store::Store` |  |
+| `StoreEntry` | re-export | `pub import std::collection::store::StoreEntry` |  |
+| `StoreEntryMut` | re-export | `pub import std::collection::store::StoreEntryMut` |  |
+| `StoreHandles` | re-export | `pub import std::collection::store::StoreHandles` |  |
+| `StoreIter` | re-export | `pub import std::collection::store::StoreIter` |  |
+| `StoreIterMut` | re-export | `pub import std::collection::store::StoreIterMut` |  |
 
 ## `std::collection::array_list`
 
@@ -828,6 +836,54 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SmallList.index` | fn | `pub fn SmallList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics unless `i < len()`. |
 | `SmallList.index_mut` | fn | `pub fn SmallList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics unless `i < len()`. |
 | `SmallList.destroy_empty` | fn | `pub fn SmallList.destroy_empty(self: Self)` | Consumes an empty `SmallList` (required for linear `T`), freeing any heap block. |
+
+## `std::collection::store`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Handle` | struct | `pub struct Handle<T> impl ops::Eq, hash::Hash` | A checked, copyable identifier for one item in a `Store<T>`. |
+| `Handle.index` | fn | `pub fn Handle.index(self: Self): u32` | The slot index encoded in this handle (unique only alongside `store_id` and `generation`). |
+| `Handle.generation` | fn | `pub fn Handle.generation(self: Self): u32` | The generation counter encoded in this handle. |
+| `Handle.store_id` | fn | `pub fn Handle.store_id(self: Self): u64` | The owning `Store<T>` identity encoded in this handle. |
+| `Handle.eq` | fn | `pub fn Handle.eq(self: &Self, other: &Self): bool` | Value equality across store id, index, and generation. |
+| `Handle.hash` | fn | `pub fn Handle.hash(self: &Self, state: &mut SipHash13)` | Feeds store id, index, and generation into `state`. |
+| `Store` | struct | `pub struct Store<T>` | An owning generational slot container paired with copyable `Handle<T>` tokens (spec section 6). |
+| `Store.new` | fn | `pub fn Store.new(): Self` | An empty store on the global heap; nothing is allocated until the first insert. |
+| `Store.using` | fn | `pub fn Store.using(allocator: AllocRef): Self` | An empty store backed by `allocator` (moved in); nothing is allocated yet. |
+| `Store.with_first_generation` | fn | `pub fn Store.with_first_generation(generation: u32): Self` | An empty store on the global heap whose newly allocated slots begin at generation `generation`. |
+| `Store.with_first_generation_in` | fn | `pub fn Store.with_first_generation_in(generation: u32, allocator: AllocRef): Self` | An empty store backed by `allocator` whose newly allocated slots begin at `generation`. |
+| `Store.with_capacity` | fn | `pub fn Store.with_capacity(capacity: usize): Self` | An empty store on the global heap preallocated for at least `capacity` slots. |
+| `Store.try_with_capacity` | fn | `pub fn Store.try_with_capacity(capacity: usize): Self fails AllocError` | `Store.with_capacity`, returning `AllocError` instead of panicking on allocation failure. |
+| `Store.with_capacity_in` | fn | `pub fn Store.with_capacity_in(capacity: usize, allocator: AllocRef): Self` | An empty store backed by `allocator` preallocated for at least `capacity` slots. |
+| `Store.try_with_capacity_in` | fn | `pub fn Store.try_with_capacity_in(capacity: usize, allocator: AllocRef): Self fails AllocError` | `Store.with_capacity_in`, returning `AllocError` instead of panicking. |
+| `Store.id` | fn | `pub fn Store.id(self: &Self): u64` | The process-unique identity of this store. |
+| `Store.len` | fn | `pub fn Store.len(self: &Self): usize` | The number of live items stored. |
+| `Store.is_empty` | fn | `pub fn Store.is_empty(self: &Self): bool` | True when no live items are stored (`len() == 0`). |
+| `Store.capacity` | fn | `pub fn Store.capacity(self: &Self): usize` | Total backing slot capacity allocated without resizing (including retired slots). |
+| `Store.retired_count` | fn | `pub fn Store.retired_count(self: &Self): usize` | The number of permanently retired slots whose generation reached `u32::MAX`. |
+| `Store.allocator` | fn | `pub fn Store.allocator(self: &Self): &AllocRef from self` | The allocator this store uses. |
+| `Store.try_reserve` | fn | `pub fn Store.try_reserve(self: &mut Self, additional: usize) fails AllocError` | Ensures room for at least `additional` further inserts without another allocation. |
+| `Store.reserve` | fn | `pub fn Store.reserve(self: &mut Self, additional: usize)` | `try_reserve`; stops the program when the allocator fails (D830). |
+| `Store.contains` | fn | `pub fn Store.contains(self: &Self, handle: Handle<T>): bool` | Returns `true` when `handle` points to a currently live item in this store. |
+| `Store.try_insert` | fn | `pub fn Store.try_insert(self: &mut Self, value: T): Handle<T> fails AllocError` | Inserts `value` and returns its `Handle<T>`. |
+| `Store.insert` | fn | `pub fn Store.insert(self: &mut Self, value: T): Handle<T>` | Inserts `value` and returns its `Handle<T>`; stops the program on allocation failure (D830). |
+| `Store.get` | fn | `pub fn Store.get(self: &Self, handle: Handle<T>): &T? from self` | Returns a shared reference to the item identified by `handle`, or `null` if stale or foreign. |
+| `Store.get_mut` | fn | `pub fn Store.get_mut(self: &mut Self, handle: Handle<T>): &mut T? from self` | Returns an exclusive reference to the item identified by `handle`, or `null` if stale or foreign. |
+| `Store.try_get_two_mut` | fn | `pub fn Store.try_get_two_mut(self: &mut Self, a: Handle<T>, b: Handle<T>): slice::TwoMut<T>? from self` | Returns simultaneous exclusive references to two distinct live items (`a != b`), or `null` if either handle is stale/foreign or both name the same slot. |
+| `Store.get_two_mut` | fn | `pub fn Store.get_two_mut(self: &mut Self, a: Handle<T>, b: Handle<T>): slice::TwoMut<T> from self` | Returns simultaneous exclusive references to two distinct live items (`a` and `b`); panics if either handle is stale/foreign or both name the same slot. |
+| `Store.remove` | fn | `pub fn Store.remove(self: &mut Self, handle: Handle<T>): T?` | Removes and returns the item for `handle`, or `null` if stale or foreign. |
+| `Store.clear` | fn | `pub fn Store.clear(self: &mut Self)` | Removes and drops every live item, advancing (or retiring) each slot's generation so existing handles become stale. |
+| `StoreEntry` | ref struct | `pub ref struct StoreEntry<T>` | One live `(handle, &value)` pair yielded by `Store.iter`. |
+| `StoreEntryMut` | ref struct | `pub ref struct StoreEntryMut<T>` | One live `(handle, &mut value)` pair yielded by `Store.iter_mut`. |
+| `StoreIter` | ref struct | `pub ref struct StoreIter<T> impl iter::Iterator` | Iterator over live entries `(Handle<T>, &T)` of a `Store<T>` (`Store.iter`). |
+| `StoreIter.next` | fn | `pub fn StoreIter.next(self: &mut Self): StoreEntry<T>? from self.slots` | Yields the next live `(handle, &value)` entry, or `null` at the end. |
+| `StoreIterMut` | ref struct | `pub ref struct StoreIterMut<T> impl iter::Iterator` | Iterator over live writable entries `(Handle<T>, &mut T)` of a `Store<T>` (`Store.iter_mut`). |
+| `StoreIterMut.next` | fn | `pub fn StoreIterMut.next(self: &mut Self): StoreEntryMut<T>? from self.slots` | Yields the next live `(handle, &mut value)` entry, or `null` at the end. |
+| `StoreHandles` | ref struct | `pub ref struct StoreHandles<T> impl iter::Iterator` | Iterator over handles of all live items in a `Store<T>` (`Store.handles`). |
+| `StoreHandles.next` | fn | `pub fn StoreHandles.next(self: &mut Self): Handle<T>?` | Yields the next live `Handle<T>`, or `null` at the end. |
+| `Store.iter` | fn | `pub fn Store.iter(self: &Self): StoreIter<T> from self` | Iterates every live `(handle, &value)` entry in slot order, borrowing the store. |
+| `Store.iter_mut` | fn | `pub fn Store.iter_mut(self: &mut Self): StoreIterMut<T> from self` | Iterates every live `(handle, &mut value)` entry in slot order, borrowing the store exclusively. |
+| `Store.handles` | fn | `pub fn Store.handles(self: &Self): StoreHandles<T> from self` | Iterates every live `Handle<T>` in slot order without holding a loan past handle copy. |
 
 ## `std::compress`
 

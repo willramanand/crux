@@ -1272,7 +1272,7 @@ Each step: spec lines, parser + checker + lowering, formatter, grammars, LSP, ma
       verification (0 / 1 / N, `own T` order, no allocator calls in IR); C variadic calls = V1 with C interop M3
       (core done R5.8a, tooling R5.8b: fmt-cx, tree-sitter + Zed pin, LSP hover / signature help, fuzz seeds;
       notes r5-alloc-collections.md `### R5.8a` / `### R5.8b`; `own T` order = debt R5.8a)
-- [ ] `Store<T>` / `Handle<T>` (spec §6 Handles; Rhift R5-2): checked handle store, generation-exhaustion tests (rhift-design.md §7)
+- [x] `Store<T>` / `Handle<T>` (spec §6 Handles; Rhift R5-2, R5.11): `std::collection::{Store, Handle}` with process-unique `u64` store id (`D961`), `u32` generation, permanent slot retirement at `0xFFFFFFFF`, `with_first_generation`, `try_*` / `AllocRef`, `get_two_mut` / `try_get_two_mut`, iterators, generation-exhaustion + leak/Failing tests, and `scene_graph` ergonomics promotion.
 - [x] Rhift G1 gate needs: R5-1, R5-3, R5-4 (rhift-design.md §7) met at R5.7 (Allocator / AllocRef / Arena,
       ArrayList, String; D840 soundness fix R5.7b)
 

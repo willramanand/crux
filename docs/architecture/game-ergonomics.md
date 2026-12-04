@@ -78,7 +78,7 @@ Per pattern (NOTES.md first lines):
 |---|---|---|---|---|---|---|---|
 | ecs_two_stores | yes (GE.2) | - | 0 | 0 | 35 / 35 / 19 / 20 | Rust rejects (E0502) | GE.2 (`world.position_edit()` + `world.velocity_view()`) |
 | pairwise_collision | no | E0202 | 0 std split (`slice::get_two_mut`; natural E0202) | 0 | 25 / 31 / 18 / 14 | yes E0499 (has `split_at_mut`) | GE.1 (`slice::get_two_mut`) landed |
-| scene_graph | no | E0901 | 1 hand-written store (60 lines) | 0 | 14 / 75 / 47 / 44 | std none either | R5 std `Store<T>` / `Handle<T>`; GE.1 handle pair |
+| scene_graph | yes (R5.11) | - | 0 (`std::collection::{Store, Handle}` + `get_two_mut`) | 0 | 30 / 30 / 47 / 44 | std none either | R5.11 `Store<T>` / `Handle<T>` landed |
 | event_queue | yes (GE.2) | - | 0 | 0 | 61 / 61 / 26 / 32 | Rust rejects (E0499) | GE.2 (`world.emit()` field-scoped receiver) |
 | frame_pipeline | yes | - | 0 | 0 | - / 51 / 23 / 18 | - | none |
 | particle_pool | yes | - | 0 | 1 | - / 67 / 36 / 38 | same unsafe | lane B `Uninit.assume_init_mut` |
@@ -87,14 +87,13 @@ Per pattern (NOTES.md first lines):
 | double_buffer | yes (GE.1a) | - | 0 (`memory::swap`; GE.0: two fields + flag) | 0 | - / 31 / 23 / 20 | Rust idiom same (`mem::swap`) | index form: GE.1a slice 2 |
 | three_borrows | yes (GE.3) | - | 0 (`ref struct Ctx` + `&mut` field reborrow) | 0 | 54 / 54 / 28 / 25 | Rust needs `<'a>` | `ref struct` + `three_borrows` promoted |
 
-Totals (GE.4 rescore after GE.1–GE.3; GE.0 was 3/10, 7 workarounds): natural **8/10**; **1** source workaround (`scene_graph` hand-written store pending R5 `Store<T>`/`Handle<T>`) + `pairwise_collision` using std `slice::get_two_mut`, 1 `unsafe` block (`particle_pool`); 0 patterns where Clynx is stricter than Rust on the same shape; 4 where Clynx is strictly more ergonomic than Rust (`ecs_two_stores`, `event_queue`, `asset_cache`, `callback_registry`, plus lifetime-free `ref struct` in `three_borrows`).
+Totals (after GE.1–GE.4 + R5.11 `Store<T>`/`Handle<T>`; GE.0 was 3/10, 7 workarounds): natural **9/10**; **0** source workarounds (`pairwise_collision` uses std `slice::get_two_mut` while dynamic indexing stays E0202 per spec §6), 1 `unsafe` block (`particle_pool`); 0 patterns where Clynx is stricter than Rust on the same shape; 5 where Clynx is strictly more ergonomic than Rust (`ecs_two_stores`, `event_queue`, `scene_graph`, `asset_cache`, `callback_registry`, plus lifetime-free `ref struct` in `three_borrows`).
 
 ## Remaining friction (G1 risk list)
 
-1. `scene_graph`: needs `std::Store<T>` / `Handle<T>` (`ROADMAP.md` R5 collections) + disjoint-handle pair accessor.
-2. `pairwise_collision`: dynamic-index overlap `&mut bodies[i]` + `&mut bodies[j]` remains E0202 per spec §6; resolved ergonomically in std via `slice::get_two_mut` / `try_get_two_mut` (no copy-out workaround required).
-3. `three_borrows/natural_split.cx`: reading `world.events.len` between two `movement(&mut ctx)` calls fails E0202 because `ref struct Ctx` holds one loan scope (matching Rust `struct Ctx<'a>` E0502); retained as intentional design (no multi-lifetime syntax).
-4. `particle_pool`: 1 `unsafe` block (`Uninit`) pending audited slot helpers.
+1. `pairwise_collision`: dynamic-index overlap `&mut bodies[i]` + `&mut bodies[j]` remains E0202 per spec §6; resolved ergonomically in std via `slice::get_two_mut` / `try_get_two_mut` (no copy-out workaround required).
+2. `three_borrows/natural_split.cx`: reading `world.events.len` between two `movement(&mut ctx)` calls fails E0202 because `ref struct Ctx` holds one loan scope (matching Rust `struct Ctx<'a>` E0502); retained as intentional design (no multi-lifetime syntax).
+3. `particle_pool`: 1 `unsafe` block (`Uninit`) pending audited slot helpers.
 
 ## Simplicity & concept ledger check (GE.4, D-C222)
 

@@ -1,87 +1,34 @@
 module ergonomics::scene_graph;
 
-// Scene graph. Workaround for the missing std `Store<T>` / `Handle<T>` (E0901): a hand-written
-// generational slot store for one node type, handles = index + generation, checked per access.
-const CAPACITY: usize = 8;
+import std::collection::{Store, Handle};
 
-struct NodeHandle {
-    index: u32;
-    generation: u32;
-}
-
+// Scene graph on std::collection::{Store, Handle} (spec section 6, R5.11):
+// nodes own their transforms in `Store<Node>`, children reference parents via checked `Handle<Node>`,
+// and `get_two_mut` safely borrows parent + child at once.
 struct Node {
-    parent: NodeHandle?;
+    parent: Handle<Node>?;
     local_x: f32;
     world_x: f32;
 }
 
-struct NodeStore {
-    nodes: Node[CAPACITY];
-    generations: u32[CAPACITY];
-    used: bool[CAPACITY];
-}
-
-fn NodeStore.create(): NodeStore {
-    return NodeStore {
-        nodes: [Node { parent: null, local_x: 0.0, world_x: 0.0 }; CAPACITY],
-        generations: [0; CAPACITY],
-        used: [false; CAPACITY],
-    };
-}
-
-fn NodeStore.insert(self: &mut NodeStore, node: Node): NodeHandle? {
-    var i: usize = 0;
-    while (i < CAPACITY) {
-        if (!self.used[i]) {
-            self.used[i] = true;
-            self.nodes[i] = node;
-            return NodeHandle { index: i as u32, generation: self.generations[i] };
-        }
-        i += 1;
-    }
-    return null;
-}
-
-fn NodeStore.valid(self: &NodeStore, handle: NodeHandle): bool {
-    let i = handle.index as usize;
-    return i < CAPACITY && self.used[i] && self.generations[i] == handle.generation;
-}
-
-fn NodeStore.remove(self: &mut NodeStore, handle: NodeHandle) {
-    if (self.valid(handle)) {
-        let i = handle.index as usize;
-        self.used[i] = false;
-        self.generations[i] += 1;
-    }
-}
-
-// World transforms: parents are inserted before children, so one pass in slot order works.
-fn NodeStore.update(self: &mut NodeStore) {
-    var i: usize = 0;
-    while (i < CAPACITY) {
-        if (self.used[i]) {
-            var base: f32 = 0.0;
-            if let parent = self.nodes[i].parent {
-                if (self.valid(parent)) {
-                    base = self.nodes[parent.index as usize].world_x;
-                }
-            }
-            self.nodes[i].world_x = base + self.nodes[i].local_x;
-        }
-        i += 1;
-    }
-}
-
 fn main(): i32 {
-    var store = NodeStore.create();
-    let root = store.insert(Node { parent: null, local_x: 1.0, world_x: 0.0 }) ?? NodeHandle { index: 0, generation: 0 };
-    let child = store.insert(Node { parent: root, local_x: 2.0, world_x: 0.0 }) ?? NodeHandle { index: 0, generation: 0 };
-    store.update();
-    if (store.nodes[child.index as usize].world_x != 3.0) {
+    var nodes = Store<Node>.new();
+    let root = nodes.insert(Node { parent: null, local_x: 1.0, world_x: 0.0 });
+    let child = nodes.insert(Node { parent: root, local_x: 2.0, world_x: 0.0 });
+    if let r = nodes.get_mut(root) {
+        r.world_x = r.local_x;
+    }
+    let pair = nodes.get_two_mut(root, child);
+    pair.second.world_x = pair.first.world_x + pair.second.local_x;
+    var ok_world = false;
+    if let c = nodes.get(child) {
+        ok_world = c.world_x == 3.0;
+    }
+    if (!ok_world) {
         return 1;
     }
-    store.remove(child);
-    if (store.valid(child)) {
+    discard nodes.remove(child);
+    if (nodes.contains(child) || nodes.get(child) != null) {
         return 2;
     }
     return 0;

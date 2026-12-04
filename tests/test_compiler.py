@@ -48911,6 +48911,174 @@ fn main(): i32 {
         self.assertEqual(len(w0929), 1, lint_env)
         self.assertIn(".{&b}", w0929[0]["message"], w0929)
 
+    def test_std_store_handle(self):
+        core = self.fixture(
+            "module t::store_handle;\n"
+            "import std::collection::{Store, Handle, Map};\n"
+            "import std::memory::{AllocRef, Heap, testing};\n"
+            "import std::sync::AtomicShared;\n"
+            "\n"
+            "struct Empty {}\n"
+            "\n"
+            "struct Tracked {\n"
+            "    id: i32;\n"
+            "    drops: i32*;\n"
+            "}\n"
+            "drop fn Tracked(self: &mut Tracked) {\n"
+            "    unsafe { *self.drops += 1; }\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    // 1. Insert, get, get_mut, remove, generation bump, foreign store isolation, Map key.\n"
+            "    let ca = AtomicShared.new(testing::Counting.new(Heap {}));\n"
+            "    {\n"
+            "        var sa = Store<i32>.using(AllocRef.shared(ca.clone()));\n"
+            "        var sb = Store<i32>.new();\n"
+            "        let h1 = sa.insert(10);\n"
+            "        let h2 = sa.insert(20);\n"
+            "        let hb = sb.insert(99);\n"
+            "        if (sa.len() != 2 || sa.is_empty() || !sa.contains(h1) || sa.contains(hb)) { return 1; }\n"
+            "        if (sb.get(h1) != null || sb.get_mut(h1) != null || sb.remove(h1) != null) { return 2; }\n"
+            "        var labels = Map<Handle<i32>, i32>.new();\n"
+            "        labels.insert(h1, 100);\n"
+            "        labels.insert(h2, 200);\n"
+            "        if (*(labels.get(&h1) ?? &0) != 100 || h1 == h2 || h1 == hb) { return 3; }\n"
+            "        if let p = sa.get_mut(h1) { *p += 5; } else { return 4; }\n"
+            "        if (*(sa.get(h1) ?? &0) != 15) { return 5; }\n"
+            "        if ((sa.remove(h1) ?? -1) != 15 || sa.contains(h1) || sa.get(h1) != null) { return 6; }\n"
+            "        // Reuse freed slot with bumped generation; old h1 stays stale.\n"
+            "        let h3 = sa.insert(30);\n"
+            "        if (h3.index() != h1.index() || h3.generation() != h1.generation() + 1) { return 7; }\n"
+            "        if (sa.contains(h1) || *(sa.get(h3) ?? &0) != 30) { return 8; }\n"
+            "        // Disjoint two_mut + try_get_two_mut.\n"
+            "        let pair = sa.get_two_mut(h2, h3);\n"
+            "        *pair.first += *pair.second;\n"
+            "        *pair.second += 1;\n"
+            "        if (*(sa.get(h2) ?? &0) != 50 || *(sa.get(h3) ?? &0) != 31) { return 9; }\n"
+            "        if (sa.try_get_two_mut(h2, h2) != null || sa.try_get_two_mut(h2, h1) != null || sa.try_get_two_mut(h2, hb) != null) { return 10; }\n"
+            "        // iter, iter_mut, handles.\n"
+            "        var sum: i32 = 0;\n"
+            "        for (e in sa.iter()) { sum += *e.value; }\n"
+            "        if (sum != 81) { return 11; }\n"
+            "        for (em in sa.iter_mut()) { *em.value *= 2; }\n"
+            "        var hsum: i32 = 0;\n"
+            "        for (h in sa.handles()) { if let v = sa.get(h) { hsum += *v; } }\n"
+            "        if (hsum != 162) { return 12; }\n"
+            "        sa.clear();\n"
+            "        if (!sa.is_empty() || sa.contains(h2) || sa.contains(h3)) { return 13; }\n"
+            "    }\n"
+            "    if (ca.get().live_blocks() != 0 || ca.get().live_bytes() != 0) { return 14; }\n"
+            "\n"
+            "    // 2. Generation exhaustion retires slot permanently (R5.11b).\n"
+            "    var ex = Store<i32>.with_first_generation(0xFFFFFFFF);\n"
+            "    let gx1 = ex.insert(7);\n"
+            "    let gx2 = ex.insert(8);\n"
+            "    if ((ex.remove(gx1) ?? -1) != 7 || ex.retired_count() != 1 || ex.contains(gx1)) { return 15; }\n"
+            "    let gx3 = ex.insert(9);\n"
+            "    if (gx3.index() == gx1.index() || ex.contains(gx1) || ex.get(gx1) != null || *(ex.get(gx3) ?? &0) != 9) { return 16; }\n"
+            "    ex.clear();\n"
+            "    if (ex.retired_count() != 3 || !ex.is_empty()) { return 17; }\n"
+            "    discard gx2;\n"
+            "\n"
+            "    // 3. Drop tracking + ZST + Failing allocator k-sweep.\n"
+            "    var drops: i32 = 0;\n"
+            "    {\n"
+            "        var dt = Store<Tracked>.new();\n"
+            "        let a = dt.insert(Tracked { id: 1, drops: &raw mut drops });\n"
+            "        let _b = dt.insert(Tracked { id: 2, drops: &raw mut drops });\n"
+            "        if let rem = dt.remove(a) {\n"
+            "            if (rem.id != 1) { return 18; }\n"
+            "        }\n"
+            "        dt.clear();\n"
+            "        let _c = dt.insert(Tracked { id: 3, drops: &raw mut drops });\n"
+            "    }\n"
+            "    if (drops != 3) { return 19; }\n"
+            "\n"
+            "    var zst = Store<Empty>.new();\n"
+            "    let z1 = zst.insert(Empty {});\n"
+            "    let z2 = zst.insert(Empty {});\n"
+            "    if (zst.len() != 2 || !zst.contains(z1) || zst.remove(z1) == null || !zst.contains(z2)) { return 20; }\n"
+            "\n"
+            "    let fail_c = AtomicShared.new(testing::Counting.new(testing::Failing.new(Heap {}, 0)));\n"
+            "    var fail_drops: i32 = 0;\n"
+            "    {\n"
+            "        var fs = Store<Tracked>.using(AllocRef.shared(fail_c.clone()));\n"
+            "        let res = fs.try_insert(Tracked { id: 9, drops: &raw mut fail_drops });\n"
+            "        match (res) {\n"
+            "            ok(_) => { return 21; }\n"
+            "            err(_) => {}\n"
+            "        }\n"
+            "    }\n"
+            "    if (fail_drops != 1 || fail_c.get().live_blocks() != 0) { return 22; }\n"
+            "    // Sweep k = 0, 1 across try_reserve + try_insert.\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 2) {\n"
+            "        let kc = AtomicShared.new(testing::Counting.new(testing::Failing.new(Heap {}, k)));\n"
+            "        {\n"
+            "            var ks = Store<i32>.using(AllocRef.shared(kc.clone()));\n"
+            "            match (ks.try_reserve(4)) {\n"
+            "                ok() => {\n"
+            "                    match (ks.try_insert(11)) {\n"
+            "                        ok(_) => {\n"
+            "                            match (ks.try_reserve(16)) {\n"
+            "                                ok() => { return 23; }\n"
+            "                                err(_) => {}\n"
+            "                            }\n"
+            "                        }\n"
+            "                        err(_) => {}\n"
+            "                    }\n"
+            "                }\n"
+            "                err(_) => {}\n"
+            "            }\n"
+            "        }\n"
+            "        if (kc.get().live_blocks() != 0) { return 24; }\n"
+            "        k += 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        for fe, release in [("cxx", False), ("clynx", False), ("cxx", True)]:
+            args = ["build", core, "-o", RUN / f"store_{fe}_{'opt' if release else 'dbg'}.exe", f"--frontend={fe}", "--format", "json"]
+            if release:
+                args.append("--release")
+            res = self.invoke(*args)
+            self.assertEqual(res.returncode, 0, (fe, release, self.envelope(res)))
+            run = subprocess.run([str(RUN / f"store_{fe}_{'opt' if release else 'dbg'}.exe")],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, (fe, release, run.returncode))
+
+        same_panic = self.fixture(
+            "module t::store_same_panic;\n"
+            "import std::collection::Store;\n"
+            "fn main(): i32 {\n"
+            "    var s = Store<i32>.new();\n"
+            "    let h = s.insert(1);\n"
+            "    let _p = s.get_two_mut(h, h);\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        same_exe = RUN / "store_same_panic.exe"
+        self.assertEqual(self.invoke("build", same_panic, "-o", same_exe).returncode, 0)
+        same_run = subprocess.run([str(same_exe)], capture_output=True, text=True, check=False)
+        self.assertNotEqual(same_run.returncode, 0)
+
+        borrow_reject = self.fixture(
+            "module t::store_borrow;\n"
+            "import std::collection::Store;\n"
+            "fn main(): i32 {\n"
+            "    var s = Store<i32>.new();\n"
+            "    let h = s.insert(1);\n"
+            "    if let r = s.get(h) {\n"
+            "        discard s.remove(h);\n"
+            "        return *r;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        for fe in ("cxx", "clynx"):
+            bad = self.envelope(self.invoke("check", borrow_reject, f"--frontend={fe}", "--format", "json"))
+            self.assertEqual(bad["diagnostics"][0]["code"], "E0202", (fe, bad))
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
