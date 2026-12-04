@@ -1,7 +1,7 @@
 /// Cross-platform HTTP/1.1 foundation (`Method`, `Status`, `Headers`, `Uri`, `Request`, `Response`,
 /// `HttpReader`, `App`, `RequestContext`, `ServerLimits`).
 ///
-/// For typed ASP.NET-inspired controllers and model binding, also import `std::http::mvc`.
+/// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 ///
 /// Layer: os.
 module std::http;

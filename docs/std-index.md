@@ -58,10 +58,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::hash` (26 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::http` (23 items, `stdlib/std/http.cx`)
+- `std::http::controller` (41 items, `stdlib/std/http/controller.cx`)
 - `std::http::message` (27 items, `stdlib/std/http/message.cx`)
-- `std::http::mvc` (46 items, `stdlib/std/http/mvc.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
-- `std::http::router` (51 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (53 items, `stdlib/std/http/router.cx`)
 - `std::http::types` (50 items, `stdlib/std/http/types.cx`)
 - `std::io` (28 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
@@ -1524,6 +1524,52 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Uri` | re-export | `pub import std::http::types::Uri` |  |
 | `percent_decode` | re-export | `pub import std::http::types::percent_decode` |  |
 
+## `std::http::controller`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Controller` | ref struct | `pub ref struct Controller` | Marks a struct as an HTTP controller with a shared route `prefix`. |
+| `Route` | ref struct | `pub ref struct Route` | Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`. |
+| `Path` | struct | `pub struct Path` | Binds an input struct field from the URL route parameter matching the field's name. |
+| `PathAs` | ref struct | `pub ref struct PathAs` | Binds an input struct field from an explicitly named URL route parameter `{name}`. |
+| `Query` | struct | `pub struct Query` | Binds an input struct field from a query string parameter matching the field's name. |
+| `QueryAs` | ref struct | `pub ref struct QueryAs` | Binds an input struct field from an explicitly named query string parameter `name`. |
+| `Header` | ref struct | `pub ref struct Header` | Binds an input struct field (`String` or `String?`) from an HTTP request header `name` (case-insensitive). |
+| `Body` | struct | `pub struct Body` | Marks an input struct field as an explicit request body placeholder (at most one permitted per input struct). |
+| `Bindable` | interface | `pub interface Bindable` | Provides initial/default field values for a controller endpoint input struct before request binding. |
+| `EmptyInput` | struct | `pub struct EmptyInput impl Bindable` | Empty input struct for endpoints that take no bound path, query, or header parameters. |
+| `EmptyInput.default_input` | fn | `pub fn EmptyInput.default_input(): Self` | Returns an `EmptyInput` value. |
+| `IntoResponse` | interface | `pub interface IntoResponse` | Converts a controller method return value into an HTTP `Response`. |
+| `message::Response.into_response` | fn | `pub fn message::Response.into_response(self: Self): Response` | Returns `self` unchanged. |
+| `NoContent` | struct | `pub struct NoContent impl IntoResponse` | `204 No Content` response marker type. |
+| `NoContent.into_response` | fn | `pub fn NoContent.into_response(self: Self): Response` | Converts `NoContent` into an empty `204 No Content` response. |
+| `Json` | struct | `pub struct Json<T: Encode> impl IntoResponse` | JSON response wrapper with explicit HTTP status code (defaults to `200 OK` via `Json.ok`). |
+| `Json.ok` | fn | `pub fn Json.ok(value: T): Self` | Creates a `200 OK` JSON response wrapper. |
+| `Json.with_status` | fn | `pub fn Json.with_status(status: u16, value: T): Self` | Creates a JSON response wrapper with an explicit `status` code. |
+| `Json.into_response` | fn | `pub fn Json.into_response(self: Self): Response` | Serializes `self.value` as an `application/json` response. |
+| `Created` | struct | `pub struct Created<T: Encode> impl IntoResponse` | `201 Created` JSON response wrapper setting the `Location` header. |
+| `Created.new` | fn | `pub fn Created.new(location: StringView, value: T): Self` | Creates a `201 Created` JSON response with `location`. |
+| `Created.into_response` | fn | `pub fn Created.into_response(self: Self): Response` | Serializes `self.value` as a `201 Created` `application/json` response with `Location`. |
+| `HttpProblem` | struct | `pub struct HttpProblem impl fmt::Describe, IntoHttpError` | Structured RFC 7807 HTTP problem error value returned from domain or service layers. |
+| `HttpProblem.of` | fn | `pub fn HttpProblem.of(status: u16, title: StringView): Self` | Constructs an `HttpProblem` with `(status, title)` and empty detail. |
+| `HttpProblem.with_detail` | fn | `pub fn HttpProblem.with_detail(status: u16, title: StringView, detail: StringView): Self` | Constructs an `HttpProblem` with `(status, title, detail)`. |
+| `HttpProblem.internal_redacted` | fn | `pub fn HttpProblem.internal_redacted(): Self` | Constructs a redacted `500 Internal Server Error` problem avoiding internal detail leakage. |
+| `HttpProblem.to_response` | fn | `pub fn HttpProblem.to_response(self: &Self): Response` | Converts `self` into an `application/problem+json` HTTP response. |
+| `HttpProblem.description` | fn | `pub fn HttpProblem.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
+| `HttpProblem.into_http_problem` | fn | `pub fn HttpProblem.into_http_problem(self: Self): HttpProblem` | Identity conversion for `IntoHttpError`. |
+| `IntoHttpError` | interface | `pub interface IntoHttpError` | Trait implemented by domain/application error types convertible into RFC 7807 `HttpProblem`. |
+| `val_mod::ValidationErrors.into_http_problem` | fn | `pub fn val_mod::ValidationErrors.into_http_problem(self: Self): HttpProblem` | Converts standalone `ValidationErrors` into an RFC 7807 `400 Bad Request` problem response. |
+| `result_to_response` | fn | `pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response` | Converts `Result<T, E>` from a handler or service into a concrete `Response`. |
+| `EndpointSpec` | struct | `pub struct EndpointSpec` | Metadata descriptor extracted from controller method annotations using `meta::annotation<controller::Route>(Ctrl.fn)`. |
+| `EndpointSpec.of` | fn | `pub fn EndpointSpec.of(route: Route?): Self fails ConfigError` | Extracts `@controller::Route` metadata into an `EndpointSpec`. |
+| `EndpointSpec.with_tag` | fn | `pub fn EndpointSpec.with_tag(self: Self, key: StringView, value: StringView): Self` | Attaches an application-defined metadata tag `(key, value)` (visible to route checks, policies, and after-hooks). |
+| `EndpointSpec.with_policy` | fn | `pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: Self, policy: F ): Self` | Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint (runs before reading request bodies). |
+| `EndpointSpec.with_after_hook` | fn | `pub fn EndpointSpec.with_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: Self, hook: F ): Self` | Attaches a route-specific Stage 5 after-hook to this endpoint. |
+| `validate_input_bindings` | fn | `pub fn validate_input_bindings<Input: meta::Record>(template: &RouteTemplate, route_str: StringView ) fails ConfigError` | Validates at mount time that `Input` field bindings (`@Path`, `@PathAs`, `@Body`) match `template`. |
+| `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`, preserving defaults from `Input.default_input()` for absent optional `@Query` params and validating `... |
+| `mount` | fn | `pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
+| `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode... |
+
 ## `std::http::message`
 
 | Item | Kind | Signature | Doc |
@@ -1556,57 +1602,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body`. |
 | `Response.write_to` | fn | `pub fn Response.write_to<ref W: io::Write>(self: &mut Self, w: &mut W, keep_alive: bool, is_head: bool ) fails IoError` | Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for `HEAD`) to `w`. |
 
-## `std::http::mvc`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `Controller` | ref struct | `pub ref struct Controller` | Marks a struct as an HTTP controller with a shared route `prefix`. |
-| `RequireRole` | ref struct | `pub ref struct RequireRole` | Requires every endpoint mounted from the annotated controller to verify `role` at Stage 1 (`PreAuth`). |
-| `RequireEndpointPermission` | struct | `pub struct RequireEndpointPermission` | Requires every endpoint mounted from the annotated controller to explicitly declare `@RequirePermission`. |
-| `Route` | ref struct | `pub ref struct Route` | Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`. |
-| `RequirePermission` | ref struct | `pub ref struct RequirePermission` | Requires caller principal permission `perm` at Stage 1 (`PreAuth`) before reading any request body. |
-| `AuditEvent` | ref struct | `pub ref struct AuditEvent` | Attaches a structured audit event name observed by Stage 5 after-hooks regardless of request outcome. |
-| `Path` | struct | `pub struct Path` | Binds an input struct field from the URL route parameter matching the field's name. |
-| `PathAs` | ref struct | `pub ref struct PathAs` | Binds an input struct field from an explicitly named URL route parameter `{name}`. |
-| `Query` | struct | `pub struct Query` | Binds an input struct field from a query string parameter matching the field's name. |
-| `QueryAs` | ref struct | `pub ref struct QueryAs` | Binds an input struct field from an explicitly named query string parameter `name`. |
-| `Header` | ref struct | `pub ref struct Header` | Binds an input struct field (`String` or `String?`) from an HTTP request header `name` (case-insensitive). |
-| `Body` | struct | `pub struct Body` | Marks an input struct field as an explicit request body placeholder (at most one permitted per input struct). |
-| `Bindable` | interface | `pub interface Bindable` | Provides initial/default field values for an MVC endpoint input struct before request binding. |
-| `EmptyInput` | struct | `pub struct EmptyInput impl Bindable` | Empty input struct for endpoints that take no bound path, query, or header parameters. |
-| `EmptyInput.default_input` | fn | `pub fn EmptyInput.default_input(): Self` | Returns an `EmptyInput` value. |
-| `IntoResponse` | interface | `pub interface IntoResponse` | Converts a controller method return value into an HTTP `Response`. |
-| `message::Response.into_response` | fn | `pub fn message::Response.into_response(self: Self): Response` | Returns `self` unchanged. |
-| `NoContent` | struct | `pub struct NoContent impl IntoResponse` | `204 No Content` response marker type. |
-| `NoContent.into_response` | fn | `pub fn NoContent.into_response(self: Self): Response` | Converts `NoContent` into an empty `204 No Content` response. |
-| `Json` | struct | `pub struct Json<T: Encode> impl IntoResponse` | JSON response wrapper with explicit HTTP status code (defaults to `200 OK` via `Json.ok`). |
-| `Json.ok` | fn | `pub fn Json.ok(value: T): Self` | Creates a `200 OK` JSON response wrapper. |
-| `Json.with_status` | fn | `pub fn Json.with_status(status: u16, value: T): Self` | Creates a JSON response wrapper with an explicit `status` code. |
-| `Json.into_response` | fn | `pub fn Json.into_response(self: Self): Response` | Serializes `self.value` as an `application/json` response. |
-| `Created` | struct | `pub struct Created<T: Encode> impl IntoResponse` | `201 Created` JSON response wrapper setting the `Location` header. |
-| `Created.new` | fn | `pub fn Created.new(location: StringView, value: T): Self` | Creates a `201 Created` JSON response with `location`. |
-| `Created.into_response` | fn | `pub fn Created.into_response(self: Self): Response` | Serializes `self.value` as a `201 Created` `application/json` response with `Location`. |
-| `HttpProblem` | struct | `pub struct HttpProblem impl fmt::Describe, IntoHttpError` | Structured RFC 7807 HTTP problem error value returned from domain or service layers. |
-| `HttpProblem.of` | fn | `pub fn HttpProblem.of(status: u16, title: StringView): Self` | Constructs an `HttpProblem` with `(status, title)` and empty detail. |
-| `HttpProblem.with_detail` | fn | `pub fn HttpProblem.with_detail(status: u16, title: StringView, detail: StringView): Self` | Constructs an `HttpProblem` with `(status, title, detail)`. |
-| `HttpProblem.internal_redacted` | fn | `pub fn HttpProblem.internal_redacted(): Self` | Constructs a redacted `500 Internal Server Error` problem avoiding internal detail leakage. |
-| `HttpProblem.to_response` | fn | `pub fn HttpProblem.to_response(self: &Self): Response` | Converts `self` into an `application/problem+json` HTTP response. |
-| `HttpProblem.description` | fn | `pub fn HttpProblem.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
-| `HttpProblem.into_http_problem` | fn | `pub fn HttpProblem.into_http_problem(self: Self): HttpProblem` | Identity conversion for `IntoHttpError`. |
-| `IntoHttpError` | interface | `pub interface IntoHttpError` | Trait implemented by domain/application error types convertible into RFC 7807 `HttpProblem`. |
-| `val_mod::ValidationErrors.into_http_problem` | fn | `pub fn val_mod::ValidationErrors.into_http_problem(self: Self): HttpProblem` | Converts standalone `ValidationErrors` into an RFC 7807 `400 Bad Request` problem response. |
-| `result_to_response` | fn | `pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response` | Converts `Result<T, E>` from a handler or service into a concrete `Response`. |
-| `EndpointSpec` | struct | `pub struct EndpointSpec` | Metadata descriptor extracted from controller method annotations using `meta::annotation<...>(Ctrl.fn)`. |
-| `EndpointSpec.of` | fn | `pub fn EndpointSpec.of(route: Route?): Self fails ConfigError` | Extracts `@mvc::Route` metadata into an `EndpointSpec`. |
-| `EndpointSpec.with_permission` | fn | `pub fn EndpointSpec.with_permission(self: Self, perm: RequirePermission?): Self` | Attaches `@mvc::RequirePermission` extracted via `meta::annotation<mvc::RequirePermission>(Ctrl.fn)`. |
-| `EndpointSpec.with_audit` | fn | `pub fn EndpointSpec.with_audit(self: Self, audit: AuditEvent?): Self` | Attaches `@mvc::AuditEvent` extracted via `meta::annotation<mvc::AuditEvent>(Ctrl.fn)`. |
-| `EndpointSpec.with_policy` | fn | `pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: Self, policy: F ): Self` | Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint. |
-| `EndpointSpec.with_after_hook` | fn | `pub fn EndpointSpec.with_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: Self, hook: F ): Self` | Attaches a route-specific Stage 5 after-hook to this endpoint. |
-| `validate_input_bindings` | fn | `pub fn validate_input_bindings<Input: meta::Record>(template: &RouteTemplate, route_str: StringView ) fails ConfigError` | Validates at mount time that `Input` field bindings (`@Path`, `@PathAs`, `@Body`) match `template`. |
-| `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req`, preserving defaults from `Input.default_input()` for absent optional `@Query` params and validating `... |
-| `mount_controller` | fn | `pub fn mount_controller<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts an MVC endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
-| `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts an MVC endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode) -> V... |
-
 ## `std::http::parser`
 
 | Item | Kind | Signature | Doc |
@@ -1621,7 +1616,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `ConfigErrorKind` | enum | `pub enum ConfigErrorKind impl Eq, fmt::Describe` | Categories of route or MVC configuration errors reported before listening. |
+| `ConfigErrorKind` | enum | `pub enum ConfigErrorKind impl Eq, fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
 | `ConfigErrorKind.eq` | fn | `pub fn ConfigErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `ConfigErrorKind`. |
 | `ConfigErrorKind.description` | fn | `pub fn ConfigErrorKind.description(self: &Self): StringView` | Human-readable description for `ConfigErrorKind`. |
 | `ConfigError` | struct | `pub struct ConfigError impl fmt::Describe` | Configuration or route-registration error caught during setup or `app.validate_routes()`. |
@@ -1630,7 +1625,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PipelineStage` | enum | `pub enum PipelineStage impl Eq, fmt::Describe` | Fixed request pipeline stage identifier observed by audit and telemetry after-hooks. |
 | `PipelineStage.eq` | fn | `pub fn PipelineStage.eq(self: &Self, other: &Self): bool` | Equality check for `PipelineStage`. |
 | `PipelineStage.description` | fn | `pub fn PipelineStage.description(self: &Self): StringView` | Human-readable name for `PipelineStage`. |
-| `PipelineOutcome` | struct | `pub struct PipelineOutcome` | Summary passed to after-hooks regardless of whether authorization, validation, or the handler finished. |
+| `PipelineOutcome` | struct | `pub struct PipelineOutcome` | Summary passed to after-hooks regardless of whether Stage 1 policies, binding, validation, or the handler finished. |
+| `PipelineOutcome.tag` | fn | `pub fn PipelineOutcome.tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
 | `RouteTemplate` | struct | `pub struct RouteTemplate` | Parsed URL path template supporting static segments and `{param}` captures. |
 | `RouteTemplate.join` | fn | `pub fn RouteTemplate.join(prefix: StringView, sub_path: StringView): String` | Joins a controller prefix (e.g. |
 | `RouteTemplate.parse` | fn | `pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError` | Parses and validates a route pattern string (for example `"/worlds/{world_id}/players/{player_id}"`). |
@@ -1641,14 +1637,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RequestContext` | struct | `pub struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
 | `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
 | `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
-| `RequestContext.grant_role` | fn | `pub fn RequestContext.grant_role(self: &mut Self, role: StringView)` | Grants role `role` to the authenticated principal on this request. |
-| `RequestContext.grant_permission` | fn | `pub fn RequestContext.grant_permission(self: &mut Self, perm: StringView)` | Grants permission `perm` to the authenticated principal on this request. |
-| `RequestContext.has_role` | fn | `pub fn RequestContext.has_role(self: &Self, role: StringView): bool` | Returns `true` if `role` was granted to the principal. |
-| `RequestContext.has_permission` | fn | `pub fn RequestContext.has_permission(self: &Self, perm: StringView): bool` | Returns `true` if `perm` was granted to the principal. |
+| `RequestContext.route_tag` | fn | `pub fn RequestContext.route_tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
 | `RequestContext.set_item` | fn | `pub fn RequestContext.set_item(self: &mut Self, key: StringView, value: StringView)` | Stores or replaces request-scoped item `(key, value)`. |
 | `RequestContext.get_item` | fn | `pub fn RequestContext.get_item(self: &Self, key: StringView): StringView? from self` | Returns request-scoped item `key`, or `null` if unset. |
-| `RouteMeta` | struct | `pub struct RouteMeta` | Route-level authorization/audit metadata and custom policies attached to an endpoint. |
-| `RouteMeta.new` | fn | `pub fn RouteMeta.new(): Self` | Creates an empty `RouteMeta` with no auth requirements or extra hooks. |
+| `RouteMeta` | struct | `pub struct RouteMeta` | Generic route-level metadata tags, Stage 1 policy hooks, and Stage 5 after-hooks. |
+| `RouteMeta.new` | fn | `pub fn RouteMeta.new(): Self` | Creates an empty `RouteMeta` with no tags, policies, or extra hooks. |
+| `RouteMeta.set_tag` | fn | `pub fn RouteMeta.set_tag(self: &mut Self, key: StringView, value: StringView)` | Sets or replaces route metadata tag `(key, value)` on `self`. |
+| `RouteMeta.get_tag` | fn | `pub fn RouteMeta.get_tag(self: &Self, key: StringView): StringView? from self` | Returns route metadata tag `key`, or `null` if unset. |
+| `RouteMeta.has_tag` | fn | `pub fn RouteMeta.has_tag(self: &Self, key: StringView): bool` | Returns `true` if route metadata tag `key` is set. |
 | `RouteMeta.add_policy` | fn | `pub fn RouteMeta.add_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, policy: F )` | Appends a Stage 1 `PreAuth` policy callback to `self`. |
 | `RouteMeta.add_after_hook` | fn | `pub fn RouteMeta.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Appends a Stage 5 route-specific after-hook callback to `self`. |
 | `App` | struct | `pub struct App impl unsafe Share, unsafe Transfer` | Cross-platform HTTP/1.1 application router, pipeline executor, and server. |
@@ -1657,14 +1653,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.limits` | fn | `pub fn App.limits(self: &Self): ServerLimits` | Returns the configured `ServerLimits`. |
 | `App.use_middleware` | fn | `pub fn App.use_middleware<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, mw: F )` | Registers an application-wide pre-auth/principal middleware executed before route policies. |
 | `App.add_after_hook` | fn | `pub fn App.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Registers an application-wide after-hook observed after every request outcome (2xx, 400, 403, 415, ...). |
-| `App.route_with_meta` | fn | `pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, meta: RouteMeta, handler: F ) fails ConfigError` | Registers a route with explicit `RouteMeta`, failing immediately on invalid or duplicate templates. |
+| `App.add_route_check` | fn | `pub fn App.add_route_check<F: Fn(Method, StringView, &RouteMeta): ConfigError? + Share + Transfer>(self: &mut Self, check: F )` | Registers a mount-time route policy check validated during `route_with_meta` and `validate_routes()`. |
+| `App.route_with_meta` | fn | `pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, meta: RouteMeta, handler: F ) fails ConfigError` | Registers a route with explicit `RouteMeta`, failing immediately on invalid, duplicate, or check-rejected templates. |
 | `App.route` | fn | `pub fn App.route<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, handler: F )` | Registers a plain route without extra metadata; any `ConfigError` is recorded for `validate_routes()`. |
 | `App.get` | fn | `pub fn App.get<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `GET` route. |
 | `App.post` | fn | `pub fn App.post<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `POST` route. |
 | `App.put` | fn | `pub fn App.put<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PUT` route. |
 | `App.delete` | fn | `pub fn App.delete<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `DELETE` route. |
 | `App.patch` | fn | `pub fn App.patch<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PATCH` route. |
-| `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration. |
+| `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks. |
 | `App.dispatch_ctx` | fn | `pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response` | Dispatches an initialized `RequestContext` through the fixed pipeline: `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`. |
 | `App.dispatch` | fn | `pub fn App.dispatch(self: &Self, req: Request): Response` | Dispatches an in-memory `Request` without sockets (ideal for deterministic controller unit tests). |
 | `App.serve_conn` | fn | `pub fn App.serve_conn<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), lazily reading request bodies only when the matched handler calls `ctx.read_body()`. |

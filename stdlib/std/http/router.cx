@@ -25,14 +25,14 @@ import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
 
-/// Categories of route or MVC configuration errors reported before listening.
+/// Categories of route or controller configuration errors reported before listening.
 pub enum ConfigErrorKind impl Eq, fmt::Describe {
     invalid_route,
     duplicate_path_param,
     multiple_body_binders,
     unknown_path_param,
     missing_path_binding,
-    missing_endpoint_permission,
+    policy_violation,
 }
 
 fn cfg_kind_tag(k: ConfigErrorKind): u8 {
@@ -42,7 +42,7 @@ fn cfg_kind_tag(k: ConfigErrorKind): u8 {
         .multiple_body_binders => 2,
         .unknown_path_param => 3,
         .missing_path_binding => 4,
-        .missing_endpoint_permission => 5,
+        .policy_violation => 5,
     };
 }
 
@@ -59,7 +59,7 @@ pub fn ConfigErrorKind.description(self: &Self): StringView {
         .multiple_body_binders => "input struct defines more than one @Body field",
         .unknown_path_param => "input @Path field does not match any route template parameter",
         .missing_path_binding => "route template parameter is missing an input @Path field",
-        .missing_endpoint_permission => "controller requires explicit @RequirePermission on every endpoint",
+        .policy_violation => "route violated a registered mount-time policy check",
     };
 }
 
@@ -125,7 +125,46 @@ pub fn PipelineStage.description(self: &Self): StringView {
     };
 }
 
-/// Summary passed to after-hooks regardless of whether authorization, validation, or the handler finished.
+fn clone_tags(src: &ArrayList<QueryParam>): ArrayList<QueryParam> {
+    var out = ArrayList<QueryParam>.new();
+    out.reserve(src.len());
+    var i: usize = 0;
+    while (i < src.len()) {
+        out.push(
+            QueryParam {
+                key: String.from(src[i].key.view()),
+                value: String.from(src[i].value.view()),
+            }
+        );
+        i += 1;
+    }
+    return move out;
+}
+
+fn find_tag(items: &ArrayList<QueryParam>, key: StringView): StringView? from items {
+    var i: usize = 0;
+    while (i < items.len()) {
+        if (eq_sv(items[i].key.view(), key)) {
+            return items[i].value.view();
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn upsert_tag(items: &mut ArrayList<QueryParam>, key: StringView, value: StringView) {
+    var i: usize = 0;
+    while (i < items.len()) {
+        if (eq_sv(items[i].key.view(), key)) {
+            items[i].value = String.from(value);
+            return;
+        }
+        i += 1;
+    }
+    items.push(QueryParam { key: String.from(key), value: String.from(value) });
+}
+
+/// Summary passed to after-hooks regardless of whether Stage 1 policies, binding, validation, or the handler finished.
 pub struct PipelineOutcome {
     /// Final HTTP status code produced for the request.
     pub status: u16;
@@ -137,8 +176,13 @@ pub struct PipelineOutcome {
     pub body_was_read: bool;
     /// Matched route template pattern, if any.
     pub route_pattern: String;
-    /// Attached `@AuditEvent` name, or empty string if none.
-    pub audit_event: String;
+    /// Generic route metadata tags copied from the matched `RouteMeta`.
+    pub route_tags: ArrayList<QueryParam>;
+}
+
+/// Returns the matched route metadata tag value for `key`, or `null` if unset.
+pub fn PipelineOutcome.tag(self: &Self, key: StringView): StringView? from self {
+    return find_tag(&self.route_tags, key);
 }
 
 struct Segment {
@@ -351,9 +395,14 @@ struct PolicyStop {
     response: Response?;
 }
 
+struct RouteCheckStop {
+    error: ConfigError?;
+}
+
 type HandlerFn = own Fn(&mut RequestContext): Response;
 type PolicyFn = own Fn(&mut RequestContext): PolicyStop;
 type AfterHookFn = own Fn(&RequestContext, &PipelineOutcome, &Response): void;
+type RouteCheckFn = own Fn(Method, StringView, &RouteMeta): RouteCheckStop;
 
 struct RawIfaceParts {
     data: u8*;
@@ -399,19 +448,11 @@ pub struct RequestContext {
     pub cancelled: bool;
     /// Pipeline stage that produced the current response.
     pub last_stage: PipelineStage;
-    /// Principal roles populated by authentication middleware.
-    pub principal_roles: ArrayList<String>;
-    /// Principal permission strings populated by authentication middleware.
-    pub principal_perms: ArrayList<String>;
     /// Matched route pattern (or empty if unmatched).
     pub route_pattern: String;
-    /// Route `@AuditEvent` name (or empty if unset).
-    pub audit_event: String;
-    /// Required controller/route role, if any.
-    pub required_role: String;
-    /// Required endpoint permission, if any.
-    pub required_perm: String;
-    /// Request-scoped key/value strings populated by middleware or policies.
+    /// Generic route metadata tags copied from the matched `RouteMeta`.
+    pub route_tags: ArrayList<QueryParam>;
+    /// Request-scoped key/value strings populated by middleware, policies, or handlers.
     pub items: ArrayList<QueryParam>;
     body_reader: HttpReader*?;
     body_stream_data: u8*?;
@@ -427,12 +468,8 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
         handler_ran: false,
         cancelled: false,
         last_stage: .handler,
-        principal_roles: ArrayList<String>.new(),
-        principal_perms: ArrayList<String>.new(),
         route_pattern: String.new(),
-        audit_event: String.new(),
-        required_role: String.new(),
-        required_perm: String.new(),
+        route_tags: ArrayList<QueryParam>.new(),
         items: ArrayList<QueryParam>.new(),
         body_reader: null,
         body_stream_data: null,
@@ -443,7 +480,7 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
 
 /// Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`.
 ///
-/// Marks `self.body_was_read = true` so callers and audit hooks can observe whether Stage 1
+/// Marks `self.body_was_read = true` so callers and after-hooks can observe whether Stage 1
 /// rejected the request before reading body data.
 ///
 /// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
@@ -472,92 +509,53 @@ pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from
     return ok(self.req.body_buf.as_slice());
 }
 
-/// Grants role `role` to the authenticated principal on this request.
-pub fn RequestContext.grant_role(self: &mut Self, role: StringView) {
-    if (!self.has_role(role)) {
-        self.principal_roles.push(String.from(role));
-    }
-}
-
-/// Grants permission `perm` to the authenticated principal on this request.
-pub fn RequestContext.grant_permission(self: &mut Self, perm: StringView) {
-    if (!self.has_permission(perm)) {
-        self.principal_perms.push(String.from(perm));
-    }
-}
-
-/// Returns `true` if `role` was granted to the principal.
-pub fn RequestContext.has_role(self: &Self, role: StringView): bool {
-    var i: usize = 0;
-    while (i < self.principal_roles.len()) {
-        if (eq_sv(self.principal_roles[i].view(), role)) {
-            return true;
-        }
-        i += 1;
-    }
-    return false;
-}
-
-/// Returns `true` if `perm` was granted to the principal.
-pub fn RequestContext.has_permission(self: &Self, perm: StringView): bool {
-    var i: usize = 0;
-    while (i < self.principal_perms.len()) {
-        if (eq_sv(self.principal_perms[i].view(), perm)) {
-            return true;
-        }
-        i += 1;
-    }
-    return false;
+/// Returns the matched route metadata tag value for `key`, or `null` if unset.
+pub fn RequestContext.route_tag(self: &Self, key: StringView): StringView? from self {
+    return find_tag(&self.route_tags, key);
 }
 
 /// Stores or replaces request-scoped item `(key, value)`.
 pub fn RequestContext.set_item(self: &mut Self, key: StringView, value: StringView) {
-    var i: usize = 0;
-    while (i < self.items.len()) {
-        if (eq_sv(self.items[i].key.view(), key)) {
-            self.items[i].value = String.from(value);
-            return;
-        }
-        i += 1;
-    }
-    self.items.push(QueryParam { key: String.from(key), value: String.from(value) });
+    upsert_tag(&mut self.items, key, value);
 }
 
 /// Returns request-scoped item `key`, or `null` if unset.
 pub fn RequestContext.get_item(self: &Self, key: StringView): StringView? from self {
-    var i: usize = 0;
-    while (i < self.items.len()) {
-        if (eq_sv(self.items[i].key.view(), key)) {
-            return self.items[i].value.view();
-        }
-        i += 1;
-    }
-    return null;
+    return find_tag(&self.items, key);
 }
 
-/// Route-level authorization/audit metadata and custom policies attached to an endpoint.
+/// Generic route-level metadata tags, Stage 1 policy hooks, and Stage 5 after-hooks.
 pub struct RouteMeta {
-    /// Controller-inherited role requirement (empty if none).
-    pub required_role: String;
-    /// Endpoint permission requirement (empty if none).
-    pub required_perm: String;
-    /// Audit event name attached to this endpoint (empty if none).
-    pub audit_event: String;
-    /// Ordered Stage 1 `PreAuth` policy hooks (`null` allows; `Response` short-circuits).
+    /// Application-defined key/value metadata tags (for example `"perm"`, `"role"`, `"audit"`).
+    pub tags: ArrayList<QueryParam>;
+    /// Ordered Stage 1 `PreAuth` policy hooks (`null` allows; `Response` short-circuits before body read).
     pub policies: ArrayList<PolicyFn>;
     /// Ordered Stage 5 route-specific after-hooks.
     pub after_hooks: ArrayList<AfterHookFn>;
 }
 
-/// Creates an empty `RouteMeta` with no auth requirements or extra hooks.
+/// Creates an empty `RouteMeta` with no tags, policies, or extra hooks.
 pub fn RouteMeta.new(): Self {
     return RouteMeta {
-        required_role: String.new(),
-        required_perm: String.new(),
-        audit_event: String.new(),
+        tags: ArrayList<QueryParam>.new(),
         policies: ArrayList<PolicyFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
     };
+}
+
+/// Sets or replaces route metadata tag `(key, value)` on `self`.
+pub fn RouteMeta.set_tag(self: &mut Self, key: StringView, value: StringView) {
+    upsert_tag(&mut self.tags, key, value);
+}
+
+/// Returns route metadata tag `key`, or `null` if unset.
+pub fn RouteMeta.get_tag(self: &Self, key: StringView): StringView? from self {
+    return find_tag(&self.tags, key);
+}
+
+/// Returns `true` if route metadata tag `key` is set.
+pub fn RouteMeta.has_tag(self: &Self, key: StringView): bool {
+    return find_tag(&self.tags, key) != null;
 }
 
 /// Appends a Stage 1 `PreAuth` policy callback to `self`.
@@ -598,13 +596,14 @@ struct RouteEntry {
 
 /// Cross-platform HTTP/1.1 application router, pipeline executor, and server.
 ///
-/// SAFETY: All registered closures (`middleware`, `handlers`, `policies`, `after_hooks`) require
-/// `Share + Transfer` at registration sites and are never mutated during request dispatch, so
-/// sharing `&App` across worker threads is data-race free.
+/// SAFETY: All registered closures (`middleware`, `handlers`, `policies`, `after_hooks`, `route_checks`)
+/// require `Share + Transfer` at registration sites and are never mutated during request dispatch,
+/// so sharing `&App` across worker threads is data-race free.
 pub struct App impl unsafe Share, unsafe Transfer {
     routes: ArrayList<RouteEntry>;
     middlewares: ArrayList<PolicyFn>;
     after_hooks: ArrayList<AfterHookFn>;
+    route_checks: ArrayList<RouteCheckFn>;
     deferred_errors: ArrayList<ConfigError>;
     server_limits: ServerLimits;
 }
@@ -615,6 +614,7 @@ pub fn App.new(): Self {
         routes: ArrayList<RouteEntry>.new(),
         middlewares: ArrayList<PolicyFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
+        route_checks: ArrayList<RouteCheckFn>.new(),
         deferred_errors: ArrayList<ConfigError>.new(),
         server_limits: ServerLimits.default(),
     };
@@ -661,9 +661,40 @@ pub fn App.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): v
     self.after_hooks.push(move boxed);
 }
 
-/// Registers a route with explicit `RouteMeta`, failing immediately on invalid or duplicate templates.
+/// Registers a mount-time route policy check validated during `route_with_meta` and `validate_routes()`.
+pub fn App.add_route_check<F: Fn(Method, StringView, &RouteMeta): ConfigError? + Share + Transfer>(
+    self: &mut Self,
+    check: F
+) {
+    let boxed: RouteCheckFn = new fn [move check](
+        method: Method,
+        pattern: StringView,
+        meta: &RouteMeta
+    ): RouteCheckStop {
+        if let err_val = check(method, pattern, meta) {
+            return RouteCheckStop { error: move err_val };
+        }
+        return RouteCheckStop { error: null };
+    };
+    self.route_checks.push(move boxed);
+}
+
+fn App.check_route(self: &Self, method: Method, pattern: StringView, meta: &RouteMeta) fails ConfigError {
+    var ci: usize = 0;
+    while (ci < self.route_checks.len()) {
+        let chk_fn = &self.route_checks[ci];
+        let chk = chk_fn(method, pattern, meta);
+        if let ce = move chk.error {
+            return err(move ce);
+        }
+        ci += 1;
+    }
+    return ok();
+}
+
+/// Registers a route with explicit `RouteMeta`, failing immediately on invalid, duplicate, or check-rejected templates.
 ///
-/// @fails Returns `ConfigError` if `pattern` is invalid, has duplicate parameters, or duplicates an existing `(method, pattern)`.
+/// @fails Returns `ConfigError` if `pattern` is invalid, has duplicate parameters, duplicates an existing `(method, pattern)`, or fails a registered route check.
 pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transfer>(
     self: &mut Self,
     method: Method,
@@ -688,6 +719,7 @@ pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transf
         }
         i += 1;
     }
+    try self.check_route(method, tmpl.pattern(), &meta);
     let boxed: own Fn(&mut RequestContext): Response = new fn [move handler](
         ctx: &mut RequestContext
     ): Response {
@@ -769,15 +801,21 @@ pub fn App.patch<F: Fn(&mut RequestContext): Response + Share + Transfer>(
     self.route(.patch, pattern, move handler);
 }
 
-/// Returns any configuration errors accumulated during shorthand route registration.
+/// Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks.
 ///
-/// @fails Returns the first `ConfigError` if any registered route is invalid.
+/// @fails Returns the first `ConfigError` if any registered route is invalid or violates a route check.
 pub fn App.validate_routes(self: &Self) fails ConfigError {
     if (!self.deferred_errors.is_empty()) {
         let first = &self.deferred_errors[0];
         return err(
             ConfigError.of(first.kind, first.route.view(), first.detail.view())
         );
+    }
+    var ri: usize = 0;
+    while (ri < self.routes.len()) {
+        let r = &self.routes[ri];
+        try self.check_route(r.method, r.template.pattern(), &r.meta);
+        ri += 1;
     }
     return ok();
 }
@@ -794,7 +832,7 @@ fn App.run_after_hooks(
         handler_ran: ctx.handler_ran,
         body_was_read: ctx.body_was_read,
         route_pattern: String.from(ctx.route_pattern.view()),
-        audit_event: String.from(ctx.audit_event.view()),
+        route_tags: clone_tags(&ctx.route_tags),
     };
     if let r_idx = matched_idx {
         let hooks = &self.routes[r_idx].meta.after_hooks;
@@ -866,11 +904,9 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
     }
     let route = &self.routes[r_idx];
     ctx.route_pattern = String.from(route.template.pattern());
-    ctx.audit_event = String.from(route.meta.audit_event.view());
-    ctx.required_role = String.from(route.meta.required_role.view());
-    ctx.required_perm = String.from(route.meta.required_perm.view());
+    ctx.route_tags = clone_tags(&route.meta.tags);
 
-    // App-wide middleware (e.g. authentication populating principal_roles / principal_perms).
+    // App-wide middleware (e.g. authentication populating ctx.items).
     var mi: usize = 0;
     while (mi < self.middlewares.len()) {
         let step = self.middlewares[mi](ctx);
@@ -883,31 +919,7 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
         mi += 1;
     }
 
-    // Stage 1: Built-in PreAuth (controller @RequireRole + endpoint @RequirePermission + custom policies).
-    if (!ctx.required_role.is_empty() && !ctx.has_role(ctx.required_role.view())) {
-        ctx.cancelled = true;
-        ctx.last_stage = .pre_auth;
-        let is_unauth = ctx.principal_roles.is_empty() && ctx.principal_perms.is_empty();
-        let denied = if (is_unauth) {
-            Response.problem(401, "Unauthorized", "Authentication required")
-        } else {
-            Response.problem(403, "Forbidden", "Missing required role")
-        };
-        self.run_after_hooks(matched_idx, &*ctx, &denied);
-        return move denied;
-    }
-    if (!ctx.required_perm.is_empty() && !ctx.has_permission(ctx.required_perm.view())) {
-        ctx.cancelled = true;
-        ctx.last_stage = .pre_auth;
-        let is_unauth = ctx.principal_roles.is_empty() && ctx.principal_perms.is_empty();
-        let denied = if (is_unauth) {
-            Response.problem(401, "Unauthorized", "Authentication required")
-        } else {
-            Response.problem(403, "Forbidden", "Missing required endpoint permission")
-        };
-        self.run_after_hooks(matched_idx, &*ctx, &denied);
-        return move denied;
-    }
+    // Stage 1: Custom route PreAuth policies executed BEFORE reading any request body.
     var pi: usize = 0;
     while (pi < route.meta.policies.len()) {
         let p_step = route.meta.policies[pi](ctx);
@@ -920,7 +932,7 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
         pi += 1;
     }
 
-    // Stage 2..4: Handler (plain handlers set handler_ran directly; MVC sets exact stage transitions).
+    // Stage 2..4: Handler (plain handlers set handler_ran directly; controller endpoints set exact stage transitions).
     ctx.last_stage = .handler;
     let h = &route.handler;
     let resp = h(ctx);
@@ -981,12 +993,8 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
                         handler_ran: false,
                         cancelled: false,
                         last_stage: .handler,
-                        principal_roles: ArrayList<String>.new(),
-                        principal_perms: ArrayList<String>.new(),
                         route_pattern: String.new(),
-                        audit_event: String.new(),
-                        required_role: String.new(),
-                        required_perm: String.new(),
+                        route_tags: ArrayList<QueryParam>.new(),
                         items: ArrayList<QueryParam>.new(),
                         body_reader: &raw mut reader,
                         body_stream_data: s_data,

@@ -1,10 +1,8 @@
-/// ASP.NET-inspired MVC controller layer for `std::http` (Design A): compile-time attribute
-/// metadata (`@Controller`, `@Route`, `@RequireRole`, `@RequirePermission`, `@AuditEvent`,
-/// `@Path`, `@Query`, `@Header`, `@Body`), pre-listen binding checks, fixed 5-stage pipeline,
-/// `IntoResponse`, and `IntoHttpError`.
+/// Declarative attribute-based HTTP controller routing, parameter binding, JSON request
+/// validation, and response/problem conversion built on `std::http::router` and `std::validate`.
 ///
 /// Layer: os.
-module std::http::mvc;
+module std::http::controller;
 
 import std::collection::ArrayList;
 import std::fmt;
@@ -35,7 +33,7 @@ import std::validate::ValidationErrors;
 import std::validate::validate;
 import std::validate::validate_fields;
 
-// --- Annotations ---
+// --- HTTP Binding & Routing Annotations ---
 
 /// Marks a struct as an HTTP controller with a shared route `prefix`.
 @meta::annotation("struct")
@@ -44,17 +42,6 @@ pub ref struct Controller {
     pub prefix: StringView;
 }
 
-/// Requires every endpoint mounted from the annotated controller to verify `role` at Stage 1 (`PreAuth`).
-@meta::annotation("struct")
-pub ref struct RequireRole {
-    /// Role inherited by all endpoints on this controller.
-    pub role: StringView;
-}
-
-/// Requires every endpoint mounted from the annotated controller to explicitly declare `@RequirePermission`.
-@meta::annotation("struct")
-pub struct RequireEndpointPermission {}
-
 /// Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`.
 @meta::annotation("fn")
 pub ref struct Route {
@@ -62,20 +49,6 @@ pub ref struct Route {
     pub method: StringView;
     /// Endpoint sub-path (e.g. `"/"` or `"/{player_id}"`).
     pub path: StringView;
-}
-
-/// Requires caller principal permission `perm` at Stage 1 (`PreAuth`) before reading any request body.
-@meta::annotation("fn")
-pub ref struct RequirePermission {
-    /// Required permission name.
-    pub perm: StringView;
-}
-
-/// Attaches a structured audit event name observed by Stage 5 after-hooks regardless of request outcome.
-@meta::annotation("fn")
-pub ref struct AuditEvent {
-    /// Audit event identifier (e.g. `"player.promoted"`).
-    pub name: StringView;
 }
 
 /// Binds an input struct field from the URL route parameter matching the field's name.
@@ -113,7 +86,7 @@ pub struct Body {}
 
 // --- Input, Response & Error Abstractions ---
 
-/// Provides initial/default field values for an MVC endpoint input struct before request binding.
+/// Provides initial/default field values for a controller endpoint input struct before request binding.
 pub interface Bindable {
     /// Returns the baseline `Input` value whose defaults apply when optional `@Query` params are absent.
     fn default_input(): Self;
@@ -283,17 +256,17 @@ pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>):
 
 // --- Endpoint Registration Descriptor ---
 
-/// Metadata descriptor extracted from controller method annotations using `meta::annotation<...>(Ctrl.fn)`.
+/// Metadata descriptor extracted from controller method annotations using `meta::annotation<controller::Route>(Ctrl.fn)`.
 pub struct EndpointSpec {
-    /// Parsed HTTP method declared by `@mvc::Route`.
+    /// Parsed HTTP method declared by `@controller::Route`.
     pub method: Method;
-    /// Endpoint sub-path declared by `@mvc::Route`.
+    /// Endpoint sub-path declared by `@controller::Route`.
     pub path: String;
-    /// Pipeline metadata (`required_role`, `required_perm`, `audit_event`, policies, after-hooks).
+    /// Generic route metadata tags, Stage 1 policies, and Stage 5 after-hooks.
     pub meta: RouteMeta;
 }
 
-/// Extracts `@mvc::Route` metadata into an `EndpointSpec`.
+/// Extracts `@controller::Route` metadata into an `EndpointSpec`.
 ///
 /// @fails Returns `ConfigError` if `route` is `null` or specifies an invalid HTTP method.
 pub fn EndpointSpec.of(route: Route?): Self fails ConfigError {
@@ -301,7 +274,11 @@ pub fn EndpointSpec.of(route: Route?): Self fails ConfigError {
         let m = Method.parse(r.method);
         if (m == Method.other && !eq_sv(r.method, "OTHER")) {
             return err(
-                ConfigError.of(.invalid_route, r.path, "invalid HTTP method in @mvc::Route")
+                ConfigError.of(
+                    .invalid_route,
+                    r.path,
+                    "invalid HTTP method in @controller::Route"
+                )
             );
         }
         return ok(
@@ -313,29 +290,18 @@ pub fn EndpointSpec.of(route: Route?): Self fails ConfigError {
         );
     }
     return err(
-        ConfigError.of(.invalid_route, "", "endpoint is missing @mvc::Route annotation")
+        ConfigError.of(.invalid_route, "", "endpoint is missing @controller::Route annotation")
     );
 }
 
-/// Attaches `@mvc::RequirePermission` extracted via `meta::annotation<mvc::RequirePermission>(Ctrl.fn)`.
-pub fn EndpointSpec.with_permission(self: Self, perm: RequirePermission?): Self {
+/// Attaches an application-defined metadata tag `(key, value)` (visible to route checks, policies, and after-hooks).
+pub fn EndpointSpec.with_tag(self: Self, key: StringView, value: StringView): Self {
     var next = move self;
-    if let p = perm {
-        next.meta.required_perm = String.from(p.perm);
-    }
+    next.meta.set_tag(key, value);
     return move next;
 }
 
-/// Attaches `@mvc::AuditEvent` extracted via `meta::annotation<mvc::AuditEvent>(Ctrl.fn)`.
-pub fn EndpointSpec.with_audit(self: Self, audit: AuditEvent?): Self {
-    var next = move self;
-    if let a = audit {
-        next.meta.audit_event = String.from(a.name);
-    }
-    return move next;
-}
-
-/// Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint.
+/// Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint (runs before reading request bodies).
 pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(
     self: Self,
     policy: F
@@ -416,7 +382,7 @@ pub fn validate_input_bindings<Input: meta::Record>(
             ConfigError.of(
                 .multiple_body_binders,
                 route_str,
-                "input struct cannot declare multiple @mvc::Body fields"
+                "input struct cannot declare multiple @controller::Body fields"
             )
         );
     }
@@ -674,10 +640,7 @@ pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input f
     return ok(move input);
 }
 
-fn prepare_controller_route<C: meta::Record, Input: meta::Record>(
-    sub_path: StringView,
-    meta_out: &mut RouteMeta
-): RouteTemplate fails ConfigError {
+fn prepare_controller_route<C: meta::Record, Input: meta::Record>(sub_path: StringView): RouteTemplate fails ConfigError {
     let prefix = if let c_ann = meta::of<C>().annotation<Controller>() {
         c_ann.prefix
     } else {
@@ -685,37 +648,22 @@ fn prepare_controller_route<C: meta::Record, Input: meta::Record>(
             ConfigError.of(
                 .invalid_route,
                 sub_path,
-                "controller struct missing @mvc::Controller"
+                "controller struct missing @controller::Controller"
             )
         );
     };
-    if let role_ann = meta::of<C>().annotation<RequireRole>() {
-        if (meta_out.required_role.is_empty()) {
-            meta_out.required_role = String.from(role_ann.role);
-        }
-    }
-    if (meta::of<C>().has<RequireEndpointPermission>() && meta_out.required_perm.is_empty()) {
-        let candidate = RouteTemplate.join(prefix, sub_path);
-        return err(
-            ConfigError.of(
-                .missing_endpoint_permission,
-                candidate.view(),
-                "controller has @RequireEndpointPermission but endpoint lacks @RequirePermission"
-            )
-        );
-    }
     let full = RouteTemplate.join(prefix, sub_path);
     let tmpl = try RouteTemplate.parse(full.view());
     try validate_input_bindings<Input>(&tmpl, tmpl.pattern());
     return ok(move tmpl);
 }
 
-/// Mounts an MVC endpoint without a JSON body using the fixed 5-stage pipeline:
+/// Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline:
 /// `PreAuth -> Bind (Input) -> Handler -> AfterHook`.
 ///
-/// @fails Returns `ConfigError` on missing `@Controller`, `@RequireEndpointPermission` violation,
-/// duplicate route, or `@Path` mismatch with the URL template.
-pub fn mount_controller<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
+/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
+/// `@Path` mismatch with the URL template.
+pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(
     &C,
     &mut RequestContext,
     Input
@@ -727,8 +675,8 @@ pub fn mount_controller<C: meta::Record + Share + Transfer, Input: meta::Record 
 ) fails ConfigError {
     let method = spec.method;
     let sub_path = String.from(spec.path.view());
-    var route_meta = move spec.meta;
-    let tmpl = try prepare_controller_route<C, Input>(sub_path.view(), &mut route_meta);
+    let route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route<C, Input>(sub_path.view());
     let shared_ctrl = ctrl.clone();
 
     let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
@@ -803,11 +751,11 @@ fn decode_and_validate_json<B: meta::Record + Decode + Validate>(ctx: &mut Reque
     return err(Response.problem(400, "Bad Request", "Missing JSON body"));
 }
 
-/// Mounts an MVC endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline:
+/// Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline:
 /// `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode) -> Validate -> Handler -> AfterHook`.
 ///
-/// @fails Returns `ConfigError` on missing `@Controller`, `@RequireEndpointPermission` violation,
-/// duplicate route, or `@Path` mismatch with the URL template.
+/// @fails Returns `ConfigError` on missing `@Controller`, route-check failure, duplicate route, or
+/// `@Path` mismatch with the URL template.
 pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(
     &C,
     &mut RequestContext,
@@ -821,8 +769,8 @@ pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bind
 ) fails ConfigError {
     let method = spec.method;
     let sub_path = String.from(spec.path.view());
-    var route_meta = move spec.meta;
-    let tmpl = try prepare_controller_route<C, Input>(sub_path.view(), &mut route_meta);
+    let route_meta = move spec.meta;
+    let tmpl = try prepare_controller_route<C, Input>(sub_path.view());
     let shared_ctrl = ctrl.clone();
 
     let wrapped = fn [move shared_ctrl, move handler](ctx: &mut RequestContext): Response {
