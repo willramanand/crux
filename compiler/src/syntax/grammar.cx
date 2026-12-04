@@ -5700,6 +5700,14 @@ fn enumeration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, ref_enum: b
     let from = g.list.len();
     discard try generic_params(g);
     add_list(g, e, CxfTag.generics, from);
+    if (eat(g, ":")) {
+        let rs = peek_start(g);
+        let rt = try type_of(g);
+        let re = prev_end(g);
+        add(g, e, CxfTag.repr_type, rt);
+        add(g, e, CxfTag.repr_span, rs as u32);
+        add(g, e, CxfTag.repr_span_end, re as u32);
+    }
     if (eat(g, "impl")) {
         let target = named_type(g, name);
         let ws = start_at(g, word);
@@ -5750,6 +5758,14 @@ fn enumeration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, ref_enum: b
             let close = try need(g, "}");
             let end = end_at(g, close);
             set_end(g, v, end);
+        } else if (eat(g, "=")) {
+            let disc = try expr(g, 1, true, false);
+            add(g, v, CxfTag.discriminant, disc);
+            let disc_end = end_of(g, disc);
+            set_end(g, v, disc_end);
+            if (at(g, "wraps") || at(g, "{")) {
+                return err(bail(g));
+            }
         }
         add(g, e, CxfTag.variants, v);
         if (eat(g, ",") == false) {

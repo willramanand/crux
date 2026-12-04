@@ -669,16 +669,19 @@ LLVMMetadataRef LlvmSink::debug_type(const lowering::DebugType& type) {
     case DebugType::Enumeration: {
         std::vector<LLVMMetadataRef> enumerators;
         enumerators.reserve(type.enumerators.size());
+        const LLVMBool is_unsigned = type.enum_signed ? 0 : 1;
         for (const auto& [name, number] : type.enumerators) {
-            enumerators.push_back(
-                api.LLVMDIBuilderCreateEnumerator(di, name.data(), name.size(), number, 1));
+            enumerators.push_back(api.LLVMDIBuilderCreateEnumerator(di, name.data(), name.size(),
+                                                                    number, is_unsigned));
         }
-        const std::string underlying = "u" + std::to_string(type.size_bits);
+        const std::string underlying =
+            std::string(type.enum_signed ? "i" : "u") + std::to_string(type.size_bits);
         made = api.LLVMDIBuilderCreateEnumerationType(
             di, di_file, type.name.data(), type.name.size(), di_file, 0, type.size_bits,
             type.align_bits, enumerators.data(), static_cast<unsigned>(enumerators.size()),
             api.LLVMDIBuilderCreateBasicType(di, underlying.data(), underlying.size(),
-                                             type.size_bits, 0x07, LLVMDIFlagZero));
+                                             type.size_bits, type.enum_signed ? 0x05 : 0x07,
+                                             LLVMDIFlagZero));
         break;
     }
     case DebugType::Array: {

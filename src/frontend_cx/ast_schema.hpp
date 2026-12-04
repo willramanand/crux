@@ -505,6 +505,7 @@ template <class V> void schema(V& v, Variant& x) {
     v.nodes(CxfTag_fields, x.fields);
     v.span_field(CxfTag_doc, CxfTag_doc_end, x.doc);
     v.flag(CxfTag_wraps, x.wraps);
+    v.shared_expr(CxfTag_discriminant, x.discriminant);
     v.nodes(CxfTag_target_conditions, x.target_conditions);
     v.flag(CxfTag_inactive, x.inactive);
 }
@@ -515,6 +516,8 @@ template <class V> void schema(V& v, Enumeration& e) {
     v.str(CxfTag_module_name, e.module_name);
     v.type(CxfTag_type_, e.type);
     v.flag(CxfTag_public_symbol, e.public_symbol);
+    v.opt_type(CxfTag_repr_type, e.repr_type);
+    v.span_field(CxfTag_repr_span, CxfTag_repr_span_end, e.repr_span);
     v.nodes(CxfTag_variants, e.variants);
     v.nodes(CxfTag_generics, e.generics);
     v.type_rows(CxfTag_written_fields, e.written_fields);

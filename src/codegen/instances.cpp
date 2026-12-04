@@ -1603,43 +1603,63 @@ class Instantiator {
             c->args.push_back(clone(*e.args[i]));
             preserve_place = false;
         }
-        if (std_ops_call(e) && scalar_receiver(*c) && !statement_conformance(e, *c)) {
-            static const std::map<std::string, std::string, std::less<>> operators = {
-                {"add", "+"},    {"sub", "-"},   {"mul", "*"},    {"div", "/"},  {"rem", "%"},
-                {"bitand", "&"}, {"bitor", "|"}, {"bitxor", "^"}, {"shl", "<<"}, {"shr", ">>"},
-                {"eq", "=="},    {"neg", "-"},   {"bitnot", "~"}};
-            if (const auto op = operators.find(e.text); op != operators.end()) {
-                return builtin_operator(c, op->second, e.text == "eq");
-            }
-            if (e.text == "compare" && wrapped_compare) {
-                c->link_name = e.link_name; // the enclosing ordering test lowers it
-                return c;
-            }
-            if (e.text == "compare") {
-                Type self = c->args[0]->type;
-                while (self.reference()) {
-                    self = *self.element;
+        if (std_ops_call(e) && !statement_conformance(e, *c)) {
+            const bool is_eq =
+                e.bound_interface && e.bound_interface->name == "Eq" && e.text == "eq";
+            const bool backed_eq = [&] {
+                if (!is_eq || c->args.empty() || !program.enumerations) {
+                    return false;
                 }
-                const std::string target_name = self.name.str() + ".compare";
-                for (const auto& u : program.units) {
-                    if (u->module.name != "std.ops") {
-                        continue;
+                Type t = c->args[0]->type;
+                while (t.reference()) {
+                    t = *t.element;
+                }
+                if (t.form != Type::Named) {
+                    return false;
+                }
+                const auto en = program.enumerations->find(t.name);
+                return en != program.enumerations->end() && en->second->has_backing_int();
+            }();
+            if (scalar_receiver(*c) || backed_eq) {
+                static const std::map<std::string, std::string, std::less<>> operators = {
+                    {"add", "+"},    {"sub", "-"},   {"mul", "*"},    {"div", "/"},  {"rem", "%"},
+                    {"bitand", "&"}, {"bitor", "|"}, {"bitxor", "^"}, {"shl", "<<"}, {"shr", ">>"},
+                    {"eq", "=="},    {"neg", "-"},   {"bitnot", "~"}};
+                if (const auto op = operators.find(e.text); op != operators.end()) {
+                    return builtin_operator(c, op->second, e.text == "eq");
+                }
+                if (scalar_receiver(*c)) {
+                    if (e.text == "compare" && wrapped_compare) {
+                        c->link_name = e.link_name; // the enclosing ordering test lowers it
+                        return c;
                     }
-                    for (const auto& fn : u->module.functions) {
-                        if (fn.name == target_name) {
-                            c->kind = Expr::Call;
-                            c->link_name = fn.link_name;
-                            c->bound_interface = nullptr;
-                            c->bound_arguments.reset();
-                            return finish_clone(e, std::move(c));
+                    if (e.text == "compare") {
+                        Type self = c->args[0]->type;
+                        while (self.reference()) {
+                            self = *self.element;
+                        }
+                        const std::string target_name = self.name.str() + ".compare";
+                        for (const auto& u : program.units) {
+                            if (u->module.name != "std.ops") {
+                                continue;
+                            }
+                            for (const auto& fn : u->module.functions) {
+                                if (fn.name == target_name) {
+                                    c->kind = Expr::Call;
+                                    c->link_name = fn.link_name;
+                                    c->bound_interface = nullptr;
+                                    c->bound_arguments.reset();
+                                    return finish_clone(e, std::move(c));
+                                }
+                            }
                         }
                     }
+                    fail(current_unit, "E0901",
+                         "'" + e.text + "' on builtin " + display_type(c->args[0]->type) +
+                             " in a generic instance is not implemented; use the operator",
+                         e.span);
                 }
             }
-            fail(current_unit, "E0901",
-                 "'" + e.text + "' on builtin " + display_type(c->args[0]->type) +
-                     " in a generic instance is not implemented; use the operator",
-                 e.span);
         }
         return finish_clone(e, std::move(c));
     }

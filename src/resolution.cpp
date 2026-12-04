@@ -43,6 +43,25 @@ std::string display_field(const Field& field) {
     return std::string(field.public_symbol ? "pub " : "") + field.name + ": " +
            display_type(field.type);
 }
+std::string format_wide(Wide n) {
+    if (n == 0) {
+        return "0";
+    }
+    const bool negative = n < 0;
+    if (negative) {
+        n = -n;
+    }
+    std::string out;
+    while (n > 0) {
+        out += static_cast<char>('0' + static_cast<int>(n % 10));
+        n /= 10;
+    }
+    if (negative) {
+        out += '-';
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
 std::string display_variant(const Enumeration& enumeration, const Variant& variant) {
     std::string result = enumeration.name + '.' + variant.name;
     if (!variant.fields.empty()) {
@@ -51,6 +70,8 @@ std::string display_variant(const Enumeration& enumeration, const Variant& varia
             result += (i ? ", " : "") + display_field(variant.fields[i]);
         }
         result += " }";
+    } else if (enumeration.has_backing_int() && variant.has_discriminant) {
+        result += " = " + format_wide(variant.discriminant_value);
     }
     return result;
 }
@@ -331,11 +352,14 @@ SymbolReference describe(const Unit& owner, const Structure& structure, const Fi
 }
 SymbolReference describe(const Unit& owner, const Enumeration& enumeration) {
     const auto names = keyword_path(owner.source->text, enumeration.span, "enum");
-    return described(owner, SymbolReference::Enumeration, first_or(names, enumeration.span),
-                     module_line(owner.module) + (enumeration.public_symbol ? "pub " : "") +
+    std::string detail = module_line(owner.module) + (enumeration.public_symbol ? "pub " : "") +
                          (enumeration.linear ? "linear " : "") +
-                         (enumeration.ref_enum ? "ref enum " : "enum ") + enumeration.name,
-                     enumeration.public_symbol);
+                         (enumeration.ref_enum ? "ref enum " : "enum ") + enumeration.name;
+    if (enumeration.has_backing_int()) {
+        detail += ": " + display_type(*enumeration.repr_type);
+    }
+    return described(owner, SymbolReference::Enumeration, first_or(names, enumeration.span),
+                     std::move(detail), enumeration.public_symbol);
 }
 SymbolReference describe(const Unit& owner, const Enumeration& enumeration, size_t variant) {
     const auto& selected = enumeration.variants.at(variant);

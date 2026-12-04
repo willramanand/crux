@@ -1969,6 +1969,9 @@ fn receiver_tail(src: StringView, p: &mut Layout) {
 fn enum_declaration(src: StringView, p: &mut Layout) {
     identifier(src, p);
     generic_params(src, p);
+    if (eat(src, p, ":")) {
+        parse_type(src, p);
+    }
     if (eat(src, p, "impl")) {
         conformance_list(src, p);
     }
@@ -1991,6 +1994,8 @@ fn enum_declaration(src: StringView, p: &mut Layout) {
             take(src, p);
             variant_fields(src, p);
             need(src, p, "}");
+        } else if (eat(src, p, "=")) {
+            expression(src, p, 1, true, false);
         }
         if (eat(src, p, ",") == false) {
             break;

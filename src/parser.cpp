@@ -4551,6 +4551,11 @@ class Parser {
                     enumeration.target_conditions = std::move(f.target_conditions);
                     attach_user_annotations(enumeration.user_annotations);
                     enumeration.generics = generic_params();
+                    if (eat(":")) {
+                        const size_t repr_start = peek().span.start;
+                        enumeration.repr_type = type();
+                        enumeration.repr_span = {repr_start, ts[pos - 1].span.end};
+                    }
                     if (eat("impl")) {
                         conformance_list(m, Type{enumeration.name}, enumeration_name.span, false,
                                          enumeration.target_conditions, m.enumerations.size(),
@@ -4598,6 +4603,14 @@ class Parser {
                                 } while (eat(",") && !at("}"));
                             }
                             variant.span.end = need("}").span.end;
+                        } else if (eat("=")) {
+                            variant.discriminant = expr();
+                            variant.span.end = variant.discriminant->span.end;
+                            if (at("wraps") || at("{")) {
+                                s.fail("E0003",
+                                       "a variant with a discriminant cannot have payload fields",
+                                       peek().span);
+                            }
                         }
                         enumeration.variants.push_back(std::move(variant));
                         if (!eat(",")) {

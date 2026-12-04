@@ -3533,12 +3533,15 @@ fn distinct_static_call(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool)
     if (slice::eq<u8>(suffix, "from_repr".bytes()) || slice::eq<u8>(suffix, "from_raw".bytes())) {
         let use_targs = view::has(v, e, CxfTag.type_args) && view::has(v, e, CxfTag.type_args_on_type);
         let tid = resolve_expr_type(b, cx, v, e, prefix, t_none, use_targs, false);
-        if (tid == 0 || (!declare::is_distinct(cx, tid) && !declare::is_c_enum(cx, tid))) {
+        let is_raw = slice::eq<u8>(suffix, "from_raw".bytes());
+        let is_be = tid != 0 && is_raw && declare::is_backed_enum(cx, tid);
+        if (tid == 0 || (!declare::is_distinct(cx, tid) && !declare::is_c_enum(cx, tid) && !is_be)) {
             return false;
         }
-        let repr_id = declare::distinct_repr(cx, tid);
+        let repr_id = if (is_be) { declare::backed_enum_repr(cx, tid) } else { declare::distinct_repr(cx, tid) };
         let repr_code = code_of(b, cx, repr_id);
-        let dt = code_of(b, cx, tid);
+        let dt_id = if (is_be) { declare::make_type(cx, table::k_optional, tid, 0) } else { tid };
+        let dt = code_of(b, cx, dt_id);
         if (repr_code == t_none || dt == t_none) {
             if (!for_hint) {
                 punt(b, "method-distinct".bytes());
@@ -3574,6 +3577,22 @@ fn distinct_static_call(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool)
         let tpart = prefix[..pdot];
         let mpart = prefix[pdot + 1..];
         let tid = resolve_expr_type(b, cx, v, e, tpart, t_none, false, false);
+        if (tid != 0 && slice::eq<u8>(suffix, "raw".bytes()) && declare::is_backed_enum(cx, tid)) {
+            let repr_id = declare::backed_enum_repr(cx, tid);
+            let repr_code = code_of(b, cx, repr_id);
+            if (repr_code == t_none) {
+                if (!for_hint) {
+                    punt(b, "backed-enum-variant-raw".bytes());
+                }
+                return true;
+            }
+            if (for_hint) {
+                b.m_inst = repr_code;
+                return true;
+            }
+            punt(b, "backed-enum-variant-raw".bytes());
+            return true;
+        }
         if (tid == 0 || !declare::is_c_enum(cx, tid)) {
             return false;
         }
@@ -3626,12 +3645,47 @@ fn distinct_static_call(b: &mut B, cx: &mut C, v: &View, e: u32, for_hint: bool)
         set_type(b, e, repr_code);
         return true;
     }
+    if (slice::eq<u8>(suffix, "eq".bytes())) {
+        let tid = resolve_expr_type(b, cx, v, e, prefix, t_none, false, false);
+        if (tid != 0 && declare::is_backed_enum(cx, tid)) {
+            if (for_hint) {
+                b.m_inst = t_bool;
+                return true;
+            }
+            punt(b, "backed-enum-eq".bytes());
+            return true;
+        }
+    }
     return false;
 }
 
 // Instance `.repr()` / `.raw()` on a distinct or c_enum receiver `r` of type `rt`.
 fn try_distinct_method(b: &mut B, cx: &mut C, v: &View, e: u32, r: u32, rt: u32,
                        method: Slice<u8>, for_hint: bool): u32 {
+    if (slice::eq<u8>(method, "eq".bytes())) {
+        var cur_eq = rt;
+        var rk_eq = ref_kind(b, cur_eq);
+        while (rk_eq == table::k_shared || rk_eq == table::k_mut) {
+            let elem_id_eq = b.ty_id[(cur_eq - t_ref) as usize];
+            let elem_eq = declare::type_operand(cx, elem_id_eq);
+            let inner_eq = code_of(b, cx, elem_eq);
+            if (inner_eq == t_none) {
+                return t_none;
+            }
+            cur_eq = inner_eq;
+            rk_eq = ref_kind(b, cur_eq);
+        }
+        if (cur_eq >= t_ref) {
+            let tid_eq = b.ty_id[(cur_eq - t_ref) as usize];
+            if (declare::is_backed_enum(cx, tid_eq)) {
+                if (!for_hint) {
+                    punt(b, "backed-enum-eq".bytes());
+                }
+                return t_bool;
+            }
+        }
+        return t_none;
+    }
     if (!slice::eq<u8>(method, "repr".bytes()) && !slice::eq<u8>(method, "raw".bytes())) {
         return t_none;
     }
@@ -3661,10 +3715,11 @@ fn try_distinct_method(b: &mut B, cx: &mut C, v: &View, e: u32, r: u32, rt: u32,
         return t_none;
     }
     let tid = b.ty_id[(cur - t_ref) as usize];
-    if (!declare::is_distinct(cx, tid) && !declare::is_c_enum(cx, tid)) {
+    let is_be = slice::eq<u8>(method, "raw".bytes()) && declare::is_backed_enum(cx, tid);
+    if (!declare::is_distinct(cx, tid) && !declare::is_c_enum(cx, tid) && !is_be) {
         return t_none;
     }
-    let repr_id = declare::distinct_repr(cx, tid);
+    let repr_id = if (is_be) { declare::backed_enum_repr(cx, tid) } else { declare::distinct_repr(cx, tid) };
     let repr_code = code_of(b, cx, repr_id);
     if (repr_code == t_none) {
         if (!for_hint) {
@@ -4051,6 +4106,11 @@ fn text(b: &mut B, cx: &mut C, v: &View, id: u32): Slice<u8> from v {
                 cut -= 1;
             }
             let tail = name[cut..];
+            let node_ty = ty(b, id);
+            if (slice::eq<u8>(tail, "from_raw".bytes()) &&
+                ref_kind(b, node_ty) == table::k_optional) {
+                return "enum_from_raw".bytes();
+            }
             if (slice::eq<u8>(tail, "from_repr".bytes()) || slice::eq<u8>(tail, "from_raw".bytes()) ||
                 slice::eq<u8>(tail, "repr".bytes()) || slice::eq<u8>(tail, "raw".bytes())) {
                 return "distinct_repr".bytes();
@@ -12150,6 +12210,19 @@ fn cast(b: &mut B, cx: &mut C, v: &View, e: u32) {
         fail_at(b, cx, v, "E0605".bytes(), e, " (a closed enum needs a validating match)".bytes());
         return;
     }
+    let from_be = from >= t_ref && declare::is_backed_enum(cx, b.ty_id[(from - t_ref) as usize]);
+    let to_be = t >= t_ref && declare::is_backed_enum(cx, b.ty_id[(t - t_ref) as usize]);
+    if (from_be || to_be) {
+        say(b, "'as' does not convert an integer-backed enum; use ".bytes());
+        if (to_be) {
+            say_type(b, cx, t);
+            say(b, ".from_raw(v)".bytes());
+        } else {
+            say(b, "e.raw()".bytes());
+        }
+        fail_node(b, cx, v, "E0605".bytes(), e);
+        return;
+    }
     if (from >= t_ref || t >= t_ref) {
         let from_simd = is_simd_code(b, cx, from);
         let to_simd = is_simd_code(b, cx, t);
@@ -14027,7 +14100,9 @@ fn method_of(b: &mut B, cx: &mut C, v: &View, e: u32, receiver_type: u32, method
     }
     if ((slice::eq<u8>(method, "raw".bytes()) || slice::eq<u8>(method, "repr".bytes())) &&
         t >= t_ref && (declare::is_distinct(cx, b.ty_id[(t - t_ref) as usize]) ||
-                       declare::is_c_enum(cx, b.ty_id[(t - t_ref) as usize]))) {
+                       declare::is_c_enum(cx, b.ty_id[(t - t_ref) as usize]) ||
+                       (slice::eq<u8>(method, "raw".bytes()) &&
+                        declare::is_backed_enum(cx, b.ty_id[(t - t_ref) as usize])))) {
         punt(b, "method-distinct".bytes());
         return no_record;
     }
@@ -20939,7 +21014,9 @@ fn operator_call(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32, is_unar
         return false;
     }
     let left_id = b.ty_id[(left - t_ref) as usize];
-    if (declare::is_distinct(cx, left_id) || declare::is_c_enum(cx, left_id)) {
+    if (declare::is_distinct(cx, left_id) || declare::is_c_enum(cx, left_id) ||
+        (!is_unary && (is_op(op, "==") || is_op(op, "!=")) &&
+         declare::is_backed_enum(cx, left_id))) {
         return false;
     }
     let code = ops_lookup_spec(op, is_unary);
@@ -21558,6 +21635,10 @@ fn binary(b: &mut B, cx: &mut C, v: &View, e: u32, expected: u32) {
             let is_ce = declare::is_c_enum(cx, pt_tid);
             if (is_d || is_ce) {
                 distinct_compare(b, cx, v, e, x, y, ha, hb, pointee, pt_tid, is_ce, op);
+                return;
+            }
+            if ((is_op(op, "==") || is_op(op, "!=")) && declare::is_backed_enum(cx, pt_tid)) {
+                punt(b, "backed-enum-eq".bytes());
                 return;
             }
         }

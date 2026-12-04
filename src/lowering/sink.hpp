@@ -55,6 +55,7 @@ struct DebugType {
     std::shared_ptr<const DebugType> target; // Reference, Typedef, Pointer, Array
     uint64_t count = 0;                      // Array
     bool mutable_reference = false;
+    bool enum_signed = false;
     std::vector<std::pair<std::string, int64_t>> enumerators; // Enumeration
     const DebugType* definition = nullptr; // Forward: owned by the lowering's type cache
 };

@@ -703,6 +703,19 @@ const Structure* distinct_structure(const Program& program, const Type& t) {
     const auto found = program.structures->find(t.name.str());
     return found != program.structures->end() && found->second->distinct ? found->second : nullptr;
 }
+bool is_backing_integer(const Type& t) {
+    return t.form == Type::Named &&
+           (t.name == "u8" || t.name == "i8" || t.name == "u16" || t.name == "i16" ||
+            t.name == "u32" || t.name == "i32" || t.name == "u64" || t.name == "i64");
+}
+const Enumeration* backed_enumeration(const Program& program, const Type& t) {
+    if (t.form != Type::Named || !program.enumerations || t.bits()) {
+        return nullptr;
+    }
+    const auto found = program.enumerations->find(t.name.str());
+    return found != program.enumerations->end() && found->second->has_backing_int() ? found->second
+                                                                                    : nullptr;
+}
 // L2.1 (D633): the canonical anonymous tuple structure `t` names, else null.
 const Structure* is_tuple(const Program& program, const Type& t) {
     if (t.form != Type::Named || !program.structures || !t.params) {
@@ -2841,9 +2854,17 @@ void structural_layout_key(const Program& program, const Type& t, std::set<std::
             }
             out += "enum{";
             out += e.name;
+            if (e.repr_type) {
+                out += ':';
+                out += e.repr_type->name.str();
+            }
             out += ';';
             for (const auto& v : e.variants) {
                 out += v.name;
+                if (v.has_discriminant) {
+                    out += '=';
+                    out += wide_decimal(v.discriminant_value);
+                }
                 out += '(';
                 for (size_t i = 0; i < v.fields.size(); ++i) {
                     if (i) {
@@ -3909,13 +3930,15 @@ bool output_is_self(const Interface* interface) {
 // R4c c7 slice 3 (spec 11 Operators, D735): the std::ops interfaces a builtin scalar meets
 // through its built-in operators. Integers: Eq, Order, arithmetic, bit ops (Neg signed only);
 // floats: Eq + `+ - * /` + Neg, never Order (NaN, spec 11) or Rem (no float `%`); bool: Eq.
-bool builtin_operator_conformance(const Type& type, const Interface* interface) {
+bool builtin_operator_conformance(const Program& program, const Type& type,
+                                  const Interface* interface) {
     if (!interface || type.form != Type::Named || interface->module_name != "std.ops") {
         return false;
     }
     const std::string_view name = interface->name;
     if (name == "Eq") {
-        return type.numeric() || type.name == "bool" || type.character();
+        return type.numeric() || type.name == "bool" || type.character() ||
+               backed_enumeration(program, type) != nullptr;
     }
     if (type.character()) {
         return name == "Order";
@@ -3958,7 +3981,7 @@ bool reads_through_shared_self(const Interface* interface) {
 // in scope) a bound of its own naming the same interface. The one place a bound is matched
 // (supertraits extend it here).
 bool satisfies_interface(const Program& program, const Type& type, const Interface* interface) {
-    if (builtin_operator_conformance(type, interface)) {
+    if (builtin_operator_conformance(program, type, interface)) {
         return true;
     }
     // D-B8: `&T` / `&mut T` meets such a bound when `T` does (the instance's calls read through
@@ -4032,7 +4055,7 @@ bool satisfies_bound(const Program& program, const Type& type, const Interface* 
         });
         return met;
     }
-    if (builtin_operator_conformance(type, interface) &&
+    if (builtin_operator_conformance(program, type, interface) &&
         std::ranges::all_of(written, [&](const Type& a) { return a == type; })) {
         return true; // otherwise a statement conformance (`f32 impl ops::Mul<V>;`) may claim it
     }
@@ -5602,7 +5625,8 @@ Type project_associated(const Program& program, const GenericParam& parameter, c
         const auto* interface = parameter.interfaces[j].second;
         const auto written =
             j < parameter.interface_args.size() ? parameter.interface_args[j] : std::vector<Type>{};
-        if (parts->second == "Output" && builtin_operator_conformance(argument, interface) &&
+        if (parts->second == "Output" &&
+            builtin_operator_conformance(program, argument, interface) &&
             std::ranges::all_of(written, [&](const Type& a) { return a == argument; })) {
             return argument;
         }
@@ -5909,12 +5933,20 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     };
     StorageLayout result;
     if (type.traits && type.traits->enumeration) {
-        result = {4, 4};
-        for (const auto& variant : program.enumerations->at(type.name)->variants) {
-            append_field(result, record(variant.fields, nullptr));
-            check({result, depth});
+        const auto& en = *program.enumerations->at(type.name);
+        if (en.repr_type) {
+            auto [inner, repr_depth] =
+                check(measure_layout(program, active, *en.repr_type, source, span));
+            result = inner;
+            depth = std::max(depth, repr_depth);
+        } else {
+            result = {4, 4};
+            for (const auto& variant : en.variants) {
+                append_field(result, record(variant.fields, nullptr));
+                check({result, depth});
+            }
+            result = finish_record(result);
         }
-        result = finish_record(result);
     } else {
         const auto& structure = *program.structures->at(type.name);
         StorageLayout natural;
@@ -14280,13 +14312,19 @@ class Checker {
                                                         !functions.contains(e.text)) {
             const Type d =
                 resolve_type(program, unit, Type{e.text.substr(0, e.text.size() - from)}, e.span);
-            return conversion_fits(distinct_structure(program, d), raw) ? std::optional<Type>{d}
-                                                                        : std::nullopt;
+            if (conversion_fits(distinct_structure(program, d), raw)) {
+                return d;
+            }
+            if (raw && backed_enumeration(program, d)) {
+                return Type::compose(Type::Optional, d);
+            }
+            return std::nullopt;
         }
         std::optional<Type> receiver;
         if (const auto repr = read_suffix(e.text, raw);
             e.kind == Expr::Call && e.args.empty() && repr &&
-            (local_root(e.text) || constant_receiver(e.text))) {
+            (local_root(e.text) || constant_receiver(e.text) ||
+             (raw && payloadless_variant_receiver(e)))) {
             auto object = make_expr();
             object->kind = Expr::Name;
             object->text = e.text.substr(0, e.text.size() - repr);
@@ -14301,9 +14339,16 @@ class Checker {
         if (!receiver) {
             return std::nullopt;
         }
-        const auto* d =
-            distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
-        return conversion_fits(d, raw) ? std::optional<Type>{d->fields[0].type} : std::nullopt;
+        const Type recv_base = receiver->reference() ? *receiver->element : *receiver;
+        if (const auto* d = distinct_structure(program, recv_base); conversion_fits(d, raw)) {
+            return d->fields[0].type;
+        }
+        if (raw) {
+            if (const auto* backed = backed_enumeration(program, recv_base)) {
+                return *backed->repr_type;
+            }
+        }
+        return std::nullopt;
     }
     bool distinct_conversion(E& e) {
         bool raw = false;
@@ -14312,6 +14357,23 @@ class Checker {
                                                          !functions.contains(e->text)) {
             const Type d = resolve_type(program, unit,
                                         Type{e->text.substr(0, e->text.size() - from)}, e->span);
+            if (const auto* backed = raw ? backed_enumeration(program, d) : nullptr) {
+                if (backed->module_name != module.name && !backed->public_symbol) {
+                    s.fail("E0111", "enum '" + backed->name + "' is private", e->span);
+                }
+                if (e->args.size() != 1) {
+                    s.fail("E0102",
+                           e->text + " takes one " + display_type(*backed->repr_type) + " value",
+                           e->span);
+                }
+                expression(e->args[0], *backed->repr_type);
+                e->type = Type::compose(Type::Optional, d);
+                e->kind = Expr::PointerMethod;
+                e->text = "enum_from_raw";
+                e->cast_type = d;
+                e->is_place = false;
+                return true;
+            }
             const auto* target = distinct_structure(program, d);
             if (!conversion_fits(target, raw)) {
                 return false;
@@ -14327,15 +14389,32 @@ class Checker {
             expression(e->args[0], target->fields[0].type);
             e->type = d;
         } else if (e->kind == Expr::MethodCall && (e->text == "repr" || e->text == "raw") &&
-                   e->args.size() == 1) {
+                   !e->args.empty()) {
             const auto receiver = hint(e->args[0]);
             if (!receiver) {
                 return false;
             }
-            const auto* target =
-                distinct_structure(program, receiver->reference() ? *receiver->element : *receiver);
+            const Type recv_base = receiver->reference() ? *receiver->element : *receiver;
+            if (e->text == "raw") {
+                if (const auto* backed = backed_enumeration(program, recv_base)) {
+                    if (e->args.size() != 1) {
+                        s.fail("E0102", "raw() takes no arguments", e->span);
+                    }
+                    expression(e->args[0]);
+                    dereference(e->args[0]);
+                    e->type = *backed->repr_type;
+                    e->kind = Expr::PointerMethod;
+                    e->text = "distinct_repr";
+                    e->is_place = false;
+                    return true;
+                }
+            }
+            const auto* target = distinct_structure(program, recv_base);
             if (!conversion_fits(target, e->text == "raw")) {
                 return false;
+            }
+            if (e->args.size() != 1) {
+                s.fail("E0102", e->text + "() takes no arguments", e->span);
             }
             expression(e->args[0]); // a Copy value (the declaration requires a Copy T)
             dereference(e->args[0]);
@@ -14345,6 +14424,80 @@ class Checker {
         }
         e->kind = Expr::PointerMethod;
         e->text = "distinct_repr";
+        e->is_place = false;
+        return true;
+    }
+    bool backed_enum_eq_method(E& e) {
+        const Enumeration* backed = nullptr;
+        Type enum_type;
+        if (e->kind == Expr::MethodCall && e->text == "eq" && !e->args.empty()) {
+            const auto receiver = hint(e->args[0]);
+            if (!receiver) {
+                return false;
+            }
+            Type base = *receiver;
+            while (base.reference()) {
+                base = *base.element;
+            }
+            backed = backed_enumeration(program, base);
+            if (!backed || enum_method(base, "eq", e->span) ||
+                impl_method(base, "eq", e->span, true)) {
+                return false;
+            }
+            enum_type = base;
+            if (e->args.size() != 2) {
+                s.fail("E0102", "eq() takes one &" + display_type(enum_type) + " argument",
+                       e->span);
+            }
+            expression(e->args[0]);
+            dereference(e->args[0]);
+            coerce(e->args[0], enum_type);
+            expression(e->args[1], Type::compose(Type::SharedReference, enum_type));
+            if (!e->args[1]->type.reference()) {
+                s.fail("E0102", "eq() argument must be &" + display_type(enum_type),
+                       e->args[1]->span);
+            }
+            dereference(e->args[1]);
+            coerce(e->args[1], enum_type);
+        } else if (e->kind == Expr::Call && !e->type_args && !local_root(e->text) &&
+                   !functions.contains(e->text) && e->text.ends_with(".eq") && e->text.size() > 3) {
+            const Type d =
+                resolve_type(program, unit, Type{e->text.substr(0, e->text.size() - 3)}, e->span);
+            backed = backed_enumeration(program, d);
+            if (!backed || enum_method(d, "eq", e->span) || impl_method(d, "eq", e->span, true)) {
+                return false;
+            }
+            enum_type = d;
+            if (backed->module_name != module.name && !backed->public_symbol) {
+                s.fail("E0111", "enum '" + backed->name + "' is private", e->span);
+            }
+            if (e->args.size() != 2) {
+                s.fail("E0102", e->text + " takes two &" + display_type(enum_type) + " arguments",
+                       e->span);
+            }
+            for (auto& arg : e->args) {
+                expression(arg, Type::compose(Type::SharedReference, enum_type));
+                if (!arg->type.reference()) {
+                    s.fail("E0102", e->text + " expects &" + display_type(enum_type), arg->span);
+                }
+                dereference(arg);
+                coerce(arg, enum_type);
+            }
+        } else {
+            return false;
+        }
+        for (auto& arg : e->args) {
+            auto wrapped = make_expr();
+            wrapped->kind = Expr::PointerMethod;
+            wrapped->text = "distinct_repr";
+            wrapped->span = arg->span;
+            wrapped->type = *backed->repr_type;
+            wrapped->args.push_back(std::move(arg));
+            arg = std::move(wrapped);
+        }
+        e->kind = Expr::Binary;
+        e->text = "==";
+        e->type = Type{"bool"};
         e->is_place = false;
         return true;
     }
@@ -15103,6 +15256,27 @@ class Checker {
             wrapped->args.push_back(std::move(e));
             e = std::move(wrapped);
         }
+    }
+    void backed_enum_compare(E& e, const Enumeration& en, const Type& type) {
+        for (auto& arg : e->args) {
+            if (const auto given = hint(arg); given && given->reference()) {
+                expression(arg);
+                dereference(arg);
+                coerce(arg, type);
+            } else {
+                expression(arg, type);
+            }
+        }
+        for (auto& arg : e->args) {
+            auto wrapped = make_expr();
+            wrapped->kind = Expr::PointerMethod;
+            wrapped->text = "distinct_repr";
+            wrapped->span = arg->span;
+            wrapped->type = *en.repr_type;
+            wrapped->args.push_back(std::move(arg));
+            arg = std::move(wrapped);
+        }
+        e->type = Type{"bool"};
     }
     // H2.2c (D573, D574, D660): `Slice.from_raw_parts([anchor,] p, len)` /
     // `SliceMut.from_raw_parts_mut([anchor,] p, len)`, unsafe. Rewritten to Expr::PointerMethod
@@ -15906,6 +16080,10 @@ class Checker {
     // RF2.d.6 (D1099): whether `e` reads a field / element of a literal aggregate (a composite
     // constant's copied tree: `P.x`, `ARR[1]`).
     static bool reads_literal_part(const Expr& e) {
+        if (e.kind == Expr::Variant || (e.kind == Expr::PointerMethod &&
+                                        (e.text == "distinct_repr" || e.text == "enum_from_raw"))) {
+            return true;
+        }
         if ((e.kind == Expr::Member || e.kind == Expr::Index) && !e.args.empty() && e.args[0]) {
             const Expr* base = e.args[0].get();
             while ((base->kind == Expr::Member || base->kind == Expr::Index) &&
@@ -17207,10 +17385,18 @@ class Checker {
         // literal then becomes the empty set so no shift by >= 64 is ever computed.
         const auto payload = std::ranges::find_if(enumeration.variants,
                                                   [](const auto& v) { return !v.fields.empty(); });
+        const bool backed = enumeration.has_backing_int();
         const bool too_many = enumeration.variants.size() > 32;
-        const bool bad = payload != enumeration.variants.end() || too_many;
+        const bool bad = backed || payload != enumeration.variants.end() || too_many;
         if (bad && flag_enums_reported.insert(&enumeration).second) {
-            if (payload != enumeration.variants.end()) {
+            if (backed) {
+                s.fail("E0102",
+                       "Flags<" + display_type(*element) +
+                           "> requires an unbacked fieldless enum; '" + enumeration.name +
+                           "' has explicit backing type '" + display_type(*enumeration.repr_type) +
+                           "'",
+                       e->span);
+            } else if (payload != enumeration.variants.end()) {
                 s.fail("E0102",
                        "Flags<" + display_type(*element) + "> needs a fieldless enum; variant '" +
                            payload->name + "' has a payload",
@@ -17324,7 +17510,8 @@ class Checker {
                 return right && user_operand(*right) && !distinct_structure(program, *right);
             }();
         if (!left || (!parameter && !scalar_left && !user_operand(*left)) ||
-            distinct_structure(program, *left)) {
+            distinct_structure(program, *left) ||
+            ((text == "==" || text == "!=") && backed_enumeration(program, *left))) {
             return false;
         }
         const std::string op = e->text;
@@ -17893,8 +18080,27 @@ class Checker {
                 if (auto lanes = type ? simd_method_type(*type, method) : std::nullopt) {
                     return lanes;
                 }
+                if (type && method == "eq") {
+                    Type base = *type;
+                    while (base.reference()) {
+                        base = *base.element;
+                    }
+                    if (backed_enumeration(program, base) && !enum_method(base, "eq", e->span) &&
+                        !impl_method(base, "eq", e->span, true)) {
+                        return Type{"bool"};
+                    }
+                }
                 auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
                 return method_hint(f, type, e->type_args.get());
+            }
+            if (e->text.ends_with(".eq") && e->text.size() > 3 && !e->type_args &&
+                !local_root(e->text) && !functions.contains(e->text)) {
+                const Type d = resolve_type(program, unit,
+                                            Type{e->text.substr(0, e->text.size() - 3)}, e->span);
+                if (backed_enumeration(program, d) && !enum_method(d, "eq", e->span) &&
+                    !impl_method(d, "eq", e->span, true)) {
+                    return Type{"bool"};
+                }
             }
             auto f = find_function(e->text, e->span);
             if (f && f->async_function && !f->generics.empty()) {
@@ -17962,6 +18168,16 @@ class Checker {
             }
             if (auto lanes = type ? simd_method_type(*type, e->text) : std::nullopt) {
                 return lanes;
+            }
+            if (type && e->text == "eq") {
+                Type base = *type;
+                while (base.reference()) {
+                    base = *base.element;
+                }
+                if (backed_enumeration(program, base) && !enum_method(base, "eq", e->span) &&
+                    !impl_method(base, "eq", e->span, true)) {
+                    return Type{"bool"};
+                }
             }
             auto f = type ? any_method(*type, e->text, e->span) : nullptr;
             return method_hint(f, type, e->type_args.get());
@@ -19545,6 +19761,9 @@ class Checker {
             if (distinct_conversion(e)) {
                 break;
             }
+            if (backed_enum_eq_method(e)) {
+                break;
+            }
             if (int_method(e)) {
                 break; // H7.1 integer bit / byte methods
             }
@@ -19958,6 +20177,15 @@ class Checker {
                             " (a closed enum needs a validating match)",
                         e->span);
                 }
+                const auto* from_backed = backed_enumeration(program, e->args[0]->type);
+                const auto* to_backed = backed_enumeration(program, e->type);
+                if (from_backed || to_backed) {
+                    s.fail(
+                        "E0605",
+                        "'as' does not convert an integer-backed enum; use " +
+                            std::string(to_backed ? to_backed->name + ".from_raw(v)" : "e.raw()"),
+                        e->span);
+                }
             }
             if (e->type.simd() || e->args[0]->type.simd()) {
                 // H7.3 (spec SIMD rule 4): `v as Simd<U, N>` converts lane by lane with the
@@ -20147,6 +20375,13 @@ class Checker {
                 if (const auto* d = distinct_structure(program, pointee.value_or(Type{}))) {
                     distinct_compare(e, *d, *pointee);
                     break;
+                }
+                if (compare && (op == "==" || op == "!=")) {
+                    if (const auto* backed =
+                            backed_enumeration(program, pointee.value_or(Type{}))) {
+                        backed_enum_compare(e, *backed, *pointee);
+                        break;
+                    }
                 }
             }
             if (!compare && !logical && ((a && a->pointer()) || (b && b->pointer()))) {
@@ -22001,7 +22236,13 @@ class Checker {
     std::vector<Constant*> call_constants;
     std::unordered_set<std::string> call_names;
     bool holds_const_call(const Expr& e) {
+        if (e.kind == Expr::MethodCall && e.text == "raw") {
+            return true;
+        }
         if (e.kind == Expr::Call && !local_root(e.text)) {
+            if (e.text.ends_with(".raw") || e.text.ends_with(".from_raw")) {
+                return true;
+            }
             if (const auto m = memory_intrinsic_name(e.text); m && *m == "type_id") {
                 return true;
             }
@@ -22211,6 +22452,82 @@ class Checker {
         for (const auto& member : d.c_enum_members) {
             auto literal = c_enum_literal(member, member.span);
             expression(literal, d.fields[0].type);
+        }
+    }
+    static E clone_parsed_expr(const Expr& src) {
+        auto copy = std::make_unique<Expr>();
+        copy->kind = src.kind;
+        copy->span = src.span;
+        copy->text = src.text;
+        copy->literal = src.literal;
+        copy->cast_type = src.cast_type;
+        copy->type_args = src.type_args;
+        copy->type_args_on_type = src.type_args_on_type;
+        copy->module_segments = src.module_segments;
+        copy->args.reserve(src.args.size());
+        for (const auto& arg : src.args) {
+            copy->args.push_back(arg ? clone_parsed_expr(*arg) : nullptr);
+        }
+        return copy;
+    }
+    void backed_enum_ranges(Enumeration& en) {
+        const Type& repr = *en.repr_type;
+        const Wide lo = minimum(repr), hi = maximum(repr);
+        Wide next = 0;
+        bool overflowed = false;
+        std::map<Wide, size_t> seen;
+        for (size_t i = 0; i < en.variants.size(); ++i) {
+            Variant& variant = en.variants[i];
+            Wide val = 0;
+            if (variant.discriminant) {
+                E disc = clone_parsed_expr(*variant.discriminant);
+                constant_initializer = true;
+                expression(disc, repr);
+                constant_initializer = false;
+                if (!disc->constant) {
+                    s.fail("E0501",
+                           "enum discriminant for '" + en.name + "." + variant.name +
+                               "' must be a constant integer expression",
+                           disc->span);
+                }
+                val = *disc->constant;
+                if (val < lo || val > hi) {
+                    s.fail("E0501",
+                           "enum discriminant " + wide_decimal(val) + " for '" + en.name + "." +
+                               variant.name + "' is outside range of '" + display_type(repr) + "'",
+                           disc->span);
+                }
+            } else {
+                if (overflowed) {
+                    s.fail("E0501",
+                           "enum discriminant for '" + en.name + "." + variant.name +
+                               "' overflows backing type '" + display_type(repr) + "'",
+                           variant.span);
+                }
+                val = next;
+            }
+            const auto [it, inserted] = seen.emplace(val, i);
+            if (!inserted) {
+                Diagnostic diag{
+                    "E0101",
+                    "duplicate discriminant value " + wide_decimal(val) + " for variant '" +
+                        variant.name + "' in enum '" + en.name + "'",
+                    variant.span,
+                    s.locate(variant.span),
+                };
+                diag.related.push_back({s.locate(en.variants[it->second].span),
+                                        "variant '" + en.variants[it->second].name +
+                                            "' already uses " + wide_decimal(val)});
+                s.fail(std::move(diag));
+            }
+            variant.discriminant_value = val;
+            variant.has_discriminant = true;
+            if (val == hi) {
+                overflowed = true;
+            } else {
+                next = val + 1;
+                overflowed = false;
+            }
         }
     }
     void layout_constants() {
@@ -25002,12 +25319,54 @@ class Phases {
                         unit->source->fail("E0002", "an enum exceeds 2^31 - 1 variants (i32 tag)",
                                            enumeration.span);
                     }
+                    if (enumeration.repr_type) {
+                        *enumeration.repr_type = resolve_type(
+                            program, *unit, *enumeration.repr_type, enumeration.repr_span);
+                        if (!is_backing_integer(*enumeration.repr_type)) {
+                            unit->source->fail("E0102",
+                                               "enum '" + enumeration.name +
+                                                   "' backing type must be a fixed-width integer "
+                                                   "(u8, i8, u16, i16, u32, i32, u64, i64), not " +
+                                                   display_type(*enumeration.repr_type),
+                                               enumeration.repr_span);
+                        }
+                        if (!enumeration.generics.empty()) {
+                            unit->source->fail("E0901",
+                                               "generic integer-backed enums are not supported",
+                                               enumeration.span);
+                        }
+                        if (enumeration.ref_enum) {
+                            unit->source->fail("E0102",
+                                               "`ref enum` cannot have an integer backing type",
+                                               enumeration.span);
+                        }
+                        if (enumeration.linear) {
+                            unit->source->fail("E0102",
+                                               "`linear enum` cannot have an integer backing type",
+                                               enumeration.span);
+                        }
+                    }
                     std::set<std::string> names;
                     for (auto& variant : enumeration.variants) {
                         if (!names.insert(variant.name).second) {
                             unit->source->fail("E0101",
                                                "duplicate enum variant '" + variant.name + "'",
                                                variant.span);
+                        }
+                        if (enumeration.repr_type && (!variant.fields.empty() || variant.wraps)) {
+                            unit->source->fail("E0102",
+                                               "integer-backed enum '" + enumeration.name +
+                                                   "' cannot have payload variants ('" +
+                                                   variant.name + "')",
+                                               variant.span);
+                        }
+                        if (!enumeration.repr_type && variant.discriminant) {
+                            unit->source->fail(
+                                "E0102",
+                                "explicit discriminant on '" + variant.name +
+                                    "' requires an integer backing type (e.g. `enum " +
+                                    enumeration.name + ": u32`)",
+                                variant.discriminant->span);
                         }
                         std::set<std::string> fields;
                         for (auto& field : variant.fields) {
@@ -25277,6 +25636,12 @@ class Phases {
                                                f.span);
                         }
                         if (enumeration) {
+                            if (enumeration->has_backing_int()) {
+                                unit->source->fail("E0102",
+                                                   "integer-backed enum '" + enumeration->name +
+                                                       "' cannot have a destructor",
+                                                   f.span);
+                            }
                             enumeration->destructor = &f;
                         } else {
                             if (found->second->c_layout) {
@@ -28569,6 +28934,184 @@ class Phases {
                         continue;
                     }
                     if (!f) {
+                        if (const auto* backed = backed_enumeration(program, target);
+                            backed && interface.module_name == "std.hash" &&
+                            interface.name == "Hash" && r.name == "hash" &&
+                            r.parameters.size() == 2) {
+                            const Type& repr = *backed->repr_type;
+                            const Function* int_hash = nullptr;
+                            for (const auto& u : program.units) {
+                                if (u->module.name == interface.module_name) {
+                                    const std::string want = repr.name.str() + ".hash";
+                                    for (const auto& fn : u->module.functions) {
+                                        if (fn.name == want) {
+                                            int_hash = &fn;
+                                            break;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            if (int_hash) {
+                                auto made = std::make_unique<Function>();
+                                made->name = decl.target.name.str() + ".hash";
+                                made->link_name = "crux_fn_" + unit.module.name + '$' +
+                                                  decl.target.name.str() + ".hash";
+                                made->span = decl.span;
+                                made->public_symbol = exposed;
+                                made->receiver = true;
+                                made->method_type = target;
+                                made->inline_hint = "inline";
+                                made->parameters = int_hash->parameters;
+                                made->parameters[0].type =
+                                    Type::compose(Type::SharedReference, target);
+                                made->parameters[0].symbol = 0;
+                                made->parameters[1].symbol = 1;
+                                made->result = int_hash->result;
+                                made->store_into = store_plan(program, *made);
+
+                                auto self_ref = std::make_unique<Expr>();
+                                self_ref->kind = Expr::Name;
+                                self_ref->span = decl.span;
+                                self_ref->text = made->parameters[0].name;
+                                self_ref->type = made->parameters[0].type;
+                                self_ref->symbol = 0;
+                                self_ref->is_place = true;
+
+                                auto deref = std::make_unique<Expr>();
+                                deref->kind = Expr::Dereference;
+                                deref->span = decl.span;
+                                deref->type = target;
+                                deref->is_place = true;
+                                deref->args.push_back(std::move(self_ref));
+
+                                auto raw_val = std::make_unique<Expr>();
+                                raw_val->kind = Expr::PointerMethod;
+                                raw_val->text = "distinct_repr";
+                                raw_val->span = decl.span;
+                                raw_val->type = repr;
+                                raw_val->args.push_back(std::move(deref));
+
+                                auto tmp = std::make_unique<Expr>();
+                                tmp->kind = Expr::Temporary;
+                                tmp->span = decl.span;
+                                tmp->type = repr;
+                                tmp->symbol = 2;
+                                tmp->is_place = true;
+                                tmp->args.push_back(std::move(raw_val));
+
+                                auto borrow_raw = std::make_unique<Expr>();
+                                borrow_raw->kind = Expr::Borrow;
+                                borrow_raw->text = "&";
+                                borrow_raw->span = decl.span;
+                                borrow_raw->type = Type::compose(Type::SharedReference, repr);
+                                borrow_raw->args.push_back(std::move(tmp));
+
+                                auto state_arg = std::make_unique<Expr>();
+                                state_arg->kind = Expr::Name;
+                                state_arg->span = decl.span;
+                                state_arg->text = made->parameters[1].name;
+                                state_arg->type = made->parameters[1].type;
+                                state_arg->symbol = 1;
+                                state_arg->is_place = true;
+
+                                auto call = std::make_unique<Expr>();
+                                call->kind = Expr::Call;
+                                call->span = decl.span;
+                                call->text = int_hash->name;
+                                call->link_name = int_hash->link_name;
+                                call->type = int_hash->result;
+                                call->args.push_back(std::move(borrow_raw));
+                                call->args.push_back(std::move(state_arg));
+
+                                auto st = std::make_unique<Stmt>();
+                                st->kind = Stmt::Expression;
+                                st->span = decl.span;
+                                st->expr = std::move(call);
+
+                                auto blk = std::make_unique<Stmt>();
+                                blk->kind = Stmt::Block;
+                                blk->span = decl.span;
+                                blk->statements.push_back(std::move(st));
+                                made->body = std::move(blk);
+
+                                Function* synthesized = made.get();
+                                unit.module.synthesized_methods.push_back(std::move(made));
+                                program.conformance_methods[{&interface, entry.key, entry.arguments,
+                                                             r.name}] = {synthesized, &module};
+                                continue;
+                            }
+                        }
+                        if (const auto* backed = backed_enumeration(program, target);
+                            backed && interface.module_name == "std.ops" &&
+                            interface.name == "Eq" && r.name == "eq" && r.parameters.size() == 2) {
+                            const Type& repr = *backed->repr_type;
+                            auto made = std::make_unique<Function>();
+                            made->name = decl.target.name.str() + ".eq";
+                            made->link_name = "crux_fn_" + unit.module.name + '$' +
+                                              decl.target.name.str() + ".eq";
+                            made->span = decl.span;
+                            made->public_symbol = exposed;
+                            made->receiver = true;
+                            made->method_type = target;
+                            made->inline_hint = "inline";
+                            made->parameters = r.parameters;
+                            made->parameters[0].type = Type::compose(Type::SharedReference, target);
+                            made->parameters[0].symbol = 0;
+                            made->parameters[1].type = Type::compose(Type::SharedReference, target);
+                            made->parameters[1].symbol = 1;
+                            made->result = Type{"bool"};
+                            made->store_into = store_plan(program, *made);
+
+                            auto wrap_arg = [&](int sym, const std::string& pname) {
+                                auto ref = std::make_unique<Expr>();
+                                ref->kind = Expr::Name;
+                                ref->span = decl.span;
+                                ref->text = pname;
+                                ref->type = made->parameters[static_cast<size_t>(sym)].type;
+                                ref->symbol = sym;
+                                ref->is_place = true;
+
+                                auto deref = std::make_unique<Expr>();
+                                deref->kind = Expr::Dereference;
+                                deref->span = decl.span;
+                                deref->type = target;
+                                deref->is_place = true;
+                                deref->args.push_back(std::move(ref));
+
+                                auto raw = std::make_unique<Expr>();
+                                raw->kind = Expr::PointerMethod;
+                                raw->text = "distinct_repr";
+                                raw->span = decl.span;
+                                raw->type = repr;
+                                raw->args.push_back(std::move(deref));
+                                return raw;
+                            };
+                            auto cmp = std::make_unique<Expr>();
+                            cmp->kind = Expr::Binary;
+                            cmp->text = "==";
+                            cmp->span = decl.span;
+                            cmp->type = Type{"bool"};
+                            cmp->args.push_back(wrap_arg(0, made->parameters[0].name));
+                            cmp->args.push_back(wrap_arg(1, made->parameters[1].name));
+
+                            auto ret = std::make_unique<Stmt>();
+                            ret->kind = Stmt::Return;
+                            ret->span = decl.span;
+                            ret->expr = std::move(cmp);
+
+                            auto blk = std::make_unique<Stmt>();
+                            blk->kind = Stmt::Block;
+                            blk->span = decl.span;
+                            blk->statements.push_back(std::move(ret));
+                            made->body = std::move(blk);
+
+                            Function* synthesized = made.get();
+                            unit.module.synthesized_methods.push_back(std::move(made));
+                            program.conformance_methods[{&interface, entry.key, entry.arguments,
+                                                         r.name}] = {synthesized, &module};
+                            continue;
+                        }
                         requirement_site({"E0412",
                                           display_type(target) + " impl " + path +
                                               " is missing method '" + r.name + "'; define `fn " +
@@ -28968,6 +29511,37 @@ class Phases {
                                                display_type(structure.fields[0].type) +
                                                ": a non-Copy representation is not implemented",
                                            structure.fields[0].span);
+                    }
+                });
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                if (enumeration.poisoned) {
+                    continue;
+                }
+                if (!enumeration.has_backing_int()) {
+                    for (size_t i = 0; i < enumeration.variants.size(); ++i) {
+                        enumeration.variants[i].discriminant_value = Wide{i};
+                        enumeration.variants[i].has_discriminant = true;
+                    }
+                    continue;
+                }
+                each(*unit->source, enumeration, [&] {
+                    for (const auto& f : unit->module.functions) {
+                        const auto dot = f.name.rfind('.');
+                        if (dot == std::string::npos || f.name.substr(0, dot) != enumeration.name) {
+                            continue;
+                        }
+                        const auto method = f.name.substr(dot + 1);
+                        if (method == "raw" || method == "from_raw") {
+                            unit->source->fail("E0101",
+                                               "'" + f.name + "' is the built-in conversion of " +
+                                                   "integer-backed enum '" + enumeration.name +
+                                                   "'; a method of that name would never be called",
+                                               f.span);
+                        }
+                    }
+                    if (checkers[index]) {
+                        checkers[index]->backed_enum_ranges(enumeration);
                     }
                 });
             }

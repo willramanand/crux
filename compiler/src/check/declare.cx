@@ -864,6 +864,8 @@ struct Sig {
     ne_vn: ArrayList<u32>;
     ne_vvat: ArrayList<u32>;
     ne_vname: ArrayList<u32>;
+    /// Per enum nominal (indexed by nominal k): backing integer TypeId (0 = unbacked).
+    ne_repr: ArrayList<u32>;
     /// Per c_enum nominal (index; no_index = not a c_enum): members (first, count) in ce_name / ce_val.
     ce_at: ArrayList<u32>;
     ce_count: ArrayList<u32>;
@@ -993,6 +995,7 @@ fn Sig.new(): Sig {
         ne_vn: ArrayList<u32>.new(),
         ne_vvat: ArrayList<u32>.new(),
         ne_vname: ArrayList<u32>.new(),
+        ne_repr: ArrayList<u32>.new(),
         ce_at: ArrayList<u32>.new(),
         ce_count: ArrayList<u32>.new(),
         ce_name: ArrayList<u32>.new(),
@@ -1109,6 +1112,7 @@ fn Sig.reset(self: &mut Sig) {
     self.ne_vn.clear();
     self.ne_vvat.clear();
     self.ne_vname.clear();
+    self.ne_repr.clear();
     self.ce_at.clear();
     self.ce_count.clear();
     self.ce_name.clear();
@@ -8290,6 +8294,17 @@ fn conform_statement(c: &mut C, v: &View, u: u32, root: u32, sfirst: usize, j: u
         if (listed(c.cf.implemented.as_slice(), rname) || c.cf.rq_default[q] != 0) {
             continue;
         }
+        if (is_backed_enum(c, target)) {
+            let hn = c.names.bytes_of(c.u_module[home as usize]);
+            let ifn = c.names.bytes_of(c.if_name[x]);
+            let rn = c.names.bytes_of(rname);
+            if ((slice::eq<u8>(hn, "std.hash".bytes()) && slice::eq<u8>(ifn, "Hash".bytes()) &&
+                 slice::eq<u8>(rn, "hash".bytes())) ||
+                (slice::eq<u8>(hn, "std.ops".bytes()) && slice::eq<u8>(ifn, "Eq".bytes()) &&
+                 slice::eq<u8>(rn, "eq".bytes()))) {
+                continue;
+            }
+        }
         msg_start(c);
         c.msg.extend_from_slice(what.as_slice());
         msg_text(c, " is missing method '");
@@ -8458,6 +8473,17 @@ fn conform_check(c: &mut C, v: &View, u: u32, e: usize): u8 {
             }
         }
         if (m == no_index) {
+            if (is_backed_enum(c, target)) {
+                let hn = c.names.bytes_of(c.u_module[home as usize]);
+                let ifn = c.names.bytes_of(c.if_name[x]);
+                let rn = c.names.bytes_of(rname);
+                if ((slice::eq<u8>(hn, "std.hash".bytes()) && slice::eq<u8>(ifn, "Hash".bytes()) &&
+                     slice::eq<u8>(rn, "hash".bytes())) ||
+                    (slice::eq<u8>(hn, "std.ops".bytes()) && slice::eq<u8>(ifn, "Eq".bytes()) &&
+                     slice::eq<u8>(rn, "eq".bytes()))) {
+                    continue;
+                }
+            }
             msg_start(c);
             if (!display_type(c, target)) {
                 return punt(c, "conform-display");
@@ -11449,7 +11475,7 @@ fn bounds_met(c: &mut C, p: usize, arg: u32, u: u32, scope: u32, scope_n: u32): 
     if ((marks & tpm_enum) != 0) {
         let k = c.types.kind(arg);
         let nom = nominal_of(c, arg);
-        if (k != table::k_enum || is_c_enum(c, arg) ||
+        if (k != table::k_enum || is_c_enum(c, arg) || is_backed_enum(c, arg) ||
             (nom != 0 && c.n_generic[nom - 1] != 0 && instance_of(c, arg) == 0)) {
             c.s.req_scope = was_rscope;
             c.s.req_scope_n = was_rscope_n;
@@ -12646,6 +12672,32 @@ pub fn is_c_enum(c: &mut C, t: u32): bool {
     }
     let n = member_nominal(c, t);
     return n != 0 && c.n_c[n - 1] == n_c_enum;
+}
+
+fn is_backing_int_name(n: Slice<u8>): bool {
+    return slice::eq<u8>(n, "u8".bytes()) || slice::eq<u8>(n, "i8".bytes()) ||
+           slice::eq<u8>(n, "u16".bytes()) || slice::eq<u8>(n, "i16".bytes()) ||
+           slice::eq<u8>(n, "u32".bytes()) || slice::eq<u8>(n, "i32".bytes()) ||
+           slice::eq<u8>(n, "u64".bytes()) || slice::eq<u8>(n, "i64".bytes());
+}
+
+pub fn is_backed_enum(c: &mut C, t: u32): bool {
+    if (c.types.kind(t) != table::k_enum) {
+        return false;
+    }
+    let n = member_nominal(c, t);
+    return n != 0 && n - 1 < c.s.ne_repr.len() && c.s.ne_repr[n - 1] != 0;
+}
+
+pub fn backed_enum_repr(c: &mut C, t: u32): u32 {
+    if (c.types.kind(t) != table::k_enum) {
+        return 0;
+    }
+    let n = member_nominal(c, t);
+    if (n == 0 || n - 1 >= c.s.ne_repr.len()) {
+        return 0;
+    }
+    return c.s.ne_repr[n - 1];
 }
 
 /// Short unqualified name id of a `distinct` or `c enum` nominal `t`, else 0.
@@ -14055,6 +14107,12 @@ fn sig_destructor(c: &mut C, v: &View, node: u32, target: Slice<u8>, fstart: u32
         if (flag(v, s, CxfTag.c_layout)) {
             return sig_span_fail(c, "E0609", "a c struct has no custom destructor (C frees it as plain bytes)", fstart, fend);
         }
+    } else if (k < c.s.ne_repr.len() && c.s.ne_repr[k] != 0) {
+        msg_start(c);
+        msg_text(c, "integer-backed enum '");
+        c.msg.extend_from_slice(target);
+        msg_text(c, "' cannot have a destructor");
+        return fail(c, "E0102", fstart, fend);
     }
     c.dt_nom.push(k as u32);
     return ok;
@@ -15385,12 +15443,59 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
     if (!template_scope(c, v, node, tp, false)) {
         return stop;
     }
+    while (c.s.ne_repr.len() <= k) {
+        c.s.ne_repr.push(0);
+    }
+    c.s.ne_repr[k] = 0;
     let ref_enum = c.n_borrows[k] == 1;
     let variants = view::count(v, node, CxfTag.variants);
     if (variants == 0) {
         msg_start(c);
         msg_text(c, "an enum requires at least one variant");
         return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
+    }
+    let has_repr = view::has(v, node, CxfTag.repr_type);
+    if (has_repr) {
+        let rnode = child(c, v, node, CxfTag.repr_type, 0, ast::k_type);
+        if (rnode == 0) {
+            return stop;
+        }
+        let rs = v.starts[rnode as usize];
+        let re = v.ends[rnode as usize];
+        c.depth = 0;
+        c.pointee = false;
+        let rr = resolve(c, v, rnode, rs, re);
+        if (rr != ok) {
+            return rr;
+        }
+        let repr_ty = c.rt;
+        if (c.types.kind(repr_ty) != table::k_scalar ||
+            !is_backing_int_name(c.names.bytes_of(c.types.operand(repr_ty)))) {
+            msg_start(c);
+            msg_text(c, "enum '");
+            c.msg.extend_from_slice(view::name(v, node));
+            msg_text(c, "' backing type must be a fixed-width integer (u8, i8, u16, i16, u32, i32, u64, i64), not ");
+            if (!display_type(c, repr_ty)) {
+                return punt(c, "type-display");
+            }
+            return fail(c, "E0102", rs, re);
+        }
+        if (c.g.n_tp_count[k] != 0) {
+            msg_start(c);
+            msg_text(c, "generic integer-backed enums are not supported");
+            return fail(c, "E0901", v.starts[node as usize], v.ends[node as usize]);
+        }
+        if (ref_enum) {
+            msg_start(c);
+            msg_text(c, "`ref enum` cannot have an integer backing type");
+            return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
+        }
+        if (c.g.n_linear[k] != 0) {
+            msg_start(c);
+            msg_text(c, "`linear enum` cannot have an integer backing type");
+            return fail(c, "E0102", v.starts[node as usize], v.ends[node as usize]);
+        }
+        c.s.ne_repr[k] = repr_ty;
     }
     var names = ArrayList<u32>.new();
     let ne_first = c.s.ne_type.len() as u32;
@@ -15421,6 +15526,27 @@ fn enum_fields(c: &mut C, v: &View, k: usize): u8 {
                 msg_text(c, "'");
                 return fail(c, "E0101", v.starts[x as usize], v.ends[x as usize]);
             }
+        }
+        if (has_repr && (wraps || view::count(v, x, CxfTag.fields) != 0)) {
+            msg_start(c);
+            msg_text(c, "integer-backed enum '");
+            c.msg.extend_from_slice(view::name(v, node));
+            msg_text(c, "' cannot have payload variants ('");
+            c.msg.extend_from_slice(vname);
+            msg_text(c, "')");
+            return fail(c, "E0102", v.starts[x as usize], v.ends[x as usize]);
+        }
+        if (!has_repr && view::has(v, x, CxfTag.discriminant)) {
+            let d = child(c, v, x, CxfTag.discriminant, 0, ast::k_expr);
+            let ds = if (d != 0) { v.starts[d as usize] } else { v.starts[x as usize] };
+            let de = if (d != 0) { v.ends[d as usize] } else { v.ends[x as usize] };
+            msg_start(c);
+            msg_text(c, "explicit discriminant on '");
+            c.msg.extend_from_slice(vname);
+            msg_text(c, "' requires an integer backing type (e.g. `enum ");
+            c.msg.extend_from_slice(view::name(v, node));
+            msg_text(c, ": u32`)");
+            return fail(c, "E0102", ds, de);
         }
         names.push(vid);
         c.s.ne_vname.push(vid);
@@ -19279,6 +19405,9 @@ fn lay_body(c: &mut C, t: u32, size: &mut u64, align: &mut u64, depth: u32): u8 
         }
         return lay_set(size, align, (end + most - 1) / most * most, most);
     }
+    if (c.n_kind[n] == 1 && n < c.s.ne_repr.len() && c.s.ne_repr[n] != 0) {
+        return lay_part(c, c.s.ne_repr[n], size, align, depth);
+    }
     if (c.n_kind[n] != 1 || c.n_c[n] != 0 || n >= c.s.ne_at.len() || c.s.ne_at[n] == no_index ||
         n >= c.s.ne_vat.len() || c.s.ne_vat[n] == no_index) {
         return lay_punt;
@@ -20311,11 +20440,17 @@ fn output_check(c: &mut C, k: usize, arg: u32, p: usize, j: usize): u8 {
 
 // checker.cpp builtin_operator_conformance.
 fn builtin_operator(c: &mut C, t: u32, x: usize): bool {
-    if (c.types.kind(t) != table::k_scalar || !std_ops(c, x)) {
+    if (!std_ops(c, x)) {
         return false;
     }
-    let n = c.names.bytes_of(c.types.operand(t));
+    if (is_backed_enum(c, t)) {
+        return slice::eq<u8>(c.names.bytes_of(c.if_name[x]), "Eq".bytes());
+    }
+    if (c.types.kind(t) != table::k_scalar) {
+        return false;
+    }
     let name = c.names.bytes_of(c.if_name[x]);
+    let n = c.names.bytes_of(c.types.operand(t));
     let float = floating(n);
     let char_ty = slice::eq<u8>(n, "char".bytes());
     let integer = bits(n) != 0 && !slice::eq<u8>(n, "bool".bytes()) && !float && !char_ty;

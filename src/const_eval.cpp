@@ -387,6 +387,12 @@ struct Machine {
             return e.text == "true";
         case Expr::Null:
             return Value{0};
+        case Expr::OptionalTest:
+            if (e.args.size() == 1 && e.args[0]) {
+                const bool present = eval(*e.args[0]).bits != 0;
+                return Value{Wide{(e.text == "!=" ? present : !present) ? 1 : 0}};
+            }
+            break;
         case Expr::Present:
             if (e.args.size() == 1 && e.args[0]) {
                 Value v(1);
@@ -542,6 +548,42 @@ struct Machine {
                     }
                 }
                 return annotation_lookup(list, ann, e.text == "meta_fn_has_annotation");
+            }
+            if (e.text == "distinct_repr" && e.args.size() == 1 && e.args[0]) {
+                Value v = eval(*e.args[0]);
+                const Type from = generics ? concrete(e.args[0]->type) : e.args[0]->type;
+                if (generics && generics->program && generics->program->enumerations &&
+                    from.form == Type::Named) {
+                    if (const auto en = generics->program->enumerations->find(from.name);
+                        en != generics->program->enumerations->end() &&
+                        en->second->has_backing_int()) {
+                        const auto idx = static_cast<size_t>(v.bits);
+                        if (idx < en->second->variants.size()) {
+                            return Value{en->second->variants[idx].discriminant_value};
+                        }
+                    }
+                }
+                return v;
+            }
+            if (e.text == "enum_from_raw" && e.args.size() == 1 && e.args[0]) {
+                const Wide raw = value(*e.args[0]);
+                if (!generics || !generics->program || !generics->program->enumerations) {
+                    fail("enum from_raw cannot run here at compile time", e.span);
+                }
+                const Type target = generics ? concrete(e.cast_type) : e.cast_type;
+                const auto en = generics->program->enumerations->find(target.name);
+                if (en == generics->program->enumerations->end()) {
+                    fail("enum from_raw target was not resolved at compile time", e.span);
+                }
+                for (size_t i = 0; i < en->second->variants.size(); ++i) {
+                    const auto& var = en->second->variants[i];
+                    if (!var.inactive && var.has_discriminant && var.discriminant_value == raw) {
+                        Value out(1);
+                        out.parts.emplace_back(Wide{i});
+                        return out;
+                    }
+                }
+                return Value{0};
             }
             break;
         case Expr::Variant: {
@@ -966,6 +1008,7 @@ struct Subset {
         case Expr::Integer:
         case Expr::Boolean:
         case Expr::Null:
+        case Expr::OptionalTest:
         case Expr::Name:
             break;
         case Expr::Present:
@@ -1037,7 +1080,8 @@ struct Subset {
             // L-7 slice 6: `memory::size_of<T>()` / `align_of<T>()` over a type parameter
             // (a concrete one folded above).
             if (e.text == "type_id" || e.text == "meta_has_hidden" ||
-                e.text == "meta_fn_annotation" || e.text == "meta_fn_has_annotation") {
+                e.text == "meta_fn_annotation" || e.text == "meta_fn_has_annotation" ||
+                e.text == "distinct_repr" || e.text == "enum_from_raw") {
                 return;
             }
             if (e.layout_query && (e.text == "size_of" || e.text == "align_of")) {

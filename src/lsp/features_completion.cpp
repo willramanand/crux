@@ -715,6 +715,42 @@ class Collector {
         }
         const auto found = program.structures->find(key);
         if (found == program.structures->end()) {
+            if (program.enumerations) {
+                if (const auto ef = program.enumerations->find(key);
+                    ef != program.enumerations->end()) {
+                    const auto& enumeration = *ef->second;
+                    const auto* owner = unit_of(enumeration.module_name);
+                    if (!owner || !visible(*owner, enumeration.public_symbol)) {
+                        return;
+                    }
+                    if (enumeration.has_backing_int()) {
+                        const auto repr = display_type(*enumeration.repr_type);
+                        if (static_only) {
+                            const auto ename = display_type(enumeration.type);
+                            add({"from_raw",
+                                 MethodItem,
+                                 Items,
+                                 "fn from_raw(raw: " + repr + "): " + ename + '?',
+                                 {},
+                                 snippets && call_snippets ? "from_raw($1)$0" : ""});
+                        } else {
+                            add({"raw",
+                                 MethodItem,
+                                 Items,
+                                 "fn raw(): " + repr,
+                                 {},
+                                 snippets && call_snippets ? "raw()$0" : ""});
+                        }
+                    }
+                    const auto prefix = enumeration.name + '.';
+                    for (const auto& item : owner->module.functions) {
+                        if (item.name.starts_with(prefix) && item.receiver != static_only &&
+                            visible(*owner, item.public_symbol)) {
+                            function(*owner, item, item.name.substr(prefix.size()), item.receiver);
+                        }
+                    }
+                }
+            }
             return;
         }
         const auto& structure = *found->second;

@@ -50525,6 +50525,322 @@ fn main(): i32 {
             self.assertIn("llhttp", ntext)
             self.assertIn("aws-lc", ntext)
 
+    def test_integer_backed_enums(self):
+        # 1. Comprehensive positive execution across all 8 backing types, sparse/dense/signed
+        # switches, .raw() / from_raw(), automatic Eq, opt-in Hash & user override, const eval,
+        # meta::variants, nested/guarded patterns, and @build::feature discriminant stability.
+        sparse_m_1_37 = ", ".join(
+            ["client_hello = 1", "server_hello = 2", "disconnect"]
+            + [f"m{i}" for i in range(4, 38)]
+        )
+        sparse_m_104_12b = ", ".join(
+            ["inv_snapshot = BASE_OP + 4"]
+            + [f"s{i}" for i in range(0x0105, 0x012C)]
+        )
+        sparse_m_8000_800a = ", ".join(
+            ["player_spawn = 0x8000", "player_pose = 0x8001"]
+            + [f"w{i}" for i in range(0x8002, 0x800B)]
+        )
+        full_u8_variants = ", ".join(["b0 = 0"] + [f"b{i}" for i in range(1, 256)])
+        positive_code = (
+            "module backed_enums_pos;\n"
+            "import std::collection::hash_map::Map;\n"
+            "import std::hash;\n"
+            "import std::memory;\n"
+            "import std::meta;\n"
+            "import std::ops;\n"
+            "\n"
+            "const BASE_OP: u16 = 0x0100;\n"
+            "\n"
+            "enum E_u8: u8 { z = 0, m = 255 }\n"
+            "enum E_i8: i8 { lo = -128, zero = 0, hi = 127 }\n"
+            "enum E_u16: u16 { one = 1, top = 65535 }\n"
+            "enum E_i16: i16 { lo = -32768, hi = 32767 }\n"
+            "enum E_u32: u32 { a = 0x12345678, hi = 0xFFFFFFFF }\n"
+            "enum E_i32: i32 { lo = -2147483647 - 1, hi = 2147483647 }\n"
+            "enum E_u64: u64 { zero = 0, top = 18446744073709551615 }\n"
+            "enum E_i64: i64 { lo = -9223372036854775807 - 1, hi = 9223372036854775807 }\n"
+            "\n"
+            "struct PackU16 { tag: E_u16; val: u16; }\n"
+            "\n"
+            f"pub enum MsgId: u16 impl hash::Hash {{\n"
+            f"    {sparse_m_1_37},\n"
+            f"    {sparse_m_104_12b},\n"
+            f"    {sparse_m_8000_800a},\n"
+            "}\n"
+            "\n"
+            "enum DenseU8: u8 { d0 = 0, d1, d2, d3, d4 }\n"
+            "enum SignedRange: i8 { s_m3 = -3, s_m2, s_m1, s_0, s_1, s_2, s_3 }\n"
+            f"enum FullByte: u8 {{ {full_u8_variants} }}\n"
+            "\n"
+            "enum CustomHash: u16 impl hash::Hash { first = 10, second = 20 }\n"
+            "fn CustomHash.hash(self: &Self, state: &mut hash::SipHash13) {\n"
+            "    let k: u16 = 999;\n"
+            "    state.write_u16(k);\n"
+            "}\n"
+            "\n"
+            "const C_RAW: u16 = MsgId.inv_snapshot.raw();\n"
+            "const C_POSE_RAW: u16 = MsgId.player_pose.raw();\n"
+            "const fn fold_roundtrip(x: u16): u16 {\n"
+            "    if let v = MsgId.from_raw(x) {\n"
+            "        if (v == MsgId.disconnect) { return v.raw(); }\n"
+            "        return v.raw();\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "static_assert(C_RAW == 0x0104, \"C_RAW\");\n"
+            "static_assert(C_POSE_RAW == 0x8001, \"C_POSE_RAW\");\n"
+            "static_assert(fold_roundtrip(3) == 3, \"fold_hit\");\n"
+            "static_assert(fold_roundtrip(0x7FFF) == 0, \"fold_miss\");\n"
+            "\n"
+            "fn eq_check<T: ops::Eq>(a: &T, b: &T): bool {\n"
+            "    return *a == *b;\n"
+            "}\n"
+            "\n"
+            "fn rt_u16(x: u16): u16 { return x; }\n"
+            "fn rt_u8(x: u8): u8 { return x; }\n"
+            "fn rt_i8(x: i8): i8 { return x; }\n"
+            "fn rt_i64(x: i64): i64 { return x; }\n"
+            "fn rt_u64(x: u64): u64 { return x; }\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    // Layout guarantees for all 8 backing types + aggregates\n"
+            "    if (memory::size_of<E_u8>() != 1 || memory::align_of<E_u8>() != 1) { return 1; }\n"
+            "    if (memory::size_of<E_i8>() != 1 || memory::align_of<E_i8>() != 1) { return 2; }\n"
+            "    if (memory::size_of<E_u16>() != 2 || memory::align_of<E_u16>() != 2) { return 3; }\n"
+            "    if (memory::size_of<E_i16>() != 2 || memory::align_of<E_i16>() != 2) { return 4; }\n"
+            "    if (memory::size_of<E_u32>() != 4 || memory::align_of<E_u32>() != 4) { return 5; }\n"
+            "    if (memory::size_of<E_i32>() != 4 || memory::align_of<E_i32>() != 4) { return 6; }\n"
+            "    if (memory::size_of<E_u64>() != 8 || memory::align_of<E_u64>() != 8) { return 7; }\n"
+            "    if (memory::size_of<E_i64>() != 8 || memory::align_of<E_i64>() != 8) { return 8; }\n"
+            "    if (memory::size_of<PackU16>() != 4) { return 9; }\n"
+            "    if (memory::size_of<E_u16[3]>() != 6) { return 10; }\n"
+            "\n"
+            "    // Extreme signed / unsigned discriminants & raw() / from_raw()\n"
+            "    if (E_i8.lo.raw() != -128 || E_i8.hi.raw() != 127) { return 11; }\n"
+            "    if (E_i16.lo.raw() != -32768 || E_i32.lo.raw() != -2147483647 - 1) { return 12; }\n"
+            "    let i64_lo = E_i64.lo;\n"
+            "    if ((&i64_lo).raw() != -9223372036854775807 - 1) { return 13; }\n"
+            "    if let v14 = E_i64.from_raw(rt_i64(-9223372036854775807 - 1)) {\n"
+            "        if (v14 != E_i64.lo) { return 14; }\n"
+            "    } else { return 14; }\n"
+            "    if let v15 = E_u64.from_raw(rt_u64(18446744073709551615)) {\n"
+            "        if (v15 != E_u64.top) { return 15; }\n"
+            "    } else { return 15; }\n"
+            "    if (E_u64.from_raw(rt_u64(42)) != null) { return 16; }\n"
+            "\n"
+            "    // Sparse ~88-variant wire opcode table + dense + signed-across-zero + full u8\n"
+            "    let snap = MsgId.inv_snapshot;\n"
+            "    if (snap.raw() != 0x0104 || MsgId.disconnect.raw() != 3 || MsgId.player_pose.raw() != 0x8001) { return 17; }\n"
+            "    if let v18 = MsgId.from_raw(rt_u16(0x0104)) {\n"
+            "        if (v18 != MsgId.inv_snapshot) { return 18; }\n"
+            "    } else { return 18; }\n"
+            "    if let v19 = MsgId.from_raw(rt_u16(0x800A)) {\n"
+            "        if (v19 != MsgId.w32778) { return 19; }\n"
+            "    } else { return 19; }\n"
+            "    if (MsgId.from_raw(rt_u16(0x00FF)) != null || MsgId.from_raw(rt_u16(0x800B)) != null) { return 20; }\n"
+            "    if let v21 = DenseU8.from_raw(rt_u8(4)) {\n"
+            "        if (v21 != DenseU8.d4) { return 21; }\n"
+            "    } else { return 21; }\n"
+            "    if (DenseU8.from_raw(rt_u8(5)) != null) { return 21; }\n"
+            "    if let v22a = SignedRange.from_raw(rt_i8(-3)) {\n"
+            "        if (v22a != SignedRange.s_m3) { return 22; }\n"
+            "    } else { return 22; }\n"
+            "    if let v22b = SignedRange.from_raw(rt_i8(3)) {\n"
+            "        if (v22b != SignedRange.s_3) { return 22; }\n"
+            "    } else { return 22; }\n"
+            "    if (SignedRange.from_raw(rt_i8(-4)) != null || SignedRange.from_raw(rt_i8(4)) != null) { return 23; }\n"
+            "    if let v24a = FullByte.from_raw(rt_u8(0)) {\n"
+            "        if (v24a != FullByte.b0) { return 24; }\n"
+            "    } else { return 24; }\n"
+            "    if let v24b = FullByte.from_raw(rt_u8(255)) {\n"
+            "        if (v24b != FullByte.b255) { return 24; }\n"
+            "    } else { return 24; }\n"
+            "\n"
+            "    // Equality variants (value, ref, implicit .variant, generic ops::Eq, concrete .eq)\n"
+            "    let pose = MsgId.player_pose;\n"
+            "    if (!(&snap == &MsgId.inv_snapshot)) { return 25; }\n"
+            "    if (!(.inv_snapshot == snap) || !(snap == .inv_snapshot)) { return 26; }\n"
+            "    if (snap == pose || !(snap != pose)) { return 27; }\n"
+            "    if (!eq_check(&snap, &MsgId.inv_snapshot) || eq_check(&snap, &pose)) { return 28; }\n"
+            "    if (!snap.eq(&MsgId.inv_snapshot) || !MsgId.eq(&pose, &MsgId.player_pose)) { return 29; }\n"
+            "\n"
+            "    // Hash Map & custom user hash override\n"
+            "    var handlers = Map<MsgId, i32>.new();\n"
+            "    discard handlers.insert(MsgId.client_hello, 10);\n"
+            "    discard handlers.insert(MsgId.inv_snapshot, 260);\n"
+            "    discard handlers.insert(MsgId.player_pose, 8001);\n"
+            "    if let got = handlers.get(&MsgId.inv_snapshot) {\n"
+            "        if (*got != 260) { return 30; }\n"
+            "    } else { return 30; }\n"
+            "    if (handlers.get(&MsgId.disconnect) != null) { return 31; }\n"
+            "    let expect_u16: u16 = 999;\n"
+            "    let h_expect = hash::hash_one(7, 11, &expect_u16);\n"
+            "    if (hash::hash_one(7, 11, &CustomHash.first) != h_expect ||\n"
+            "        hash::hash_one(7, 11, &CustomHash.second) != h_expect) { return 32; }\n"
+            "\n"
+            "    // meta::variants<MsgId>() tag() = decl index, is(&m) = actual discriminant\n"
+            "    var var_count: usize = 0;\n"
+            "    var snap_tag: usize = 999;\n"
+            "    const for (v in meta::variants<MsgId>()) {\n"
+            "        var_count += 1;\n"
+            "        if (v.is(&snap)) {\n"
+            "            snap_tag = v.tag();\n"
+            "        }\n"
+            "    }\n"
+            "    if (var_count != 88 || snap_tag != 37) { return 33; }\n"
+            "\n"
+            "    // Nested patterns, if let from_raw, ref match, and match guards\n"
+            "    var nested_ok: i32 = 0;\n"
+            "    if let decoded = MsgId.from_raw(rt_u16(0x8001)) {\n"
+            "        nested_ok = match (true, decoded) {\n"
+            "            (true, .player_pose) => 1,\n"
+            "            _ => 0,\n"
+            "        };\n"
+            "    }\n"
+            "    if (nested_ok != 1) { return 34; }\n"
+            "    let guard_flag = true;\n"
+            "    let guard_val = match &snap {\n"
+            "        .inv_snapshot if !guard_flag => 0,\n"
+            "        .inv_snapshot if guard_flag => 1,\n"
+            "        _ => 0,\n"
+            "    };\n"
+            "    if (guard_val != 1) { return 35; }\n"
+            "\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        # Fix the generated name w32778 above (0x800A == 32778):
+        self.assertIn("w32778", positive_code)
+        fixture = self.fixture(positive_code)
+        exe_ext = ".exe" if os.name == "nt" else ""
+        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+            exe = RUN / f"backed_enums_{tag}{exe_ext}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
+
+        # 2. @build::feature-gated variant stability: succeeding auto-inc discriminant stays unchanged
+        gated_code = (
+            "module gated_backed;\n"
+            "enum Gated: u16 {\n"
+            "    first = 10,\n"
+            "    @build::feature(\"extra\") bonus,\n"
+            "    after,\n"
+            "}\n"
+            "fn rt(x: u16): u16 { return x; }\n"
+            "fn main(): i32 {\n"
+            "    if (Gated.first.raw() != 10 || Gated.after.raw() != 12) { return 1; }\n"
+            "    if let b = Gated.from_raw(rt(11)) {\n"
+            "        if (b == Gated.after) { return 2; }\n"
+            "        return 10;\n"
+            "    }\n"
+            "    return 20;\n"
+            "}\n"
+        )
+        gated_src = self.fixture(gated_code)
+        for fe in ("cxx", "clynx"):
+            for with_extra, expected_rc in ((False, 20), (True, 10)):
+                exe = RUN / f"gated_{fe}_{'on' if with_extra else 'off'}{exe_ext}"
+                args = ["build", gated_src, f"--frontend={fe}", "-o", exe, "--format", "json"]
+                if with_extra:
+                    args.append("--feature=extra")
+                r = self.invoke(*args, timeout=30)
+                self.assertEqual(r.returncode, 0, (fe, with_extra, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+                self.assertEqual(run.returncode, expected_rc, (fe, with_extra, run.returncode, run.stderr))
+
+        # 3. Formatter round-trip & idempotency check
+        fmt_src = (
+            "module fmt_backed;\n"
+            "pub enum MsgId : u16 impl hash::Hash{client_hello=1,server_hello=2,"
+            "@build::feature(\"x\") gated_op=0x0104,player_pose=0x8001,}\n"
+            "enum Neg: i8{lo=-128,hi=127,}\n"
+            "fn main():i32{return 0;}\n"
+        )
+        crux_exe = COMPILER.parent / ("crux.exe" if os.name == "nt" else "crux")
+        fmt_file = RUN / "fmt_backed.cx"
+        fmt1 = subprocess.run(
+            [str(crux_exe), "fmt", "--stdin", "--stdin-filepath", str(fmt_file)],
+            input=fmt_src,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(fmt1.returncode, 0, fmt1.stderr)
+        self.assertIn(": u16", fmt1.stdout)
+        self.assertIn("= 0x0104", fmt1.stdout)
+        self.assertIn("= -128", fmt1.stdout)
+        fmt2 = subprocess.run(
+            [str(crux_exe), "fmt", "--stdin", "--stdin-filepath", str(fmt_file)],
+            input=fmt1.stdout,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(fmt2.returncode, 0, fmt2.stderr)
+        self.assertEqual(fmt2.stdout, fmt1.stdout)
+
+        # 4. Negative compile-error matrix under both --frontend=cxx and --frontend=clynx
+        neg_cases = [
+            # Invalid backing types
+            ("enum Bad: bool { a = 0 } fn main() {}", "E0102"),
+            ("enum Bad: f32 { a = 0 } fn main() {}", "E0102"),
+            ("enum Bad: usize { a = 0 } fn main() {}", "E0102"),
+            # Duplicate discriminants (explicit, auto-inc, and across disabled feature gate)
+            ("enum Bad: u16 { a = 5, b = 5 } fn main() {}", "E0101"),
+            ("enum Bad: u16 { a = 5, b, c = 6 } fn main() {}", "E0101"),
+            ('enum Bad: u16 { a = 1, @build::feature("off") b, c = 2 } fn main() {}', "E0101"),
+            # Out-of-range and overflow discriminants
+            ("enum Bad: u8 { a = 256 } fn main() {}", "E0501"),
+            ("enum Bad: u8 { a = 255, b } fn main() {}", "E0501"),
+            ("enum Bad: u8 { a = -1 } fn main() {}", "E0501"),
+            ("enum Bad: i8 { a = 128 } fn main() {}", "E0501"),
+            ("enum Bad: i8 { a = -129 } fn main() {}", "E0501"),
+            # Payload and wraps on backed enum; explicit discriminant on unbacked enum
+            ("enum Bad: u16 { a { x: i32 } } fn main() {}", "E0102"),
+            ("enum Inner { x } enum Bad: u16 { a wraps Inner } fn main() {}", "E0102"),
+            ("enum Bad { a = 1 } fn main() {}", "E0102"),
+            # Generics, ref, linear, and destructor restrictions
+            ("enum Bad<T>: u8 { a = 0 } fn main() {}", "E0901"),
+            ("ref enum Bad: u8 { a = 0 } fn main() {}", "E0102"),
+            ("linear enum Bad: u8 { a = 0 } fn main() {}", "E0102"),
+            ("enum Bad: u8 { a = 0 } drop fn Bad(self: &mut Bad) {} fn main() {}", "E0102"),
+            # Disallowed unchecked casts
+            ("enum Bad: u16 { a = 1 } fn main() { let e = Bad.a; let _x = e as u16; }", "E0605"),
+            ("enum Bad: u16 { a = 1 } fn main() { let _e = (1 as u16) as Bad; }", "E0605"),
+            # Reserved conversion names & removed spellings
+            ("enum Bad: u16 { a = 1 } fn Bad.raw(self: &Self): u16 { return 1; } fn main() {}", "E0101"),
+            ("enum Bad: u16 { a = 1 } fn Bad.from_raw(x: u16): Bad? { return null; } fn main() {}", "E0101"),
+            ("enum Bad: u16 { a = 1 } fn main() { let e = Bad.a; let _x = e.repr(); }", None),
+            ("enum Bad: u16 { a = 1 } fn main() { let _x = Bad.from_repr(1); }", None),
+            # Plain=false safety (bitcast / zeroed), Flags<E>, C ABI rejection
+            ("import std::memory;\nenum Bad: u16 { a = 1 } fn main() { let _x: Bad = memory::bitcast<Bad>(1 as u16); }", "E0832"),
+            ("import std::memory;\nenum Bad: u16 { a = 1 } fn main() { let _x: Bad = memory::zeroed<Bad>(); }", "E0832"),
+            ("import std::flags::Flags;\nenum Bad: u8 { a = 0 } fn main() { let _f: Flags<Bad> = .a; }", "E0102"),
+            ("enum Bad: u16 { a = 1 } extern C fn f(x: Bad); fn main() {}", "E0609"),
+            # Match exhaustiveness and opt-in Ord
+            ("enum Bad: u16 { a = 1, b = 2 } fn main() { let e = Bad.a; let _x = match e { .a => 1, }; }", "E0310"),
+            ("enum Bad: u16 { a = 1, b = 2 } fn main() { let _x = Bad.a < Bad.b; }", "E0102"),
+        ]
+        for body, expected_code in neg_cases:
+            src = self.fixture("module backed_neg;\n" + body)
+            for fe in ("cxx", "clynx"):
+                with self.subTest(fe=fe, body=body):
+                    res = self.invoke("check", src, f"--frontend={fe}", "--format", "json")
+                    data = self.envelope(res)
+                    self.assertNotEqual(res.returncode, 0, (fe, body, data))
+                    expected_status = "unsupported" if expected_code == "E0901" else "error"
+                    self.assertEqual(data["status"], expected_status, (fe, body, data))
+                    if expected_code is not None:
+                        self.assertIn(expected_code, [d["code"] for d in data["diagnostics"]], (fe, body, data))
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

@@ -233,12 +233,17 @@ std::shared_ptr<const DebugType> Backend::debug_type(const Type& type) {
         std::vector<std::pair<std::string, int64_t>> enumerators;
         bool payload = false;
         for (size_t i = 0; i < enumeration.variants.size(); ++i) {
-            enumerators.emplace_back(enumeration.variants[i].name, static_cast<int64_t>(i));
+            const int64_t disc =
+                enumeration.variants[i].has_discriminant
+                    ? static_cast<int64_t>(enumeration.variants[i].discriminant_value)
+                    : static_cast<int64_t>(i);
+            enumerators.emplace_back(enumeration.variants[i].name, disc);
             payload = payload || !enumeration.variants[i].fields.empty();
         }
         if (!payload) {
-            // A C-like enum: the i32 tag is the whole value.
+            // A C-like enum or integer-backed fieldless enum.
             made->kind = DebugType::Enumeration;
+            made->enum_signed = enumeration.repr_type && enumeration.repr_type->signed_int();
             made->enumerators = std::move(enumerators);
         } else {
             // D296: `{tag, <Variant>: {fields}...}` with each payload at its own offset (the

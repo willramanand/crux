@@ -122,6 +122,9 @@ std::optional<IrType> named_body(IrTypes& types, const Program& program, std::st
     };
     if (program.enumerations) {
         if (auto found = program.enumerations->find(key); found != program.enumerations->end()) {
+            if (found->second->repr_type) {
+                return field(*found->second->repr_type);
+            }
             std::vector<IrType> fields{types.i32()};
             for (const auto& variant : found->second->variants) {
                 std::vector<IrType> payload;
@@ -244,6 +247,12 @@ IrType ir_type(IrTypes& types, const Program& program, const Type& t) {
             const auto found = program.structures->find(named.name.str());
             if (found != program.structures->end() && found->second->distinct) {
                 return ir_type(types, program, found->second->fields[0].type);
+            }
+        }
+        if (program.enumerations) {
+            const auto found = program.enumerations->find(named.name.str());
+            if (found != program.enumerations->end() && found->second->repr_type) {
+                return ir_type(types, program, *found->second->repr_type);
             }
         }
         return types.named("crux_user_" + named.name);

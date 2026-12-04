@@ -1948,12 +1948,20 @@ struct Variant {
     std::vector<TargetPredicate> target_conditions = {};
     bool inactive = false;
     std::vector<UserAnnotation> user_annotations = {};
+    std::shared_ptr<const Expr> discriminant = {};
+    bool has_discriminant = false;
+    Wide discriminant_value = 0;
 };
 struct Enumeration {
     std::string name, module_name;
     Type type;
     Span span;
     bool public_symbol = false;
+    std::optional<Type> repr_type = std::nullopt;
+    Span repr_span = {};
+    bool has_backing_int() const {
+        return repr_type.has_value();
+    }
     std::vector<Variant> variants;
     std::vector<UserAnnotation> user_annotations = {};
     std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter payloads)

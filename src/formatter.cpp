@@ -107,6 +107,9 @@ Syntax syntax(Source& source) {
             for (const auto& annotation : variant.user_annotations) {
                 result.statement_ends.push_back(annotation.span.end);
             }
+            if (variant.discriminant) {
+                expression_ends(*variant.discriminant, result.statement_ends);
+            }
             for (const auto& field : variant.fields) {
                 for (const auto& annotation : field.user_annotations) {
                     result.statement_ends.push_back(annotation.span.end);

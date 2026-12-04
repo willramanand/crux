@@ -997,6 +997,8 @@ class Dumper {
         ++depth;
         text("module_name", e.module_name);
         type_if("type", e.type);
+        optional_type("repr_type", e.repr_type);
+        span("repr_span", e.repr_span);
         flag("public_symbol", e.public_symbol);
         list("variants", e.variants, [&](const std::string& l, const Variant& v) {
             line(l + " Variant " + quote(v.name) + " " + spans(v.span));
@@ -1004,6 +1006,7 @@ class Dumper {
             fields("fields", v.fields);
             span("doc", v.doc);
             flag("wraps", v.wraps);
+            expr_field("discriminant", v.discriminant.get());
             conditions("target_conditions", v.target_conditions);
             flag("inactive", v.inactive);
             --depth;

@@ -3648,20 +3648,32 @@ bool measure_standalone_type(const Program& program, std::unordered_set<std::str
             active.erase(tname);
             return false;
         }
-        result = {4, 4};
-        for (const auto& variant : eit->second->variants) {
-            StorageLayout vlayout{};
-            if (!measure_record(variant.fields, nullptr, vlayout)) {
+        if (eit->second->repr_type) {
+            StorageLayout inner{};
+            size_t inner_depth = 0;
+            if (!measure_standalone_type(program, active, *eit->second->repr_type, inner,
+                                         inner_depth)) {
                 active.erase(tname);
                 return false;
             }
-            append_layout_field(result, vlayout);
-            if (result.size > storage_limit) {
-                active.erase(tname);
-                return false;
+            result = inner;
+            depth = std::max(depth, inner_depth + 1);
+        } else {
+            result = {4, 4};
+            for (const auto& variant : eit->second->variants) {
+                StorageLayout vlayout{};
+                if (!measure_record(variant.fields, nullptr, vlayout)) {
+                    active.erase(tname);
+                    return false;
+                }
+                append_layout_field(result, vlayout);
+                if (result.size > storage_limit) {
+                    active.erase(tname);
+                    return false;
+                }
             }
+            result = finish_layout_record(result);
         }
-        result = finish_layout_record(result);
     } else {
         const auto sit = program.structures ? program.structures->find(tname)
                                             : StringUnorderedMap<Structure*>::const_iterator{};
@@ -3970,8 +3982,9 @@ bool can_rehydrate_standalone(const Program& program, const CxfTables& tables,
         for (size_t i = 0; i < pt.enums.size(); ++i) {
             const auto& pe = pt.enums[i];
             const auto& e = unit.module.enumerations[i];
-            if (pe.borrows || pe.poisoned || pe.placeholder || pe.fields_poisoned ||
-                !pe.has_fields || pe.name != e.name || pe.variants.size() != e.variants.size()) {
+            if (e.has_backing_int() || pe.borrows || pe.poisoned || pe.placeholder ||
+                pe.fields_poisoned || !pe.has_fields || pe.name != e.name ||
+                pe.variants.size() != e.variants.size()) {
                 return false;
             }
             for (size_t vi = 0; vi < pe.variants.size(); ++vi) {

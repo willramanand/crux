@@ -556,9 +556,19 @@ std::optional<Init> Backend::const_annotation_init(const Expr& e) {
         return Init::floating(floating_bits(*e.floating_constant));
     }
     if (e.kind == Expr::Variant) {
+        if (e.symbol < 0) {
+            return std::nullopt;
+        }
+        if (e.type.form == Type::Named && program.enumerations) {
+            if (const auto en = program.enumerations->find(e.type.name);
+                en != program.enumerations->end() && en->second->has_backing_int()) {
+                const auto& var = en->second->variants.at(static_cast<size_t>(e.symbol));
+                return Init::integer(number(var.discriminant_value));
+            }
+        }
         const auto enum_ir = ir(e.type);
         const auto* ir_fields = types.fields(enum_ir);
-        if (!ir_fields || ir_fields->empty() || e.symbol < 0) {
+        if (!ir_fields || ir_fields->empty()) {
             return std::nullopt;
         }
         std::vector<Init> parts(ir_fields->size(), Init::zero());
@@ -731,6 +741,51 @@ void Backend::construct(const Expr& e, const Addr& dest) {
     case Expr::PointerMethod: {
         if (e.text == "distinct_repr") {
             into(*e.args[0], dest); // H3.1c: D and T share one IR type
+            return;
+        }
+        if (e.text == "enum_from_raw") {
+            auto raw = expression(*e.args[0]);
+            const auto& en = *program.enumerations->at(e.cast_type.name);
+            std::vector<Wide> vals;
+            for (const auto& v : en.variants) {
+                if (!v.inactive && v.has_discriminant) {
+                    vals.push_back(v.discriminant_value);
+                }
+            }
+            std::sort(vals.begin(), vals.end());
+            const bool contiguous = !vals.empty() && (vals.back() - vals.front() + Wide{1}) ==
+                                                         static_cast<Wide>(vals.size());
+            if (contiguous) {
+                const Wide lo = vals.front(), span = vals.back() - lo;
+                const Wide full_span = (Wide{1} << en.repr_type->bits()) - Wide{1};
+                Value valid;
+                if (span == full_span) {
+                    valid = fn.boolean(true);
+                } else {
+                    const Value off =
+                        lo == 0 ? raw
+                                : fn.binary(BinOp::Sub, raw, fn.integer(raw.type, number(lo)));
+                    valid = fn.icmp(Pred::Ule, off, fn.integer(raw.type, number(span)));
+                }
+                fn.store(valid, fn.field(dest, 0));
+                fn.store(raw, fn.field(dest, 1));
+                return;
+            }
+            auto hit = label(), miss = label(), done = label();
+            std::vector<std::pair<Value, std::string>> cases;
+            cases.reserve(vals.size());
+            for (const Wide& val : vals) {
+                cases.emplace_back(fn.integer(raw.type, number(val)), hit);
+            }
+            fn.switch_(raw, miss, cases);
+            begin(hit);
+            fn.store(fn.boolean(true), fn.field(dest, 0));
+            fn.store(raw, fn.field(dest, 1));
+            jump(done);
+            begin(miss);
+            optional_none(dest, e.type);
+            jump(done);
+            begin(done);
             return;
         }
         if (e.text == "uninit_value") {
@@ -1158,8 +1213,21 @@ Value Backend::expression_value(const Expr& e) {
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
     case Expr::Initializer:
     case Expr::ArrayRepeat:
-    case Expr::Variant:
         throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
+    case Expr::Variant: {
+        if (e.type.form == Type::Named && program.enumerations) {
+            if (const auto en = program.enumerations->find(e.type.name);
+                en != program.enumerations->end() && en->second->has_backing_int()) {
+                if (e.symbol < 0) {
+                    throw std::logic_error("internal error: variant '" + e.text +
+                                           "' has no resolved tag");
+                }
+                const auto& var = en->second->variants.at(static_cast<size_t>(e.symbol));
+                return fn.integer(ir(e.type), number(var.discriminant_value));
+            }
+        }
+        throw std::logic_error("internal error: memory aggregate lowered as an SSA value");
+    }
     case Expr::Dereference:
         return fn.load(address(e));
     case Expr::Move: {
@@ -1914,6 +1982,14 @@ Value Backend::pointer_method(const Expr& e, Value* present) {
     }
     if (op == "meta_variant_is") {
         const auto target = referent(*e.args[0], e.cast_type);
+        if (e.cast_type.form == Type::Named && program.enumerations) {
+            if (const auto en = program.enumerations->find(e.cast_type.name);
+                en != program.enumerations->end() && en->second->has_backing_int()) {
+                const auto tag = fn.load(target);
+                const auto& var = en->second->variants.at(static_cast<size_t>(e.symbol));
+                return fn.icmp(Pred::Eq, tag, fn.integer(tag.type, number(var.discriminant_value)));
+            }
+        }
         const auto tag = fn.load(fn.field(target, 0));
         return fn.icmp(Pred::Eq, tag, fn.integer(types.i32(), std::to_string(e.symbol)));
     }
@@ -2420,10 +2496,20 @@ void Backend::test_match_fields(const MatchArm& arm, const Addr& base, bool vari
             variant_payload
                 ? match_field_path(fn.field(base, arm.variant_index + 1, ft.path[0]), ft.path, 1)
                 : match_field_path(base, ft.path, 0);
-        const Value val = fn.load(ft.is_tag ? fn.field(field_addr, 0) : field_addr);
+        const Enumeration* tag_enum = nullptr;
+        if (ft.is_tag && ft.type.form == Type::Named && program.enumerations) {
+            if (const auto en = program.enumerations->find(ft.type.name);
+                en != program.enumerations->end() && en->second->has_backing_int()) {
+                tag_enum = en->second;
+            }
+        }
+        const Value val = fn.load((ft.is_tag && !tag_enum) ? fn.field(field_addr, 0) : field_addr);
         const std::string next_test = t + 1 < arm.field_tests.size() ? label() : pass_label;
         if (ft.is_tag) {
-            const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, std::to_string(ft.tag)));
+            const std::string tag_str =
+                tag_enum ? number(tag_enum->variants.at(ft.tag).discriminant_value)
+                         : std::to_string(ft.tag);
+            const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, tag_str));
             fn.br(eq, next_test, fail_label);
         } else if (ft.is_bool) {
             const Value eq = fn.icmp(Pred::Eq, val, fn.integer(val.type, ft.bool_val ? "1" : "0"));
@@ -2621,7 +2707,8 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         into(*e.args[0], scrutinee);
         consume(*e.args[0]);
     }
-    auto tag = fn.load(fn.field(scrutinee, 0));
+    const bool backed = enumeration.has_backing_int();
+    auto tag = backed ? fn.load(scrutinee) : fn.load(fn.field(scrutinee, 0));
     auto end = label(), invalid = label();
     std::vector<std::string> arms(e.arms.size());
     for (auto& arm_label : arms) {
@@ -2641,10 +2728,15 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         }
         std::vector<std::pair<Value, std::string>> cases;
         std::set<size_t> seen;
+        const auto tag_ir = tag.type;
         for (size_t j = from; j < wild; ++j) {
             if (seen.insert(e.arms[j]->variant_index).second) {
-                auto variant = std::to_string(e.arms[j]->variant_index);
-                cases.emplace_back(fn.integer(types.i32(), variant), arms[j]);
+                auto variant =
+                    backed
+                        ? number(
+                              enumeration.variants.at(e.arms[j]->variant_index).discriminant_value)
+                        : std::to_string(e.arms[j]->variant_index);
+                cases.emplace_back(fn.integer(tag_ir, variant), arms[j]);
             }
         }
         fn.switch_(tag, otherwise, cases);
@@ -2785,7 +2877,7 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
     for (const auto& [from, at] : retries) {
         begin(at);
         // A guard may have run code that changed the scrutinee: dispatch on the tag it holds now.
-        tag = fn.load(fn.field(scrutinee, 0));
+        tag = backed ? fn.load(scrutinee) : fn.load(fn.field(scrutinee, 0));
         dispatch(from);
     }
     pending_temporaries = std::move(outer_temporaries);

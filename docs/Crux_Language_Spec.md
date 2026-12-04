@@ -447,6 +447,26 @@ fn handle_event(event: GameEvent) {
 
 `match` is exhaustive and may be an expression. An arm expression is followed by a comma; a block arm may contain ordinary statements. Expression arms must have a common explicitly checkable result type. Blocks yield no value (no implicit tail), so in a value-producing `match` a block arm must leave: it ends in `return` or a `never` call such as a panic (E0102 otherwise), e.g. `err(e) => { discard retire(move tex); return err(e); },` (RF2.d.2, D1068; `break` / `continue` or nested control flow in such an arm are E0901 for now). There is no switch fallthrough. Variant patterns (`.v`, `.v { f: p }`, `ok(p)`, `err(p)`) are sub-patterns too: tuple elements, struct / payload fields, `ok(..)` payloads; exhaustiveness treats them as columns (`(bool, E)` missing `(false, .b)` is E0310). `_` is an explicit catch-all; public extensible protocols should use it deliberately, not to suppress newly added variants everywhere.
 
+### Integer-backed fieldless enums
+
+A fieldless native enum may specify an exact fixed-width integer backing representation (`u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`) after `:` and assign explicit constant discriminants to variants:
+
+```c
+pub enum MsgId: u16 impl hash::Hash {
+    client_hello = 1,
+    server_hello = 2,
+    disconnect,            // auto-increments to 3
+    inv_snapshot = 0x0104,
+    player_pose  = 0x8001,
+}
+```
+
+- Backing type and layout: the backing type must be one of `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64` (E0102 otherwise). Its size, alignment, and signedness match the backing integer identically. Generics (`E0901`), `ref enum`, `linear enum`, custom destructors (`drop fn`), payload fields, and `wraps` variants (`E0102`) are disallowed; explicit discriminants on unbacked enums are also `E0102`.
+- Discriminants: omitted discriminants start at `0` for the first variant or `prev + 1` thereafter. Out-of-range discriminants and auto-increment overflow past the backing integer maximum are `E0501`; duplicate discriminants across active or feature-gated variants are `E0101`.
+- Sound explicit conversions: `e.raw()` (infallible, zero-cost, including `E.variant.raw()` and `(&e).raw()`) returns the backing integer; `E.from_raw(raw): E?` returns `null` for any unassigned value. Unchecked `as` casts in either direction are `E0605`.
+- Operators & conformances: equality (`==` / `!=`) and `std::ops::Eq` conformance are synthesized automatically. `impl hash::Hash` is opt-in and synthesizes `fn E.hash` forwarding `e.raw()` to the backing integer's `Hash` implementation unless overridden by an explicit `fn E.hash`. `ops::Order` remains manual/opt-in.
+- Safety boundaries: backed enums remain closed native enums — they are `Copy`, non-`Plain` (rejected by `memory::bitcast`, `zeroed`, and `bytes_of`), rejected by `Flags<E>` (`E0102`) and C ABI signatures (`E0609`), and retain exhaustive `match`. `meta::variants<E>()` exposes declaration-order `.tag()` while `.is(&e)` compares against the discriminant.
+
 `if` expressions (D1107): in expression position `if c { a } else { b }` is a value: `let x = if n < 0 { -1 } else if n == 0 { 0 } else { 1 };`, also as a call argument, a field value, a `return` value or an operand (`if c { a } else { b } + 1`). An `if` at the start of a statement stays the statement form (`if (c) { .. }`, no value, `else` optional). The condition is any `bool` expression (parentheses optional, E0102 otherwise); `else` is required (E0003); `else if` chains nest. Each arm is a block whose final expression, written without `;`, is the arm's value; straight-line statements (`let`, assignments, calls, `discard`) may come before it, and the arm's locals end with it (a value borrowing one is E0204). This tail value exists only in `if` expression arms: function bodies and other blocks keep explicit `return`. An arm without a value must leave (`return` or a `never` call such as a panic), and an arm whose value is a `never` call (`else { process::exit(4) }`) joins any type, as a value `match` arm does. The arms need one common type (E0102); moves and borrows flow through each arm like `match` arms. `if let PATTERN = value { a } else { b }` is the same expression with a pattern, and `if let name = optional { a } else { b }` binds the payload in the then arm like the `if let` statement (a borrowed scrutinee `&opt` binds `&T`; a non-optional one is E0102). An arm may run any statements before its value, loops, `if` statements and `break` / `continue` included, or leave after them (D1121); such an `if` (and every `if let name =` one) runs before the rest of its statement (D1125): inside a larger expression everything the statement evaluates before it must be a constant, a read of an immutable local (not through `&mut` or a raw pointer) or a borrow of a local path, and it may not sit in a `match` arm or after `&&` / `||` / `??` (elsewhere E0901: bind it with `let` first). An arm that always leaves before its value is E0102 (the value is never reached), and so is an `if` whose arms all leave when no type is expected (D1119: write the statement). In an `async fn`, `await` may appear in an `if` expression's arms and `else if` conditions (D1118) and in `if let PATTERN` / `match` expression arms (D1124; the scrutinee is a place or owns no resource, as for a `match` statement whose arms await). The expression binds like `match`: `if a { x } else { y } * 2` multiplies the whole `if`.
 
 Divergent loops: `while (true)` (literal `true`) with no `break` targeting it never completes normally, so code after it is unreachable and a missing return after it is not an error.
@@ -1594,7 +1614,7 @@ static_assert(memory::size_of<PageEntry>() == 8, "x86-64 page table entry");
 ```
 
 Build speed: layout is already computed per type, and the GPU check is O(fields). [T9]
-Deferred: explicit tag types for native enums, exact bit layout in native structs.
+Deferred: explicit tag types for payload-bearing native enums, exact bit layout in native structs.
 
 ## 16. Platform and library architecture
 

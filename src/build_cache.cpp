@@ -285,15 +285,36 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
         } else if (const auto e = program.enumerations->find(key);
                    e != program.enumerations->end()) {
             const auto& enumeration = *e->second;
+            auto wide_str = [](Wide v) {
+                if (v == 0) {
+                    return std::string("0");
+                }
+                const bool neg = v < 0;
+                std::string digits;
+                for (; v != 0; v /= 10) {
+                    auto d = static_cast<int>(v % 10);
+                    digits.push_back(static_cast<char>('0' + (d < 0 ? -d : d)));
+                }
+                if (neg) {
+                    digits.push_back('-');
+                }
+                return std::string(digits.rbegin(), digits.rend());
+            };
             out += "enum " + key + " linear=" + std::to_string(enumeration.linear) +
                    " ref=" + std::to_string(enumeration.ref_enum) +
                    " drop=" + std::to_string(enumeration.has_destructor());
+            if (enumeration.repr_type) {
+                out += " repr=" + enumeration.repr_type->name.str();
+            }
             conditions(conditions, enumeration.target_conditions);
             user_annotations(enumeration.user_annotations);
             out += " {";
             const size_t mark = work.size();
             for (const auto& variant : enumeration.variants) {
                 out += variant.name + (variant.wraps ? " wraps" : "");
+                if (variant.has_discriminant) {
+                    out += '=' + wide_str(variant.discriminant_value);
+                }
                 if (variant.inactive) {
                     out += " off";
                 }

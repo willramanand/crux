@@ -349,7 +349,9 @@ Backend::Backend(const Program& program, const Partition& partition, size_t cgu,
     }
     if (program.enumerations) {
         for (const auto& entry : *program.enumerations) {
-            memory_names.insert(entry.first);
+            if (!entry.second->has_backing_int()) {
+                memory_names.insert(entry.first);
+            }
         }
     }
     if (program.structures) {
