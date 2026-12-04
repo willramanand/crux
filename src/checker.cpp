@@ -14310,7 +14310,7 @@ class Checker {
         if (const auto from = from_suffix(e.text, raw); e.kind == Expr::Call && !e.type_args &&
                                                         from && !local_root(e.text) &&
                                                         !functions.contains(e.text)) {
-            const Type d =
+            Type d =
                 resolve_type(program, unit, Type{e.text.substr(0, e.text.size() - from)}, e.span);
             if (conversion_fits(distinct_structure(program, d), raw)) {
                 return d;
