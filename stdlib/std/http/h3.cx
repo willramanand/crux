@@ -5,6 +5,8 @@
 module std::http::h3;
 
 import std::collection::ArrayList;
+import std::collection::Map;
+import std::fs::File;
 import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -23,11 +25,15 @@ import std::http::types::eq_ascii_icase;
 import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
+import std::memory::core as memory;
 import std::net::addr as net;
 import std::net::quic;
 import std::string::String;
 import std::string::StringView;
 import std::sync::AtomicShared;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -252,20 +258,21 @@ fn compact_buf(buf: &mut ArrayList<u8>, pos: &mut usize) {
     if (*pos == 0) {
         return;
     }
-    if (*pos >= buf.len()) {
+    let total = buf.len();
+    if (*pos >= total) {
         buf.clear();
         *pos = 0;
         return;
     }
     if (*pos >= 4096) {
-        var next = ArrayList<u8>.new();
-        next.reserve(buf.len() - *pos);
-        var i = *pos;
-        while (i < buf.len()) {
-            next.push((*buf)[i]);
-            i += 1;
+        let rem = total - *pos;
+        // SAFETY: `*pos < total`, so source and destination lie within `buf`'s live buffer.
+        unsafe {
+            let sl = buf.as_mut_slice();
+            let p = &raw mut sl[0];
+            memory::copy(p.add(*pos).cast_const(), p, rem);
         }
-        *buf = move next;
+        buf.truncate(rem);
         *pos = 0;
     }
 }
@@ -505,11 +512,7 @@ fn process_req_stream_frames(st: &mut H3ReqStream, limits: ServerLimits) {
                 if (st.body_buf.len() + p_len > limits.max_body_bytes) {
                     set_req_http_err(st, 413, "HTTP/3 request body exceeds max_body_bytes");
                 } else {
-                    var k: usize = 0;
-                    while (k < p_len) {
-                        st.body_buf.push(payload[k]);
-                        k += 1;
-                    }
+                    st.body_buf.extend_from_slice(payload);
                 }
             } else {
                 // Unknown or GREASE frame types are ignored per RFC 9114 §9.
@@ -519,6 +522,16 @@ fn process_req_stream_frames(st: &mut H3ReqStream, limits: ServerLimits) {
         }
     }
     compact_buf(&mut st.buf, &mut st.pos);
+}
+
+enum H3OutboundKind {
+    file { file: File, rem: u64 },
+    stream { produce: ChunkProducer },
+}
+
+struct H3OutboundStream {
+    stream: quic::StreamId;
+    kind: H3OutboundKind;
 }
 
 struct H3ServerConn {
@@ -533,7 +546,10 @@ struct H3ServerConn {
     qpack_enc_stream: i64?;
     qpack_dec_stream: i64?;
     uni_streams: ArrayList<H3UniStream>;
+    uni_index: Map<quic::StreamId, usize>;
     req_streams: ArrayList<H3ReqStream>;
+    req_index: Map<quic::StreamId, usize>;
+    outbound_streams: ArrayList<H3OutboundStream>;
     goaway_sent: bool;
     last_stream_id: i64;
 }
@@ -551,43 +567,64 @@ fn H3ServerConn.new(conn: quic::ConnId, remote: net::SocketAddr): Self {
         qpack_enc_stream: null,
         qpack_dec_stream: null,
         uni_streams: ArrayList<H3UniStream>.new(),
+        uni_index: Map<quic::StreamId, usize>.new(),
         req_streams: ArrayList<H3ReqStream>.new(),
+        req_index: Map<quic::StreamId, usize>.new(),
+        outbound_streams: ArrayList<H3OutboundStream>.new(),
         goaway_sent: false,
         last_stream_id: 0,
     };
 }
 
-fn find_conn_idx(conns: &ArrayList<H3ServerConn>, conn: quic::ConnId): usize? {
-    var i: usize = 0;
-    while (i < (*conns).len()) {
-        if ((*conns)[i].conn == conn) {
-            return i;
-        }
-        i += 1;
+fn find_conn_idx(conn_index: &Map<quic::ConnId, usize>, conn: quic::ConnId): usize? {
+    if let p = (*conn_index).get(&conn) {
+        return *p;
     }
     return null;
 }
 
-fn find_uni_idx(list: &ArrayList<H3UniStream>, stream: quic::StreamId): usize? {
-    var i: usize = 0;
-    while (i < (*list).len()) {
-        if ((*list)[i].stream == stream) {
-            return i;
-        }
-        i += 1;
+fn remove_conn_at(
+    conns: &mut ArrayList<H3ServerConn>,
+    conn_index: &mut Map<quic::ConnId, usize>,
+    idx: usize
+) {
+    let removed = conns.swap_remove(idx);
+    discard conn_index.remove(&removed.conn);
+    if (idx < conns.len()) {
+        discard conn_index.insert(conns[idx].conn, idx);
+    }
+}
+
+fn find_uni_idx(sc: &H3ServerConn, stream: quic::StreamId): usize? {
+    if let p = sc.uni_index.get(&stream) {
+        return *p;
     }
     return null;
 }
 
-fn find_req_idx(list: &ArrayList<H3ReqStream>, stream: quic::StreamId): usize? {
-    var i: usize = 0;
-    while (i < (*list).len()) {
-        if ((*list)[i].stream == stream) {
-            return i;
-        }
-        i += 1;
+fn remove_uni_at(sc: &mut H3ServerConn, idx: usize): H3UniStream {
+    let removed = sc.uni_streams.swap_remove(idx);
+    discard sc.uni_index.remove(&removed.stream);
+    if (idx < sc.uni_streams.len()) {
+        discard sc.uni_index.insert(sc.uni_streams[idx].stream, idx);
+    }
+    return move removed;
+}
+
+fn find_req_idx(sc: &H3ServerConn, stream: quic::StreamId): usize? {
+    if let p = sc.req_index.get(&stream) {
+        return *p;
     }
     return null;
+}
+
+fn remove_req_at(sc: &mut H3ServerConn, idx: usize): H3ReqStream {
+    let removed = sc.req_streams.swap_remove(idx);
+    discard sc.req_index.remove(&removed.stream);
+    if (idx < sc.req_streams.len()) {
+        discard sc.req_index.insert(sc.req_streams[idx].stream, idx);
+    }
+    return move removed;
 }
 
 fn read_all_stream_bytes(
@@ -603,11 +640,7 @@ fn read_all_stream_bytes(
                 if (n == 0) {
                     break;
                 }
-                var k: usize = 0;
-                while (k < n) {
-                    dst.push(scratch[k]);
-                    k += 1;
-                }
+                dst.extend_from_slice((&scratch)[0..n]);
             },
             err(_) => { // non-fatal: caller handles fallback state directly
                 return false;
@@ -718,9 +751,122 @@ fn build_h3_response_headers(resp: &Response): ArrayList<QpackHeader> {
     return move hdrs;
 }
 
-fn send_h3_response(
+const H3_STREAM_PACING_HIGH_WATER: usize = 65536;
+
+fn pump_outbound_streams(eng: &mut quic::Engine, sc: &mut H3ServerConn) {
+    var i: usize = 0;
+    while (i < sc.outbound_streams.len()) {
+        let sid = sc.outbound_streams[i].stream;
+        var done = false;
+        while (eng.stream_queued_bytes(sc.conn, sid) < H3_STREAM_PACING_HIGH_WATER) {
+            var stop = false;
+            match &mut sc.outbound_streams[i].kind {
+                .file { file, rem } => {
+                    if (*rem == 0) {
+                        var empty_arr: u8[0] = [];
+                        discard eng.write(sc.conn, sid, &empty_arr[..], true);
+                        done = true;
+                        stop = true;
+                    } else {
+                        var tmp: u8[16384] = [0; 16384];
+                        var want: usize = 16384;
+                        if (*rem < (want as u64)) {
+                            want = *rem as usize;
+                        }
+                        match (*file).read(&mut tmp[0..want]) {
+                            ok(got) => {
+                                if (got == 0) {
+                                    discard eng.reset_stream(sc.conn, sid, H3_INTERNAL_ERROR);
+                                    done = true;
+                                    stop = true;
+                                } else {
+                                    *rem -= got as u64;
+                                    let is_fin = *rem == 0;
+                                    match eng.write(sc.conn, sid, &tmp[0..got], is_fin) {
+                                        ok(_) => {
+                                            if (is_fin) {
+                                                done = true;
+                                                stop = true;
+                                            }
+                                        },
+                                        err(_) => { // non-fatal: reset abandoned stream
+                                            discard eng.reset_stream(
+                                                sc.conn,
+                                                sid,
+                                                H3_INTERNAL_ERROR
+                                            );
+                                            done = true;
+                                            stop = true;
+                                        },
+                                    }
+                                }
+                            },
+                            err(_) => { // cleanup: best-effort operation ignores failure
+                                discard eng.reset_stream(sc.conn, sid, H3_INTERNAL_ERROR);
+                                done = true;
+                                stop = true;
+                            },
+                        }
+                    }
+                },
+                .stream { produce } => {
+                    var chunk_buf = ArrayList<u8>.new();
+                    let more = next_stream_chunk(produce, &mut chunk_buf);
+                    if (more) {
+                        if (!chunk_buf.is_empty()) {
+                            var df_head = ArrayList<u8>.new();
+                            write_data_frame_header(&mut df_head, chunk_buf.len() as u64);
+                            var w_ok = true;
+                            match eng.write(sc.conn, sid, df_head.as_slice(), false) {
+                                ok(_) => {},
+                                err(_) => { // non-fatal: reset failed stream
+                                    w_ok = false;
+                                },
+                            }
+                            if (w_ok) {
+                                match eng.write(sc.conn, sid, chunk_buf.as_slice(), false) {
+                                    ok(_) => {},
+                                    err(_) => { // non-fatal: reset failed stream
+                                        w_ok = false;
+                                    },
+                                }
+                            }
+                            if (!w_ok) {
+                                discard eng.reset_stream(sc.conn, sid, H3_INTERNAL_ERROR);
+                                done = true;
+                                stop = true;
+                            }
+                        }
+                    } else {
+                        if (!chunk_buf.is_empty()) {
+                            var df_tail = ArrayList<u8>.new();
+                            write_data_frame_header(&mut df_tail, chunk_buf.len() as u64);
+                            discard eng.write(sc.conn, sid, df_tail.as_slice(), false);
+                            discard eng.write(sc.conn, sid, chunk_buf.as_slice(), true);
+                        } else {
+                            var empty_arr: u8[0] = [];
+                            discard eng.write(sc.conn, sid, &empty_arr[..], true);
+                        }
+                        done = true;
+                        stop = true;
+                    }
+                },
+            }
+            if (stop) {
+                break;
+            }
+        }
+        if (done) {
+            discard sc.outbound_streams.swap_remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn start_h3_response(
     eng: &mut quic::Engine,
-    conn: quic::ConnId,
+    sc: &mut H3ServerConn,
     stream: quic::StreamId,
     resp: Response,
     is_head: bool
@@ -742,66 +888,39 @@ fn send_h3_response(
     };
 
     if (!has_body) {
-        discard eng.write(conn, stream, head_frame.as_slice(), true);
+        discard eng.write(sc.conn, stream, head_frame.as_slice(), true);
         return;
     }
-    discard eng.write(conn, stream, head_frame.as_slice(), false);
+    discard eng.write(sc.conn, stream, head_frame.as_slice(), false);
 
-    match &mut mut_resp.body {
+    match move mut_resp.body {
         .empty => {},
         .bytes { data } => {
             var df_head = ArrayList<u8>.new();
-            write_data_frame_header(&mut df_head, (*data).len() as u64);
-            discard eng.write(conn, stream, df_head.as_slice(), false);
-            discard eng.write(conn, stream, (*data).as_slice(), true);
+            write_data_frame_header(&mut df_head, data.len() as u64);
+            discard eng.write(sc.conn, stream, df_head.as_slice(), false);
+            discard eng.write(sc.conn, stream, data.as_slice(), true);
         },
         .file { file, content_len } => {
             var df_head = ArrayList<u8>.new();
-            write_data_frame_header(&mut df_head, *content_len);
-            discard eng.write(conn, stream, df_head.as_slice(), false);
-            var rem = *content_len;
-            var tmp: u8[16384] = [0; 16384];
-            while (rem > 0) {
-                var want: usize = 16384;
-                if (rem < (want as u64)) {
-                    want = rem as usize;
+            write_data_frame_header(&mut df_head, content_len);
+            discard eng.write(sc.conn, stream, df_head.as_slice(), false);
+            sc.outbound_streams.push(
+                H3OutboundStream {
+                    stream: stream,
+                    kind: H3OutboundKind.file { file: move file, rem: content_len },
                 }
-                match (*file).read(&mut tmp[0..want]) {
-                    ok(got) => {
-                        if (got == 0) {
-                            discard eng.reset_stream(conn, stream, H3_INTERNAL_ERROR);
-                            return;
-                        }
-                        rem -= got as u64;
-                        discard eng.write(conn, stream, &tmp[0..got], rem == 0);
-                    },
-                    err(_) => { // cleanup: best-effort operation ignores failure
-                        discard eng.reset_stream(conn, stream, H3_INTERNAL_ERROR);
-                        return;
-                    },
-                }
-            }
+            );
+            pump_outbound_streams(eng, sc);
         },
         .stream { produce } => {
-            var chunk_buf = ArrayList<u8>.new();
-            while (next_stream_chunk(produce, &mut chunk_buf)) {
-                if (!chunk_buf.is_empty()) {
-                    var df_head = ArrayList<u8>.new();
-                    write_data_frame_header(&mut df_head, chunk_buf.len() as u64);
-                    discard eng.write(conn, stream, df_head.as_slice(), false);
-                    discard eng.write(conn, stream, chunk_buf.as_slice(), false);
-                    chunk_buf.clear();
+            sc.outbound_streams.push(
+                H3OutboundStream {
+                    stream: stream,
+                    kind: H3OutboundKind.stream { produce: move produce },
                 }
-            }
-            if (!chunk_buf.is_empty()) {
-                var df_tail = ArrayList<u8>.new();
-                write_data_frame_header(&mut df_tail, chunk_buf.len() as u64);
-                discard eng.write(conn, stream, df_tail.as_slice(), false);
-                discard eng.write(conn, stream, chunk_buf.as_slice(), true);
-            } else {
-                var empty_arr: u8[0] = [];
-                discard eng.write(conn, stream, &empty_arr[..], true);
-            }
+            );
+            pump_outbound_streams(eng, sc);
         },
     }
 }
@@ -816,29 +935,98 @@ fn error_response_for_h3(status: u16, detail: StringView): Response {
     return Response.problem(400, "Bad Request", detail);
 }
 
+struct H3WorkItem {
+    conn: quic::ConnId;
+    stream: quic::StreamId;
+    is_head: bool;
+    req: Request;
+}
+
+struct H3DoneItem {
+    conn: quic::ConnId;
+    stream: quic::StreamId;
+    is_head: bool;
+    resp: Response;
+}
+
+struct H3WorkQueue {
+    pending: ArrayList<H3WorkItem?>;
+    next_pending: usize;
+    done: ArrayList<H3DoneItem?>;
+    closed: bool;
+}
+
+struct H3WorkerShared {
+    queue: Mutex<H3WorkQueue>;
+    ready: Condvar;
+}
+
+fn h3_worker_loop(app: &AtomicShared<App>, shared: &AtomicShared<H3WorkerShared>): i32 {
+    let app_ref = (*app).get();
+    let st = (*shared).get();
+    while (true) {
+        var job_opt: H3WorkItem? = null;
+        {
+            var guard = st.queue.lock();
+            while (true) {
+                let q = guard.get_mut();
+                if (q.next_pending < q.pending.len()) {
+                    let idx = q.next_pending;
+                    q.next_pending += 1;
+                    let popped = memory::replace(&mut q.pending[idx], null);
+                    if (q.next_pending >= q.pending.len()) {
+                        q.pending.clear();
+                        q.next_pending = 0;
+                    }
+                    job_opt = move popped;
+                    break;
+                }
+                if (q.closed) {
+                    return 0;
+                }
+                st.ready.wait(&mut guard);
+            }
+        }
+        if let job = move job_opt {
+            let resp = (*app_ref).dispatch(move job.req);
+            let done_item = H3DoneItem {
+                conn: job.conn,
+                stream: job.stream,
+                is_head: job.is_head,
+                resp: move resp,
+            };
+            var guard = st.queue.lock();
+            guard.get_mut().done.push(move done_item);
+        }
+    }
+    return 0;
+}
+
 fn finish_server_req_stream(
     app: &App,
     eng: &mut quic::Engine,
     sc: &mut H3ServerConn,
-    r_idx: usize
+    r_idx: usize,
+    worker_st: &H3WorkerShared,
+    in_flight: &mut usize
 ) {
-    var rs = sc.req_streams.swap_remove(r_idx);
+    var rs = remove_req_at(sc, r_idx);
     let sid = rs.stream;
     let limits = (*app).limits();
     if (rs.err_status != 0) {
         let resp = error_response_for_h3(rs.err_status, rs.err_detail.view());
-        send_h3_response(eng, sc.conn, sid, move resp, false);
+        start_h3_response(eng, sc, sid, move resp, false);
         return;
     }
     if (rs.phase == 0) {
         let resp = Response.problem(400, "Bad Request", "Missing HTTP/3 request headers");
-        send_h3_response(eng, sc.conn, sid, move resp, false);
+        start_h3_response(eng, sc, sid, move resp, false);
         return;
     }
     let is_head = rs.method == Method.head;
     if (rs.body_buf.len() > limits.max_body_bytes) {
         let too_big = Response.problem(413, "Payload Too Large", "HTTP/3 body too large");
-        send_h3_response(eng, sc.conn, sid, move too_big, is_head);
+        start_h3_response(eng, sc, sid, move too_big, is_head);
         return;
     }
     let req = Request {
@@ -853,8 +1041,14 @@ fn finish_server_req_stream(
         body_buf: move rs.body_buf,
         body_loaded: true,
     };
-    let resp = (*app).dispatch(move req);
-    send_h3_response(eng, sc.conn, sid, move resp, is_head);
+    {
+        var guard = (*worker_st).queue.lock();
+        guard.get_mut().pending.push(
+            H3WorkItem { conn: sc.conn, stream: sid, is_head: is_head, req: move req }
+        );
+    }
+    *in_flight += 1;
+    (*worker_st).ready.notify_one();
 }
 
 fn handle_uni_stream_data(
@@ -896,10 +1090,12 @@ fn handle_uni_stream_data(
         }
     }
 
-    var ui = find_uni_idx(&sc.uni_streams, stream);
+    var ui = find_uni_idx(&*sc, stream);
     if (ui == null) {
         sc.uni_streams.push(H3UniStream { stream: stream, buf: ArrayList<u8>.new() });
-        ui = sc.uni_streams.len() - 1;
+        let new_idx = sc.uni_streams.len() - 1;
+        discard sc.uni_index.insert(stream, new_idx);
+        ui = new_idx;
     }
     var u_idx: usize = 0;
     if let v = ui {
@@ -916,7 +1112,7 @@ fn handle_uni_stream_data(
         sc.uni_streams[u_idx].buf.as_slice(),
         &mut pos
     ) {
-        var entry = sc.uni_streams.swap_remove(u_idx);
+        var entry = remove_uni_at(sc, u_idx);
         if (stype == STREAM_TYPE_CONTROL) {
             if (sc.ctrl_in_stream != null) {
                 discard eng.close(Instant.now(), sc.conn, H3_STREAM_CREATION_ERROR);
@@ -927,10 +1123,10 @@ fn handle_uni_stream_data(
                 return;
             }
             sc.ctrl_in_stream = stream.raw;
-            var k = pos;
-            while (k < entry.buf.len()) {
-                sc.ctrl_in_buf.push(entry.buf[k]);
-                k += 1;
+            if (pos < entry.buf.len()) {
+                sc.ctrl_in_buf.extend_from_slice(
+                    &entry.buf.as_slice()[pos..entry.buf.len()]
+                );
             }
             if let cerr = process_control_stream(sc) {
                 discard eng.close(Instant.now(), sc.conn, cerr);
@@ -964,8 +1160,7 @@ fn handle_uni_stream_data(
     }
 }
 
-fn handle_bidi_stream_data(
-    app: &App,
+fn handle_bidi_stream_open(
     eng: &mut quic::Engine,
     sc: &mut H3ServerConn,
     stream: quic::StreamId
@@ -973,21 +1168,37 @@ fn handle_bidi_stream_data(
     if (!stream.is_client_initiated()) {
         return;
     }
-    var ri = find_req_idx(&sc.req_streams, stream);
-    if (ri == null) {
-        if (sc.goaway_sent) {
-            discard eng.reset_stream(sc.conn, stream, H3_REQUEST_REJECTED);
-            return;
-        }
-        sc.req_streams.push(H3ReqStream.new(stream));
-        ri = sc.req_streams.len() - 1;
-        if (stream.raw > sc.last_stream_id) {
-            sc.last_stream_id = stream.raw;
-        }
+    if (find_req_idx(&*sc, stream) != null) {
+        return;
+    }
+    if (sc.goaway_sent) {
+        discard eng.reset_stream(sc.conn, stream, H3_REQUEST_REJECTED);
+        return;
+    }
+    sc.req_streams.push(H3ReqStream.new(stream));
+    let new_idx = sc.req_streams.len() - 1;
+    discard sc.req_index.insert(stream, new_idx);
+    if (stream.raw > sc.last_stream_id) {
+        sc.last_stream_id = stream.raw;
+    }
+}
+
+fn handle_bidi_stream_data(
+    app: &App,
+    eng: &mut quic::Engine,
+    sc: &mut H3ServerConn,
+    stream: quic::StreamId,
+    worker_st: &H3WorkerShared,
+    in_flight: &mut usize
+) {
+    if (!stream.is_client_initiated()) {
+        return;
     }
     var r_idx: usize = 0;
-    if let v = ri {
+    if let v = find_req_idx(&*sc, stream) {
         r_idx = v;
+    } else {
+        return;
     }
     let fin = read_all_stream_bytes(
         eng,
@@ -998,23 +1209,46 @@ fn handle_bidi_stream_data(
     process_req_stream_frames(&mut sc.req_streams[r_idx], (*app).limits());
     if (sc.req_streams[r_idx].conn_err != 0) {
         let code = sc.req_streams[r_idx].conn_err;
-        discard sc.req_streams.swap_remove(r_idx);
+        discard remove_req_at(sc, r_idx);
         discard eng.close(Instant.now(), sc.conn, code);
         return;
     }
     if (fin) {
-        finish_server_req_stream(app, eng, sc, r_idx);
+        finish_server_req_stream(app, eng, sc, r_idx, worker_st, in_flight);
     }
 }
 
-fn total_active_requests(conns: &ArrayList<H3ServerConn>): usize {
-    var total: usize = 0;
+fn total_active_work(conns: &ArrayList<H3ServerConn>, in_flight: usize): usize {
+    var total = in_flight;
     var i: usize = 0;
     while (i < (*conns).len()) {
         total += (*conns)[i].req_streams.len();
+        total += (*conns)[i].outbound_streams.len();
         i += 1;
     }
     return total;
+}
+
+fn any_outbound_streams(conns: &ArrayList<H3ServerConn>): bool {
+    var i: usize = 0;
+    while (i < (*conns).len()) {
+        if (!(*conns)[i].outbound_streams.is_empty()) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn remove_outbound_stream(sc: &mut H3ServerConn, stream: quic::StreamId) {
+    var i: usize = 0;
+    while (i < sc.outbound_streams.len()) {
+        if (sc.outbound_streams[i].stream == stream) {
+            discard sc.outbound_streams.swap_remove(i);
+            return;
+        }
+        i += 1;
+    }
 }
 
 /// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` until
@@ -1030,10 +1264,50 @@ pub fn serve_endpoint_with_drain(
     drain_timeout: Duration
 ): bool fails quic::Error {
     var conns = ArrayList<H3ServerConn>.new();
+    var conn_index = Map<quic::ConnId, usize>.new();
     let app_ref = (*app).get();
     let limits = (*app_ref).limits();
     var draining = false;
     var drain_started = Instant.now();
+
+    let worker_shared = AtomicShared.new(
+        H3WorkerShared {
+            queue: Mutex.new(
+                H3WorkQueue {
+                    pending: ArrayList<H3WorkItem?>.new(),
+                    next_pending: 0,
+                    done: ArrayList<H3DoneItem?>.new(),
+                    closed: false,
+                }
+            ),
+            ready: Condvar.new(),
+        }
+    );
+    var worker_count = thread::available_parallelism();
+    if (worker_count < 2) {
+        worker_count = 2;
+    } else if (worker_count > 16) {
+        worker_count = 16;
+    }
+    var workers = ArrayList<thread::JoinHandle<i32>>.new();
+    workers.reserve(worker_count);
+    var wi: usize = 0;
+    while (wi < worker_count) {
+        let app_w = (*app).clone();
+        let st_w = worker_shared.clone();
+        workers.push(
+            thread::start(
+                fn [move app_w, move st_w](): i32 {
+                    return h3_worker_loop(&app_w, &st_w);
+                }
+            )
+        );
+        wi += 1;
+    }
+
+    let worker_st = worker_shared.get();
+    var in_flight: usize = 0;
+    var pump_err: quic::Error? = null;
 
     while (true) {
         if (!draining && (*shutdown).is_shutdown()) {
@@ -1054,12 +1328,63 @@ pub fn serve_endpoint_with_drain(
                 gi += 1;
             }
         }
-        if (draining && (total_active_requests(&conns) == 0 || drain_started.elapsed() >= drain_timeout)) {
+        if (draining && (total_active_work(&conns, in_flight) == 0 || drain_started.elapsed() >= drain_timeout)) {
             break;
         }
 
-        try (*endpoint).pump(Duration.from_millis(2));
-        var progressed = false;
+        var wait_budget = if (in_flight > 0 || any_outbound_streams(&conns)) {
+            Duration.from_millis(1)
+        } else {
+            Duration.from_millis(25)
+        };
+        if (draining) {
+            let elapsed = drain_started.elapsed();
+            if (elapsed >= drain_timeout) {
+                break;
+            }
+            let rem = drain_timeout - elapsed;
+            if (rem < wait_budget) {
+                wait_budget = rem;
+            }
+        }
+
+        match (*endpoint).pump_once(wait_budget) {
+            ok(_) => {},
+            err(e) => {
+                pump_err = e;
+                break;
+            },
+        }
+
+        var done_batch = ArrayList<H3DoneItem?>.new();
+        {
+            var guard = (*worker_st).queue.lock();
+            let q = guard.get_mut();
+            if (!q.done.is_empty()) {
+                done_batch = memory::replace(&mut q.done, ArrayList<H3DoneItem?>.new());
+            }
+        }
+        var di: usize = 0;
+        while (di < done_batch.len()) {
+            let slot_opt = memory::replace(&mut done_batch[di], null);
+            if let item = move slot_opt {
+                if (in_flight > 0) {
+                    in_flight -= 1;
+                }
+                if let c_idx = find_conn_idx(&conn_index, item.conn) {
+                    start_h3_response(
+                        (*endpoint).engine(),
+                        &mut conns[c_idx],
+                        item.stream,
+                        move item.resp,
+                        item.is_head
+                    );
+                }
+            }
+            di += 1;
+        }
+
+        var progressed = !done_batch.is_empty();
         while (true) {
             let ev_opt = (*endpoint).engine().poll_event();
             if let ev = move ev_opt {
@@ -1072,12 +1397,13 @@ pub fn serve_endpoint_with_drain(
                                 conn,
                                 H3_EXCESSIVE_LOAD
                             );
-                        } else if (find_conn_idx(&conns, conn) == null) {
+                        } else if (find_conn_idx(&conn_index, conn) == null) {
                             conns.push(H3ServerConn.new(conn, remote));
+                            discard conn_index.insert(conn, conns.len() - 1);
                         }
                     },
                     .connected { conn } => {
-                        if let idx = find_conn_idx(&conns, conn) {
+                        if let idx = find_conn_idx(&conn_index, conn) {
                             if (!conns[idx].ctrl_out_opened) {
                                 match (*endpoint).engine().open_uni_stream(conn) {
                                     ok(cs) => {
@@ -1099,22 +1425,17 @@ pub fn serve_endpoint_with_drain(
                         }
                     },
                     .stream_opened { conn, stream } => {
-                        if let idx = find_conn_idx(&conns, conn) {
+                        if let idx = find_conn_idx(&conn_index, conn) {
                             let sc = &mut conns[idx];
                             if (stream.is_uni()) {
                                 handle_uni_stream_data((*endpoint).engine(), sc, stream);
                             } else {
-                                handle_bidi_stream_data(
-                                    app_ref,
-                                    (*endpoint).engine(),
-                                    sc,
-                                    stream
-                                );
+                                handle_bidi_stream_open((*endpoint).engine(), sc, stream);
                             }
                         }
                     },
                     .readable { conn, stream } => {
-                        if let idx = find_conn_idx(&conns, conn) {
+                        if let idx = find_conn_idx(&conn_index, conn) {
                             let sc = &mut conns[idx];
                             if (stream.is_uni()) {
                                 handle_uni_stream_data((*endpoint).engine(), sc, stream);
@@ -1123,21 +1444,25 @@ pub fn serve_endpoint_with_drain(
                                     app_ref,
                                     (*endpoint).engine(),
                                     sc,
-                                    stream
+                                    stream,
+                                    worker_st,
+                                    &mut in_flight
                                 );
                             }
                         }
                     },
                     .stream_reset { conn, stream, code: _ } => {
-                        if let idx = find_conn_idx(&conns, conn) {
-                            if let ri = find_req_idx(&conns[idx].req_streams, stream) {
-                                discard conns[idx].req_streams.swap_remove(ri);
+                        if let idx = find_conn_idx(&conn_index, conn) {
+                            let sc = &mut conns[idx];
+                            if let ri = find_req_idx(&*sc, stream) {
+                                discard remove_req_at(sc, ri);
                             }
+                            remove_outbound_stream(sc, stream);
                         }
                     },
                     .closed { conn, reason: _ } => {
-                        if let idx = find_conn_idx(&conns, conn) {
-                            discard conns.swap_remove(idx);
+                        if let idx = find_conn_idx(&conn_index, conn) {
+                            remove_conn_at(&mut conns, &mut conn_index, idx);
                         }
                     },
                     _ => {},
@@ -1146,19 +1471,53 @@ pub fn serve_endpoint_with_drain(
                 break;
             }
         }
+
+        var oi: usize = 0;
+        while (oi < conns.len()) {
+            if (!conns[oi].outbound_streams.is_empty()) {
+                let prev_len = conns[oi].outbound_streams.len();
+                pump_outbound_streams((*endpoint).engine(), &mut conns[oi]);
+                if (conns[oi].outbound_streams.len() != prev_len) {
+                    progressed = true;
+                }
+            }
+            oi += 1;
+        }
+
         if (progressed) {
-            try (*endpoint).pump(Duration.from_millis(1));
+            match (*endpoint).pump_once(Duration.from_millis(0)) {
+                ok(_) => {},
+                err(e) => {
+                    pump_err = e;
+                    break;
+                },
+            }
         }
     }
 
-    let clean = total_active_requests(&conns) == 0;
-    try (*endpoint).pump(Duration.from_millis(5));
+    {
+        var guard = (*worker_st).queue.lock();
+        guard.get_mut().closed = true;
+    }
+    (*worker_st).ready.notify_all();
+    while (!workers.is_empty()) {
+        if let h = workers.pop() {
+            discard (move h).join();
+        }
+    }
+
+    if let pe = move pump_err {
+        return err(move pe);
+    }
+
+    let clean = total_active_work(&conns, in_flight) == 0;
+    discard try (*endpoint).pump_once(Duration.from_millis(5));
     var ci: usize = 0;
     while (ci < conns.len()) {
         discard (*endpoint).engine().close(Instant.now(), conns[ci].conn, H3_NO_ERROR);
         ci += 1;
     }
-    discard (*endpoint).pump(Duration.from_millis(5));
+    discard (*endpoint).pump_once(Duration.from_millis(5));
     return ok(clean);
 }
 
@@ -1222,15 +1581,20 @@ struct H3CliRespStream {
     body: ArrayList<u8>;
 }
 
-fn find_cli_resp_idx(list: &ArrayList<H3CliRespStream>, stream: quic::StreamId): usize? {
-    var i: usize = 0;
-    while (i < (*list).len()) {
-        if ((*list)[i].stream == stream) {
-            return i;
-        }
-        i += 1;
+fn find_cli_resp_idx(resp_index: &Map<quic::StreamId, usize>, stream: quic::StreamId): usize? {
+    if let p = (*resp_index).get(&stream) {
+        return *p;
     }
     return null;
+}
+
+fn remove_cli_resp_at(cli: &mut H3Client, idx: usize): H3CliRespStream {
+    let removed = cli.responses.swap_remove(idx);
+    discard cli.resp_index.remove(&removed.stream);
+    if (idx < cli.responses.len()) {
+        discard cli.resp_index.insert(cli.responses[idx].stream, idx);
+    }
+    return move removed;
 }
 
 /// Multiplexed HTTP/3 client session backed by a single QUIC connection (`std::net::quic::Endpoint`).
@@ -1246,6 +1610,7 @@ pub struct H3Client {
     saw_goaway: bool;
     uni_streams: ArrayList<H3UniStream>;
     responses: ArrayList<H3CliRespStream>;
+    resp_index: Map<quic::StreamId, usize>;
 }
 
 /// Connects an HTTP/3 client to `remote` expecting TLS identity `server_name` and verifying via `trust`.
@@ -1266,10 +1631,13 @@ pub fn H3Client.connect(
     let started = Instant.now();
     var ready = false;
     while (!ready) {
-        if (started.elapsed() >= Duration.from_secs(10)) {
+        let elapsed = started.elapsed();
+        if (elapsed >= Duration.from_secs(10)) {
             return err(quic::Error.new(.io));
         }
-        try ep.pump(Duration.from_millis(2));
+        let rem = Duration.from_secs(10) - elapsed;
+        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
+        discard try ep.pump_once(step);
         while (true) {
             let ev_opt = ep.engine().poll_event();
             if let ev = move ev_opt {
@@ -1308,6 +1676,7 @@ pub fn H3Client.connect(
             saw_goaway: false,
             uni_streams: ArrayList<H3UniStream>.new(),
             responses: ArrayList<H3CliRespStream>.new(),
+            resp_index: Map<quic::StreamId, usize>.new(),
         }
     );
 }
@@ -1403,6 +1772,7 @@ pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fa
             body: ArrayList<u8>.new(),
         }
     );
+    discard self.resp_index.insert(stream, self.responses.len() - 1);
     return ok(stream);
 }
 
@@ -1462,11 +1832,7 @@ fn drain_cli_resp_frames(cli: &mut H3Client, idx: usize) fails quic::Error {
                 if (!rs.saw_headers) {
                     return err(quic::Error.new(.protocol));
                 }
-                var k: usize = 0;
-                while (k < p_len) {
-                    rs.body.push(payload[k]);
-                    k += 1;
-                }
+                rs.body.extend_from_slice(payload);
             }
         } else {
             break;
@@ -1495,15 +1861,15 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
                             if let st = qpack::decode_varint(tmp.as_slice(), &mut p) {
                                 if (st == STREAM_TYPE_CONTROL) {
                                     cli.srv_ctrl_stream = stream.raw;
-                                    var k = p;
-                                    while (k < tmp.len()) {
-                                        cli.srv_ctrl_buf.push(tmp[k]);
-                                        k += 1;
+                                    if (p < tmp.len()) {
+                                        cli.srv_ctrl_buf.extend_from_slice(
+                                            &tmp.as_slice()[p..tmp.len()]
+                                        );
                                     }
                                 }
                             }
                         }
-                    } else if let ri = find_cli_resp_idx(&cli.responses, stream) {
+                    } else if let ri = find_cli_resp_idx(&cli.resp_index, stream) {
                         let fin = read_all_stream_bytes(
                             cli.ep.engine(),
                             cli.conn,
@@ -1553,7 +1919,7 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
                                 &mut tmp
                             );
                         }
-                    } else if let ri = find_cli_resp_idx(&cli.responses, stream) {
+                    } else if let ri = find_cli_resp_idx(&cli.resp_index, stream) {
                         let fin = read_all_stream_bytes(
                             cli.ep.engine(),
                             cli.conn,
@@ -1582,7 +1948,7 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
 
 /// Ensures response state tracking exists for an externally opened raw bidirectional `stream` on `self.engine()`.
 pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId) {
-    if (find_cli_resp_idx(&self.responses, stream) == null) {
+    if (find_cli_resp_idx(&self.resp_index, stream) == null) {
         self.responses.push(
             H3CliRespStream {
                 stream: stream,
@@ -1595,6 +1961,7 @@ pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId) {
                 body: ArrayList<u8>.new(),
             }
         );
+        discard self.resp_index.insert(stream, self.responses.len() - 1);
     }
 }
 
@@ -1606,9 +1973,9 @@ pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout:
     let started = Instant.now();
     while (true) {
         try drain_cli_events(self);
-        if let ri = find_cli_resp_idx(&self.responses, stream) {
+        if let ri = find_cli_resp_idx(&self.resp_index, stream) {
             if (self.responses[ri].fin_seen) {
-                var item = self.responses.swap_remove(ri);
+                var item = remove_cli_resp_at(self, ri);
                 if (!item.saw_headers) {
                     return err(quic::Error.new(.protocol));
                 }
@@ -1621,10 +1988,13 @@ pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout:
                 );
             }
         }
-        if (started.elapsed() >= timeout) {
+        let elapsed = started.elapsed();
+        if (elapsed >= timeout) {
             return err(quic::Error.new(.io));
         }
-        try self.ep.pump(Duration.from_millis(2));
+        let rem = timeout - elapsed;
+        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
+        discard try self.ep.pump_once(step);
     }
 }
 

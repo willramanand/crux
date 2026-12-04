@@ -59,7 +59,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::http` (25 items, `stdlib/std/http.cx`)
 - `std::http::controller` (45 items, `stdlib/std/http/controller.cx`)
-- `std::http::h2` (1 items, `stdlib/std/http/h2.cx`)
+- `std::http::h2` (2 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (35 items, `stdlib/std/http/h3.cx`)
 - `std::http::message` (29 items, `stdlib/std/http/message.cx`)
 - `std::http::parser` (5 items, `stdlib/std/http/parser.cx`)
@@ -91,13 +91,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net` (28 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
-- `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
-- `std::net::quic::engine` (24 items, `stdlib/std/net/quic/engine.cx`)
+- `std::net::quic::endpoint` (12 items, `stdlib/std/net/quic/endpoint.cx`)
+- `std::net::quic::engine` (25 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (34 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tcp` (35 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (52 items, `stdlib/std/net/tls.cx`)
-- `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
+- `std::net::udp` (23 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (35 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (6 items, `stdlib/std/os.cx`)
@@ -1586,6 +1586,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `serve_h2_conn` | fn | `pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`). |
+| `serve_h2_conn_shared` | fn | `pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool>(stream: &mut S, limits: ServerLimits, remote_addr: StringView, is_shutdown: G, dispatch: F )` | Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes. |
 
 ## `std::http::h3`
 
@@ -1643,7 +1644,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Request.content_type` | fn | `pub fn Request.content_type(self: &Self): StringView? from self` | Returns the `Content-Type` header value, or `null`. |
 | `Request.is_json_content_type` | fn | `pub fn Request.is_json_content_type(self: &Self): bool` | Returns `true` when `Content-Type` is `application/json` or `application/*+json` (ignoring `; ...` parameters). |
 | `ChunkProducer` | type | `pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool` | Stateful chunk producer callback for `Response.chunked`. |
-| `ResponseBody` | enum | `pub enum ResponseBody` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback). |
+| `ResponseBody` | enum | `pub enum ResponseBody impl unsafe Transfer` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback). |
 | `Response` | struct | `pub struct Response` | HTTP response value written to an `io::Write` transport stream or inspected in tests. |
 | `Response.new` | fn | `pub fn Response.new(status: Status): Self` | Creates an empty response with `status`. |
 | `Response.text` | fn | `pub fn Response.text(code: u16, body: StringView): Self` | Creates a `text/plain; charset=utf-8` response. |
@@ -1655,7 +1656,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Response.problem` | fn | `pub fn Response.problem(code: u16, title: StringView, detail: StringView): Self` | Creates an RFC 7807 `application/problem+json` response from `(code, title, detail)`. |
 | `Response.problem_json` | fn | `pub fn Response.problem_json(code: u16, raw_problem_json: String): Self` | Creates an `application/problem+json` response from pre-serialized JSON. |
 | `Response.file` | fn | `pub fn Response.file(code: u16, content_type: StringView, file: File, content_len: u64): Self` | Creates a streaming response reading `content_len` bytes directly from `file` in 64 KiB chunks. |
-| `Response.chunked` | fn | `pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self` | Creates a streaming HTTP/1.1 `Transfer-Encoding: chunked` response driven by `produce`. |
+| `Response.chunked` | fn | `pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self` | Creates a streaming response driven by `produce`. |
 | `Response.with_header` | fn | `pub fn Response.with_header(self: Self, name: StringView, value: StringView): Self fails HttpError` | Sets or replaces response header `(name, value)`. |
 | `Response.body_bytes` | fn | `pub fn Response.body_bytes(self: &Self): Slice<u8> from self` | Returns in-memory response body bytes (empty slice for `.empty` or streamed `.file`). |
 | `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body` (`0` for `.empty` or `.stream`). |
@@ -3224,6 +3225,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Endpoint.local_addr` | fn | `pub fn Endpoint.local_addr(self: &Self): net::SocketAddr fails Error` | Returns the actual bound local UDP socket address. |
 | `Endpoint.engine` | fn | `pub fn Endpoint.engine(self: &mut Self): &mut Engine from self` | Borrows the underlying sans-IO QUIC `Engine`. |
 | `Endpoint.pump` | fn | `pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error` | Synchronously drains UDP I/O, advances QUIC timers/transmits, and repeats up to `budget`. |
+| `Endpoint.pump_once` | fn | `pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error` | Pumps queued QUIC TX/RX once, sleeping in OS readiness wait up to `min(max_wait, next_timeout)` only when no immediate I/O occurred. |
 | `NextOutcome` | enum | `pub enum NextOutcome` | Outcome returned when `NextEvent` finishes (`event` or fatal I/O/engine `error`). |
 | `NextEvent` | ref struct | `pub ref struct NextEvent impl task::Operation` | Async operation leaf awaiting the next QUIC connection or stream `Event` on `Endpoint`. |
 | `NextEvent.poll` | fn | `pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextOutcome>` | Polls socket readability and engine timers until a QUIC `Event` or `Error` is ready. |
@@ -3247,6 +3249,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Engine.open_bidi_stream` | fn | `pub fn Engine.open_bidi_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated bidirectional stream on `conn`. |
 | `Engine.open_uni_stream` | fn | `pub fn Engine.open_uni_stream(self: &mut Self, conn: ConnId): StreamId fails Error` | Opens a new local-initiated unidirectional stream on `conn`. |
 | `Engine.write` | fn | `pub fn Engine.write(self: &mut Self, conn: ConnId, stream: StreamId, bytes: Slice<u8>, fin: bool ): usize fails Error` | Queues `bytes` (and optional `fin`) on `stream` for transmission; returns bytes queued. |
+| `Engine.stream_queued_bytes` | fn | `pub fn Engine.stream_queued_bytes(self: &Self, conn: ConnId, stream: StreamId): usize` | Returns total unsent payload bytes currently queued for transmission on `(conn, stream)`. |
 | `Engine.read` | fn | `pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8>): usize fails Error` | Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows. |
 | `Engine.stream_finished` | fn | `pub fn Engine.stream_finished(self: &Self, conn: ConnId, stream: StreamId): bool fails Error` | Returns `true` when the peer has sent FIN and all buffered stream bytes have been read. |
 | `Engine.tracked_counts` | fn | `pub fn Engine.tracked_counts(self: &Self, conn: ConnId): (usize, usize) fails Error` | Number of streams and connection IDs `conn` currently tracks (diagnostics + bounded-state tests: closed, drained streams and retired CIDs must not accumulate). |
@@ -3329,6 +3332,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpListener.accept` | fn | `pub fn TcpListener.accept(self: &Self): (TcpStream, SocketAddr) fails io::Error` | Accepts an incoming TCP connection and returns `(stream, peer_addr)`. |
 | `TcpListenerReadable` | ref struct | `pub ref struct TcpListenerReadable impl task::Operation` | Async operation leaf waiting for `TcpListener` to become ready to accept a connection. |
 | `TcpListener.readable` | fn | `pub fn TcpListener.readable(self: &Self): TcpListenerReadable from self` | Returns a `TcpListenerReadable` operation borrowing `self` for use with `OsReactor`. |
+| `TcpListener.wait_readable` | fn | `pub fn TcpListener.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until an incoming connection or socket error is ready to accept. |
 | `TcpListenerReadable.poll` | fn | `pub fn TcpListenerReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls listener readiness; registers the underlying wait handle with `cx`'s reactor if pending. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
@@ -3432,6 +3436,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.recv_from` | fn | `pub fn UdpSocket.recv_from(self: &Self, buf: SliceMut<u8>): RecvPacket fails io::Error` | Receives a datagram (or coalesced GRO/URO super-packet) into `buf`, returning byte length, peer `SocketAddr`, received ECN bits, and coalesced segment size (`0` if unsegmented). |
 | `Readable` | ref struct | `pub ref struct Readable impl task::Operation` | Async operation leaf waiting for `socket` to become readable on `task::Context.reactor`. |
 | `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
+| `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until a datagram or socket error is ready to read. |
 | `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
 
 ## `std::ops`

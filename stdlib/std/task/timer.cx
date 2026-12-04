@@ -91,7 +91,7 @@ fn adopt(raw: usize): wait::WaitHandle {
 fn adopt(raw: usize): wait::WaitHandle {
     // SAFETY: `raw` is a fresh timerfd only the WaitHandle closes.
     unsafe {
-        return wait::WaitHandle.from_raw(raw as i32);
+        return wait::WaitHandle.from_raw(raw as i32); // ffi: POSIX timer fd fits signed 32-bit int
     }
 }
 

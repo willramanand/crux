@@ -7,7 +7,9 @@ module std::http::router;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::collection::Map;
 import std::fmt;
+import std::hash::SipHash13;
 import std::http::h2;
 import std::http::message::Request;
 import std::http::message::Response;
@@ -375,9 +377,45 @@ pub fn RouteTemplate.has_param(self: &Self, name: StringView): bool {
     return false;
 }
 
-/// Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`.
-pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>? {
-    let incoming = split_normalized_segments(request_path);
+fn hash_segment(sv: StringView): u64 {
+    var st = SipHash13.new();
+    st.write(sv.bytes());
+    return st.finish();
+}
+
+fn hash_static_tmpl(segments: Slice<Segment>): u64 {
+    var st = SipHash13.new();
+    if (segments.is_empty()) {
+        st.write("/".bytes());
+        return st.finish();
+    }
+    var i: usize = 0;
+    while (i < segments.len()) {
+        st.write("/".bytes());
+        st.write(segments[i].text.view().bytes());
+        i += 1;
+    }
+    return st.finish();
+}
+
+fn hash_static_incoming(segs: Slice<String>): u64 {
+    var st = SipHash13.new();
+    if (segs.is_empty()) {
+        st.write("/".bytes());
+        return st.finish();
+    }
+    var i: usize = 0;
+    while (i < segs.len()) {
+        st.write("/".bytes());
+        st.write(segs[i].view().bytes());
+        i += 1;
+    }
+    return st.finish();
+}
+
+/// Matches pre-split normalized path segments against this template, returning captured
+/// `{param}` / `{*wildcard}` values or `null`.
+fn RouteTemplate.matches_segments(self: &Self, incoming: Slice<String>): ArrayList<QueryParam>? {
     let has_wild = self.is_wildcard_route();
     var captured = ArrayList<QueryParam>.new();
     if (!has_wild) {
@@ -440,6 +478,12 @@ pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<Q
         }
     );
     return move captured;
+}
+
+/// Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`.
+pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>? {
+    let incoming = split_normalized_segments(request_path);
+    return self.matches_segments(incoming.as_slice());
 }
 
 struct PolicyStop {
@@ -652,6 +696,10 @@ struct RouteEntry {
 /// so sharing `&App` across worker threads is data-race free.
 pub struct App impl unsafe Share, unsafe Transfer {
     routes: ArrayList<RouteEntry>;
+    static_routes: Map<u64, ArrayList<usize>>;
+    prefix_routes: Map<u64, ArrayList<usize>>;
+    param_head_routes: ArrayList<usize>;
+    wildcard_routes: ArrayList<usize>;
     middlewares: ArrayList<PolicyFn>;
     after_hooks: ArrayList<AfterHookFn>;
     route_checks: ArrayList<RouteCheckFn>;
@@ -663,6 +711,10 @@ pub struct App impl unsafe Share, unsafe Transfer {
 pub fn App.new(): Self {
     return App {
         routes: ArrayList<RouteEntry>.new(),
+        static_routes: Map<u64, ArrayList<usize>>.new(),
+        prefix_routes: Map<u64, ArrayList<usize>>.new(),
+        param_head_routes: ArrayList<usize>.new(),
+        wildcard_routes: ArrayList<usize>.new(),
         middlewares: ArrayList<PolicyFn>.new(),
         after_hooks: ArrayList<AfterHookFn>.new(),
         route_checks: ArrayList<RouteCheckFn>.new(),
@@ -743,6 +795,20 @@ fn App.check_route(self: &Self, method: Method, pattern: StringView, meta: &Rout
     return ok();
 }
 
+fn insert_indexed_route(
+    map: &mut Map<u64, ArrayList<usize>>,
+    key: u64,
+    route_idx: usize
+) {
+    if let bucket = map.get_mut(&key) {
+        bucket.push(route_idx);
+        return;
+    }
+    var list = ArrayList<usize>.new();
+    list.push(route_idx);
+    discard map.insert(key, move list);
+}
+
 /// Registers a route with explicit `RouteMeta`, failing immediately on invalid, duplicate, or check-rejected templates.
 ///
 /// @fails Returns `ConfigError` if `pattern` is invalid, has duplicate parameters, duplicates an existing `(method, pattern)`, or fails a registered route check.
@@ -776,6 +842,24 @@ pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transf
     ): Response {
         return handler(ctx);
     };
+    let route_idx = self.routes.len();
+    if (tmpl.params.is_empty() && !tmpl.is_wildcard_route()) {
+        insert_indexed_route(
+            &mut self.static_routes,
+            hash_static_tmpl(tmpl.segments.as_slice()),
+            route_idx
+        );
+    } else if (!tmpl.segments.is_empty() && !tmpl.segments[0].is_param) {
+        insert_indexed_route(
+            &mut self.prefix_routes,
+            hash_segment(tmpl.segments[0].text.view()),
+            route_idx
+        );
+    } else if (!tmpl.segments.is_empty() && tmpl.segments[0].is_wildcard) {
+        self.wildcard_routes.push(route_idx);
+    } else {
+        self.param_head_routes.push(route_idx);
+    }
     self.routes.push(
         RouteEntry {
             method: method,
@@ -900,53 +984,140 @@ fn App.run_after_hooks(
     }
 }
 
+struct RouteMatchAcc {
+    exact_idx: usize?;
+    exact_captured: ArrayList<QueryParam>?;
+    wild_idx: usize?;
+    wild_captured: ArrayList<QueryParam>?;
+    exact_allow: ArrayList<(usize, Method)>;
+    wild_allow: ArrayList<(usize, Method)>;
+}
+
+fn is_better_candidate(best: usize?, cand: usize): bool {
+    if let cur = best {
+        return cand < cur;
+    }
+    return true;
+}
+
+fn App.probe_bucket(
+    self: &Self,
+    bucket: Slice<usize>,
+    segs: Slice<String>,
+    req_method: Method,
+    acc: &mut RouteMatchAcc
+) {
+    var bi: usize = 0;
+    while (bi < bucket.len()) {
+        let ri = bucket[bi];
+        let route = &self.routes[ri];
+        if let captured = route.template.matches_segments(segs) {
+            let is_wild = route.template.is_wildcard_route();
+            if (is_wild) {
+                (*acc).wild_allow.push((ri, route.method));
+            } else {
+                (*acc).exact_allow.push((ri, route.method));
+            }
+            let is_match = (route.method == req_method) || (req_method == Method.head && route.method == Method.get);
+            if (is_match) {
+                if (!is_wild) {
+                    if (is_better_candidate((*acc).exact_idx, ri)) {
+                        (*acc).exact_idx = ri;
+                        (*acc).exact_captured = move captured;
+                    }
+                } else if (is_better_candidate((*acc).wild_idx, ri)) {
+                    (*acc).wild_idx = ri;
+                    (*acc).wild_captured = move captured;
+                }
+            }
+        }
+        bi += 1;
+    }
+}
+
+fn sort_allow_methods(items: &mut ArrayList<(usize, Method)>) {
+    var i: usize = 1;
+    while (i < items.len()) {
+        var j = i;
+        while (j > 0 && items[j].0 < items[j - 1].0) {
+            let tmp = items[j];
+            items[j] = items[j - 1];
+            items[j - 1] = tmp;
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
 /// Dispatches an initialized `RequestContext` through the fixed pipeline:
 /// `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`.
 /// Exact/parameterized routes always take precedence over catch-all `{*wildcard}` routes.
 pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
     let req_path = ctx.req.uri.path.view();
-    var matched_idx: usize? = null;
-    var wild_idx: usize? = null;
-    var wild_captured: ArrayList<QueryParam>? = null;
-    var exact_allow = ArrayList<Method>.new();
-    var wild_allow = ArrayList<Method>.new();
+    let segs = split_normalized_segments(req_path);
+    let static_key = hash_static_incoming(segs.as_slice());
 
-    var i: usize = 0;
-    while (i < self.routes.len()) {
-        if let captured = self.routes[i].template.matches(req_path) {
-            let is_wild = self.routes[i].template.is_wildcard_route();
-            if (is_wild) {
-                wild_allow.push(self.routes[i].method);
-            } else {
-                exact_allow.push(self.routes[i].method);
-            }
-            let is_match = (self.routes[i].method == ctx.req.method) || (ctx.req.method == Method.head && self.routes[i].method == Method.get);
-            if (is_match) {
-                if (!is_wild && matched_idx == null) {
-                    matched_idx = i;
-                    ctx.req.path_params = move captured;
-                } else if (is_wild && wild_idx == null) {
-                    wild_idx = i;
-                    wild_captured = move captured;
-                }
-            }
+    var acc = RouteMatchAcc {
+        exact_idx: null,
+        exact_captured: null,
+        wild_idx: null,
+        wild_captured: null,
+        exact_allow: ArrayList<(usize, Method)>.new(),
+        wild_allow: ArrayList<(usize, Method)>.new(),
+    };
+
+    if let bucket = self.static_routes.get(&static_key) {
+        self.probe_bucket(
+            (*bucket).as_slice(),
+            segs.as_slice(),
+            ctx.req.method,
+            &mut acc
+        );
+    }
+    if (!segs.is_empty()) {
+        let prefix_key = hash_segment(segs[0].view());
+        if let bucket = self.prefix_routes.get(&prefix_key) {
+            self.probe_bucket(
+                (*bucket).as_slice(),
+                segs.as_slice(),
+                ctx.req.method,
+                &mut acc
+            );
         }
-        i += 1;
+    }
+    if (!self.param_head_routes.is_empty()) {
+        self.probe_bucket(
+            self.param_head_routes.as_slice(),
+            segs.as_slice(),
+            ctx.req.method,
+            &mut acc
+        );
+    }
+    if (!self.wildcard_routes.is_empty()) {
+        self.probe_bucket(
+            self.wildcard_routes.as_slice(),
+            segs.as_slice(),
+            ctx.req.method,
+            &mut acc
+        );
     }
 
-    if (matched_idx == null) {
-        if let wi = wild_idx {
-            matched_idx = wi;
-            if let wc = move wild_captured {
-                ctx.req.path_params = move wc;
-            }
+    var matched_idx: usize? = acc.exact_idx;
+    if (matched_idx != null) {
+        if let mc = move acc.exact_captured {
+            ctx.req.path_params = move mc;
+        }
+    } else if let wi = acc.wild_idx {
+        matched_idx = wi;
+        if let wc = move acc.wild_captured {
+            ctx.req.path_params = move wc;
         }
     }
 
     if (matched_idx == null) {
         ctx.last_stage = .pre_auth;
-        let use_exact = !exact_allow.is_empty();
-        let path_matched = use_exact || !wild_allow.is_empty();
+        let use_exact = !acc.exact_allow.is_empty();
+        let path_matched = use_exact || !acc.wild_allow.is_empty();
         var resp = if (path_matched) {
             Response.problem(
                 405,
@@ -957,14 +1128,19 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
             Response.problem(404, "Not Found", "No matching route")
         };
         if (path_matched) {
-            let allow_ref = if (use_exact) { &exact_allow } else { &wild_allow };
+            if (use_exact) {
+                sort_allow_methods(&mut acc.exact_allow);
+            } else {
+                sort_allow_methods(&mut acc.wild_allow);
+            }
+            let allow_ref = if (use_exact) { &acc.exact_allow } else { &acc.wild_allow };
             var allow_val = String.new();
             var ai: usize = 0;
             while (ai < (*allow_ref).len()) {
                 if (ai > 0) {
                     allow_val.push_str(", ");
                 }
-                allow_val.push_str((*allow_ref)[ai].as_str());
+                allow_val.push_str((*allow_ref)[ai].1.as_str());
                 ai += 1;
             }
             discard resp.headers.set("Allow", allow_val.view());
@@ -1098,12 +1274,7 @@ pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
             return false;
         }
         let rem = timeout - elapsed;
-        let slice = if (rem < Duration.from_millis(25)) {
-            rem
-        } else {
-            Duration.from_millis(25)
-        };
-        discard state.drained.wait_timeout(&mut guard, slice);
+        discard state.drained.wait_timeout(&mut guard, rem);
     }
     return true;
 }
@@ -1361,6 +1532,43 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     );
 }
 
+fn serve_h2_shared_with_shutdown<S: io::Read + io::Write>(
+    app: &AtomicShared<App>,
+    stream: &mut S,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    let app_d = (*app).clone();
+    let tok_d = (*shutdown).clone();
+    let limits = (*app).get().server_limits;
+    h2::serve_h2_conn_shared(
+        stream,
+        limits,
+        remote_addr,
+        fn [move tok_d](): bool {
+            return tok_d.is_shutdown();
+        },
+        fn [move app_d](req: Request): Response {
+            let app_ref = app_d.get();
+            var ctx = RequestContext {
+                req: move req,
+                body_was_read: false,
+                handler_ran: false,
+                cancelled: false,
+                last_stage: .handler,
+                route_pattern: String.new(),
+                route_tags: ArrayList<QueryParam>.new(),
+                items: ArrayList<QueryParam>.new(),
+                body_reader: null,
+                body_stream_data: null,
+                body_stream_table: null,
+                max_body_bytes: app_ref.server_limits.max_body_bytes,
+            };
+            return app_ref.dispatch_ctx(&mut ctx);
+        }
+    );
+}
+
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
 pub fn App.serve_h2_conn<S: io::Read + io::Write>(
     self: &Self,
@@ -1421,42 +1629,179 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     return ok();
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled,
-/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
-/// active connections drained before `drain_timeout`.
-pub fn App.serve_with_drain(
+type ConnTask = (AtomicShared<App>, AtomicShared<ServerContext>?, TcpStream, String, ShutdownToken, ConnSlotGuard);
+
+struct ConnWorkerQueue {
+    pending: ArrayList<ConnTask?>;
+    next_pending: usize;
+    idle_workers: usize;
+    total_workers: usize;
+    max_workers: usize;
+    closed: bool;
+}
+
+struct ConnWorkerPoolShared {
+    queue: Mutex<ConnWorkerQueue>;
+    ready: Condvar;
+}
+
+fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
+    let st = shared.get();
+    while (true) {
+        var task_opt: ConnTask? = null;
+        {
+            var guard = st.queue.lock();
+            while (true) {
+                let q = guard.get_mut();
+                if (q.next_pending < q.pending.len()) {
+                    let idx = q.next_pending;
+                    q.next_pending += 1;
+                    task_opt = memory::replace(&mut q.pending[idx], null);
+                    if (q.next_pending >= q.pending.len()) {
+                        q.pending.clear();
+                        q.next_pending = 0;
+                    }
+                    break;
+                }
+                if (q.closed) {
+                    return 0;
+                }
+                q.idle_workers += 1;
+                st.ready.wait(&mut guard);
+                let q2 = guard.get_mut();
+                if (q2.idle_workers > 0) {
+                    q2.idle_workers -= 1;
+                }
+            }
+        }
+        if let task = move task_opt {
+            let (app_c, tls_opt, raw_s, peer_txt, tok_c, _held) = move task;
+            var tcp_s = move raw_s;
+            if let tls_c = move tls_opt {
+                match tls_c.get().accept(move tcp_s) {
+                    ok(tls) => {
+                        var tls_stream = move tls;
+                        if (tls_negotiated_h2(tls_stream.alpn_protocol())) {
+                            discard tls_stream.get_ref().set_read_timeout(
+                                Duration.from_millis(25)
+                            );
+                            serve_h2_shared_with_shutdown(
+                                &app_c,
+                                &mut tls_stream,
+                                peer_txt.view(),
+                                &tok_c
+                            );
+                        } else {
+                            app_c.get().serve_conn_with_shutdown(
+                                &mut tls_stream,
+                                peer_txt.view(),
+                                &tok_c
+                            );
+                        }
+                        discard tls_stream.shutdown();
+                    },
+                    err(_) => {}, // fallback: error translated to domain error type
+                }
+            } else {
+                app_c.get().serve_tcp_conn_with_shutdown(
+                    &mut tcp_s,
+                    peer_txt.view(),
+                    &tok_c
+                );
+            }
+        }
+    }
+    return 0;
+}
+
+fn enqueue_conn_task(
+    pool_shared: &AtomicShared<ConnWorkerPoolShared>,
+    handles: &mut ArrayList<thread::JoinHandle<i32>>,
+    task: ConnTask
+) {
+    let st = (*pool_shared).get();
+    var need_spawn = false;
+    {
+        var guard = st.queue.lock();
+        let q = guard.get_mut();
+        q.pending.push(move task);
+        if (q.idle_workers == 0 && (q.max_workers == 0 || q.total_workers < q.max_workers)) {
+            q.total_workers += 1;
+            need_spawn = true;
+        }
+    }
+    st.ready.notify_one();
+    if (need_spawn) {
+        let pool_c = (*pool_shared).clone();
+        handles.push(
+            thread::start(
+                fn [move pool_c](): i32 {
+                    return conn_worker_loop(move pool_c);
+                }
+            )
+        );
+    }
+}
+
+fn serve_accept_loop(
     app: &AtomicShared<App>,
     listener: &TcpListener,
+    tls_ctx: AtomicShared<ServerContext>?,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool {
-    discard listener.set_nonblocking(true);
-    while (!shutdown.is_shutdown()) {
-        match listener.accept() {
-            ok((stream, peer)) => {
-                var conn_stream = move stream;
-                let limits = app.get().server_limits;
+    let tls_opt = move tls_ctx;
+    let limits_init = (*app).get().server_limits;
+    let pool_shared = AtomicShared.new(
+        ConnWorkerPoolShared {
+            queue: Mutex.new(
+                ConnWorkerQueue {
+                    pending: ArrayList<ConnTask?>.new(),
+                    next_pending: 0,
+                    idle_workers: 0,
+                    total_workers: 0,
+                    max_workers: limits_init.max_connections,
+                    closed: false,
+                }
+            ),
+            ready: Condvar.new(),
+        }
+    );
+    var handles = ArrayList<thread::JoinHandle<i32>>.new();
+    var is_plain = true;
+    if let tc = &tls_opt {
+        discard tc;
+        is_plain = false;
+    }
+
+    discard (*listener).set_nonblocking(true);
+    while (!(*shutdown).is_shutdown()) {
+        match (*listener).accept() {
+            ok((raw_stream, peer)) => {
+                var conn_stream = move raw_stream;
+                let limits = (*app).get().server_limits;
                 discard conn_stream.set_nonblocking(false);
                 discard conn_stream.set_read_timeout(limits.read_timeout);
                 discard conn_stream.set_write_timeout(limits.read_timeout);
                 discard conn_stream.set_nodelay(true);
-                if let slot = shutdown.try_acquire_slot(limits.max_connections) {
-                    let app_c = app.clone();
-                    let tok_c = shutdown.clone();
-                    let peer_txt = peer.to_string();
-                    discard thread::start(
-                        fn [move app_c, move conn_stream, move peer_txt, move tok_c, move slot](): i32 {
-                            let _held = move slot;
-                            var tcp_s = move conn_stream;
-                            app_c.get().serve_tcp_conn_with_shutdown(
-                                &mut tcp_s,
-                                peer_txt.view(),
-                                &tok_c
-                            );
-                            return 0;
-                        }
+                if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
+                    var req_tls: AtomicShared<ServerContext>? = null;
+                    if let tc = &tls_opt {
+                        req_tls = (*tc).clone();
+                    }
+                    enqueue_conn_task(
+                        &pool_shared,
+                        &mut handles,
+                        (
+                            (*app).clone(),
+                            move req_tls,
+                            move conn_stream,
+                            peer.to_string(),
+                            (*shutdown).clone(),
+                            move slot
+                        )
                     );
-                } else {
+                } else if (is_plain) {
                     var busy = Response.problem(
                         503,
                         "Service Unavailable",
@@ -1471,15 +1816,42 @@ pub fn App.serve_with_drain(
                     _ => false,
                 };
                 if (again) {
-                    thread::sleep(Duration.from_millis(5));
+                    discard (*listener).wait_readable(Duration.from_millis(50));
                 } else {
                     break;
                 }
             },
         }
     }
-    discard listener.set_nonblocking(false);
-    return shutdown.wait_drained(drain_timeout);
+    discard (*listener).set_nonblocking(false);
+
+    {
+        var guard = pool_shared.get().queue.lock();
+        guard.get_mut().closed = true;
+    }
+    pool_shared.get().ready.notify_all();
+
+    let drained = (*shutdown).wait_drained(drain_timeout);
+    if (drained) {
+        while (!handles.is_empty()) {
+            if let h = handles.pop() {
+                discard (move h).join();
+            }
+        }
+    }
+    return drained;
+}
+
+/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled,
+/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
+/// active connections drained before `drain_timeout`.
+pub fn App.serve_with_drain(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    return serve_accept_loop(app, listener, null, shutdown, drain_timeout);
 }
 
 /// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
@@ -1502,67 +1874,7 @@ pub fn App.serve_tls_with_drain(
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool {
-    discard listener.set_nonblocking(true);
-    while (!shutdown.is_shutdown()) {
-        match listener.accept() {
-            ok((raw_stream, peer)) => {
-                var conn_stream = move raw_stream;
-                let limits = app.get().server_limits;
-                discard conn_stream.set_nonblocking(false);
-                discard conn_stream.set_read_timeout(limits.read_timeout);
-                discard conn_stream.set_write_timeout(limits.read_timeout);
-                discard conn_stream.set_nodelay(true);
-                if let slot = shutdown.try_acquire_slot(limits.max_connections) {
-                    let app_c = app.clone();
-                    let tls_c = tls_ctx.clone();
-                    let tok_c = shutdown.clone();
-                    let peer_txt = peer.to_string();
-                    discard thread::start(
-                        fn [move app_c, move tls_c, move conn_stream, move peer_txt, move tok_c, move slot](): i32 {
-                            let _held = move slot;
-                            match tls_c.get().accept(move conn_stream) {
-                                ok(tls) => {
-                                    var tls_stream = move tls;
-                                    if (tls_negotiated_h2(tls_stream.alpn_protocol())) {
-                                        discard tls_stream.get_ref().set_read_timeout(
-                                            Duration.from_millis(25)
-                                        );
-                                        app_c.get().serve_h2_conn_with_shutdown(
-                                            &mut tls_stream,
-                                            peer_txt.view(),
-                                            &tok_c
-                                        );
-                                    } else {
-                                        app_c.get().serve_conn_with_shutdown(
-                                            &mut tls_stream,
-                                            peer_txt.view(),
-                                            &tok_c
-                                        );
-                                    }
-                                    discard tls_stream.shutdown();
-                                },
-                                err(_) => {}, // fallback: error translated to domain error type
-                            }
-                            return 0;
-                        }
-                    );
-                }
-            },
-            err(e) => {
-                let again = match e.kind {
-                    .would_block => true,
-                    _ => false,
-                };
-                if (again) {
-                    thread::sleep(Duration.from_millis(5));
-                } else {
-                    break;
-                }
-            },
-        }
-    }
-    discard listener.set_nonblocking(false);
-    return shutdown.wait_drained(drain_timeout);
+    return serve_accept_loop(app, listener, (*tls_ctx).clone(), shutdown, drain_timeout);
 }
 
 /// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,

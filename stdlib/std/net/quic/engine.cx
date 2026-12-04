@@ -2279,6 +2279,33 @@ pub fn Engine.write(
     return err(Error.new(.stale));
 }
 
+/// Returns total unsent payload bytes currently queued for transmission on `(conn, stream)`.
+pub fn Engine.stream_queued_bytes(self: &Self, conn: ConnId, stream: StreamId): usize {
+    let st = &*self.state;
+    var idx: usize = 0;
+    if let found = lookup_live_slot_idx(st, conn) {
+        idx = found;
+    } else {
+        return 0;
+    }
+    if let slot = &st.slots[idx].slot {
+        if let found_s = slot_find_stream(&**slot, stream.raw) {
+            let strm = &*slot.streams[found_s];
+            var total: usize = 0;
+            var ci: usize = 0;
+            while (ci < strm.send_chunks.len()) {
+                let c = &*strm.send_chunks[ci];
+                if (c.data.len() > c.sent) {
+                    total += c.data.len() - c.sent;
+                }
+                ci += 1;
+            }
+            return total;
+        }
+    }
+    return 0;
+}
+
 /// Reads buffered inbound bytes from `stream` into `out`, extending QUIC flow-control windows.
 pub fn Engine.read(self: &mut Self, conn: ConnId, stream: StreamId, out: SliceMut<u8>): usize fails Error {
     let st = &mut *self.state;

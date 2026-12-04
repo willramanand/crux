@@ -23,7 +23,7 @@ import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
-
+import std::jobs;
 import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
@@ -906,15 +906,129 @@ fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): 
     return true;
 }
 
-/// Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using
-/// vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`).
-pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
+fn dispatch_h2_batch_seq<F: Fn(Request): Response>(
+    session: nghttp2::nghttp2_session*?,
+    state: &mut H2ConnState,
+    dispatch: &F
+) {
+    var qi: usize = 0;
+    while (qi < (*state).completed.len()) {
+        var item = &mut (*state).completed[qi];
+        let sid = item.stream_id;
+        let is_h = item.is_head;
+        var resp = Response.problem(500, "Internal Server Error", "");
+        if (item.err_status != 0) {
+            resp = error_response_for_h2(item.err_status, item.err_detail.view());
+        } else {
+            let req = memory::replace(&mut item.req, placeholder_request());
+            resp = (*dispatch)(move req);
+        }
+        submit_h2_response(session, &mut *state, sid, move resp, is_h);
+        qi += 1;
+    }
+    (*state).completed.clear();
+}
+
+fn dispatch_h2_batch_shared<F: Fn(Request): Response + Share + Transfer>(
+    session: nghttp2::nghttp2_session*?,
+    state: &mut H2ConnState,
+    dispatch: &F
+) {
+    let n = (*state).completed.len();
+    if (n <= 1) {
+        dispatch_h2_batch_seq(session, state, dispatch);
+        return;
+    }
+    var metas = ArrayList<(i32, bool, u16, String)>.new();
+    var reqs = ArrayList<Request?>.new();
+    metas.reserve(n);
+    reqs.reserve(n);
+    var qi: usize = 0;
+    while (qi < n) {
+        var item = &mut (*state).completed[qi];
+        metas.push(
+            (
+                item.stream_id,
+                item.is_head,
+                item.err_status,
+                String.from(item.err_detail.view())
+            )
+        );
+        if (item.err_status == 0) {
+            reqs.push(memory::replace(&mut item.req, placeholder_request()));
+        } else {
+            reqs.push(null);
+        }
+        qi += 1;
+    }
+    (*state).completed.clear();
+
+    var jobs_resps = jobs::scope(
+        fn [move reqs](sc: &jobs::Scope): ArrayList<Response?> {
+            var local_reqs = move reqs;
+            var handles = ArrayList<jobs::Handle<Response>?>.new();
+            handles.reserve(local_reqs.len());
+            var i: usize = 0;
+            while (i < local_reqs.len()) {
+                let req_opt = memory::replace(&mut local_reqs[i], null);
+                if let req = move req_opt {
+                    let h = sc.start(
+                        fn [move req](): Response {
+                            return (*dispatch)(move req);
+                        }
+                    );
+                    handles.push(move h);
+                } else {
+                    handles.push(null);
+                }
+                i += 1;
+            }
+            var out = ArrayList<Response?>.new();
+            out.reserve(handles.len());
+            i = 0;
+            while (i < handles.len()) {
+                let h_opt = memory::replace(&mut handles[i], null);
+                if let h = move h_opt {
+                    out.push((move h).join());
+                } else {
+                    out.push(null);
+                }
+                i += 1;
+            }
+            return move out;
+        }
+    );
+
+    qi = 0;
+    while (qi < n) {
+        let sid = metas[qi].0;
+        let is_h = metas[qi].1;
+        let err_status = metas[qi].2;
+        var resp = Response.problem(500, "Internal Server Error", "");
+        if (err_status != 0) {
+            resp = error_response_for_h2(err_status, metas[qi].3.view());
+        } else {
+            let resp_opt = memory::replace(&mut jobs_resps[qi], null);
+            if let r = move resp_opt {
+                resp = move r;
+            }
+        }
+        submit_h2_response(session, &mut *state, sid, move resp, is_h);
+        qi += 1;
+    }
+}
+
+fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, D: FnMut(
+    nghttp2::nghttp2_session*?,
+    &mut H2ConnState
+): void>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
     is_shutdown: G,
-    dispatch: F
+    dispatch_batch: D
 ) {
+    var dispatch_fn = move dispatch_batch;
     var cbs: nghttp2::nghttp2_session_callbacks*? = null;
     unsafe {
         if (nghttp2::nghttp2_session_callbacks_new(
@@ -1054,25 +1168,9 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
                 }
 
                 // Dispatch all requests completed during this chunk.
-                var qi: usize = 0;
-                while (qi < (*state).completed.len()) {
-                    var item = &mut (*state).completed[qi];
-                    let sid = item.stream_id;
-                    let is_h = item.is_head;
-                    var resp = Response.problem(500, "Internal Server Error", "");
-                    if (item.err_status != 0) {
-                        resp = error_response_for_h2(
-                            item.err_status,
-                            item.err_detail.view()
-                        );
-                    } else {
-                        let req = memory::replace(&mut item.req, placeholder_request());
-                        resp = dispatch(move req);
-                    }
-                    submit_h2_response(session, &mut *state, sid, move resp, is_h);
-                    qi += 1;
+                if (!(*state).completed.is_empty()) {
+                    dispatch_fn(session, &mut *state);
                 }
-                (*state).completed.clear();
             },
             err(e) => {
                 let is_wait = match e.kind {
@@ -1115,4 +1213,44 @@ pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn():
     unsafe {
         nghttp2::nghttp2_session_del(session);
     }
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using
+/// vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`).
+pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    is_shutdown: G,
+    dispatch: F
+) {
+    serve_h2_conn_core(
+        stream,
+        limits,
+        remote_addr,
+        move is_shutdown,
+        fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
+            dispatch_h2_batch_seq(session, state, &dispatch);
+        }
+    );
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) streams with thread-safe `dispatch`, automatically fanning out
+/// multi-stream bursts concurrently across `std::jobs::scope` while serializing `nghttp2` writes.
+pub fn serve_h2_conn_shared<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    is_shutdown: G,
+    dispatch: F
+) {
+    serve_h2_conn_core(
+        stream,
+        limits,
+        remote_addr,
+        move is_shutdown,
+        fn [move dispatch](session: nghttp2::nghttp2_session*?, state: &mut H2ConnState) {
+            dispatch_h2_batch_shared(session, state, &dispatch);
+        }
+    );
 }

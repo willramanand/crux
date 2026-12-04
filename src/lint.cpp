@@ -678,26 +678,48 @@ struct Touched {
     }
 };
 
+std::vector<Span> merge_inactive_spans(const std::vector<Span>& spans) {
+    std::vector<Span> out;
+    out.reserve(spans.size());
+    for (const Span s : spans) {
+        if (s.start < s.end) {
+            out.push_back(s);
+        }
+    }
+    std::ranges::sort(out, [](Span a, Span b) { return a.start < b.start; });
+    size_t write = 0;
+    for (const Span s : out) {
+        if (write == 0 || s.start > out[write - 1].end) {
+            out[write++] = s;
+        } else if (s.end > out[write - 1].end) {
+            out[write - 1].end = s.end;
+        }
+    }
+    out.resize(write);
+    return out;
+}
+
 struct Linter {
     const Program& program;
     const Source& source;
     const SourceIndex& index;
     const std::unordered_set<const Function*>& conformance_fns;
-    const std::vector<Span>& inactive_spans;
+    std::vector<Span> merged_inactive;
     std::vector<Diagnostic>& out;
     std::unordered_set<int> used_symbols;
     Span current_fn_span = {};
 
     bool is_inactive(Span s) const {
-        if (s.start >= s.end) {
+        if (s.start >= s.end || merged_inactive.empty()) {
             return false;
         }
-        for (const auto& in : inactive_spans) {
-            if (in.start <= s.start && s.end <= in.end) {
-                return true;
-            }
+        const auto it = std::upper_bound(merged_inactive.begin(), merged_inactive.end(), s.start,
+                                         [](size_t pos, Span span) { return pos < span.start; });
+        if (it == merged_inactive.begin()) {
+            return false;
         }
-        return false;
+        const Span prev = *(it - 1);
+        return prev.start <= s.start && s.end <= prev.end;
     }
 
     bool used_in_inactive_block(std::string_view name) const {
@@ -1334,7 +1356,12 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
         }
         SourceIndex index;
         scan_source(unit->source->text, index);
-        Linter linter{program, *unit->source, index, conformance_fns, unit->inactive_spans, out,
+        Linter linter{program,
+                      *unit->source,
+                      index,
+                      conformance_fns,
+                      merge_inactive_spans(unit->inactive_spans),
+                      out,
                       {}};
         for (const auto& f : unit->module.functions) {
             linter.check_function(f);

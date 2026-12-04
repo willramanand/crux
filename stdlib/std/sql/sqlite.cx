@@ -21,6 +21,13 @@ import std::sys::vendor::sqlite as sys;
 
 const SQLITE_UTF8: c_uchar = 1;
 const EMPTY_BYTE: u8 = 0;
+const MAX_STMT_CACHE: usize = 32;
+const SQLITE_SCHEMA_ERR: i32 = 17;
+
+struct CachedSqliteStmt {
+    sql: String;
+    stmt: sys::sqlite3_stmt*?;
+}
 
 ref struct StmtGuard {
     stmt: sys::sqlite3_stmt*?;
@@ -41,9 +48,25 @@ drop fn StmtGuard(self: &mut StmtGuard) {
 /// thread uses a given `SqliteConn` at a time while permitting movement into thread-safe pools.
 pub struct SqliteConn impl unsafe Transfer {
     db: sys::sqlite3*?;
+    stmt_cache: ArrayList<CachedSqliteStmt>;
+}
+
+fn SqliteConn.clear_stmt_cache(self: &mut Self) {
+    var i: usize = 0;
+    while (i < self.stmt_cache.len()) {
+        if (self.stmt_cache[i].stmt != null) {
+            unsafe {
+                discard sys::sqlite3_finalize(self.stmt_cache[i].stmt);
+            }
+            self.stmt_cache[i].stmt = null;
+        }
+        i += 1;
+    }
+    self.stmt_cache.clear();
 }
 
 drop fn SqliteConn(self: &mut SqliteConn) {
+    self.clear_stmt_cache();
     if (self.db != null) {
         unsafe {
             discard sys::sqlite3_close_v2(self.db);
@@ -100,7 +123,7 @@ fn open_with_cpath(cpath: &CString, flags: c_int): SqliteConn fails SqlError {
         let fk_ptr = memory::transmute<(const c_char*)?>(fk_pragma.as_ptr());
         discard sys::sqlite3_exec(raw_db, fk_ptr, null, null, null);
     }
-    return ok(SqliteConn { db: raw_db });
+    return ok(SqliteConn { db: raw_db, stmt_cache: ArrayList<CachedSqliteStmt>.new() });
 }
 
 /// Opens a fresh isolated in-memory SQLite3 database with foreign keys enabled and a 5s busy timeout.
@@ -416,18 +439,180 @@ fn query_rows_prepared_raw(
     return ok(move rows);
 }
 
+fn is_sql_space(b: u8): bool {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+}
+
+fn is_sql_word_delim(b: u8): bool {
+    return is_sql_space(b) || b == 59 || b == 40 || b == 47 || b == 45;
+}
+
+fn matches_ascii_keyword(bytes: Slice<u8>, start: usize, kw: Slice<u8>): bool {
+    let end = start + kw.len();
+    if (end > bytes.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < kw.len()) {
+        var c = bytes[start + i];
+        if (c >= 97 && c <= 122) {
+            c -= 32;
+        }
+        if (c != kw[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return end == bytes.len() || is_sql_word_delim(bytes[end]);
+}
+
+fn is_cache_invalidating_sql(sql: StringView): bool {
+    let bytes = sql.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (is_sql_space(bytes[i])) {
+            i += 1;
+            continue;
+        }
+        if (bytes[i] == 45 && i + 1 < bytes.len() && bytes[i + 1] == 45) {
+            i += 2;
+            while (i < bytes.len() && bytes[i] != 10) {
+                i += 1;
+            }
+            continue;
+        }
+        if (bytes[i] == 47 && i + 1 < bytes.len() && bytes[i + 1] == 42) {
+            i += 2;
+            while (i + 1 < bytes.len() && !(bytes[i] == 42 && bytes[i + 1] == 47)) {
+                i += 1;
+            }
+            if (i + 1 < bytes.len()) {
+                i += 2;
+            } else {
+                i = bytes.len();
+            }
+            continue;
+        }
+        break;
+    }
+    if (i >= bytes.len()) {
+        return false;
+    }
+    return matches_ascii_keyword(bytes, i, "CREATE".bytes()) || matches_ascii_keyword(
+        bytes,
+        i,
+        "DROP".bytes()
+    ) || matches_ascii_keyword(bytes, i, "ALTER".bytes()) || matches_ascii_keyword(
+        bytes,
+        i,
+        "ATTACH".bytes()
+    ) || matches_ascii_keyword(bytes, i, "DETACH".bytes()) || matches_ascii_keyword(
+        bytes,
+        i,
+        "VACUUM".bytes()
+    ) || matches_ascii_keyword(bytes, i, "PRAGMA".bytes()) || matches_ascii_keyword(
+        bytes,
+        i,
+        "REINDEX".bytes()
+    );
+}
+
+fn bytes_equal(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn SqliteConn.take_stmt_for(self: &mut Self, sql: StringView): StmtGuard fails SqlError {
+    let sql_bytes = sql.bytes();
+    var i = self.stmt_cache.len();
+    while (i > 0) {
+        i -= 1;
+        if (bytes_equal(self.stmt_cache[i].sql.view().bytes(), sql_bytes)) {
+            let entry = self.stmt_cache.remove(i);
+            return ok(StmtGuard { stmt: entry.stmt });
+        }
+    }
+    return prepare_stmt(self.db, sql);
+}
+
+fn SqliteConn.store_stmt_for(self: &mut Self, sql: StringView, guard: &mut StmtGuard) {
+    let raw = (*guard).stmt;
+    if (raw == null) {
+        return;
+    }
+    (*guard).stmt = null;
+    if (self.stmt_cache.len() >= MAX_STMT_CACHE) {
+        let evicted = self.stmt_cache.remove(0);
+        if (evicted.stmt != null) {
+            unsafe {
+                discard sys::sqlite3_finalize(evicted.stmt);
+            }
+        }
+    }
+    self.stmt_cache.push(CachedSqliteStmt { sql: String.from(sql), stmt: raw });
+}
+
 /// Executes a parameterized SQLite statement and returns affected row count (`sqlite3_changes64`).
 /// @fails SqlError when prepare, bind, or execution fails.
 pub fn SqliteConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError {
-    var guard = try prepare_stmt(self.db, sql);
-    return exec_prepared_raw(self.db, guard.stmt, params);
+    if (is_cache_invalidating_sql(sql)) {
+        self.clear_stmt_cache();
+        var guard = try prepare_stmt(self.db, sql);
+        return exec_prepared_raw(self.db, guard.stmt, params);
+    }
+    var guard = try self.take_stmt_for(sql);
+    match exec_prepared_raw(self.db, guard.stmt, params) {
+        ok(n) => {
+            self.store_stmt_for(sql, &mut guard);
+            return ok(n);
+        },
+        err(e) => {
+            if (e.code == SQLITE_SCHEMA_ERR) {
+                self.clear_stmt_cache();
+                guard = try prepare_stmt(self.db, sql);
+                let n = try exec_prepared_raw(self.db, guard.stmt, params);
+                self.store_stmt_for(sql, &mut guard);
+                return ok(n);
+            }
+            return err(move e);
+        },
+    }
 }
 
 /// Executes a parameterized SQLite query and materializes all returned rows.
 /// @fails SqlError when prepare, bind, execution, or UTF-8 decoding fails.
 pub fn SqliteConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError {
-    var guard = try prepare_stmt(self.db, sql);
-    return query_rows_prepared_raw(self.db, guard.stmt, params);
+    if (is_cache_invalidating_sql(sql)) {
+        self.clear_stmt_cache();
+        var guard = try prepare_stmt(self.db, sql);
+        return query_rows_prepared_raw(self.db, guard.stmt, params);
+    }
+    var guard = try self.take_stmt_for(sql);
+    match query_rows_prepared_raw(self.db, guard.stmt, params) {
+        ok(rows) => {
+            self.store_stmt_for(sql, &mut guard);
+            return ok(move rows);
+        },
+        err(e) => {
+            if (e.code == SQLITE_SCHEMA_ERR) {
+                self.clear_stmt_cache();
+                guard = try prepare_stmt(self.db, sql);
+                let rows = try query_rows_prepared_raw(self.db, guard.stmt, params);
+                self.store_stmt_for(sql, &mut guard);
+                return ok(move rows);
+            }
+            return err(move e);
+        },
+    }
 }
 
 /// Reusable prepared SQLite statement borrowing its `SqliteConn` (`sqlite3_finalize` on drop).

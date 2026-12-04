@@ -254,7 +254,12 @@ pub fn Request.is_json_content_type(self: &Self): bool {
 pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool;
 
 /// Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback).
-pub enum ResponseBody {
+///
+/// SAFETY: Each `ResponseBody` value is exclusively owned by a single owner at a time (`empty`,
+/// `bytes`, OS `File`, or owned `ChunkProducer` state) and may be moved across threads between
+/// request handlers and transport I/O loops. Callers supplying `.stream` producers to concurrent
+/// servers should capture only thread-transferable state.
+pub enum ResponseBody impl unsafe Transfer {
     /// No body bytes.
     empty,
     /// In-memory byte buffer.
@@ -412,9 +417,10 @@ pub fn Response.file(code: u16, content_type: StringView, file: File, content_le
     return move resp;
 }
 
-/// Creates a streaming HTTP/1.1 `Transfer-Encoding: chunked` response driven by `produce`.
+/// Creates a streaming response driven by `produce`.
 /// Construct `produce` with `new fn [move ...](buf: &mut ArrayList<u8>): bool { ... }`.
 /// Each invocation appends chunk bytes into `buf` and returns `true` to continue or `false` to terminate the stream.
+/// When returned from concurrent HTTP/1.1, HTTP/2, or HTTP/3 handlers, `produce` must capture only thread-transferable state.
 pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self {
     var resp = Response.new(Status.from_code(code));
     if (is_valid_header_value(content_type)) {

@@ -1284,6 +1284,44 @@ pub fn TcpListener.readable(self: &Self): TcpListenerReadable from self {
     return TcpListenerReadable { listener: self, registration: WakeSlot.new() };
 }
 
+/// Blocks up to `timeout` until an incoming connection or socket error is ready to accept.
+///
+/// @fails Returns `io::Error` if polling the listening socket fails.
+pub fn TcpListener.wait_readable(self: &Self, timeout: Duration): bool fails io::Error {
+    var ms = timeout.as_millis();
+    if (timeout.subsec_nanos() % 1000000 != 0 && ms < 2147483647) {
+        ms = ms + 1;
+    }
+    if (ms > 2147483647) {
+        ms = 2147483647;
+    }
+    @target::os("windows") {
+        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLRDNORM, revents: 0 };
+        var rc: c_int = 0;
+        var err_code: i32 = 0;
+        unsafe {
+            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
+            if (rc < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (rc < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
+    }
+    @target::family("posix") {
+        match posix::fd_wait(self.fd_handle.as_raw() as usize, ms) { // ffi: range checked for C ABI / wire boundary
+            ok(ready) => {
+                return ok(ready);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
 fn listener_is_ready(l: &TcpListener): bool fails io::Error {
     @target::os("windows") {
         var pfd = WsaPollFd { fd: l.sock, events: WIN_POLLRDNORM, revents: 0 };

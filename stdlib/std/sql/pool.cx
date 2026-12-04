@@ -203,12 +203,7 @@ fn try_pop_or_reserve(inner: &PoolInner, max_connections: usize, started: Instan
             return err(SqlError.of(.pool_timeout));
         }
         let rem = inner.cfg.acquire_timeout - elapsed;
-        let slice = if (rem < Duration.from_millis(25)) {
-            rem
-        } else {
-            Duration.from_millis(25)
-        };
-        discard inner.available.wait_timeout(&mut guard, slice);
+        discard inner.available.wait_timeout(&mut guard, rem);
     }
     return err(SqlError.of(.pool_timeout));
 }

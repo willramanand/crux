@@ -16,7 +16,6 @@ import std::net::quic::tls::ServerConfig;
 import std::net::udp as udp;
 import std::task;
 import std::task::timer;
-import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -183,6 +182,7 @@ fn drain_rx(sock: &udp::UdpSocket, eng: &mut Engine, rx: &mut ArrayList<u8>): bo
 }
 
 /// Synchronously drains UDP I/O, advances QUIC timers/transmits, and repeats up to `budget`.
+/// Uses OS socket readiness polling bounded by QUIC timer deadlines when idle.
 /// Call `endpoint.engine().poll_event()` after `pump` to consume any queued events.
 pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
     let start = Instant.now();
@@ -196,15 +196,59 @@ pub fn Endpoint.pump(self: &mut Self, budget: Duration) fails Error {
             break;
         }
         if (!t1 && !r1 && !t2) {
-            let rem_ns = b_ns - e_ns;
-            var step_ns: u64 = rem_ns;
-            if (step_ns > 500000) {
-                step_ns = 500000;
+            var step = Duration.from_nanos(b_ns - e_ns);
+            if let dl = self.eng.next_timeout() {
+                let now = Instant.now();
+                if (dl.compare(&now) != .greater) {
+                    continue;
+                }
+                let t_wait = dl.duration_since(now);
+                if (t_wait < step) {
+                    step = t_wait;
+                }
             }
-            thread::sleep(Duration.from_nanos(step_ns));
+            // non-fatal: readiness poll wakes early on packet or times out to drive timers
+            match self.sock.wait_readable(step) {
+                ok(_) => {},
+                err(_) => {},
+            }
         }
     }
     return ok();
+}
+
+/// Pumps queued QUIC TX/RX once, sleeping in OS readiness wait up to `min(max_wait, next_timeout)`
+/// only when no immediate I/O occurred. Returns `true` if any packets were sent or received.
+pub fn Endpoint.pump_once(self: &mut Self, max_wait: Duration): bool fails Error {
+    let t1 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let r1 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
+    let t2 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    if (t1 || r1 || t2) {
+        return ok(true);
+    }
+    var wait_dur = max_wait;
+    if let dl = self.eng.next_timeout() {
+        let now = Instant.now();
+        if (dl.compare(&now) != .greater) {
+            wait_dur = Duration.from_millis(0);
+        } else {
+            let t_wait = dl.duration_since(now);
+            if (t_wait < wait_dur) {
+                wait_dur = t_wait;
+            }
+        }
+    }
+    if (wait_dur > Duration.from_millis(0)) {
+        match self.sock.wait_readable(wait_dur) {
+            ok(_) => {},
+            // non-fatal: transient poll failure falls through to TX/RX retry
+            err(_) => {},
+        }
+    }
+    let t3 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    let r2 = try drain_rx(&self.sock, &mut self.eng, &mut self.rx_buf);
+    let t4 = try flush_tx(&self.sock, &mut self.eng, &mut self.tx);
+    return ok(t3 || r2 || t4);
 }
 
 /// Outcome returned when `NextEvent` finishes (`event` or fatal I/O/engine `error`).

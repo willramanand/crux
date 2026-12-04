@@ -43,6 +43,7 @@ const SQL_DRIVER_NOPROMPT: c_ushort = 0;
 const SQL_PARAM_INPUT: c_short = 1;
 const SQL_NULL_DATA: isize = -1;
 const SQL_NTS: c_int = -3;
+const SQL_NO_TOTAL: isize = -4;
 
 // ODBC C types
 const SQL_C_CHAR: c_short = 1;
@@ -151,7 +152,7 @@ fn open_odbc_library(): Library fails SqlError {
             ok(lib) => {
                 return ok(move lib);
             },
-            err(_) => {
+            err(_) => { // non-fatal: fall back to unversioned libodbc.so
                 match Library.open("libodbc.so") {
                     ok(lib) => {
                         return ok(move lib);
@@ -205,7 +206,7 @@ fn load_sym<F>(lib: &Library, name: StringView): F fails SqlError {
             ok(s) => {
                 return ok(s.get());
             },
-            err(_) => { // fallback: error translated to domain error type
+            err(_) => { // non-fatal: fall back to unversioned libodbc.so // fallback: error translated to domain error type
                 return err(SqlError.with_detail(.driver_unavailable, 0, name));
             },
         }
@@ -613,7 +614,8 @@ fn is_binary_sql_type(t: c_short): bool {
 
 fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): ArrayList<u8>? fails SqlError {
     var out = ArrayList<u8>.new();
-    var chunk: u8[1024] = [0; 1024];
+    var chunk: u8[8192] = [0; 8192];
+    var first_chunk = true;
     unsafe {
         while (true) {
             var ind: isize = 0;
@@ -622,7 +624,7 @@ fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): Ar
                 col,
                 ctype,
                 memory::transmute<void*?>(&raw mut chunk[0]),
-                1024,
+                8192,
                 &raw mut ind,
             );
             if (rc == SQL_NO_DATA) {
@@ -634,10 +636,16 @@ fn read_var_data(api: &OdbcApi, stmt: void*?, col: c_ushort, ctype: c_short): Ar
             if (ind == SQL_NULL_DATA) {
                 return ok(null);
             }
-            var got: usize = if (ctype == SQL_C_CHAR) { 1023 } else { 1024 };
+            var got: usize = if (ctype == SQL_C_CHAR) { 8191 } else { 8192 };
             if (ind >= 0 && (ind as usize) < got) { // ffi: range checked for C ABI / wire boundary
                 got = ind as usize; // ffi: range checked for C ABI / wire boundary
+            } else if (first_chunk && rc == SQL_SUCCESS_WITH_INFO && ind > 0 && ind != SQL_NO_TOTAL) {
+                let total_rem = ind as usize; // ffi: range checked for C ABI / wire boundary
+                if (total_rem > got) {
+                    out.reserve(total_rem - got);
+                }
             }
+            first_chunk = false;
             out.extend_from_slice((&chunk)[0..got]);
             if (rc == SQL_SUCCESS) {
                 break;
@@ -793,7 +801,7 @@ fn fetch_next_row(
                     ok(s) => {
                         row.push(col_names[i].view(), SqlValue.text_val { v: move s });
                     },
-                    err(_) => { // fallback: error translated to domain error type
+                    err(_) => { // non-fatal: fall back to unversioned libodbc.so // fallback: error translated to domain error type
                         return err(
                             SqlError.with_detail(
                                 .odbc_error,
