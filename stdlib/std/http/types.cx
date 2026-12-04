@@ -42,8 +42,8 @@ pub(std) fn eq_sv(a: StringView, b: StringView): bool {
 }
 
 /// HTTP request methods defined by RFC 9110.
-pub enum Method impl Eq, fmt::Describe {
-    get,
+pub enum Method: u8 impl fmt::Describe {
+    get = 0,
     head,
     post,
     put,
@@ -51,24 +51,6 @@ pub enum Method impl Eq, fmt::Describe {
     patch,
     options,
     other,
-}
-
-fn method_tag(m: Method): u8 {
-    return match m {
-        .get => 0,
-        .head => 1,
-        .post => 2,
-        .put => 3,
-        .delete => 4,
-        .patch => 5,
-        .options => 6,
-        .other => 7,
-    };
-}
-
-/// Equality check for `Method`.
-pub fn Method.eq(self: &Self, other: &Self): bool {
-    return method_tag(*self) == method_tag(*other);
 }
 
 /// Parses an HTTP method token (case-sensitive per RFC 9110, fallback `.other`).
@@ -228,8 +210,8 @@ pub fn Status.description(self: &Self): StringView {
 }
 
 /// Portable HTTP error categories.
-pub enum HttpErrorKind impl Eq {
-    invalid_request,
+pub enum HttpErrorKind: u8 {
+    invalid_request = 0,
     invalid_uri,
     invalid_header,
     header_too_large,
@@ -237,24 +219,6 @@ pub enum HttpErrorKind impl Eq {
     unsupported_media_type,
     protocol,
     io,
-}
-
-fn err_kind_tag(k: HttpErrorKind): u8 {
-    return match k {
-        .invalid_request => 0,
-        .invalid_uri => 1,
-        .invalid_header => 2,
-        .header_too_large => 3,
-        .body_too_large => 4,
-        .unsupported_media_type => 5,
-        .protocol => 6,
-        .io => 7,
-    };
-}
-
-/// Equality check for `HttpErrorKind`.
-pub fn HttpErrorKind.eq(self: &Self, other: &Self): bool {
-    return err_kind_tag(*self) == err_kind_tag(*other);
 }
 
 fn err_kind_summary(k: HttpErrorKind): StringView {
@@ -703,9 +667,11 @@ pub struct ServerLimits {
     pub read_timeout: Duration;
     /// Maximum pipelined/keep-alive requests served on a single connection (default 100).
     pub max_requests_per_conn: usize;
+    /// Maximum simultaneous connections accepted by concurrent `App.serve*` loops (default 256; 0 = unlimited).
+    pub max_connections: usize;
 }
 
-/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests).
+/// Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` timeout, `100` keep-alive requests, `256` max concurrent connections).
 pub fn ServerLimits.default(): Self {
     return ServerLimits {
         max_header_bytes: 16384,
@@ -713,5 +679,6 @@ pub fn ServerLimits.default(): Self {
         max_body_bytes: 1048576,
         read_timeout: Duration.from_secs(15),
         max_requests_per_conn: 100,
+        max_connections: 256,
     };
 }

@@ -1,9 +1,10 @@
 /// HTTP/1.1 router, route template matcher, middleware/policy/after-hook pipeline, and TCP/TLS
-/// server loops (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`).
+/// server loops (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`, `ShutdownToken`).
 ///
 /// Layer: os.
 module std::http::router;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fmt;
 import std::http::message::Request;
@@ -16,39 +17,30 @@ import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
 import std::http::types::eq_sv;
 import std::io;
+import std::io::ErrorKind;
 import std::io::error::Error as IoError;
 import std::memory::core as memory;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
 import std::net::tls::ServerContext;
 import std::net::tls::TlsError;
-import std::net::tcp::TcpListener;
-import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
+import std::sync::AtomicShared;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
 
 /// Categories of route or controller configuration errors reported before listening.
-pub enum ConfigErrorKind impl Eq, fmt::Describe {
-    invalid_route,
+pub enum ConfigErrorKind: u8 impl fmt::Describe {
+    invalid_route = 0,
     duplicate_path_param,
     multiple_body_binders,
     unknown_path_param,
     missing_path_binding,
     policy_violation,
-}
-
-fn cfg_kind_tag(k: ConfigErrorKind): u8 {
-    return match k {
-        .invalid_route => 0,
-        .duplicate_path_param => 1,
-        .multiple_body_binders => 2,
-        .unknown_path_param => 3,
-        .missing_path_binding => 4,
-        .policy_violation => 5,
-    };
-}
-
-/// Equality check for `ConfigErrorKind`.
-pub fn ConfigErrorKind.eq(self: &Self, other: &Self): bool {
-    return cfg_kind_tag(*self) == cfg_kind_tag(*other);
 }
 
 /// Human-readable description for `ConfigErrorKind`.
@@ -91,27 +83,12 @@ pub fn ConfigError.description(self: &Self): StringView {
 }
 
 /// Fixed request pipeline stage identifier observed by audit and telemetry after-hooks.
-pub enum PipelineStage impl Eq, fmt::Describe {
-    pre_auth,
+pub enum PipelineStage: u8 impl fmt::Describe {
+    pre_auth = 0,
     bind,
     validate,
     handler,
     after_hook,
-}
-
-fn stage_tag(s: PipelineStage): u8 {
-    return match s {
-        .pre_auth => 0,
-        .bind => 1,
-        .validate => 2,
-        .handler => 3,
-        .after_hook => 4,
-    };
-}
-
-/// Equality check for `PipelineStage`.
-pub fn PipelineStage.eq(self: &Self, other: &Self): bool {
-    return stage_tag(*self) == stage_tag(*other);
 }
 
 /// Human-readable name for `PipelineStage`.
@@ -187,6 +164,7 @@ pub fn PipelineOutcome.tag(self: &Self, key: StringView): StringView? from self 
 
 struct Segment {
     is_param: bool;
+    is_wildcard: bool;
     text: String;
 }
 
@@ -249,9 +227,9 @@ pub fn RouteTemplate.join(prefix: StringView, sub_path: StringView): String {
     return move out;
 }
 
-/// Parses and validates a route pattern string (for example `"/worlds/{world_id}/players/{player_id}"`).
+/// Parses and validates a route pattern string supporting `{param}` and final `{*wildcard}` captures (for example `"/files/{*rest}"`).
 ///
-/// @fails Returns `ConfigError` on invalid brace syntax, empty parameter names, or duplicate `{param}` names.
+/// @fails Returns `ConfigError` on invalid brace syntax, non-final wildcard, empty parameter names, or duplicate `{param}` names.
 pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError {
     if (pattern.byte_len() == 0 || pattern.bytes()[0] != 47) {
         return err(
@@ -266,13 +244,33 @@ pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError {
         let seg = raw_segs[i].view();
         let b = seg.bytes();
         if (b.len() >= 2 && b[0] == 123 && b[b.len() - 1] == 125) {
-            if (b.len() == 2) {
+            let is_wild = b.len() >= 3 && b[1] == 42;
+            if (is_wild) {
+                if (b.len() == 3) {
+                    return err(
+                        ConfigError.of(
+                            .invalid_route,
+                            pattern,
+                            "empty wildcard parameter name `{*}`"
+                        )
+                    );
+                }
+                if (i + 1 != raw_segs.len()) {
+                    return err(
+                        ConfigError.of(
+                            .invalid_route,
+                            pattern,
+                            "wildcard parameter must be the last route segment"
+                        )
+                    );
+                }
+            } else if (b.len() == 2) {
                 return err(
                     ConfigError.of(.invalid_route, pattern, "empty path parameter name `{}`")
                 );
             }
             var pname_b = ArrayList<u8>.new();
-            var k: usize = 1;
+            var k: usize = if (is_wild) { 2 } else { 1 };
             while (k + 1 < b.len()) {
                 if (b[k] == 123 || b[k] == 125) {
                     return err(
@@ -297,7 +295,7 @@ pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError {
                 pi += 1;
             }
             params.push(String.from(pname.view()));
-            segments.push(Segment { is_param: true, text: move pname });
+            segments.push(Segment { is_param: true, is_wildcard: is_wild, text: move pname });
         } else {
             var k: usize = 0;
             while (k < b.len()) {
@@ -312,7 +310,9 @@ pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError {
                 }
                 k += 1;
             }
-            segments.push(Segment { is_param: false, text: String.from(seg) });
+            segments.push(
+                Segment { is_param: false, is_wildcard: false, text: String.from(seg) }
+            );
         }
         i += 1;
     }
@@ -323,7 +323,11 @@ pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError {
         i = 0;
         while (i < segments.len()) {
             canonical.push_str("/");
-            if (segments[i].is_param) {
+            if (segments[i].is_wildcard) {
+                canonical.push_str("{*");
+                canonical.push_str(segments[i].text.view());
+                canonical.push_str("}");
+            } else if (segments[i].is_param) {
                 canonical.push_str("{");
                 canonical.push_str(segments[i].text.view());
                 canonical.push_str("}");
@@ -347,6 +351,11 @@ pub fn RouteTemplate.pattern(self: &Self): StringView {
     return self.raw_pattern.view();
 }
 
+/// Returns `true` if this template ends with a catch-all `{*wildcard}` segment.
+pub fn RouteTemplate.is_wildcard_route(self: &Self): bool {
+    return !self.segments.is_empty() && self.segments[self.segments.len() - 1].is_wildcard;
+}
+
 /// Returns the ordered slice of `{param}` names declared in this template.
 pub fn RouteTemplate.param_names(self: &Self): Slice<String> from self {
     return self.params.as_slice();
@@ -364,15 +373,40 @@ pub fn RouteTemplate.has_param(self: &Self, name: StringView): bool {
     return false;
 }
 
-/// Matches `request_path` against this template, returning captured `{param}` values or `null`.
+/// Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`.
 pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>? {
     let incoming = split_normalized_segments(request_path);
-    if (incoming.len() != self.segments.len()) {
+    let has_wild = self.is_wildcard_route();
+    var captured = ArrayList<QueryParam>.new();
+    if (!has_wild) {
+        if (incoming.len() != self.segments.len()) {
+            return null;
+        }
+        var i: usize = 0;
+        while (i < self.segments.len()) {
+            let seg = &self.segments[i];
+            if (seg.is_param) {
+                captured.push(
+                    QueryParam {
+                        key: String.from(seg.text.view()),
+                        value: String.from(incoming[i].view()),
+                    }
+                );
+            } else {
+                if (!eq_sv(incoming[i].view(), seg.text.view())) {
+                    return null;
+                }
+            }
+            i += 1;
+        }
+        return move captured;
+    }
+    let prefix_len = self.segments.len() - 1;
+    if (incoming.len() < prefix_len) {
         return null;
     }
-    var captured = ArrayList<QueryParam>.new();
     var i: usize = 0;
-    while (i < self.segments.len()) {
+    while (i < prefix_len) {
         let seg = &self.segments[i];
         if (seg.is_param) {
             captured.push(
@@ -388,6 +422,21 @@ pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<Q
         }
         i += 1;
     }
+    var tail = String.new();
+    var k = prefix_len;
+    while (k < incoming.len()) {
+        if (k > prefix_len) {
+            tail.push_str("/");
+        }
+        tail.push_str(incoming[k].view());
+        k += 1;
+    }
+    captured.push(
+        QueryParam {
+            key: String.from(self.segments[prefix_len].text.view()),
+            value: move tail,
+        }
+    );
     return move captured;
 }
 
@@ -851,28 +900,51 @@ fn App.run_after_hooks(
 
 /// Dispatches an initialized `RequestContext` through the fixed pipeline:
 /// `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`.
+/// Exact/parameterized routes always take precedence over catch-all `{*wildcard}` routes.
 pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
     let req_path = ctx.req.uri.path.view();
     var matched_idx: usize? = null;
-    var path_matched = false;
-    var allow_list = ArrayList<Method>.new();
+    var wild_idx: usize? = null;
+    var wild_captured: ArrayList<QueryParam>? = null;
+    var exact_allow = ArrayList<Method>.new();
+    var wild_allow = ArrayList<Method>.new();
 
     var i: usize = 0;
     while (i < self.routes.len()) {
         if let captured = self.routes[i].template.matches(req_path) {
-            path_matched = true;
-            allow_list.push(self.routes[i].method);
+            let is_wild = self.routes[i].template.is_wildcard_route();
+            if (is_wild) {
+                wild_allow.push(self.routes[i].method);
+            } else {
+                exact_allow.push(self.routes[i].method);
+            }
             let is_match = (self.routes[i].method == ctx.req.method) || (ctx.req.method == Method.head && self.routes[i].method == Method.get);
-            if (is_match && matched_idx == null) {
-                matched_idx = i;
-                ctx.req.path_params = move captured;
+            if (is_match) {
+                if (!is_wild && matched_idx == null) {
+                    matched_idx = i;
+                    ctx.req.path_params = move captured;
+                } else if (is_wild && wild_idx == null) {
+                    wild_idx = i;
+                    wild_captured = move captured;
+                }
             }
         }
         i += 1;
     }
 
     if (matched_idx == null) {
+        if let wi = wild_idx {
+            matched_idx = wi;
+            if let wc = move wild_captured {
+                ctx.req.path_params = move wc;
+            }
+        }
+    }
+
+    if (matched_idx == null) {
         ctx.last_stage = .pre_auth;
+        let use_exact = !exact_allow.is_empty();
+        let path_matched = use_exact || !wild_allow.is_empty();
         var resp = if (path_matched) {
             Response.problem(
                 405,
@@ -882,14 +954,15 @@ pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response {
         } else {
             Response.problem(404, "Not Found", "No matching route")
         };
-        if (path_matched && !allow_list.is_empty()) {
+        if (path_matched) {
+            let allow_ref = if (use_exact) { &exact_allow } else { &wild_allow };
             var allow_val = String.new();
             var ai: usize = 0;
-            while (ai < allow_list.len()) {
+            while (ai < (*allow_ref).len()) {
                 if (ai > 0) {
                     allow_val.push_str(", ");
                 }
-                allow_val.push_str(allow_list[ai].as_str());
+                allow_val.push_str((*allow_ref)[ai].as_str());
                 ai += 1;
             }
             discard resp.headers.set("Allow", allow_val.view());
@@ -963,22 +1036,154 @@ fn error_response_for_http(e: &HttpError): Response {
     };
 }
 
-/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
-/// lazily reading request bodies only when the matched handler calls `ctx.read_body()`.
-pub fn App.serve_conn<ref S: io::Read + io::Write>(
+struct ShutdownState {
+    triggered: Atomic<bool>;
+    active: Mutex<usize>;
+    drained: Condvar;
+}
+
+/// Cooperative graceful shutdown coordinator shared across concurrent `App.serve*` accept loops and workers.
+pub struct ShutdownToken {
+    inner: AtomicShared<ShutdownState>;
+}
+
+/// Creates a new active `ShutdownToken`.
+pub fn ShutdownToken.new(): Self {
+    return ShutdownToken {
+        inner: AtomicShared.new(
+            ShutdownState {
+                triggered: Atomic<bool>.new(false),
+                active: Mutex<usize>.new(0),
+                drained: Condvar.new(),
+            }
+        ),
+    };
+}
+
+/// Clones a handle referring to the same underlying shutdown state.
+pub fn ShutdownToken.clone(self: &Self): Self {
+    return ShutdownToken { inner: self.inner.clone() };
+}
+
+/// Signals workers and accept loops to stop accepting new connections and close keep-alive sessions.
+pub fn ShutdownToken.shutdown(self: &Self) {
+    let state = self.inner.get();
+    state.triggered.store_explicit(true, .release);
+    var guard = state.active.lock();
+    discard guard.get();
+    state.drained.notify_all();
+}
+
+/// Returns `true` once `shutdown()` has been signaled.
+pub fn ShutdownToken.is_shutdown(self: &Self): bool {
+    return self.inner.get().triggered.load_explicit(.acquire);
+}
+
+/// Returns the current number of active worker connections tracked by this token.
+pub fn ShutdownToken.active_connections(self: &Self): usize {
+    let guard = self.inner.get().active.lock();
+    return *guard.get();
+}
+
+/// Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`.
+pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
+    let state = self.inner.get();
+    let started = Instant.now();
+    var guard = state.active.lock();
+    while (*guard.get() > 0) {
+        let elapsed = started.elapsed();
+        if (elapsed >= timeout) {
+            return false;
+        }
+        let rem = timeout - elapsed;
+        let slice = if (rem < Duration.from_millis(25)) {
+            rem
+        } else {
+            Duration.from_millis(25)
+        };
+        discard state.drained.wait_timeout(&mut guard, slice);
+    }
+    return true;
+}
+
+struct ConnSlotGuard {
+    token: ShutdownToken;
+}
+
+drop fn ConnSlotGuard(self: &mut ConnSlotGuard) {
+    let state = self.token.inner.get();
+    var guard = state.active.lock();
+    let count = guard.get_mut();
+    if (*count > 0) {
+        *count -= 1;
+    }
+    state.drained.notify_all();
+}
+
+fn ShutdownToken.try_acquire_slot(self: &Self, max_connections: usize): ConnSlotGuard? {
+    let state = self.inner.get();
+    var guard = state.active.lock();
+    if (max_connections > 0 && *guard.get() >= max_connections) {
+        return null;
+    }
+    let count = guard.get_mut();
+    *count += 1;
+    return ConnSlotGuard { token: self.clone() };
+}
+
+fn wait_tcp_ready_or_shutdown(
+    tcp: &TcpStream,
+    read_timeout: Duration,
+    shutdown: &ShutdownToken
+): bool {
+    let started = Instant.now();
+    let poll_slice = Duration.from_millis(25);
+    discard tcp.set_read_timeout(poll_slice);
+    var probe: u8[1] = [0; 1];
+    while (!shutdown.is_shutdown()) {
+        match tcp.peek(&mut probe[..]) {
+            ok(_) => {
+                discard tcp.set_read_timeout(read_timeout);
+                return true;
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (is_wait) {
+                    if (started.elapsed() >= read_timeout) {
+                        discard tcp.set_read_timeout(read_timeout);
+                        return false;
+                    }
+                } else {
+                    discard tcp.set_read_timeout(read_timeout);
+                    return true;
+                }
+            },
+        }
+    }
+    discard tcp.set_read_timeout(read_timeout);
+    return false;
+}
+
+/// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
+pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
-    remote_addr: StringView
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
 ) {
     var reader = HttpReader.new(self.server_limits);
     var req_count: usize = 0;
-    while (req_count < self.server_limits.max_requests_per_conn) {
+    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
         req_count += 1;
         match reader.read_head(stream, self.server_limits, remote_addr) {
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
-                    var keep_alive = head.keep_alive && (req_count < self.server_limits.max_requests_per_conn);
+                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
                     var s_data: u8*? = null;
                     var s_table: usize*? = null;
                     unsafe {
@@ -1005,8 +1210,9 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
                     ctx.body_reader = null;
                     ctx.body_stream_data = null;
                     ctx.body_stream_table = null;
-                    // Never reuse a keep-alive socket whose unread body bytes were skipped on 403/415.
-                    if (head.has_body && !ctx.body_was_read) {
+                    // Never reuse a keep-alive socket whose unread body bytes were skipped on 403/415,
+                    // or when graceful shutdown has been signaled while the handler ran.
+                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
                         keep_alive = false;
                     }
                     match resp.write_to(stream, keep_alive, is_head) {
@@ -1029,6 +1235,92 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
             },
         }
     }
+}
+
+fn App.serve_tcp_conn_with_shutdown(
+    self: &Self,
+    stream: &mut TcpStream,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    var reader = HttpReader.new(self.server_limits);
+    var req_count: usize = 0;
+    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
+        if (!reader.has_pending_bytes()) {
+            if (!wait_tcp_ready_or_shutdown(
+                &*stream,
+                self.server_limits.read_timeout,
+                shutdown
+            )) {
+                return;
+            }
+        }
+        req_count += 1;
+        match reader.read_head(stream, self.server_limits, remote_addr) {
+            ok(head_opt) => {
+                if let head = move head_opt {
+                    let is_head = head.request.method == Method.head;
+                    var keep_alive = head.keep_alive && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
+                    var s_data: u8*? = null;
+                    var s_table: usize*? = null;
+                    unsafe {
+                        let dyn_r: DynIoRead = &mut *stream;
+                        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
+                        s_data = parts.data;
+                        s_table = parts.table;
+                    }
+                    var ctx = RequestContext {
+                        req: move head.request,
+                        body_was_read: false,
+                        handler_ran: false,
+                        cancelled: false,
+                        last_stage: .handler,
+                        route_pattern: String.new(),
+                        route_tags: ArrayList<QueryParam>.new(),
+                        items: ArrayList<QueryParam>.new(),
+                        body_reader: &raw mut reader,
+                        body_stream_data: s_data,
+                        body_stream_table: s_table,
+                        max_body_bytes: self.server_limits.max_body_bytes,
+                    };
+                    var resp = self.dispatch_ctx(&mut ctx);
+                    ctx.body_reader = null;
+                    ctx.body_stream_data = null;
+                    ctx.body_stream_table = null;
+                    if (shutdown.is_shutdown() || (head.has_body && !ctx.body_was_read)) {
+                        keep_alive = false;
+                    }
+                    match resp.write_to(stream, keep_alive, is_head) {
+                        ok() => {},
+                        err(_) => {
+                            return;
+                        },
+                    }
+                    if (!keep_alive) {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            },
+            err(http_err) => {
+                var err_resp = error_response_for_http(&http_err);
+                discard err_resp.write_to(stream, false, false);
+                return;
+            },
+        }
+    }
+}
+
+/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
+/// lazily reading request bodies only when the matched handler calls `ctx.read_body()`.
+pub fn App.serve_conn<ref S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView
+) {
+    let tok = ShutdownToken.new();
+    self.serve_conn_with_shutdown(stream, remote_addr, &tok);
 }
 
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
@@ -1068,6 +1360,156 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
     self.serve_conn(&mut tls, peer_txt.view());
     discard tls.shutdown();
     return ok();
+}
+
+/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled,
+/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
+/// active connections drained before `drain_timeout`.
+pub fn App.serve_with_drain(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    discard listener.set_nonblocking(true);
+    while (!shutdown.is_shutdown()) {
+        match listener.accept() {
+            ok((stream, peer)) => {
+                var conn_stream = move stream;
+                let limits = app.get().server_limits;
+                discard conn_stream.set_nonblocking(false);
+                discard conn_stream.set_read_timeout(limits.read_timeout);
+                discard conn_stream.set_write_timeout(limits.read_timeout);
+                discard conn_stream.set_nodelay(true);
+                if let slot = shutdown.try_acquire_slot(limits.max_connections) {
+                    let app_c = app.clone();
+                    let tok_c = shutdown.clone();
+                    let peer_txt = peer.to_string();
+                    discard thread::start(
+                        fn [move app_c, move conn_stream, move peer_txt, move tok_c, move slot](): i32 {
+                            let _held = move slot;
+                            var tcp_s = move conn_stream;
+                            app_c.get().serve_tcp_conn_with_shutdown(
+                                &mut tcp_s,
+                                peer_txt.view(),
+                                &tok_c
+                            );
+                            return 0;
+                        }
+                    );
+                } else {
+                    var busy = Response.problem(
+                        503,
+                        "Service Unavailable",
+                        "Server connection limit reached"
+                    );
+                    discard busy.write_to(&mut conn_stream, false, false);
+                }
+            },
+            err(e) => {
+                let again = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (again) {
+                    thread::sleep(Duration.from_millis(5));
+                } else {
+                    break;
+                }
+            },
+        }
+    }
+    discard listener.set_nonblocking(false);
+    return shutdown.wait_drained(drain_timeout);
+}
+
+/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
+/// draining in-flight connections for up to 10 seconds.
+pub fn App.serve(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken
+) {
+    discard App.serve_with_drain(app, listener, shutdown, Duration.from_secs(10));
+}
+
+/// Runs a bounded concurrent HTTPS accept loop until `shutdown.shutdown()` is signaled,
+/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
+/// active connections drained before `drain_timeout`.
+pub fn App.serve_tls_with_drain(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    discard listener.set_nonblocking(true);
+    while (!shutdown.is_shutdown()) {
+        match listener.accept() {
+            ok((raw_stream, peer)) => {
+                var conn_stream = move raw_stream;
+                let limits = app.get().server_limits;
+                discard conn_stream.set_nonblocking(false);
+                discard conn_stream.set_read_timeout(limits.read_timeout);
+                discard conn_stream.set_write_timeout(limits.read_timeout);
+                discard conn_stream.set_nodelay(true);
+                if let slot = shutdown.try_acquire_slot(limits.max_connections) {
+                    let app_c = app.clone();
+                    let tls_c = tls_ctx.clone();
+                    let tok_c = shutdown.clone();
+                    let peer_txt = peer.to_string();
+                    discard thread::start(
+                        fn [move app_c, move tls_c, move conn_stream, move peer_txt, move tok_c, move slot](): i32 {
+                            let _held = move slot;
+                            match tls_c.get().accept(move conn_stream) {
+                                ok(tls) => {
+                                    var tls_stream = move tls;
+                                    app_c.get().serve_conn_with_shutdown(
+                                        &mut tls_stream,
+                                        peer_txt.view(),
+                                        &tok_c
+                                    );
+                                    discard tls_stream.shutdown();
+                                },
+                                err(_) => {},
+                            }
+                            return 0;
+                        }
+                    );
+                }
+            },
+            err(e) => {
+                let again = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (again) {
+                    thread::sleep(Duration.from_millis(5));
+                } else {
+                    break;
+                }
+            },
+        }
+    }
+    discard listener.set_nonblocking(false);
+    return shutdown.wait_drained(drain_timeout);
+}
+
+/// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,
+/// draining in-flight connections for up to 10 seconds.
+pub fn App.serve_tls(
+    app: &AtomicShared<App>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken
+) {
+    discard App.serve_tls_with_drain(
+        app,
+        listener,
+        tls_ctx,
+        shutdown,
+        Duration.from_secs(10)
+    );
 }
 
 /// Runs a sequential accept loop over plaintext TCP `listener`.

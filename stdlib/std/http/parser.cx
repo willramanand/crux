@@ -420,6 +420,11 @@ pub struct HttpReader {
     buf_pos: usize;
 }
 
+/// Returns `true` when unparsed bytes remain buffered inside this reader.
+pub(std) fn HttpReader.has_pending_bytes(self: &Self): bool {
+    return self.buf_pos < self.buf.len();
+}
+
 /// Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`.
 pub fn HttpReader.new(limits: ServerLimits): Self {
     var settings = memory::c_zeroed<llhttp::llhttp_settings_t>();

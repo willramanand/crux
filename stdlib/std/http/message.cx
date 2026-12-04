@@ -58,6 +58,30 @@ fn push_u64_dec(dst: &mut ArrayList<u8>, value: u64) {
     }
 }
 
+fn push_usize_hex(dst: &mut ArrayList<u8>, value: usize) {
+    var digits: u8[20] = [0; 20];
+    var count: usize = 0;
+    var v = value;
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    while (v > 0) {
+        let nib = (v & 15) as u8;
+        if (nib < 10) {
+            digits[count] = 48 + nib;
+        } else {
+            digits[count] = 87 + nib;
+        }
+        v = v >> 4;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
 /// Incoming HTTP/1.1 request message (head, URI, headers, path params, remote peer, and body buffer).
 pub struct Request {
     /// Parsed HTTP method enum.
@@ -225,7 +249,11 @@ pub fn Request.is_json_content_type(self: &Self): bool {
     return false;
 }
 
-/// Outgoing HTTP response body representation (empty, buffered bytes, or streamed file).
+/// Stateful chunk producer callback for `Response.chunked`.
+/// Append chunk bytes into the provided buffer and return `true` to continue, or `false` to finish.
+pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): bool;
+
+/// Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback).
 pub enum ResponseBody {
     /// No body bytes.
     empty,
@@ -240,6 +268,11 @@ pub enum ResponseBody {
         pub file: File,
         /// Exact byte length remaining to stream.
         pub content_len: u64
+    },
+    /// Streaming HTTP/1.1 `Transfer-Encoding: chunked` callback producer.
+    stream {
+        /// Producer invoked repeatedly until returning `false`.
+        pub produce: ChunkProducer
     },
 }
 
@@ -379,6 +412,20 @@ pub fn Response.file(code: u16, content_type: StringView, file: File, content_le
     return move resp;
 }
 
+/// Creates a streaming HTTP/1.1 `Transfer-Encoding: chunked` response driven by `produce`.
+/// Construct `produce` with `new fn [move ...](buf: &mut ArrayList<u8>): bool { ... }`.
+/// Each invocation appends chunk bytes into `buf` and returns `true` to continue or `false` to terminate the stream.
+pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self {
+    var resp = Response.new(Status.from_code(code));
+    if (is_valid_header_value(content_type)) {
+        discard resp.headers.set("Content-Type", content_type);
+    } else {
+        discard resp.headers.set("Content-Type", "application/octet-stream");
+    }
+    resp.body = ResponseBody.stream { produce: move produce };
+    return move resp;
+}
+
 /// Sets or replaces response header `(name, value)`.
 ///
 /// @fails Returns `HttpError` if `name` or `value` is unsafe/invalid.
@@ -402,17 +449,22 @@ pub fn Response.body_bytes(self: &Self): Slice<u8> from self {
     }
 }
 
-/// Returns the content byte length declared by `self.body`.
+/// Returns the content byte length declared by `self.body` (`0` for `.empty` or `.stream`).
 pub fn Response.content_length(self: &Self): u64 {
     return match &self.body {
         .empty => 0,
         .bytes { data } => (*data).len() as u64,
         .file { file: _, content_len } => *content_len,
+        .stream { produce: _ } => 0,
     };
 }
 
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+    return (*produce)(buf);
+}
+
 /// Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for
-/// `HEAD`) to `w`. Streams `.file` payloads using a 64 KiB stack buffer without whole-file buffering.
+/// `HEAD`) to `w`. Streams `.file` payloads using a 64 KiB stack buffer and `.stream` payloads using HTTP/1.1 chunked transfer encoding.
 ///
 /// @fails Returns `io::Error` if writing to `w` or reading the underlying `.file` fails.
 pub fn Response.write_to<ref W: io::Write>(
@@ -446,11 +498,19 @@ pub fn Response.write_to<ref W: io::Write>(
     }
 
     let no_body_status = self.status.code == 204 || self.status.code == 304 || (self.status.code >= 100 && self.status.code < 200);
+    let is_stream = match &self.body {
+        .stream { produce: _ } => true,
+        _ => false,
+    };
     let clen = self.content_length();
     if (!no_body_status) {
-        append_bytes(&mut head, "Content-Length: ".bytes());
-        push_u64_dec(&mut head, clen);
-        append_bytes(&mut head, "\r\n".bytes());
+        if (is_stream) {
+            append_bytes(&mut head, "Transfer-Encoding: chunked\r\n".bytes());
+        } else {
+            append_bytes(&mut head, "Content-Length: ".bytes());
+            push_u64_dec(&mut head, clen);
+            append_bytes(&mut head, "\r\n".bytes());
+        }
     }
     if (keep_alive) {
         append_bytes(&mut head, "Connection: keep-alive\r\n\r\n".bytes());
@@ -487,6 +547,30 @@ pub fn Response.write_to<ref W: io::Write>(
                 try io::write_all(w, &chunk[0..got]);
                 remaining -= got as u64;
             }
+            return ok();
+        },
+        .stream { produce } => {
+            var chunk_buf = ArrayList<u8>.new();
+            while (next_stream_chunk(produce, &mut chunk_buf)) {
+                if (!chunk_buf.is_empty()) {
+                    var chunk_head = ArrayList<u8>.new();
+                    push_usize_hex(&mut chunk_head, chunk_buf.len());
+                    append_bytes(&mut chunk_head, "\r\n".bytes());
+                    try io::write_all(w, chunk_head.as_slice());
+                    try io::write_all(w, chunk_buf.as_slice());
+                    try io::write_all(w, "\r\n".bytes());
+                    chunk_buf.clear();
+                }
+            }
+            if (!chunk_buf.is_empty()) {
+                var tail_head = ArrayList<u8>.new();
+                push_usize_hex(&mut tail_head, chunk_buf.len());
+                append_bytes(&mut tail_head, "\r\n".bytes());
+                try io::write_all(w, tail_head.as_slice());
+                try io::write_all(w, chunk_buf.as_slice());
+                try io::write_all(w, "\r\n".bytes());
+            }
+            try io::write_all(w, "0\r\n\r\n".bytes());
             return ok();
         },
     }

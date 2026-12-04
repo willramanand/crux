@@ -1,11 +1,12 @@
 /// Cross-platform HTTP/1.1 foundation (`Method`, `Status`, `Headers`, `Uri`, `Request`, `Response`,
-/// `HttpReader`, `App`, `RequestContext`, `ServerLimits`).
+/// `HttpReader`, `App`, `RequestContext`, `ServerLimits`, `ShutdownToken`, `ChunkProducer`).
 ///
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 ///
 /// Layer: os.
 module std::http;
 
+pub import std::http::message::ChunkProducer;
 pub import std::http::message::Request;
 pub import std::http::message::Response;
 pub import std::http::message::ResponseBody;
@@ -19,6 +20,7 @@ pub import std::http::router::PipelineStage;
 pub import std::http::router::RequestContext;
 pub import std::http::router::RouteMeta;
 pub import std::http::router::RouteTemplate;
+pub import std::http::router::ShutdownToken;
 pub import std::http::types::Header;
 pub import std::http::types::Headers;
 pub import std::http::types::HttpError;
