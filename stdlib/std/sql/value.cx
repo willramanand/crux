@@ -16,29 +16,15 @@ import std::string::StringView;
 import std::string::view::Text;
 
 /// Target SQL dialect controlling identifier quoting and pagination SQL generation.
-pub enum Dialect impl Eq {
+pub enum Dialect: u8 {
     /// Embedded SQLite3 (`"ident"`, `LIMIT ? OFFSET ?`).
-    sqlite,
+    sqlite = 0,
     /// Microsoft SQL Server via ODBC (`[ident]`, `ORDER BY ... OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`).
     mssql,
     /// PostgreSQL via ODBC (`"ident"`, `LIMIT ? OFFSET ?`).
     postgres,
     /// MySQL / MariaDB via ODBC (`` `ident` ``, `LIMIT ? OFFSET ?`).
     mysql,
-}
-
-fn Dialect.tag(self: &Self): u8 {
-    return match *self {
-        .sqlite => 0,
-        .mssql => 1,
-        .postgres => 2,
-        .mysql => 3,
-    };
-}
-
-/// Equality check for `Dialect`.
-pub fn Dialect.eq(self: &Self, other: &Self): bool {
-    return self.tag() == other.tag();
 }
 
 /// Quotes a SQL identifier (`table` or `column`) according to `self`, escaping embedded quotes.
@@ -99,6 +85,21 @@ pub ref struct Column {
 /// Causes `decode_row<T>` to fail with `SqlErrorKind.extra_column` when unmapped columns appear.
 @meta::annotation("struct")
 pub struct DenyExtraColumns {}
+
+/// Marks a database-generated field (for example an `INTEGER PRIMARY KEY` identity column)
+/// skipped by `table::insert_auto`.
+@meta::annotation("field")
+pub struct AutoIncrement {}
+
+/// Decodes an integer-backed fieldless enum from a SQL cell via its backing integer `I` and `from_raw`.
+/// @fails SqlError if the cell cannot decode to `I` or `from_raw(raw)` returns `null`.
+pub fn decode_enum<E, I: SqlDecode, F: Fn(I): E?>(val: &SqlValue, from_raw: F): E fails SqlError {
+    let raw = try I.from_sql(val);
+    if let parsed = from_raw(move raw) {
+        return ok(move parsed);
+    }
+    return err(SqlError.with_detail(.type_mismatch, 0, "invalid enum discriminant"));
+}
 
 /// Normalized cell value read from a database result set.
 pub enum SqlValue {

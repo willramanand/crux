@@ -10,9 +10,9 @@ import std::string::StringView;
 import std::string::view::Text;
 
 /// Portable SQL failure category; driver-specific details remain on `SqlError`.
-pub enum SqlErrorKind impl Eq {
+pub enum SqlErrorKind: u8 {
     /// Expected result column was absent from the row.
-    missing_column,
+    missing_column = 0,
     /// Unexpected extra column while `@sql::DenyExtraColumns` is active.
     extra_column,
     /// Database returned `NULL` for a non-nullable struct field.
@@ -45,33 +45,8 @@ pub enum SqlErrorKind impl Eq {
     transaction_closed,
     /// Caller supplied invalid query or connection arguments.
     invalid_argument,
-}
-
-fn SqlErrorKind.tag(self: &Self): u8 {
-    return match *self {
-        .missing_column => 0,
-        .extra_column => 1,
-        .unexpected_null => 2,
-        .narrowing_overflow => 3,
-        .type_mismatch => 4,
-        .multiple_rows => 5,
-        .not_found => 6,
-        .missing_table_metadata => 7,
-        .unknown_field => 8,
-        .unfiltered_update => 9,
-        .unfiltered_delete => 10,
-        .unsupported_dialect_feature => 11,
-        .driver_unavailable => 12,
-        .sqlite_error => 13,
-        .odbc_error => 14,
-        .transaction_closed => 15,
-        .invalid_argument => 16,
-    };
-}
-
-/// Equality check for `SqlErrorKind`.
-pub fn SqlErrorKind.eq(self: &Self, other: &Self): bool {
-    return self.tag() == other.tag();
+    /// Timed out waiting for an available connection from a `sql::Pool`.
+    pool_timeout,
 }
 
 /// Returns a stable human-readable summary for `kind`.
@@ -94,6 +69,7 @@ pub fn SqlErrorKind.summary(self: &Self): StringView {
         .odbc_error => "ODBC driver error",
         .transaction_closed => "transaction already committed or rolled back",
         .invalid_argument => "invalid SQL argument",
+        .pool_timeout => "timed out waiting for a pooled database connection",
     };
 }
 
