@@ -41,6 +41,9 @@ pub c struct bignum_st {
     pub flags: c_int;
 }
 
+/// Binding of the C type `X509_VERIFY_PARAM`.
+pub c opaque X509_VERIFY_PARAM;
+
 /// Binding of the C type `X509_CRL`.
 pub c opaque X509_CRL;
 
@@ -386,6 +389,9 @@ pub type X509 = x509_st;
 /// Binding of the C type `X509_STORE_CTX`.
 pub c opaque X509_STORE_CTX;
 
+/// Binding of the C type `X509_STORE`.
+pub c opaque X509_STORE;
+
 /// Binding of the C function `ERR_get_error`.
 @link::name("crux_aws_lc_5_12_ERR_get_error")
 pub extern C fn ERR_get_error(): u32;
@@ -725,6 +731,18 @@ pub extern C fn BIO_new(method: (const BIO_METHOD*)?): BIO*?;
 @link::name("crux_aws_lc_5_12_BIO_free")
 pub extern C fn BIO_free(bio: BIO*?): c_int;
 
+/// Binding of the C function `BIO_read`.
+@link::name("crux_aws_lc_5_12_BIO_read")
+pub extern C fn BIO_read(bio: BIO*?, data: void*?, len: c_int): c_int;
+
+/// Binding of the C function `BIO_write`.
+@link::name("crux_aws_lc_5_12_BIO_write")
+pub extern C fn BIO_write(bio: BIO*?, data: (const void*)?, len: c_int): c_int;
+
+/// Binding of the C function `BIO_pending`.
+@link::name("crux_aws_lc_5_12_BIO_pending")
+pub extern C fn BIO_pending(bio: (const BIO*)?): c_size;
+
 /// Binding of the C function `BIO_s_mem`.
 @link::name("crux_aws_lc_5_12_BIO_s_mem")
 pub extern C fn BIO_s_mem(): (const BIO_METHOD*)?;
@@ -736,6 +754,10 @@ pub extern C fn BIO_new_mem_buf(buf: (const void*)?, len: ossl_ssize_t): BIO*?;
 /// Binding of the C function `BIO_mem_contents`.
 @link::name("crux_aws_lc_5_12_BIO_mem_contents")
 pub extern C fn BIO_mem_contents(bio: (const BIO*)?, out_contents: (const u8*)*?, out_len: c_size*?): c_int;
+
+/// Binding of the C function `BIO_set_mem_eof_return`.
+@link::name("crux_aws_lc_5_12_BIO_set_mem_eof_return")
+pub extern C fn BIO_set_mem_eof_return(bio: BIO*?, eof_value: c_int): c_int;
 
 /// Binding of the C function `BN_free`.
 @link::name("crux_aws_lc_5_12_BN_free")
@@ -828,6 +850,10 @@ pub extern C fn CRYPTO_BUFFER_data(buf: (const CRYPTO_BUFFER*)?): (const u8*)?;
 @link::name("crux_aws_lc_5_12_CRYPTO_BUFFER_len")
 pub extern C fn CRYPTO_BUFFER_len(buf: (const CRYPTO_BUFFER*)?): c_size;
 
+/// Binding of the C function `X509_up_ref`.
+@link::name("crux_aws_lc_5_12_X509_up_ref")
+pub extern C fn X509_up_ref(x509: X509*?): c_int;
+
 /// Binding of the C function `X509_free`.
 @link::name("crux_aws_lc_5_12_X509_free")
 pub extern C fn X509_free(x509: X509*?);
@@ -908,6 +934,30 @@ pub extern C fn X509_NAME_add_entry_by_txt(name: X509_NAME*?, field: (const c_ch
 @link::name("crux_aws_lc_5_12_X509_EXTENSION_free")
 pub extern C fn X509_EXTENSION_free(ex: X509_EXTENSION*?);
 
+/// Binding of the C function `X509_STORE_add_cert`.
+@link::name("crux_aws_lc_5_12_X509_STORE_add_cert")
+pub extern C fn X509_STORE_add_cert(store: X509_STORE*?, x509: X509*?): c_int;
+
+/// Binding of the C function `X509_STORE_set_flags`.
+@link::name("crux_aws_lc_5_12_X509_STORE_set_flags")
+pub extern C fn X509_STORE_set_flags(store: X509_STORE*?, flags: c_ulong): c_int;
+
+/// Binding of the C function `X509_verify_cert_error_string`.
+@link::name("crux_aws_lc_5_12_X509_verify_cert_error_string")
+pub extern C fn X509_verify_cert_error_string(err: c_long): (const c_char*)?;
+
+/// Binding of the C function `X509_VERIFY_PARAM_set1_host`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set1_host")
+pub extern C fn X509_VERIFY_PARAM_set1_host(param: X509_VERIFY_PARAM*?, name: (const c_char*)?, name_len: c_size): c_int;
+
+/// Binding of the C function `X509_VERIFY_PARAM_set_hostflags`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set_hostflags")
+pub extern C fn X509_VERIFY_PARAM_set_hostflags(param: X509_VERIFY_PARAM*?, flags: c_uint);
+
+/// Binding of the C function `X509_VERIFY_PARAM_set1_ip_asc`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set1_ip_asc")
+pub extern C fn X509_VERIFY_PARAM_set1_ip_asc(param: X509_VERIFY_PARAM*?, ipasc: (const c_char*)?): c_int;
+
 /// Binding of the C function `X509_digest`.
 @link::name("crux_aws_lc_5_12_X509_digest")
 pub extern C fn X509_digest(x509: (const X509*)?, md: (const EVP_MD*)?, out: u8*?, out_len: c_uint*?): c_int;
@@ -968,6 +1018,34 @@ pub extern C fn SSL_set_connect_state(ssl: SSL*?);
 @link::name("crux_aws_lc_5_12_SSL_set_accept_state")
 pub extern C fn SSL_set_accept_state(ssl: SSL*?);
 
+/// Binding of the C function `SSL_set_bio`.
+@link::name("crux_aws_lc_5_12_SSL_set_bio")
+pub extern C fn SSL_set_bio(ssl: SSL*?, rbio: BIO*?, wbio: BIO*?);
+
+/// Binding of the C function `SSL_do_handshake`.
+@link::name("crux_aws_lc_5_12_SSL_do_handshake")
+pub extern C fn SSL_do_handshake(ssl: SSL*?): c_int;
+
+/// Binding of the C function `SSL_read`.
+@link::name("crux_aws_lc_5_12_SSL_read")
+pub extern C fn SSL_read(ssl: SSL*?, buf: void*?, num: c_int): c_int;
+
+/// Binding of the C function `SSL_pending`.
+@link::name("crux_aws_lc_5_12_SSL_pending")
+pub extern C fn SSL_pending(ssl: (const SSL*)?): c_int;
+
+/// Binding of the C function `SSL_write`.
+@link::name("crux_aws_lc_5_12_SSL_write")
+pub extern C fn SSL_write(ssl: SSL*?, buf: (const void*)?, num: c_int): c_int;
+
+/// Binding of the C function `SSL_shutdown`.
+@link::name("crux_aws_lc_5_12_SSL_shutdown")
+pub extern C fn SSL_shutdown(ssl: SSL*?): c_int;
+
+/// Binding of the C function `SSL_get_error`.
+@link::name("crux_aws_lc_5_12_SSL_get_error")
+pub extern C fn SSL_get_error(ssl: (const SSL*)?, ret_code: c_int): c_int;
+
 /// Binding of the C function `SSL_CTX_set_min_proto_version`.
 @link::name("crux_aws_lc_5_12_SSL_CTX_set_min_proto_version")
 pub extern C fn SSL_CTX_set_min_proto_version(ctx: SSL_CTX*?, version: u16): c_int;
@@ -992,6 +1070,14 @@ pub extern C fn SSL_version(ssl: (const SSL*)?): c_int;
 @link::name("crux_aws_lc_5_12_SSL_CTX_set_options")
 pub extern C fn SSL_CTX_set_options(ctx: SSL_CTX*?, options: u32): u32;
 
+/// Binding of the C function `SSL_CTX_set_mode`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_mode")
+pub extern C fn SSL_CTX_set_mode(ctx: SSL_CTX*?, mode: u32): u32;
+
+/// Binding of the C function `SSL_set_mode`.
+@link::name("crux_aws_lc_5_12_SSL_set_mode")
+pub extern C fn SSL_set_mode(ssl: SSL*?, mode: u32): u32;
+
 /// Binding of the C function `SSL_CTX_use_certificate`.
 @link::name("crux_aws_lc_5_12_SSL_CTX_use_certificate")
 pub extern C fn SSL_CTX_use_certificate(ctx: SSL_CTX*?, x509: X509*?): c_int;
@@ -999,6 +1085,14 @@ pub extern C fn SSL_CTX_use_certificate(ctx: SSL_CTX*?, x509: X509*?): c_int;
 /// Binding of the C function `SSL_CTX_use_PrivateKey`.
 @link::name("crux_aws_lc_5_12_SSL_CTX_use_PrivateKey")
 pub extern C fn SSL_CTX_use_PrivateKey(ctx: SSL_CTX*?, pkey: EVP_PKEY*?): c_int;
+
+/// Binding of the C function `SSL_CTX_add1_chain_cert`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_add1_chain_cert")
+pub extern C fn SSL_CTX_add1_chain_cert(ctx: SSL_CTX*?, x509: X509*?): c_int;
+
+/// Binding of the C function `SSL_CTX_add_extra_chain_cert`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_add_extra_chain_cert")
+pub extern C fn SSL_CTX_add_extra_chain_cert(ctx: SSL_CTX*?, x509: X509*?): c_int;
 
 /// Binding of the C function `SSL_CTX_check_private_key`.
 @link::name("crux_aws_lc_5_12_SSL_CTX_check_private_key")
@@ -1034,6 +1128,34 @@ pub c enum ssl_verify_result_t: c_uint {
 /// Binding of the C function `SSL_CTX_set_custom_verify`.
 @link::name("crux_aws_lc_5_12_SSL_CTX_set_custom_verify")
 pub extern C fn SSL_CTX_set_custom_verify(ctx: SSL_CTX*?, mode: c_int, callback: (extern C fn(SSL*?, u8*?): ssl_verify_result_t)?);
+
+/// Binding of the C function `SSL_set1_host`.
+@link::name("crux_aws_lc_5_12_SSL_set1_host")
+pub extern C fn SSL_set1_host(ssl: SSL*?, hostname: (const c_char*)?): c_int;
+
+/// Binding of the C function `SSL_CTX_set_verify_depth`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_verify_depth")
+pub extern C fn SSL_CTX_set_verify_depth(ctx: SSL_CTX*?, depth: c_int);
+
+/// Binding of the C function `SSL_get0_param`.
+@link::name("crux_aws_lc_5_12_SSL_get0_param")
+pub extern C fn SSL_get0_param(ssl: SSL*?): X509_VERIFY_PARAM*?;
+
+/// Binding of the C function `SSL_CTX_get_cert_store`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_get_cert_store")
+pub extern C fn SSL_CTX_get_cert_store(ctx: (const SSL_CTX*)?): X509_STORE*?;
+
+/// Binding of the C function `SSL_CTX_set_default_verify_paths`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_set_default_verify_paths")
+pub extern C fn SSL_CTX_set_default_verify_paths(ctx: SSL_CTX*?): c_int;
+
+/// Binding of the C function `SSL_CTX_load_verify_locations`.
+@link::name("crux_aws_lc_5_12_SSL_CTX_load_verify_locations")
+pub extern C fn SSL_CTX_load_verify_locations(ctx: SSL_CTX*?, ca_file: (const c_char*)?, ca_dir: (const c_char*)?): c_int;
+
+/// Binding of the C function `SSL_get_verify_result`.
+@link::name("crux_aws_lc_5_12_SSL_get_verify_result")
+pub extern C fn SSL_get_verify_result(ssl: (const SSL*)?): c_long;
 
 /// Binding of the C function `SSL_set_tlsext_host_name`.
 @link::name("crux_aws_lc_5_12_SSL_set_tlsext_host_name")

@@ -3,6 +3,8 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+- **`std::net::tcp` & `std::net::tls` Complete (2026-12-04):**
+  - Cross-platform `std::net::tcp` (`TcpListener`, `TcpStream`, `TcpOptions`, `Shutdown`, `resolve_host`, timeouts, non-blocking + `OsReactor` readiness) and standalone TLS 1.2/1.3 `std::net::tls` (`Identity`, `Trust.{system, from_ca_pem, pinned_one, pinned_many}`, `ServerContext`, `ClientContext`, `TlsStream<S: io::Read + io::Write>`, OS trust store via Win32 `crypt32` / POSIX verify paths, SNI + hostname/IP SAN verification, ALPN) over vendored `AWS-LC` 5.12.0 (`libssl` + `libcrypto`).
 - **`std::sql` & `std::sql::table` Complete (Design A, 2026-12-04):**
   - Vendored native SQLite 3.54.1 (`third_party/vendor/sqlite`, prefixed `crux_sqlite_3_54_*`, `std::sys::vendor::sqlite`) + dynamic ODBC 3.8 driver bridge (`std::sql::odbc` via `std::dylib`), unified `Connection` + RAII auto-rollback `Tx` + shared `SqlExecutor`, `const for` `decode_row<T>` with checked narrowing and `Option<T>` NULL handling, and `std::sql::table` (`find`, `SelectQuery<T>`, `UpdateQuery<T>`, `DeleteQuery<T>`, `exec_update_all` / `exec_delete_all` explicit guards, SQLite/MSSQL/PostgreSQL/MySQL dialect SQL generation).
 - **`std::collection::{Store, Handle}` Complete (`R5.11`, 2026-12-04):**

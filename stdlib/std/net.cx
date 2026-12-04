@@ -1,6 +1,7 @@
 /// Networking primitives (`docs/architecture/vortex-net-crypto.md`).
 ///
-/// Layer: os (re-exports core address types from `std::net::addr` and UDP sockets from `std::net::udp`).
+/// Layer: os (re-exports core address types from `std::net::addr`, UDP from `std::net::udp`,
+/// TCP from `std::net::tcp`, and standalone TLS streams from `std::net::tls`).
 module std::net;
 
 pub import std::net::addr::AddrParseError;
@@ -8,6 +9,23 @@ pub import std::net::addr::IpAddr;
 pub import std::net::addr::Ipv4Addr;
 pub import std::net::addr::Ipv6Addr;
 pub import std::net::addr::SocketAddr;
+pub import std::net::tcp::Shutdown;
+pub import std::net::tcp::TcpListener;
+pub import std::net::tcp::TcpListenerReadable;
+pub import std::net::tcp::TcpOptions;
+pub import std::net::tcp::TcpReadable;
+pub import std::net::tcp::TcpStream;
+pub import std::net::tcp::resolve_host;
+pub import std::net::tls::ClientConfig;
+pub import std::net::tls::ClientContext;
+pub import std::net::tls::Identity;
+pub import std::net::tls::ProtocolVersion;
+pub import std::net::tls::ServerConfig;
+pub import std::net::tls::ServerContext;
+pub import std::net::tls::TlsError;
+pub import std::net::tls::TlsErrorKind;
+pub import std::net::tls::TlsStream;
+pub import std::net::tls::Trust;
 pub import std::net::udp::Batch;
 pub import std::net::udp::Ecn;
 pub import std::net::udp::Readable;

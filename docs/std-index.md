@@ -79,13 +79,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (34 items, `stdlib/std/meta.cx`)
-- `std::net` (11 items, `stdlib/std/net.cx`)
+- `std::net` (28 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::quic` (18 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (11 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (24 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
+- `std::net::tcp` (34 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tls` (52 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (22 items, `stdlib/std/net/udp.cx`)
 - `std::ops` (35 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
@@ -2760,6 +2762,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ipv4Addr` | re-export | `pub import std::net::addr::Ipv4Addr` |  |
 | `Ipv6Addr` | re-export | `pub import std::net::addr::Ipv6Addr` |  |
 | `SocketAddr` | re-export | `pub import std::net::addr::SocketAddr` |  |
+| `Shutdown` | re-export | `pub import std::net::tcp::Shutdown` |  |
+| `TcpListener` | re-export | `pub import std::net::tcp::TcpListener` |  |
+| `TcpListenerReadable` | re-export | `pub import std::net::tcp::TcpListenerReadable` |  |
+| `TcpOptions` | re-export | `pub import std::net::tcp::TcpOptions` |  |
+| `TcpReadable` | re-export | `pub import std::net::tcp::TcpReadable` |  |
+| `TcpStream` | re-export | `pub import std::net::tcp::TcpStream` |  |
+| `resolve_host` | re-export | `pub import std::net::tcp::resolve_host` |  |
+| `ClientConfig` | re-export | `pub import std::net::tls::ClientConfig` |  |
+| `ClientContext` | re-export | `pub import std::net::tls::ClientContext` |  |
+| `Identity` | re-export | `pub import std::net::tls::Identity` |  |
+| `ProtocolVersion` | re-export | `pub import std::net::tls::ProtocolVersion` |  |
+| `ServerConfig` | re-export | `pub import std::net::tls::ServerConfig` |  |
+| `ServerContext` | re-export | `pub import std::net::tls::ServerContext` |  |
+| `TlsError` | re-export | `pub import std::net::tls::TlsError` |  |
+| `TlsErrorKind` | re-export | `pub import std::net::tls::TlsErrorKind` |  |
+| `TlsStream` | re-export | `pub import std::net::tls::TlsStream` |  |
+| `Trust` | re-export | `pub import std::net::tls::Trust` |  |
 | `Batch` | re-export | `pub import std::net::udp::Batch` |  |
 | `Ecn` | re-export | `pub import std::net::udp::Ecn` |  |
 | `Readable` | re-export | `pub import std::net::udp::Readable` |  |
@@ -2951,6 +2970,102 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerConfig.new` | fn | `pub fn ServerConfig.new(identity: Identity, alpn: Slice<StringView>): Self fails Error` | Builds a `ServerConfig` with default `TransportLimits` and unspecified bind address. |
 | `ClientConfig` | struct | `pub struct ClientConfig` | QUIC client configuration. |
 | `ClientConfig.new` | fn | `pub fn ClientConfig.new(trust: Trust, alpn: Slice<StringView>): Self fails Error` | Builds a `ClientConfig` with default `TransportLimits` and unspecified local address. |
+
+## `std::net::tcp`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Shutdown` | enum | `pub enum Shutdown impl Eq` | Which half (or both halves) of a TCP stream to shut down. |
+| `Shutdown.Eq.eq` | fn | `pub fn Shutdown.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Shutdown`. |
+| `TcpOptions` | struct | `pub struct TcpOptions` | Configuration options for binding a `TcpListener`. |
+| `TcpOptions.default` | fn | `pub fn TcpOptions.default(): Self` | Default TCP listener options (`nodelay: true`, `reuse_addr: true`, `dual_stack: true`, `backlog: 128`, `nonblocking: false`). |
+| `resolve_host` | fn | `pub fn resolve_host(host: StringView, port: u16): ArrayList<SocketAddr> fails io::Error` | Resolves a hostname or literal IP address and `port` into candidate TCP `SocketAddr` values. |
+| `TcpListener` | struct | `pub struct TcpListener impl unsafe Transfer` | A listening TCP socket accepting incoming connections. |
+| `TcpListener` | struct | `pub struct TcpListener impl unsafe Transfer` | A listening TCP socket accepting incoming connections. |
+| `TcpListener.bind` | fn | `pub fn TcpListener.bind(addr: SocketAddr): Self fails io::Error` | Binds a TCP listener to `addr` with `TcpOptions.default()`. |
+| `TcpListener.bind_with` | fn | `pub fn TcpListener.bind_with(addr: SocketAddr, options: TcpOptions): Self fails io::Error` | Binds a TCP listener to `addr` configured with `options`. |
+| `TcpListener.local_addr` | fn | `pub fn TcpListener.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local bound `SocketAddr` of this listener. |
+| `TcpListener.set_nonblocking` | fn | `pub fn TcpListener.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this listener. |
+| `TcpListener.accept` | fn | `pub fn TcpListener.accept(self: &Self): (TcpStream, SocketAddr) fails io::Error` | Accepts an incoming TCP connection and returns `(stream, peer_addr)`. |
+| `TcpListenerReadable` | ref struct | `pub ref struct TcpListenerReadable impl task::Operation` | Async operation leaf waiting for `TcpListener` to become ready to accept a connection. |
+| `TcpListener.readable` | fn | `pub fn TcpListener.readable(self: &Self): TcpListenerReadable from self` | Returns a `TcpListenerReadable` operation borrowing `self` for use with `OsReactor`. |
+| `TcpListenerReadable.poll` | fn | `pub fn TcpListenerReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls listener readiness; registers the underlying wait handle with `cx`'s reactor if pending. |
+| `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
+| `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
+| `TcpStream.connect` | fn | `pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error` | Opens a TCP connection to `addr` without a custom connect timeout. |
+| `TcpStream.connect_timeout` | fn | `pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error` | Opens a TCP connection to `addr`, failing with `ErrorKind.timed_out` if the handshake does not complete within `timeout`. |
+| `TcpStream.connect_host` | fn | `pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error` | Resolves `host` and connects to the first reachable address on `port`. |
+| `TcpStream.local_addr` | fn | `pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
+| `TcpStream.peer_addr` | fn | `pub fn TcpStream.peer_addr(self: &Self): SocketAddr fails io::Error` | Returns the remote peer's `SocketAddr`. |
+| `TcpStream.set_nodelay` | fn | `pub fn TcpStream.set_nodelay(self: &Self, nodelay: bool) fails io::Error` | Enables or disables `TCP_NODELAY` (disabling Nagle coalescing). |
+| `TcpStream.set_read_timeout` | fn | `pub fn TcpStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`. |
+| `TcpStream.set_write_timeout` | fn | `pub fn TcpStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`. |
+| `TcpStream.set_nonblocking` | fn | `pub fn TcpStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this stream. |
+| `TcpStream.shutdown` | fn | `pub fn TcpStream.shutdown(self: &Self, how: Shutdown) fails io::Error` | Shuts down the read, write, or both halves of the TCP connection. |
+| `TcpStream.peek` | fn | `pub fn TcpStream.peek(self: &Self, buf: SliceMut<u8>): usize fails io::Error` | Peeks incoming bytes into `buf` without removing them from the socket receive queue. |
+| `TcpStream.read` | fn | `pub fn TcpStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads incoming bytes into `buf`; returns `0` at peer end-of-stream or for an empty buffer. |
+| `TcpStream.write` | fn | `pub fn TcpStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Writes a prefix of `bytes` to the socket and returns how many bytes were accepted. |
+| `TcpStream.flush` | fn | `pub fn TcpStream.flush(self: &mut Self) fails io::Error` | Flushes buffered outgoing data (no-op for unbuffered kernel TCP sockets). |
+| `TcpReadable` | ref struct | `pub ref struct TcpReadable impl task::Operation` | Async operation leaf waiting for `TcpStream` to become readable on `task::Context.reactor`. |
+| `TcpStream.readable` | fn | `pub fn TcpStream.readable(self: &Self): TcpReadable from self` | Returns a `TcpReadable` operation borrowing `self` for use with `OsReactor`. |
+| `TcpReadable.poll` | fn | `pub fn TcpReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls stream readability; registers the underlying wait handle with `cx`'s reactor if pending. |
+
+## `std::net::tls`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TLS1_3_VERSION:` | const | `pub const TLS1_3_VERSION: u16 = 0x0304` | TLS 1.3 protocol version constant (`0x0304`). |
+| `TLS1_2_VERSION:` | const | `pub const TLS1_2_VERSION: u16 = 0x0303` | TLS 1.2 protocol version constant (`0x0303`). |
+| `ProtocolVersion` | enum | `pub enum ProtocolVersion impl Eq` | TLS protocol version selection bounds. |
+| `ProtocolVersion.eq` | fn | `pub fn ProtocolVersion.eq(self: &Self, other: &Self): bool` | Equality check for `ProtocolVersion`. |
+| `TlsErrorKind` | enum | `pub enum TlsErrorKind impl Eq` | Portable TLS error categories. |
+| `TlsErrorKind.eq` | fn | `pub fn TlsErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `TlsErrorKind`. |
+| `TlsError` | struct | `pub struct TlsError impl fmt::Describe` | Error returned by TLS configuration, handshake, and stream control calls. |
+| `TlsError.of` | fn | `pub fn TlsError.of(kind: TlsErrorKind): Self` | Constructs a `TlsError` with default text for `kind`. |
+| `TlsError.with_detail` | fn | `pub fn TlsError.with_detail(kind: TlsErrorKind, detail: StringView): Self` | Constructs a `TlsError` with a custom diagnostic `detail`. |
+| `TlsError.description` | fn | `pub fn TlsError.description(self: &Self): StringView` | Human-readable TLS error description for `$"{e}"` interpolation. |
+| `Identity` | struct | `pub struct Identity impl fmt::Describe, unsafe Transfer` | Server TLS identity holding a certificate chain and matching private key. |
+| `Identity.description` | fn | `pub fn Identity.description(self: &Self): StringView` | Redacted human-readable description (never exposes private key material). |
+| `Identity.cert_hash` | fn | `pub fn Identity.cert_hash(self: &Self): u8[32]` | Returns the SHA-256 digest of the leaf X.509 certificate DER bytes (for `Trust.pinned`). |
+| `Identity.cert_der` | fn | `pub fn Identity.cert_der(self: &Self): Slice<u8> from self` | Returns the DER-encoded leaf X.509 certificate bytes. |
+| `Identity.cert_pem` | fn | `pub fn Identity.cert_pem(self: &Self): ArrayList<u8> fails TlsError` | Exports the leaf X.509 certificate as PEM bytes. |
+| `Identity.self_signed` | fn | `pub fn Identity.self_signed(names: Slice<StringView>, validity: Duration): Identity fails TlsError` | Generates a P-256 EC key pair and self-signed end-entity X.509v3 certificate covering `names` (`CA:FALSE`, suitable for `Trust.pinned`). |
+| `Identity.self_signed_ca` | fn | `pub fn Identity.self_signed_ca(names: Slice<StringView>, validity: Duration): Identity fails TlsError` | Generates a P-256 self-signed X.509v3 certificate with `CA:TRUE` covering `names` (usable as a test/development trust anchor with `Trust.from_ca_pem`). |
+| `Identity.from_der` | fn | `pub fn Identity.from_der(cert_der: Slice<u8>, key_der: Slice<u8>): Identity fails TlsError` | Loads an `Identity` from DER-encoded X.509 certificate and unencrypted private key bytes, verifying that the key matches the certificate. |
+| `Identity.from_pem` | fn | `pub fn Identity.from_pem(cert_pem: Slice<u8>, key_pem: Slice<u8>): Identity fails TlsError` | Loads an `Identity` from PEM-encoded certificate chain bytes (leaf first, optional extra CA chain certificates following) and an unencrypted PEM private key. |
+| `Trust` | enum | `pub enum Trust` | Server certificate verification policy for `ClientConfig`. |
+| `Trust.system` | fn | `pub fn Trust.system(): Self` | Trust policy backed by the operating system's root certificate store. |
+| `Trust.from_ca_pem` | fn | `pub fn Trust.from_ca_pem(pem: Slice<u8>): Self` | Trust policy backed by a PEM-encoded CA certificate bundle. |
+| `Trust.pinned_one` | fn | `pub fn Trust.pinned_one(hash: u8[32]): Self` | Trust policy pinning a single leaf certificate SHA-256 hash. |
+| `Trust.pinned_many` | fn | `pub fn Trust.pinned_many(hashes: Slice<u8[32]>): Self` | Trust policy pinning any of `hashes` leaf certificate SHA-256 hashes. |
+| `ServerConfig` | struct | `pub struct ServerConfig` | TLS server configuration builder. |
+| `ServerConfig.new` | fn | `pub fn ServerConfig.new(identity: Identity): Self` | Creates a `ServerConfig` with `identity` supporting TLS 1.2 through TLS 1.3. |
+| `ServerConfig.with_alpn` | fn | `pub fn ServerConfig.with_alpn(self: Self, alpn: Slice<StringView>): Self fails TlsError` | Configures ALPN protocols offered in server preference order. |
+| `ServerConfig.with_min_version` | fn | `pub fn ServerConfig.with_min_version(self: Self, version: ProtocolVersion): Self` | Sets the minimum allowed TLS protocol version. |
+| `ServerConfig.with_max_version` | fn | `pub fn ServerConfig.with_max_version(self: Self, version: ProtocolVersion): Self` | Sets the maximum allowed TLS protocol version. |
+| `ClientConfig` | struct | `pub struct ClientConfig` | TLS client configuration builder. |
+| `ClientConfig.new` | fn | `pub fn ClientConfig.new(trust: Trust): Self` | Creates a `ClientConfig` using the specified `trust` policy and TLS 1.2..=1.3. |
+| `ClientConfig.system` | fn | `pub fn ClientConfig.system(): Self` | Creates a `ClientConfig` verifying against the OS trust store. |
+| `ClientConfig.with_alpn` | fn | `pub fn ClientConfig.with_alpn(self: Self, alpn: Slice<StringView>): Self fails TlsError` | Configures ALPN protocols offered to the server in preference order. |
+| `ClientConfig.with_min_version` | fn | `pub fn ClientConfig.with_min_version(self: Self, version: ProtocolVersion): Self` | Sets the minimum allowed TLS protocol version. |
+| `ClientConfig.with_max_version` | fn | `pub fn ClientConfig.with_max_version(self: Self, version: ProtocolVersion): Self` | Sets the maximum allowed TLS protocol version. |
+| `ServerContext` | struct | `pub struct ServerContext impl unsafe Transfer, unsafe Share` | Reusable server-side TLS configuration context (`SSL_CTX`). |
+| `ServerContext.new` | fn | `pub fn ServerContext.new(config: ServerConfig): Self fails TlsError` | Builds a reusable `ServerContext` from `config`. |
+| `ServerContext.accept` | fn | `pub fn ServerContext.accept<S: io::Read + io::Write>(self: &Self, stream: S): TlsStream<S> fails TlsError` | Accepts an inbound TLS handshake over `stream`, returning a ready `TlsStream<S>`. |
+| `ClientContext` | struct | `pub struct ClientContext impl unsafe Transfer, unsafe Share` | Reusable client-side TLS configuration context (`SSL_CTX` + trust policy). |
+| `ClientContext.new` | fn | `pub fn ClientContext.new(config: ClientConfig): Self fails TlsError` | Builds a reusable `ClientContext` from `config`. |
+| `ClientContext.connect` | fn | `pub fn ClientContext.connect<S: io::Read + io::Write>(self: &Self, server_name: StringView, stream: S ): TlsStream<S> fails TlsError` | Wraps `stream` in TLS and performs a client handshake verifying `server_name` (hostname SNI or IP SAN). |
+| `ClientContext.connect_tcp` | fn | `pub fn ClientContext.connect_tcp(self: &Self, host: StringView, port: u16): TlsStream<TcpStream> fails TlsError` | Connects via TCP to `host:port` and completes a TLS client handshake verifying `host`. |
+| `TlsStream` | struct | `pub struct TlsStream<S: io::Read + io::Write> impl io::Read, io::Write, io::Flush, unsafe Transfer` | Encrypted TLS stream wrapping an underlying byte stream `S: io::Read + io::Write`. |
+| `TlsStream.read` | fn | `pub fn TlsStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads decrypted plaintext into `buf`; returns `0` cleanly on TLS `close_notify`. |
+| `TlsStream.write` | fn | `pub fn TlsStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Encrypts and sends a prefix of `bytes`, flushing encrypted TLS records to the underlying stream. |
+| `TlsStream.flush` | fn | `pub fn TlsStream.flush(self: &mut Self) fails io::Error` | Flushes any pending encrypted TLS records and the underlying stream. |
+| `TlsStream.shutdown` | fn | `pub fn TlsStream.shutdown(self: &mut Self) fails TlsError` | Sends the TLS `close_notify` alert and flushes it to the underlying stream. |
+| `TlsStream.alpn_protocol` | fn | `pub fn TlsStream.alpn_protocol(self: &Self): String?` | Returns the negotiated ALPN protocol name, or `null` when none was negotiated. |
+| `TlsStream.protocol_version` | fn | `pub fn TlsStream.protocol_version(self: &Self): StringView` | Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`). |
+| `TlsStream.peer_cert_sha256` | fn | `pub fn TlsStream.peer_cert_sha256(self: &Self): u8[32]?` | Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available. |
+| `TlsStream.get_ref` | fn | `pub fn TlsStream.get_ref(self: &Self): &S from self` | Returns a shared reference to the underlying stream `S`. |
+| `TlsStream.get_mut` | fn | `pub fn TlsStream.get_mut(self: &mut Self): &mut S from self` | Returns a mutable reference to the underlying stream `S`. |
 
 ## `std::net::udp`
 
