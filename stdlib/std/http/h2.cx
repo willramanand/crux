@@ -1,0 +1,1118 @@
+/// HTTP/2 (`h2`) multiplexed server transport backed by vendored `nghttp2` (`std::sys::vendor::nghttp2`).
+///
+/// Maps multiplexed HTTP/2 streams onto `std::http::message::Request` and
+/// `std::http::message::Response` (including buffered bytes, `.file` streaming, and
+/// `Response.chunked` `.stream` producers), enforcing `ServerLimits` and cooperative shutdown
+/// via `GOAWAY`.
+///
+/// Layer: os.
+module std::http::h2;
+
+import std::collection::ArrayList;
+import std::http::message::ChunkProducer;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::message::ResponseBody;
+import std::http::types::Headers;
+import std::http::types::Method;
+import std::http::types::QueryParam;
+import std::http::types::ServerLimits;
+import std::http::types::Uri;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::io;
+import std::io::error::Error as IoError;
+import std::memory::core as memory;
+import std::string::String;
+import std::string::StringView;
+import std::sys::vendor::nghttp2;
+import std::time::Duration;
+import std::time::Instant;
+
+struct H2InboundStream {
+    stream_id: i32;
+    saw_method: bool;
+    saw_path: bool;
+    saw_scheme: bool;
+    saw_authority: bool;
+    saw_regular_header: bool;
+    method_str: String;
+    path_str: String;
+    authority_str: String;
+    headers: Headers;
+    header_count: usize;
+    header_bytes: usize;
+    body_buf: ArrayList<u8>;
+    err_status: u16;
+    err_detail: String;
+}
+
+fn H2InboundStream.new(stream_id: i32): Self {
+    return H2InboundStream {
+        stream_id: stream_id,
+        saw_method: false,
+        saw_path: false,
+        saw_scheme: false,
+        saw_authority: false,
+        saw_regular_header: false,
+        method_str: String.new(),
+        path_str: String.new(),
+        authority_str: String.new(),
+        headers: Headers.new(),
+        header_count: 0,
+        header_bytes: 0,
+        body_buf: ArrayList<u8>.new(),
+        err_status: 0,
+        err_detail: String.new(),
+    };
+}
+
+struct H2ReadyRequest {
+    stream_id: i32;
+    is_head: bool;
+    err_status: u16;
+    err_detail: String;
+    req: Request;
+}
+
+struct H2OutboundBody {
+    stream_id: i32;
+    body: ResponseBody;
+    offset: usize;
+    file_rem: u64;
+    pending: ArrayList<u8>;
+    pending_off: usize;
+    stream_eof: bool;
+}
+
+struct H2ConnState {
+    limits: ServerLimits;
+    remote_addr: String;
+    streams: ArrayList<H2InboundStream>;
+    completed: ArrayList<H2ReadyRequest>;
+    outbound_bodies: ArrayList<own H2OutboundBody>;
+}
+
+fn placeholder_request(): Request {
+    let fallback_uri = match Uri.parse("/") {
+        ok(u) => move u,
+        err(_) => Uri {
+            raw: String.from("/"),
+            path: String.from("/"),
+            raw_query: null,
+            query: ArrayList<QueryParam>.new(),
+        },
+    };
+    return Request {
+        method: .get,
+        raw_method: String.from("GET"),
+        uri: move fallback_uri,
+        version_major: 2,
+        version_minor: 0,
+        headers: Headers.new(),
+        path_params: ArrayList<QueryParam>.new(),
+        remote_addr: String.new(),
+        body_buf: ArrayList<u8>.new(),
+        body_loaded: true,
+    };
+}
+
+unsafe fn string_from_c_slice(ptr: (const u8*)?, len: usize): String? {
+    var out = ArrayList<u8>.new();
+    out.reserve(len);
+    if (len > 0) {
+        if let p = ptr {
+            unsafe {
+                var i: usize = 0;
+                while (i < len) {
+                    out.push(*p.add(i));
+                    i += 1;
+                }
+            }
+        }
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => move s,
+        err(_) => null,
+    };
+}
+
+fn ascii_lower_string(s: StringView): String {
+    let b = s.bytes();
+    var out = ArrayList<u8>.new();
+    out.reserve(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        var c = b[i];
+        if (c >= 65 && c <= 90) {
+            c = c + 32;
+        }
+        out.push(c);
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn has_uppercase_ascii(sv: StringView): bool {
+    let b = sv.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] >= 65 && b[i] <= 90) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn find_stream_index(streams: &ArrayList<H2InboundStream>, stream_id: i32): usize? {
+    var i: usize = 0;
+    while (i < (*streams).len()) {
+        if ((*streams)[i].stream_id == stream_id) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn remove_outbound_body(state: &mut H2ConnState, stream_id: i32) {
+    var i: usize = 0;
+    while (i < state.outbound_bodies.len()) {
+        if ((*state.outbound_bodies[i]).stream_id == stream_id) {
+            discard state.outbound_bodies.swap_remove(i);
+            return;
+        }
+        i += 1;
+    }
+}
+
+fn fail_stream(st: &mut H2InboundStream, status: u16, detail: StringView) {
+    if (st.err_status == 0) {
+        st.err_status = status;
+        st.err_detail = String.from(detail);
+    }
+}
+
+fn finalize_stream(state: &mut H2ConnState, idx: usize) {
+    var st = state.streams.swap_remove(idx);
+    if (st.err_status != 0) {
+        state.completed.push(
+            H2ReadyRequest {
+                stream_id: st.stream_id,
+                is_head: false,
+                err_status: st.err_status,
+                err_detail: move st.err_detail,
+                req: placeholder_request(),
+            }
+        );
+        return;
+    }
+    if (!st.saw_method || !st.saw_scheme || !st.saw_path || st.path_str.is_empty()) {
+        state.completed.push(
+            H2ReadyRequest {
+                stream_id: st.stream_id,
+                is_head: false,
+                err_status: 400,
+                err_detail: String.from("Missing required HTTP/2 pseudo-header"),
+                req: placeholder_request(),
+            }
+        );
+        return;
+    }
+    let parsed_uri = match Uri.parse(st.path_str.view()) {
+        ok(u) => move u,
+        err(e) => {
+            state.completed.push(
+                H2ReadyRequest {
+                    stream_id: st.stream_id,
+                    is_head: false,
+                    err_status: 400,
+                    err_detail: String.from(e.description()),
+                    req: placeholder_request(),
+                }
+            );
+            return;
+        },
+    };
+    if (st.saw_authority && !st.headers.contains("host")) {
+        discard st.headers.set("host", st.authority_str.view());
+    }
+    let m = Method.parse(st.method_str.view());
+    let is_head = m == Method.head;
+    let req = Request {
+        method: m,
+        raw_method: move st.method_str,
+        uri: move parsed_uri,
+        version_major: 2,
+        version_minor: 0,
+        headers: move st.headers,
+        path_params: ArrayList<QueryParam>.new(),
+        remote_addr: String.from(state.remote_addr.view()),
+        body_buf: move st.body_buf,
+        body_loaded: true,
+    };
+    state.completed.push(
+        H2ReadyRequest {
+            stream_id: st.stream_id,
+            is_head: is_head,
+            err_status: 0,
+            err_detail: String.new(),
+            req: move req,
+        }
+    );
+}
+
+fn state_from_user(user_data: void*?): H2ConnState*? {
+    if let p = user_data {
+        unsafe {
+            return memory::transmute<H2ConnState*>(p);
+        }
+    }
+    return null;
+}
+
+extern C fn h2_on_begin_headers(
+    session: nghttp2::nghttp2_session*?,
+    frame: (const nghttp2::nghttp2_frame*)?,
+    user_data: void*?
+): c_int {
+    discard session;
+    if let sp = state_from_user(user_data) {
+        if let fp = frame {
+            unsafe {
+                let ftype = (*fp).hd.type_ as c_uint;
+                let cat = (*fp).headers.cat.raw();
+                if (ftype == nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() && cat == nghttp2::nghttp2_headers_category.NGHTTP2_HCAT_REQUEST.raw()) {
+                    let state = &mut *sp;
+                    let sid = (*fp).hd.stream_id;
+                    if (find_stream_index(&state.streams, sid) == null) {
+                        state.streams.push(H2InboundStream.new(sid));
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn h2_on_header(
+    session: nghttp2::nghttp2_session*?,
+    frame: (const nghttp2::nghttp2_frame*)?,
+    name: (const u8*)?,
+    namelen: c_size,
+    value: (const u8*)?,
+    valuelen: c_size,
+    flags: u8,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard flags;
+    if let sp = state_from_user(user_data) {
+        if let fp = frame {
+            unsafe {
+                let ftype = (*fp).hd.type_ as c_uint;
+                let cat = (*fp).headers.cat.raw();
+                if (ftype != nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() || cat != nghttp2::nghttp2_headers_category.NGHTTP2_HCAT_REQUEST.raw()) {
+                    return 0;
+                }
+                let state = &mut *sp;
+                let sid = (*fp).hd.stream_id;
+                let idx_opt = find_stream_index(&state.streams, sid);
+                if (idx_opt == null) {
+                    return 0;
+                }
+                var idx: usize = 0;
+                if let iv = idx_opt {
+                    idx = iv;
+                }
+                let st = &mut state.streams[idx];
+                if (st.err_status != 0) {
+                    return 0;
+                }
+                let nlen = namelen as usize;
+                let vlen = valuelen as usize;
+                st.header_count += 1;
+                st.header_bytes += nlen + vlen;
+                if (st.header_count > state.limits.max_header_count || st.header_bytes > state.limits.max_header_bytes) {
+                    fail_stream(st, 431, "HTTP/2 request header fields exceed limits");
+                    return 0;
+                }
+                let name_opt = string_from_c_slice(name, nlen);
+                let val_opt = string_from_c_slice(value, vlen);
+                if (name_opt == null || val_opt == null) {
+                    fail_stream(st, 400, "Invalid UTF-8 in HTTP/2 header");
+                    return 0;
+                }
+                var nm = String.new();
+                if let ns = move name_opt {
+                    nm = move ns;
+                }
+                var vl = String.new();
+                if let vs = move val_opt {
+                    vl = move vs;
+                }
+                let nm_v = nm.view();
+                let vl_v = vl.view();
+                if (nm_v.starts_with(":")) {
+                    if (st.saw_regular_header) {
+                        fail_stream(st, 400, "Pseudo-header after regular HTTP/2 header");
+                        return 0;
+                    }
+                    if (eq_sv(nm_v, ":method")) {
+                        if (st.saw_method || vl.is_empty()) {
+                            fail_stream(st, 400, "Invalid or duplicate :method pseudo-header");
+                            return 0;
+                        }
+                        st.saw_method = true;
+                        st.method_str = move vl;
+                    } else if (eq_sv(nm_v, ":path")) {
+                        if (st.saw_path || vl.is_empty()) {
+                            fail_stream(st, 400, "Invalid or duplicate :path pseudo-header");
+                            return 0;
+                        }
+                        st.saw_path = true;
+                        st.path_str = move vl;
+                    } else if (eq_sv(nm_v, ":scheme")) {
+                        if (st.saw_scheme || vl.is_empty()) {
+                            fail_stream(st, 400, "Invalid or duplicate :scheme pseudo-header");
+                            return 0;
+                        }
+                        st.saw_scheme = true;
+                    } else if (eq_sv(nm_v, ":authority")) {
+                        if (st.saw_authority) {
+                            fail_stream(st, 400, "Duplicate :authority pseudo-header");
+                            return 0;
+                        }
+                        st.saw_authority = true;
+                        if (!is_valid_header_value(vl_v)) {
+                            fail_stream(st, 400, "Invalid :authority pseudo-header value");
+                            return 0;
+                        }
+                        st.authority_str = move vl;
+                    } else {
+                        fail_stream(st, 400, "Unsupported HTTP/2 pseudo-header");
+                    }
+                    return 0;
+                }
+                st.saw_regular_header = true;
+                if (has_uppercase_ascii(nm_v) || !is_valid_header_name(nm_v) || !is_valid_header_value(
+                    vl_v
+                )) {
+                    fail_stream(st, 400, "Invalid HTTP/2 header name or value");
+                    return 0;
+                }
+                if (eq_ascii_icase(nm_v, "connection") || eq_ascii_icase(nm_v, "keep-alive") || eq_ascii_icase(
+                    nm_v,
+                    "proxy-connection"
+                ) || eq_ascii_icase(nm_v, "transfer-encoding") || eq_ascii_icase(nm_v, "upgrade")) {
+                    fail_stream(st, 400, "Connection-specific header forbidden in HTTP/2");
+                    return 0;
+                }
+                discard st.headers.append(nm_v, vl_v);
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn h2_on_data_chunk_recv(
+    session: nghttp2::nghttp2_session*?,
+    flags: u8,
+    stream_id: i32,
+    data: (const u8*)?,
+    len: c_size,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard flags;
+    if let sp = state_from_user(user_data) {
+        unsafe {
+            let state = &mut *sp;
+            if let idx = find_stream_index(&state.streams, stream_id) {
+                let st = &mut state.streams[idx];
+                if (st.err_status != 0) {
+                    return 0;
+                }
+                let n = len as usize;
+                if (st.body_buf.len() + n > state.limits.max_body_bytes) {
+                    fail_stream(st, 413, "HTTP/2 request body exceeds max_body_bytes");
+                    return 0;
+                }
+                if (n > 0) {
+                    if let dp = data {
+                        var i: usize = 0;
+                        while (i < n) {
+                            st.body_buf.push(*dp.add(i));
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn h2_on_frame_recv(
+    session: nghttp2::nghttp2_session*?,
+    frame: (const nghttp2::nghttp2_frame*)?,
+    user_data: void*?
+): c_int {
+    discard session;
+    if let sp = state_from_user(user_data) {
+        if let fp = frame {
+            unsafe {
+                let state = &mut *sp;
+                let ftype = (*fp).hd.type_ as c_uint;
+                let flags = (*fp).hd.flags as c_uint;
+                let sid = (*fp).hd.stream_id;
+                let end_stream = (flags & nghttp2::nghttp2_flag.NGHTTP2_FLAG_END_STREAM.raw()) != 0;
+                if (end_stream) {
+                    let is_req_headers = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() && (*fp).headers.cat.raw() == nghttp2::nghttp2_headers_category.NGHTTP2_HCAT_REQUEST.raw();
+                    let is_data = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_DATA.raw();
+                    if (is_req_headers || is_data) {
+                        if let idx = find_stream_index(&state.streams, sid) {
+                            finalize_stream(state, idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+extern C fn h2_on_stream_close(
+    session: nghttp2::nghttp2_session*?,
+    stream_id: i32,
+    error_code: u32,
+    user_data: void*?
+): c_int {
+    discard session;
+    discard error_code;
+    if let sp = state_from_user(user_data) {
+        unsafe {
+            let state = &mut *sp;
+            if let idx = find_stream_index(&state.streams, stream_id) {
+                discard state.streams.swap_remove(idx);
+            }
+            remove_outbound_body(state, stream_id);
+        }
+    }
+    return 0;
+}
+
+fn next_stream_chunk(produce: &mut ChunkProducer, buf: &mut ArrayList<u8>): bool {
+    return (*produce)(buf);
+}
+
+unsafe fn read_outbound_body(
+    b: &mut H2OutboundBody,
+    buf: u8*?,
+    max_len: usize,
+    data_flags: u32*?
+): nghttp2::nghttp2_ssize {
+    unsafe {
+        match &mut b.body {
+            .empty => {
+                if let df = data_flags {
+                    *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                }
+                return 0 as nghttp2::nghttp2_ssize;
+            },
+            .bytes { data } => {
+                let total = (*data).len();
+                var rem: usize = 0;
+                if (b.offset < total) {
+                    rem = total - b.offset;
+                }
+                var copy_n = rem;
+                if (copy_n > max_len) {
+                    copy_n = max_len;
+                }
+                if (copy_n > 0) {
+                    if let dst = buf {
+                        var k: usize = 0;
+                        while (k < copy_n) {
+                            *dst.add(k) = (*data)[b.offset + k];
+                            k += 1;
+                        }
+                    }
+                    b.offset += copy_n;
+                }
+                if (b.offset >= total) {
+                    if let df = data_flags {
+                        *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                    }
+                }
+                return copy_n as nghttp2::nghttp2_ssize;
+            },
+            .file { file, content_len: _ } => {
+                if (b.file_rem == 0) {
+                    if let df = data_flags {
+                        *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                    }
+                    return 0 as nghttp2::nghttp2_ssize;
+                }
+                var want: usize = 16384;
+                if (max_len < want) {
+                    want = max_len;
+                }
+                if (b.file_rem < (want as u64)) {
+                    want = b.file_rem as usize;
+                }
+                if (want == 0) {
+                    return 0 as nghttp2::nghttp2_ssize;
+                }
+                var tmp: u8[16384] = [0; 16384];
+                match (*file).read(&mut tmp[0..want]) {
+                    ok(got) => {
+                        if (got == 0) {
+                            return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw() as nghttp2::nghttp2_ssize;
+                        }
+                        if let dst = buf {
+                            var k: usize = 0;
+                            while (k < got) {
+                                *dst.add(k) = tmp[k];
+                                k += 1;
+                            }
+                        }
+                        b.file_rem -= got as u64;
+                        if (b.file_rem == 0) {
+                            if let df = data_flags {
+                                *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                            }
+                        }
+                        return got as nghttp2::nghttp2_ssize;
+                    },
+                    err(_) => {
+                        return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw() as nghttp2::nghttp2_ssize;
+                    },
+                }
+            },
+            .stream { produce } => {
+                var empty_spins: usize = 0;
+                while (b.pending_off >= b.pending.len() && !b.stream_eof) {
+                    b.pending.clear();
+                    b.pending_off = 0;
+                    let more = next_stream_chunk(produce, &mut b.pending);
+                    if (!more) {
+                        b.stream_eof = true;
+                        break;
+                    }
+                    if (b.pending.is_empty()) {
+                        empty_spins += 1;
+                        if (empty_spins >= 64) {
+                            b.stream_eof = true;
+                            break;
+                        }
+                    }
+                }
+                var avail: usize = 0;
+                if (b.pending_off < b.pending.len()) {
+                    avail = b.pending.len() - b.pending_off;
+                }
+                var copy_n = avail;
+                if (copy_n > max_len) {
+                    copy_n = max_len;
+                }
+                if (copy_n > 0) {
+                    if let dst = buf {
+                        var k: usize = 0;
+                        while (k < copy_n) {
+                            *dst.add(k) = b.pending[b.pending_off + k];
+                            k += 1;
+                        }
+                    }
+                    b.pending_off += copy_n;
+                }
+                if (b.pending_off >= b.pending.len() && b.stream_eof) {
+                    if let df = data_flags {
+                        *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                    }
+                }
+                return copy_n as nghttp2::nghttp2_ssize;
+            },
+        }
+    }
+}
+
+extern C fn h2_data_read_cb(
+    session: nghttp2::nghttp2_session*?,
+    stream_id: i32,
+    buf: u8*?,
+    length: c_size,
+    data_flags: u32*?,
+    source: nghttp2::nghttp2_data_source*?,
+    user_data: void*?
+): nghttp2::nghttp2_ssize {
+    discard session;
+    discard stream_id;
+    discard user_data;
+    if (source == null || data_flags == null) {
+        return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw() as nghttp2::nghttp2_ssize;
+    }
+    unsafe {
+        var bp: H2OutboundBody*? = null;
+        if let src = source {
+            if let sp = (*src).ptr {
+                bp = memory::transmute<H2OutboundBody*>(sp);
+            }
+        }
+        if let body_ptr = bp {
+            return read_outbound_body(&mut *body_ptr, buf, length as usize, data_flags);
+        }
+        if let df = data_flags {
+            *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+        }
+        return 0 as nghttp2::nghttp2_ssize;
+    }
+}
+
+fn status_code_string(code: u16): String {
+    var digits: u8[8] = [0; 8];
+    var count: usize = 0;
+    var v = code as u64;
+    if (v == 0) {
+        return String.from("200");
+    }
+    while (v > 0 && count < 8) {
+        digits[count] = (48 + (v % 10)) as u8;
+        v = v / 10;
+        count += 1;
+    }
+    var buf = ArrayList<u8>.new();
+    while (count > 0) {
+        count -= 1;
+        buf.push(digits[count]);
+    }
+    return String.from_utf8_lossy(buf.as_slice());
+}
+
+fn push_u64_ascii(dst: &mut ArrayList<u8>, value: u64) {
+    var digits: u8[24] = [0; 24];
+    var count: usize = 0;
+    var v = value;
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    while (v > 0) {
+        digits[count] = (48 + (v % 10)) as u8;
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn u64_to_string(v: u64): String {
+    var buf = ArrayList<u8>.new();
+    push_u64_ascii(&mut buf, v);
+    return String.from_utf8_lossy(buf.as_slice());
+}
+
+fn is_forbidden_h2_resp_header(nm: StringView): bool {
+    return eq_ascii_icase(nm, "connection") || eq_ascii_icase(nm, "keep-alive") || eq_ascii_icase(
+        nm,
+        "proxy-connection"
+    ) || eq_ascii_icase(nm, "transfer-encoding") || eq_ascii_icase(nm, "upgrade");
+}
+
+fn make_nv(name: &String, value: &String): nghttp2::nghttp2_nv {
+    let n_b = (*name).view().bytes();
+    let v_b = (*value).view().bytes();
+    unsafe {
+        var n_ptr: u8*? = null;
+        if (n_b.len() > 0) {
+            n_ptr = memory::transmute<u8*>(&raw n_b[0]);
+        }
+        var v_ptr: u8*? = null;
+        if (v_b.len() > 0) {
+            v_ptr = memory::transmute<u8*>(&raw v_b[0]);
+        }
+        return nghttp2::nghttp2_nv {
+            name: n_ptr,
+            value: v_ptr,
+            namelen: n_b.len() as c_size,
+            valuelen: v_b.len() as c_size,
+            flags: nghttp2::nghttp2_nv_flag.NGHTTP2_NV_FLAG_NONE.raw() as u8,
+        };
+    }
+}
+
+fn submit_h2_response(
+    session: nghttp2::nghttp2_session*?,
+    state: &mut H2ConnState,
+    stream_id: i32,
+    resp: Response,
+    is_head: bool
+) {
+    var mut_resp = move resp;
+    let status_val = status_code_string(mut_resp.status.code);
+    let status_name = String.from(":status");
+    let no_body_status = mut_resp.status.code == 204 || mut_resp.status.code == 304 || (mut_resp.status.code >= 100 && mut_resp.status.code < 200);
+    let has_body = !is_head && !no_body_status && match &mut_resp.body {
+        .empty => false,
+        .bytes { data } => (*data).len() > 0,
+        .file { file: _, content_len: _ } => true,
+        .stream { produce: _ } => true,
+    };
+
+    var owned_names = ArrayList<String>.new();
+    var owned_vals = ArrayList<String>.new();
+    owned_names.push(move status_name);
+    owned_vals.push(move status_val);
+
+    let hdrs = mut_resp.headers.as_slice();
+    var saw_content_len = false;
+    var i: usize = 0;
+    while (i < hdrs.len()) {
+        let nm = hdrs[i].name.view();
+        let vl = hdrs[i].value.view();
+        if (!is_forbidden_h2_resp_header(nm) && !eq_ascii_icase(nm, "content-length") && is_valid_header_name(
+            nm
+        ) && is_valid_header_value(vl)) {
+            owned_names.push(ascii_lower_string(nm));
+            owned_vals.push(String.from(vl));
+        } else if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+            owned_names.push(String.from("content-length"));
+            owned_vals.push(String.from(vl));
+            saw_content_len = true;
+        }
+        i += 1;
+    }
+
+    if (!no_body_status && !saw_content_len) {
+        match &mut_resp.body {
+            .empty => {
+                owned_names.push(String.from("content-length"));
+                owned_vals.push(String.from("0"));
+            },
+            .bytes { data } => {
+                owned_names.push(String.from("content-length"));
+                owned_vals.push(u64_to_string((*data).len() as u64));
+            },
+            .file { file: _, content_len } => {
+                owned_names.push(String.from("content-length"));
+                owned_vals.push(u64_to_string(*content_len));
+            },
+            .stream { produce: _ } => {},
+        }
+    }
+
+    var nva = ArrayList<nghttp2::nghttp2_nv>.new();
+    nva.reserve(owned_names.len());
+    i = 0;
+    while (i < owned_names.len()) {
+        nva.push(make_nv(&owned_names[i], &owned_vals[i]));
+        i += 1;
+    }
+
+    if (!has_body) {
+        unsafe {
+            let nva_s = nva.as_slice();
+            discard nghttp2::nghttp2_submit_response2(
+                session,
+                stream_id,
+                &raw nva_s[0],
+                nva_s.len() as c_size,
+                null
+            );
+        }
+        return;
+    }
+
+    let f_rem: u64 = match &mut_resp.body {
+        .file { file: _, content_len } => *content_len,
+        _ => 0,
+    };
+    var ob = new H2OutboundBody {
+        stream_id: stream_id,
+        body: move mut_resp.body,
+        offset: 0,
+        file_rem: f_rem,
+        pending: ArrayList<u8>.new(),
+        pending_off: 0,
+        stream_eof: false,
+    };
+    var raw_ptr: void*? = null;
+    unsafe {
+        raw_ptr = memory::transmute<void*>(&raw *ob);
+    }
+    state.outbound_bodies.push(move ob);
+
+    var prd = nghttp2::nghttp2_data_provider2 {
+        source: nghttp2::nghttp2_data_source { ptr: raw_ptr },
+        read_callback: h2_data_read_cb,
+    };
+    unsafe {
+        let nva_s = nva.as_slice();
+        discard nghttp2::nghttp2_submit_response2(
+            session,
+            stream_id,
+            &raw nva_s[0],
+            nva_s.len() as c_size,
+            &raw prd
+        );
+    }
+}
+
+fn error_response_for_h2(status: u16, detail: StringView): Response {
+    if (status == 431) {
+        return Response.problem(431, "Request Header Fields Too Large", detail);
+    }
+    if (status == 413) {
+        return Response.problem(413, "Payload Too Large", detail);
+    }
+    return Response.problem(400, "Bad Request", detail);
+}
+
+fn flush_h2_send<S: io::Write>(session: nghttp2::nghttp2_session*?, w: &mut S): bool {
+    while (true) {
+        var data_ptr: (const u8*)? = null;
+        var n: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
+        unsafe {
+            n = nghttp2::nghttp2_session_mem_send2(
+                session,
+                (&raw mut data_ptr).cast<const u8*>()
+            );
+        }
+        let ni = n as isize;
+        if (ni < 0) {
+            return false;
+        }
+        if (ni == 0) {
+            break;
+        }
+        if let dp = data_ptr {
+            unsafe {
+                let anchor: u8 = 0;
+                let slice = Slice.from_raw_parts(&anchor, dp, ni as usize);
+                match io::write_all(w, slice) {
+                    ok() => {},
+                    err(_) => {
+                        return false;
+                    },
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) streams over an established transport `stream` using
+/// vendored `nghttp2` until EOF, protocol termination, or cooperative shutdown (`GOAWAY`).
+pub fn serve_h2_conn<S: io::Read + io::Write, F: Fn(Request): Response, G: Fn(): bool>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    is_shutdown: G,
+    dispatch: F
+) {
+    var cbs: nghttp2::nghttp2_session_callbacks*? = null;
+    unsafe {
+        if (nghttp2::nghttp2_session_callbacks_new(
+            (&raw mut cbs).cast<nghttp2::nghttp2_session_callbacks*>()
+        ) != 0) {
+            return;
+        }
+        nghttp2::nghttp2_session_callbacks_set_on_begin_headers_callback(cbs, h2_on_begin_headers);
+        nghttp2::nghttp2_session_callbacks_set_on_header_callback(cbs, h2_on_header);
+        nghttp2::nghttp2_session_callbacks_set_on_data_chunk_recv_callback(
+            cbs,
+            h2_on_data_chunk_recv
+        );
+        nghttp2::nghttp2_session_callbacks_set_on_frame_recv_callback(cbs, h2_on_frame_recv);
+        nghttp2::nghttp2_session_callbacks_set_on_stream_close_callback(cbs, h2_on_stream_close);
+    }
+
+    var state = new H2ConnState {
+        limits: limits,
+        remote_addr: String.from(remote_addr),
+        streams: ArrayList<H2InboundStream>.new(),
+        completed: ArrayList<H2ReadyRequest>.new(),
+        outbound_bodies: ArrayList<own H2OutboundBody>.new(),
+    };
+    var state_ptr: void*? = null;
+    unsafe {
+        state_ptr = memory::transmute<void*>(&raw *state);
+    }
+
+    var session: nghttp2::nghttp2_session*? = null;
+    unsafe {
+        var cbs_c: (const nghttp2::nghttp2_session_callbacks*)? = null;
+        if let cp = cbs {
+            cbs_c = cp.cast_const();
+        }
+        let rc = nghttp2::nghttp2_session_server_new(
+            (&raw mut session).cast<nghttp2::nghttp2_session*>(),
+            cbs_c,
+            state_ptr
+        );
+        nghttp2::nghttp2_session_callbacks_del(cbs);
+        if (rc != 0 || session == null) {
+            return;
+        }
+    }
+
+    var max_conc: u32 = 100;
+    if (limits.max_requests_per_conn > 0 && limits.max_requests_per_conn < 100) {
+        max_conc = limits.max_requests_per_conn as u32;
+    }
+    var max_hdr_list: u32 = 65536;
+    if (limits.max_header_bytes > 0 && limits.max_header_bytes < 4294967295) {
+        max_hdr_list = limits.max_header_bytes as u32;
+    }
+    var settings: nghttp2::nghttp2_settings_entry[2] = [
+        nghttp2::nghttp2_settings_entry {
+            settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32,
+            value: max_conc,
+        },
+        nghttp2::nghttp2_settings_entry {
+            settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE.raw() as i32,
+            value: max_hdr_list,
+        }
+    ];
+    unsafe {
+        discard nghttp2::nghttp2_submit_settings(
+            session,
+            nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+            &raw settings[0],
+            2 as c_size
+        );
+    }
+
+    var goaway_sent = false;
+    var rbuf: u8[8192] = [0; 8192];
+    var last_activity = Instant.now();
+
+    while (true) {
+        if (!goaway_sent && is_shutdown()) {
+            goaway_sent = true;
+            unsafe {
+                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(session);
+                discard nghttp2::nghttp2_submit_goaway(
+                    session,
+                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+                    last_id,
+                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw() as u32,
+                    null,
+                    0 as c_size
+                );
+            }
+        }
+
+        if (!flush_h2_send(session, stream)) {
+            break;
+        }
+
+        var want_r: c_int = 0;
+        var want_w: c_int = 0;
+        unsafe {
+            want_r = nghttp2::nghttp2_session_want_read(session);
+            want_w = nghttp2::nghttp2_session_want_write(session);
+        }
+        if (want_r == 0 && want_w == 0) {
+            break;
+        }
+
+        match (*stream).read(&mut rbuf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                last_activity = Instant.now();
+                var off: usize = 0;
+                var feed_err = false;
+                while (off < n) {
+                    var consumed: nghttp2::nghttp2_ssize = 0 as nghttp2::nghttp2_ssize;
+                    unsafe {
+                        consumed = nghttp2::nghttp2_session_mem_recv2(
+                            session,
+                            &raw rbuf[off],
+                            (n - off) as c_size
+                        );
+                    }
+                    let ci = consumed as isize;
+                    if (ci < 0) {
+                        feed_err = true;
+                        break;
+                    }
+                    if (ci == 0) {
+                        break;
+                    }
+                    off += ci as usize;
+                }
+                if (feed_err) {
+                    break;
+                }
+
+                // Dispatch all requests completed during this chunk.
+                var qi: usize = 0;
+                while (qi < (*state).completed.len()) {
+                    var item = &mut (*state).completed[qi];
+                    let sid = item.stream_id;
+                    let is_h = item.is_head;
+                    var resp = Response.problem(500, "Internal Server Error", "");
+                    if (item.err_status != 0) {
+                        resp = error_response_for_h2(
+                            item.err_status,
+                            item.err_detail.view()
+                        );
+                    } else {
+                        let req = memory::replace(&mut item.req, placeholder_request());
+                        resp = dispatch(move req);
+                    }
+                    submit_h2_response(session, &mut *state, sid, move resp, is_h);
+                    qi += 1;
+                }
+                (*state).completed.clear();
+            },
+            err(e) => {
+                let is_wait = match e.kind {
+                    .would_block => true,
+                    .timed_out => true,
+                    _ => false,
+                };
+                if (is_wait) {
+                    if (is_shutdown() || goaway_sent) {
+                        if (!goaway_sent) {
+                            goaway_sent = true;
+                            unsafe {
+                                let last_id = nghttp2::nghttp2_session_get_last_proc_stream_id(
+                                    session
+                                );
+                                discard nghttp2::nghttp2_submit_goaway(
+                                    session,
+                                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8,
+                                    last_id,
+                                    nghttp2::nghttp2_error_code.NGHTTP2_NO_ERROR.raw() as u32,
+                                    null,
+                                    0 as c_size
+                                );
+                            }
+                        }
+                        discard flush_h2_send(session, stream);
+                        break;
+                    }
+                    if (last_activity.elapsed() >= limits.read_timeout) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            },
+        }
+    }
+
+    discard flush_h2_send(session, stream);
+    unsafe {
+        nghttp2::nghttp2_session_del(session);
+    }
+}

@@ -1,5 +1,6 @@
-/// HTTP/1.1 router, route template matcher, middleware/policy/after-hook pipeline, and TCP/TLS
-/// server loops (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`, `ShutdownToken`).
+/// HTTP/1.1 and HTTP/2 (`h2`) router, route template matcher, middleware/policy/after-hook
+/// pipeline, and TCP/TLS server loops (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`,
+/// `ConfigError`, `ShutdownToken`).
 ///
 /// Layer: os.
 module std::http::router;
@@ -7,6 +8,7 @@ module std::http::router;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fmt;
+import std::http::h2;
 import std::http::message::Request;
 import std::http::message::Response;
 import std::http::parser::HttpReader;
@@ -1323,6 +1325,59 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
     self.serve_conn_with_shutdown(stream, remote_addr, &tok);
 }
 
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    let app_ref = self;
+    let tok_ref = shutdown;
+    h2::serve_h2_conn(
+        stream,
+        self.server_limits,
+        remote_addr,
+        fn(): bool {
+            return tok_ref.is_shutdown();
+        },
+        fn(req: Request): Response {
+            var ctx = RequestContext {
+                req: move req,
+                body_was_read: false,
+                handler_ran: false,
+                cancelled: false,
+                last_stage: .handler,
+                route_pattern: String.new(),
+                route_tags: ArrayList<QueryParam>.new(),
+                items: ArrayList<QueryParam>.new(),
+                body_reader: null,
+                body_stream_data: null,
+                body_stream_table: null,
+                max_body_bytes: app_ref.server_limits.max_body_bytes,
+            };
+            return app_ref.dispatch_ctx(&mut ctx);
+        }
+    );
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
+pub fn App.serve_h2_conn<S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView
+) {
+    let tok = ShutdownToken.new();
+    self.serve_h2_conn_with_shutdown(stream, remote_addr, &tok);
+}
+
+fn tls_negotiated_h2(alpn: String?): bool {
+    if let proto = move alpn {
+        return eq_sv(proto.view(), "h2");
+    }
+    return false;
+}
+
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
 ///
 /// @fails Returns `io::Error` if `listener.accept()` fails.
@@ -1357,7 +1412,11 @@ pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerCo
         ok(addr) => addr.to_string(),
         err(_) => String.from(""),
     };
-    self.serve_conn(&mut tls, peer_txt.view());
+    if (tls_negotiated_h2(tls.alpn_protocol())) {
+        self.serve_h2_conn(&mut tls, peer_txt.view());
+    } else {
+        self.serve_conn(&mut tls, peer_txt.view());
+    }
     discard tls.shutdown();
     return ok();
 }
@@ -1464,11 +1523,22 @@ pub fn App.serve_tls_with_drain(
                             match tls_c.get().accept(move conn_stream) {
                                 ok(tls) => {
                                     var tls_stream = move tls;
-                                    app_c.get().serve_conn_with_shutdown(
-                                        &mut tls_stream,
-                                        peer_txt.view(),
-                                        &tok_c
-                                    );
+                                    if (tls_negotiated_h2(tls_stream.alpn_protocol())) {
+                                        discard tls_stream.get_ref().set_read_timeout(
+                                            Duration.from_millis(25)
+                                        );
+                                        app_c.get().serve_h2_conn_with_shutdown(
+                                            &mut tls_stream,
+                                            peer_txt.view(),
+                                            &tok_c
+                                        );
+                                    } else {
+                                        app_c.get().serve_conn_with_shutdown(
+                                            &mut tls_stream,
+                                            peer_txt.view(),
+                                            &tok_c
+                                        );
+                                    }
                                     discard tls_stream.shutdown();
                                 },
                                 err(_) => {},

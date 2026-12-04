@@ -1,0 +1,85 @@
+# Allow-list for `scripts/gen_vendor_bindings.py` (`std::sys::vendor::nghttp2`).
+module = "std::sys::vendor::nghttp2"
+out = "stdlib/std/sys/vendor/nghttp2.cx"
+defines = [
+  "NGHTTP2_STATICLIB",
+  "NGHTTP2_NO_SSIZE_T",
+]
+headers = [
+  "nghttp2/nghttp2.h",
+  "nghttp2/nghttp2ver.h",
+]
+
+types = [
+  "nghttp2_ssize",
+  "nghttp2_session",
+  "nghttp2_session_callbacks",
+  "nghttp2_option",
+  "nghttp2_info",
+  "nghttp2_nv",
+  "nghttp2_nv_flag",
+  "nghttp2_frame_type",
+  "nghttp2_flag",
+  "nghttp2_settings_id",
+  "nghttp2_settings_entry",
+  "nghttp2_error",
+  "nghttp2_error_code",
+  "nghttp2_frame_hd",
+  "nghttp2_data",
+  "nghttp2_headers_category",
+  "nghttp2_priority_spec",
+  "nghttp2_headers",
+  "nghttp2_priority",
+  "nghttp2_rst_stream",
+  "nghttp2_settings",
+  "nghttp2_push_promise",
+  "nghttp2_ping",
+  "nghttp2_goaway",
+  "nghttp2_window_update",
+  "nghttp2_extension",
+  "nghttp2_frame",
+  "nghttp2_data_source",
+  "nghttp2_data_flag",
+  "nghttp2_data_source_read_callback2",
+  "nghttp2_data_provider2",
+  "nghttp2_on_begin_headers_callback",
+  "nghttp2_on_header_callback",
+  "nghttp2_on_data_chunk_recv_callback",
+  "nghttp2_on_frame_recv_callback",
+  "nghttp2_on_stream_close_callback",
+]
+
+functions = [
+  "nghttp2_version",
+  "nghttp2_strerror",
+  "nghttp2_session_callbacks_new",
+  "nghttp2_session_callbacks_del",
+  "nghttp2_session_callbacks_set_on_begin_headers_callback",
+  "nghttp2_session_callbacks_set_on_header_callback",
+  "nghttp2_session_callbacks_set_on_data_chunk_recv_callback",
+  "nghttp2_session_callbacks_set_on_frame_recv_callback",
+  "nghttp2_session_callbacks_set_on_stream_close_callback",
+  "nghttp2_option_new",
+  "nghttp2_option_del",
+  "nghttp2_option_set_no_http_messaging",
+  "nghttp2_session_server_new",
+  "nghttp2_session_server_new2",
+  "nghttp2_session_client_new",
+  "nghttp2_session_del",
+  "nghttp2_session_mem_recv2",
+  "nghttp2_session_mem_send2",
+  "nghttp2_session_want_read",
+  "nghttp2_session_want_write",
+  "nghttp2_submit_settings",
+  "nghttp2_submit_response2",
+  "nghttp2_submit_request2",
+  "nghttp2_submit_rst_stream",
+  "nghttp2_submit_goaway",
+  "nghttp2_session_terminate_session",
+  "nghttp2_session_get_last_proc_stream_id",
+]
+
+constants = [
+  "NGHTTP2_VERSION_NUM",
+  "NGHTTP2_CLIENT_MAGIC_LEN",
+]

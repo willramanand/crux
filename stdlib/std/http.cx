@@ -1,5 +1,6 @@
-/// Cross-platform HTTP/1.1 foundation (`Method`, `Status`, `Headers`, `Uri`, `Request`, `Response`,
-/// `HttpReader`, `App`, `RequestContext`, `ServerLimits`, `ShutdownToken`, `ChunkProducer`).
+/// Cross-platform HTTP/1.1 and HTTP/2 (`h2` over TLS ALPN) foundation (`Method`, `Status`,
+/// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `App`, `RequestContext`, `ServerLimits`,
+/// `ShutdownToken`, `ChunkProducer`).
 ///
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 ///
