@@ -626,9 +626,11 @@ fn render(src: StringView, f: &mut Format, begin: usize, end: usize, context: u3
                 line(f, 1);
             }
             write_item(src, f, i);
-            // D1104: an import group `a::{X, Y}` stays tight (no `{ X, Y }` padding).
+            // D1104: an import group `a::{X, Y}` and receiver view `.{a, &b}` stay tight.
             let padded = is(src, it, "{") && last > i + 1 &&
-                (has_previous == false || is(src, f.items[previous], "::") == false);
+                (has_previous == false ||
+                    (is(src, f.items[previous], "::") == false &&
+                        is(src, f.items[previous], ".") == false));
             if (wrapped) {
                 line(f, 1);
                 f.depth += 1;

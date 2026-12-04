@@ -2302,13 +2302,15 @@ class Parser {
             layout->type_paths.push_back({path_start, ts[pos - 1].span.end});
         }
         // R4c c2 (spec 11): `Self.Name` (or `T.Name` for a type parameter) names an associated
-        // type.
-        if (at(".") && (name == "Self" || std::ranges::find(type_parameter_names, name) !=
-                                              type_parameter_names.end())) {
+        // type. Stop before `.{` so `self: &mut T.{...}` leaves `.{` for the receiver-view parser.
+        const bool rv_brace = at(".") && pos + 1 < ts.size() && ts[pos + 1].text == "{";
+        if (!rv_brace && at(".") &&
+            (name == "Self" ||
+             std::ranges::find(type_parameter_names, name) != type_parameter_names.end())) {
             take();
             name += '.' + identifier().text;
         }
-        if (at(".")) {
+        if (at(".") && !(at(".") && pos + 1 < ts.size() && ts[pos + 1].text == "{")) {
             s.fail("E0003", "module-qualified types use '::', not '.'", peek().span);
         }
         if (name == "Result") {
@@ -4883,6 +4885,11 @@ class Parser {
                                        "a `params` interface requirement is not supported yet",
                                        requirement.parameters.back().span);
                             }
+                            if (requirement.receiver_view_written) {
+                                s.fail("E0901",
+                                       "interface requirements cannot declare a receiver view",
+                                       requirement.receiver_view_span);
+                            }
                             if (at("{")) {
                                 requirement.body = block();
                                 requirement.has_default_body = true;
@@ -5569,6 +5576,57 @@ class Parser {
                 auto name = identifier();
                 need(":");
                 auto ty = type();
+                if (at(".") && pos + 1 < ts.size() && ts[pos + 1].text == "{") {
+                    if (!f.parameters.empty() || name.text != "self") {
+                        s.fail("E0102",
+                               "a field-scoped receiver view `.{..}` is only allowed on the "
+                               "`self` parameter",
+                               peek().span);
+                    }
+                    if (!ty.reference()) {
+                        s.fail("E0201",
+                               "a field-scoped receiver view `.{..}` requires `self: &T` or "
+                               "`self: &mut T`",
+                               peek().span);
+                    }
+                    if (f.receiver_view_written) {
+                        s.fail("E0003", "duplicate receiver view", peek().span);
+                    }
+                    const size_t rv_start = take().span.start; // '.'
+                    const Token open = need("{");
+                    mark(open, SyntaxLayout::List);
+                    f.receiver_view_written = true;
+                    f.receiver_view_span = {rv_start, open.span.end};
+                    if (!at("}")) {
+                        do {
+                            bool explicit_shared = false;
+                            bool explicit_mut = false;
+                            if (eat("&")) {
+                                mark_previous(SyntaxLayout::Prefix);
+                                explicit_shared = true;
+                            } else if (eat("mut")) {
+                                explicit_mut = true;
+                            }
+                            if (ty.form == Type::SharedReference && explicit_mut) {
+                                s.fail("E0201",
+                                       "cannot request exclusive field access in a shared "
+                                       "'&T.{...}' receiver view",
+                                       ts[pos - 1].span);
+                            }
+                            std::string entry =
+                                (ty.form == Type::MutableReference && !explicit_shared) ? "mut:"
+                                                                                        : "&:";
+                            entry += identifier().text;
+                            while (eat(".")) {
+                                entry += '.';
+                                entry += identifier().text;
+                            }
+                            f.receiver_view_entries.push_back(std::move(entry));
+                        } while (eat(",") && !at("}"));
+                    }
+                    const Token close = need("}");
+                    f.receiver_view_span.end = close.span.end;
+                }
                 if (variadic && !(ty.slice() && ty.form == Type::SharedReference)) {
                     s.fail("E0124",
                            ty.slice() ? "a `params` parameter cannot be `SliceMut<T>` (the "

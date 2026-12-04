@@ -357,6 +357,9 @@ template <class V> void schema(V& v, Function& f) {
     v.num(CxfTag_dyn_slot, f.dyn_slot, -1);
     v.opt_wide(CxfTag_borrow_source, CxfTag_borrow_source_hi, f.borrow_source);
     v.strs(CxfTag_borrow_from_more, f.borrow_from_more);
+    v.flag(CxfTag_receiver_view_written, f.receiver_view_written);
+    v.span_field(CxfTag_receiver_view_span, CxfTag_receiver_view_span_end, f.receiver_view_span);
+    v.strs(CxfTag_receiver_view_entries, f.receiver_view_entries);
     v.unencoded(!f.borrow_sources_more && !f.bound_interface && !f.dyn_interface && !f.async_op &&
                     !f.async_poll && !f.async_body && !f.bound_arguments &&
                     f.replacement_calls.empty() && f.closure_captures.empty() &&

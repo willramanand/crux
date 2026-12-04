@@ -32,7 +32,8 @@ static_assert(sizeof(Stmt) == 728, "Stmt changed: copy the new field in Instanti
 // D1106: package_only is checker-only visibility (skipped, like public_symbol).
 // UA.1: user_annotations (+32 bytes) copied in create().
 // test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
-static_assert(sizeof(Function) == 2104,
+// GE.2: receiver_view_* + exported/inferred_receiver_view copied in create() (+128 bytes).
+static_assert(sizeof(Function) == 2232,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
 #endif
@@ -359,6 +360,11 @@ class Instantiator {
         f->borrow_sources_more = g.borrow_sources_more;
         f->borrow_field = g.borrow_field;
         f->borrow_carried = g.borrow_carried;
+        f->receiver_view_written = g.receiver_view_written;
+        f->receiver_view_span = g.receiver_view_span;
+        f->receiver_view_entries = g.receiver_view_entries;
+        f->exported_receiver_view = g.exported_receiver_view;
+        f->inferred_receiver_view = g.inferred_receiver_view;
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
@@ -621,6 +627,11 @@ class Instantiator {
         f->borrow_sources_more = g.borrow_sources_more;
         f->borrow_field = g.borrow_field;
         f->borrow_carried = g.borrow_carried;
+        f->receiver_view_written = g.receiver_view_written;
+        f->receiver_view_span = g.receiver_view_span;
+        f->receiver_view_entries = g.receiver_view_entries;
+        f->exported_receiver_view = g.exported_receiver_view;
+        f->inferred_receiver_view = g.inferred_receiver_view;
         f->span = g.span;
         f->receiver = g.receiver;
         f->unsafe_function = g.unsafe_function;
@@ -641,6 +652,9 @@ class Instantiator {
             auto copy = p;
             copy.type = substitute(p.type);
             f->parameters.push_back(std::move(copy));
+        }
+        if (f->receiver_view_written) {
+            resolve_receiver_view(*program.units[current_unit]->source, program, *f);
         }
         f->replaces_parameters = g.replaces_parameters;
         f->replacement_spans = g.replacement_spans;

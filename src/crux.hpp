@@ -1528,6 +1528,16 @@ struct Parameter {
     // trailing arguments into a caller temp array viewed as the Slice.
     bool params = false;
 };
+struct ReceiverViewEntry {
+    std::vector<std::string> field_names;
+    std::vector<size_t> field_indices;
+    bool exclusive = false;
+    Span span;
+};
+struct ReceiverView {
+    bool active = false;
+    std::vector<ReceiverViewEntry> entries;
+};
 struct ReplacementCall {
     std::string callee;
     size_t callee_parameter, parameter;
@@ -1574,6 +1584,14 @@ struct Function {
     // indices; the result carries the union of every listed input's loans.
     std::vector<std::string> borrow_from_more;
     std::shared_ptr<const std::vector<size_t>> borrow_sources_more;
+    // GE.2 (D-C118): optional field-scoped receiver view written on `self` (`self: &mut T.{...}`).
+    // Entries are canonicalized AST tokens `"mut:a.b"` or `"&:a.b"`; `exported_receiver_view` holds
+    // the validated field paths seen by cross-module callers, and `inferred_receiver_view` holds
+    // the body-inferred view seen by same-module callers.
+    Span receiver_view_span;
+    std::vector<std::string> receiver_view_entries;
+    ReceiverView exported_receiver_view;
+    ReceiverView inferred_receiver_view;
     Span span;
     bool public_symbol = false;
     bool receiver = false;
@@ -1744,6 +1762,7 @@ struct Function {
     };
     std::vector<Capture> closure_captures;
     bool closure_scanned = false, closure_rewritten = false;
+    bool receiver_view_written = false;
     // D110 partial moves: local symbol -> field paths (field indices from the local) that some
     // `move local.f..` in the body moves out, for fields that need cleanup. Recorded by the
     // checker for every such move, reachable or not; lowering gives each a drop flag. Sorted,
@@ -3019,6 +3038,11 @@ std::string ir_error_excerpt(const std::string& diagnostics, const std::string& 
 std::filesystem::path failed_ir_path(const std::filesystem::path& slot);
 void save_failed_ir(const std::filesystem::path& staged, const std::filesystem::path& dump);
 std::string interface_text(const Module& module);
+// GE.2: resolve and validate a written field-scoped receiver view (`self: &mut T.{...}`).
+void resolve_receiver_view(Source& source, const Program& program, Function& f);
+// GE.2: format a canonical `.{...}` receiver view suffix for diagnostics, hover, and code actions.
+std::string format_receiver_view(const Program& program, const Function& f,
+                                 const ReceiverView& view);
 // D787: the body expression lowering may inline at a call of `f` (a projection: one `return E;`
 // whose E only reads parameters, fields, view lengths / data pointers and pointer casts; no
 // call, check, cleanup or generics), else nullptr. Valid after check(). interface_text prints

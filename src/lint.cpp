@@ -2,8 +2,7 @@
 // W0920 (D-C219): counting C-style `for` that `for (i in a..b)` says the same way.
 // W0921 (D935): redundant `x as T` cast.
 // W0922 (D1105): unused explicit `import`.
-// W0923-W0928: bad-practice lints (unused variable/parameter, lossy cast, unreachable code,
-// dead private item, discarded typed `err(_)` payload) suppressed by intentionality comments/docs.
+// W0923-W0929: bad-practice and receiver-view lints suppressed by intentionality comments/docs.
 
 #include "crux.hpp"
 
@@ -592,6 +591,7 @@ struct Touched {
 };
 
 struct Linter {
+    const Program& program;
     const Source& source;
     const SourceIndex& index;
     const std::unordered_set<const Function*>& conformance_fns;
@@ -930,10 +930,63 @@ struct Linter {
         }
     }
 
+    static bool rv_entry_covered_by(const ReceiverView& view, const ReceiverViewEntry& entry) {
+        for (const auto& allow : view.entries) {
+            if (allow.field_indices.size() <= entry.field_indices.size() &&
+                std::equal(allow.field_indices.begin(), allow.field_indices.end(),
+                           entry.field_indices.begin()) &&
+                (allow.exclusive || !entry.exclusive)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void check_receiver_view(const Function& f) {
+        if (!f.public_symbol || !f.receiver_view_written || !f.exported_receiver_view.active ||
+            !f.inferred_receiver_view.active ||
+            f.receiver_view_span.end <= f.receiver_view_span.start) {
+            return;
+        }
+        // Only suggest narrowing when the body itself respects the written view.
+        for (const auto& used : f.inferred_receiver_view.entries) {
+            if (!rv_entry_covered_by(f.exported_receiver_view, used)) {
+                return;
+            }
+        }
+        bool strictly_wider = false;
+        for (const auto& allow : f.exported_receiver_view.entries) {
+            if (!rv_entry_covered_by(f.inferred_receiver_view, allow)) {
+                strictly_wider = true;
+                break;
+            }
+        }
+        if (!strictly_wider) {
+            return;
+        }
+        static constexpr std::initializer_list<std::string_view> kReceiverViewWords = {
+            "future", "compat", "reserved", "api", "contract", "interface", "stable", "keep",
+        };
+        if (has_intentional_comment(source, index, f.receiver_view_span, "W0929", "receiver_view",
+                                    kReceiverViewWords, f.doc) ||
+            has_intentional_comment(source, index, f.span, "W0929", "receiver_view",
+                                    kReceiverViewWords, f.doc)) {
+            return;
+        }
+        const std::string narrowed = format_receiver_view(program, f, f.inferred_receiver_view);
+        if (narrowed.empty()) {
+            return;
+        }
+        emit("W0929",
+             "receiver view is wider than needed by method body; narrow to `" + narrowed + "`",
+             f.receiver_view_span, narrowed);
+    }
+
     void check_function(const Function& f) {
         if (f.instance || f.poisoned || f.partial_body) {
             return;
         }
+        check_receiver_view(f);
         used_symbols.clear();
         collect_used_symbols_stmt(f.body.get(), used_symbols);
 
@@ -1164,7 +1217,7 @@ std::vector<Diagnostic> lint(const Program& program, const Source* only) {
         }
         SourceIndex index;
         scan_source(unit->source->text, index);
-        Linter linter{*unit->source, index, conformance_fns, out, {}};
+        Linter linter{program, *unit->source, index, conformance_fns, out, {}};
         for (const auto& f : unit->module.functions) {
             linter.check_function(f);
         }

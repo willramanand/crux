@@ -927,6 +927,18 @@ pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self {
     }
 }
 
+/// Returns exclusive references to elements `i` and `j` at once, panicking unless `i != j` and
+/// both are below `len()`.
+pub fn ArrayList<T>.get_two_mut(self: &mut Self, i: usize, j: usize): slice::TwoMut<T> from self {
+    return slice::get_two_mut<T>(self.as_mut_slice(), i, j);
+}
+
+/// Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or
+/// either index is out of bounds.
+pub fn ArrayList<T>.try_get_two_mut(self: &mut Self, i: usize, j: usize): slice::TwoMut<T>? from self {
+    return slice::try_get_two_mut<T>(self.as_mut_slice(), i, j);
+}
+
 /// `list[i]`: panics (index out of bounds) unless `i < len()`.
 /// Element borrows go through the pointer, not a `Slice` view, so a linear `T` is indexed too
 /// (views of linear elements are staged, D1071).

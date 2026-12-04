@@ -25501,6 +25501,7 @@ class Phases {
                                                f.span);
                         }
                     }
+                    resolve_receiver_view(*unit->source, program, f);
                     if (f.async_function && !f.result.contains_borrow() && f.borrow_from.empty()) {
                         // R9 step 5 (D1088): a call's operation carries the loans of every
                         // borrowed argument (async_operation makes it a ref struct).
@@ -28153,6 +28154,10 @@ class Phases {
         made->borrow_sources_more = tmpl->borrow_sources_more;
         made->borrow_field = tmpl->borrow_field;
         made->borrow_carried = tmpl->borrow_carried;
+        made->receiver_view_written = tmpl->receiver_view_written;
+        made->receiver_view_span = tmpl->receiver_view_span;
+        made->receiver_view_entries = tmpl->receiver_view_entries;
+        made->exported_receiver_view = tmpl->exported_receiver_view;
         made->store_into = store_plan(program, *made);
 
         auto call = std::make_unique<Expr>();
@@ -30209,6 +30214,189 @@ struct ConstFnSpeller {
         out << '}';
     }
 };
+namespace {
+const Structure* receiver_view_struct(const Program& program, const Type& type) {
+    if (!program.structures || type.form != Type::Named) {
+        return nullptr;
+    }
+    const std::string& full = type.name.str();
+    if (const auto found = program.structures->find(full); found != program.structures->end()) {
+        return found->second;
+    }
+    if (const size_t lt = full.find('<'); lt != std::string::npos) {
+        if (const auto found = program.structures->find(full.substr(0, lt));
+            found != program.structures->end()) {
+            return found->second;
+        }
+    }
+    return nullptr;
+}
+void insert_receiver_view_entry(std::vector<ReceiverViewEntry>& entries, ReceiverViewEntry entry) {
+    for (const auto& existing : entries) {
+        if (existing.field_indices.size() <= entry.field_indices.size() &&
+            std::equal(existing.field_indices.begin(), existing.field_indices.end(),
+                       entry.field_indices.begin()) &&
+            (existing.exclusive || !entry.exclusive)) {
+            return;
+        }
+    }
+    std::vector<ReceiverViewEntry> kept;
+    kept.reserve(entries.size() + 1);
+    bool merged = false;
+    for (auto& existing : entries) {
+        if (existing.field_indices == entry.field_indices) {
+            existing.exclusive = existing.exclusive || entry.exclusive;
+            kept.push_back(std::move(existing));
+            merged = true;
+            continue;
+        }
+        if (entry.field_indices.size() < existing.field_indices.size() &&
+            std::equal(entry.field_indices.begin(), entry.field_indices.end(),
+                       existing.field_indices.begin()) &&
+            (entry.exclusive || !existing.exclusive)) {
+            continue;
+        }
+        kept.push_back(std::move(existing));
+    }
+    if (!merged) {
+        kept.push_back(std::move(entry));
+    }
+    entries = std::move(kept);
+}
+} // namespace
+void resolve_receiver_view(Source& source, const Program& program, Function& f) {
+    f.exported_receiver_view = {};
+    if (!f.receiver_view_written) {
+        return;
+    }
+    if (f.c_abi == Function::CAbi::Extern || !f.destructor_target.empty() || f.async_function ||
+        f.generator || f.closure) {
+        source.fail("E0102", "this function kind cannot declare a field-scoped receiver view",
+                    f.receiver_view_span);
+    }
+    if (!f.receiver || f.parameters.empty() || !f.parameters[0].type.reference() ||
+        !f.parameters[0].type.element) {
+        source.fail("E0201",
+                    "a field-scoped receiver view `.{..}` requires a method with `self: &T` or "
+                    "`self: &mut T`",
+                    f.receiver_view_span);
+    }
+    const Structure* root_struct = receiver_view_struct(program, *f.parameters[0].type.element);
+    if (!root_struct) {
+        source.fail("E0102", "a field-scoped receiver view `.{..}` requires a struct receiver",
+                    f.receiver_view_span);
+    }
+    if (root_struct->c_union || root_struct->c_opaque || root_struct->c_enum ||
+        root_struct->ref_struct) {
+        source.fail("E0102",
+                    root_struct->ref_struct
+                        ? "a field-scoped receiver view is not supported on a `ref struct`"
+                        : "cannot scope fields on a union or opaque type",
+                    f.receiver_view_span);
+    }
+    const bool shared_self = f.parameters[0].type.form == Type::SharedReference;
+    ReceiverView resolved;
+    resolved.active = true;
+    for (const std::string& raw : f.receiver_view_entries) {
+        const size_t colon = raw.find(':');
+        const bool excl = colon != std::string::npos && raw.substr(0, colon) == "mut";
+        if (shared_self && excl) {
+            source.fail(
+                "E0201",
+                "cannot request exclusive field access in a shared '&T.{...}' receiver view",
+                f.receiver_view_span);
+        }
+        const std::string path_str = colon != std::string::npos ? raw.substr(colon + 1) : raw;
+        ReceiverViewEntry entry;
+        entry.exclusive = excl;
+        entry.span = f.receiver_view_span;
+        const Structure* current = root_struct;
+        size_t pos = 0;
+        while (pos < path_str.size()) {
+            const size_t dot = path_str.find('.', pos);
+            const std::string seg =
+                dot == std::string::npos ? path_str.substr(pos) : path_str.substr(pos, dot - pos);
+            const bool last = dot == std::string::npos;
+            size_t found_idx = SIZE_MAX;
+            const Field* found_field = nullptr;
+            for (size_t fi = 0; fi < current->fields.size(); ++fi) {
+                if (current->fields[fi].name == seg) {
+                    found_idx = fi;
+                    found_field = &current->fields[fi];
+                    break;
+                }
+            }
+            if (!found_field) {
+                source.fail("E0100", "type '" + current->name + "' has no field '" + seg + "'",
+                            f.receiver_view_span);
+            }
+            entry.field_names.push_back(seg);
+            entry.field_indices.push_back(found_idx);
+            if (!last) {
+                const Structure* next = receiver_view_struct(program, found_field->type);
+                if (!next || next->c_union || next->c_opaque) {
+                    source.fail("E0102", "cannot traverse field '" + seg + "' in a receiver view",
+                                f.receiver_view_span);
+                }
+                current = next;
+                pos = dot + 1;
+            } else {
+                break;
+            }
+        }
+        insert_receiver_view_entry(resolved.entries, std::move(entry));
+    }
+    f.exported_receiver_view = std::move(resolved);
+}
+std::string format_receiver_view(const Program& program, const Function& f,
+                                 const ReceiverView& view) {
+    if (!view.active) {
+        return {};
+    }
+    const Structure* root = nullptr;
+    bool mut_self = false;
+    if (!f.parameters.empty()) {
+        mut_self = f.parameters[0].type.form == Type::MutableReference;
+        if (f.parameters[0].type.element) {
+            root = receiver_view_struct(program, *f.parameters[0].type.element);
+        }
+    }
+    std::string out = ".{";
+    for (size_t i = 0; i < view.entries.size(); ++i) {
+        if (i > 0) {
+            out += ", ";
+        }
+        const auto& entry = view.entries[i];
+        if (mut_self && !entry.exclusive) {
+            out += '&';
+        }
+        if (!entry.field_names.empty()) {
+            for (size_t k = 0; k < entry.field_names.size(); ++k) {
+                if (k > 0) {
+                    out += '.';
+                }
+                out += entry.field_names[k];
+            }
+            continue;
+        }
+        const Structure* cur = root;
+        for (size_t k = 0; k < entry.field_indices.size(); ++k) {
+            if (k > 0) {
+                out += '.';
+            }
+            const size_t idx = entry.field_indices[k];
+            if (!cur || idx >= cur->fields.size()) {
+                out += '?';
+                cur = nullptr;
+            } else {
+                out += cur->fields[idx].name;
+                cur = receiver_view_struct(program, cur->fields[idx].type);
+            }
+        }
+    }
+    out += '}';
+    return out;
+}
 std::string interface_text(const Module& module) {
     std::ostringstream out;
     out << module.name << '\n';
@@ -30486,6 +30674,15 @@ std::string interface_text(const Module& module) {
                 out << "non_escaping";
             }
             out << (f.borrow_carried ? " carried" : "");
+            if (f.receiver_view_written) {
+                out << " rview=";
+                for (size_t i = 0; i < f.receiver_view_entries.size(); ++i) {
+                    if (i != 0) {
+                        out << ',';
+                    }
+                    out << f.receiver_view_entries[i];
+                }
+            }
             out << " replace=";
             for (bool replaces : f.replaces_parameters) {
                 out << replaces;

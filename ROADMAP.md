@@ -1290,8 +1290,8 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 - [x] R5c.3 sort family (`sort` / `try_sort` natural-run merge, `sort_unstable`, `sort_by(_key)`, `select_nth_unstable(_by)`, `is_sorted`)
 - [x] R5c.4 `Deque<T>` ring
 - [x] R5c.5 `BinaryHeap<T>` + `ops::Reverse<T>`
-- [ ] R5c.6 `InlineList<T, N>` (fixed capacity, never allocates; deferred on `DF.5a`/`DF.5b` const generic parameters)
-- [~] R5c.7 `BitSet` + `FixedBitSet<BITS>` (growable `BitSet` implemented; `FixedBitSet<BITS>` deferred on `DF.5` const generic parameters)
+- [x] R5c.6 `InlineList<T, N>` (fixed capacity, never allocates; completed with `DF.5` const generics)
+- [x] R5c.7 `BitSet` + `FixedBitSet<BITS>` (`BitSet` + const-generic `FixedBitSet<const BITS: usize>`)
 - [ ] R5c.8 phase end: gates, security review, bar table re-run, bump
 
 ## R5d Iteration, collection literals, ordered + frozen (before S2, may run beside G1) — design: `docs/architecture/collections-r5c.md`
@@ -1300,7 +1300,7 @@ types / builders / out-params). Open calls D-R5c.10-20 = user review.
 - [ ] R5d.3 `OrderedMap<K, V>` B-tree core
 - [ ] R5d.4 `range`, `OrderedSet<K>`, set algebra (Set + OrderedSet)
 - [ ] R5d.5 entry API, `get_or`, `retain`, `drain`, `extend` on Map + OrderedMap
-- [ ] R5d.6 `SmallList<T, N>` (inline, spills)
+- [x] R5d.6 `SmallList<T, N>` (inline, spills; completed with `DF.5` const generics)
 - [ ] R5d.7 `.freeze()` -> FrozenList / FrozenSet / FrozenMap (perfect hash)
 - [ ] R5d.8 phase end
 
@@ -1568,39 +1568,10 @@ user review.
       Check: corpus builds where expected; friction table in doc; each friction -> row below or `docs/friction-log.md`
       Done `ge-0-corpus`: 10 patterns, ctest `ergonomics-corpus` 10/10 ok (7 natural.cx fail as recorded:
       E0202 x4, E0901, E0003 x2), friction table + fix rows in game-ergonomics.md, 7 friction-log entries, D-C117-D-C122
-- [ ] GE.1 [O] Split-borrow std ops (spec §6 :327 'checked library operation explicitly splits'): `swap(i, j)`,
-      `get_two_mut(i, j)` (fails / panics on i == j per call), `split_at_mut`, chunk / pair iteration, `Store<T>`
-      pair / disjoint-handle mutable access. Check: corpus patterns 2 / 1 natural; aliasing negative tests (i == j);
-      O0 + O2; sanitizer run. Lane C next after c-debt-batch12, before b2 (user 2026-11-22). One interior-mutability
-      primitive (user 2026-11-22): this step lands `InteriorMut<T>` core (single-thread, not `Share`, no `noalias` /
-      `readonly` through it; IR scan test) pulled forward from H4.1, and `Cell<T>` = std copy-in / copy-out wrapper
-      built on it (no flag, no second primitive); manual explains both on one page. Flag statement (SR-b,
-      D-C214): the one runtime borrow flag in std = `MainThread<T>` re-entry trap (R8 Globals; rules in
-      game-ergonomics.md `### GE.1 interior mutability`); `Cell` / `InteriorMut` never have one. H4.1 keeps `Share` / `Transfer`
-      inference. Check adds: double_buffer + pairwise_collision natural.cx flip to pass
-      Slice a done `ge-1a-split`: `memory::swap<T>`, `slice::swap<T: Copy>(view, i, j)`, double_buffer natural
-      (D-C123; game-ergonomics.md `## Implementation notes (GE.1a)`). Slice a2 BLOCKED (D-C124): `get_two_mut` /
-      `split_at_mut` / pair + chunk iteration need `ref struct` (R4b b6-b7) + compiler-known disjoint view split.
-      Slice b done (`ge-1b-cell`): `InteriorMut<T>` (std::memory, `interior` trait, no noalias / readonly on
-      by-value params holding it, IR scan) + `std::cell::Cell<T>` (new / get Copy / set / replace / swap /
-      into_inner; `take` -> R5) + manual ch 15; D-C125-D-C127 (game-ergonomics.md `## Implementation notes (GE.1b)`)
-- [ ] GE.2 [L] Field-scoped method receivers (D-C118, user 2026-11-22, revised same day to one rule): callers in the
-      method's own module see the fields `self` borrows inferred from the body (pub or not, no syntax); callers in
-      other modules see only the signature: `self: &mut World` = whole value, or an optional written view
-      `fn World.emit(self: &mut World.{events}, e: Event)` to export a narrower borrow (semver-stable). Adding `pub`
-      never changes a same-module caller's verdict. LSP quick fix "write inferred view" on pub methods; lint when a
-      pub method's written view is wider than inferred. Zero runtime cost. Steps: spec §6 amendment + design doc (view grammar, nested fields, inference
-      fixpoint over recursive / mutually calling methods, interface methods, generics, LSP hover shows inferred view,
-      diagnostics naming the conflicting field), then borrow engine + parser + formatter / grammars / LSP.
-      General `RefCell`-like runtime flag: not planned; only if a corpus pattern still needs it after GE.2 (user review).
-      The only planned runtime flag is `MainThread<T>`'s re-entry trap (D-C214, R8), not a general type.
-      Check: ecs_two_stores + event_queue natural.cx flip to pass; reference model (`borrow-model`) unsound 0
-- [ ] GE.3 [O] `ref struct` multi-scope pain (spec :365 one loan scope): measure in corpus; if friction, design note
-      (ties to R4-14 multi-source `from a, b`). Check: system-with-3-borrows pattern scored
-- [ ] GE.4 [O] Re-score corpus after GE.1-GE.3; summary table to user; remaining friction -> G1 risk list; also
-      simplicity re-check of GE additions (one interior-mutability primitive, one receiver rule, split ops in std not
-      language); any overlap -> simplicity-review.md; concept ledger check (D-C222): GE concepts added / retired,
-      net count vs simplicity-review.md §4
+- [x] GE.1 [O] Split-borrow std ops + `InteriorMut<T>` / `Cell<T>` (done: `ge-1a-split`, `ge-1b-cell`, plus slice 2 `TwoMut<T>`, `slice::get_two_mut` / `try_get_two_mut`, `SliceMut.{split_first_mut, split_last_mut, split_at_mut, get_two_mut, try_get_two_mut}`, `ArrayList.{get_two_mut, try_get_two_mut}`, `pairwise_collision` using `slice::get_two_mut`; `Store<T>`/`Handle<T>` pair stays in R5 collections)
+- [x] GE.2 [L] Field-scoped method receivers (D-C118): same-module inference fixpoint, written `.{...}` view syntax + `E0201`/`E0102` validation + interface hash, formatter support (`crux fmt` & `fmt-cx`), `W0929` lint, LSP hover + `"Write inferred receiver view"` / `"Narrow receiver view"` actions, `borrow-model` (`RV1`–`RV7`, 0 unsound), `ecs_two_stores` + `event_queue` promoted; no general `RefCell` needed.
+- [x] GE.3 [O] `ref struct` multi-scope pain measured: `&mut` field reborrow through `&mut RefStruct` fixed (`three_borrows` promoted), and `tests/ergonomics/three_borrows/natural_split.cx` confirms E0202 one-scope behavior (matching Rust E0502, D-C121; no multi-lifetime syntax).
+- [x] GE.4 [O] Corpus re-scored (`8/10` natural, `1` workaround `scene_graph` + `pairwise_collision` std split; G1 risk list + D-C222 concept ledger `+0` unbudgeted concepts recorded in `docs/architecture/game-ergonomics.md`).
 
 ## SO Std organization pass (user 2026-11-25: "just functions and files thrown about"; before G1 Rhift)
 

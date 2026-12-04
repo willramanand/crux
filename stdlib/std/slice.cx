@@ -112,6 +112,15 @@ pub ref struct SplitAtMut<T> {
     pub right: SliceMut<T>;
 }
 
+/// Two disjoint writable elements of an exclusive view: the result of `get_two_mut` /
+/// `try_get_two_mut`.
+pub ref struct TwoMut<T> {
+    /// Element at the first index.
+    pub first: &mut T;
+    /// Element at the second index.
+    pub second: &mut T;
+}
+
 /// Splits `view` into its first element and the rest, both writable at once (Rust
 /// `[T]::split_first_mut`, which returns `None` on an empty slice). Panics (index out of
 /// bounds) when `view` is empty: check `view.len() > 0` first (DF.3c, D771). The parts keep
@@ -190,6 +199,40 @@ pub fn split_at_mut<T>(view: SliceMut<T>, mid: usize): SplitAtMut<T> {
         let left = SliceMut.from_raw_parts_split(view, head, mid);
         let right = SliceMut.from_raw_parts_split(view, tail, n - mid);
         return { left: move left, right: move right };
+    }
+}
+
+/// Returns exclusive references to elements `i` and `j` at once (Rust `[T]::get_disjoint_mut`),
+/// panicking unless `i != j` and both are in bounds (`i < view.len()` and `j < view.len()`). The
+/// references keep `view`'s exclusive loan.
+pub fn get_two_mut<T>(view: SliceMut<T>, i: usize, j: usize): TwoMut<T> {
+    assert(i != j, "get_two_mut: indices must be distinct");
+    let pi = &raw mut view[i];
+    let pj = &raw mut view[j];
+    unsafe {
+        // Sound: `i != j` and both indices were bounds-checked above, so `pi` and `pj` point to
+        // distinct live elements of `view` (the split anchor, D772).
+        let a = SliceMut.from_raw_parts_split(view, pi, 1);
+        let b = SliceMut.from_raw_parts_split(view, pj, 1);
+        return { first: &mut a[0], second: &mut b[0] };
+    }
+}
+
+/// Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or
+/// either index is out of bounds.
+pub fn try_get_two_mut<T>(view: SliceMut<T>, i: usize, j: usize): TwoMut<T>? {
+    let n = view.len();
+    if (i == j || i >= n || j >= n) {
+        return null;
+    }
+    let pi = &raw mut view[i];
+    let pj = &raw mut view[j];
+    unsafe {
+        // Sound: `i != j` and both indices are `< n`, so `pi` and `pj` point to distinct live
+        // elements of `view` (the split anchor, D772).
+        let a = SliceMut.from_raw_parts_split(view, pi, 1);
+        let b = SliceMut.from_raw_parts_split(view, pj, 1);
+        return TwoMut<T> { first: &mut a[0], second: &mut b[0] };
     }
 }
 
@@ -385,6 +428,34 @@ pub fn Slice<T: ops::Eq>.find(self: Self, value: &T): usize? {
 /// are below `len()`. Same as the free `slice::swap`.
 pub fn SliceMut.swap(self: Self, i: usize, j: usize) {
     swap<T>(self, i, j);
+}
+
+/// Splits `self` into its first element and the rest, both writable at once (panics when empty).
+pub fn SliceMut.split_first_mut(self: Self): SplitFirstMut<T> from self {
+    return split_first_mut<T>(move self);
+}
+
+/// Splits `self` into its last element and the prefix before it, both writable at once (panics
+/// when empty).
+pub fn SliceMut.split_last_mut(self: Self): SplitLastMut<T> from self {
+    return split_last_mut<T>(move self);
+}
+
+/// Cuts `self` at `mid` into two disjoint writable halves (`0..mid` and `mid..len`).
+pub fn SliceMut.split_at_mut(self: Self, mid: usize): SplitAtMut<T> from self {
+    return split_at_mut<T>(move self, mid);
+}
+
+/// Returns exclusive references to elements `i` and `j` at once, panicking unless `i != j` and
+/// both are in bounds.
+pub fn SliceMut.get_two_mut(self: Self, i: usize, j: usize): TwoMut<T> from self {
+    return get_two_mut<T>(move self, i, j);
+}
+
+/// Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or
+/// either index is out of bounds.
+pub fn SliceMut.try_get_two_mut(self: Self, i: usize, j: usize): TwoMut<T>? from self {
+    return try_get_two_mut<T>(move self, i, j);
 }
 
 /// Copies every element of `source` into `self` (one `memcpy`, Rust `[T]::copy_from_slice`);

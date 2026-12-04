@@ -1,6 +1,7 @@
 module ergonomics::ecs_two_stores;
 
-// ECS-style movement system: pos += vel * dt over two component stores of one world.
+// ECS-style movement system: pos += vel * dt reached through accessor methods on World (GE.2
+// infers same-module field-scoped receiver views on `World.position_edit` and `World.velocity_view`).
 const COUNT: usize = 4;
 
 struct Vec2 {
@@ -11,6 +12,14 @@ struct Vec2 {
 struct World {
     positions: Vec2[COUNT];
     velocities: Vec2[COUNT];
+}
+
+fn World.position_edit(self: &mut World): SliceMut<Vec2> {
+    return &mut self.positions;
+}
+
+fn World.velocity_view(self: &World): Slice<Vec2> {
+    return &self.velocities;
 }
 
 fn integrate(positions: SliceMut<Vec2>, velocities: Slice<Vec2>, dt: f32) {
@@ -27,8 +36,7 @@ fn main(): i32 {
         positions: [Vec2 { x: 0.0, y: 0.0 }; COUNT],
         velocities: [Vec2 { x: 1.0, y: 2.0 }; COUNT],
     };
-    // Two fields of one struct: the checker proves them disjoint.
-    integrate(&mut world.positions, &world.velocities, 0.5);
+    integrate(world.position_edit(), world.velocity_view(), 0.5);
     let p = world.positions[3];
     if (p.x != 0.5 || p.y != 1.0) {
         return 1;

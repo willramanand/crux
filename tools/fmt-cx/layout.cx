@@ -737,10 +737,13 @@ fn type_atom(src: StringView, p: &mut Layout) {
     }
     // `Self.Name` only for the one-segment path `Self` (C++ `name == "Self"`); `T.Name` for a
     // type parameter `T` of the current fn (C++ `type_parameter_names`, c5 slice 2 D475).
-    if (single && (self_type || type_parameter(src, p, name)) && eat(src, p, ".")) {
+    // GE.2: stop before `.{` so `self: &mut T.{...}` leaves `.{` for the receiver-view parser.
+    let rv_brace = at(src, p, ".") && spells(src, following(src, p), "{");
+    if (rv_brace == false && single && (self_type || type_parameter(src, p, name)) &&
+        eat(src, p, ".")) {
         identifier(src, p);
     }
-    if (at(src, p, ".")) {
+    if (rv_brace == false && at(src, p, ".")) {
         fail(p);
         return;
     }
@@ -1770,6 +1773,28 @@ fn signature(src: StringView, p: &mut Layout) {
             need(src, p, ":");
             let type_start = p.tok;
             parse_type(src, p);
+            if (p.failed == 0 && at(src, p, ".") && spells(src, following(src, p), "{")) {
+                take(src, p);
+                mark_need(src, p, "{", list);
+                if (at(src, p, "}") == false) {
+                    while (p.failed == 0) {
+                        if (at(src, p, "&")) {
+                            mark_here(p, prefix);
+                            take(src, p);
+                        } else {
+                            eat(src, p, "mut");
+                        }
+                        identifier(src, p);
+                        while (p.failed == 0 && eat(src, p, ".")) {
+                            identifier(src, p);
+                        }
+                        if (eat(src, p, ",") == false || at(src, p, "}")) {
+                            break;
+                        }
+                    }
+                }
+                need(src, p, "}");
+            }
             // C++ E0124: a `params` type is exactly `Slice<T>` (not `SliceMut<T>`, no suffix).
             if (p.variadic && (spells(src, type_start, "Slice") == false || spells(
                 src,

@@ -7762,5 +7762,45 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
         self.assertEqual(client.stop(),0)
 
+    def test_field_scoped_receiver_hover_and_actions(self):
+        text=(
+            'module main;\n'
+            'struct World {\n'
+            '    events: i32;\n'
+            '    velocities: i32;\n'
+            '}\n'
+            'pub fn World.step(self: &mut World): i32 {\n'
+            '    self.events += 1;\n'
+            '    return self.velocities;\n'
+            '}\n'
+            'pub fn World.wide(self: &mut World.{events, velocities}): i32 {\n'
+            '    return self.velocities;\n'
+            '}\n'
+            'fn main(): i32 { return 0; }\n'
+        )
+        main=self.write('rv_lsp/main.cx',text)
+        client=self.client()
+        client.open(main,text)
+        diags=client.diagnostics(main)['diagnostics']
+        self.assertEqual([(d['code'],d['severity']) for d in diags],[('W0929',2)],diags)
+
+        hover=client.result('textDocument/hover',{
+            'textDocument':{'uri':uri(main)},
+            'position':position(text,text.index('step')+1,False),
+        })
+        self.assertIsNotNone(hover)
+        self.assertIn('receiver view: `.{events, &velocities}`',hover['contents']['value'])
+
+        got=self.actions(client,main,text)
+        self.assertIn('Write inferred receiver view',got)
+        self.assertIn('Narrow receiver view',got)
+        wrote=self.applied(text,got['Write inferred receiver view'][0])
+        self.assertIn('pub fn World.step(self: &mut World.{events, &velocities}): i32',wrote)
+        narrowed=self.applied(wrote,self.actions(client,main,wrote)['Narrow receiver view'][0])
+        self.assertIn('pub fn World.wide(self: &mut World.{&velocities}): i32',narrowed)
+        self.change(client,main,2,narrowed)
+        self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
+        self.assertEqual(client.stop(),0)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

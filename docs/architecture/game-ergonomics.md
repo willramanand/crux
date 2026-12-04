@@ -76,20 +76,30 @@ Per pattern (NOTES.md first lines):
 
 | Pattern | Natural | Code | Workarounds | unsafe | Lines nat / crux / rust / c | Rust same? | Fix row |
 |---|---|---|---|---|---|---|---|
-| ecs_two_stores | no | E0202 | 1 field-not-method | 0 | 32 / 30 / 19 / 20 | yes E0502 | GE.1 store pair; D-C118 [L] |
-| pairwise_collision | no | E0202 | 1 copy-out / write-back | 0 | 25 / 32 / 18 / 14 | yes E0499 (has `split_at_mut`) | GE.1 `get_two_mut` / `split_at_mut` |
+| ecs_two_stores | yes (GE.2) | - | 0 | 0 | 35 / 35 / 19 / 20 | Rust rejects (E0502) | GE.2 (`world.position_edit()` + `world.velocity_view()`) |
+| pairwise_collision | no | E0202 | 0 std split (`slice::get_two_mut`; natural E0202) | 0 | 25 / 31 / 18 / 14 | yes E0499 (has `split_at_mut`) | GE.1 (`slice::get_two_mut`) landed |
 | scene_graph | no | E0901 | 1 hand-written store (60 lines) | 0 | 14 / 75 / 47 / 44 | std none either | R5 std `Store<T>` / `Handle<T>`; GE.1 handle pair |
-| event_queue | no | E0202 | 1 field-not-method | 0 | 48 / 58 / 26 / 32 | yes E0499 | D-C118 [L]; GE.2 |
+| event_queue | yes (GE.2) | - | 0 | 0 | 61 / 61 / 26 / 32 | Rust rejects (E0499) | GE.2 (`world.emit()` field-scoped receiver) |
 | frame_pipeline | yes | - | 0 | 0 | - / 51 / 23 / 18 | - | none |
 | particle_pool | yes | - | 0 | 1 | - / 67 / 36 / 38 | same unsafe | lane B `Uninit.assume_init_mut` |
 | asset_cache | yes | - | 0 (`move found` spelling) | 0 | - / 40 / 19 / 24 | Rust rejects (E0499) | lane A implicit move nit |
 | callback_registry | yes (R4d d2) | - | 0 (GE.0: enum + match dispatch) | 0 | - / 42 / 19 / 18 | Rust rejects (E0502, copy-out) | none (closures: R4d d3) |
 | double_buffer | yes (GE.1a) | - | 0 (`memory::swap`; GE.0: two fields + flag) | 0 | - / 31 / 23 / 20 | Rust idiom same (`mem::swap`) | index form: GE.1a slice 2 |
-| three_borrows | no | E0003 | 1 three params per call | 0 | 54 / 46 / 28 / 25 | Rust needs `<'a>` | `ref struct` (lane A), then GE.3 |
+| three_borrows | yes (GE.3) | - | 0 (`ref struct Ctx` + `&mut` field reborrow) | 0 | 54 / 54 / 28 / 25 | Rust needs `<'a>` | `ref struct` + `three_borrows` promoted |
 
-Totals (GE.1a: double_buffer flipped, R4d d2: callback_registry flipped; GE.0 was 3/10, 7
-workarounds): natural 5/10; 5 workarounds, 1 `unsafe` block; 0 patterns where Crux is stricter
-than Rust on the same shape; 2 where Crux is looser (asset_cache, callback_registry).
+Totals (GE.4 rescore after GE.1–GE.3; GE.0 was 3/10, 7 workarounds): natural **8/10**; **1** source workaround (`scene_graph` hand-written store pending R5 `Store<T>`/`Handle<T>`) + `pairwise_collision` using std `slice::get_two_mut`, 1 `unsafe` block (`particle_pool`); 0 patterns where Clynx is stricter than Rust on the same shape; 4 where Clynx is strictly more ergonomic than Rust (`ecs_two_stores`, `event_queue`, `asset_cache`, `callback_registry`, plus lifetime-free `ref struct` in `three_borrows`).
+
+## Remaining friction (G1 risk list)
+
+1. `scene_graph`: needs `std::Store<T>` / `Handle<T>` (`ROADMAP.md` R5 collections) + disjoint-handle pair accessor.
+2. `pairwise_collision`: dynamic-index overlap `&mut bodies[i]` + `&mut bodies[j]` remains E0202 per spec §6; resolved ergonomically in std via `slice::get_two_mut` / `try_get_two_mut` (no copy-out workaround required).
+3. `three_borrows/natural_split.cx`: reading `world.events.len` between two `movement(&mut ctx)` calls fails E0202 because `ref struct Ctx` holds one loan scope (matching Rust `struct Ctx<'a>` E0502); retained as intentional design (no multi-lifetime syntax).
+4. `particle_pool`: 1 `unsafe` block (`Uninit`) pending audited slot helpers.
+
+## Simplicity & concept ledger check (GE.4, D-C222)
+
+- **Primitives kept minimal:** one interior-mutability core (`InteriorMut<T>` + `Cell<T>`), one runtime trap flag planned (`MainThread<T>` in R8; no general `RefCell` added), std slice split ops (`TwoMut<T>`, `get_two_mut`, `split_*_mut`) rather than new language constructs, and one receiver-view mechanism (D-C118: same-module body inference + optional explicit `.{...}` contract on `pub fn`).
+- **Net concepts vs `docs/architecture/simplicity-review.md` §4:** `+0` unbudgeted concepts (`views + inference` was already counted in the §4 baseline row; zero multi-lifetime or `RefCell` concepts added; `W0929` is tooling-only).
 
 ## Fix rows (each friction -> roadmap row)
 
@@ -273,3 +283,16 @@ to use` (landed GE.1b); this section does not repeat it, it records the rules th
   E0111, raw deref E0830). Manual chapter 15 (decision table). Corpus not rescored: event_queue /
   asset_cache hold non-Copy lists behind `&` (RefCell-like / `Shared<Cell<..>>`, GE.2 / R5); Cell
   alone does not make them natural; GE.4 rescores.
+
+## Implementation notes (GE.1 slice 2 / `three_borrows` fix, GE.2, GE.3, GE.4)
+
+- **GE.1 slice 2 (`TwoMut<T>`, `get_two_mut`, `split_at_mut`, `ArrayList` pair):**
+  - Added `pub ref struct TwoMut<ref T> { pub first: &mut T; pub second: &mut T; }` and `get_two_mut` / `try_get_two_mut` (`std::slice`, `SliceMut`, `ArrayList`) plus sealed `SliceMut.{split_first_mut, split_last_mut, split_at_mut, get_two_mut, try_get_two_mut}` in `stdlib/std/slice.cx` & `array_list.cx`, built on `SliceMut.from_raw_parts_split`.
+  - Updated `pairwise_collision/crux.cx` to use `slice::get_two_mut` (checked panic on `i == j` or out of bounds).
+- **`three_borrows` (`ref struct` `&mut` field reborrow):**
+  - Extended `&mut` field reborrow root walk in `src/borrowing.cpp` and `compiler/src/borrow/flow.cx` through `Expr::Dereference` when `mutable_place` holds (`&mut RefStruct` / `own RefStruct`), unblocking `ctx.events.push(1)`. Promoted `tests/ergonomics/three_borrows/crux.cx`.
+- **GE.2 (D-C118 field-scoped method receivers):**
+  - AST + parser + `frontend-cx` ABI (`CxfTag_*` / `compiler/src/syntax/grammar.cx`) + checker (`resolve_receiver_view`, `format_receiver_view`, interface hash `rview=`) + borrow checker (`infer_receiver_views` same-unit fixpoint, body E0201 enforcement, call-site narrowing for direct `&`/`&mut`, reborrow roots, and shared refs) + formatters (`src/formatter.cpp`, `tools/fmt-cx/layout.cx`, `writer.cx`) + `W0929` lint + LSP hover (`receiver view:`) & code actions (`"Write inferred receiver view"`, `"Narrow receiver view"`) + `borrow_model` (`RV1`–`RV7`, 0 unsound).
+  - Promoted `ecs_two_stores` and `event_queue` to natural method forms (and fixed `preserve_type_metadata` in `src/frontend_cx/program_import.cpp` so constant array fields keep folded lengths in Clynx frontend).
+- **GE.3 (`natural_split.cx` measurement):**
+  - Added `tests/ergonomics/three_borrows/natural_split.cx`: reading `world.events.len` while `ctx: Ctx` is live fails `E0202` (matching Rust `struct Ctx<'a>` `E0502`), confirming one-scope `ref struct` behavior without adding multi-lifetime syntax (D-C121).

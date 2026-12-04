@@ -5852,9 +5852,10 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
                                    rp_mark, rp_pool_mark);
                 return empty_val();
             }
+            let through_deref = has_deref_reborrow(v, arg);
             let two_phase = index + 1 < n && !rotate && !capture &&
                             (cb & (cb_store_into | cb_scoped_spawn)) == 0 &&
-                            v.subs[arg as usize] != e_dereference;
+                            v.subs[arg as usize] != e_dereference && !through_deref;
             let own_end = f.held.len();
             let ignore_slot = find(f, symbol(v, root));
             if (ignore_slot == 0xffffffff) {
@@ -5867,28 +5868,53 @@ fn call(f: &mut F, g: &G, v: &View, e: u32): Val {
             f.call_tmp.clear();
             let is_deref = v.subs[arg as usize] == e_dereference;
             if (!is_deref) {
-                f.call_tmp2.clear();
-                var cur_n = arg;
-                while (v.subs[cur_n as usize] == e_member) {
-                    f.call_tmp2.push(view::num(v, cur_n, CxfTag.field_indices, 0));
-                    cur_n = first_arg(v, cur_n);
-                }
-                var ci = f.call_tmp2.len();
-                while (ci > 0) {
-                    ci -= 1;
-                    let word = f.call_tmp2[ci];
-                    f.call_tmp.push(word);
-                }
-                let hp = f.pl_kind.len();
-                let hpool = f.pl_pool.len() as u32;
-                f.pl_pool.extend_from_slice(f.call_tmp.as_slice());
-                push_place(f, root_local, ignore, hpool, f.call_tmp.len() as u32, 0, true, true);
-                access(f, hp, true, none, start, arg, v.starts[arg as usize], v.ends[arg as usize]);
-                pop_places(f, hp, hpool as usize);
-                if (failed(f)) {
-                    trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark, res_mark,
-                                       rp_mark, rp_pool_mark);
-                    return empty_val();
+                if (through_deref) {
+                    let hp_lo = f.pl_kind.len();
+                    let hpool = f.pl_pool.len();
+                    places(f, g, v, arg, false);
+                    if (failed(f)) {
+                        pop_places(f, hp_lo, hpool);
+                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
+                                           res_mark, rp_mark, rp_pool_mark);
+                        return empty_val();
+                    }
+                    for (var hp = hp_lo; hp < f.pl_kind.len(); hp += 1) {
+                        access(f, hp, true, none, start, arg, v.starts[arg as usize],
+                               v.ends[arg as usize]);
+                        if (failed(f)) {
+                            pop_places(f, hp_lo, hpool);
+                            trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
+                                               res_mark, rp_mark, rp_pool_mark);
+                            return empty_val();
+                        }
+                    }
+                    pop_places(f, hp_lo, hpool);
+                } else {
+                    f.call_tmp2.clear();
+                    var cur_n = arg;
+                    while (v.subs[cur_n as usize] == e_member) {
+                        f.call_tmp2.push(view::num(v, cur_n, CxfTag.field_indices, 0));
+                        cur_n = first_arg(v, cur_n);
+                    }
+                    var ci = f.call_tmp2.len();
+                    while (ci > 0) {
+                        ci -= 1;
+                        let word = f.call_tmp2[ci];
+                        f.call_tmp.push(word);
+                    }
+                    let hp = f.pl_kind.len();
+                    let hpool = f.pl_pool.len() as u32;
+                    f.pl_pool.extend_from_slice(f.call_tmp.as_slice());
+                    push_place(f, root_local, ignore, hpool, f.call_tmp.len() as u32, 0, true,
+                               true);
+                    access(f, hp, true, none, start, arg, v.starts[arg as usize],
+                           v.ends[arg as usize]);
+                    pop_places(f, hp, hpool as usize);
+                    if (failed(f)) {
+                        trunc_call_scratch(f, rep_mark, rep_pool_mark, cap_mark, store_mark,
+                                           res_mark, rp_mark, rp_pool_mark);
+                        return empty_val();
+                    }
                 }
             }
             var reborrow_refs: u32 = 0;
@@ -6592,6 +6618,25 @@ fn returned(f: &mut F, v: &View, e: u32, cb: u32, input: Val, input_arg: u32, mo
 }
 
 // The reborrowed root of a `&mut` argument: the name itself, or a member place's root name
+fn deref_reborrow_step(v: &View, n: u32): bool {
+    if (v.subs[n as usize] != e_dereference || !flag(v, n, CxfTag.is_place) ||
+        !flag(v, n, CxfTag.mutable_place)) {
+        return false;
+    }
+    return view::num(v, n, CxfTag.op, 0) != 2;
+}
+
+fn has_deref_reborrow(v: &View, arg: u32): bool {
+    if (v.subs[arg as usize] != e_member || !flag(v, arg, CxfTag.is_place)) {
+        return false;
+    }
+    var base = arg;
+    while (v.subs[base as usize] == e_member && flag(v, base, CxfTag.is_place)) {
+        base = first_arg(v, base);
+    }
+    return deref_reborrow_step(v, base);
+}
+
 // (0 = none; the arena has no interface bit for `*r` of `&mut &mut I`, outside the subset).
 fn reborrow_root(v: &View, arg: u32): u32 {
     let b = bits(v, arg);
@@ -6616,7 +6661,8 @@ fn reborrow_root(v: &View, arg: u32): u32 {
         return 0;
     }
     var base = arg;
-    while (v.subs[base as usize] == e_member && flag(v, base, CxfTag.is_place)) {
+    while ((v.subs[base as usize] == e_member && flag(v, base, CxfTag.is_place)) ||
+           deref_reborrow_step(v, base)) {
         base = first_arg(v, base);
     }
     if (v.subs[base as usize] == e_name && !flag(v, base, CxfTag.link_name)) {

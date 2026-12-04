@@ -1151,7 +1151,8 @@ fn type_atom(g: &mut G): u32 fails Stop {
         return ok(id);
     }
     var name = try plain_path(g);
-    if (at(g, ".") && (str_is(g, name, "Self") || listed(&g.tparams, name))) {
+    let rv_brace = at(g, ".") && next_is(g, 1, "{");
+    if (rv_brace == false && at(g, ".") && (str_is(g, name, "Self") || listed(&g.tparams, name))) {
         discard take(g);
         let member = try identifier(g);
         buf_clear(g);
@@ -1160,7 +1161,7 @@ fn type_atom(g: &mut G): u32 fails Stop {
         buf_tok(g, member);
         name = buf_done(g);
     }
-    if (at(g, ".")) {
+    if (at(g, ".") && next_is(g, 1, "{") == false) {
         return err(bail(g));
     }
     if (str_is(g, name, "Result")) {
@@ -4400,6 +4401,10 @@ struct Head {
     qualifier: u32;
     result: u32;
     borrow_from: u32;
+    rv_written: bool;
+    rv_start: u32;
+    rv_end: u32;
+    rv_entries: ArrayList<u32>;
     /// `list` ranges: generics, parameters, borrow_from_fields, borrow_from_more.
     generics_from: usize;
     generics_to: usize;
@@ -4416,6 +4421,7 @@ fn head_new(start: usize): Head {
         start: start, end: start, name: 0, public_symbol: false, package_only: false, inline_hint: 0, destructor_target: 0,
         const_fn: false, unsafe_function: false, async_function: false, generator: false, c_abi: 0,
         abi: 0, c_variadic: false, builtin: false, has_bounds: false, bounds: ArrayList<u32>.new(), bounds_start: 0, receiver_path: 0, qualifier: 0, result: 0, borrow_from: 0,
+        rv_written: false, rv_start: 0, rv_end: 0, rv_entries: ArrayList<u32>.new(),
         generics_from: 0, generics_to: 0, params_from: 0, params_to: 0, fields_from: 0,
         fields_to: 0, more_from: 0, more_to: 0,
     };
@@ -4595,6 +4601,54 @@ fn signature(g: &mut G, h: &mut Head, closure: bool) fails Stop {
             let name = try identifier(g);
             discard try need(g, ":");
             let ty = try type_of(g);
+            if (at(g, ".") && next_is(g, 1, "{")) {
+                if (closure || g.list.len() > h.params_from || tok(g, name, "self") == false ||
+                    h.rv_written) {
+                    return err(bail(g));
+                }
+                if (sub_of(g, ty) != ast::ty_compose) {
+                    return err(bail(g));
+                }
+                let ty_form = get(g, ty, CxfTag.form);
+                if (ty_form != f_shared && ty_form != f_mutable) {
+                    return err(bail(g));
+                }
+                let dot_tok = take(g);
+                discard try need(g, "{");
+                h.rv_written = true;
+                h.rv_start = start_at(g, dot_tok) as u32;
+                if (at(g, "}") == false) {
+                    while (true) {
+                        let explicit_shared = eat(g, "&");
+                        var explicit_mut = false;
+                        if (explicit_shared == false) {
+                            explicit_mut = eat(g, "mut");
+                        }
+                        if (ty_form == f_shared && explicit_mut) {
+                            return err(bail(g));
+                        }
+                        let first_seg = try identifier(g);
+                        buf_clear(g);
+                        if (ty_form == f_mutable && explicit_shared == false) {
+                            buf_text(g, "mut:");
+                        } else {
+                            buf_text(g, "&:");
+                        }
+                        buf_tok(g, first_seg);
+                        while (eat(g, ".")) {
+                            let seg = try identifier(g);
+                            buf_byte(g, b'.');
+                            buf_tok(g, seg);
+                        }
+                        h.rv_entries.push(buf_done(g));
+                        if (eat(g, ",") == false || at(g, "}")) {
+                            break;
+                        }
+                    }
+                }
+                let close_tok = try need(g, "}");
+                h.rv_end = end_at(g, close_tok) as u32;
+            }
             if (variadic && shared_slice(g, ty) == false) {
                 return err(bail(g));
             }
@@ -4670,6 +4724,15 @@ fn function_node(g: &mut G, h: &mut Head, body: u32): u32 {
     for (var i = h.fields_from; i < h.fields_to; i += 1) {
         let v = g.list[i];
         add(g, f, CxfTag.borrow_from_fields, v);
+    }
+    if (h.rv_written) {
+        add_flag(g, f, CxfTag.receiver_view_written, true);
+        add(g, f, CxfTag.receiver_view_span, h.rv_start);
+        add(g, f, CxfTag.receiver_view_span_end, h.rv_end);
+        for (var i: usize = 0; i < h.rv_entries.len(); i += 1) {
+            let entry = h.rv_entries[i];
+            add(g, f, CxfTag.receiver_view_entries, entry);
+        }
     }
     add_flag(g, f, CxfTag.c_variadic, h.c_variadic);
     if (h.abi != 0) {
@@ -5860,6 +5923,9 @@ fn interface_declaration(g: &mut G, m: &mut Lists, module_name: u32, h: &Head, u
         let rw = try identifier(g);
         r.name = str_at(g, rw);
         try signature(g, &mut r, false);
+        if (r.rv_written) {
+            return err(bail(g));
+        }
         if (r.params_to > r.params_from) {
             let lastp = g.list[r.params_to - 1];
             if (get(g, lastp, CxfTag.params) != 0) {

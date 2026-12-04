@@ -2187,10 +2187,17 @@ const char* fault_name(Fault fault) {
     return "?";
 }
 
+struct ReceiverViewLookup {
+    std::unordered_map<std::string_view, std::pair<size_t, const Function*>> by_link;
+    std::unordered_map<const Function*, size_t> unit_of;
+};
+
 class BorrowChecker {
     Source& source;
     Function& function;
     Program& program;
+    const ReceiverViewLookup* receiver_views = nullptr;
+    size_t current_unit = SIZE_MAX;
     // The body's interned tables (sp2), freed with the checker: pools first, so every set below
     // refers into them.
     borrow_place::IdPool id_table{charge};
@@ -6056,6 +6063,35 @@ class BorrowChecker {
         case Expr::Call: {
             Value result = unknown(e.type);
             bool capture = registering_defer && registering_defer->expr.get() == &e;
+            const ReceiverView* arg0_view = nullptr;
+            if (receiver_views && e.dyn_slot == -1 && !e.args.empty() && e.args[0] &&
+                e.args[0]->type.reference() && e.args[0]->type.element &&
+                !e.args[0]->type.element->contains_borrow() &&
+                !e.args[0]->type.element->contains_result()) {
+                const Function* callee = nullptr;
+                size_t callee_unit = SIZE_MAX;
+                if (e.instance_call && e.instance_call->generic) {
+                    callee = e.instance_call->generic;
+                    if (const auto u = receiver_views->unit_of.find(callee);
+                        u != receiver_views->unit_of.end()) {
+                        callee_unit = u->second;
+                    }
+                } else if (!e.link_name.empty()) {
+                    if (const auto found = receiver_views->by_link.find(e.link_name);
+                        found != receiver_views->by_link.end()) {
+                        callee_unit = found->second.first;
+                        callee = found->second.second;
+                    }
+                }
+                if (callee && callee_unit != SIZE_MAX) {
+                    const ReceiverView& candidate = (callee_unit == current_unit)
+                                                        ? callee->inferred_receiver_view
+                                                        : callee->exported_receiver_view;
+                    if (candidate.active) {
+                        arg0_view = &candidate;
+                    }
+                }
+            }
             std::vector<Value> arguments;
             std::optional<Value> spawned; // R8.3: a `Scope.start` closure argument
             Value returned_input;
@@ -6097,6 +6133,7 @@ class BorrowChecker {
                 // R4b b6 fix: a `&mut` field of a local ref struct (`g(c.p)`) is reborrowed like a
                 // `&mut` local, not moved out (a partial move).
                 const Expr* reborrow_root = nullptr;
+                bool through_deref = false;
                 if (arg->type.form == Type::MutableReference) {
                     if (arg->kind == Expr::Name) {
                         reborrow_root = arg.get();
@@ -6110,7 +6147,14 @@ class BorrowChecker {
                         }
                     } else if (arg->kind == Expr::Member && arg->is_place) {
                         const Expr* base = arg.get();
-                        while (base->kind == Expr::Member && base->is_place) {
+                        while ((base->kind == Expr::Member && base->is_place) ||
+                               (base->kind == Expr::Dereference && base->is_place &&
+                                base->mutable_place &&
+                                (base->args[0]->type.form == Type::MutableReference ||
+                                 base->args[0]->type.form == Type::Owner))) {
+                            if (base->kind == Expr::Dereference) {
+                                through_deref = true;
+                            }
                             base = base->args[0].get();
                         }
                         if (base->kind == Expr::Name && base->link_name.empty()) {
@@ -6122,7 +6166,8 @@ class BorrowChecker {
                     auto value = expression(*arg, state, true);
                     const bool two_phase = argument_index + 1 < e.args.size() &&
                                            !e.operands_first && !capture && !e.store_into &&
-                                           !e.scoped_spawn && arg->kind != Expr::Dereference;
+                                           !e.scoped_spawn && arg->kind != Expr::Dereference &&
+                                           !through_deref;
                     const size_t own_end = state.held().size();
                     // Review 1 (D1123): the reborrowed reference's own path (`f`, `c.p`) is
                     // accessed exclusively too: a loan of the reference or of the ref struct
@@ -6130,19 +6175,27 @@ class BorrowChecker {
                     // `&mut` both before the reborrow and, for a reservation, at activation.
                     std::optional<Access> holder;
                     if (arg->kind != Expr::Dereference) {
-                        std::vector<const Expr*> chain;
-                        for (const Expr* at = arg.get(); at->kind == Expr::Member;
-                             at = at->args[0].get()) {
-                            chain.push_back(at);
+                        if (through_deref) {
+                            for (auto hp : this->places(*arg, state)) {
+                                hp.mut = true;
+                                hp.held_limit = argument_start;
+                                access(hp, true, state, arg->span, arg.get());
+                            }
+                        } else {
+                            std::vector<const Expr*> chain;
+                            for (const Expr* at = arg.get(); at->kind == Expr::Member;
+                                 at = at->args[0].get()) {
+                                chain.push_back(at);
+                            }
+                            Path path{local_root(reborrow_root->symbol), {}};
+                            for (auto at = chain.rbegin();
+                                 at != chain.rend() && !(*at)->union_member; ++at) {
+                                path.fields.push_back((*at)->field_indices[0]);
+                            }
+                            holder = Access{std::move(path), {}, true, true};
+                            holder->held_limit = argument_start;
+                            access(*holder, true, state, arg->span, arg.get());
                         }
-                        Path path{local_root(reborrow_root->symbol), {}};
-                        for (auto at = chain.rbegin(); at != chain.rend() && !(*at)->union_member;
-                             ++at) {
-                            path.fields.push_back((*at)->field_indices[0]);
-                        }
-                        holder = Access{std::move(path), {}, true, true};
-                        holder->held_limit = argument_start;
-                        access(*holder, true, state, arg->span, arg.get());
                     }
                     std::vector<Access> places;
                     Value reservation;
@@ -6155,6 +6208,28 @@ class BorrowChecker {
                             continue;
                         }
                         const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                        if (argument_index == 0 && arg0_view) {
+                            const Path base_path = referent_path(loan, reference.loan);
+                            const bool base_mut = referent_mut(loan);
+                            for (const auto& entry : arg0_view->entries) {
+                                Access place{base_path, reference.permits,
+                                             entry.exclusive && base_mut, value_refs.size() == 1};
+                                place.path.fields.insert(place.path.fields.end(),
+                                                         entry.field_indices.begin(),
+                                                         entry.field_indices.end());
+                                add_parent(place, reference.loan);
+                                place.ignore_local = reborrow_root->symbol;
+                                place.held_limit = argument_start;
+                                reborrow.references.add(
+                                    borrow(*arg, place, entry.exclusive, state));
+                                if (two_phase && entry.exclusive) {
+                                    reservation.references.add(
+                                        borrow(*arg, place, false, state, false));
+                                    places.push_back(std::move(place));
+                                }
+                            }
+                            continue;
+                        }
                         // CX-688: `let s = &mut *p; f(s)` reborrows the anchor's pointee.
                         Access place{referent_path(loan, reference.loan), reference.permits,
                                      referent_mut(loan), value_refs.size() == 1};
@@ -6179,6 +6254,51 @@ class BorrowChecker {
                     }
                     argument = std::move(reborrow);
                     source_local = reborrow_root->symbol;
+                } else if (argument_index == 0 && arg0_view && arg->kind == Expr::Borrow &&
+                           !arg->args.empty() && arg->args[0] &&
+                           !raw_deref_pointer(*arg->args[0])) {
+                    deref_carried.clear();
+                    const auto base_paths = places(*arg->args[0], state);
+                    for (const auto& base_place : base_paths) {
+                        for (const auto& entry : arg0_view->entries) {
+                            Access fp = base_place;
+                            fp.path.fields.insert(fp.path.fields.end(), entry.field_indices.begin(),
+                                                  entry.field_indices.end());
+                            fp.mut = entry.exclusive;
+                            argument.references.add(borrow(*arg, fp, entry.exclusive, state));
+                        }
+                    }
+                    deref_carried.clear();
+                    retain(state, argument);
+                } else if (argument_index == 0 && arg0_view &&
+                           arg->type.form == Type::SharedReference) {
+                    auto value = expression(*arg, state, true);
+                    Value narrowed = unknown(arg->type);
+                    const LoanSet value_refs = value.references.def();
+                    const int ignore_sym =
+                        (arg->kind == Expr::Name && arg->link_name.empty()) ? arg->symbol : -1;
+                    for (const auto& reference : value_refs) {
+                        if (!reference.at.empty() && reference.at[0] == carried_loans) {
+                            narrowed.references.add(reference);
+                            continue;
+                        }
+                        const auto& loan = loans.at(static_cast<size_t>(reference.loan));
+                        const Path base_path = referent_path(loan, reference.loan);
+                        for (const auto& entry : arg0_view->entries) {
+                            Access place{base_path, reference.permits, false,
+                                         value_refs.size() == 1};
+                            place.path.fields.insert(place.path.fields.end(),
+                                                     entry.field_indices.begin(),
+                                                     entry.field_indices.end());
+                            add_parent(place, reference.loan);
+                            place.ignore_local = ignore_sym;
+                            place.held_limit = argument_start;
+                            narrowed.references.add(borrow(*arg, place, false, state));
+                        }
+                    }
+                    retain(state, narrowed);
+                    argument = std::move(narrowed);
+                    source_local = ignore_sym;
                 } else {
                     argument = expression(*arg, state);
                 }
@@ -7725,9 +7845,10 @@ class BorrowChecker {
     // `spent` = units this body already used (a dense replay of a sparse reject, D182): the meter
     // starts there, so the two runs share one budget.
     BorrowChecker(Source& source, Function& function, Program& program, Engine engine,
-                  uint64_t spent = 0)
-        : source(source), function(function), program(program), engine(engine), body_engine(engine),
-          spent(spent) {}
+                  uint64_t spent = 0, const ReceiverViewLookup* receiver_views = nullptr,
+                  size_t current_unit = SIZE_MAX)
+        : source(source), function(function), program(program), receiver_views(receiver_views),
+          current_unit(current_unit), engine(engine), body_engine(engine), spent(spent) {}
     // forward-work `addressed_misses=1`: this dense run is the D188 rerun after an A miss.
     void after_addressed_miss() {
         addressed_misses = 1;
@@ -8082,7 +8203,9 @@ uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
                                      std::chrono::steady_clock::now() - start)
                                      .count());
 }
-void check_body(Source& source, Function& function, Program& program, Replay& replay) {
+void check_body(Source& source, Function& function, Program& program, Replay& replay,
+                const ReceiverViewLookup* receiver_views = nullptr,
+                size_t current_unit = SIZE_MAX) {
     const TypeFlagsScope flags_scope(program);
     const Engine engine = borrow_engine();
     const size_t first = source.diagnostics.size();
@@ -8104,7 +8227,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     } const mark;
     if (small_dense(function)) {
         try {
-            BorrowChecker(source, function, program, Engine::dense).run();
+            BorrowChecker(source, function, program, Engine::dense, 0, receiver_views, current_unit)
+                .run();
             replay.small = true;
             return;
         } catch (const Stop&) {
@@ -8121,7 +8245,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         mark.cut();
     }
     try {
-        BorrowChecker(source, function, program, engine).run();
+        BorrowChecker(source, function, program, engine, 0, receiver_views, current_unit).run();
         return;
     } catch (const AddressedMiss&) {
         // D188: the dense rerun's result is the body's whole result (verdict, diagnostics,
@@ -8144,7 +8268,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
             }
         } const carry;
         replay.miss_partial = carry.partial;
-        BorrowChecker rerun(source, function, program, Engine::dense);
+        BorrowChecker rerun(source, function, program, Engine::dense, 0, receiver_views,
+                            current_unit);
         rerun.after_addressed_miss();
         rerun.run();
         return;
@@ -8173,7 +8298,9 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         if (sparse_fault() == Fault::replay_stop) {
             throw Stop{};
         }
-        BorrowChecker(source, function, program, Engine::dense, replay.sparse_units).run();
+        BorrowChecker(source, function, program, Engine::dense, replay.sparse_units, receiver_views,
+                      current_unit)
+            .run();
     } catch (const Stop&) {
         if (source.diagnostics.size() <= first || last_failure().source != &source ||
             source.diagnostics[first].code != "E0002") {
@@ -8288,6 +8415,453 @@ class BorrowLog {
 // `root_only` (D241): only units[0]'s functions are checked; the other units' replacement bits
 // are final already, and nothing they call is in units[0] (nothing imports the root), so only
 // the root's bits can still change.
+const Structure* rv_lookup_struct(const Program& program, const Type& type) {
+    if (!program.structures || type.form != Type::Named) {
+        return nullptr;
+    }
+    const std::string& full = type.name.str();
+    if (const auto found = program.structures->find(full); found != program.structures->end()) {
+        return found->second;
+    }
+    if (const size_t lt = full.find('<'); lt != std::string::npos) {
+        if (const auto found = program.structures->find(full.substr(0, lt));
+            found != program.structures->end()) {
+            return found->second;
+        }
+    }
+    return nullptr;
+}
+
+bool rv_eligible_method(const Program& program, const Function& f, const Structure*& out_struct) {
+    out_struct = nullptr;
+    if (!f.body || f.summary_skipped || f.lazy_body.end > f.lazy_body.start || f.placeholder ||
+        f.partial_body || f.default_body_template || !f.receiver || f.parameters.empty() ||
+        !f.parameters[0].type.reference() || !f.parameters[0].type.element ||
+        f.c_abi != Function::CAbi::None || !f.destructor_target.empty() || f.closure ||
+        f.async_function || f.generator || f.fresh_loan || f.carried_view || f.foreign_symbol ||
+        f.foreign_table || f.store_into) {
+        return false;
+    }
+    const Structure* st = rv_lookup_struct(program, *f.parameters[0].type.element);
+    if (!st || st->c_union || st->c_opaque || st->c_enum || st->ref_struct) {
+        return false;
+    }
+    out_struct = st;
+    return true;
+}
+
+bool rv_merge_entry(std::vector<ReceiverViewEntry>& entries, const ReceiverViewEntry& entry) {
+    for (const auto& existing : entries) {
+        if (existing.field_indices.size() <= entry.field_indices.size() &&
+            std::equal(existing.field_indices.begin(), existing.field_indices.end(),
+                       entry.field_indices.begin()) &&
+            (existing.exclusive || !entry.exclusive)) {
+            return false;
+        }
+    }
+    std::vector<ReceiverViewEntry> kept;
+    kept.reserve(entries.size() + 1);
+    bool merged = false;
+    bool changed = false;
+    for (auto& existing : entries) {
+        if (existing.field_indices == entry.field_indices) {
+            if (entry.exclusive && !existing.exclusive) {
+                existing.exclusive = true;
+                changed = true;
+            }
+            kept.push_back(std::move(existing));
+            merged = true;
+            continue;
+        }
+        if (entry.field_indices.size() < existing.field_indices.size() &&
+            std::equal(entry.field_indices.begin(), entry.field_indices.end(),
+                       existing.field_indices.begin()) &&
+            (entry.exclusive || !existing.exclusive)) {
+            changed = true;
+            continue;
+        }
+        kept.push_back(std::move(existing));
+    }
+    if (!merged) {
+        kept.push_back(entry);
+        changed = true;
+    }
+    entries = std::move(kept);
+    return changed;
+}
+
+bool rv_covered_by(const ReceiverView& written, const ReceiverViewEntry& used) {
+    for (const auto& allow : written.entries) {
+        if (allow.field_indices.size() <= used.field_indices.size() &&
+            std::equal(allow.field_indices.begin(), allow.field_indices.end(),
+                       used.field_indices.begin()) &&
+            (allow.exclusive || !used.exclusive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string rv_format_field(const Structure* root, const std::vector<size_t>& path) {
+    std::string out;
+    const Structure* cur = root;
+    for (size_t idx : path) {
+        if (!cur || idx >= cur->fields.size()) {
+            return out.empty() ? "?" : out;
+        }
+        if (!out.empty()) {
+            out += '.';
+        }
+        out += cur->fields[idx].name;
+        cur = nullptr; // only resolve deeper if needed; field_indices below root
+    }
+    return out;
+}
+
+std::string rv_format_entry_names(const Program& program, const Structure* root,
+                                  const ReceiverViewEntry& entry) {
+    if (!entry.field_names.empty()) {
+        std::string out;
+        for (const auto& n : entry.field_names) {
+            if (!out.empty()) {
+                out += '.';
+            }
+            out += n;
+        }
+        return out;
+    }
+    std::string out;
+    const Structure* cur = root;
+    for (size_t idx : entry.field_indices) {
+        if (!cur || idx >= cur->fields.size()) {
+            return out.empty() ? rv_format_field(root, entry.field_indices) : out;
+        }
+        if (!out.empty()) {
+            out += '.';
+        }
+        out += cur->fields[idx].name;
+        cur = rv_lookup_struct(program, cur->fields[idx].type);
+    }
+    return out;
+}
+
+struct RvSelfInfo {
+    bool whole = false;
+    Span whole_span{};
+    std::vector<ReceiverViewEntry> entries;
+    std::vector<std::pair<const Function*, Span>> edges;
+};
+
+void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
+                          const std::vector<size_t>& order) {
+    std::unordered_map<Function*, RvSelfInfo> info_map;
+    std::vector<std::tuple<size_t, Function*, const Structure*>> methods;
+    for (size_t unit_idx : order) {
+        auto& unit = *program.units[unit_idx];
+        auto register_fn = [&](Function& f) {
+            f.inferred_receiver_view = {};
+            const Structure* st = nullptr;
+            if (!rv_eligible_method(program, f, st)) {
+                return;
+            }
+            const int self_sym = f.parameters[0].symbol;
+            if (self_sym < 0) {
+                return;
+            }
+            RvSelfInfo info;
+            auto extract_member_chain = [&](const Expr& e, std::vector<size_t>& out_indices) {
+                std::vector<size_t> rev;
+                const Expr* at = &e;
+                while (at->kind == Expr::Member) {
+                    if (!at->is_place || at->union_member || at->field_indices.empty() ||
+                        at->args.empty() || !at->args[0]) {
+                        return false;
+                    }
+                    rev.push_back(at->field_indices[0]);
+                    at = at->args[0].get();
+                }
+                if (at->kind != Expr::Dereference || at->args.size() != 1 || !at->args[0] ||
+                    at->args[0]->kind != Expr::Name || at->args[0]->symbol != self_sym ||
+                    !at->args[0]->link_name.empty()) {
+                    return false;
+                }
+                out_indices.assign(rev.rbegin(), rev.rend());
+                const Structure* cur = st;
+                for (size_t k = 0; k < out_indices.size(); ++k) {
+                    if (!cur || cur->c_union || out_indices[k] >= cur->fields.size()) {
+                        return false;
+                    }
+                    if (k + 1 < out_indices.size()) {
+                        cur = rv_lookup_struct(program, cur->fields[out_indices[k]].type);
+                    }
+                }
+                return !out_indices.empty();
+            };
+            auto is_whole_self_receiver = [&](const Expr& arg) {
+                const Expr* p = &arg;
+                if (p->kind == Expr::Borrow || p->kind == Expr::Move) {
+                    if (p->args.size() != 1 || !p->args[0]) {
+                        return false;
+                    }
+                    p = p->args[0].get();
+                }
+                if (p->kind == Expr::Dereference && p->args.size() == 1 && p->args[0]) {
+                    p = p->args[0].get();
+                }
+                return p->kind == Expr::Name && p->symbol == self_sym && p->link_name.empty();
+            };
+            auto mark_whole = [&](Span sp) {
+                if (!info.whole) {
+                    info.whole = true;
+                    info.whole_span = sp;
+                }
+            };
+            std::function<void(const Expr&, bool)> walk_expr;
+            std::function<void(const Stmt&)> walk_stmt;
+            walk_expr = [&](const Expr& e, bool exclusive_ctx) {
+                if (e.kind == Expr::Member) {
+                    std::vector<size_t> chain;
+                    if (extract_member_chain(e, chain)) {
+                        ReceiverViewEntry entry;
+                        entry.field_indices = std::move(chain);
+                        entry.exclusive = exclusive_ctx;
+                        entry.span = e.span;
+                        rv_merge_entry(info.entries, entry);
+                        return;
+                    }
+                }
+                switch (e.kind) {
+                case Expr::Name:
+                    if (e.symbol == self_sym && e.link_name.empty()) {
+                        mark_whole(e.span);
+                    }
+                    return;
+                case Expr::Borrow: {
+                    const bool mut = e.type.form == Type::MutableReference;
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], mut);
+                    }
+                    return;
+                }
+                case Expr::RawAddress: {
+                    const bool mut = e.type.form == Type::Pointer;
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], mut);
+                    }
+                    return;
+                }
+                case Expr::Subslice:
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], e.type.form == Type::MutableReference);
+                    }
+                    for (size_t ai = 1; ai < e.args.size(); ++ai) {
+                        if (e.args[ai]) {
+                            walk_expr(*e.args[ai], false);
+                        }
+                    }
+                    return;
+                case Expr::Move:
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], true);
+                    }
+                    return;
+                case Expr::Index:
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], exclusive_ctx);
+                    }
+                    for (size_t ai = 1; ai < e.args.size(); ++ai) {
+                        if (e.args[ai]) {
+                            walk_expr(*e.args[ai], false);
+                        }
+                    }
+                    return;
+                case Expr::Call: {
+                    size_t start_arg = 0;
+                    if (e.dyn_slot == -1 && !e.args.empty() && e.args[0] &&
+                        is_whole_self_receiver(*e.args[0])) {
+                        const Function* callee = nullptr;
+                        size_t callee_unit = SIZE_MAX;
+                        if (e.instance_call && e.instance_call->generic) {
+                            callee = e.instance_call->generic;
+                            if (const auto u = lookup.unit_of.find(callee);
+                                u != lookup.unit_of.end()) {
+                                callee_unit = u->second;
+                            }
+                        } else if (!e.link_name.empty()) {
+                            if (const auto it = lookup.by_link.find(e.link_name);
+                                it != lookup.by_link.end()) {
+                                callee_unit = it->second.first;
+                                callee = it->second.second;
+                            }
+                        }
+                        const Structure* callee_st = nullptr;
+                        if (callee && callee->receiver && !callee->parameters.empty() &&
+                            callee->parameters[0].type.reference() &&
+                            callee->parameters[0].type.element) {
+                            callee_st =
+                                rv_lookup_struct(program, *callee->parameters[0].type.element);
+                        }
+                        if (callee && callee_st == st) {
+                            start_arg = 1;
+                            if (callee_unit == unit_idx) {
+                                info.edges.emplace_back(callee, e.span);
+                            } else if (callee->exported_receiver_view.active) {
+                                for (auto ce : callee->exported_receiver_view.entries) {
+                                    ce.span = e.span;
+                                    rv_merge_entry(info.entries, ce);
+                                }
+                            } else {
+                                mark_whole(e.span);
+                            }
+                        }
+                    }
+                    for (size_t ai = start_arg; ai < e.args.size(); ++ai) {
+                        if (e.args[ai]) {
+                            walk_expr(*e.args[ai], e.args[ai]->type.form == Type::MutableReference);
+                        }
+                    }
+                    for (const auto& arm : e.arms) {
+                        if (arm->guard) {
+                            walk_expr(*arm->guard, false);
+                        }
+                        if (arm->body) {
+                            walk_stmt(*arm->body);
+                        }
+                        if (arm->expr) {
+                            walk_expr(*arm->expr, false);
+                        }
+                    }
+                    return;
+                }
+                case Expr::Member:
+                case Expr::Dereference:
+                    if (!e.args.empty() && e.args[0]) {
+                        walk_expr(*e.args[0], exclusive_ctx);
+                    }
+                    return;
+                default:
+                    for (const auto& a : e.args) {
+                        if (a) {
+                            walk_expr(*a, false);
+                        }
+                    }
+                    for (const auto& arm : e.arms) {
+                        if (arm->guard) {
+                            walk_expr(*arm->guard, false);
+                        }
+                        if (arm->body) {
+                            walk_stmt(*arm->body);
+                        }
+                        if (arm->expr) {
+                            walk_expr(*arm->expr, false);
+                        }
+                    }
+                    return;
+                }
+            };
+            walk_stmt = [&](const Stmt& s) {
+                if (s.kind == Stmt::Assign) {
+                    if (s.place) {
+                        walk_expr(*s.place, true);
+                    }
+                    if (s.expr) {
+                        walk_expr(*s.expr, false);
+                    }
+                } else {
+                    if (s.condition) {
+                        walk_expr(*s.condition, false);
+                    }
+                    if (s.place) {
+                        walk_expr(*s.place, false);
+                    }
+                    if (s.expr) {
+                        walk_expr(*s.expr, false);
+                    }
+                }
+                for (const auto& child : s.statements) {
+                    if (child) {
+                        walk_stmt(*child);
+                    }
+                }
+                for (const auto* child : {&s.body, &s.otherwise, &s.init, &s.increment}) {
+                    if (*child) {
+                        walk_stmt(**child);
+                    }
+                }
+            };
+            walk_stmt(*f.body);
+            info_map.emplace(&f, std::move(info));
+            methods.emplace_back(unit_idx, &f, st);
+        };
+        for (auto& f : unit.module.functions) {
+            register_fn(f);
+        }
+        for (auto& fp : unit.module.synthesized_methods) {
+            if (fp) {
+                register_fn(*fp);
+            }
+        }
+    }
+    // Monotone worklist fixpoint across same-unit call edges.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& [unit_idx, f, st] : methods) {
+            (void)unit_idx;
+            (void)st;
+            auto& caller_info = info_map.at(f);
+            if (caller_info.whole) {
+                continue;
+            }
+            for (const auto& [callee, call_span] : caller_info.edges) {
+                auto callee_it = info_map.find(const_cast<Function*>(callee));
+                if (callee_it == info_map.end() || callee_it->second.whole) {
+                    caller_info.whole = true;
+                    caller_info.whole_span = call_span;
+                    changed = true;
+                    break;
+                }
+                for (auto ce : callee_it->second.entries) {
+                    ce.span = call_span;
+                    if (rv_merge_entry(caller_info.entries, ce)) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& [unit_idx, f, st] : methods) {
+        auto& info = info_map.at(f);
+        if (!info.whole) {
+            f->inferred_receiver_view.active = true;
+            f->inferred_receiver_view.entries = info.entries;
+        } else {
+            f->inferred_receiver_view = {};
+        }
+        if (f->receiver_view_written && f->exported_receiver_view.active) {
+            auto& source = *program.units[unit_idx]->source;
+            recover(source, [&] {
+                if (info.whole) {
+                    source.fail("E0201",
+                                "method body uses whole `self`, which exceeds its written "
+                                "receiver view",
+                                info.whole_span);
+                }
+                for (const auto& used : info.entries) {
+                    if (!rv_covered_by(f->exported_receiver_view, used)) {
+                        const std::string field = rv_format_entry_names(program, st, used);
+                        source.fail("E0201",
+                                    std::string(used.exclusive ? "method mutably borrows `self."
+                                                               : "method borrows `self.") +
+                                        field + "`, which is not permitted by its receiver view",
+                                    used.span);
+                    }
+                }
+            });
+        }
+    }
+}
+
 void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     BorrowLog* const log = BorrowLog::instance();
     if (log) {
@@ -8301,6 +8875,24 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
     if (summaries) {
         apply_summary_bits(program);
     }
+    ReceiverViewLookup rv_lookup;
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        for (const auto& f : program.units[u]->module.functions) {
+            rv_lookup.unit_of.emplace(&f, u);
+            if (!f.link_name.empty()) {
+                rv_lookup.by_link.emplace(f.link_name, std::pair{u, &f});
+            }
+        }
+        for (const auto& fp : program.units[u]->module.synthesized_methods) {
+            if (fp) {
+                rv_lookup.unit_of.emplace(fp.get(), u);
+                if (!fp->link_name.empty()) {
+                    rv_lookup.by_link.emplace(fp->link_name, std::pair{u, fp.get()});
+                }
+            }
+        }
+    }
+    infer_receiver_views(program, rv_lookup, order);
     // P3.5 B0: the borrow dump's fn records (full runs only; serial while on).
     const bool dump_on = !root_only && borrow_dump_active();
     std::vector<BorrowFnRecord> dumped;
@@ -8334,7 +8926,9 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only) {
             };
             Replay replay;
             try {
-                recover(*unit.source, [&] { check_body(*unit.source, function, program, replay); });
+                recover(*unit.source, [&] {
+                    check_body(*unit.source, function, program, replay, &rv_lookup, index);
+                });
             } catch (const Stop&) {
                 taint();
                 add_work();

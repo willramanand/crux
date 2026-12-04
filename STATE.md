@@ -3,6 +3,10 @@
 Roadmap: `ROADMAP.md`. Spec: `docs/Crux_Language_Spec.md`. Std bar: `docs/architecture/std-standards.md`.
 
 ## Current
+- **Game-Dev Ergonomics `GE.1`–`GE.4` Complete (2026-12-03):**
+  - Added `TwoMut<T>`, `slice::get_two_mut` / `try_get_two_mut`, sealed `SliceMut.{split_first_mut, split_last_mut, split_at_mut, get_two_mut, try_get_two_mut}`, `ArrayList.{get_two_mut, try_get_two_mut}`, fixed `&mut` field reborrows through `&mut RefStruct` / `own RefStruct`, and fixed Clynx frontend `preserve_type_metadata` const-array length preservation.
+  - Implemented Field-Scoped Method Receivers (`D-C118`, `GE.2`): same-module fixpoint inference + `.{...}` syntax, `E0201`/`E0102` checks, interface hash, `crux fmt` & `fmt-cx` support, `W0929` lint, LSP hover + code actions (`"Write inferred receiver view"`, `"Narrow receiver view"`), and `borrow-model` seeds (`0 unsound`).
+  - Promoted `ecs_two_stores`, `event_queue`, and `three_borrows` in `tests/ergonomics/` (`8/10` natural), updated `pairwise_collision` to `slice::get_two_mut`, measured `three_borrows/natural_split.cx`, and completed `GE.4` concept ledger (`+0` unbudgeted concepts).
 - **Clynx Rename + Migration Path & Configurable `[build] dir` / `copy_to` Complete (2026-12-03):**
   - Renamed user-facing brand to **Clynx** (`clynx`, `clynxc`, `clynx.toml`, `clynx.lock`, `.clynx/`, `CLYNX_*`, `clynx migrate`, updated editors + `docs/MIGRATION-CLYNX.md`) while keeping `.cx` extensions and full backwards compatibility (`crux`/`cruxc` aliases, `crux.toml`/`crux.lock`/`.crux/` fallback, `CRUX_*` fallback).
   - Added `[build] dir` / `copy_to`, `--build-dir` / `--copy-to`, `CLYNX_BUILD_DIR`, sidecar artifact copy (including no-op cache hits), and `clean` support for custom build directories.

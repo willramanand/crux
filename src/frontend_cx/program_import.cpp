@@ -1828,11 +1828,9 @@ Type preserve_type_metadata(const Type& existing, Type rehydrated) {
             rehydrated.error = std::make_shared<const Type>(
                 preserve_type_metadata(*existing.error, *rehydrated.error));
         }
-        if (existing.form == Type::Array && existing.length_expr && !rehydrated.length_expr) {
-            rehydrated.length = existing.length;
+        if (existing.form == Type::Array && existing.length_expr && !rehydrated.length_expr &&
+            !rehydrated.length_text.empty()) {
             rehydrated.length_expr = existing.length_expr;
-            rehydrated.length_text = existing.length_text;
-            rehydrated.name = existing.name;
         }
         if (existing.params && rehydrated.params &&
             existing.params->size() == rehydrated.params->size()) {
@@ -4690,6 +4688,20 @@ bool import_program_from_tables(Program& program, const CxfTables& tables, std::
             decl_snapshot.restore(program);
             return true;
         }
+    }
+    for (const auto& uptr : program.units) {
+        for (auto& f : uptr->module.functions) {
+            if (!f.default_body_template && f.receiver_view_written && !f.placeholder &&
+                !f.poisoned) {
+                try {
+                    resolve_receiver_view(*uptr->source, program, f);
+                } catch (const Stop&) {
+                    f.poisoned = true;
+                }
+            }
+        }
+    }
+    if (!had_phases) {
         // P2 b4 / P3.7: evaluate incremental unit summaries once declarations + layouts are
         // rehydrated, skipping unchanged units' bodies cleanly. If any downstream stale unit had
         // lazy bodies parsed on demand (`lazy_parsed > 0`), restore pre-check declarations so

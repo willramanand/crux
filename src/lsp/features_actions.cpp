@@ -1523,6 +1523,8 @@ Json Server::code_actions(Document& document, const Json& params) {
         } else if (warning.code == "W0924" && warning.fix) {
             action("Prefix unused parameter with '_'", source.path, text, {{span, *warning.fix}},
                    true);
+        } else if (warning.code == "W0929" && warning.fix) {
+            action("Narrow receiver view", source.path, text, {{span, *warning.fix}}, true);
         } else if (warning.code == "W0922" && warning.fix) {
             // D1105: a flat unused import goes with its line when it stands alone on it.
             auto removed = span;
@@ -1580,6 +1582,59 @@ Json Server::code_actions(Document& document, const Json& params) {
             const auto tag_end = text.find_first_of(" \t\r\n", span.start);
             const auto tag = text.substr(span.start, std::min(tag_end, span.end) - span.start);
             action("Remove the " + tag + " tag", source.path, text, {{Span{start, end}, ""}}, true);
+        }
+    }
+    if (root && analysis->program && !analysis->layout.tokens.empty()) {
+        const auto& lexed = analysis->layout.tokens;
+        for (const auto& f : root->module.functions) {
+            if (!f.public_symbol || f.receiver_view_written || !f.inferred_receiver_view.active ||
+                f.parameters.empty() || f.span.start >= f.span.end) {
+                continue;
+            }
+            const size_t header_end = f.body ? f.body->span.start : f.span.end;
+            if (*to < f.span.start || *from > header_end) {
+                continue;
+            }
+            const size_t search_from = f.parameters[0].span.end;
+            auto it = std::partition_point(lexed.begin(), lexed.end(), [&](const crux::Token& t) {
+                return t.span.start < search_from;
+            });
+            if (it == lexed.end() || it->text != ":") {
+                continue;
+            }
+            ++it;
+            size_t depth = 0;
+            std::optional<size_t> insert_at;
+            for (; it != lexed.end() && it->span.start < header_end; ++it) {
+                if (depth == 0 && (it->text == "," || it->text == ")")) {
+                    break;
+                }
+                if (it->text == "(" || it->text == "[" || it->text == "<") {
+                    ++depth;
+                } else if (it->text == ")" || it->text == "]") {
+                    if (depth > 0) {
+                        --depth;
+                    }
+                } else if (!it->text.empty() && it->text[0] == '>') {
+                    for (char c : it->text) {
+                        if (c == '>' && depth > 0) {
+                            --depth;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                insert_at = it->span.end;
+            }
+            if (!insert_at || *insert_at > text.size()) {
+                continue;
+            }
+            const std::string suffix =
+                format_receiver_view(*analysis->program, f, f.inferred_receiver_view);
+            if (!suffix.empty()) {
+                action("Write inferred receiver view", source.path, text,
+                       {{Span{*insert_at, *insert_at}, suffix}}, false);
+            }
         }
     }
     return actions;

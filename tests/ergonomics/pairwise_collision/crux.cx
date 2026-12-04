@@ -1,7 +1,9 @@
 module ergonomics::pairwise_collision;
 
-// Pairwise collision. Workaround for `&mut bodies[i]` + `&mut bodies[j]` (E0202): copy both
-// bodies out, resolve on locals, write both back.
+import std::slice;
+
+// Pairwise collision using checked `slice::get_two_mut` (GE.1): both `&mut Body` handles live
+// simultaneously without copy-out/write-back workarounds.
 const COUNT: usize = 3;
 
 struct Body {
@@ -22,11 +24,8 @@ fn main(): i32 {
     while (i < COUNT) {
         var j: usize = i + 1;
         while (j < COUNT) {
-            var a = bodies[i];
-            var b = bodies[j];
-            resolve(&mut a, &mut b);
-            bodies[i] = a;
-            bodies[j] = b;
+            let pair = slice::get_two_mut<Body>(&mut bodies, i, j);
+            resolve(pair.first, pair.second);
             j += 1;
         }
         i += 1;

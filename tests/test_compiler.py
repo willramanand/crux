@@ -48635,6 +48635,282 @@ fn main(): i32 {
         # Also verify ordering & no false positives on commented/conformance/pub items.
         self.assertEqual(sorted(got, key=lambda x: (x[1], x[0])), sorted(expected, key=lambda x: (x[1], x[0])), data)
 
+    def test_struct_const_array_field_layout_both_frontends(self):
+        source = self.fixture(
+            "module t::const_array_field;\n"
+            "const N: usize = 4;\n"
+            "struct Vec2 { x: f32; y: f32; }\n"
+            "struct World { a: Vec2[N]; b: Vec2[N]; }\n"
+            "fn step(a: SliceMut<Vec2>, b: Slice<Vec2>) {\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) {\n"
+            "        a[i].x += b[i].x * 0.5;\n"
+            "        a[i].y += b[i].y * 0.5;\n"
+            "        i += 1;\n"
+            "    }\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var w = World {\n"
+            "        a: [Vec2 { x: 0.0, y: 0.0 }; N],\n"
+            "        b: [Vec2 { x: 1.0, y: 2.0 }; N],\n"
+            "    };\n"
+            "    step(&mut w.a, &w.b);\n"
+            "    let p = w.a[3];\n"
+            "    if (p.x != 0.5 || p.y != 1.0) {\n"
+            "        return 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        for frontend in ("cxx", "clynx"):
+            for release in (False, True):
+                suffix = f"{frontend}_{'rel' if release else 'dev'}"
+                exe = RUN / f"const_array_field_{suffix}.exe"
+                args = ["build", source, "-o", exe, f"--frontend={frontend}", "--no-incremental", "--format", "json"]
+                if release:
+                    args.append("--release")
+                res = self.invoke(*args)
+                data = self.envelope(res)
+                self.assertEqual((res.returncode, data["status"]), (0, "success"), (suffix, data))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, 0, f"{suffix}: exit={run.returncode}")
+
+    def test_slice_get_two_mut(self):
+        good = self.fixture(
+            "module t::get_two_mut;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::slice;\n"
+            "import std::string::String;\n"
+            "struct Item { label: String; val: i32; }\n"
+            "fn bump(a: &mut Item, b: &mut Item) {\n"
+            "    let tmp = a.val;\n"
+            "    a.val = b.val + 10;\n"
+            "    b.val = tmp + 20;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var xs: Item[3] = [Item { label: String.from(\"a\"), val: 1 },\n"
+            "                       Item { label: String.from(\"b\"), val: 2 },\n"
+            "                       Item { label: String.from(\"c\"), val: 3 }];\n"
+            "    let pair = slice::get_two_mut<Item>(&mut xs, 0, 2);\n"
+            "    bump(pair.first, pair.second);\n"
+            "    if (xs[0].val != 13 || xs[2].val != 21) { return 1; }\n"
+            "    var s: SliceMut<Item> = &mut xs;\n"
+            "    if (s.try_get_two_mut(1, 1) != null) { return 2; }\n"
+            "    if (s.try_get_two_mut(1, 99) != null) { return 3; }\n"
+            "    if let p2 = s.try_get_two_mut(1, 2) {\n"
+            "        bump(p2.first, p2.second);\n"
+            "    } else { return 4; }\n"
+            "    var list: ArrayList<i32> = ArrayList<i32>.new();\n"
+            "    list.push(5); list.push(7); list.push(9);\n"
+            "    let lp = list.get_two_mut(0, 2);\n"
+            "    *lp.first += *lp.second;\n"
+            "    *lp.second = 100;\n"
+            "    if (*list.index(0) != 14 || *list.index(2) != 100) { return 5; }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        exe = RUN / "get_two_mut.exe"
+        res = self.invoke("build", good, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, f"exit={run.returncode}")
+
+        bad_alias = self.fixture(
+            "module t::get_two_mut_bad;\n"
+            "import std::slice;\n"
+            "fn main(): i32 {\n"
+            "    var xs: i32[3] = [1, 2, 3];\n"
+            "    let pair = slice::get_two_mut<i32>(&mut xs, 0, 2);\n"
+            "    let conflict = xs[1];\n"
+            "    *pair.first += conflict;\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        bad_res = self.envelope(self.invoke("check", bad_alias, "--format", "json"))
+        self.assertEqual(bad_res["diagnostics"][0]["code"], "E0202", bad_res)
+
+        same_idx = self.fixture(
+            "module t::get_two_mut_same;\n"
+            "import std::slice;\n"
+            "fn main(): i32 {\n"
+            "    var xs: i32[2] = [1, 2];\n"
+            "    let pair = slice::get_two_mut<i32>(&mut xs, 1, 1);\n"
+            "    return *pair.first;\n"
+            "}\n",
+        )
+        same_exe = RUN / "get_two_mut_same.exe"
+        self.assertEqual(self.invoke("build", same_idx, "-o", same_exe).returncode, 0)
+        same_run = subprocess.run([str(same_exe)], capture_output=True, text=True, check=False)
+        self.assertNotEqual(same_run.returncode, 0)
+
+    def test_ref_struct_mut_field_reborrow(self):
+        good = self.fixture(
+            "module t::ref_field_reborrow;\n"
+            "struct Counter { n: i32; }\n"
+            "fn Counter.inc(self: &mut Counter, d: i32) { self.n += d; }\n"
+            "ref struct Ctx { c: &mut Counter; tag: i32; }\n"
+            "fn step(ctx: &mut Ctx) { ctx.c.inc(ctx.tag); }\n"
+            "fn main(): i32 {\n"
+            "    var ctr = Counter { n: 10 };\n"
+            "    var ctx = Ctx { c: &mut ctr, tag: 5 };\n"
+            "    step(&mut ctx);\n"
+            "    step(&mut ctx);\n"
+            "    return if (ctr.n == 20) { 0 } else { 1 };\n"
+            "}\n",
+        )
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"ref_field_reborrow_{fe}.exe"
+            res = self.invoke("build", good, "-o", exe, f"--frontend={fe}", "--format", "json")
+            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+
+        bad_shared = self.fixture(
+            "module t::ref_field_reborrow_shared;\n"
+            "struct Counter { n: i32; }\n"
+            "fn Counter.inc(self: &mut Counter, d: i32) { self.n += d; }\n"
+            "ref struct Ctx { c: &mut Counter; tag: i32; }\n"
+            "fn step(ctx: &Ctx) { ctx.c.inc(ctx.tag); }\n"
+            "fn main(): i32 { return 0; }\n",
+        )
+        for fe in ("cxx", "clynx"):
+            res = self.envelope(self.invoke("check", bad_shared, f"--frontend={fe}", "--format", "json"))
+            self.assertEqual(res["status"], "error", (fe, res))
+
+    def test_field_scoped_receiver_same_module(self):
+        good = self.fixture(
+            "module t::rv_same;\n"
+            "struct Inner { a: i32; b: i32; }\n"
+            "struct World { inner: Inner; events: i32; other: i32; }\n"
+            "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+            "fn World.step_a(self: &mut World) { self.bump_a(); }\n"
+            "fn World.read_b(self: &World): i32 { return self.inner.b; }\n"
+            "fn step_ref(w: &mut World): i32 {\n"
+            "    let rb = &w.inner.b;\n"
+            "    w.step_a();\n"
+            "    return *rb + w.read_b();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    var w = World { inner: { a: 1, b: 10 }, events: 0, other: 0 };\n"
+            "    let ev = &mut w.events;\n"
+            "    w.step_a();\n"
+            "    *ev += w.read_b();\n"
+            "    let got = step_ref(&mut w);\n"
+            "    if (w.inner.a != 3 || w.events != 10 || got != 20) { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"rv_same_{fe}.exe"
+            res = self.invoke("build", good, "-o", exe, f"--frontend={fe}", "--format", "json")
+            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+
+        conflict = self.fixture(
+            "module t::rv_same_conflict;\n"
+            "struct Inner { a: i32; b: i32; }\n"
+            "struct World { inner: Inner; other: i32; }\n"
+            "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+            "fn main(): i32 {\n"
+            "    var w = World { inner: { a: 1, b: 2 }, other: 0 };\n"
+            "    let ra = &w.inner.a;\n"
+            "    w.bump_a();\n"
+            "    return *ra;\n"
+            "}\n",
+        )
+        for fe in ("cxx", "clynx"):
+            res = self.envelope(self.invoke("check", conflict, f"--frontend={fe}", "--format", "json"))
+            self.assertEqual(res["diagnostics"][0]["code"], "E0202", (fe, res))
+
+    def test_field_scoped_receiver_cross_module(self):
+        root = self.fixture("", "rv_cross").parent
+        (root / "p_world").mkdir(exist_ok=True)
+        (root / "p_app").mkdir(exist_ok=True)
+        world_src = (
+            "module world;\n"
+            "pub struct World {\n"
+            "    pub events: i32;\n"
+            "    pub velocities: i32;\n"
+            "}\n\n"
+            "pub fn World.step(self: &mut World.{events, &velocities}): i32 {\n"
+            "    self.events += 1;\n"
+            "    return self.velocities;\n"
+            "}\n\n"
+            "pub fn World.noop(self: &World.{}): i32 {\n"
+            "    return 7;\n"
+            "}\n"
+        )
+        app_src = (
+            "module app;\n"
+            "import world;\n"
+            "fn main(): i32 {\n"
+            "    var w = world::World { events: 1, velocities: 5 };\n"
+            "    let v = &w.velocities;\n"
+            "    let got = w.step();\n"
+            "    if (*v != 5 || got != 5 || w.events != 2) { return 1; }\n"
+            "    let ev = &mut w.events;\n"
+            "    let n = w.noop();\n"
+            "    *ev += n;\n"
+            "    return if (w.events == 9) { 0 } else { 2 };\n"
+            "}\n"
+        )
+        world_path = root / "p_world" / "world.cx"
+        app_path = root / "p_app" / "app.cx"
+        world_path.write_text(world_src, encoding="utf-8")
+        app_path.write_text(app_src, encoding="utf-8")
+        plan_path = root / "plan.toml"
+        plan_path.write_text(
+            'schema_version=2\nentry_package="p_app"\n'
+            f'[[packages]]\nid="p_app"\nroot={json.dumps((root / "p_app").as_posix())}\nsource_root="."\nentry="app.cx"\n'
+            '[packages.dependencies]\nworld="p_world"\n'
+            f'[[packages]]\nid="p_world"\nroot={json.dumps((root / "p_world").as_posix())}\nsource_root="."\nentry="world.cx"\n',
+            encoding="utf-8",
+        )
+        for fe in ("cxx", "clynx"):
+            exe = root / f"app_{fe}.exe"
+            res = self.invoke("build", app_path, "--source-plan", plan_path, "-o", exe,
+                              "--cache-root", root / f"cache_{fe}", f"--frontend={fe}", "--format", "json")
+            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+
+        # Formatter keeps `.{events, &velocities}` and `.{}` tight and idempotent.
+        crux_bin = COMPILER.parent / f"crux{COMPILER.suffix}"
+        fmt_check = subprocess.run([str(crux_bin), "fmt", "--check", str(world_path)],
+                                   capture_output=True, text=True, check=False)
+        self.assertEqual(fmt_check.returncode, 0, fmt_check.stdout + fmt_check.stderr)
+
+        # Body exceeding written view -> E0201; shared &T.{mut f} -> E0201; ref struct -> E0102.
+        for name, code, src in [
+            ("rv_bad_body", "E0201",
+             "module t::rv_bad_body;\nstruct W { a: i32; b: i32; }\n"
+             "pub fn W.step(self: &mut W.{a}): i32 { return self.b; }\nfn main() {}\n"),
+            ("rv_bad_mut", "E0201",
+             "module t::rv_bad_mut;\nstruct W { a: i32; }\n"
+             "pub fn W.step(self: &W.{mut a}): i32 { return self.a; }\nfn main() {}\n"),
+            ("rv_bad_refstruct", "E0102",
+             "module t::rv_bad_ref;\nref struct R { r: &i32; }\n"
+             "pub fn R.read(self: &R.{r}): i32 { return *self.r; }\nfn main() {}\n"),
+        ]:
+            f = self.fixture(src, name)
+            for fe in ("cxx", "clynx"):
+                env = self.envelope(self.invoke("check", f, f"--frontend={fe}", "--format", "json"))
+                self.assertEqual(env["diagnostics"][0]["code"], code, (name, fe, env))
+
+        # W0929 triggers when written view is wider than body uses, and is suppressed by comment.
+        wide = self.fixture(
+            "module t::rv_w0929;\nstruct W { a: i32; b: i32; }\n"
+            "pub fn W.only_b(self: &mut W.{a, b}): i32 { return self.b; }\n"
+            "// keep future api\n"
+            "pub fn W.kept(self: &mut W.{a, b}): i32 { return self.b; }\n"
+            "fn main() {}\n",
+        )
+        lint_env = self.envelope(self.invoke("check", wide, "--lint", "--format", "json"))
+        w0929 = [d for d in lint_env["diagnostics"] if d.get("code") == "W0929"]
+        self.assertEqual(len(w0929), 1, lint_env)
+        self.assertIn(".{&b}", w0929[0]["message"], w0929)
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

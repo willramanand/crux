@@ -177,6 +177,13 @@ std::string systems_block(const Analysis& analysis, const SymbolReference& found
         for (const auto& function : module.functions) {
             if (holds(function.span, found.declaration)) {
                 active = conditions(function.target_conditions, target);
+                if (function.inferred_receiver_view.active) {
+                    const std::string formatted =
+                        format_receiver_view(program, function, function.inferred_receiver_view);
+                    if (!formatted.empty()) {
+                        facts = "receiver view: `" + formatted + "`";
+                    }
+                }
                 break;
             }
         }

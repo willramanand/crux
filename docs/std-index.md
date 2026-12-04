@@ -14,7 +14,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (56 items, `stdlib/std/collection.cx`)
-- `std::collection::array_list` (60 items, `stdlib/std/collection/array_list.cx`)
+- `std::collection::array_list` (62 items, `stdlib/std/collection/array_list.cx`)
 - `std::collection::binary_heap` (29 items, `stdlib/std/collection/binary_heap.cx`)
 - `std::collection::bit_set` (39 items, `stdlib/std/collection/bit_set.cx`)
 - `std::collection::deque` (52 items, `stdlib/std/collection/deque.cx`)
@@ -109,7 +109,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
 - `std::reflect` (43 items, `stdlib/std/reflect.cx`)
 - `std::shared` (12 items, `stdlib/std/shared.cx`)
-- `std::slice` (83 items, `stdlib/std/slice.cx`)
+- `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
 - `std::string` (49 items, `stdlib/std/string.cx`)
@@ -295,6 +295,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ArrayList.try_freeze` | fn | `pub fn ArrayList<T>.try_freeze(self: Self): FrozenList<T> fails AllocError` | Consumes the list and turns it into an immutable exact-size `FrozenList<T>`, returning `AllocError` if shrinking reallocation fails (leaving no elements leaked). |
 | `ArrayList.freeze` | fn | `pub fn ArrayList<T>.freeze(self: Self): FrozenList<T>` | Consumes the list and turns it into an immutable `FrozenList<T>`. |
 | `ArrayList.as_mut_slice` | fn | `pub fn ArrayList<T>.as_mut_slice(self: &mut Self): SliceMut<T> from self` | A writable view of the elements, borrowing the list exclusively (any non-linear `T`). |
+| `ArrayList.get_two_mut` | fn | `pub fn ArrayList<T>.get_two_mut(self: &mut Self, i: usize, j: usize): slice::TwoMut<T> from self` | Returns exclusive references to elements `i` and `j` at once, panicking unless `i != j` and both are below `len()`. |
+| `ArrayList.try_get_two_mut` | fn | `pub fn ArrayList<T>.try_get_two_mut(self: &mut Self, i: usize, j: usize): slice::TwoMut<T>? from self` | Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or either index is out of bounds. |
 | `ArrayList.index` | fn | `pub fn ArrayList.index(self: &Self, i: usize): &T from self` | `list[i]`: panics (index out of bounds) unless `i < len()`. |
 | `ArrayList.index_mut` | fn | `pub fn ArrayList.index_mut(self: &mut Self, i: usize): &mut T from self` | `list[i] = v`, `&mut list[i]`: panics (index out of bounds) unless `i < len()`. |
 
@@ -3371,10 +3373,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `split_at` | fn | `pub fn split_at<T>(view: Slice<T>, mid: usize): SplitAt<T>` | Cuts `view` at `mid`: `left` holds elements `0..mid`, `right` the rest (Rust `[T]::split_at`). |
 | `SplitFirstMut` | ref struct | `pub ref struct SplitFirstMut<T>` | The first element of an exclusive view and the elements after it: the result of `split_first_mut`. |
 | `SplitAtMut` | ref struct | `pub ref struct SplitAtMut<T>` | The two disjoint halves of an exclusive view cut at one index: the result of `split_at_mut`. |
+| `TwoMut` | ref struct | `pub ref struct TwoMut<T>` | Two disjoint writable elements of an exclusive view: the result of `get_two_mut` / `try_get_two_mut`. |
 | `split_first_mut` | fn | `pub fn split_first_mut<T>(view: SliceMut<T>): SplitFirstMut<T>` | Splits `view` into its first element and the rest, both writable at once (Rust `[T]::split_first_mut`, which returns `None` on an empty slice). |
 | `SplitLastMut` | ref struct | `pub ref struct SplitLastMut<T>` | The last element of an exclusive view and the elements before it: the result of `split_last_mut`. |
 | `split_last_mut` | fn | `pub fn split_last_mut<T>(view: SliceMut<T>): SplitLastMut<T>` | Splits `view` into its last element and the prefix before it, both writable at once (`[T]::split_last_mut`). |
 | `split_at_mut` | fn | `pub fn split_at_mut<T>(view: SliceMut<T>, mid: usize): SplitAtMut<T>` | Cuts `view` at `mid` into two halves writable at once: `left` holds elements `0..mid`, `right` the rest (Rust `[T]::split_at_mut`). |
+| `get_two_mut` | fn | `pub fn get_two_mut<T>(view: SliceMut<T>, i: usize, j: usize): TwoMut<T>` | Returns exclusive references to elements `i` and `j` at once (Rust `[T]::get_disjoint_mut`), panicking unless `i != j` and both are in bounds (`i < view.len()` and `j < view.len()`). |
+| `try_get_two_mut` | fn | `pub fn try_get_two_mut<T>(view: SliceMut<T>, i: usize, j: usize): TwoMut<T>?` | Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or either index is out of bounds. |
 | `copy_from` | fn | `pub fn copy_from<T: Copy>(dest: SliceMut<T>, source: Slice<T>)` | Copies every element of `source` into `dest` (one `memcpy`). |
 | `fill` | fn | `pub fn fill<T: Copy>(dest: SliceMut<T>, value: T)` | Stores `value` in every element of `dest`. |
 | `copy_within` | fn | `pub fn copy_within<T: Copy>(view: SliceMut<T>, start: usize, end: usize, dest: usize)` | Copies elements `start..end` of `view` to the elements starting at `dest` in the same view (one `memmove`; the ranges may overlap). |
@@ -3391,6 +3396,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Slice.ends_with` | fn | `pub fn Slice<T: ops::Eq>.ends_with(self: Self, suffix: Slice<T>): bool` | True when the view ends with `suffix` (Rust `[T]::ends_with`). |
 | `Slice.find` | fn | `pub fn Slice<T: ops::Eq>.find(self: Self, value: &T): usize?` | The index of the first element equal to `value`, or `null` (Rust `iter().position(\|x\| x == value)`). |
 | `SliceMut.swap` | fn | `pub fn SliceMut.swap(self: Self, i: usize, j: usize)` | Exchanges elements `i` and `j` (Rust `[T]::swap`); panics (index out of bounds) unless both are below `len()`. |
+| `SliceMut.split_first_mut` | fn | `pub fn SliceMut.split_first_mut(self: Self): SplitFirstMut<T> from self` | Splits `self` into its first element and the rest, both writable at once (panics when empty). |
+| `SliceMut.split_last_mut` | fn | `pub fn SliceMut.split_last_mut(self: Self): SplitLastMut<T> from self` | Splits `self` into its last element and the prefix before it, both writable at once (panics when empty). |
+| `SliceMut.split_at_mut` | fn | `pub fn SliceMut.split_at_mut(self: Self, mid: usize): SplitAtMut<T> from self` | Cuts `self` at `mid` into two disjoint writable halves (`0..mid` and `mid..len`). |
+| `SliceMut.get_two_mut` | fn | `pub fn SliceMut.get_two_mut(self: Self, i: usize, j: usize): TwoMut<T> from self` | Returns exclusive references to elements `i` and `j` at once, panicking unless `i != j` and both are in bounds. |
+| `SliceMut.try_get_two_mut` | fn | `pub fn SliceMut.try_get_two_mut(self: Self, i: usize, j: usize): TwoMut<T>? from self` | Returns exclusive references to elements `i` and `j` at once, or `null` if `i == j` or either index is out of bounds. |
 | `SliceMut.copy_from` | fn | `pub fn SliceMut<T: Copy>.copy_from(self: Self, source: Slice<T>)` | Copies every element of `source` into `self` (one `memcpy`, Rust `[T]::copy_from_slice`); panics unless both have the same length. |
 | `SliceMut.fill` | fn | `pub fn SliceMut<T: Copy>.fill(self: Self, value: T)` | Stores `value` in every element (Rust `[T]::fill`). |
 | `SliceMut.reverse` | fn | `pub fn SliceMut.reverse(self: Self)` | Reverses the elements in place (Rust `[T]::reverse`); any `T`, moved bitwise. |

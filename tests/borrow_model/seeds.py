@@ -241,6 +241,46 @@ RAW["K16d"] = (K16_HEAD.format(m="k16d") + K16_NEXT +
 
 # R5.6a (D838): sealed fresh loans. `Arena.create` (`&self -> &mut T`) results are disjoint places
 # under a shared loan on the arena that every result keeps live. id -> (main body, target).
+# R5.6a (D838): sealed fresh loans (`Arena.create`).
+# GE.2 (D-C118): field-scoped method receivers (same-module fixpoint + written `.{...}` contract).
+RV_WORLD = ("struct Inner { a: i32; b: i32; }\n"
+            "struct World { inner: Inner; other: i32; flag: bool; }\n")
+RAW["RV1"] = ("module rv1;\n" + RV_WORLD +
+              "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+              "fn World.read_b(self: &World): i32 { return self.inner.b; }\n"
+              "fn main() { var w = World { inner: { a: 1, b: 2 }, other: 3, flag: false };\n"
+              "    let r = &w.inner.b; w.bump_a(); let s = *r + w.read_b(); }\n",
+              "accept (GE.2 disjoint nested fields)")
+RAW["RV2"] = ("module rv2;\n" + RV_WORLD +
+              "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+              "fn main() { var w = World { inner: { a: 1, b: 2 }, other: 3, flag: false };\n"
+              "    let r = &w.inner.a; w.bump_a(); let s = *r; }\n",
+              "E0202 (GE.2 overlapping field)")
+RAW["RV3"] = ("module rv3;\n" + RV_WORLD +
+              "pub fn World.step(self: &mut World.{other}) { self.inner.a += 1; }\n"
+              "fn main() { }\n",
+              "E0201 (GE.2 body exceeds written view)")
+RAW["RV4"] = ("module rv4;\n" + RV_WORLD +
+              "pub fn World.step(self: &World.{mut other}): i32 { return self.other; }\n"
+              "fn main() { }\n",
+              "E0201 (GE.2 mut field in shared receiver view)")
+RAW["RV5"] = ("module rv5;\n" + RV_WORLD +
+              "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+              "fn World.step_a(self: &mut World) { self.bump_a(); }\n"
+              "fn main() { var w = World { inner: { a: 1, b: 2 }, other: 3, flag: false };\n"
+              "    let r = &mut w.other; w.step_a(); *r += 1; }\n",
+              "accept (GE.2 fixpoint propagation)")
+RAW["RV6"] = ("module rv6;\n" + RV_WORLD +
+              "fn World.bump_a(self: &mut World) { self.inner.a += 1; }\n"
+              "fn step(w: &mut World) { let r = &mut w.other; w.bump_a(); *r += 1; }\n"
+              "fn main() { }\n",
+              "accept (GE.2 reborrow through &mut W)")
+RAW["RV7"] = ("module rv7;\n" + RV_WORLD +
+              "fn World.read_a(self: &World): i32 { return self.inner.a; }\n"
+              "fn step(w: &World): i32 { let r = &w.other; return *r + w.read_a(); }\n"
+              "fn main() { }\n",
+              "accept (GE.2 reborrow through &W)")
+
 ARENA = {
     "A1": ("let a = Arena.new(AllocRef.heap()); let x = a.create(1); let y = a.create(2); "
            "*x += *y; *y += *x; let v = *x + *y;", "accept: results are disjoint"),
@@ -506,6 +546,9 @@ RECORDED = {
     "CL1": "accept", "CL2": "E0202", "CL3": "accept", "CL4": "E0202", "CL5": "E0202",
     "CL6": "accept", "CL7": "E0202", "CL8": "accept", "CL9": "E0201",
     "SP1": "accept", "SP2": "E0202", "SP3": "accept", "SV1": "accept", "SV2": "E0202", "SV3": "E0202",
+    # GE.2 (D-C118): field-scoped method receiver seeds.
+    "RV1": "accept", "RV2": "E0202", "RV3": "E0201", "RV4": "E0201",
+    "RV5": "accept", "RV6": "accept", "RV7": "accept",
 }
 
 

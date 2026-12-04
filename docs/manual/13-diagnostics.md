@@ -528,6 +528,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `W0926` | lint (`--lint`, editor): unreachable code after a diverging statement (`return`, `break`, `continue`, `never` call) without an intentionality comment | 13 |
 | `W0927` | lint (`--lint`, editor): unused private function, constant, or global without an intentionality comment | 13 |
 | `W0928` | lint (`--lint`, editor): typed error payload discarded via `err(_)` or unused `_`-prefixed binding without an intentionality comment | 13 |
+| `W0929` | lint (`--lint`, editor): written `pub fn` field-scoped receiver view `.{...}` is wider than the method body uses without an intentionality comment; the fix narrows it | 13 |
 | `W0700` | doc check: `pub` item without a `///` doc comment | 13 |
 | `E0700` | doc check: `W0700` in a `std` module (an error there) | 13 |
 | `W0701` | doc check: `///` block not directly above an item (blank line, `import`, after code) | 13 |
